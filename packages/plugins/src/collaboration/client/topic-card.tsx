@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationPreview, PluginQueryState, PluginScope, truncateText, useConversationAttention, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
-import { ActionCard, Badge, Button, EmptyState, HelmxIcon, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
+import { ActionCard, Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
@@ -14,13 +14,13 @@ import { WorkActions } from './work-actions.tsx'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, useConversationLink, useText } from './model.ts'
 import { discussionStatus } from './discussion-status.ts'
-import { shortWorkTitle, workRowStatus, workTarget } from './related-work.ts'
+import { shortWorkTitle, workRowStatus, workRowSummary, workTarget } from './related-work.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
 import { previewConversation, type Branch, type DiscussionTopic } from './topic-model.ts'
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type WorkProps = { workReady: boolean; refreshWork: () => void }
-type Change = { outlet?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
+type Change = { outlet?: HTMLElement; cardAction?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
 type Props = Branch & WorkProps & { conversation: ConversationSummary; change?: Change; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
 
 export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, change, revision, mobile, ready, restricted, refresh }: Props) {
@@ -76,9 +76,9 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
     change?.onNavigate?.()
     open(action.route, { askId: action.askId })
   }
-  const progress = (workStatus?.progress ?? (!change ? topicStatus?.progress : undefined))?.trim()
+  const progress = !change && topicStatus?.progress?.trim()
   const showConclusion = conclusion && !attention && !progress
-  const excerpt = attention?.text || progress || work?.summary || conclusion?.text
+  const excerpt = work ? workRowSummary(work, attention, peer, restricted) : attention?.text || progress || conclusion?.text
   const handoff = work && work.ownerConversationId !== source
   const owner = handoff && (work.ownerConversationId ? t(`Owner #${work.ownerConversationId}`, `负责人 #${work.ownerConversationId}`) : t('No owner', '暂无负责人'))
   const provenance = [source !== conversation.id && !incoming && t(`From #${source}`, `来源 #${source}`), owner,
@@ -106,19 +106,29 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const state = workStatus?.label ?? (!change ? attention?.label ?? topicStatus?.label : undefined)
   const mixed = !!change?.transfers && !!change.total
   const multiple = (change?.total ?? 0) + (change?.transfers ?? 0) > 1
-  const reminder = !action?.askId && work && phase !== 'completed' && phase !== 'active' && !signal ? state : undefined
+  const reminder = !multiple && !action?.askId && work && phase !== 'completed' && phase !== 'active' && !signal ? state : undefined
   const warning = (phase === 'review' || phase === 'completed' || phase === 'blocked') && delivery === 'stored' && deliveryLabel({ delivery }, t)
   const returned = showConclusion && (conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回'))
-  const result = (phase === 'completed' || phase === 'review') && work?.reportId && (peer.status !== 'working' || restricted)
-  const hint = [warning, provenance, returned, !hasAskRow && (!work || attention || result || phase === 'blocked' || phase === 'uncertain') && summary].filter(Boolean).join(' · ')
+  const hint = [warning, provenance, returned, !hasAskRow && summary].filter(Boolean).join(' · ')
   const original = incoming && peer.id === source && peer.id !== conversation.id ? relation.sourceEntryId : undefined
   const shortcut = !!action?.askId || !!work?.notification || phase === 'blocked' || phase === 'uncertain' || phase === 'review' || signal === 'blocked' || signal === 'failed' || phase === 'completed' || showConclusion
+  const showShortcut = shortcut && !hasAskRow && (!multiple || action?.askId || phase === 'review' || signal === 'failed')
+  const sameTitle = name.trim() === peer.title.trim() || short === peer.title.trim()
+  const sameActivity = live?.id === peer.id && live.status === 'working' && !live.quiet && name.trim() === live.doing?.trim()
+  const duplicate = work && (sameActivity || !multiple && sameTitle)
+  const compact = !multiple && duplicate && !hint && !original && !reminder && !showShortcut
+  const outlet = compact ? change?.cardAction ?? change?.outlet : change?.outlet
+  const openRow = duplicate || multiple && !action?.askId ? details : previewChat
+  const shortcutOpensDetails = duplicate && showShortcut && run === details
+  const subject = duplicate ? detailsLabel : work ? short : kind
+  const rowLabel = `${duplicate ? detailsLabel : relationLabel} · ${short}`
   return <>
-    {change ? change.outlet && createPortal(<PluginScope>
-      <div className="collab-change" role="article" aria-label={short} data-signal={signal} data-phase={phase}>
-        <Button variant="inline" className="collab-change-open" title={`${relationLabel} · ${short}`} aria-label={`${relationLabel} · ${short}`} aria-description={reminder === state ? undefined : state} aria-haspopup="dialog" onClick={multiple && !action?.askId ? details : previewChat}>
-          <HelmxIcon name={icon} size={14} /><span className="truncate">{!short || short === peer.title ? kind : short}</span>
-        </Button>
+    {change ? outlet && createPortal(<PluginScope>
+      {compact ? <IconButton size="xs" icon="info" label={detailsLabel} title={`${detailsLabel} · ${short}`} aria-haspopup="dialog" onClick={details} />
+      : <div className="collab-change" role="article" aria-label={short} data-signal={signal} data-phase={phase}>
+        {!shortcutOpensDetails && <Button size="sm" variant="inline" className="collab-change-open" title={rowLabel} aria-label={rowLabel} aria-description={reminder === state ? undefined : state} aria-haspopup="dialog" onClick={openRow}>
+          <HelmxIcon name={icon} size={14} /><span className="truncate">{subject}</span>
+        </Button>}
         {reminder && <span className="collab-state">{reminder}</span>}
         {original && <Button size="sm" variant="inline" aria-haspopup="dialog" onClick={() => setPreview({ id: peer.id, entryId: original, view: 'chat' })}>{t('Original question', '原问题')}</Button>}
         {multiple && !!change.total && <Button className="collab-all" size="sm" variant="inline" aria-haspopup="dialog" onClick={() => change.showAll?.(false)}>
@@ -129,10 +139,10 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
           {change.transferUrgent && change.transferUrgent > 1 ? t(`${change.transferUrgent} need attention · `, `${change.transferUrgent} 项需处理 · `) : null}
           {t(`${change.transfers} taken over`, `接手 ${change.transfers} 项`)}<HelmxIcon name="chevron-right" size={13} />
         </Button>}
-        {shortcut && !hasAskRow && (!multiple || action?.askId || phase === 'review' || signal === 'failed') && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
+        {showShortcut && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
         {hint && <span className="collab-change-summary" title={hint}>{hint}</span>}
-      </div>
-    </PluginScope>, change.outlet) : <article className="collab-node" aria-label={name}>
+      </div>}
+    </PluginScope>, outlet) : <article className="collab-node" aria-label={name}>
       <ActionCard compact title={name} icon={icon} detail={{ label: `${previewLabel} · ${relationLabel}`, onOpen: previewChat }}
         description={<>
           <span className={summary && !incoming && !handoff ? 'helmx-sr-only' : 'collab-meta'}>{relationLabel}</span>

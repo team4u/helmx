@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
+import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { isConversationArchived, PluginQueryState, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -18,6 +18,7 @@ import { WorkWarning } from './work-detail.tsx'
 import type { WorkPage } from './work-model.ts'
 import './topics.css'
 
+type Props = ConversationThreadsSlotProps & { cardActions?: ReadonlyMap<number, HTMLElement> }
 type Context = Props & { revision: QueryRevision; members?: Membership }
 
 export function TopicView(props: Props) {
@@ -140,7 +141,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { pluginId } = usePluginContext()
   const ready = read.ready && query.ready
   const rows = relatedRows(topics, work, conversation, pluginId, ready, host.getConversationSummary, projection.data?.work)
-  const { registerChanges, actionsOutlet, outlets, onNavigate, representedAsks } = props
+  const { registerChanges, actionsOutlet, outlets, cardActions, onNavigate, representedAsks } = props
   const [history, setHistory] = useState<{ id: number; transfers: boolean } | 'all'>()
   const groups = useRegisteredChanges(rows, registerChanges, conversation.id)
   const [preview, setPreview] = useState<string>()
@@ -164,8 +165,10 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
     {visible.map(({ key, branch, change, live }) => {
       const id = branch.peer.id
       const group = groups.get(id)!
+      const highlighted = group.row.key === key
       return <BranchCard key={key} {...branch} {...editor} mobile={props.mobile} conversation={conversation} revision={revision}
-        change={{ outlet: group.row.key === key ? outlets?.get(id) : undefined, live, ask: change.work.ask, completionSeq: change.completionSeq,
+        change={{ outlet: highlighted ? outlets?.get(id) : undefined, cardAction: highlighted ? cardActions?.get(id) : undefined,
+          live, ask: change.work.ask, completionSeq: change.completionSeq,
           total: group.items.length, transfers: group.transfers.length, urgent: group.urgent, transferUrgent: group.transferUrgent, showAll: transfers => setHistory({ id, transfers }), setPreview, representedAsks, onNavigate }} />
     })}
   </>

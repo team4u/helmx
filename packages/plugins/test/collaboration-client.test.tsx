@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { afterEach, test } from 'vitest'
 import { createKeyedReactivePort, createProxyMock, createReactivePort, makeConversationSummary } from '@helmx/test-kit'
-import { createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { buttonByText, createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { ConversationAttentionContext, PluginClientContext, PluginClientHostContext, type ConversationAttention, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { AskSpec, ConversationRelation, ConversationSummary, PluginClientContext as Context } from '@helmx/protocol/browser'
 import type { DiscussionTopic, Request } from '../src/collaboration/client/topic-model.ts'
@@ -43,7 +43,10 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
     getPluginDocValue: docs.get, hasPluginDoc: undefined, subscribePluginDoc: docs.subscribe,
     getConversationPendingAsks: (id: number) => asks.get(id) ?? [], subscribeConversationPendingAsks: asks.subscribe,
   })
+  const calls: string[] = []
   const ctx = createProxyMock<Context>({ pluginId, locale: 'en', conversationId: 1, callAction: async (id: string) => {
+    calls.push(id)
+    if (id === 'artifacts') return { items: [], total: 0 }
     if (id === 'topics') return { topics: options.topics ?? [] }
     if (id === 'dispatches') return { dispatches: options.dispatches ?? [], total: options.dispatches?.length ?? 0 }
     if (id === 'work') return { items, total: items.length, unavailable: [] }
@@ -51,6 +54,8 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
   } })
   const outlet = document.createElement('div')
   const outlets = new Map([[2, outlet], [1, outlet]])
+  const actions = document.createElement('div')
+  const cardActions = new Map([[2, actions]])
   const facts = createReactivePort(new Map([[2, quiet]]))
   const attention = { subscribe: facts.subscribe, getSnapshot: facts.get }
   let relations: readonly ConversationRelation[] = []
@@ -64,7 +69,7 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
   }
   const view = (mode: 'inline' | 'changes' | 'header' = 'changes', representedAsks?: Map<string, number>) => <PluginClientHostContext.Provider value={host}>
     <PluginClientContext.Provider value={ctx}><ConversationAttentionContext.Provider value={attention}>
-      <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} registerRelated={registerRelated} outlets={outlets} representedAsks={representedAsks} />
+      <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} registerRelated={registerRelated} outlets={outlets} cardActions={cardActions} representedAsks={representedAsks} />
     </ConversationAttentionContext.Provider></PluginClientContext.Provider>
   </PluginClientHostContext.Provider>
   const row = (name: string) => {
@@ -72,9 +77,59 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
     assert.ok(result, `Missing ${name} in ${outlet.textContent}`)
     return result
   }
-  return { view, row, outlet, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
+  return { view, row, outlet, actions, cardActions, calls, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
     update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
 }
+
+test('a matching work title adds only a details action and loads the selected work on demand', async () => {
+  const title = '核对手机与桌面的显示效果，保留所有现有操作并验证预览和工作交接'
+  const peer = { ...worker, title, doing: 'bash: running' }
+  const work = item('single', { title, summary: peer.doing, operations: ['amend'] })
+  const h = fixture([work], { peer, dispatches: [request(work)] })
+  await dom.withMountedRoot(h.view(), async () => {
+    assert.equal(h.outlet.childElementCount, 0)
+    assert.equal(h.actions.querySelectorAll('button').length, 1)
+    assert.equal(h.actions.textContent, '')
+    assert.deepEqual(h.relations(), [{ conversationId: 2, updatedAt: 10, work: ref('single') }])
+    assert.deepEqual(h.calls.toSorted(), ['topics', 'work'])
+    await dom.actClick(h.actions.querySelector('[aria-label="Work details"]'))
+    const dialog = document.querySelector('[role=dialog]')
+    assert.ok(dialog?.querySelector('[aria-label="Work actions"]'))
+    assert.deepEqual(h.calls.toSorted(), ['artifacts', 'dispatches', 'topics', 'work'])
+    await h.update({ ...peer, title: 'Phone' })
+    assert.equal(h.actions.childElementCount, 0)
+    assert.equal(h.row('核对手机与桌面的显示效果').textContent, '核对手机与桌面的显示效果')
+    assert.ok(document.querySelector('[role=dialog]') === dialog)
+  })
+})
+
+test('a missing card action destination keeps details reachable without copying live text', async () => {
+  const work = item('Testing layouts')
+  const h = fixture([work], { dispatches: [request(work)] })
+  h.cardActions.clear()
+  await dom.withMountedRoot(h.view(), async () => {
+    assert.equal(h.outlet.textContent, '')
+    await dom.actClick(h.outlet.querySelector('[aria-label="Work details"]'))
+    assert.match(document.querySelector('[role=dialog]')!.textContent!, /Summary Testing layouts/)
+  })
+})
+
+test('a verified report adds its result once, without copying the title or live activity', async () => {
+  const work = item('delivery', { title: worker.title, phase: 'review', reportId: 'result', summary: 'Mobile layout passed', operations: ['accept'] })
+  const h = fixture([work])
+  await dom.withMountedRoot(h.view(), async () => {
+    assert.doesNotMatch(h.outlet.textContent!, /Mobile layout passed|Testing layouts|Delegated|conv-2/)
+    await h.update({ ...worker, status: 'done', doing: undefined })
+    assert.equal(h.outlet.textContent!.match(/Mobile layout passed/g)?.length, 1)
+    assert.match(h.outlet.textContent!, /Review result/)
+    assert.doesNotMatch(h.outlet.textContent!, /Delegated|conv-2/)
+    assert.equal(h.actions.childElementCount, 0)
+  })
+  const unverified = fixture([{ ...work, reportId: undefined }], { peer: { ...worker, status: 'done' } })
+  await dom.withMountedRoot(unverified.view(), async () => {
+    assert.doesNotMatch(unverified.outlet.textContent!, /Mobile layout passed|Review result/)
+  })
+})
 
 test('only a unique current submission gets progress, even if another owner has a competing claim', async () => {
   const live = item('Live'), queued = item('Queue', { submissionId: 8 })
@@ -82,7 +137,9 @@ test('only a unique current submission gets progress, even if another owner has 
   await dom.withMountedRoot(h.view(), async () => {
     const registrations = h.relations()
     assert.deepEqual(registrations, [live, queued].map(w => ({ conversationId: 2, updatedAt: 10, work: ref(w.workId) })))
-    assert.match(h.row('Live').textContent!, /All 2 items/)
+    assert.equal(h.outlet.querySelectorAll('[role=article]').length, 1)
+    assert.deepEqual(Array.from(h.row('Live').querySelectorAll('button'), b => b.textContent), ['Live', 'All 2 items'])
+    assert.equal(h.actions.childElementCount, 0)
     assert.equal(h.row('Live').getAttribute('data-signal'), 'working')
     assert.doesNotMatch(h.outlet.textContent!, /Queue|Testing layouts/)
     for (const change of [{ runSubmissionId: undefined }, { quiet: true as const }, { runSubmissionId: 99 }]) {
@@ -95,6 +152,43 @@ test('only a unique current submission gets progress, even if another owner has 
     assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
     assert.ok(!h.outlet.querySelector('[data-signal]'))
     assert.ok(registrations === h.relations())
+  })
+})
+
+test('one highlighted item keeps the two directions together and transferred work separate', async () => {
+  const live = item('Active', { title: '核对显示，' + '其他工作要求。'.repeat(8) })
+  const incoming = item('Incoming', { sourceConversationId: 2, targetConversationId: 1, phase: 'completed' })
+  const transfer = item('Transfer', { sourceConversationId: 4, phase: 'completed' })
+  const h = fixture([incoming, transfer, live])
+  await dom.withMountedRoot(h.view(), async () => {
+    const row = h.row('核对显示')
+    assert.equal(h.outlet.querySelectorAll('[role=article]').length, 1)
+    assert.doesNotMatch(row.textContent!, /其他工作要求|Incoming|Transfer|Testing layouts|Working|Delegated/)
+    await dom.actClick(buttonByText(row, '2 direct'))
+    const dialog = document.querySelector('[role=dialog]')!
+    assert.match(dialog.textContent!, /Incoming/)
+    assert.match(dialog.textContent!, /其他工作要求/)
+    assert.doesNotMatch(dialog.textContent!, /Transfer/)
+    await dom.actClick(dialog.querySelector('[aria-label="Close"]'))
+    await dom.actClick(buttonByText(row, '1 taken over'))
+    const transfers = document.querySelector('[role=dialog]')!
+    assert.match(transfers.textContent!, /Transfer/)
+    assert.doesNotMatch(transfers.textContent!, /Incoming|其他工作要求/)
+    assert.deepEqual(h.calls.toSorted(), ['topics', 'work'])
+  })
+})
+
+test('only the exact host approval replaces the action for a matching title', async () => {
+  const ask = { conversationId: 2, askId: 'approve' }
+  const h = fixture([item('request', { title: worker.title, phase: 'waiting', ask })])
+  h.asks.set(2, [{ id: ask.askId, conversationId: 2, kind: 'approval', title: 'Allow change?', status: 'pending', createdAt: 51, inputSchema: {}, initialValues: {} }])
+  await dom.withMountedRoot(h.view('changes', new Map([['approve', 3]])), async ({ rerender }) => {
+    assert.ok(buttonByText(h.outlet, 'Review approval'))
+    assert.match(h.outlet.textContent!, /Allow change/)
+    assert.equal(h.actions.childElementCount, 0)
+    await rerender(h.view('changes', new Map([['approve', 2]])))
+    assert.equal(h.outlet.childElementCount, 0)
+    assert.ok(h.actions.querySelector('[aria-label="Work details"]'))
   })
 })
 
