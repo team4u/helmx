@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, useConversationPreview, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { type PluginQuery, PluginQueryState, useConversationPreview, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
 import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useText } from './model.ts'
@@ -19,27 +19,34 @@ export function DispatchHistory({ targetConversationId, scope, directoryDoc, jum
   return <Requests {...props} scope={scope} conversationId={targetConversationId} jump={jump} members={directory.data?.byConversation} />
 }
 
-export function DispatchDialog({ conversationId, close, onNavigate }: { conversationId: number; close: () => void; onNavigate?: () => void }) {
+export function DispatchDialog({ conversationId, related, mobile, close, onNavigate }: {
+  conversationId: number; related: PluginQuery<WorkPage>; mobile: boolean; close: () => void; onNavigate?: () => void
+}) {
   const t = useText()
   const open = useConversationLink()
   const changes = usePluginDocState<{ revision: number }>('revision')
-  const jump = (target: string) => { close(); open(target); onNavigate?.() }
+  const leave = () => { close(); onNavigate?.() }
+  const jump = (target: string) => { leave(); open(target) }
   const [page, setPage] = useState(0)
   const [range, setRange] = useState<'related' | 'global'>('related')
   const [q, search] = useState('')
   const [workId, select] = useState<string>()
   const revision = changes.data?.revision
   const limit = 10
+  // Related already reads every page, including closed work. Only filtered lists and details need another query.
+  const shared = range === 'related' && !q.trim() && !workId
   const history = usePluginQuery<WorkPage>('work', { conversationId, includeClosed: true, ...(range === 'global' && { range }), ...(workId ? { workId, limit: 1 }
-    : { ...(q.trim() && { q: q.trim() }), limit, offset: page * limit }) }, { revision, enabled: changes.status === 'ready', delay: q && !workId ? 180 : 0 })
-  const data = history.data
+    : { ...(q.trim() && { q: q.trim() }), limit, offset: page * limit }) }, { revision, enabled: !shared && changes.status === 'ready', delay: q && !workId ? 180 : 0 })
+  const list = shared ? related : history
+  const data = list.data
+  const rows = shared ? data?.items.slice(page * limit, (page + 1) * limit) : data?.items
   const work = data?.items.find(w => w.workId === workId)
   const peers = new Set(work && [work.sourceConversationId, work.targetConversationId])
   if (work?.ownerConversationId) peers.add(work.ownerConversationId)
   peers.delete(conversationId)
   useEffect(() => { if (!workId && page && data && page * limit >= data.total) setPage(0) }, [page, workId, data])
   const title = t('Work history', '工作记录')
-  return <ModalDialog open allowFullscreen mobilePreview title={work?.title || title} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
+  return <ModalDialog open sheet={mobile} allowFullscreen title={work?.title || title} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
     {changes.status !== 'ready' ? <PluginQueryState query={changes} /> : <Stack gap="md">
       {workId ? <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => select(undefined)}>{t('Back to history', '返回工作记录')}</Button>
         : <Stack direction="horizontal" align="center" gap="sm" wrap>
@@ -50,17 +57,17 @@ export function DispatchDialog({ conversationId, close, onNavigate }: { conversa
           <SearchBox size="sm" className="flex-1" ariaLabel={t('Search work', '搜索工作')} placeholder={t('Work, conversation or #ID', '工作、会话或 #编号')} value={q}
             onChange={value => { search(value.slice(0, 500)); setPage(0) }} />
         </Stack>}
-      <PluginQueryState query={history} />
+      <PluginQueryState query={list} />
       {data && <WorkWarning unavailable={data.unavailable} />}
       {workId && work && <>
-        <WorkLookup work={work} conversationId={conversationId} jump={jump} close={close} ready={history.ready} refresh={history.retry} revision={`${revision}/${work.updatedAt}`} />
+        <WorkLookup work={work} conversationId={conversationId} jump={jump} close={leave} ready={history.ready} refresh={history.retry} revision={`${revision}/${work.updatedAt}`} />
         <Stack direction="horizontal" wrap gap="sm">
           {[...peers].map(id =>
             <PeerLink key={id} id={id} jump={jump} />)}
         </Stack>
       </>}
       {data && !workId && <>
-        <List label={title} density="compact">{data.items.map(w => <WorkRow key={w.workId} work={w} select={select} />)}</List>
+        <List label={title} density="compact">{rows?.map(w => <WorkRow key={w.workId} work={w} select={select} />)}</List>
         <DispatchPager page={page} more={(page + 1) * limit < data.total} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} />
       </>}
       {data && !(workId ? work : data.total) && !data.unavailable.length && <EmptyState compact title={workId ? t('Work unavailable', '工作不可用') : t('No work found', '暂无工作记录')} />}

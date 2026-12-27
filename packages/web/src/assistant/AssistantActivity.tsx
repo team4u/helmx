@@ -54,6 +54,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const { scope } = sources
   const conversation = scope?.conversation
   const { relations, outlets, registerChanges, attach } = useRelationOutlets()
+  const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
   const [range, setRange] = useState<'related' | 'wide'>('related')
   const selectable = !!conversation && (sources.global || !!scope.project)
   const wide = !conversation || (selectable && range === 'wide')
@@ -119,7 +120,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {tabs}
     {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
       slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
-        registerChanges, outlets, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
+        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
@@ -138,7 +139,8 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     </ConversationSection>}
   </div>
   return <>
-    <ModalDialog open sheet={mobile} onClose={close} title={title}>{body}</ModalDialog>
+    <ModalDialog open sheet={mobile} onClose={close} title={title}
+      titleExtra={conversation && <div className="assistant-changes-actions" ref={setActionsOutlet} />}>{body}</ModalDialog>
     {preview && <ConversationPreview conversationId={preview.id} title={preview.title || `#${preview.id}`} mobile={mobile} view="chat"
       onClose={navigating => { setPreviewId(undefined); if (navigating) close() }} />}
   </>

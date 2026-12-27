@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
 import { isConversationArchived, PluginQueryState, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
-import { EmptyState, LoadingState } from '@helmx/ui'
+import { Button, EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
@@ -12,6 +13,7 @@ import { relatedRows } from './related-work.ts'
 import { pendingAsk } from './use-attention-target.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
+import { DispatchDialog } from './history.tsx'
 import { WorkWarning } from './work-detail.tsx'
 import type { WorkPage } from './work-model.ts'
 import './topics.css'
@@ -136,12 +138,18 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { pluginId } = usePluginContext()
   const ready = read.ready && requests.ready && query.ready
   const rows = relatedRows(topics, work, conversation, pluginId, ready, host.getConversationSummary, projection.data?.work)
-  const { registerChanges, outlets, onNavigate, representedAsks } = props
+  const { registerChanges, actionsOutlet, outlets, onNavigate, representedAsks } = props
+  const [history, setHistory] = useState(false)
   const counts = new Map<number, number>()
   for (const { branch: { peer } } of rows) counts.set(peer.id, (counts.get(peer.id) ?? 0) + 1)
   useRegisteredChanges(rows, registerChanges)
   const editor = { ...props.editor, workReady: ready, refreshWork() { query.retry(); requests.retry() } }
   return <>
+    {actionsOutlet && createPortal(<Button size="sm" variant="ghost" icon="history" aria-haspopup="dialog" onClick={() => setHistory(true)}>
+      {t('Work history', '工作记录')}
+    </Button>, actionsOutlet)}
+    {history && <DispatchDialog conversationId={conversation.id} related={query} mobile={props.mobile}
+      close={() => setHistory(false)} onNavigate={onNavigate} />}
     {requests.error && <PluginQueryState query={requests} />}
     {query.error && <PluginQueryState query={query} />}
     {!query.data && !query.error && <LoadingState label={t('Loading…', '加载中…')} />}
