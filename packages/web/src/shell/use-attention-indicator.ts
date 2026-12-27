@@ -18,7 +18,7 @@ import {
 import type { HelmxZustandState } from '../lib/helmx-store.js'
 import {
   collectAttentionTrees,
-  hasTrackedAttention,
+  projectAttentionTree,
   summarizeAttentionTrees,
   buildScreenEntriesAttention,
   collectMobileNavAttentionDocs,
@@ -51,13 +51,13 @@ export function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeo
 export function useAttentionTrees() {
   const trees = useHelmxSelector(selectAttentionTrees)
   const { all, directoryIssue } = useConversationGrouping('status')
-  const { attention, workLabels } = useConversationTracking(all)
-  return useMemo(() => directoryIssue || (!attention.size && !workLabels.size) ? trees : trees.map(tree => {
-    if (tree.bucket === 'needs_attention' || tree.bucket === 'running') return tree
+  const { attention, failures, workLabels } = useConversationTracking(all)
+  const asks = useHelmxSelector(s => s.pendingAsksByConv)
+  return useMemo(() => directoryIssue || (!asks.size && !attention.size && !workLabels.size) ? trees : trees.map(raw => {
+    const tree = projectAttentionTree(raw, { attention, failures, asks })
     const workLabel = workLabels.get(tree.root.id)
-    if (hasTrackedAttention(tree, attention)) return { ...tree, bucket: 'needs_attention' as const, trackedAttention: true as const, workLabel }
-    return workLabel ? { ...tree, workLabel } : tree
-  }), [trees, attention, workLabels, directoryIssue])
+    return workLabel && !tree.hasWaiting && !tree.hasMachineActive ? { ...tree, workLabel } : tree
+  }), [trees, attention, failures, asks, workLabels, directoryIssue])
 }
 
 type Trees = ReturnType<typeof collectAttentionTrees>

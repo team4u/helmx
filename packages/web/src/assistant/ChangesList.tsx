@@ -3,9 +3,8 @@ import { EmptyState, IconButton, List, TriageCardGrid, VirtualRows } from '@helm
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useHelmxSelector } from '../lib/store-context.js'
 import { ConversationCard, ConversationLiveSummary, ConversationReadActions, ConversationSection, MarkAllReadButton } from '../overview/ConversationCard.js'
-import { conversationItemTitle } from '../overview/conversation-item-model.js'
+import { conversationCardStatus, conversationItemTitle } from '../overview/conversation-item-model.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
@@ -27,7 +26,7 @@ interface Actions {
   attach: ReturnType<typeof useRelationOutlets>['attach']
 }
 
-function ChangeDetails({ card, actions }: { card: ChangeCard; actions: Actions }) {
+function ChangeDetails({ card, actions }: { card: Pick<ChangeCard, 'root' | 'items' | 'related'>; actions: Actions }) {
   const { root, items } = card
   const { t } = useWebLocale()
   const title = conversationItemTitle(root, t)
@@ -46,14 +45,14 @@ function ChangeDetails({ card, actions }: { card: ChangeCard; actions: Actions }
   </>
 }
 
-function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) {
-  const { root, bucket, signal, live } = card
+function ChangesCard({ card, actions, viewed }: { card: ChangeCard; actions: Actions; viewed: ReadonlySet<number> }) {
+  const { root, bucket, activeSource: live } = card
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const host = usePluginClientHost()
   const { read, onLeave, onPreview, previews } = actions
-  const status = signal === 'failed' ? 'error' : signal
-  const active = live && isVisibleRun(live)
+  const status = conversationCardStatus(card, viewed)
+  const active = bucket === 'running' && live && isVisibleRun(live)
   const title = conversationItemTitle(root, t)
   const done = card.receipts.find(item => item.kind === 'done')
   const source = done?.source ?? root
@@ -79,11 +78,10 @@ function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) 
     triggerProps={{ title: `${copy.preview} · ${title}`, 'aria-haspopup': 'dialog' }}
     onActivate={() => onPreview(root.id)} onSplitOpen={() => open(true)}
     actions={<IconButton size="sm" variant="ghost" icon="arrow-up-right" label={`${copy.open} · #${root.id}`} onClick={() => open(false)} />}
-    status={status && <ConversationStatusLight conv={{ status, pendingAskCount: 0 }}
-      aggregate={signal === 'blocked' ? { needsAttention: true } : undefined} />}
-    subtitle={active ? <ConversationLiveSummary conversationId={live.id} /> : done || bucket === 'quiet' ? <>
+    status={status.hasLight && <ConversationStatusLight {...status} />}
+    subtitle={active ? <ConversationLiveSummary conversationId={live.id} /> : card.backgroundActive && bucket === 'running' ? card.backgroundSummary : done || bucket === 'quiet' ? <>
       {summary && <span className="overview-card-sub-summary" title={summary}>{summary}</span>}
-      <ConversationUpdatedTime updatedAt={source.updatedAt} />
+      <ConversationUpdatedTime updatedAt={card.visible ? source.updatedAt : card.at} />
     </> : undefined}>
     {!!card.receipts.length && <ConversationReadActions onJump={done ? jump : undefined}
       hasResult={!!done?.work?.resultEntryId || target?.hasAssistantResult} pending={read.pending === root.id}
@@ -92,16 +90,15 @@ function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) 
   </ConversationCard>
 }
 
-export function ChangesList({ items, relations, actions, include, tracking, currentId, showEmpty }: {
+export function ChangesList({ items, relations, actions, include, sources, currentId, showEmpty }: {
   currentId?: number; showEmpty?: boolean
-  items: ActivityItem[]; relations: readonly ConversationRelation[]; actions: Actions; include?: readonly ConversationSummary[]; tracking?: ConversationActivity['tracking']
+  items: ActivityItem[]; relations: readonly ConversationRelation[]; actions: Actions; include?: readonly ConversationSummary[]; sources: ConversationActivity
 }) {
   const { t } = useWebLocale()
-  const summaries = useHelmxSelector(s => s.summaryById)
   const [order, setOrder] = useState<ReadonlyMap<number, number>>(new Map())
   const copy = useActivityCopy()
-  const { groups, local } = useMemo(() => changeGroups(items, relations, summaries, t, order, include, tracking, currentId),
-    [items, relations, summaries, t, order, include, tracking, currentId])
+  const { groups, local } = useMemo(() => changeGroups(items, relations, t, order, sources, include, currentId),
+    [items, relations, t, order, sources, include, currentId])
   const ids = groups.flatMap(group => group.cards.map(card => card.root.id))
   if (ids.length !== order.size || ids.some((id, i) => order.get(id) !== i)) setOrder(new Map(ids.map((id, i) => [id, i])))
   const { read } = actions
@@ -114,7 +111,7 @@ export function ChangesList({ items, relations, actions, include, tracking, curr
         disabled={read.pending !== undefined} onMark={() => read.mark(key, unread.flatMap(card => card.receipts))} />}>
       <TriageCardGrid className="overview-grid" keyboardNav={false}>
         <VirtualRows count={cards.length} getKey={i => cards[i]!.root.id} estimateSize={() => 116} anchorKey={key}
-          className="overview-windowed-cards" renderRow={i => <ChangesCard card={cards[i]!} actions={actions} />} />
+          className="overview-windowed-cards" renderRow={i => <ChangesCard card={cards[i]!} actions={actions} viewed={sources.viewed} />} />
       </TriageCardGrid>
     </ConversationSection>
   })

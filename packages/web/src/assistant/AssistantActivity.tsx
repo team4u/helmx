@@ -59,7 +59,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const wide = !conversation || (selectable && range === 'wide')
   const relatedIds = useMemo(() => {
     const include = conversationRootFilter(scope?.project, sources.directories)
-    return new Set(relations.filter(row => (!row.work || row.source) && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
+    return new Set(relations.filter(row => !row.restricted && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
   }, [relations, scope?.project, sources.directories])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq ? [[row.conversationId, row.completionSeq] as const] : [])), [relations])
   const local = useActivity(sources, relatedIds, completed)
@@ -124,7 +124,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
     <ChangesList key={wide ? 'wide' : 'related'} items={ordered} currentId={wide ? undefined : conversation?.id}
-      showEmpty={!directoryIssue && !unavailable.length} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
+      showEmpty={!directoryIssue && !unavailable.length} relations={wide ? [] : relations} sources={sources} include={include}
       actions={{ read, onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setExpanded, attach }} />
     {!!unavailable.length && <ConversationSection title={copy.unavailable} count={unavailable.length} className="overview-section-next">
       <List label={copy.unavailable} density="compact">

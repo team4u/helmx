@@ -208,7 +208,7 @@ const OverviewCardView = memo(function OverviewCardView({
   const isUnreadDone = card.bucket === 'unread_done'
   const unreadResultTarget = isUnreadDone ? resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)) : undefined
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
-  const reason = needsAttention && (errorText || (!card.hasError && !card.hasWaiting && workLabel) ||
+  const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !cardPendingAsks.length && !status.hasLight && t('shell.overview.waitingForYou')))
   const staticTiming = waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
   const projectKey = overviewProjectKey(card.root)
@@ -225,8 +225,8 @@ const OverviewCardView = memo(function OverviewCardView({
     const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), uAt && t('shell.overview.updatedAt', { time: uAt })].filter(Boolean).join('\n')
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
-  const trailingSummary = needsAttention ? null : workLabel && card.bucket !== 'running' ? workLabel : isVisibleRun(card.root) ? (
-    <ConversationLiveSummary conversationId={card.root.id} />
+  const trailingSummary = needsAttention ? null : workLabel && card.bucket !== 'running' ? workLabel : card.activeSource && isVisibleRun(card.activeSource) ? (
+    <ConversationLiveSummary conversationId={card.activeSource.id} />
   ) : card.summaryText ? <span className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
     <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
@@ -481,10 +481,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
   }, [applyFilterParam, clearSearchTimer, fixedScope])
 
-  const { tracking, attention, workLabels } = useConversationTracking(directories, scope)
-  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention }),
-    [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention])
+  const { tracking, attention, failures, workLabels } = useConversationTracking(directories, scope)
   const pendingAsksByConv = useHelmxSelector(s => s.pendingAsksByConv)
+  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention, failures, asks: pendingAsksByConv }),
+    [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention, failures, pendingAsksByConv])
 
   const isArchivedView = bucketFilter === 'archived'
   const filters = useMemo(() => ({

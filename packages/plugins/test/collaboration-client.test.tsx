@@ -1,0 +1,219 @@
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import * as React from 'react'
+import { afterEach, test } from 'vitest'
+import { createKeyedReactivePort, createProxyMock, createReactivePort, makeConversationSummary } from '@helmx/test-kit'
+import { createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { ConversationAttentionContext, PluginClientContext, PluginClientHostContext, type ConversationAttention, type PluginClientHostPort } from '@helmx/plugin-client'
+import type { AskSpec, ConversationRelation, ConversationSummary, PluginClientContext as Context } from '@helmx/protocol/browser'
+import type { DiscussionTopic, Request } from '../src/collaboration/client/topic-model.ts'
+import type { WorkView } from '../src/collaboration/work-view.ts'
+
+ensureHappyDom()
+const { TopicView } = await import('../src/collaboration/client/topics.tsx')
+const dom = createReactDomHarness({ react: React, act: fn => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
+afterEach(() => resetHappyDom())
+
+const pluginId = 'builtin:collaboration'
+const scope = { pluginId: 'test:groups', id: 'one' }
+const second = { ...scope, id: 'two' }
+const root = makeConversationSummary({ id: 1 })
+const worker = makeConversationSummary({ id: 2, status: 'working', runSubmissionId: 7, runStartedAt: 50, doing: 'Testing layouts' })
+const quiet: ConversationAttention = { targets: [], hasError: false, hasRunning: false, hasUnread: false, hasWaiting: false }
+const topic: DiscussionTopic = { sourceConversationId: 1, targetConversationId: 2, scope, createdAt: 5, canRemember: true }
+const item = (id: string, overrides: Partial<WorkView> = {}): WorkView => ({
+  workId: id, sourceConversationId: 1, targetConversationId: 2, ownerConversationId: 1, ownerVersion: 0, scope,
+  title: id, summary: `Summary ${id}`, revision: 1, phase: 'active', next: 'worker', updatedAt: 10, submissionId: 7, operations: [], ...overrides,
+})
+const request = (work: WorkView): Request => ({ ...work, dispatchId: work.workId, createdAt: 1, text: work.summary, status: 'pending', reports: [] })
+const ref = (workId: string) => ({ pluginId, trackingDoc: 'tracking-index', workId })
+
+function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean } = {}) {
+  const conversations = createReactivePort([root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
+  const docs = createKeyedReactivePort<string, unknown>([
+    [`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [] }],
+    [`${pluginId}/tracking-index`, { byConversation: {} }],
+    [`${pluginId}/scope-directory`, options.noDirectory ? null : { pluginId: scope.pluginId, doc: 'directory' }],
+    [`${scope.pluginId}/directory`, { revision: 1, groups: [{ id: 'one', label: 'Design' }, { id: 'two', label: 'Mobile' }], byConversation: options.byConversation ?? { 1: 'one', 2: 'one' } }],
+  ])
+  const asks = createKeyedReactivePort<number, AskSpec[]>()
+  const host = createProxyMock<PluginClientHostPort>({
+    getAuthenticated: () => true, getConversations: conversations.get, subscribeConversations: conversations.subscribe,
+    getConversationSummary: (id: number) => conversations.get().find(summary => summary.id === id),
+    getPluginDocValue: docs.get, hasPluginDoc: undefined, subscribePluginDoc: docs.subscribe,
+    getConversationPendingAsks: (id: number) => asks.get(id) ?? [], subscribeConversationPendingAsks: asks.subscribe,
+  })
+  const ctx = createProxyMock<Context>({ pluginId, locale: 'en', conversationId: 1, callAction: async (id: string) => {
+    if (id === 'topics') return { topics: options.topics ?? [] }
+    if (id === 'dispatches') return { dispatches: options.dispatches ?? [], total: options.dispatches?.length ?? 0 }
+    if (id === 'work') return { items, total: items.length, unavailable: [] }
+    assert.fail(`Unexpected action ${id}`)
+  } })
+  const outlet = document.createElement('div')
+  const outlets = new Map([[2, outlet], [1, outlet]])
+  const facts = createReactivePort(new Map([[2, quiet]]))
+  const attention = { subscribe: facts.subscribe, getSnapshot: facts.get }
+  let relations: readonly ConversationRelation[] = []
+  const registerChanges = (value: readonly ConversationRelation[]) => { relations = value; return () => { relations = [] } }
+  let related: readonly number[] = []
+  let completions: readonly (readonly [number, number])[] = []
+  const registerRelated = (ids: typeof related, receipts: typeof completions) => {
+    related = ids
+    completions = receipts
+    return () => { related = []; completions = [] }
+  }
+  const view = (mode: 'inline' | 'changes' | 'header' = 'changes', representedAsks?: Map<string, number>) => <PluginClientHostContext.Provider value={host}>
+    <PluginClientContext.Provider value={ctx}><ConversationAttentionContext.Provider value={attention}>
+      <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} registerRelated={registerRelated} outlets={outlets} representedAsks={representedAsks} />
+    </ConversationAttentionContext.Provider></PluginClientContext.Provider>
+  </PluginClientHostContext.Provider>
+  const row = (name: string) => {
+    const result = outlet.querySelector(`[role=article][aria-label="${name}"]`)
+    assert.ok(result, `Missing ${name} in ${outlet.textContent}`)
+    return result
+  }
+  return { view, row, outlet, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
+    update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
+}
+
+test('only a unique current submission gets progress, even if another owner has a competing claim', async () => {
+  const live = item('Live'), queued = item('Queue', { submissionId: 8 })
+  const h = fixture([live, queued], { dispatches: [request(live), request(queued)] })
+  await dom.withMountedRoot(h.view(), async () => {
+    const registrations = h.relations()
+    assert.deepEqual(registrations, [live, queued].map(w => ({ conversationId: 2, updatedAt: 10, work: ref(w.workId) })))
+    assert.match(h.row('Live').textContent!, /Testing layouts/)
+    assert.equal(h.row('Live').getAttribute('data-signal'), 'working')
+    assert.doesNotMatch(h.row('Queue').textContent!, /Testing layouts/)
+    for (const change of [{ runSubmissionId: undefined }, { quiet: true as const }, { runSubmissionId: 99 }]) {
+      await h.update({ ...worker, ...change })
+      assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
+      assert.ok(!h.outlet.querySelector('[data-signal]'))
+    }
+    await h.update(worker)
+    await React.act(async () => h.docs.set(`${pluginId}/tracking-index`, { work: [live, item('Other', { ownerConversationId: 4 })] }))
+    assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
+    assert.ok(!h.outlet.querySelector('[data-signal]'))
+    assert.ok(registrations === h.relations())
+  })
+})
+
+test('duplicate submissions do not get the worker’s reminders, explicit runs and work facts remain distinct', async () => {
+  const h = fixture([item('A'), item('B'), item('Background', { runIds: ['run'] }), item('Owner', { requiresUser: true }),
+    item('Failure', { phase: 'blocked', executionFailed: true }), item('Notice', { notification: { id: 'retry', reason: 'amend', error: 'offline' } })])
+  await dom.withMountedRoot(h.view(), async () => {
+    await h.update({ ...worker, status: 'blocked', pendingAskCount: 1 })
+    assert.deepEqual(Array.from(h.outlet.querySelectorAll('[data-signal]'), row => [row.getAttribute('aria-label'), row.getAttribute('data-signal')]),
+      [['Background', 'working'], ['Owner', 'blocked'], ['Failure', 'failed']])
+    assert.match(h.row('Notice').textContent!, /Work details/)
+    assert.deepEqual(h.relations().map(row => row.work), [ref('A'), ref('B'), ref('Background'), { ...ref('Owner'), requiresUser: true },
+      { ...ref('Failure'), executionFailed: true }, ref('Notice')])
+  })
+})
+
+test('a receipt represents only the live unread sequence and never a later answer or a received request', async () => {
+  const peer = { ...worker, status: 'done' as const, unread: true, completionSeq: 5 }
+  const h = fixture([item('Old', { phase: 'completed', completionSeq: 4 }), item('New', { phase: 'completed', completionSeq: 5 }),
+    item('Incoming', { sourceConversationId: 2, targetConversationId: 1, sourceEntryId: 42, phase: 'completed', completionSeq: 5 })], { peer })
+  await dom.withMountedRoot(h.view(), async () => {
+    assert.deepEqual(h.relations().map(r => r.completionSeq), [undefined, 5, undefined])
+    assert.equal(h.relations()[2]?.source, true)
+    assert.match(h.row('Incoming').textContent!, /Original question/)
+    assert.equal(h.row('New').getAttribute('data-signal'), 'done')
+    assert.ok(!h.row('Old').hasAttribute('data-signal'))
+    for (const change of [{ unread: false }, { completionSeq: 6 }]) {
+      await h.update({ ...peer, ...change })
+      assert.ok(h.relations().every(r => !r.completionSeq))
+      assert.ok(!h.outlet.querySelector('[data-signal]'))
+    }
+  })
+})
+
+test('cross-project work and discussion share no execution facts, only the named worker approval', async () => {
+  const ask = { conversationId: 3, askId: 'ask' }
+  const cross = { scope: undefined, sourceScope: scope, targetScope: second }
+  const h = fixture([item('Remote', cross), item('Review', { ...cross, phase: 'waiting', ask })], {
+    topics: [{ ...topic, targetScope: second }], byConversation: { 1: 'one', 2: 'two' },
+  })
+  h.facts.get().get = () => assert.fail('A restricted relation cannot read the other project’s activity')
+  const approval: AskSpec = { id: ask.askId, conversationId: 3, kind: 'approval', title: 'Allow change?', status: 'pending', createdAt: 51, inputSchema: {}, initialValues: {} }
+  h.asks.set(3, [{ ...approval, id: 'other', title: 'Another approval' }, approval])
+  await dom.withMountedRoot(h.view(), async ({ rerender }) => {
+    assert.deepEqual(h.relations(), [{ conversationId: 2, restricted: true, updatedAt: 5 },
+      { conversationId: 2, restricted: true, updatedAt: 10, work: ref('Remote') },
+      { conversationId: 2, restricted: true, updatedAt: 10, work: { ...ref('Review'), ask } }])
+    assert.match(h.row('Review').textContent!, /Review approval.*Allow change/)
+    assert.doesNotMatch(h.outlet.textContent!, /Another approval|Testing layouts/)
+    await rerender(h.view('changes', new Map([['ask', 3]])))
+    assert.doesNotMatch(h.outlet.textContent!, /Review approval|Allow change/)
+    await rerender(h.view())
+    await React.act(async () => h.asks.set(3, []))
+    assert.deepEqual(h.relations()[2]?.work, ref('Review'))
+    assert.ok(!h.row('Review').hasAttribute('data-signal'))
+    await React.act(async () => h.asks.set(3, [approval]))
+    assert.equal(h.row('Review').getAttribute('data-signal'), 'blocked')
+    await h.update(makeConversationSummary({ id: 3, parentConversationId: 4 }))
+    assert.doesNotMatch(h.outlet.textContent!, /Review approval|Allow change/)
+    assert.deepEqual(h.relations()[2]?.work, ref('Review'))
+  })
+})
+
+test('an owner outside the original project and an unverified directory cannot observe the worker execution', async () => {
+  const handoff = item('Handoff', { sourceConversationId: 4 })
+  for (const h of [fixture([handoff], { byConversation: { 2: 'one', 4: 'one' } }),
+    fixture([item('Direct', { scope: undefined })], { noDirectory: true })]) {
+    await dom.withMountedRoot(h.view(), async () => {
+      assert.deepEqual(h.relations().map(r => [r.conversationId, 'restricted' in r && r.restricted]), [[2, true]])
+      assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
+      assert.ok(!h.outlet.querySelector('[data-signal]'))
+    })
+  }
+})
+
+test('inline discussion reflects host facts and changes keeps the conclusion without duplicating tree state', async () => {
+  const h = fixture([], { topics: [{ ...topic, targetScope: scope, conclusion: { text: 'Decision', remembered: false, createdAt: 10 } }] })
+  await dom.withMountedRoot(h.view('inline'), async ({ container, rerender }) => {
+    assert.match(container.textContent!, /Decision/)
+    assert.doesNotMatch(container.textContent!, /Testing layouts/)
+    await React.act(async () => { h.facts.set(new Map([[2, { ...quiet, hasRunning: true }]])) })
+    assert.match(container.textContent!, /Testing layouts/)
+    assert.ok(container.querySelector('[data-tone=working]'))
+    await rerender(h.view())
+    assert.deepEqual(h.relations(), [{ conversationId: 2, updatedAt: 10 }])
+    assert.match(h.outlet.textContent!, /Decision/)
+    assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
+  })
+})
+
+
+test('header checks accepted receipts against the worker and deduplicates verified peers without loading work', async () => {
+  const peer = { ...worker, status: 'done' as const, unread: true, completionSeq: 5 }
+  const h = fixture([], { peer, topics: [topic, { ...topic, targetScope: scope }] })
+  h.docs.set(`${pluginId}/tracking-index`, { completions: { 1: [[2, 4], [2, 5]] } })
+  await dom.withMountedRoot(h.view('header'), async () => {
+    assert.deepEqual(h.header(), { related: [2], completions: [[2, 5]] })
+    await h.update({ ...peer, completionSeq: 6 })
+    assert.deepEqual(h.header(), { related: [2], completions: [] })
+    await h.update({ ...peer, tags: ['helmx:archived'] })
+    assert.deepEqual(h.header(), { related: [], completions: [] })
+  })
+})
+
+test('a matched dispatch shows only a current execution child and releases it on loss of the submission', async () => {
+  const live = item('Live')
+  const h = fixture([live], { dispatches: [request(live)] })
+  h.facts.set(new Map([[2, { ...quiet, hasError: true, targets: [
+    { conversationId: 2, reason: 'blocked', since: 55 },
+    { conversationId: 3, reason: 'question', askId: 'old', since: 45 },
+    { conversationId: 3, reason: 'error', since: 51 },
+  ] }]]))
+  await h.update(makeConversationSummary({ id: 3, parentConversationId: 2, status: 'error', lastError: 'Device unavailable' }))
+  await dom.withMountedRoot(h.view(), async () => {
+    assert.equal(h.row('Live').getAttribute('data-signal'), 'failed')
+    assert.match(h.row('Live').textContent!, /View reason.*Device unavailable/)
+    assert.deepEqual(h.relations()[0]?.work, ref('Live'))
+    await h.update({ ...worker, runSubmissionId: undefined })
+    assert.ok(!h.row('Live').hasAttribute('data-signal'))
+    assert.doesNotMatch(h.outlet.textContent!, /Testing layouts|Device unavailable/)
+  })
+})

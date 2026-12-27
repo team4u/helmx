@@ -437,7 +437,7 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
     assert.match(dialog.textContent!, /现在发布吗？.*Older/)
     assert.doesNotMatch(dialog.textContent!, /Found three cases|标为已读/)
-    assert.match(dialog.textContent!, /最近.*Audit/)
+    assert.match(dialog.textContent!, /空闲.*Audit/)
     assert.ok(host.querySelector('[aria-label="关联 · 整个项目 2"]'))
     const older = buttonByText(dialog, /Older/)
     await actClick(older)
@@ -453,7 +453,7 @@ test('a plugin-rendered completion keeps the host read actions without a second 
       client: { module: 'threads.tsx', export: 'Threads' } } }],
   })
   function Threads({ registerChanges, outlets }: ConversationThreadsSlotProps) {
-    useLayoutEffect(() => registerChanges?.([{ conversationId: 2, updatedAt: 1, signal: 'done', completionSeq: 9,
+    useLayoutEffect(() => registerChanges?.([{ conversationId: 2, updatedAt: 1, completionSeq: 9,
       work: { pluginId, trackingDoc: 'tasks', workId: 'build' } }]), [registerChanges])
     const outlet = outlets?.get(2)
     return outlet ? createPortal(<span>Build verified</span>, outlet) : null
@@ -471,6 +471,44 @@ test('a plugin-rendered completion keeps the host read actions without a second 
     assert.ok(buttonByText(card, 'View result'))
     await actClick(buttonByText(card, 'Mark read'))
     assert.deepEqual(patch.mock.calls, [[2, { unread: false, expectedStateSeq: 18 }]])
+  })
+})
+
+test('work-only peers keep native receipts and requests in scope, an exact external receipt never reveals sibling activity', async () => {
+  const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, completionSeq: 12 })
+  const remote = makeConversation(4, { title: 'External', status: 'done', unread: true, completionSeq: 9 })
+  const task = { pluginId, trackingDoc: 'tasks', workId: 'build' }
+  function Threads({ registerChanges }: ConversationThreadsSlotProps) {
+    useLayoutEffect(() => registerChanges?.([
+      { conversationId: 3, updatedAt: 1, work: task },
+      { conversationId: 4, updatedAt: 2, restricted: true, completionSeq: 9, work: { ...task, workId: 'external' } },
+    ]), [registerChanges])
+    return null
+  }
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  const store = makeTestStore({ conversations: [makeConversation(1, { profileId: 'coder' }), done, remote,
+    makeConversation(5, { parentConversationId: 4, status: 'working', doing: 'Hidden work' })],
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
+    uiContributions: [
+      { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
+      { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT, client: { module: 'threads.tsx', export: 'Threads' } } },
+    ], pluginDocs: { 'team/groups': directory },
+  })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    await waitForCondition(() => !!document.querySelector('[data-conversation-id="4"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    const card = (id: number) => mustQuery(dialog, `[data-conversation-id="${id}"]`)
+    assert.ok(!card(4).querySelector('.conv-activity-line'))
+    assert.ok(card(4).querySelector('.status-dot-done'))
+    assert.ok(card(3).querySelector('.overview-unread-mark-btn'))
+    assert.ok(buttonByText(dialog, 'Mark all read (2)'))
+    act(() => store.updateLive(s => ({ ...s, pendingAsks: [makeAsk({ conversationId: 3, id: 'native', title: 'Allow audit?' }),
+      makeAsk({ conversationId: 4, id: 'remote', title: 'Unrelated approval' })] })))
+    assert.ok(card(3).querySelector('[data-request-key="ask:native"]'))
+    assert.doesNotMatch(dialog.textContent!, /Hidden work|Unrelated approval/)
+    act(() => store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 4 ? { ...c, completionSeq: 10 } : c) })))
+    assert.ok(!card(4).querySelector('.overview-unread-mark-btn, .helmx-status-light'))
   })
 })
 

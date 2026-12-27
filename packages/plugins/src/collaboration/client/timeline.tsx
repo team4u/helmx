@@ -1,6 +1,6 @@
-import { useCallback, useSyncExternalStore } from 'react'
-import type { DraftScope, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
-import { asRecord, isPosInt as isConversationId, truncateText, usePluginClientHost, useConversationPreview, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import type { ConversationSummary, ConversationTrackingDoc, DraftScope, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
+import { asRecord, isPosInt as isConversationId, truncateText, useConversationAttention, usePluginClientHost, useConversationPreview, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, CopyButton, LoadingState, resolveLocalizedText, ScreenSection, Stack, TimelineDetailRow, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
@@ -10,6 +10,7 @@ import { useAttentionTarget } from './use-attention-target.ts'
 import { Changes, Evidence, WorkInfo, WorkLookup } from './work-detail.tsx'
 import { currentReport, phaseStatus, type WorkPage } from './work-model.ts'
 import { monitorsRequest } from './topic-model.ts'
+import { submissionOwners, workTarget } from './related-work.ts'
 import { decodeActionResult, deliveryLabel, questionLabel, reportSummary, useConversationLink, useRootSummary, useText } from './model.ts'
 
 const record = (value: unknown): Record<string, unknown> => asRecord(value) ?? {}
@@ -233,7 +234,18 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   const preview = useConversationPreview()
   const jump = useConversationLink()
   const worker = useRootTitle(target)
-  const model = useRootSummary(report ? undefined : target, summary => summary.model)
+  const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
+  const monitor = !report && members && (task.scope || task.independent) && !task.sourceScope && !task.targetScope
+    && members[source] === task.scope?.id && members[target] === task.scope?.id
+  const unique = useMemo(() => monitor && submissionOwners([
+    { workId: task.dispatchId, targetConversationId: target, submissionId: task.submissionId },
+  ], projection.data?.work), [monitor, target, task.dispatchId, task.submissionId, projection.data?.work])
+  const live = useRootSummary(monitor ? target : undefined, summary => {
+    if (!monitorsRequest(task, summary) || (!task.scope && summary.hasGroupMembership)) return
+    if (unique && unique(target, summary.runSubmissionId, task.dispatchId)) return summary
+  })
+  const facts = useConversationAttention(live?.id ?? null)
+  const selected = facts === null ? undefined : live
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? recipient : target
   const other = useRootTitle(peer !== target && peer && (peer !== source || !task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
@@ -252,9 +264,6 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
     onClick={() => { row.onClose(); preview(target, entry) }}>{t('View source', '查看原文')}</Button>
 
   const latest = task.status === 'result' || task.status === 'blocked' ? currentReport(task) : undefined
-  // A direct request can cross projects. Only independent peers or verified members share questions.
-  const monitor = !report && members && (task.scope || task.independent) && !task.turnEnded && task.submissionId
-    && (task.status === 'pending' || latest?.automaticAsk) && members[source] === task.scope?.id && members[target] === task.scope?.id
   const evidence = receipt ?? (latest && matches(task, latest) ? latest : undefined)
   const response = !report && evidence && !evidence.automaticAsk ? evidence : undefined
   const title = receipt ? [destination, deliveryLabel(receipt, t)].filter(Boolean).join(' · ') : name
@@ -263,7 +272,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
       {navigation && <Button size="sm" onClick={navigation.onClick}>{navigation.label}</Button>}
       {!evidence?.automaticAsk && sourceAction(evidence?.entryId)}
     </>}>
-      {model && <span className="text-muted">{t('Current conversation model', '目标会话当前模型')} · {model}</span>}
+      {selected?.model && <span className="text-muted">{t('Current conversation model', '目标会话当前模型')} · {selected.model}</span>}
       <ToolDetailText text={text} />
     </ToolDetailSection>
     <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} ready refresh={row.refresh} />
@@ -274,28 +283,26 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
     {evidence && <Evidence report={evidence} close={row.onClose} />}
     {!report && task.status === 'closed' && !task.phase && <ToolDetailText text={t('Request closed', '委托已结束')} />}
     {!report && task.status === 'pending' && task.turnEnded && (!task.phase || task.phase === 'active') && <ToolDetailText text={t('Turn ended · Awaiting report', '本轮结束 · 等待回报')} />}
-    {monitor && <RequestProgress task={task} open={open} />}
+    {selected && <RequestProgress task={task} worker={selected} targetFact={workTarget(facts, selected)} open={open} />}
   </>
 }
 
-function RequestProgress({ task, open }: { task: Task; open: (target: string, askId?: string) => void }) {
+function RequestProgress({ task, worker, targetFact, open }: {
+  task: Task; worker: ConversationSummary; targetFact: ReturnType<typeof workTarget>; open: (target: string, askId?: string) => void
+}) {
   const host = usePluginClientHost()
   const locale = usePluginLocale()
   const t = useText()
   const target = task.targetConversationId
-  const subscribe = useCallback((notify: () => void) => host.subscribeConversationSummary(target, notify), [host, target])
   const subscribeAsks = useCallback((notify: () => void) => host.subscribeConversationPendingAsks(target, notify), [host, target])
-  const readWorker = () => host.getConversationSummary(target)
-  const worker = useSyncExternalStore(subscribe, readWorker, readWorker)
   const read = () => {
-    if (!worker?.pendingAskCount || worker.runSubmissionId !== task.submissionId || worker.runStartedAt === undefined) return
+    if (!worker.pendingAskCount || worker.runStartedAt === undefined) return
     const start = worker.runStartedAt
     return host.getConversationPendingAsks(target).find(a => a.conversationId === target && a.status === 'pending'
       && a.kind === 'question' && a.ownerPluginId === 'core:ask_user' && a.createdAt >= start)
   }
   const ask = useSyncExternalStore(subscribeAsks, read, read)
-  const attention = useAttentionTarget(worker, task)
-  if (!worker || !monitorsRequest(task, worker) || attention === null) return null
+  const attention = useAttentionTarget(worker, targetFact, true)
   if (attention) {
     const { action, label, text } = attention
     return <ToolDetailSection title={label} actions={action &&

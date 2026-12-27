@@ -3,7 +3,7 @@ import { affectedConversations, compareSummaries, conversationIndex, lowerBound,
 import type { PluginActivityLike } from '../lib/live-state.js'
 import type { AttentionTreeAggregate } from './attention-model.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
-import { collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { unreadCompletion, collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 
 export interface AttentionTreeInput {
@@ -52,7 +52,7 @@ const perRoot = new WeakMap<ConversationSummary, {
   tree: AttentionTreeAggregate
   activity: (ConversationBackgroundActivity | undefined)[]
 }>()
-function aggregate(root: ConversationSummary, members: readonly ConversationSummary[], background: ConversationBackgroundIndex): AttentionTreeAggregate {
+export function aggregateAttentionTree(root: ConversationSummary, members: readonly ConversationSummary[], background: ConversationBackgroundIndex): AttentionTreeAggregate {
   const prior = perRoot.get(root)
   if (prior && prior.tree.members.length === members.length && members.every((c, i) =>
     c === prior.tree.members[i] && sameActivity(prior.activity[i], background.get(c.id)))) return prior.tree
@@ -60,12 +60,25 @@ function aggregate(root: ConversationSummary, members: readonly ConversationSumm
   const hidden = (c: ConversationSummary) => c.status === 'working' && !isVisibleRun(c) && !c.pendingAskCount && !background.get(c.id)?.active
   const visible = members.some(hidden) ? members.filter(c => !hidden(c)) : members
   const facts = summarizeConversationActivity(root, visible, id => background.get(id)?.active === true)
+  // Foreground wins over background. Stable IDs avoid changing the live source on sibling tool events.
+  let activeSource: ConversationSummary | undefined
+  let best = 0
+  for (const member of visible) {
+    if (member.pendingAskCount) continue
+    const activity = isVisibleRun(member) ? 2 : background.get(member.id)?.active ? 1 : 0
+    if (!activity) continue
+    const rank = activity * 2 + Number(member === root)
+    if (rank > best || rank === best && member.id > activeSource!.id) {
+      activeSource = member
+      best = rank
+    }
+  }
   const standing = resolveStandingStatusIndicator(members.length === 1 ? members : [...members].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id), background)!
   const tree: AttentionTreeAggregate = {
-    root, members, ...facts, ...standing,
+    root, members, ...facts, ...standing, activeSource,
     bucket: facts.hasError || facts.hasWaiting ? 'needs_attention'
       : facts.hasMachineActive ? 'running'
-        : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread ? 'unread_done' : null,
+        : root.ownedBy !== 'helmx' && unreadCompletion(root) ? 'unread_done' : null,
   }
   const immutable = isPublishedBackgroundIndex(background)
   const activity = members.map(c => {
@@ -92,7 +105,7 @@ function regroup(input: AttentionTreeInput, trees: TreeList, change: SummaryChan
   if (change.before) ids.add(change.before.id)
   const next = trees.filter(tree => !ids.has(tree.root.id))
   for (const [root, members] of groupVisibleTrees(input, false, affected)) {
-    if (members) next.push(aggregate(root, members, input.background))
+    if (members) next.push(aggregateAttentionTree(root, members, input.background))
   }
   return next.sort((a, b) => byCreation(a.root, b.root))
 }
@@ -133,7 +146,7 @@ function patchTrees(input: AttentionTreeInput, previous: Snapshot, update?: Conv
       ordered.splice(lowerBound(ordered, update, compareSummaries), 0, update)
       members = ordered
     }
-    const tree = aggregate(root, members, background)
+    const tree = aggregateAttentionTree(root, members, background)
     if (tree !== old) (next ??= trees.slice())[at] = tree
   }
   return next ?? trees
@@ -163,7 +176,7 @@ export function collectAttentionTrees(input: AttentionTreeInput): TreeList {
   if (!trees) {
     const out: AttentionTreeAggregate[] = []
     for (const [root, members] of groupVisibleTrees(input, false)) {
-      if (members) out.push(aggregate(root, members, background))
+      if (members) out.push(aggregateAttentionTree(root, members, background))
     }
     trees = out.sort((a, b) => byCreation(a.root, b.root))
     if (includeRoot) return trees

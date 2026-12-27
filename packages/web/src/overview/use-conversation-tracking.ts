@@ -37,9 +37,14 @@ export function useConversationTracking(directories: readonly ConversationDirect
   }, [authenticated, sources, docs, ensurePluginDoc])
   const followUps = useMemo(() => readFollowUps(docs, directories, scope), [docs, directories, scope])
   return useMemo(() => {
+    const failures = new Set<number>()
     const workLabels = new Map<number, string>()
-    const attention = workAttention(followUps.attention, docs, directories, byId, scope, (id, work) => workLabels.set(id, work.requiresUser ? work.summary || attentionLabel : phases.review!))
-    return { tracking: followUps.tracking, attention, workLabels, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
+    const attention = workAttention(followUps.attention, docs, directories, byId, scope, (id, work) => {
+      if (work.executionFailed) failures.add(id)
+      else if (failures.has(id)) return
+      workLabels.set(id, work.requiresUser || work.executionFailed ? work.summary || attentionLabel : phases.review!)
+    })
+    return { tracking: followUps.tracking, attention, failures, workLabels, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
   }, [docs, directories, scope, followUps, byId, phases, attentionLabel, sources])
 }
 
@@ -78,7 +83,7 @@ function workAttention(initial: Set<number>, docs: Docs, directories: readonly C
       if (work.ask || !byId.has(id) || doc.byConversation[id] === 'resolved') continue
       const target = work.scope ?? work.targetScope
       if (scope && (target?.id !== scope.group?.id || (target && target.pluginId !== scope.directory.pluginId))) continue
-      if (needsWorkAttention(work)) {
+      if (work.executionFailed || needsWorkAttention(work)) {
         attention.add(id)
         label?.(id, work)
       } else if (phase === 'review' && !attention.has(id)) label?.(id, work)

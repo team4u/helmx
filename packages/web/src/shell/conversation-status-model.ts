@@ -4,6 +4,9 @@ import { isProfileOwnerActive, isSkillOwnerActive } from '@helmx/protocol/browse
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 
+export const unreadCompletion = (conv: ConversationSummary, viewed?: ReadonlySet<number>) =>
+  conv.status === 'done' && conv.unread && !viewed?.has(conv.id)
+
 export const isVisibleRun = (conv: Pick<ConversationSummary, 'status'>) => conv.status === 'working' && !isQuiet(conv)
 
 export interface ConversationBackgroundActivity {

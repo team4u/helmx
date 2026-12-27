@@ -59,6 +59,16 @@ export interface ConversationTreeItemModel {
   status: ConversationStatusIndication
 }
 
+export function conversationCardStatus(card: Pick<OverviewCard, 'root' | 'trackedFailure' | 'trackedAttention' | 'backgroundActive' | 'backgroundSummary'>,
+  viewedConversationIds: ReadonlySet<number>) {
+  return resolveConversationStatusIndication({
+    conv: card.root,
+    aggregate: card.trackedFailure ? { errorCount: 1 } : card.trackedAttention ? { needsAttention: true } : undefined,
+    background: { active: card.backgroundActive, summary: card.backgroundSummary },
+    viewedConversationIds,
+  })
+}
+
 export const buildConversationTreeItemModel = (
   card: OverviewCard,
   viewedConversationIds: ReadonlySet<number>,
@@ -71,12 +81,7 @@ export const buildConversationTreeItemModel = (
   waitingSince: resolveOverviewCardWaitingSince(card),
   runningSince: resolveOverviewCardRunStartedAt(card),
   selectable: isConversationBulkSelectable(card.root),
-  status: resolveConversationStatusIndication({
-    conv: card.root,
-    aggregate: card.trackedAttention ? { needsAttention: true } : undefined,
-    background: { active: card.backgroundActive, summary: card.backgroundSummary },
-    viewedConversationIds,
-  }),
+  status: conversationCardStatus(card, viewedConversationIds),
 })
 
 export interface ConversationDescendantModel {

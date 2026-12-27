@@ -1,14 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import type { ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
-import { PluginQueryState, useConversationAttention, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
+import { isConversationArchived, PluginQueryState, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useText } from './model.ts'
-import { branches, matchesAnchor, workBranches, type Branch, type Directory, type Membership, type DiscussionTopic, type Requests } from './topic-model.ts'
-import { branchKey, classify } from './topic-order.ts'
+import { branches, matchesAnchor, topicKey, workBranches, type Branch, type Directory, type Membership, type DiscussionTopic, type Requests } from './topic-model.ts'
+import { relatedRows } from './related-work.ts'
+import { pendingAsk } from './use-attention-target.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
 import { WorkWarning } from './work-detail.tsx'
@@ -54,8 +55,12 @@ function HeaderAnchors({ items, register, topics, registerRelated, id }: {
   id: number; items: Branch<DiscussionTopic>[]; topics: Branch[]; registerRelated: Props['registerRelated']; register: Props['registerAnchors']
 }) {
   const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
-  const ids = JSON.stringify(topics.filter(b => !b.project).map(b => b.peer.id).sort((a, b) => a - b))
-  const completions = JSON.stringify(projection.data?.completions?.[id] ?? [])
+  const host = usePluginClientHost()
+  const ids = JSON.stringify([...new Set(topics.filter(b => !b.restricted).map(b => b.peer.id))].sort((a, b) => a - b))
+  const completions = JSON.stringify(projection.data?.completions?.[id]?.filter(([target, seq]) => {
+    const worker = host.getConversationSummary(target)
+    return worker?.unread && worker.completionSeq === seq && seq > 0 && !isConversationArchived(worker)
+  }) ?? [])
   useEffect(() => registerRelated?.(JSON.parse(ids), JSON.parse(completions)), [registerRelated, ids, completions])
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
@@ -80,7 +85,7 @@ function Topics(props: Context) {
   const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
   const topics = branches(related, id, members, host.getConversationSummary)
   const cards = topics.filter(b => !b.incoming)
-  const editor = { ready: query.ready, refresh: query.retry, monitorRequests: false, workReady: false, refreshWork: query.retry }
+  const editor = { ready: query.ready, refresh: query.retry, workReady: false, refreshWork: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   if (mode === 'header') {
     const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
@@ -97,9 +102,27 @@ function Topics(props: Context) {
   </>
 }
 
-type WithEditor = Context & { editor: { workReady: boolean; refreshWork: () => void; ready: boolean; monitorRequests: boolean; refresh: () => void } }
+type WithEditor = Context & { editor: { workReady: boolean; refreshWork: () => void; ready: boolean; refresh: () => void } }
 
 type RelatedProps = WithEditor & { topics: Branch<DiscussionTopic>[]; read: ReturnType<typeof useSharedQuery> }
+
+// A pending request may resolve before the next ledger revision arrives.
+function useRegisteredChanges(rows: ReturnType<typeof relatedRows>, register: Props['registerChanges']) {
+  const host = usePluginClientHost()
+  const ids = JSON.stringify([...new Set(rows.flatMap(({ change }) => change.work?.ask?.conversationId ?? []))])
+  const subscribe = useCallback((notify: () => void) => {
+    const release = (JSON.parse(ids) as number[]).map(id => host.subscribeConversationPendingAsks(id, notify))
+    return () => release.forEach(off => off())
+  }, [host, ids])
+  const read = () => JSON.stringify(rows.map(({ change }): ConversationRelation => {
+    const { work } = change
+    if (!work?.ask || pendingAsk(host, work.ask.conversationId, work.ask.askId)) return change
+    const { ask: _resolved, ...remaining } = work
+    return { ...change, work: remaining }
+  }))
+  const signature = useSyncExternalStore(subscribe, read, read)
+  useLayoutEffect(() => register?.(JSON.parse(signature)), [signature, register])
+}
 
 function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { conversation, revision, members } = props
@@ -109,36 +132,30 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === conversation.id) ?? [], conversation.id, members, host.getConversationSummary)
   const query = useSharedQuery<WorkPage>('work', { conversationId: conversation.id, includeClosed: true, limit }, revision)
   const work = workBranches(query.data?.items ?? [], outgoing, conversation, members, host.getConversationSummary)
-  const attention = useConversationAttention()
+  const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
   const { pluginId } = usePluginContext()
   const ready = read.ready && requests.ready && query.ready
-  const rows = [...topics, ...work].map(branch => classify(branch, attention, conversation))
+  const rows = relatedRows(topics, work, conversation, pluginId, ready, host.getConversationSummary, projection.data?.work)
   const { registerChanges, outlets, onNavigate, representedAsks } = props
   const counts = new Map<number, number>()
   for (const { branch: { peer } } of rows) counts.set(peer.id, (counts.get(peer.id) ?? 0) + 1)
-  // Re-register only when relation metadata changes, never on outlet mounts or token updates.
-  const signature = JSON.stringify(rows.map(({ branch, tracking, time, signal }) => ({
-    conversationId: branch.peer.id, tracking, signal, updatedAt: time,
-    source: branch.incoming && branch.peer.id !== conversation.id && branch.peer.id === branch.relation.sourceConversationId || undefined,
-    work: branch.work && { pluginId, trackingDoc: 'tracking-index', workId: branch.work.workId },
-    completionSeq: signal === 'done' && branch.work ? branch.work.completionSeq : undefined,
-  })))
-  useLayoutEffect(() => registerChanges?.(JSON.parse(signature)), [signature, registerChanges])
-  const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); requests.retry() } }
+  useRegisteredChanges(rows, registerChanges)
+  const editor = { ...props.editor, workReady: ready, refreshWork() { query.retry(); requests.retry() } }
   return <>
     {requests.error && <PluginQueryState query={requests} />}
     {query.error && <PluginQueryState query={query} />}
     {!query.data && !query.error && <LoadingState label={t('Loading…', '加载中…')} />}
     {query.data && <WorkWarning unavailable={query.data.unavailable} />}
-    {rows.map(({ key, branch, signal }) => <BranchCard key={key} {...branch} {...editor} mobile={props.mobile}
-      change={{ outlet: outlets?.get(branch.peer.id), signal, shared: counts.get(branch.peer.id)! > 1, representedAsks, onNavigate }} conversation={conversation} revision={revision} />)}
+    {rows.map(({ key, branch, change, live }) => <BranchCard key={key} {...branch} {...editor} mobile={props.mobile}
+      change={{ outlet: outlets?.get(branch.peer.id), live, ask: change.work?.ask, completionSeq: change.completionSeq,
+        shared: counts.get(branch.peer.id)! > 1, representedAsks, onNavigate }} conversation={conversation} revision={revision} />)}
   </>
 }
 
-function Cards({ items, conversation, revision, editor, mobile }: WithEditor & { items: Branch[] }) {
+function Cards({ items, conversation, revision, editor, mobile }: WithEditor & { items: Branch<DiscussionTopic>[] }) {
   if (!items.length) return null
   return <div className="collab-inline">
-    {items.map(branch => <BranchCard key={branchKey(branch)}
+    {items.map(branch => <BranchCard key={topicKey(branch.relation)}
       {...branch} {...editor} mobile={mobile} conversation={conversation} revision={revision} />)}
   </div>
 }
