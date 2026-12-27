@@ -51,9 +51,6 @@ export function useUnreadSync({
 
   const clearVisibleConversationUnread = useCallback(
     function clearUnread(id: number, candidate?: ConversationSummary): void {
-      const primary = store.getPrimaryTarget()
-      if (primary.kind === 'conversation' && primary.view === 'map' && primary.conversationId === id
-          && modalConversationId(store.getActiveModal()) !== id) return
       const summary = candidate ?? store.getConversationSummary(id)
       if (!summary) return
       const clearedSeq = unreadClearedSeq.current.get(id)
