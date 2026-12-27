@@ -125,7 +125,7 @@ function editingWorkspace(t: TestContext, action: (id: string, input: Record<str
     store.syncSelection()
   }
   select(path)
-  return { store, key, note, select, opened, current: () => store.getSnapshot().document! }
+  return { store, key, note, select, opened, host, current: () => store.getSnapshot().document! }
 }
 
 test('closing after undo during a save writes the restored content against the acknowledged revision', async t => {
@@ -284,3 +284,49 @@ test('a synchronous save listener joins the registered document write', async t 
   await joined
   assert.deepEqual(saved, ['v1'])
 })
+
+for (const mode of ['reader', 'editing', 'started-during-rename']) {
+  test(`rename hands off to an existing tab without losing either draft (${mode})`, async t => {
+    const move = deferred<unknown>()
+    const saves: unknown[] = []
+    let renames = 0
+    const { store, key, note, current, opened, host } = editingWorkspace(t, async (id, input) => {
+      if (id === 'rename') { renames++; return move.promise }
+      if (id === 'save') saves.push([input.path, input.content])
+      return { ...note, title: 'two', path: input.path, content: input.content ?? note.content, sha256: id === 'save' ? 'v2' : 'v1' }
+    })
+    const path = 'docs/two.md'
+    const target = new NotesWorkspaceStore(host(path))
+    t.onTestFinished(() => target.dispose())
+    target.markMounted()
+    const targetKey = makeNoteTabKey('work', path)
+    const moved = { ...note, path, title: 'two' }
+    seedNotesDocument(targetKey, { note: { ...moved, content: 'stale' } })
+    target.syncSelection()
+    function editTarget() {
+      target.startEdit(targetKey)
+      target.setDraftContent(targetKey, 'independent')
+    }
+    if (mode === 'editing') editTarget()
+    store.setDraftTitle(key, 'two')
+    const renaming = store.commitTitleRename(key)
+    store.setDraftContent(key, 'latest body')
+    if (mode === 'started-during-rename') editTarget()
+    move.resolve(moved)
+    await renaming
+    if (mode !== 'reader') {
+      assert.equal(renames, mode === 'editing' ? 0 : 1)
+      assert.deepEqual(opened, [])
+      assert.equal(current().draftContent, 'latest body')
+      assert.equal(target.getSnapshot().document?.draftContent, 'independent')
+      return
+    }
+    assert.equal(opened.length, 1)
+    store.dispose()
+    target.syncSelection()
+    const received = target.getSnapshot().document!
+    assert.deepEqual([received.editing, received.draftContent, received.draftTitle], [true, 'latest body', 'two'])
+    await vi.advanceTimersByTimeAsync(10)
+    assert.deepEqual(saves, [[path, 'latest body']])
+  })
+}

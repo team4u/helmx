@@ -252,3 +252,5 @@ export const notesConfirmDeleteFolderBody = (folderPath: string, noteCount: numb
 }
 export const notesFolderRenameDirtyBlockedError = (locale: HelmxLocale): string =>
   loc(locale, 'Could not save unsaved edits inside this folder before renaming. Resolve save conflicts first.', '重命名前无法保存该目录内未保存的编辑内容，请先处理保存冲突。')
+export const notesDestinationEditing = (locale: HelmxLocale): string =>
+  loc(locale, 'The destination is being edited in another tab. Finish editing there first.', '另一标签页正在编辑目标笔记，请先完成那里的编辑。')

@@ -53,6 +53,7 @@ import {
   notesDeletedNotice,
   notesFolderCreatedNotice,
   notesFolderDeletedNotice,
+  notesDestinationEditing,
   notesFolderRenameDirtyBlockedError,
   notesFolderRenamedNotice,
   notesGitInitializedNotice,
@@ -318,9 +319,10 @@ export class NotesWorkspaceStore {
     }
     // Done may save to the renamed file before replacing the host tab.
     if (key === this.document?.replaceFrom) return
-    const seed = takeNotesDocumentSeed(key)
     const current = this.getSession(key)
-    if (current) {
+    // An in-place rebind already owns its edits. A different reader must take over the entire session.
+    const seed = takeNotesDocumentSeed(key, !current?.editing || !!current.resources.replaceFrom)
+    if (current && (current.editing || !seed?.editing || current.resources.replaceFrom)) {
       current.resources.replaceFrom = undefined
       if (seed && !seed.editing && !current.editing) {
         current.resources.readSeq++
@@ -843,9 +845,21 @@ export class NotesWorkspaceStore {
     if (!next.completing) this.replaceHostTab(next)
   }
 
+  private destinationEditing(key: string): boolean {
+    for (const store of openNotesStores) {
+      if (store !== this && store.getSession(key)?.editing) return true
+    }
+    return false
+  }
+
   private replaceHostTab(session: OpenDocument, viewport?: NoteViewportSnapshot | null): boolean {
     const origin = session.resources.replaceFrom
     if (!origin || origin === session.key) return false
+    // The destination may have entered edit mode while the rename was on disk. Keep the source frame alive.
+    if (this.destinationEditing(session.key)) {
+      this.host.ctx.notify(notesDestinationEditing(this.host.locale), 'error')
+      return false
+    }
     if (session.note) {
       // Both stages normally rebind the frame. A replaced frame can also mount cold.
       const { note, editing, draftContent, draftTitle, titleError, saveError, saveConflict, initialEditFocus } = session
@@ -877,6 +891,8 @@ export class NotesWorkspaceStore {
   }
 
   private async renameNote(vaultId: string, path: string, target: { title: string } | { newPath: string }): Promise<NoteRenameResult> {
+    const destination = 'newPath' in target ? target.newPath : `${path.slice(0, path.lastIndexOf('/') + 1)}${target.title}.md`
+    if (this.destinationEditing(makeNoteTabKey(vaultId, destination))) throw new Error(notesDestinationEditing(this.host.locale))
     const result = await this.changeTree('rename', { ...vaultActionParam(vaultId), path, ...target })
     if (typeof result?.path !== 'string' || !result.path.trim()) throw new Error('Rename returned an invalid note path')
     return { ...result, title: result.title || getNoteBasenameTitle(result.path) }
@@ -1201,6 +1217,9 @@ export class NotesWorkspaceStore {
     const newNorm = normalizeFolderParam(newFolderPath)
     const prefix = `${oldNorm}/`
     const affected = this.state.document?.vaultId === targetVaultId && this.state.document.path.startsWith(prefix) ? this.state.document : undefined
+    if (affected && this.destinationEditing(makeNoteTabKey(targetVaultId, newNorm + affected.path.slice(oldNorm.length)))) {
+      throw new Error(notesDestinationEditing(this.host.locale))
+    }
     const res = await this.moveDocument(affected,
       () => this.changeTree('rename_folder', { ...vaultActionParam(targetVaultId), path: oldNorm, newPath: newNorm }),
       (session, result) => {

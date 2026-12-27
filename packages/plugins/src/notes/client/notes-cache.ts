@@ -158,12 +158,14 @@ export function clearNotesVaultIndexOfflineState(vaultId: string): void {
 }
 
 export function seedNotesDocument(key: string, seed: DocumentSeed): void {
+  if (!seed.editing && store.pendingSeedByTabKey.get(key)?.editing) return
   store.pendingSeedByTabKey.set(key, seed)
 }
 
-export function takeNotesDocumentSeed(key: string): DocumentSeed | undefined {
+export function takeNotesDocumentSeed(key: string, acceptEdit = true): DocumentSeed | undefined {
   const { pendingSeedByTabKey } = store
   const seed = pendingSeedByTabKey.get(key)
+  if (seed?.editing && !acceptEdit) return
   pendingSeedByTabKey.delete(key)
   return seed
 }
