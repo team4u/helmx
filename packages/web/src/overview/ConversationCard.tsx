@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react'
-import { TriageCard } from '@helmx/ui'
+import { Button, ScreenSection, StatusLight, TriageCard, type StatusLightTone } from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import type { OverviewCardBucket } from './overview-model.js'
 
@@ -18,4 +19,45 @@ export function ConversationCard({ conversationId, bucket, ...props }: Component
 
 export function ConversationLiveSummary({ conversationId }: { conversationId: number }) {
   return <ConversationActivityLine conversationId={conversationId} status="working" className="overview-card-sub-summary" />
+}
+
+const sectionTone: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
+  needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
+}
+
+export function ConversationSection({ bucket, leading, className, ...props }: ComponentProps<typeof ScreenSection> & {
+  bucket?: OverviewCardBucket
+}) {
+  return <ScreenSection collapsible rule
+    className={`overview-section${bucket ? ` overview-section-bucket overview-section-${bucket}` : ''}${className ? ` ${className}` : ''}`}
+    leading={bucket && bucket !== 'archived' ? <StatusLight tone={sectionTone[bucket]} size="sm" decorative /> : leading}
+    {...props} />
+}
+
+interface ReadAction {
+  pending: boolean
+  disabled?: boolean
+  onMark: () => void
+}
+
+export function MarkAllReadButton({ count, pending, disabled, onMark }: ReadAction & { count: number }) {
+  const { t } = useWebLocale()
+  return <Button variant="secondary" size="xs" icon="check" pending={pending} disabled={disabled} className="overview-mark-all-read-btn" onClick={onMark}>
+    {t('shell.overview.markAllRead', { count })}
+  </Button>
+}
+
+export function ConversationReadActions({ onJump, hasResult, pending, disabled, onMark }: ReadAction & {
+  onJump?: () => void
+  hasResult?: boolean
+}) {
+  const { t } = useWebLocale()
+  return <div className="overview-card-inline-actions overview-card-unread-actions" onClick={e => e.stopPropagation()}>
+    {onJump && <Button variant="secondary" size="xs" icon="arrow-up-right" className="overview-unread-jump-btn" onClick={onJump}>
+      {t(hasResult ? 'shell.overview.viewFinalResult' : 'shell.overview.openLatestUpdate')}
+    </Button>}
+    <Button variant="ghost" size="xs" icon="check" pending={pending} disabled={disabled} className="overview-unread-mark-btn" onClick={onMark}>
+      {t('shell.overview.markRead')}
+    </Button>
+  </div>
 }

@@ -384,7 +384,7 @@ function Related({ mobile = false, onNavigate, representedAsks }: Pick<Conversat
   const { relations, outlets, registerChanges, attach } = useRelationOutlets()
   return <>
     <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} />
-    <ChangesList items={[]} relations={relations} actions={{ attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
+    <ChangesList items={[]} relations={relations} actions={{ read: { pending: undefined, error: '', async mark() {} }, attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
   </>
 }
 function relatedView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false, onNavigate?: () => void) {
@@ -403,7 +403,7 @@ const rowFor = (container: Element, text: string) => {
   assert.ok(row, `Missing row ${text}: ${container.textContent}`)
   return row
 }
-const sections = (container: Element) => Array.from(container.querySelectorAll('[data-section] h3'), el => el.textContent?.replaceAll(' ', ''))
+const sections = (container: Element) => Array.from(container.querySelectorAll('[data-section] .screen-section-toggle'), el => el.textContent?.replaceAll(' ', ''))
 const openFiles = async (row: Element, label = '产物') => {
   await actClick(row.querySelector('button'))
   await actClick(buttonByText(dialog(), label))
@@ -422,7 +422,7 @@ test('read completion moves to history without closing the conversation', async 
     assert.equal(row.querySelectorAll('button').length, 2)
     assert.match(row.textContent!, /查看结果.*Ready/)
     assert.doesNotMatch(row.textContent!, /已完成|未读/)
-    assert.equal(container.querySelectorAll('.helmx-status-light').length, 1)
+    assert.equal(container.querySelectorAll('.overview-card .helmx-status-light').length, 1)
     assert.ok(!row.querySelector('.helmx-status-light'))
     assert.doesNotMatch(container.textContent!, /已送达|来源 #1|负责人 #1/)
     assert.equal(tone(row), 'done')
@@ -437,7 +437,7 @@ test('read completion moves to history without closing the conversation', async 
     assert.equal(tone(rowFor(container, 'Ready')), undefined)
     assert.doesNotMatch(rowFor(container, 'Ready').textContent!, /已完成|未读/)
     assert.equal(stateOf(rowFor(container, 'Ready')), '已完成')
-    assert.ok(!container.querySelector('.helmx-status-light'))
+    assert.ok(!container.querySelector('.overview-card .helmx-status-light'))
   })
 })
 
@@ -512,7 +512,7 @@ test('unread belongs to the matching completion, even when another submission us
   await h.withMount(relatedView(new Map([[4, { ...quiet, hasUnread: true }]])), async ({ container }) => {
     assert.equal(tone(rowFor(container, '[1]')), 'done')
     const checkUnread = (unread: number, read: number) => {
-      assert.equal(container.querySelectorAll('.helmx-status-light').length, 1)
+      assert.equal(container.querySelectorAll('.overview-card .helmx-status-light').length, 1)
       assert.match(rowFor(container, `[${unread}]`).textContent!, /未读/)
       assert.doesNotMatch(rowFor(container, `[${read}]`).textContent!, /未读/)
       assert.match(stateOf(rowFor(container, `[${unread}]`)), /未读完成/)
@@ -820,7 +820,7 @@ test('a blocker replaces the request text while a delivery failure and the full 
   await h.withMount(relatedView(new Map([[2, quiet]])), async ({ container }) => {
     assert.match(container.textContent!, /待负责人排障.*查看原因.*No build slot/)
     assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad|回报未送达/)
-    assert.ok(!container.querySelector('.helmx-status-light'))
+    assert.ok(!container.querySelector('.overview-card .helmx-status-light'))
     await actClick(buttonByText(container, '查看原因'))
     assert.match(dialog().textContent!, /受阻原因.*No build slot.*负责人 #1.*Recipient offline.*Original task/)
   })
@@ -1028,7 +1028,7 @@ test('the changes panel distinguishes open work from a matching execution and hi
     assert.deepEqual(sections(container), ['Running1'])
     assert.doesNotMatch(card(), /Working|In progress/)
     assert.equal(stateOf(rows(container)[0]!), 'Working')
-    assert.equal(container.querySelectorAll('.helmx-status-light').length, 1)
+    assert.equal(container.querySelectorAll('.overview-card .helmx-status-light').length, 1)
     h.state.tasks = [{ ...task, phase: 'waiting' }]
     await h.revise()
     assert.deepEqual(sections(container), ['Following1'])

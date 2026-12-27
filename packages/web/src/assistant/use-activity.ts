@@ -6,7 +6,7 @@ import type { ConversationActivity } from '../overview/use-conversation-activity
 import { conversationScopeKey } from '../overview/conversation-groups.js'
 import { markConversationsRead } from '../overview/overview-actions-model.js'
 import { useConversationScopeCheck } from '../overview/use-conversation-grouping.js'
-import { collectChanges } from './activity-model.js'
+import { collectChanges, type ActivityItem } from './activity-model.js'
 
 const MAX_SEEN_RUNS = 512
 const parseSeen = (value: unknown): string[] => Array.isArray(value) ? value.filter((key): key is string =>
@@ -43,23 +43,24 @@ export function useActivity(activity: ConversationActivity, related?: ReadonlySe
 
 export type Activity = ReturnType<typeof useActivity>
 
-export function useMarkRead({ items, scope, setKeys }: Activity) {
+export function useMarkRead({ scope, setKeys }: Activity) {
   const { t } = useWebLocale()
-  const [pending, setPending] = useState(false)
+  const [pending, setPending] = useState<string | number>()
   const [error, setError] = useState('')
   const project = scope?.project
   const check = useConversationScopeCheck(project && conversationScopeKey(project.directory, project.group?.id))
-  const done = items.filter(item => item.kind === 'done').map(item => item.source)
-  const runs = items.flatMap(item => !item.seen && item.progressKey ? [item.progressKey] : [])
-  async function mark() {
-    if (pending) return
-    setPending(true)
+  async function mark(id: string | number, items: readonly ActivityItem[]) {
+    if (pending !== undefined) return
+    setPending(id)
     setError('')
     try {
-      if (runs.length) setKeys(prev => rememberRuns(prev, runs))
+      const done = items.filter(item => item.kind === 'done').map(item => item.source)
       const outcome = await markConversationsRead(done, check)
+      const failed = new Set(outcome.failedIds)
+      const keys = items.flatMap(item => item.progressKey && (item.kind !== 'done' || !failed.has(item.source.id)) ? [item.progressKey] : [])
+      if (keys.length) setKeys(prev => rememberRuns(prev, keys))
       if (outcome.rejected) setError(outcome.firstError || t('shell.overview.markReadFailedTitle'))
-    } finally { setPending(false) }
+    } finally { setPending(undefined) }
   }
-  return { pending, error, mark, available: !!(done.length || runs.length) }
+  return { pending, error, mark }
 }
