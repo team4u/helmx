@@ -10,7 +10,7 @@
 import './hub-widgets.css'
 
 export { NotesLibraryScreen, type NotesLibraryScreenProps } from './screen.tsx'
-export { NoteReferencePreview, type NoteReferencePreviewProps } from './NoteReferencePreview.tsx'
+export { NoteReferencePreview } from './NoteReferencePreview.tsx'
 export {
   ComposerCaptureMenuItem,
   type CaptureConversationResult,

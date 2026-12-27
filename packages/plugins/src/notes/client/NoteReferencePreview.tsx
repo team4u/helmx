@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
-import type { ContextReference } from '@helmx/protocol/browser'
+import type { ContextReference, ReferencePreviewSlotProps } from '@helmx/protocol/browser'
 import { parseNavigationTarget, usePluginContext, usePluginQuery, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, LoadingState, PaneToolbar, Stack } from '@helmx/ui'
 import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, NOTES_SCREEN_ID, noteLineAnchor, validateNoteRevision } from '../navigation.js'
@@ -8,12 +8,6 @@ import { downloadVaultAsset, resolveRelativeAssetPath, VaultAssetBlobCache } fro
 import { NOTES_COPY, notesAssetDownloadFailed } from './copy.ts'
 import { buildClientNoteDeepLinkTarget, parseNoteLineAnchor, parsePersistedVaultId, resolveNoteLink, vaultActionParam, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { NoteMarkdownView } from './NoteMarkdownView.tsx'
-
-export interface NoteReferencePreviewProps {
-  reference: ContextReference
-  onClose: () => void
-  onOpenInWorkbench?: () => void
-}
 
 function readReferenceLocation(reference: ContextReference) {
   if (reference.provider !== NOTES_PLUGIN_ID) return null
@@ -36,7 +30,7 @@ function readReferenceLocation(reference: ContextReference) {
   return { vaultId, relPath, range, revision }
 }
 
-export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: NoteReferencePreviewProps): ReactNode {
+export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: ReferencePreviewSlotProps): ReactNode {
   const { fetchRoute, locale, notify, openScreen } = usePluginContext()
   const t = usePluginTranslator()
   const location = readReferenceLocation(reference)
@@ -87,10 +81,7 @@ export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: 
       <Button size="sm" icon="arrow-up-right" aria-label={openLabel} title={openLabel} onClick={() => openNote({
         vaultId, relPath, ...(!stale && range && { anchor: noteLineAnchor(range.line, range.endLine), revision: note.sha256 }),
       })}><span className="pane-action-label">{openLabel}</span></Button>
-      {onOpenInWorkbench ? <Button size="sm" icon="columns" aria-label={workbenchLabel} title={workbenchLabel} onClick={() => {
-        onClose()
-        onOpenInWorkbench()
-      }}><span className="pane-action-label">{workbenchLabel}</span></Button> : null}
+      {onOpenInWorkbench ? <Button size="sm" icon="columns" aria-label={workbenchLabel} title={workbenchLabel} onClick={onOpenInWorkbench}><span className="pane-action-label">{workbenchLabel}</span></Button> : null}
     </>} />
     {stale ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout>
       : note.content.trim() ? <NoteMarkdownView key={`${reference.id}:${note.sha256}`} text={note.content} onLinkClick={onLinkClick} resolveImage={async (src, signal) => {

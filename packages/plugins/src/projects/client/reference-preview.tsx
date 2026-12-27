@@ -1,4 +1,4 @@
-import type { ContextReference, OpenScreenOptions } from '@helmx/protocol/browser'
+import type { OpenScreenOptions, ReferencePreviewSlotProps } from '@helmx/protocol/browser'
 import { parseNavigationTarget, useConversationLink, usePluginDocState } from '@helmx/plugin-client'
 import { Button, Callout, KvGrid, PaneToolbar, Stack } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
@@ -11,15 +11,9 @@ import {
 } from './project-model.ts'
 import { ProjectResourceLinks } from './resources.tsx'
 
-type ProjectReferencePreviewProps = {
-  reference: ContextReference
-  onClose: () => void
-  onOpenInWorkbench?: () => void
-}
-
 const pinned: OpenScreenOptions = { tabMode: 'pinned' }
 
-export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench }: ProjectReferencePreviewProps) {
+export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench }: ReferencePreviewSlotProps) {
   const t = useText()
   const directory = usePluginDocState<ProjectDirectory>('directory')
   const revision = directory.data?.revision
@@ -44,7 +38,7 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
         <Button size="sm" variant="ghost" icon="list" onClick={() => open(projectConversationsTarget(project.id))}>
           {t('View all conversations', '查看全部会话')}
         </Button>
-        {canOpenInWorkbench && <Button size="sm" variant="ghost" icon="panel-right" onClick={() => { onClose(); onOpenInWorkbench() }}>
+        {canOpenInWorkbench && <Button size="sm" variant="ghost" icon="panel-right" onClick={onOpenInWorkbench}>
           {t('Open in workbench', '在工作台打开')}
         </Button>}
         <Button size="sm" variant="primary" icon="arrow-up-right" onClick={() => open(projectHomeTarget(project.id))}>
