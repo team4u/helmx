@@ -2,7 +2,7 @@
  * Shared composer shell (.composer-shell / .composer-box / chips / auto-growing textarea /
  * unified popovers / toolbar / status row) consumed by Composer and StandbyComposer.
  * The toolbar stays quiet on every screen: `+`, model, plugin contributions and send. Mention,
- * commands, prompt templates, input history and the short-draft expand live in the `+` menu;
+ * commands, prompt templates, and input history live in the `+` menu;
  * typing `@` / `/` and the keyboard shortcuts keep working as direct triggers. The template
  * picker shares the `/` menu's template items but never edits the draft before a pick.
  */
@@ -19,16 +19,13 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
-  Kbd,
   Tooltip,
-  formatShortcutDisplay,
-  resolveLocalizedText,
   useScreenTabHost,
   useHorizontalOverflow,
   type BadgeTone,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { insertTriggerSymbol, type QualifiedCommand } from '../lib/commands-model.js'
+import { insertTriggerSymbol, type SlashMenuItem } from '../lib/commands-model.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { formatBytes } from '../lib/format.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -82,9 +79,7 @@ export interface ComposerPlusMenuGroupProps {
   uploadDisabled?: boolean
   disabled?: boolean
   renderSlot?: (closeMenu: () => void) => React.ReactNode
-  commands?: ReadonlyArray<QualifiedCommand>
-  commandsDisabled?: boolean
-  onRunCommand?: (cmd: QualifiedCommand) => void
+  onPickCommand: (item: SlashMenuItem) => void
   /** Disables the "Prompt templates" entry (a send is in flight); template items live in `completions.slashMenuItems`. */
   templatesDisabled?: boolean
   /** Applies a picked template over the current draft selection; absent hides the entry. */
@@ -165,12 +160,12 @@ export function ComposerInputShell({
   slots,
   shortcuts,
 }: ComposerInputShellProps): React.JSX.Element {
-  const { locale, t } = useWebLocale()
+  const { t } = useWebLocale()
   const shellRef = useRef<HTMLDivElement | null>(null)
   const composerBoxRef = useRef<HTMLDivElement | null>(null)
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
-  const [menu, setMenu] = useState<'plus' | 'history' | 'templates' | null>(null)
+  const [menu, setMenu] = useState<'plus' | 'history' | 'templates' | 'commands' | null>(null)
   const plusMenuOpen = menu === 'plus'
   const [expanded, setExpanded] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
@@ -195,18 +190,17 @@ export function ComposerInputShell({
   const expandShortcutLabel = formatModShortcut('Shift+E')
   const expandOpenLabel = hideShortcutHints ? t('composer.expand.openLabel') : t('composer.expand.open', { shortcut: expandShortcutLabel })
 
-  // A long draft surfaces the expand button on every screen; short drafts reach it through the `+` menu or Shift+E.
+  // A long draft surfaces the expand button on every screen; the shortcut also works on short drafts.
   // An empty draft is never long by overflow — only the length heuristic applies.
   const isLongDraft = canExpand && (isComposerLongDraft(draft.value) || (draft.value !== '' && overflowing))
   const showToolbarExpandButton = canExpand && !isExpanded && isLongDraft
-  const showMenuExpandItem = canExpand && !isExpanded && !isLongDraft
 
   useEffect(() => {
     if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) setLightboxAtt(null)
   }, [attachments, lightboxAtt])
 
   const openedByKeyboard = useRef(false)
-  const returnTo = useRef<'preserve-caret' | 'end' | 'history' | 'templates' | 'none' | null>(null)
+  const returnTo = useRef<'preserve-caret' | 'end' | 'history' | 'templates' | 'commands' | 'none' | null>(null)
   const closePlusMenu = useCallback(() => {
     returnTo.current = 'none'
     setMenu(null)
@@ -232,6 +226,7 @@ export function ComposerInputShell({
     const triggerEl = plusTriggerRef.current
     if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesVisiblePaneShortcut(triggerEl, detail, shortcutPanel, paneId)) return
     event.preventDefault()
+    if (!plusMenuOpen) completions.resetPopovers()
     openedByKeyboard.current = !plusMenuOpen
     returnTo.current = plusMenuOpen ? 'end' : null
     setMenu(plusMenuOpen ? null : 'plus')
@@ -264,35 +259,20 @@ export function ComposerInputShell({
 
   const canUseTextTriggers = slots.templateEditor === undefined
   const templateItems = useMemo(() => completions.slashMenuItems.filter((item) => item.kind === 'template' && item.template !== undefined), [completions.slashMenuItems])
-  const hasTemplateItems = canUseTextTriggers && plusMenu.onApplyStarter !== undefined && templateItems.length > 0
-  const hasQuickSection = canUseTextTriggers || slots.history !== undefined || showMenuExpandItem
-  const hasToolsSection = plusMenu.renderSlot !== undefined || Boolean(plusMenu.commands?.length)
+  const showTemplates = canUseTextTriggers && (plusMenu.onApplyStarter !== undefined || plusMenu.onManageTemplates !== undefined)
   const activePopoverOpen = completions.slashOpen || completions.completionOpen
   const activeListboxId = completions.slashOpen ? slashListboxId : completions.completionOpen ? completionListboxId : undefined
   const activeOptionId = completions.slashOpen ? activeSlashOptionId : completions.completionOpen ? activeCompletionOptionId : undefined
 
-  // Menu entries open their list rather than toggling it. Opening `+` already dismissed the previous
-  // list, so a `@` / `/` token still sitting before the caret (typed or left by an earlier entry) is
-  // reused to bring the full list back instead of stacking a second trigger.
-  const triggerQuickSymbol = useCallback(
-    (symbol: '@' | '/'): void => {
-      if (draft.readOnly || slots.templateEditor !== undefined) return
-      const el = textareaRef.current
-      const start = el?.selectionStart ?? draft.value.length
-      const existing = detectCompletionToken(draft.value.slice(0, start))
-      const reusable = existing !== null && existing.trigger === symbol
-      const { next, nextCaret } = reusable ? { next: draft.value, nextCaret: start } : insertTriggerSymbol(draft.value, start, el?.selectionEnd ?? start, symbol)
-      if (reusable) completions.detectPopover(next, nextCaret)
-      else draft.onTextChange(next, nextCaret)
-      requestAnimationFrame(() => {
-        const target = textareaRef.current
-        if (!target) return
-        target.focus()
-        target.setSelectionRange(nextCaret, nextCaret)
-      })
-    },
-    [completions, draft, slots.templateEditor, textareaRef],
-  )
+  const triggerMention = () => {
+    const el = textareaRef.current
+    const start = el?.selectionStart ?? draft.value.length
+    const reuse = detectCompletionToken(draft.value.slice(0, start))?.trigger === '@'
+    const { next, nextCaret } = reuse ? { next: draft.value, nextCaret: start } : insertTriggerSymbol(draft.value, start, el?.selectionEnd ?? start, '@')
+    if (reuse) completions.detectPopover(next, nextCaret)
+    else draft.onTextChange(next, nextCaret)
+    requestAnimationFrame(() => textareaRef.current?.setSelectionRange(nextCaret, nextCaret))
+  }
 
   const handleTextareaKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -314,7 +294,7 @@ export function ComposerInputShell({
     [activePopoverOpen, canExpand, draft, isExpanded],
   )
 
-  const returnFromTemplatePicker = useCallback((): boolean => {
+  const returnFromPicker = useCallback((): boolean => {
     // Touch never focuses the editor from the picker (soft keyboard): the shell falls back to the `+` trigger on Esc,
     // and a rejected pick lands on it too. Desktop hands focus back to the editor with its selection intact.
     if (isCoarseTouch) return false
@@ -333,17 +313,6 @@ export function ComposerInputShell({
       action?.()
     }
   }
-
-  const manageTemplatesItem = plusMenu.onManageTemplates ? (
-    <DropdownMenuItem
-      icon="sliders"
-      className="composer-plus-menu-manage-item"
-      title={t('composer.plusMenu.manageTemplatesTitle')}
-      onSelect={selectMenuItem('none', () => plusMenu.onManageTemplates?.())}
-    >
-      {t('composer.plusMenu.manageTemplatesItem')}
-    </DropdownMenuItem>
-  ) : null
 
   return (
     <div ref={shellRef} className="composer-shell">
@@ -480,15 +449,21 @@ export function ComposerInputShell({
               }}
             />
           ) : null}
-          {hasTemplateItems ? (
+          {menu === 'commands' && canUseTextTriggers && (
+            <CommandPopover key="commands" query="" slashItems={completions.slashMenuItems} slashPrefs={slashPrefs}
+              anchorRef={composerBoxRef} onPick={completions.applySlashPick} onClose={() => setMenu(null)}
+              picker={{ triggerRef: plusTriggerRef, onReturnFocus: returnFromPicker, run: plusMenu.onPickCommand }} />
+          )}
+          {showTemplates ? (
             <ComposerTemplatePicker
               open={menu === 'templates'}
               onOpenChange={open => setMenu(open ? 'templates' : null)}
               items={templateItems}
+              onManage={plusMenu.onManageTemplates}
               onSelect={(item) => { if (item.template !== undefined) plusMenu.onApplyStarter?.(item.template) }}
               anchorRef={composerBoxRef}
               triggerRef={plusTriggerRef}
-              onReturnFocus={returnFromTemplatePicker}
+              onReturnFocus={returnFromPicker}
             />
           ) : null}
           {pinnedActions.length > 0 ? (
@@ -502,8 +477,7 @@ export function ComposerInputShell({
                     title={item.hint ?? item.label}
                     onClick={() => {
                       slashPrefs.recordRecent(item.id)
-                      if (item.run !== undefined) item.run()
-                      else if (item.apply !== undefined) completions.applySlashPick(item.apply)
+                      plusMenu.onPickCommand(item)
                     }}
                   >
                     {item.icon !== undefined ? <HelmxIcon name={item.icon} size={11} /> : null}
@@ -520,7 +494,7 @@ export function ComposerInputShell({
                 open={plusMenuOpen}
                 onOpenChange={(next) => {
                   // Reopening `+` supersedes the pickers it launched, so one list is on screen at a time.
-                  if (next) returnTo.current = null
+                  if (next) { returnTo.current = null; completions.resetPopovers() }
                   else openedByKeyboard.current = false
                   setMenu(next ? 'plus' : null)
                 }}
@@ -551,71 +525,38 @@ export function ComposerInputShell({
                     returnTo.current = null
                     const active = document.activeElement
                     if (destination || (active && active !== document.body && active !== document.documentElement)) event.preventDefault()
-                    if (destination === 'history' || destination === 'templates') setMenu(destination)
+                    if (destination === 'history' || destination === 'templates' || destination === 'commands') setMenu(destination)
                     if (destination === 'end' || destination === 'preserve-caret') focusComposerInput(textareaRef, destination === 'end' ? 'end' : undefined)
                   }}
                 >
-                  {hasQuickSection ? (
-                    <>
-                      {canUseTextTriggers ? (
-                        <>
-                          <DropdownMenuItem icon="at-sign" className="composer-plus-menu-mention-item" disabled={draft.readOnly} onSelect={selectMenuItem('preserve-caret', () => triggerQuickSymbol('@'))}>
-                            {t('composer.toolbar.mentionTrigger')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem icon="slash" className="composer-plus-menu-slash-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>} disabled={draft.readOnly} title={t('composer.plusMenu.slashSearchTitle')} onSelect={selectMenuItem('preserve-caret', () => triggerQuickSymbol('/'))}>
-                            {t('composer.toolbar.slashTrigger')}
-                          </DropdownMenuItem>
-                          {hasTemplateItems ? (
-                            <DropdownMenuItem icon="layout-list" className="composer-plus-menu-templates-item" disabled={draft.readOnly || plusMenu.templatesDisabled} title={t('composer.plusMenu.templatesTitle')} onSelect={selectMenuItem('templates')}>
-                              {t('composer.plusMenu.templatesItem')}
-                            </DropdownMenuItem>
-                          ) : null}
-                        </>
-                      ) : null}
-                      {slots.history !== undefined ? (
-                        <DropdownMenuItem icon="history" className="composer-plus-menu-history-item" disabled={slots.history.disabled} onSelect={selectMenuItem('history')}>
-                          {t('composer.history.buttonTitle')}
-                        </DropdownMenuItem>
-                      ) : null}
-                      {showMenuExpandItem ? (
-                        <DropdownMenuItem icon="maximize-2" className="composer-plus-menu-expand-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>{expandShortcutLabel}</Kbd>} onSelect={selectMenuItem('preserve-caret', () => setExpanded(true))}>
-                          {t('composer.expand.openLabel')}
-                        </DropdownMenuItem>
-                      ) : null}
-                      <DropdownMenuSeparator />
-                    </>
-                  ) : null}
-                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={selectMenuItem('none', () => files.openFilePicker())}>
+                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={selectMenuItem('none', files.openFilePicker)}>
                     {plusMenu.uploadButtonLabel}
                   </DropdownMenuItem>
-                  {hasToolsSection ? (
-                    <div className="composer-plus-menu-group">
-                      <DropdownMenuSeparator />
-                      {plusMenu.renderSlot?.(closePlusMenu)}
-                      {plusMenu.commands?.map((cmd) => {
-                        const rawShortcut = typeof cmd.spec.shortcut === 'string' ? cmd.spec.shortcut.trim() : ''
-                        const formattedShortcut = rawShortcut !== '' ? formatShortcutDisplay(rawShortcut) : undefined
-                        const slashHint = cmd.spec.slash !== undefined ? `/${cmd.spec.slash}` : undefined
-                        return (
-                          <DropdownMenuItem
-                            key={`cmd:${cmd.pluginId}/${cmd.spec.id}`}
-                            icon={cmd.spec.icon ?? 'terminal'}
-                            shortcut={formattedShortcut !== undefined && !hideShortcutHints ? <span className="composer-plus-menu-command-hints">{slashHint !== undefined && <span>{slashHint}</span>}<Kbd size="sm" desktopOnly>{formattedShortcut}</Kbd></span> : slashHint}
-                            disabled={plusMenu.commandsDisabled}
-                            onSelect={selectMenuItem('none', () => plusMenu.onRunCommand?.(cmd))}
-                          >
-                            {resolveLocalizedText(cmd.spec.title, locale)}
-                          </DropdownMenuItem>
-                        )
-                      })}
-                    </div>
-                  ) : null}
-                  {manageTemplatesItem ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      {manageTemplatesItem}
-                    </>
-                  ) : null}
+                  {canUseTextTriggers && (
+                    <DropdownMenuItem icon="at-sign" className="composer-plus-menu-mention-item" shortcut="@" disabled={draft.readOnly} onSelect={selectMenuItem('preserve-caret', triggerMention)}>
+                      {t('composer.toolbar.mentionTrigger')}
+                    </DropdownMenuItem>
+                  )}
+                  {showTemplates && (
+                    <DropdownMenuItem icon="layout-list" className="composer-plus-menu-templates-item" disabled={draft.readOnly || plusMenu.templatesDisabled} title={t('composer.plusMenu.templatesTitle')} onSelect={selectMenuItem('templates')}>
+                      {t('composer.plusMenu.templatesItem')}
+                    </DropdownMenuItem>
+                  )}
+                  {slots.history && (
+                    <DropdownMenuItem icon="history" className="composer-plus-menu-history-item" disabled={slots.history.disabled} onSelect={selectMenuItem('history')}>
+                      {t('composer.history.buttonTitle')}
+                    </DropdownMenuItem>
+                  )}
+                  {plusMenu.renderSlot && <div className="composer-plus-menu-group">
+                    <DropdownMenuSeparator />
+                    {plusMenu.renderSlot(closePlusMenu)}
+                  </div>}
+                  {canUseTextTriggers && <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem icon="slash" className="composer-plus-menu-slash-item" shortcut="/" disabled={draft.readOnly} title={t('composer.plusMenu.slashSearchTitle')} onSelect={selectMenuItem('commands')}>
+                      {t('composer.toolbar.slashTrigger')}
+                    </DropdownMenuItem>
+                  </>}
                 </DropdownMenuContent>
               </DropdownMenuRoot>
               {slots.modelPicker}

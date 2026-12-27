@@ -47,10 +47,10 @@ async function openPlusMenu(plusBtn: HTMLButtonElement): Promise<HTMLElement> {
   return findByRole(document.body, 'menu')
 }
 
-function checkPlusOrder(menu: HTMLElement, desktop: boolean) {
+function checkPlusOrder(menu: HTMLElement, zh = false) {
   const labels = [...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent ?? '')
-  const order = ['Mention (@)', 'Commands (/)', 'Prompt templates', 'Input history', 'Expand editor', 'Upload attachment']
-  if (desktop) order.push('Manage prompt templates')
+  const order = zh ? ['上传附件', '引用', '提示模板', '输入历史', '全部命令'] : ['Upload attachment', 'Mention', 'Prompt templates', 'Input history', 'All commands']
+  assert.equal(labels.length, order.length)
   order.forEach((text, index) => assert.ok(labels[index]?.includes(text), labels[index]))
   return labels
 }
@@ -130,11 +130,11 @@ describe('composer experience upgrades', () => {
       const titles = store.getNotices().map((n) => n.title)
       for (const substr of ['unrelated conversation', '15 MiB limit', 'verified source metadata']) assert.ok(titles.some((t) => t.includes(substr)))
 
-      // Quiet desktop toolbar: no inline @ / history / short-draft expand; `+` menu and Mod+Shift+E open the editor, long drafts surface the button
+      // Quiet desktop toolbar: no inline @ / history / short-draft expand; Mod+Shift+E open the editor, long drafts surface the button
       assert.ok(host.querySelector('.composer-expand-btn') === null && host.querySelector('.composer-quick-triggers') === null)
       const plusTrigger = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
       assert.ok(plusTrigger.classList.contains('btn-icon-sm') && plusTrigger.getAttribute('data-state') === 'closed' && host.querySelector('.composer-model-button') !== null)
-      await openMenuAndClick(plusTrigger, 'Expand editor')
+      await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })
       assert.deepEqual([box.getAttribute('data-expanded'), host.querySelector('.composer-expand-btn')], ['true', null])
       await typeComposerText(ta, 'line one\nline two')
       assert.ok(box.querySelector('.composer-expanded-stats')?.textContent?.includes('17 chars · 2 lines'))
@@ -504,15 +504,15 @@ describe('composer experience upgrades', () => {
         assert.ok(host.querySelector('.composer-mode-badge') === null && ta.placeholder === 'Steer or queue instructions…')
 
         const menu = await openPlusMenu(plusBtn)
-        const labels = checkPlusOrder(menu, false)
+        const labels = checkPlusOrder(menu)
         assert.deepEqual([menu.querySelectorAll('.composer-plus-menu-slash-item').length, menu.querySelectorAll('.helmx-kbd').length], [1, 0])
         // Templates are a single entry, never a second long directory next to `/`
         assert.ok(menu.querySelector('.composer-plus-menu-templates-scroll') === null && menu.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null)
-        assert.ok(!labels.some((l) => l.includes('Daily Summary')) && labels.some((l) => l.includes('Sync Notes') && l.includes('/sync')))
+        assert.ok(!labels.some((l) => l.includes('Daily Summary')))
         await actClick(menu.querySelector('.composer-plus-menu-slash-item'))
         await flushAct()
-        assert.equal(readComposerText(ta), '/')
-        assert.ok(document.body.querySelector('.composer-popover') !== null)
+        assert.equal(readComposerText(ta), '')
+        await waitForCondition(() => document.body.querySelector('.composer-popover')?.textContent?.includes('/sync') === true)
 
         await act(async () => ta.focus())
         mockVv.height = 430
@@ -587,7 +587,7 @@ describe('composer experience upgrades', () => {
         const autoExp = host.querySelector<HTMLButtonElement>('.composer-expand-btn')!
         assert.equal(autoExp.title, '展开大编辑器')
         const longMenu = await openPlusMenu(plusBtn)
-        assert.ok(longMenu.querySelector('.composer-plus-menu-expand-item') === null)
+        checkPlusOrder(longMenu, true)
         await actKey(longMenu, 'Escape'); await flushAct()
 
         await actClick(autoExp)
@@ -596,7 +596,7 @@ describe('composer experience upgrades', () => {
         await typeComposerText(ta, 'short'); await flushAct()
         assert.ok(host.querySelector('.composer-expand-btn') === null)
 
-        await openMenuAndClick(plusBtn, '展开大编辑器'); await flushAct()
+        await actKey(ta, 'E', { ctrlKey: true, shiftKey: true }); await flushAct()
         assert.equal(box.getAttribute('data-expanded'), 'true')
         await actClick(box.querySelector('.composer-expanded-header button'))
 
@@ -604,7 +604,7 @@ describe('composer experience upgrades', () => {
         await rerender(e(AgentStandbyPane, { profileId: 'coder' })); await flushAct()
         assert.deepEqual([host.querySelectorAll('.composer-quick-trigger-btn').length, host.querySelector('.composer-expand-btn'), host.querySelector('.composer-history-trigger')], [0, null, null])
         const desktopMenu = await openPlusMenu(host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!)
-        assert.ok(desktopMenu.querySelector('.composer-plus-menu-expand-item')?.textContent?.includes('Shift+E'))
+        checkPlusOrder(desktopMenu, true)
         await actKey(desktopMenu, 'Escape'); await flushAct()
         await typeComposerText(ta, 'short '.repeat(20)); await flushAct()
         assert.ok(host.querySelector<HTMLButtonElement>('.composer-expand-btn')!.title.includes('Shift+E'))
@@ -620,7 +620,7 @@ describe('composer experience upgrades', () => {
         const toolbar = host.querySelector<HTMLElement>('.composer-toolbar')!
         assert.equal(toolbar.getAttribute('data-compact-toolbar'), 'true')
         const splitMenu = await openPlusMenu(host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!)
-        assert.ok(splitMenu.querySelectorAll('.helmx-kbd').length >= 2)
+        assert.ok(splitMenu.textContent?.includes('全部命令'))
         await actKey(splitMenu, 'Escape')
 
         mockBoxWidth = 640
@@ -629,7 +629,7 @@ describe('composer experience upgrades', () => {
         assert.ok(host.querySelector('.composer-mode-badge') === null && findVisibleComposerEditor(host)!.placeholder.includes('Enter 插话 · Ctrl+Enter 排队'))
       })
 
-      // 4. Desktop `+` menu is the single entry for @ / templates / history / expand; the picker leaves the draft alone, "Commands (/)" reuses an open `/` list, pinned template chips keep working
+      // 4. Desktop `+` menu is the single entry for @ / templates / history; the picker leaves the draft alone, "All commands" reuses an open `/` list, pinned template chips keep working
       mediaMatcher = () => false
       const tplProfile: Profile = { id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4-6', starters: [{ label: 'Plan day', prompt: 'Plan the day' }] }
       const tplConv = makeConv(77)
@@ -641,8 +641,8 @@ describe('composer experience upgrades', () => {
       await withComposerEditor(tplStore, tplConv, async ({ host, initialEditor: ta }) => {
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         const menu = await openPlusMenu(plusBtn)
-        checkPlusOrder(menu, true)
-        assert.ok(menu.querySelector('.composer-plus-menu-expand-item .helmx-kbd')?.textContent?.includes('Shift+E') && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
+        checkPlusOrder(menu)
+        assert.ok(plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
         await actClick(menu.querySelector('.composer-plus-menu-templates-item'))
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
         const layer = document.body.querySelector<HTMLElement>('.composer-template-popover')!
@@ -655,20 +655,21 @@ describe('composer experience upgrades', () => {
         await actKey(search, 'Escape')
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta)
         assert.equal(plusBtn.getAttribute('data-state'), 'closed')
-        // Typed `/` opens the full list; switching from the picker with "Commands (/)" (keyboard path) keeps that list on the existing token
+        // Typed `/` opens the full list; switching from the picker with "All commands" (keyboard path) keeps that list on the existing token
         await act(async () => { setComposerText(ta, '/'); setComposerSelection(ta, 1) })
         const fullSelector = '.composer-popover.composer-completion-popover[aria-label="Commands, templates & skills"]'
         await waitForCondition(() => document.body.querySelector(fullSelector) !== null)
         await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })) })
-        await waitForCondition(() => document.activeElement?.classList.contains('composer-plus-menu-mention-item') === true)
-        await actKey(document.activeElement, 'ArrowDown')
+        await waitForCondition(() => document.activeElement?.textContent === 'Upload attachment')
+        await actKey(document.activeElement, 'End')
         await waitForCondition(() => document.activeElement?.classList.contains('composer-plus-menu-slash-item') === true)
         await actKey(document.activeElement!, 'Enter')
         await flushAct()
         assert.equal(readComposerText(ta), '/')
-        assert.ok(document.activeElement === ta && document.body.querySelector('.composer-plus-menu') === null && document.body.querySelector(fullSelector) !== null)
-        // Pointer path from the open picker: `+` supersedes the picker, "Commands (/)" inserts `/` and shows the full list
-        await actKey(ta, 'Escape'); await flushAct()
+        await waitForCondition(() => document.activeElement === document.body.querySelector(`${fullSelector} input`) && document.body.querySelector('.composer-plus-menu') === null)
+        // Pointer path from the open picker: `+` supersedes the picker, "All commands" shows the full list
+        await actKey(document.activeElement!, 'Escape')
+        await waitForCondition(() => document.body.querySelector(fullSelector) === null && document.activeElement === ta)
         await openMenuAndClick(plusBtn, 'Prompt templates')
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
         await openPlusMenu(plusBtn)
@@ -677,7 +678,8 @@ describe('composer experience upgrades', () => {
         await waitForCondition(() => document.body.querySelector(fullSelector) !== null)
         assert.equal(readComposerText(ta), '/')
         // Pin "Code Review" from the open `/` list; the pinned chip runs the same template path (slot editor on a clean draft)
-        await actKey(ta, 'Escape'); await flushAct()
+        await actKey(document.activeElement!, 'Escape')
+        await waitForCondition(() => document.body.querySelector(fullSelector) === null && document.activeElement === ta)
         await act(async () => { setComposerText(ta, ''); setComposerSelection(ta, 0) })
         await waitForCondition(() => document.body.querySelector('.composer-popover') === null)
         await act(async () => { setComposerText(ta, '/'); setComposerSelection(ta, 1) })

@@ -17,7 +17,7 @@ import { KernelRuntime, pluginDataDir } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
-  COMPOSER_MENU_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
+  CONVERSATION_HEADER_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID, PREVIEW_TOOLBAR_SLOT, PROFILE_STARTER_LABEL_MAX_LENGTH, HelmxError,
   parseSkillFrontmatter, type ConversationActionGuardCapability,
   type PluginContextResolver, type PluginSearchProvider,
@@ -360,11 +360,14 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.ok((await h.invoke('import_asset', { vault: 'team-notes', sourcePath: path.join(restrictedCwd, 'inside.png') }, { conversationId: strictConv.id })).path.startsWith('assets/'))
 
   // UI contributions, complete_notes, FTS5, backlinks, #L slice, capture, Git history
-  const uiList = h.kernel.plugins.listUi().filter((u) => u.pluginId === NOTES_PLUGIN_ID)
-  assert.equal((uiList.find((u) => u.surface === 'commandPalette' && (u.spec as Record<string, unknown>)['id'] === 'capture-conversation')?.spec as Record<string, unknown>)['slash'], 'capture')
-  assert.equal((uiList.find((u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-capture-menu-item')?.spec as Record<string, unknown>)['target'], COMPOSER_MENU_SLOT)
-  assert.equal((uiList.find((u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-preview-save-button')?.spec as Record<string, unknown>)['target'], PREVIEW_TOOLBAR_SLOT)
-  const library = uiList.find((u) => u.surface === 'screen' && (u.spec as Record<string, unknown>)['id'] === 'library')?.spec as Record<string, unknown>
+  const ui = h.kernel.plugins.getManifest(NOTES_PLUGIN_ID).ui
+  const command = ui.find(u => u.surface === 'commandPalette' && u.spec.id === 'capture-conversation')?.spec
+  assert.deepEqual([command?.slash, command?.actionId, command?.argField, command?.surfaces], ['capture', 'capture_conversation', 'hint', ['conversation']])
+  const capture = ui.find(u => u.surface === 'plugin.slot' && u.spec.id === 'notes-capture-menu-item')?.spec
+  assert.equal(capture?.target, CONVERSATION_HEADER_SLOT)
+  assert.deepEqual(capture?.client, { module: 'ConversationCaptureMenuItem.tsx', export: 'ConversationCaptureMenuItem' })
+  assert.equal(ui.find(u => u.surface === 'plugin.slot' && u.spec.id === 'notes-preview-save-button')?.spec.target, PREVIEW_TOOLBAR_SLOT)
+  const library = ui.find(u => u.surface === 'screen' && u.spec.id === 'library')!.spec
   assert.deepEqual(library['workspaceTabs'], { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], defaultKeyParams: { vault: NOTES_DEFAULT_VAULT_ID }, itemIcon: 'file-text', titleParam: 'path' })
 
   assert.deepEqual((await h.invoke('complete_notes', { query: 'Work Architecture' })).items.map((i) => i.id), ['work-docs:README.md'])

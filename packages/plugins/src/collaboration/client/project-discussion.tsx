@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import type { ContextReference, DraftScope } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationSelectionSlotProps, DraftScope } from '@helmx/protocol/browser'
 import {
   ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, PluginQueryState, useConversationAttention, useConversations,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery,
@@ -13,6 +13,7 @@ import { Artifacts } from './topic-card.tsx'
 import type { Directory } from './topic-model.ts'
 
 type Props = {
+  retained?: ConversationSelectionSlotProps['retained']
   mobile?: boolean
   conversationId: number
   expectedScope?: DraftScope | null
@@ -28,7 +29,7 @@ type Props = {
 
 type Choice = { scope: DraftScope | null; recipient?: number }
 
-export function DiscussionDialog({ mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', quotes = [],
+export function DiscussionDialog({ retained, mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', quotes = [],
   targetScope, targetConversationId, close }: Props) {
   const t = useText()
   const title = t('Discuss separately', '单独讨论')
@@ -114,6 +115,8 @@ export function DiscussionDialog({ mobile, conversationId, expectedScope, source
   const again = t('Choose again', '重新选择')
   const go = t('Open conversation', '打开会话')
   const loading = registry.status !== 'ready' ? registry : !ready ? directory : !result ? query : undefined
+  const leftBehind = [retained?.attachments && t('attachments', '附件'), retained?.references && t('resource references', '资源引用'),
+    retained?.model && t('model override', '临时模型设置')].filter(Boolean).join(t(', ', '、'))
   const excerpts = quotes.map((ref, i) => ref.quote && route.targetScope
     ? selectionReference(ref.quote.text, { id: `selection-${i + 1}`, label: t('Selected text', '选中原文') }) : ref)
   return <Draft onAccepted={setTarget} initial={verified && !defaultsChanged ? {
@@ -141,6 +144,7 @@ export function DiscussionDialog({ mobile, conversationId, expectedScope, source
               options={[{ value: 'new', label: t('New conversation', '新建会话') }, ...peers.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))]}
               onChange={e => change({ scope: choice.scope, recipient: e.target.value === 'new' ? undefined : Number(e.target.value) })} />
           </Stack>}
+          {leftBehind && <Callout tone="warn">{t(`Kept in the original draft only: ${leftBehind}.`, `${leftBehind}仅保留在原草稿中。`)}</Callout>}
           {problem ? <Callout tone="err">{problem}</Callout> : loading && <PluginQueryState query={loading} />}
           {(!ready || problem) && draft.text && <CopyButton text={draft.text} label={t('Copy draft', '复制草稿')} />}
           {verified && (recipient ? <>

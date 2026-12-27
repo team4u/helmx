@@ -86,6 +86,7 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['commandPalette', { id: 'bad-create-flag', create: 'true', target: 'screen:p1/library' }, 'create must be true'],
     ['commandPalette', { id: 'create-label-without-create', createLabel: 'Note', target: 'screen:p1/library' }, 'createLabel requires create: true'],
     ['commandPalette', { id: 'blank-create-label', create: true, createLabel: { en: ' ' }, target: 'screen:p1/library' }, 'createLabel must be non-empty localized text'],
+    ['commandPalette', { id: 'bad-draft', composerDraft: true, actionId: 'act' }, 'composerDraft requires'],
     ['commandPalette', { id: 'bad-requires-client', requiresClient: 'true', actionId: 'act' }, 'requiresClient must be true'],
     ['commandPalette', { id: 'bad-requires-client-flag', requiresClient: false, actionId: 'act' }, 'requiresClient must be true'],
     ...mapBad([undefined, 'command:new-note', 'screen:p1/library?create'], (target) => ['commandPalette', { id: 'create-needs-screen', create: true, target }, 'create requires a valid screen navigation target']),

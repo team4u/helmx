@@ -7,11 +7,11 @@ import { beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ComposerMenuSlotProps, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
-import { DropdownMenuContent, DropdownMenuRoot, KeepAliveBoundary, UiLocaleProvider } from '@helmx/ui'
+import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { KeepAliveBoundary, UiLocaleProvider } from '@helmx/ui'
 import { PluginClientContext } from '@helmx/plugin-client'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
+import { makeSpyHost } from './helpers/fixtures.js'
 import { loadBuiltinExports } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
@@ -28,7 +28,6 @@ const mods = await loadBuiltinExports<{
   NoteBacklinksSection: React.ComponentType<Record<string, unknown>>
   NoteLinkCompleter: React.ComponentType<Record<string, unknown>>
   NoteHistoryDrawer: React.ComponentType<Record<string, unknown>>
-  ComposerCaptureMenuItem: React.ComponentType<ComposerMenuSlotProps & { onCaptured?: (r: unknown) => void }>
   PreviewSaveToNotesButton: React.ComponentType<PreviewToolbarSlotProps & { onImported?: (r: unknown) => void }>
 }>('builtin:notes', {
   extractMarkdownHeadings: 'toc.ts',
@@ -37,7 +36,6 @@ const mods = await loadBuiltinExports<{
   NoteBacklinksSection: 'NoteBacklinksSection.tsx',
   NoteLinkCompleter: 'NoteLinkCompleter.tsx',
   NoteHistoryDrawer: 'NoteHistoryDrawer.tsx',
-  ComposerCaptureMenuItem: 'ComposerCaptureMenuItem.tsx',
   PreviewSaveToNotesButton: 'PreviewSaveToNotesButton.tsx',
 })
 
@@ -161,21 +159,6 @@ describe('notes-hub-widgets', () => {
 
       await actClick(buttonByText(host, '恢复到此版本')); assert.equal(restoredRevs.length, 0)
       await actClick(buttonByText(host, /^确认恢复$/)); assert.deepEqual(restoredRevs, ['abcdef1234567'])
-    })
-  })
-
-  test('ComposerCaptureMenuItem hides when conversation is undefined and silently captures with notification only (no split screen)', async () => {
-    const ctx = makeSpyHost({ pluginId: 'builtin:notes', locale: 'zh-CN', callAction: async () => ({ vault: 'default', path: 'inbox/2026-12/architecture-review.md', title: 'Architecture Review', target: 'screen:builtin:notes/library?path=inbox%2F2026-12%2Farchitecture-review.md' }) })
-    const wrapMenu = (child: React.ReactElement) => e(PluginClientContext.Provider, { value: ctx }, e(DropdownMenuRoot, { open: true }, e(DropdownMenuContent, { portalled: false }, child)))
-    await withMountedRoot(wrapMenu(e(mods.ComposerCaptureMenuItem, { conversation: undefined })), ({ host }) => assert.ok(host.querySelector('[data-notes-capture-menu-item="true"]') === null))
-    let menuClosed = 0
-    await withMountedRoot(wrapMenu(e(mods.ComposerCaptureMenuItem, { conversation: makeConversation(42, { title: 'Architecture Review', cwd: '/workspace/demo' }), onCloseMenu: () => void (menuClosed += 1) })), async ({ host }) => {
-      const item = host.querySelector<HTMLElement>('[data-notes-capture-menu-item="true"]')!
-      assert.ok(item !== null && !EMOJI_RE.test(item.textContent ?? ''))
-      await actClick(item); await flushMacrotask()
-      assert.equal(menuClosed, 1); assert.deepEqual(ctx.actionCalls.map((c) => [c.actionId, c.input]), [['capture_conversation', { conversationId: 42 }]])
-      assert.ok(ctx.notifyCalls.length === 1 && ctx.notifyCalls[0]!.tone === 'success' && ctx.notifyCalls[0]!.message.includes('Architecture Review') && ctx.notifyCalls[0]!.message.includes('inbox/2026-12/architecture-review.md'))
-      assert.deepEqual(ctx.openSplitScreenCalls, [])
     })
   })
 

@@ -245,6 +245,32 @@ describe('screen-status-model & quiet-notify-model ScreenSpec.activity alignment
 })
 
 describe('activity-model pure aggregation', () => {
+  test('progress in a root or child updates the preview time without moving the tree', () => {
+    for (const [rootTime, childTime] of [[10, 20], [40, 20], [40, 50]] as const) {
+      const summary = buildSummary({ conversations: [
+        makeConversation(9, { status: 'working', createdAt: 1, updatedAt: rootTime }),
+        makeConversation(8, { status: 'working', createdAt: 2, updatedAt: 30 }),
+        makeConversation(10, { status: 'working', createdAt: 2, updatedAt: 30 }),
+        makeConversation(11, { parentConversationId: 9, status: 'working', createdAt: 3, updatedAt: childTime }),
+      ] })
+      assert.deepEqual(summary.items.map(item => item.id), ['conv:10', 'conv:8', 'conv:9'])
+      assert.equal(summary.items[2]!.updatedAt, Math.max(rootTime, childTime))
+    }
+  })
+
+  test('a change within the attention group preserves creation order and raises the signal', () => {
+    for (const status of ['working', 'blocked', 'error'] as const) {
+      const summary = buildSummary({ conversations: [
+        makeConversation(1, { createdAt: 1, status }),
+        makeConversation(2, { createdAt: 2, status: 'blocked' }),
+      ] })
+      assert.deepEqual(summary.groups.map(group => group.items.map(item => item.id)),
+        status === 'working' ? [['conv:2'], ['conv:1']] : [['conv:2', 'conv:1']])
+      assert.equal(summary.highestTone, status === 'error' ? 'failed' : 'blocked')
+      assert.equal(summary.unviewedTone, summary.highestTone)
+    }
+  })
+
   test('aggregates root trees + plugin items with strict bucket order, helmx silence, disabled-plugin hiding, and dedup', () => {
     const plugins = [
       makePlugin({ id: 'builtin:terminal', enabled: true, status: 'active' }),

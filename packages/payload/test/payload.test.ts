@@ -401,7 +401,8 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
 
     await host.register(notesDef, { enabled: true });
     const notesBundle = await host.getClientModule('builtin:notes', 'client.tsx');
-    for (const re of [/NotesLibraryScreen/, /ComposerCaptureMenuItem/, /__helmx_shared_ui/, /MarkdownEditor/]) assert.match(notesBundle.code, re);
+    assert.match((await host.getClientModule('builtin:notes', 'ConversationCaptureMenuItem.tsx')).code, /ConversationCaptureMenuItem/);
+    for (const re of [/NotesLibraryScreen/, /__helmx_shared_ui/, /MarkdownEditor/]) assert.match(notesBundle.code, re);
     assert.equal(Object.keys(notesBundle.chunks ?? {}).length, 0);
     assert.doesNotMatch(notesBundle.code, /@milkdown\//);
   } finally {

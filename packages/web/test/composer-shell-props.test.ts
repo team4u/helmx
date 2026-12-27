@@ -49,7 +49,7 @@ test('editor preserves draft, file, menu and completion handlers and detects tok
   const fields = { textareaRef, ariaLabel: 'aria', value: 'hello', placeholder: 'ph', onKeyDown }
   const menu = {
     uploadButtonLabel: 'upload', uploadDisabled: true, renderSlot: () => null,
-    commands: [], commandsDisabled: false, onRunCommand: noop,
+    onPickCommand: noop,
   }
   const popovers = { ...completions, detectPopover: (v: string, c: number) => calls.push(`detect:${v}@${c}`) }
   const editor = bindComposerEditor(fields, next => calls.push(`draft:${next}`), fileHandlers, popovers, menu)
@@ -63,8 +63,8 @@ test('editor preserves draft, file, menu and completion handlers and detects tok
   assert.ok(editor.completions === popovers)
   assert.deepEqual([popovers.slashOpen, popovers.popoverQuery, popovers.completionOpen, popovers.completionTrigger], [true, 'sk', false, '@'])
   assert.ok(editor.plusMenu === menu)
-  assert.deepEqual([menu.uploadButtonLabel, menu.uploadDisabled, menu.commandsDisabled], ['upload', true, false])
-  const standby = bindComposerEditor({ ...fields, readOnly: true }, noop, fileHandlers, completions, { uploadButtonLabel: 'choose', disabled: true })
+  assert.deepEqual([menu.uploadButtonLabel, menu.uploadDisabled, menu.onPickCommand], ['upload', true, noop])
+  const standby = bindComposerEditor({ ...fields, readOnly: true }, noop, fileHandlers, completions, { uploadButtonLabel: 'choose', disabled: true, onPickCommand: noop })
   assert.equal(standby.draft.readOnly, true)
   assert.deepEqual([standby.plusMenu.disabled, 'commands' in standby.plusMenu, 'uploadDisabled' in standby.plusMenu], [true, false, false])
 })
@@ -95,7 +95,7 @@ test('resolveStarterApplication & resolveSlashTemplateApplication: plain insert,
   assert.deepEqual(resolveSlashTemplateApplication('prefix /fix', false, { selectionStart: 11, selectionEnd: 11 }, 'Fix {{bug}}'), { kind: 'blocked', reasonKey: 'composer.draft.clearTextBeforeTemplate' })
 })
 
-test('useComposerShellWiring: plusMenu dedupe, IME Enter guard, and active vs standby per-side differences', async () => {
+test('useComposerShellWiring: slash catalog, IME Enter guard, and active vs standby per-side differences', async () => {
   const conv = makeConversation(7, { title: 'Conv 7', profileId: 'coder', cwd: '/repo', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0 })
   const profile: Profile = { id: 'coder', name: 'Coder' }
   const slotCmd: QualifiedCommand = { pluginId: 'builtin:has-slot', spec: { id: 'a', title: 'A', slash: 'a', actionId: 'a' } }
@@ -135,7 +135,7 @@ test('useComposerShellWiring: plusMenu dedupe, IME Enter guard, and active vs st
   try {
     await withStoreRoot(store, e(Probe, { props: baseInput() }), async ({ rerender }) => {
       assert.deepEqual(['readOnly' in latest.shellProps.draft, 'disabled' in latest.shellProps.plusMenu, 'uploadDisabled' in latest.shellProps.plusMenu, latest.shellProps.shortcuts?.active], [false, false, false, false])
-      assert.deepEqual(latest.shellProps.plusMenu.commands?.map((c) => c.pluginId), ['builtin:no-slot'])
+      assert.deepEqual(latest.shellProps.completions.slashMenuItems.filter(item => item.command).map(item => item.label), ['/a', '/b'])
       assert.deepEqual(latest.shellProps.references?.map(item => item.reference), refs)
       assert.equal(latest.shellProps.references?.[0]?.removeDisabled, true)
       assert.deepEqual(latest.shellProps.referenceContext, { conversationId: 7, scope: conv })

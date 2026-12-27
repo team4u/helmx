@@ -8,6 +8,7 @@ import type * as React from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
   Badge,
+  Button,
   CompletionPopoverShell,
   EmptyState,
   HelmxIcon,
@@ -33,7 +34,8 @@ import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
 const SLASH_VISIBLE_LIMIT = 100
 
-function useListboxPopoverNav<T>({ open, items, resetKey, listboxId, closeOnEmptyKey, onPick, onClose, onBack, onActiveOptionIdChange, anchorRef, inputRef }: {
+function useListboxPopoverNav<T>({ interactive, open, items, resetKey, listboxId, closeOnEmptyKey, onPick, onClose, onBack, onActiveOptionIdChange, anchorRef, inputRef }: {
+  interactive?: boolean
   open: boolean
   items: ReadonlyArray<T>
   resetKey: string
@@ -84,12 +86,12 @@ function useListboxPopoverNav<T>({ open, items, resetKey, listboxId, closeOnEmpt
     }
   })
   useEffect(() => {
-    if (!open) return
+    if (!open || interactive) return
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, onKeyDown])
+  }, [open, onKeyDown, interactive])
 
-  return { optionProps: (index: number) => listOption(nav, listboxId, index), listRef }
+  return { nav, activeOptionId, optionProps: (index: number) => listOption(nav, listboxId, index), listRef }
 }
 
 function listOption(nav: ReturnType<typeof useListKeyboardNav>, listboxId: string, index: number) {
@@ -107,7 +109,7 @@ function listOption(nav: ReturnType<typeof useListKeyboardNav>, listboxId: strin
 // ============================================================================
 // CommandPopover ('/')
 // ============================================================================
-export interface PopoverItem extends Omit<SlashMenuItem, 'kind' | 'template'> {}
+export type PopoverItem = SlashMenuItem
 
 function commandDecorations(item: PopoverItem) {
   return {
@@ -126,11 +128,13 @@ export interface CommandPopoverProps {
   inputRef?: { current: HTMLElement | null }
   listboxId?: string
   onActiveOptionIdChange?: (optionId: string | undefined) => void
+  picker?: Pick<PickerControls, 'triggerRef' | 'onReturnFocus'> & { run: (item: SlashMenuItem) => void }
   slashPrefs?: UseComposerSlashPrefsResult
 }
 
 export function CommandPopover({
-  query,
+  query: tokenQuery,
+  picker,
   slashItems,
   onPick,
   onClose,
@@ -143,6 +147,8 @@ export function CommandPopover({
   const { t } = useWebLocale()
   const fallbackId = useId()
   const effectiveListboxId = listboxId ?? fallbackId
+  const [search, setSearch] = useState('')
+  const query = picker ? search : tokenQuery
   const internalPrefs = useComposerSlashPrefs()
   const prefs = slashPrefs ?? internalPrefs
 
@@ -169,12 +175,14 @@ export function CommandPopover({
 
   const commitItem = (item: PopoverItem): void => {
     prefs.recordRecent(item.id)
-    if (item.run !== undefined) { onClose(); item.run() }
+    if (picker) { onClose(); picker.run(item); return }
+    if (item.run) { onClose(); item.run() }
     else if (item.apply !== undefined) onPick(item.apply)
   }
 
   const anchor = anchorRef.current
-  const { optionProps, listRef } = useListboxPopoverNav({
+  const { nav, activeOptionId, optionProps, listRef } = useListboxPopoverNav({
+    interactive: !!picker,
     open: anchor !== null,
     anchorRef,
     items: visible,
@@ -188,16 +196,20 @@ export function CommandPopover({
   if (anchor === null) return null
 
   return (
-    <CompletionPopoverShell open anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={t('composer.command.header')} onClose={onClose}>
+    <CompletionPopoverShell open anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={t('composer.command.header')} onClose={onClose}
+      triggerRef={picker?.triggerRef} onReturnFocus={picker?.onReturnFocus}
+      search={picker && {
+        value: search, onChange: setSearch, placeholder: t('composer.command.search'), onKeyDown: nav.onKeyDown,
+        inputRole: 'combobox', ariaAutocomplete: 'list', ariaExpanded: true, ariaControls: effectiveListboxId, ariaActiveDescendant: activeOptionId,
+      }}
+      header={<PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>{t('composer.command.header')}</PopoverHeader>}
+    >
       {visible.length === 0 ? (
         <div id={effectiveListboxId} className="composer-completion-state" role="status">
           <EmptyState compact title={t('composer.command.noMatches')} />
         </div>
       ) : (
         <>
-          <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
-            {t('composer.command.header')}
-          </PopoverHeader>
           <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="helmx-completion-list">
             {visibleSections.map((section) => {
               const sectionLabel = t(
@@ -217,14 +229,15 @@ export function CommandPopover({
                       <div key={`${section.kind}:${item.id}`} className="helmx-completion-row">
                         <UiPopoverItem
                           {...optionProps(section.start + index)}
+                          tabIndex={-1}
                           {...commandDecorations(item)}
                           onClick={() => commitItem(item)}
                         >
                           <span className={item.plainLabel ? 'popover-item-label' : 'popover-item-label mono'}>{item.label}</span>
                         </UiPopoverItem>
                         <div className="helmx-completion-row-actions">
-                          <IconButton size="xs" variant="ghost" active={isFav} icon="star" label={favLabel} title={favLabel} className="composer-command-fav-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => prefs.toggleFavorite(item.id)} />
-                          <IconButton size="xs" variant="ghost" active={isPinned} icon="pin" label={pinLabel} title={pinLabel} className="composer-command-pin-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => prefs.togglePinned(item.id)} />
+                          <IconButton tabIndex={nav.activeIndex === section.start + index ? 0 : -1} size="xs" variant="ghost" active={isFav} icon="star" label={favLabel} title={favLabel} className="composer-command-fav-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => prefs.toggleFavorite(item.id)} />
+                          <IconButton tabIndex={nav.activeIndex === section.start + index ? 0 : -1} size="xs" variant="ghost" active={isPinned} icon="pin" label={pinLabel} title={pinLabel} className="composer-command-pin-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => prefs.togglePinned(item.id)} />
                         </div>
                       </div>
                     )
@@ -464,11 +477,12 @@ interface PickerControls {
 
 function SearchablePicker<T>({
   open, onOpenChange, anchorRef, triggerRef, onReturnFocus,
-  items, searchText, header, placeholder, empty, variant, onSelect, renderRow,
+  items, searchText, header, placeholder, empty, variant, onSelect, renderRow, onManage,
 }: PickerControls & {
   items: readonly T[]
   searchText: (item: T) => string
   header: string
+  onManage?: () => void
   placeholder: string
   empty: string
   variant: 'history' | 'template'
@@ -536,7 +550,10 @@ function SearchablePicker<T>({
       className={`composer-popover composer-completion-popover composer-${variant}-popover`}
       ariaLabel={header}
       header={
-        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
+        <PopoverHeader trailing={onManage ? (
+          <Button size="xs" variant="ghost" icon="sliders" title={t('composer.plusMenu.manageTemplatesTitle')}
+            onClick={() => { close(); onManage() }}>{t('composer.plusMenu.manageTemplatesItem')}</Button>
+        ) : <Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
           {header}
         </PopoverHeader>
       }
@@ -625,6 +642,7 @@ export function ComposerHistoryPopover({ items, onSelect, ...controls }: Compose
 }
 
 export interface ComposerTemplatePickerProps extends PickerControls {
+  onManage?: () => void
   /** Template items of the shared slash menu, role starters first, then global templates. */
   items: ReadonlyArray<SlashMenuItem>
   onSelect: (item: SlashMenuItem) => void
@@ -641,7 +659,7 @@ export function ComposerTemplatePicker({ items, onSelect, ...controls }: Compose
       searchText={templateText}
       header={t('composer.command.templatesHeader')}
       placeholder={t('composer.command.templatesSearchPlaceholder')}
-      empty={t('composer.command.templatesNoMatches')}
+      empty={t(items.length ? 'composer.command.templatesNoMatches' : 'composer.command.templatesEmpty')}
       onSelect={(item) => onSelect(item)}
       renderRow={(item, option, select) => (
         <UiPopoverItem

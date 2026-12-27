@@ -12,7 +12,7 @@ import {
   type ConversationSummary,
   type WhenBusy,
 } from '@helmx/protocol/browser'
-import { isElementVisibleInDocument, Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
+import { isElementVisibleInDocument, DropdownMenuItem, resolveLocalizedText, Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -40,6 +40,7 @@ import { useAskDockPendingKey } from './ask-dock-model.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner, ComposerRecoveryBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
+import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
 import { ConversationSelection } from './ConversationSelection.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
@@ -106,7 +107,7 @@ export const Composer = memo(function Composer({
   const { profiles } = useProfilesSlice()
   const displayModel = useModelDisplay()
   const hostModels = useHostModels()
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
   const collapseRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
@@ -211,6 +212,8 @@ export const Composer = memo(function Composer({
     [sendState.send, sendState.templateSession, t],
   )
 
+  const { menuGroups, registerMenuItems } = useConversationMenuItems()
+  const canUseDraft = staged && sendState.editingEntryId === null && !sendState.templateSession
   const { composer } = sendState
   const composerSlotProps = useMemo<ComposerScopeProps & Record<string, unknown>>(() => ({ conversation, composer }), [conversation, composer])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: conversation.id, composer }
@@ -234,11 +237,18 @@ export const Composer = memo(function Composer({
     resetKey: conversation.id,
     referencesDisabled: sendState.sending,
     onFiles: sendState.uploadFiles,
-    commandsDisabled: sendState.sendInFlight,
     startersDisabled: sendState.sendInFlight,
-    renderMenuSlot: (closeMenu) => (
-      <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>} />
-    ),
+    renderMenuSlot: closeMenu => <>
+      {canUseDraft && slashPluginCommands.map(cmd => cmd.spec.composerDraft && (!isCommand || (isCommand.kind === 'plugin' && isCommand.cmd === cmd)) && (
+        <DropdownMenuItem key={cmd.spec.slash} icon={cmd.spec.icon} shortcut={`/${cmd.spec.slash}`} disabled={sendState.sendInFlight}
+          onSelect={() => { closeMenu(); sendState.runDraftCommand(cmd) }}>
+          {resolveLocalizedText(cmd.spec.title, locale)}
+        </DropdownMenuItem>
+      ))}
+      {menuGroups.flat().map(item => <DropdownMenuItem key={item.id} icon={item.icon} disabled={sendState.sendInFlight || item.disabled}
+        onSelect={() => { closeMenu(); item.onSelect() }}>{item.label}</DropdownMenuItem>)}
+      <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...composerSlotProps, disabled: sendState.sendInFlight, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>} />
+    </>,
     onSubmitEnter: (e) => { void sendState.send(working && (e.metaKey || e.ctrlKey) ? 'followUp' : undefined) },
     onExtraKeyDown: (e, completions) => {
       if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && sendState.editingEntryId !== null) {
@@ -363,6 +373,9 @@ export const Composer = memo(function Composer({
         slots={{
           aboveBox: (
             <>
+              <ConversationSelection conversationId={conversation.id} isSplit={isSplit} draftGroups={sendState.draftGroups} text={sendState.text}
+                references={sendState.references} hasAttachments={!!(sendState.attachments.length || sendState.uploadTasks.length)}
+                hasModelOverride={!!draftModel} registerMenuItems={canUseDraft && !isCommand ? registerMenuItems : undefined} />
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
@@ -457,8 +470,6 @@ export const Composer = memo(function Composer({
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <span className="composer-send-controls" onMouseDown={(e) => { if (composerCollapsed) e.preventDefault() }}>
-              <ConversationSelection conversationId={conversation.id} isSplit={isSplit} draftGroups={sendState.draftGroups} references={sendState.references}
-                text={isCommand || sendState.sending || sendState.editingEntryId !== null || sendState.templateSession ? '' : sendState.text} />
               <ComposerSendControls
                 working={working}
                 modelSendBlocker={modelSendBlocker}

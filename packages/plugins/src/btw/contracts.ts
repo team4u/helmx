@@ -83,17 +83,17 @@ export interface BtwKvRecord extends Omit<BtwSessionState, 'id' | 'baselineEntry
   orphaned?: boolean
 }
 
-export const BTW_PLUGIN_NAME: LocalizedText = { en: 'Quick Side Question (/btw)', 'zh-CN': '旁路快问 (/btw)' }
+export const BTW_PLUGIN_NAME: LocalizedText = { en: 'Quick question (/btw)', 'zh-CN': '临时问 (/btw)' }
 export const BTW_PLUGIN_DESCRIPTION: LocalizedText = {
   en: 'Ask temporary side questions with /btw in a forked native side conversation without polluting the parent history.',
-  'zh-CN': '通过 /btw 发起不污染主会话历史的临时分叉旁问：复用右舞台原生对话面板，支持多轮追问、一键转正为正式对话或随时销毁。',
+  'zh-CN': '通过 /btw 发起临时问，不写入主会话历史。可继续追问、带回问答、保存为对话或销毁。',
 }
-export const BTW_COMMAND_TITLE: LocalizedText = { en: 'Quick side question', 'zh-CN': '旁路快问' }
+export const BTW_COMMAND_TITLE: LocalizedText = { en: 'Quick question', 'zh-CN': '临时问' }
 export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
   en: 'Open a temporary forked or cross-profile (@profile) side thread without writing into this conversation',
-  'zh-CN': '发起不写入当前对话历史的临时分叉或跨角色（@profile）旁问',
+  'zh-CN': '临时问，不写入主对话。输入 /btw @角色 问题 可指定角色。',
 }
-export const BTW_JOIN_RENDERER_TITLE: LocalizedText = { en: 'Peer Assist (/btw)', 'zh-CN': '带回的旁问 (/btw)' }
+export const BTW_JOIN_RENDERER_TITLE: LocalizedText = { en: 'Peer Assist (/btw)', 'zh-CN': '带回的临时问 (/btw)' }
 
 export const BTW_TOOL_CALL_SUMMARY_SCHEMA = s.object({
   callId: s.string({ description: 'Unique identifier of the tool call' }),

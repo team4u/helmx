@@ -68,6 +68,7 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
   ['/surfaces', `surfaces must be a non-empty array of valid Omnibox surface kinds (${OMNIBOX_SURFACE_KINDS.join(' | ')})`],
   ['/screenIds', 'screenIds must be a non-empty array of non-empty trimmed strings'],
   ['/create', 'create must be true when provided'],
+  ['/composerDraft', 'composerDraft must be true when provided'],
   ['/requiresClient', 'requiresClient must be true when provided'],
 ];
 
@@ -257,6 +258,7 @@ export class UiSpecValidation {
     const actionId = spec.actionId;
     if (slash !== undefined && actionId === undefined) this.reject('must bind actionId when declaring slash');
     if (spec.acceptsArgs === true && slash === undefined) this.fail('acceptsArgs requires slash to be declared');
+    if (spec.composerDraft && (!spec.requiresClient || !spec.argField)) this.fail('composerDraft requires requiresClient and argField');
     const argField = spec.argField as string | undefined;
     if (argField !== undefined) {
       if (spec.acceptsArgs !== true) this.fail('argField requires acceptsArgs: true', { argField });

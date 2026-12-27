@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import type { ComposerMenuSlotProps, ComposerToolbarSlotProps } from '@helmx/protocol/browser'
+import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
 import { PluginQueryState, formatErrorMessage, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
 import {
-  CompletionPopoverShell, Dialog, DialogTitle, DropdownMenuItem, EmptyState, HelmxIcon, MobileSheet, PopoverHeader,
+  CompletionPopoverShell, Dialog, DialogTitle, EmptyState, HelmxIcon, MobileSheet, PopoverHeader,
   PopoverItem, SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 import { projectsTarget, useText } from './project-model.ts'
@@ -10,22 +10,6 @@ import type { Project, ProjectDirectory } from '../contracts.js'
 import './composer.css'
 
 export { ProjectHeader } from './navigation.tsx'
-
-export function ProjectMenuItem(props: ComposerMenuSlotProps) {
-  if (props.conversation || props.draftScope) return null
-  return <NewProjectItem {...props} />
-}
-
-function NewProjectItem({ onCloseMenu, disabled }: ComposerMenuSlotProps) {
-  const ctx = usePluginContext()
-  const t = useText()
-  const { data, status } = usePluginDocState<ProjectDirectory>('directory')
-  if (status !== 'ready' || !data || data.groups.some(g => !g.archived)) return null
-  return <DropdownMenuItem icon="folder" disabled={disabled} onSelect={() => {
-    onCloseMenu?.()
-    ctx.openScreen(`${projectsTarget}?dialog=create`)
-  }}>{t('New project', '新建项目')}</DropdownMenuItem>
-}
 
 export function ProjectComposer({ conversation, draftScope, setDraftScope, disabled }: ComposerToolbarSlotProps) {
   if (conversation || !setDraftScope) return null

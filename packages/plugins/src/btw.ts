@@ -67,7 +67,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           default: '',
           'x-helmx': {
             title: { en: 'Override model', 'zh-CN': '覆盖模型' },
-            description: { en: 'Optional model ID used for /btw side questions (leave empty for the conversation default).', 'zh-CN': '可选：为 /btw 旁路提问指定模型 ID（留空使用会话默认模型）。' },
+            description: { en: 'Optional model ID used for /btw side questions (leave empty for the conversation default).', 'zh-CN': '可选：为 /btw 临时问指定模型 ID（留空使用会话默认模型）。' },
           },
         })),
         timeoutMs: s.optional(s.integer({
@@ -75,8 +75,8 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           minimum: BTW_MIN_TIMEOUT_MS,
           maximum: BTW_MAX_TIMEOUT_MS,
           'x-helmx': {
-            title: { en: 'One-shot timeout (ms)', 'zh-CN': '一次性旁问超时（毫秒）' },
-            description: { en: 'Default time limit for one-shot questions (5000-600000 ms). Interactive side threads have no default time limit.', 'zh-CN': '一次性旁问的默认执行时限（5000–600000 毫秒）。交互式旁问默认不限时。' },
+            title: { en: 'One-shot timeout (ms)', 'zh-CN': '一次性临时问超时（毫秒）' },
+            description: { en: 'Default time limit for one-shot questions (5000-600000 ms). Interactive side threads have no default time limit.', 'zh-CN': '一次性临时问的默认执行时限（5000–600000 毫秒）。交互式临时问默认不限时。' },
           },
         })),
         idleTtlMs: s.optional(s.integer({
@@ -170,9 +170,9 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
 
       ctx.ui.command({
         id: BTW_COMMAND_ID, title: BTW_COMMAND_TITLE, description: BTW_COMMAND_DESCRIPTION, icon: 'message-square',
-        slash: BTW_COMMAND_SLASH, acceptsArgs: true, argField: 'question', actionId: BTW_ACTION_ASK,
+        slash: BTW_COMMAND_SLASH, acceptsArgs: true, argField: 'question', composerDraft: true, requiresClient: true, actionId: BTW_ACTION_ASK,
         shortcut: BTW_COMMAND_SHORTCUT, scope: BTW_ELIGIBLE_SCOPE, surfaces: ['conversation'],
-        keywords: ['btw', 'side', 'question', 'ask', 'quick', 'ephemeral', '旁路', '快问', '旁问', '提问'],
+        keywords: ['btw', 'side', 'question', 'ask', 'quick', 'ephemeral', '临时问', '提问'],
       })
 
       if (hasClientAssets) {

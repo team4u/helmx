@@ -9,9 +9,9 @@ export function BtwSelectionActions({ registerActions, ...source }: SelectionPro
   const zh = usePluginLocale() === 'zh-CN'
   const label = zh ? '临时问' : 'Quick question'
   const [editing, setEditing] = useState(false)
-  useLayoutEffect(() => registerActions([
+  useLayoutEffect(() => source.surface === 'selection' ? registerActions([
     { id: 'ask', label, icon: 'message-circle', onSelect: () => setEditing(true) },
-  ]), [registerActions, label])
+  ]) : undefined, [registerActions, label, source.surface])
   return editing && <QuestionDialog {...source} label={label} close={navigate => { setEditing(false); source.dismiss(navigate) }} />
 }
 

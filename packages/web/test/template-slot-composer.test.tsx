@@ -19,7 +19,6 @@ import {
 } from '../src/conversation/agent-standby/standby-drafts.js'
 import { resetRecoverableDrafts } from '../src/conversation/composer-recovery.js'
 import {
-  appendComposerText,
   findVisibleComposerEditor,
   readComposerText,
   setComposerSelection,
@@ -72,8 +71,8 @@ const openPlusMenu = (panel: 'primary' | 'split' = 'primary') =>
   actEvent(window, new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel } }))
 
 /** `+` → "Prompt templates": the single template entry opens a searchable picker over the `/` menu's template items. */
-const openTemplatePicker = async () => {
-  await openPlusMenu()
+const openTemplatePicker = async (panel: 'primary' | 'split' = 'primary') => {
+  await openPlusMenu(panel)
   const entry = document.body.querySelector<HTMLElement>('.composer-plus-menu-templates-item[role="menuitem"]')
   assert.ok(entry !== null, 'plus menu must expose one Prompt templates entry')
   await actClick(entry)
@@ -280,39 +279,42 @@ describe('TemplateSlotComposer & starter integration', () => {
     })
   })
 
-  test('Composer `+` menu single template entry over the `/` source, caret-safe `/` trigger, Mod+Enter queue send, and ConversationWindowStage keepalive', async () => {
+  test('Composer `+` menu single template entry over the `/` source, independent command search, Mod+Enter queue send, and ConversationWindowStage keepalive', async () => {
     await withConvApiStub({}, async ({ submitted }) => {
       const conv = makeConv(11, { status: 'working' })
       const store = makeConvStore(conv, { templates: [{ id: 'daily-summary', label: '每日总结', prompt: '总结今天的工作进展' }] })
       const m = await mountComposer(store, conv)
       assert.ok(m.host.querySelector('.composer-plus-trigger') !== null)
 
-      // `+` menu: one "Prompt templates" entry, no second long directory next to `/`; manage entry stays
+      // `+` menu: one "Prompt templates" entry, no second long directory next to `/`
       await openPlusMenu()
       const menuRoot = document.body.querySelector<HTMLElement>('.composer-plus-menu')!
-      assert.ok(menuRoot.querySelector('.composer-plus-menu-templates-scroll') === null && menuRoot.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null && menuRoot.querySelector('.composer-plus-menu-manage-item[role="menuitem"]') !== null)
+      assert.ok(menuRoot.querySelector('.composer-plus-menu-templates-scroll') === null && menuRoot.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null)
       assert.ok(![...menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((el) => (el.textContent ?? '').includes('每日总结')))
       const slashItem = menuRoot.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]')!
       assert.equal(slashItem.getAttribute('aria-disabled'), null)
 
-      // "Commands (/)" inserts `/` at the caret on an empty draft and never replaces an existing draft
+      // The search owns its query and never rewrites the draft or selection.
       const ta = await waitForComposerEditor(m.host)
-      await actClick(slashItem)
-      await flushMacrotask(0)
-      assert.ok(document.body.querySelector('.composer-plus-menu') === null && readComposerText(ta) === '/' && document.activeElement === ta && document.body.querySelector('.composer-completion-popover') !== null)
-      await act(async () => { appendComposerText(ta, 'a') })
-      assert.equal(readComposerText(ta), '/a')
-      await actKey(ta, 'Escape')
-      await act(async () => { setComposerText(ta, 'existing draft'); setComposerSelection(ta, 15) })
+      await clickMenuItem(slashItem)
+      assert.equal(readComposerText(ta), '')
+      await actKey(document.activeElement!, 'Escape')
+      await act(async () => { setComposerText(ta, 'existing draft'); setComposerSelection(ta, 2, 9) })
       await openPlusMenu()
-      await clickMenuItem(document.body.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]'))
-      await flushMacrotask(0)
-      assert.equal(readComposerText(ta), 'existing draft /')
-      await actKey(ta, 'Escape')
+      await clickMenuItem(document.body.querySelector('.composer-plus-menu-slash-item'))
+      const search = document.querySelector<HTMLInputElement>('.composer-popover input')!
+      await actType(search, 'compact')
+      assert.equal(document.querySelectorAll('.composer-popover [role="option"]').length, 1)
+      await actKey(search, 'Escape')
+      assert.equal(search.value, '')
+      await actKey(search, 'Escape')
+      await flushMacrotask(10)
+      assert.deepEqual([readComposerText(ta), ta.selectionStart, ta.selectionEnd], ['existing draft', 2, 9])
+      setComposerSelection(ta, 14)
 
       // "Prompt templates" opens a searchable picker over the `/` menu's template items (profile starters, then global) without touching the draft
       const picker = await openTemplatePicker()
-      assert.equal(readComposerText(ta), 'existing draft /')
+      assert.equal(readComposerText(ta), 'existing draft')
       assert.ok(document.activeElement === pickerSearch(picker))
       assert.deepEqual(templateOptionLabels(picker), ['纯文本引导', '剪藏摘录', '整理笔记', '双槽联动', '每日总结'])
       assert.deepEqual([...picker.querySelectorAll<HTMLElement>('.popover-item-badge')].map((b) => b.textContent), ['Profile', 'Profile', 'Profile', 'Profile', 'Global'])
@@ -324,14 +326,14 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.equal(pickerSearch(picker).value, '')
       await actKey(pickerSearch(picker), 'Escape')
       await flushMacrotask(0)
-      assert.ok(document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta && readComposerText(ta) === 'existing draft /')
+      assert.ok(document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta && readComposerText(ta) === 'existing draft')
       // A slotted template with other text in the draft is rejected: text and caret stay exactly as they were
       await pickTemplate('整理笔记')
-      assert.ok(readComposerText(ta) === 'existing draft /' && document.activeElement === ta && store.getNotices().length === 1 && store.getNotices()[0]!.level === 'warning')
+      assert.ok(readComposerText(ta) === 'existing draft' && document.activeElement === ta && store.getNotices().length === 1 && store.getNotices()[0]!.level === 'warning')
       assert.match(String(store.getNotices()[0]!.title), /Clear or select existing text before opening a template with variables/)
       // A plain template is inserted at the caret; the pick never rewrites text the user typed
       await pickTemplate('每日总结')
-      assert.equal(readComposerText(ta), 'existing draft /总结今天的工作进展')
+      assert.equal(readComposerText(ta), 'existing draft总结今天的工作进展')
 
       // Partial selection: Esc keeps text + selection; a slotted pick is rejected without touching them; a plain pick replaces only the selection
       await act(async () => { setComposerText(ta, 'keep head keep tail'); setComposerSelection(ta, 5, 9) })
@@ -356,12 +358,11 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.ok(contentSlot !== null && document.activeElement === contentSlot)
       await actClick(m.host.querySelector<HTMLButtonElement>('.template-slot-clear-btn')); await flushMacrotask(10)
       assert.ok(readComposerText(await waitForComposerEditor(m.host)) === '')
-      // While a template session is open `+` hides text triggers and templates but keeps manage
+      // While a template session is open `+` hides text triggers and templates until the editor returns to text
       await pickTemplate('整理笔记')
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null)
       await openPlusMenu()
       assert.ok(document.body.querySelector('.composer-plus-menu-templates-item') === null && document.body.querySelector('.composer-plus-menu-mention-item') === null && document.body.querySelector('.composer-plus-menu-slash-item') === null)
-      assert.ok(document.body.querySelector('.composer-plus-menu-manage-item[role="menuitem"]') !== null)
       await actKey(document.body.querySelector<HTMLElement>('.composer-plus-menu')!, 'Escape'); await flushMacrotask(0)
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null)
 
@@ -607,8 +608,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     const sWithTpl = makeConvStore(conv60, { locale: 'zh-CN', templates: [{ id: 'daily', label: '每日总结', prompt: '汇报进度' }] })
     spyOpen(sWithTpl)
     await mountComposer(sWithTpl, conv60, { isSplit: true })
-    await openPlusMenu('split')
-    const manageBtn = document.body.querySelector<HTMLElement>('.composer-plus-menu-manage-item[role="menuitem"]')!
+    const manageBtn = getByRole(await openTemplatePicker('split'), 'button', { name: '管理提示模板' })
     assert.ok(/管理提示模板/.test(manageBtn.textContent ?? '') && manageBtn.title === '管理通用模板')
     await actClick(manageBtn)
     await flushMacrotask(0)
@@ -621,8 +621,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     const sEmpty = makeConvStore(emptyConv, { locale: 'zh-CN', profiles: [emptyProfile], templates: [] })
     spyOpen(sEmpty)
     await mountComposer(sEmpty, emptyConv)
-    await openPlusMenu()
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: '管理提示模板' }))
+    await actClick(getByRole(await openTemplatePicker(), 'button', { name: '管理提示模板' }))
     await flushMacrotask(0)
     assert.deepEqual(opened[1], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
     mounted!.unmount()
@@ -631,8 +630,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     const standbyEmpty = makeStore({ locale: 'en', profiles: [emptyProfile], templates: [] })
     spyOpen(standbyEmpty)
     await mountStandby(standbyEmpty, 'empty-prof')
-    await openPlusMenu()
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Manage prompt templates' }))
+    await actClick(getByRole(await openTemplatePicker(), 'button', { name: 'Manage prompt templates' }))
     await flushMacrotask(0)
     assert.deepEqual(opened[2], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
     mounted!.unmount()
@@ -643,7 +641,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const store = makeConvStore(helmxConv, { locale: 'zh-CN', templates: [{ id: 'subagent-check', label: '子代理核验', prompt: '请核验 {{目标}} 的结果', model: 'openai/gpt-5', thinkingLevel: 'high' }] })
       const m = await mountComposer(store, helmxConv)
       await openPlusMenu()
-      assert.ok(document.body.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null && document.body.querySelector('.composer-plus-menu-manage-item[role="menuitem"]') !== null)
+      assert.ok(document.body.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null)
       await actKey(document.body.querySelector<HTMLElement>('.composer-plus-menu')!, 'Escape'); await flushMacrotask(0)
       await pickTemplate('子代理核验')
       const slotInput = m.host.querySelector<HTMLInputElement>('input[data-slot-name="目标"]')!

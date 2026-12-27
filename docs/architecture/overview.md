@@ -38,7 +38,7 @@ Helmx 是一个极简持久微内核个人助理与多智能体确定性编排�
 - 工作流 DSL 解析、步骤调度与失败重试（由 `builtin:workflow` 与 `builtin:steps` 插件承担）
 - Git worktree 隔离、分支工作区与变更审阅（由 `builtin:worktree` 与 `builtin:changes` 插件承担）
 - 多智能体看板、提及路由、记忆注入与只读规划模式（由 `builtin:swarm`、`builtin:mentions`、`builtin:memory`、`builtin:plan` 插件承担）
-- 提示词自动标题、旁路快问、耗时速率统计、上下文回执、模型分层与定时触发器（由 `builtin:title`、`builtin:btw`、`builtin:token-speed`、`builtin:context-receipt`、`builtin:tiers`、`builtin:triggers` 插件承担）
+- 提示词自动标题、临时问、耗时速率统计、上下文回执、模型分层与定时触发器（由 `builtin:title`、`builtin:btw`、`builtin:token-speed`、`builtin:context-receipt`、`builtin:tiers`、`builtin:triggers` 插件承担）
 
 ### 零角色枚举约束
 

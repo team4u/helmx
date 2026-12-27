@@ -3,9 +3,7 @@ import { s, type Infer } from '@helmx/protocol/browser'
 import { CONVERSATION_INPUT } from '../context-receipt/session-contracts.js'
 
 export const TITLE_PLUGIN_ID = 'builtin:title' as const
-export const TITLE_ACTION_GENERATE = 'generate' as const
-export const TITLE_COMMAND_ID = 'generate-title' as const
-export const TITLE_COMMAND_SLASH = 'title' as const
+export { TITLE_ACTION_GENERATE, TITLE_COMMAND_ID, TITLE_COMMAND_LABEL, TITLE_COMMAND_SLASH } from './command.js'
 
 export const TITLE_GENERATE_INPUT_SCHEMA = CONVERSATION_INPUT
 

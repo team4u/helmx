@@ -90,7 +90,7 @@ helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
 - **默认环境**仍由角色的 `nodeId` 和 `cwd` 指定。新建会话时显式传入的节点和目录优先。要在远端仓库工作，可用 `helmx conversations create --profile-id code-reviewer --node build --cwd /srv/api`。保存或读取资源都不会改变当前会话环境。
 - **插件引用**使用 `{"id":"spec","kind":"reference","name":"接口说明","reference":{"provider":"…","id":"…","label":"…"}}`。将 `reference` 换成提供方返回的完整引用。命令行读取时用 `--conversation <会话编号>` 指定解析会话，在受管会话中可用 `--current`。
 - **修改列表**时先查看已有配置。`--resources` 整组替换，`--resources '[]'` 清空指针，源文件和笔记会保留。每个角色最多关联 64 项。资源 ID 由 1 到 80 个英文字母、数字或连字符组成。名称去掉首尾空白后不得为空，最多 120 个字符。ID 和名称分别唯一，名称忽略大小写。目录和文件使用目标节点上的绝对路径，禁止 `..` 路径段。
-- **按需读取**时，Agent 通常先看到前 12 项的名称、类型、ID 和适用的节点，可用 `core:profiles.get` 获取完整列表。只允许只读动作的旁问直接列出全部指针摘要。`core:profiles.read_resource` 按需读取文件或引用。读取保存的角色引用只提供资料，不表示用户在当前回合点名。文件必须是 UTF-8 文本，最大 2 MiB。将返回的 `nextOffset` 作为下一次的 `offset`。正文不会自动载入角色提示词或写入记忆。
+- **按需读取**时，Agent 通常先看到前 12 项的名称、类型、ID 和适用的节点，可用 `core:profiles.get` 获取完整列表。只允许只读动作的临时问直接列出全部指针摘要。`core:profiles.read_resource` 按需读取文件或引用。读取保存的角色引用只提供资料，不表示用户在当前回合点名。文件必须是 UTF-8 文本，最大 2 MiB。将返回的 `nextOffset` 作为下一次的 `offset`。正文不会自动载入角色提示词或写入记忆。
 - **访问范围**沿用调用会话的限制。启用 `restrictToCwd` 后，角色文件只能从当前节点的会话工作目录内读取。指定其他会话编号无法扩大范围。节点离线会返回 `node_offline`，引用提供方停用会返回 `reference_provider_unavailable`。
 
 ---

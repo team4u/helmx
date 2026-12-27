@@ -20,6 +20,7 @@ export interface PluginSlashCommandOptions {
 export interface SlashMenuItem {
   id: string; label: string; hint?: string; badge?: string; icon?: string; searchText?: string; plainLabel?: boolean; apply?: string; run?: () => void
   /** `template` items come from prompt templates and carry their source so the `+` menu picker can apply them over the same list. */
+  command?: QualifiedCommand
   kind?: 'template'
   template?: ResolvedPromptTemplate
 }
@@ -111,6 +112,8 @@ export function buildSlashMenuItems(
     return {
       id: `plugin:${cmd.pluginId}/${cmd.spec.id}`, label: `/${cmd.spec.slash}`,
       hint: desc || resolveLocalizedText(cmd.spec.title, locale),
+      searchText: resolveLocalizedText(cmd.spec.title, locale),
+      ...(cmd.spec.acceptsArgs ? {} : { command: cmd }),
       ...(cmd.spec.acceptsArgs === true ? { apply: `/${cmd.spec.slash} ` } : { run: () => runPluginCommand(cmd) }),
     }
   })
