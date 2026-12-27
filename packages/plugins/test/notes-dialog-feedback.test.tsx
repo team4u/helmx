@@ -81,7 +81,7 @@ test('A section reference reads its exact range from the selected vault and offe
     openScreen: target => { events.push(target) },
   })
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview reference={reference}
-    onClose={() => { events.push('close') }} onOpenInWorkbench={() => { events.push('workbench') }} />), async ({ container }) => {
+    onClose={() => { events.push('close') }} onOpenInWorkbench={() => { events.push('close', 'workbench') }} />), async ({ container }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
     assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, offset: 2, limit: 3 }]])
     await dom.actClick(button(container, 'Open note'))

@@ -1381,7 +1381,7 @@ test('project reference preview reads the referenced project and closes before e
     h.store.actions.openTarget(target, options)
   }
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference}
-    onClose={() => { navigation.push('close') }} onOpenInWorkbench={() => { navigation.push('workbench') }} />)
+    onClose={() => { navigation.push('close') }} onOpenInWorkbench={() => { navigation.push('close', 'workbench') }} />)
 
   assert.deepEqual(h.last('get'), { projectId: 'alpha' })
   assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
