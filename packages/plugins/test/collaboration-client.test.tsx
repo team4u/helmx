@@ -82,9 +82,9 @@ test('only a unique current submission gets progress, even if another owner has 
   await dom.withMountedRoot(h.view(), async () => {
     const registrations = h.relations()
     assert.deepEqual(registrations, [live, queued].map(w => ({ conversationId: 2, updatedAt: 10, work: ref(w.workId) })))
-    assert.match(h.row('Live').textContent!, /Testing layouts/)
+    assert.match(h.row('Live').textContent!, /All 2 items/)
     assert.equal(h.row('Live').getAttribute('data-signal'), 'working')
-    assert.doesNotMatch(h.row('Queue').textContent!, /Testing layouts/)
+    assert.doesNotMatch(h.outlet.textContent!, /Queue|Testing layouts/)
     for (const change of [{ runSubmissionId: undefined }, { quiet: true as const }, { runSubmissionId: 99 }]) {
       await h.update({ ...worker, ...change })
       assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
@@ -104,8 +104,8 @@ test('duplicate submissions do not get the worker’s reminders, explicit runs a
   await dom.withMountedRoot(h.view(), async () => {
     await h.update({ ...worker, status: 'blocked', pendingAskCount: 1 })
     assert.deepEqual(Array.from(h.outlet.querySelectorAll('[data-signal]'), row => [row.getAttribute('aria-label'), row.getAttribute('data-signal')]),
-      [['Background', 'working'], ['Owner', 'blocked'], ['Failure', 'failed']])
-    assert.match(h.row('Notice').textContent!, /Work details/)
+      [['Failure', 'failed']])
+    assert.match(h.row('Failure').textContent!, /2 need attention.*All 6 items/)
     assert.deepEqual(h.relations().map(row => row.work), [ref('A'), ref('B'), ref('Background'), { ...ref('Owner'), requiresUser: true },
       { ...ref('Failure'), executionFailed: true }, ref('Notice')])
   })
@@ -118,9 +118,9 @@ test('a receipt represents only the live unread sequence and never a later answe
   await dom.withMountedRoot(h.view(), async () => {
     assert.deepEqual(h.relations().map(r => r.completionSeq), [undefined, 5, undefined])
     assert.equal(h.relations()[2]?.source, true)
-    assert.match(h.row('Incoming').textContent!, /Original question/)
+    assert.match(h.row('New').textContent!, /All 3 items/)
     assert.equal(h.row('New').getAttribute('data-signal'), 'done')
-    assert.ok(!h.row('Old').hasAttribute('data-signal'))
+    assert.doesNotMatch(h.outlet.textContent!, /Old|Incoming/)
     for (const change of [{ unread: false }, { completionSeq: 6 }]) {
       await h.update({ ...peer, ...change })
       assert.ok(h.relations().every(r => !r.completionSeq))
@@ -149,7 +149,7 @@ test('cross-project work and discussion share no execution facts, only the named
     await rerender(h.view())
     await React.act(async () => h.asks.set(3, []))
     assert.deepEqual(h.relations()[2]?.work, ref('Review'))
-    assert.ok(!h.row('Review').hasAttribute('data-signal'))
+    assert.ok(!h.outlet.querySelector('[data-signal]'))
     await React.act(async () => h.asks.set(3, [approval]))
     assert.equal(h.row('Review').getAttribute('data-signal'), 'blocked')
     await h.update(makeConversationSummary({ id: 3, parentConversationId: 4 }))

@@ -22,12 +22,13 @@ export function useDispatchQuery(id: string, revision: QueryRevision) {
   return useSharedQuery<DispatchList>('dispatches', { dispatchId: id, limit: 1 }, revision, id)
 }
 
-export function useSharedQuery<T>(action: string, input: object, revision: QueryRevision, id?: string) {
+export function useSharedQuery<T>(action: string, input: object | null, revision: QueryRevision, id?: string, delay = 0) {
   const host = usePluginClientHost()
   const { pluginId, callAction } = usePluginContext()
   const body = JSON.stringify(input)
   const key = `${pluginId}/${action}/${body}`
   const subscribe = useCallback((listener: () => void) => {
+    if (body === 'null') return () => {}
     let cache = queries.get(host)
     if (!cache) queries.set(host, cache = new Map())
     let query = cache.get(key)
@@ -37,7 +38,7 @@ export function useSharedQuery<T>(action: string, input: object, revision: Query
       query.listeners.delete(listener)
       if (!query.listeners.size) cache.delete(key)
     }
-  }, [host, key])
+  }, [host, key, body])
   // The view also checks live membership. Keep editors mounted for unrelated directory changes.
   // Single-record lookups must invalidate their navigation immediately.
   const retained = (query: Query) => !id && query.checked?.generation === revision.generation ? query.snapshot.data : undefined
@@ -61,33 +62,42 @@ export function useSharedQuery<T>(action: string, input: object, revision: Query
       query.snapshot = snapshot
       notify()
     }
-    const load = async () => {
+    const load = async (restart = true): Promise<unknown> => {
       const args = JSON.parse(body)
       const first = await callAction(action, args, { intent: 'query' })
-      if (id || (action !== 'dispatches' && action !== 'work')) return first
-      // Anchors and related work span pages. Discard overlaps and stop walking superseded reads.
-      type Row = DispatchList['dispatches'][number] | WorkView
-      const all = new Map<string, Row>()
+      if (id || action !== 'work') return first
+      // Only summaries span pages. Detail records are fetched on demand by ID.
+      const all = new Map<string, WorkView>()
       const unavailable = new Set<string>()
-      const { total } = first as DispatchList | WorkPage
-      let page = first as DispatchList | WorkPage
+      let page = first as WorkPage
+      const total = page.total
       let offset = 0
       while (true) {
-        const rows = 'items' in page ? page.items : page.dispatches
-        if ('items' in page) for (const issue of page.unavailable) unavailable.add(issue)
-        for (const row of rows) all.set('workId' in row ? row.workId : row.dispatchId, row)
-        offset += rows.length
-        if (!rows.length || offset >= total || !query.listeners.size || query.snapshot !== pending) break
-        page = await callAction(action, { ...args, offset }, { intent: 'query' }) as DispatchList | WorkPage
+        for (const issue of page.unavailable) unavailable.add(issue)
+        for (const row of page.items) all.set(row.workId, row)
+        offset += page.items.length
+        if (!query.listeners.size || query.snapshot !== pending) return
+        // A conversation rename can change full-text matches without advancing the work ledger.
+        if (page.total !== total || offset < total && !page.items.length || offset > args.limit && all.size !== offset) {
+          if (restart) return load(false)
+          throw new Error('Work changed while loading. Retry the query.')
+        }
+        if (offset >= total) break
+        page = await callAction(action, { ...args, offset }, { intent: 'query' }) as WorkPage
       }
-      return action === 'work' ? { total, items: [...all.values()], unavailable: [...unavailable] } : { total, dispatches: [...all.values()] }
+      return { total: all.size, items: [...all.values()], unavailable: [...unavailable] }
     }
     void load().then(
       data => finish({ ready: true, data }),
       error => finish({ ...pending, error: formatErrorMessage(error) }),
     )
   }, [host, callAction, key, action, body, id, revision])
-  useEffect(() => refresh(), [refresh])
+  useEffect(() => {
+    if (body === 'null') return
+    if (!delay) return refresh()
+    const timer = setTimeout(refresh, delay)
+    return () => clearTimeout(timer)
+  }, [refresh, delay, body])
   const current = queries.get(host)?.get(key)
   return { ...result, ready: !!current && valid(current, revision, id) && !!result?.ready, data: result?.data as T | undefined, retry: () => refresh(true) }
 }

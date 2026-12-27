@@ -70,7 +70,7 @@ export function createDispatchQueries(
         ...(preview && { summary: compactOneLine(report.summary, 180) ?? '' }),
       }))
       return {
-        ...identity(task), revision: task.revision, text: preview ? compactOneLine(task.text, 100) ?? '' : task.text, createdAt: task.createdAt,
+        ...identity(task), revision: task.revision, title: task.title, text: preview ? compactOneLine(task.text, 100) ?? '' : task.text, createdAt: task.createdAt,
         ...pickDefinedFields(task, 'local', 'parentWorkId', 'decision', 'sourceScope', 'targetScope', 'sourceEntryId', 'independent', 'submissionId', 'turnEnded', 'error'),
         ownerVersion: owner.ownerVersion, ...pickDefinedFields(owner, 'ownerConversationId', 'ownerScope'),
         ...(details && { changes: ledger.changes(task), ...pickDefinedFields(details, 'phase', 'operations', 'ask', 'next', 'notification', 'summary', 'requiresUser', 'executionFailed') }),

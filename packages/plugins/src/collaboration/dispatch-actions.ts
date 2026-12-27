@@ -3,14 +3,14 @@ import { roleDispatchTools } from '../contracts.js'
 import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
-import { changeId, evidence, nextActor, workDetail, workId as id, workText, workTitle as title } from './work-contracts.js'
+import { changeId, evidence, nextActor, workDetail, workId as id, workText, workTitle } from './work-contracts.js'
 
 const scope = s.optional(scopeSchema)
 const requestId = s.optional(changeId)
 const kind = s.enum(['result', 'blocked'])
 const entryId = s.optional(cid)
 const creationFields = {
-  title: s.optional(title), profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
+  profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
   nodeId: s.optional(SCHEMA_PRIMITIVES.nodeIdString), cwd: s.optional(s.string({ pattern: /\S/ })),
   ...draftInputFields,
 }
@@ -18,7 +18,8 @@ const dispatchInput = s.object({
   sourceEntryId: entryId, parentWorkId: s.optional(id), targetScope: scope, expectedScope: expectedScopeSchema,
   sourceConversationId: s.optional(cid), targetConversationId: s.optional(cid),
   ...creationFields,
-  text: workText, requestId,
+  title: s.optional({ ...workTitle, description: 'Short work title. It also names a new conversation and never renames an existing conversation. If omitted, the title is derived from text.' }),
+  text: { ...workText, description: 'Full assignment, including necessary context, requirements and acceptance criteria.' }, requestId,
   whenBusy: s.optional(s.enum(['steer', 'followUp', 'reject'])), isolation: s.optional(s.enum(['inherit', 'worktree'])),
 })
 const reportInput = s.object({
@@ -101,7 +102,8 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     collaboration_dispatch: { parameter: 'profileId', purpose: 'new conversation for an authorized independent assignment with review' },
   }))
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first. Amend ongoing work or reuse the relevant conversation for follow-ups. Require clear authorization, never infer it from questions or vague remarks. Summarize necessary context, goal and acceptance criteria in text. Title new conversations by goal. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first. Amend ongoing work or reuse the relevant conversation for follow-ups. Require clear authorization, never infer it from questions or vague remarks. Give the work a short title even when reusing a conversation. Put the full requirements in text. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Retry with the same requestId and unchanged arguments, including title. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
+    promptGuidelines: ['Supply a short title in the user’s language, e.g. "Unify conversation status", even with targetConversationId. Keep internal IDs out of the title and put the full brief in text.'],
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
       assertTargetInput(input, context)

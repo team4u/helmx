@@ -5,7 +5,7 @@ import { useCallback, useMemo, useState } from 'react'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationCardState, groupByStatus, type OverviewCardBucket } from '../overview/overview-model.js'
-import type { ActivityItem } from './activity-model.js'
+import { childActivity, type ActivityItem } from './activity-model.js'
 
 export function useRelationOutlets() {
   const [sources, setSources] = useState<readonly (readonly ConversationRelation[])[]>([])
@@ -29,7 +29,8 @@ export function useRelationOutlets() {
 interface Details {
   root: ConversationSummary
   items: ActivityItem[]
-  receipts: ActivityItem[]
+  result?: ActivityItem
+  hasWork?: boolean
   resultShown?: boolean
   related: boolean
   visible: boolean
@@ -39,7 +40,7 @@ export type ChangeCard = Details & ReturnType<typeof conversationCardState>
 
 export function changeGroups(items: ActivityItem[], relations: readonly ConversationRelation[],
   t: WebMessageTranslator, previous: ReadonlyMap<number, number>, sources: ConversationActivity, include?: readonly ConversationSummary[], currentId?: number) {
-  const { tracking, viewed, asks, background } = sources
+  const { tracking, viewed, asks } = sources
   const roots = sources.byRoot
   const cards = new Map<number, Details>()
   const work = new Map<string, Details>()
@@ -50,7 +51,7 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   function add(root: ConversationSummary, at: number, visible: boolean) {
     let card = cards.get(root.id)
     if (!card) {
-      card = { root, items: [], receipts: [], related: false, visible, at }
+      card = { root, items: [], related: false, visible, at }
       cards.set(root.id, card)
     }
     card.at = Math.max(at, card.at)
@@ -73,6 +74,7 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
     if (row.completionSeq && row.completionSeq === root.completionSeq) card.resultShown = true
     if (row.source && root.id !== currentId) sourceIds.add(root.id)
     if (row.work) {
+      card.hasWork = true
       const { pluginId, trackingDoc, workId } = row.work
       work.set(JSON.stringify([`${pluginId}/${trackingDoc}`, workId]), card)
       if (row.restricted && !row.source) workFacts(root.id, row.work)
@@ -80,15 +82,17 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   }
   for (const item of items) {
     const childRequest = currentId !== undefined && item.ask && item.work?.target.id === currentId && item.source.id !== currentId
-    const match = !childRequest && item.work ? work.get(item.work.key) : undefined
+    const match = item.kind !== 'done' && !childRequest && item.work ? work.get(item.work.key) : undefined
     const target = childRequest ? item.source : item.root
     // A receipt grants no additional access to the worker’s tree.
     const card = match ?? cards.get(target.id) ?? add(target, item.at, !item.work?.crossScope)
     if (!card.visible && item.work && item.work.target.id === card.root.id) workFacts(card.root.id, item.work)
-    // A plugin can own the visible result while the host still owns its read receipt.
-    if (!item.seen && (item.kind === 'done' || item.progressKey)) card.receipts.push(item)
-    if (item.kind === 'done' && !item.work) continue
-    if (item.kind === 'running' && card.related && item.source.id === card.root.id && !item.work) continue
+    if (item.kind === 'done') {
+      // A plugin may show the result, but the completion belongs to its original conversation.
+      card.result = item
+      if (!item.work || card.hasWork) continue
+    }
+    if (card.related && item.source.id === card.root.id && (item.kind === 'running' || card.hasWork && item.kind === 'following')) continue
     if (!match || item.ask) card.items.push(item)
   }
   for (const root of include ?? []) add(root, root.updatedAt, true)
@@ -97,10 +101,10 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   if (local) cards.delete(local.root.id)
   const rank = (id: number) => previous.get(id) ?? Infinity
   const ordered = [...cards.values()].map(details => {
-    const { root, visible, resultShown } = details
+    const { root, visible, result } = details
     // Downstream executions are selected individually. A restricted link carries no ambient session state.
-    const tree = visible ? roots.get(root.id) ?? projectAttentionTree(aggregateAttentionTree(root, [root], background), { asks })
-      : projectAttentionTree(restrictedTree(root, !!resultShown, requests.has(root.id)), { attention, failures })
+    const tree = visible ? roots.get(root.id) ?? childActivity(root, sources)
+      : projectAttentionTree(restrictedTree(root, !!result, requests.has(root.id)), { attention, failures })
     return { ...details, ...conversationCardState(tree, viewed) }
   }).sort((a, b) => Number(!!b.items[0]?.ask) - Number(!!a.items[0]?.ask)
     || rank(a.root.id) - rank(b.root.id) || b.at - a.at || b.root.id - a.root.id)

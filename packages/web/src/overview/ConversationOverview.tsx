@@ -45,7 +45,7 @@ import {
   markReadBatchNotice, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
   overviewProjectKey, overviewProjectLabel, overviewRowId,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
-  resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
+  resolveOverviewCardTiming, resolveUnreadFinalResultTarget, unreadResultTarget, unreadResultTargets,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardGroup,
   type OverviewDescendant, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
@@ -205,8 +205,8 @@ const OverviewCardView = memo(function OverviewCardView({
   const { batchMode, viewedConversationIds, getDetail } = ctx
 
   const needsAttention = card.bucket === 'needs_attention'
-  const isUnreadDone = card.bucket === 'unread_done'
-  const unreadResultTarget = isUnreadDone ? resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)) : undefined
+  const result = unreadResultTarget(card)
+  const resultLink = result && resolveUnreadFinalResultTarget(result, getDetail?.(result.id))
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !cardPendingAsks.length && !status.hasLight && t('shell.overview.waitingForYou')))
@@ -235,7 +235,7 @@ const OverviewCardView = memo(function OverviewCardView({
   const toggleCardSelect = (shiftKey: boolean) => { if (selectable) ctx.onToggleSelect(card.root.id, shiftKey) }
   const openPrimary = () => {
     if (card.directOpen) return ctx.onOpenConversation(card.targetConversationId)
-    if (isUnreadDone) return ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
+    if (result) return ctx.onOpenTarget(resolveUnreadFinalResultTarget(result, getDetail?.(result.id)))
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
       const err = card.errorMembers[0]!
       return ctx.onOpenTarget(resolveErrorJumpTarget(err, getDetail?.(err.id)))
@@ -255,9 +255,9 @@ const OverviewCardView = memo(function OverviewCardView({
       : t('shell.overview.moreDescendants', { count: hiddenCount })
 
   const markRead = async () => {
-    if (markingRead) return
+    if (markingRead || !result) return
     setMarkingRead(true)
-    try { await ctx.onMarkRead(card.root) } finally { setMarkingRead(false) }
+    try { await ctx.onMarkRead(result) } finally { setMarkingRead(false) }
   }
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
@@ -294,9 +294,9 @@ const OverviewCardView = memo(function OverviewCardView({
       {...contextMenu.triggerProps}
     >
       {needsAttention && card.hasError && !batchMode && <OverviewErrorActions errors={card.errorMembers} conversationId={card.root.id} ctx={ctx} />}
-      {isUnreadDone && !batchMode && <ConversationReadActions pending={markingRead} onMark={markRead}
-        hasResult={unreadResultTarget?.hasAssistantResult}
-        onJump={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))} />}
+      {result && !batchMode && <ConversationReadActions pending={markingRead} onMark={markRead}
+        hasResult={resultLink?.hasAssistantResult}
+        onJump={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(result, getDetail?.(result.id)))} />}
       {card.bucket !== 'archived' && cardPendingAsks.length > 0 && !batchMode && (
         <OverviewAskList asks={cardPendingAsks} split={ctx.isSplit} />
       )}
@@ -556,12 +556,12 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => !c.childMatch && c.bucket === 'unread_done' && c.root.unread), [visibleCards])
+  const readTargets = useMemo(() => unreadResultTargets(visibleCards), [visibleCards])
   const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.filter(card => !card.childMatch).map(card => card.root)), [sections])
   const batchRoots = useMemo(() => isArchivedView
     ? sections.flatMap(section => section.collapsed ? [] : section.rows.filter(row => !row.childMatch).map(row => row.root))
     : renderedRoots, [isArchivedView, sections, renderedRoots])
-  const batch = useOverviewBatch(batchRoots, isArchivedView, overviewParams?.scope)
+  const batch = useOverviewBatch(batchRoots, readTargets, isArchivedView, overviewParams?.scope)
 
   const openTargetRequest = useCallback(
     (req: ConversationOpenRequest) => openTarget({ kind: 'conversation', conversationId: req.conversationId }, { ...(isSplit ? { split: true } : {}), ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}) }),
@@ -573,17 +573,17 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     if (outcome.rejected > 0) pushNotice(clearErrorBatchNotice(outcome, t))
   }, [pushNotice, t])
   const handleMarkOneRead = useCallback(async (conv: ConversationSummary) => {
-    const outcome = await markConversationsRead([conv])
+    const outcome = await markConversationsRead([conv], batch.checkScope)
     if (outcome.rejected > 0) pushNotice(markReadBatchNotice(outcome, t))
-  }, [pushNotice, t])
+  }, [pushNotice, t, batch.checkScope])
   const handleMarkAllRead = useCallback(async () => {
-    if (markingAllRead || unreadVisibleCards.length === 0) return
+    if (markingAllRead || readTargets.length === 0) return
     setMarkingAllRead(true)
     try {
-      const outcome = await markConversationsRead(unreadVisibleCards.map((c) => c.root), batch.checkScope)
+      const outcome = await markConversationsRead(readTargets, batch.checkScope)
       if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
     } finally { setMarkingAllRead(false) }
-  }, [markingAllRead, unreadVisibleCards, pushNotice, t, batch.checkScope])
+  }, [markingAllRead, readTargets, pushNotice, t, batch.checkScope])
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
@@ -646,8 +646,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const showNodeFilter = available.node || nodeFilter !== ''
   const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
-  const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
-    <MarkAllReadButton count={unreadVisibleCards.length} pending={markingAllRead} onMark={handleMarkAllRead} />
+  const markAllReadButton = readTargets.length > 0 && !batch.batchMode ? (
+    <MarkAllReadButton count={readTargets.length} pending={markingAllRead} onMark={handleMarkAllRead} />
   ) : null
 
   const renderRow = ({ section, first, items }: VirtualGridRow<OverviewCard, OverviewSection>, tabStop: OverviewCard | undefined, index: number) => {

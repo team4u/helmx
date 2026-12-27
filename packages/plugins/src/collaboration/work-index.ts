@@ -47,7 +47,7 @@ export function createWorkIndex(
   },
 ) {
   const { host } = ctx
-  const asks = new Map<string, number>()
+  const asks = new Map<string, Pick<AskSpec, 'conversationId' | 'ownerPluginId'>>()
   const available = (id: number) => !!getConversationOrUndefined(host, id)
   const ownerOf = options.owner
   const resolve = (id: string) => {
@@ -89,9 +89,13 @@ export function createWorkIndex(
   function question(task: Dispatch, runs: ConversationExecution[]) {
     if (!asks.size || !unfinished(task)) return
     const worker = getConversationOrUndefined(host, task.targetConversationId)
-    for (const [askId, conversationId] of asks) {
+    const explicit = options.approval(task.dispatchId)
+    const approval = explicit && asks.get(explicit)
+    if (explicit && approval) return { askId: explicit, conversationId: approval.conversationId }
+    for (const [askId, { conversationId, ownerPluginId }] of asks) {
+      // An effect approval belongs to its exact work even while the worker runs another submission.
+      if (ownerPluginId === ctx.pluginId) continue
       if (
-        askId === options.approval(task.dispatchId) ||
         (worker?.id === conversationId &&
           worker.pendingAskCount &&
           worker.runSubmissionId &&
@@ -295,12 +299,12 @@ export function createWorkIndex(
     start() {
       subscriptions.push(
         host.onEvent('ask.upsert', ({ ask }) => {
-          if (ask.status === 'pending') asks.set(ask.id, ask.conversationId)
+          if (ask.status === 'pending') asks.set(ask.id, ask)
           else asks.delete(ask.id)
           notifyAsk(ask.conversationId)
         }),
         host.onEvent('ask.resolved', ({ askId }) => {
-          const cid = asks.get(askId)
+          const cid = asks.get(askId)?.conversationId
           asks.delete(askId)
           if (cid) notifyAsk(cid)
         }),
@@ -311,7 +315,7 @@ export function createWorkIndex(
       const catalog = host.listActions()
       if (catalog.some(a => a.pluginId === 'core:asks' && a.id === 'list')) {
         const pending = (await host.invokeAction('core:asks', 'list', { status: 'pending' })) as AskSpec[]
-        for (const a of pending) asks.set(a.id, a.conversationId)
+        for (const a of pending) asks.set(a.id, a)
       }
     },
     stop() {

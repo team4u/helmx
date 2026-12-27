@@ -1,6 +1,6 @@
 import type { ConversationSummary, ConversationTrackingDoc } from '@helmx/protocol/browser'
 import type { ConversationAttention } from '@helmx/plugin-client'
-import { monitorsRequest, previewConversation, requestStatus, topicKey, type Branch, type DiscussionTopic, type Request, type WorkBranch } from './topic-model.ts'
+import { previewConversation, topicKey, type Branch, type DiscussionTopic, type WorkBranch } from './topic-model.ts'
 import { phaseStatus, type WorkView } from './work-model.ts'
 import type { useText } from './model.ts'
 import type { useAttentionTarget } from './use-attention-target.ts'
@@ -39,33 +39,30 @@ export function relatedRows(topics: Branch<DiscussionTopic>[], workBranches: Wor
     return { branch, key: topicKey(relation), change, live: undefined }
   })
   const assignments = workBranches.map(branch => {
-    const { peer, incoming, relation, work, restricted } = branch
-    const task = 'dispatchId' in relation ? relation : undefined
+    const { peer, incoming, work, restricted } = branch
     const worker = incoming ? current : peer
     const verified = ready && worker.id === work.targetConversationId
     const live = verified && !restricted && work.phase === 'active' && !work.requiresUser && !work.executionFailed
       && unique(worker.id, worker.runSubmissionId, work.workId) && worker.runSubmissionId === work.submissionId
-      && (!task || monitorsRequest(task, worker))
     const ask = verified && work.phase === 'waiting' && work.ask && previewConversation(work.ask.conversationId, worker, get) ? work.ask : undefined
-    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && peer.unread
+    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && peer.status === 'done' && peer.unread
       && work.completionSeq && peer.completionSeq === work.completionSeq ? work.completionSeq : undefined
-    const executionFailed = ready && (work.executionFailed || task?.status === 'failed') ? true as const : undefined
+    const executionFailed = ready ? work.executionFailed : undefined
     const change = {
       conversationId: peer.id, restricted, completionSeq,
-      source: incoming && peer.id !== current.id && peer.id === relation.sourceConversationId ? true as const : undefined,
+      source: incoming && peer.id !== current.id && peer.id === work.sourceConversationId ? true as const : undefined,
       updatedAt: work.updatedAt,
       work: { pluginId, trackingDoc: 'tracking-index', workId: work.workId, executionFailed,
         requiresUser: ready ? work.requiresUser : undefined, ask },
     }
     return { branch, key: work.workId, change, live: live ? worker : undefined }
   })
-  return [...discussions, ...assignments]
+  return { discussions, assignments }
 }
 
-export function workRowStatus(work: WorkView, task: Request | undefined, worker: ConversationSummary | undefined,
+export function workRowStatus(work: WorkView, worker: ConversationSummary | undefined,
   attention: ReturnType<typeof useAttentionTarget>, completionSeq: number | undefined, t: ReturnType<typeof useText>) {
   if (work.executionFailed) return { label: phaseStatus(work, t).label, signal: 'failed' }
-  if (task?.status === 'failed') return { label: requestStatus(task, t).label, signal: 'failed' }
   if (attention) return { label: attention.label, signal: attention.failed ? 'failed' : 'blocked' }
   if (work.requiresUser) return { label: phaseStatus(work, t).label, signal: 'blocked' }
   if (worker?.status === 'error') return { label: t('Error', '出错'), signal: 'failed', progress: worker.lastError }
@@ -75,6 +72,48 @@ export function workRowStatus(work: WorkView, task: Request | undefined, worker:
   }
   if (work.phase === 'active' && work.runIds?.length) return { label: phaseStatus(work, t).label, signal: 'working' }
   if (completionSeq) return { label: t('Unread completion', '未读完成'), signal: 'done' }
-  const status = task && work.phase === 'active' ? requestStatus(task, t) : phaseStatus(work, t)
-  return { label: status.label }
+  return { label: phaseStatus(work, t).label }
+}
+
+
+type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]
+function priority({ change, live, branch: { work } }: AssignmentRow) {
+  if (change.work.ask) return 0
+  if (change.work.executionFailed || change.work.requiresUser || live?.status === 'error' || live?.status === 'blocked' || live?.pendingAskCount) return 1
+  if (change.completionSeq) return 2
+  if (live?.status === 'working' && !live.quiet || work.phase === 'active' && work.runIds?.length) return 3
+  if (['review', 'completed', 'blocked', 'uncertain'].includes(work.phase)) return 4
+  return work.phase === 'cancelled' ? 6 : 5
+}
+
+export function groupAssignments(rows: AssignmentRow[], current: number) {
+  const groups = new Map<number, { row: AssignmentRow; items: WorkView[]; transfers: WorkView[]; urgent: number; transferUrgent: number; unread?: string }>()
+  for (const row of rows) {
+    const { peer, work } = row.branch
+    let group = groups.get(peer.id)
+    if (!group) {
+      group = { row, items: [], transfers: [], urgent: 0, transferUrgent: 0 }
+      groups.set(peer.id, group)
+    }
+    // Taking responsibility does not rewrite the endpoints of the original request.
+    const transferred = current !== work.sourceConversationId && current !== work.targetConversationId
+    const list = transferred ? group.transfers : group.items
+    const rank = priority(row)
+    if (rank < 2) {
+      list.splice(transferred ? group.transferUrgent++ : group.urgent++, 0, work)
+    } else list.push(work)
+    if (row.change.completionSeq) group.unread = work.workId
+    const prior = group.row.branch.work
+    const previous = priority(group.row)
+    if (rank < previous || rank === previous && (work.updatedAt > prior.updatedAt || work.updatedAt === prior.updatedAt && row.key < group.row.key)) group.row = row
+  }
+  return groups
+}
+
+/** Existing titles may be excerpts of a dispatch rather than a short subject. */
+export function shortWorkTitle(title: string) {
+  const text = title.replace(/(?:artifact:)?[a-f\d]{24,}(?:-[a-f\d-]+)?/gi, '').replace(/#?\b\d{6,}\b/g, '').replace(/\s+/g, ' ').trim()
+  const first = text.length > 28 ? text.split(/[。；，!?！？]/, 1)[0]!.trim() : text
+  const chars = Array.from(first || text)
+  return chars.length > 28 ? chars.slice(0, 27).join('') + '…' : chars.join('')
 }
