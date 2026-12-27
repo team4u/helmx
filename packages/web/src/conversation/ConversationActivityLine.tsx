@@ -55,14 +55,15 @@ export function ActivityItem({ row, index, children, interactive = false }: {
   </Box>
 }
 
-export function ConversationActivityFeed({ rows, reserved = 0, className, diagnostic, renderRow }: {
-  rows: readonly ActivityRow[]; reserved?: number; className?: string; diagnostic?: string
+export function ConversationActivityFeed({ rows, className, diagnostic, renderRow }: {
+  rows: readonly ActivityRow[]; className?: string; diagnostic?: string
   renderRow?: (row: ActivityRow) => ReactNode
 }) {
+  if (!rows.length) return null
   const Box = renderRow ? 'div' : 'span'
   // Move keyed rows inside the local viewport. Never scroll the parent timeline or steal focus.
   return (
-    <Box className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${Math.max(reserved, rows.length)}lh` }} title={diagnostic}>
+    <Box className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${rows.length}lh` }} title={diagnostic}>
       {rows.map((row, i) => (
         <ActivityItem key={row.key} index={i} row={row} interactive={!!renderRow}>
           {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed />}

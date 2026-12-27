@@ -198,7 +198,44 @@ test('定位切换和收起中止请求，迟到响应不复活，跨会话页�
   })
 })
 
-test('实时步骤并入摘要时保留已显示高度和打开状态，区间增长不重启在途分页，卸载中止读取', async () => {
+test('收起的过程只为实际预览行占位，摘要替换实时记录后按需展开完整过程', async () => {
+  const calls = Array.from({ length: 7 }, (_, i) => toolCall(`call${i}`, 'read', { path: `${i}.ts` }))
+  const raw = [assistantEntry(2, [{ type: 'thinking', thinking: 'plan' }, { type: 'text', text: 'Checking' }, ...calls]),
+    ...calls.map(({ id, name }, i) => toolRes(3 + i, id, name))]
+  const finalNote = narration(10, 'Finishing')
+  const get = vi.spyOn(conversationsApi, 'getDetail').mockResolvedValue(page([...raw, finalNote]))
+  const live = (entries: ConversationEntry[]) => render(undefined, buildTimelineItems(entries, { working: true }).find(item => item.kind === 'assistant')!)
+  const range = (throughEntryId: number): ConversationEntry => ({ id: 2, kind: 'helmx.process', data: { throughEntryId, toolCount: 7, thinkingCount: 1 } })
+  await withStoreRoot(makeTestStore(), live(raw), async ({ host, rerender }) => {
+    const feed = () => host.querySelector<HTMLElement>('.conv-activity-feed')
+    const header = toggle(host)
+    assert.equal(feed()?.childElementCount, 4)
+    assert.equal(feed()?.style.blockSize, '4lh')
+    const answer = note(11, 'Done')
+    await rerender(live([range(9), finalNote, answer]))
+    assert.equal(feed()?.childElementCount, 1)
+    assert.equal(feed()?.style.blockSize, '1lh')
+    const anchor = host.querySelector<HTMLElement>('[data-answer-block]')!
+    const key = anchor.dataset.answerBlock
+    assert.ok(key)
+    await rerender(render(undefined, assemble([range(10), answer]).turn))
+    assert.ok(host.querySelector('[data-answer-block]') === anchor)
+    assert.equal(anchor.dataset.answerBlock, key)
+    assert.ok(toggle(host) === header && !feed())
+    assert.match(header.textContent ?? '', /Calls · 7.*Thoughts · 1/)
+    assert.equal(get.mock.calls.length, 0)
+    await actClick(header)
+    const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+    assert.ok(!body.hidden && body.textContent?.includes('Checking'))
+    assert.equal(body.querySelectorAll('[data-activity="tool"]').length, 7)
+    assert.equal(body.querySelectorAll('[data-activity="thinking"]').length, 1)
+    await actClick(header)
+    assert.ok(body.hidden && !feed())
+    assert.equal(host.querySelector('[data-answer-block]')?.textContent, 'Done')
+  })
+})
+
+test('实时步骤并入摘要时保留打开状态，区间增长不重启在途分页，卸载中止读取', async () => {
   const pending = deferred<ConversationDetail>(), earlier = deferred<ConversationDetail>()
   const get = vi.spyOn(conversationsApi, 'getDetail').mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(page([narration(20, 'existing'), narration(21, 'appended')], 'before'))
@@ -223,7 +260,7 @@ test('实时步骤并入摘要时保留已显示高度和打开状态，区间�
     assert.equal(get.mock.calls[1]?.[1]?.aroundEntryId, 20)
     assert.match(host.textContent ?? '', /existingappended/)
     await actClick(toggle(host))
-    assert.equal(height(), '1lh')
+    assert.equal(height(), undefined)
     await actClick(toggle(host))
   })
   assert.ok(get.mock.calls[2]?.[1]?.signal?.aborted)

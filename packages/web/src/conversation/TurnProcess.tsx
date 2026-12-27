@@ -78,7 +78,8 @@ export function TurnProcess({ pages, presentation, conversationId, elapsed, show
   const summary = useMemo(() => summarizeProcess(records), [records])
   const stats = useMemo(() => !open && !live ? appliedDiffTotals(records.flatMap(step => step.kind === 'tool' && isProcessStep(step) ? [step.tool] : [])) : undefined, [open, live, records])
   const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
-  // Reserve the high-water mark through settlement. Output never displaces a record in this window.
+  // Only the expanded reader needs a height floor while it loads archived steps.
+  const initialRequest = open && !pages.request?.direction ? pages.request : undefined
   const [reserved, reserve] = useState(0)
   const show = live || reserved > 0
   const rows = useMemo(() => show ? recentProcessRows(records, PREVIEW_LINES) : undefined, [records, show])
@@ -128,14 +129,14 @@ export function TurnProcess({ pages, presentation, conversationId, elapsed, show
             aria-controls={bodyId} onClick={() => { scroll.inspect(); setFull(!full) }} />
         </TimelineRowAction> : undefined}
       />
-      {!open && rows && reserved > 0 && <ConversationActivityFeed rows={rows} reserved={reserved} renderRow={renderRow} />}
+      {!open && rows && <ConversationActivityFeed rows={rows} renderRow={renderRow} />}
       <div id={bodyId} className={open && !full ? 'msg-ai-process-body trace-process-body trace-process-limited' : 'msg-ai-process-body trace-process-body'}
         hidden={!open} ref={scroll.viewportRef} role={open && !full ? 'region' : undefined}
         aria-label={open && !full ? title : undefined} tabIndex={open && !full ? 0 : undefined}
         onScroll={scroll.onScroll} onWheel={scroll.onWheel} onTouchStart={scroll.onTouchStart} onTouchMove={scroll.onTouchMove}>
         <div className="trace-group-steps" ref={scroll.contentRef}
-          style={open && reserved && pages.hasRanges ? { minBlockSize: `calc(${reserved} * var(--activity-row-height))` } : undefined}>
-          {open && pages.request && !pages.request.direction && <ProcessPageAction pages={pages} request={pages.request} />}
+          style={initialRequest && pages.error === undefined && reserved ? { minBlockSize: `calc(${reserved} * var(--activity-row-height))` } : undefined}>
+          {initialRequest && <ProcessPageAction pages={pages} request={initialRequest} />}
           {visible.map((block, index) => {
             // Only inline notes and retry notices have persistent outline targets. The page window is empty when closed.
             if (!open) return block.kind === 'text' || block.kind === 'failure' ? renderBlock(block, inspect) : null

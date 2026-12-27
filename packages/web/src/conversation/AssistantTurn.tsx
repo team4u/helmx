@@ -104,7 +104,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 
   const renderText = (block: Extract<TurnBlock, { kind: 'text' }>, answerKey?: string) => {
     const { entryId } = block
-    return <Fragment key={block.key}>
+    return <Fragment key={answerKey ?? block.key}>
       <MarkdownView answerBlock={answerKey} text={textOf(block)} conversationId={conversation.id} streaming={block.response.state === 'streaming' && block === lastText} interrupted={block.response.state === 'failed' && block === lastText} />
       {entryId && block.response.truncated && !expanded?.has(entryId) && <Button size="xs" variant="inline" pending={loading === entryId} onClick={() => void loadText(entryId)}>
         {t('conv.human.expandLongMessage')}
@@ -120,6 +120,12 @@ export const AssistantTurnView = memo(function AssistantTurnView({
     return answerKey === undefined ? row : <div key={block.key} data-answer-block={answerKey}>{row}</div>
   }
 
+  const renderAnswer = (openDetail: OpenTimelineDetail) => {
+    // Source ordinals include process notes. Archiving them must not remount the answer or change its reading anchor.
+    let textIndex = 0
+    return answer.map(block => renderBlock(block, openDetail, block.kind === 'text' ? `text:${textIndex++}` : block.key))
+  }
+
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...menu.triggerProps}>
@@ -128,7 +134,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
             <TurnProcess pages={pages} presentation={presentation} elapsed={isBlocked ? undefined : turn.live ? <TurnElapsed conversation={conversation} /> : durationText}
               conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
               renderBlock={renderBlock} onOpenDetail={openDetail} />
-            {answer.map(block => renderBlock(block, openDetail, block.key))}
+            {renderAnswer(openDetail)}
           </>}
         </TurnDetails>
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
