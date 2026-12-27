@@ -61,6 +61,7 @@ interface HookBridgeOptions {
   readonly prepareToolResult: (conversationId: number, result: ToolExecutionResult, options?: GuardToolResultOptions) => Promise<ToolExecutionResult>
   readonly safeSummary: (conversationId: number) => ConversationSummary | undefined
   readonly currentRunInputs: (conversationId: number) => BeforeTurnHookPayload['inputs']
+  readonly quietReply: (conversationId: number, hasText: boolean) => true | string | undefined
   readonly redact: (text: string) => string
   readonly artifacts: { spill(conversationId: number, id: string, text: string): Promise<{ artifact?: unknown; text: string }> }
   readonly shouldResetRuntimeModelOnRunEnd?: (conversationId: number) => boolean
@@ -174,8 +175,12 @@ export class HookBridge {
               const response = message as typeof message & { helmxQuiet?: true }
               const success = message.stopReason === 'stop' || message.stopReason === 'length' || message.stopReason === 'toolUse'
               const toolRound = message.stopReason === 'toolUse' && message.content.some(p => p.type === 'toolCall')
-              const quiet = toolRound ? isQuietTurn(this.options.currentRunInputs(api.conversationId)) : this.options.safeSummary(api.conversationId)?.quiet
-              if (success && quiet) response.helmxQuiet = true
+              const quiet = isQuietTurn(this.options.currentRunInputs(api.conversationId))
+              // Resolve before persistence so the dialogue, settlement and unread state share one answer.
+              const reply = success && quiet && !toolRound
+                ? this.options.quietReply(api.conversationId, message.content.some(p => p.type === 'text' && p.text.trim())) : undefined
+              if (typeof reply === 'string') response.content = [{ type: 'text', text: reply }]
+              if (quiet && !reply) response.helmxQuiet = true
               else delete response.helmxQuiet
               if (toolRound) return
               if (this.options.shouldResetRuntimeModelOnRunEnd?.(api.conversationId) !== true) return

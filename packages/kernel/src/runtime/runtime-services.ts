@@ -6,6 +6,8 @@ import { tokenAuthenticator } from '@helmx/envfabric'
 import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   FORK_INITIALIZER_CAPABILITY_ID,
+  QUIET_REPLY_CAPABILITY_ID,
+  type QuietReplyCapability,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
@@ -324,6 +326,12 @@ export function assembleRuntimeServices(
     safeSummary: options.safeSummary,
     isAgentTurn: (model): boolean => models.resolveModelRef(model).executionMode === 'agent_turn',
     currentRunInputs: (id) => tracker.currentRunInputs(id),
+    quietReply: (id, hasText) => tracker.resolveQuietReply(id, hasText, inputs => {
+      const providers = pluginHost()?.consumeCapability<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID) ?? []
+      const replies = providers.map(({ impl }) => impl.resolve(id, inputs))
+      const text = replies.filter(line => line?.trim()).join('\n\n')
+      return text ? redact(text) : undefined
+    }),
     redact,
     artifacts: artifactsSvc,
     shouldResetRuntimeModelOnRunEnd: (id) => late.conversations.get().hasAutoResetRuntimeModel(id),

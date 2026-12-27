@@ -7,7 +7,7 @@ import {
   pickDefinedFields,
   MAX_CONTEXT_REFERENCES_PER_INPUT, isJsonObject, isPlainObject,
   type ContextReference, type ConversationInput, type ConversationInputChannel,
-  type ConversationLive, type HubActivityCounts, type InputOrigin, type QueuedConversationInput, type WhenBusy,
+  type ConversationLive, type HubActivityCounts, type InputOrigin, type QueuedConversationInput, type QuietReplyGuard, type WhenBusy,
 } from '@helmx/protocol'
 import { contextReferenceViolation } from '../shared/conversation-shape.js'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
@@ -64,6 +64,7 @@ export class ConversationMirror {
   lastEntryId?: number
   lastSettledRun: number | undefined
   lastSettlementQuiet = false
+  replyGuard?: QuietReplyGuard
   replyRequested = false
   settledInflight = 0
   settledError: unknown

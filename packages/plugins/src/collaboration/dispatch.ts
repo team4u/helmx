@@ -43,7 +43,7 @@ export function registerCoordination(
   const outbox = createReportOutbox(ctx, ledger, directory, index, changed)
   const onSubmission: ReturnType<typeof createDispatchProgress>['onSubmission'] = (task, receipt) => progress.onSubmission(task, receipt)
   const work = registerWorkActions(ctx, ledger, index, {
-    exclusive, allowed, ownerBinding, changed, onSubmission, verifyReports: outbox.verifyReports,
+    exclusive, running, allowed, ownerBinding, changed, onSubmission, verifyReports: outbox.verifyReports,
     handoffEffects: effects.handoff, cancelEffect: effects.cancelPending, uncertain: effects.uncertain,
     closeTask: task => lifecycle.closeTask(task), track: task => lifecycle.track(task), drain: task => lifecycle.drain(task),
   })

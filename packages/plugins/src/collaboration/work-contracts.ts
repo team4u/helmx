@@ -106,6 +106,7 @@ export const workUpdate = s.object({
   ...mutation,
   operation,
   text: s.optional(workText),
+  userMessage: s.optional(s.string({ pattern: /\S/, maxLength: 2000, description: 'Public outcome on acceptance, or concrete reason and user action on pause/cancel. Never quote internal reports.' })),
   reportId: s.optional(workId),
   expectedOwnerConversationId: s.optional(s.nullable(cid)),
   expectedOwnerVersion: s.optional(ownerVersion),

@@ -27,10 +27,14 @@ import { caller, topLevel } from './member.js'
 import { mutation, retryNotification, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
 import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.js'
+import { recordReview, registerWorkReplies } from './work-reply.js'
 import { readEntry } from './anchors.js'
 import { assertOnline, environmentOf, verifyEnvironment } from './dispatch-target.js'
 
-const publishInput = s.object({ workIds: s.array(workId, { minItems: 1, maxItems: 50, uniqueItems: true }) })
+const publishInput = s.object({
+  workIds: s.array(workId, { minItems: 1, maxItems: 50, uniqueItems: true }),
+  needsUser: s.optional(s.literal(true)),
+})
 const waitInput = s.object({ ...mutation, wait: workWaitSchema })
 type WaitInput = Infer<typeof waitInput>
 type Ledger = ReturnType<typeof createLedger>
@@ -53,6 +57,7 @@ export function registerWorkActions(
   index: Index,
   ports: {
     exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
+    running(): boolean
     closeTask(task: Dispatch): Promise<void>
     onSubmission: ReturnType<typeof createDispatchProgress>['onSubmission']
     changed(id: string): void
@@ -326,12 +331,15 @@ export function registerWorkActions(
     const current = index.resolve(input.workId)
     const operation = 'wait' in input ? 'wait' : input.operation
     const text = 'text' in input ? input.text?.trim() : undefined
+    const message = 'userMessage' in input ? input.userMessage?.trim() : undefined
+    if (message && !['accept', 'pause', 'cancel'].includes(operation)) throw invalidWork('A public message requires accept, pause or cancel')
     const key = `${current.dispatchId}:${keyOf(actor, input.requestId)}`
     const fingerprint = keyOf(
       actor,
       input.expectedRevision,
       operation,
       text,
+      message,
       'reportId' in input && input.reportId,
       takeover && input.expectedOwnerConversationId,
       takeover && input.expectedOwnerVersion,
@@ -356,6 +364,8 @@ export function registerWorkActions(
     if (!takeover && !owns && (!worker || (t.takeover && operation !== 'wait'))) {
       throw new HelmxError('conversation_scope_violation', 'Only the responsible conversations can change work', 403)
     }
+    delete t.review
+    if (owns && ['accept', 'pause', 'cancel'].includes(operation)) recordReview(t, actor, context, message && host.redact(message))
     if (takeover) {
       const version = t.takeover?.version ?? 0
       if (input.expectedOwnerConversationId !== (owner ?? null) || input.expectedOwnerVersion !== version)
@@ -454,38 +464,23 @@ export function registerWorkActions(
     await drain(committed)
     return index.view(committed)
   }
+  const publish = registerWorkReplies(ctx, ledger, index, ports.running)
   ctx.action({
     id: 'work_publish',
     exposeToPrompt: false,
     inputSchema: publishInput,
     outputSchema: s.object({ published: s.literal(true) }),
     description:
-      'During internal review, make the final reply visible for accepted outcomes or a real decision needed from the user. Combine related outcomes. Omit for internal progress or rework.',
-    handler({ workIds }: Infer<typeof publishInput>, context) {
-      const actor = caller(undefined, context)
-      let current = false
-      for (const id of workIds) {
-        const task = index.resolve(id)
-        const { phase, ownerConversationId } = index.view(task)
-        const report = latestReport(task)
-        if (
-          report &&
-          context.turnInputs?.some(i => i.origin === 'agent' && i.id === (report.batchKey ?? `collaboration:report:${report.reportId}`))
-        )
-          current = true
-        if (actor !== ownerConversationId || !['completed', 'blocked', 'uncertain', 'cancelled'].includes(phase))
-          throw invalidWork('Review and accept results before publishing')
-      }
-      if (!current || !context.publishTurnReply) throw invalidWork('No current model turn to publish')
-      context.publishTurnReply()
-      return { published: true as const }
+      'Replace the automatic conclusion with your final reply. Include all accepted workIds from this review, verified outcomes and links. For a real user decision or final failure on blocked or uncertain work, set needsUser=true and explain the cause and next step. Never repeat a pending ask, internal progress or rework.',
+    handler({ workIds, needsUser }: Infer<typeof publishInput>, context) {
+      return publish(workIds, caller(undefined, context), context, needsUser)
     },
   })
   ctx.action({
     id: 'work_update',
     exposeToPrompt: false,
     description:
-      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. Only a user can transfer ownership with takeover. Pin the current owner with expectedOwnerConversationId (null if unassigned) and expectedOwnerVersion. Set conversationId and expectedOwnerScope (null if independent) for the new owner. Use a stable requestId.',
+      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Only a user can transfer ownership with takeover. Pin the current owner with expectedOwnerConversationId (null if unassigned) and expectedOwnerVersion. Set conversationId and expectedOwnerScope (null if independent) for the new owner. Use a stable requestId.',
     inputSchema: workUpdate,
     outputSchema: workView,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),
