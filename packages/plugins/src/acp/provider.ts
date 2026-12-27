@@ -1136,7 +1136,7 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         let consumed: readonly ConsumedTurnSteer[] | undefined
         // A model switch leaves the queue untouched for the next provider.
         if (shouldCheckSteers && (!nextModel || nextModel === canonicalModelRef)) {
-          if (warmSlotUsable) pool.claimWarmSlot(segSlot)
+          if (warmSlotUsable && !result.cancelledForSteer) pool.claimWarmSlot(segSlot)
           consumed = await turnCtx.consumeQueuedSteers!()
           checkAbort()
         }

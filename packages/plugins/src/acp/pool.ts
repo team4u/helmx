@@ -833,13 +833,11 @@ export class AcpProcessPool {
       }
       throw err
     } finally {
-      if (this.isLiveSlot(slot)) this.setSlotActivity(slot, 'idle')
-      else this.publishStatus()
-      if (!slot.transport.isClosed) {
-        this.installIdleSlotHandlers(slot)
-        // A pending steer gets first chance to reclaim this slot before FIFO eviction.
-        if (!isSlotActive(slot) && cancelKind !== 'steer') this.notifyCapacityWaiters(slot.agentId)
-      }
+      if (!slot.transport.isClosed) this.installIdleSlotHandlers(slot)
+      if (!this.isLiveSlot(slot)) this.publishStatus()
+      // A steer keeps the slot reserved until the provider resumes, declines, or aborts the relay.
+      else if (cancelKind === 'steer') this.claimWarmSlot(slot)
+      else this.markSlotIdle(slot)
     }
   }
 

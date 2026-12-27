@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createMemoryDoc } from '@helmx/test-kit'
-import { describe, onTestFinished, test } from 'vitest'
+import { describe, onTestFinished, test, vi } from 'vitest'
 import type { Message, SimpleStreamOptions, UserMessage } from '@earendil-works/pi-ai'
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
@@ -173,7 +173,7 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     assert.equal(slot.transport.isClosed, !survives)
     if (!survives) return assert.equal(pool.getConversationSlot(id), undefined)
     assert.ok(res.text.includes('PRE_STEER_PARTIAL_1'))
-    assert.equal(slot.status, 'idle')
+    assert.equal(slot.status, 'running')
     const next = await pool.runSessionPrompt({ ...turn, promptBlocks: [{ type: 'text', text: 'steered follow-on instruction' }] })
     assert.equal(next.cancelledForSteer, undefined)
     assert.ok(next.text.includes('turn=2') && next.text.includes('steered follow-on instruction'))
@@ -190,7 +190,7 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     })
     assert.equal(result.slotSurvived, true)
     assert.ok(pool.getConversationSlot(1) === slot)
-    assert.equal(slot.status, 'idle')
+    assert.equal(slot.status, 'running')
     pool.markSlotIdle(slot)
     const next = await waiting
     assert.equal(slot.transport.isClosed, true)
@@ -272,6 +272,36 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     }
     return { ...h, startSteeredTurn }
   }
+
+  test('abort between steer cancellation and provider continuation releases queued capacity', async () => {
+    const h = await setupHarness()
+    const agentId = 'abort-relay'
+    const trace = join(h.tmp, 'relay.json')
+    await h.saveAgent({ id: agentId, maxConcurrentSessions: 1, selectedModels: THINK_MODELS,
+      env: { FAKE_ACP_STATE_FILE: trace, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
+    const controller = new AbortController()
+    const steer = createSteerQueueSim()
+    const original = AcpProcessPool.prototype.runSessionPrompt
+    const prompt = vi.spyOn(AcpProcessPool.prototype, 'runSessionPrompt').mockImplementationOnce(async function (this: AcpProcessPool, opts) {
+      const result = await original.call(this, opts)
+      if (result.cancelledForSteer) controller.abort()
+      return result
+    })
+    const openings = vi.spyOn(AcpProcessPool.prototype, 'openSlot')
+    onTestFinished(() => { prompt.mockRestore(); openings.mockRestore() })
+    const first = h.runProviderTurn({ agentId, controller, prompt: 'first', steerHooks: steer.hooks })
+    await waitEvent(trace, 'session/prompt')
+    const second = h.startProviderStream({ conversationId: 2, agentId, messages: [{ role: 'user', content: 'next', timestamp: 1 }] })
+    try {
+      await waitFor(() => openings.mock.calls.length === 2)
+      steer.enqueue('pivot')
+      assert.equal((await first).stopReason, 'aborted')
+      await waitFor(() => countEvent(readAcpTrace(trace), 'session/prompt') === 2)
+    } finally {
+      second.controller.abort()
+      await second.stream.result()
+    }
+  })
 
   test('mid-turn steer keeps warm slot, anchors live+archived steeredInputs, preserves cumulative tools, and next turn hits incremental_warm', async () => {
     const h = await setupHarness()
