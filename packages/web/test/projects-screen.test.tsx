@@ -9,6 +9,7 @@ import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugi
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { ProfileResourcesCard } from '../src/profiles/profile-detail/ProfileResourcesCard.js'
 import { resolveTargetString } from '../src/lib/types.js'
@@ -1031,8 +1032,8 @@ test('workbench project navigation preserves the main pane when bound to a diffe
   const h = setup()
   await h.withMount(<Panel conversation={conversation} primaryConversationId={2} />, async () => {
     await click('Project home')
-    await projectAction('View all conversations')
-    await projectAction('Project conversation details')
+    await openMenuAndClick(labeled('Project actions'), 'View all conversations')
+    await openMenuAndClick(labeled('Project actions'), 'Project conversation details')
     assert.deepEqual(h.logs.splitScreens, [projectHome, allConversations, `${projectHome}&dialog=conversation-1`])
     assert.deepEqual(h.logs.screens, [])
   })
