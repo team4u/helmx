@@ -123,8 +123,8 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
-    {!directoryIssue && !items.length && !unavailable.length && (wide || !relations.length) && !include?.length && <EmptyState compact title={copy.quiet} />}
-    <ChangesList key={wide ? 'wide' : 'related'} items={ordered} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
+    <ChangesList key={wide ? 'wide' : 'related'} items={ordered} currentId={wide ? undefined : conversation?.id}
+      showEmpty={!directoryIssue && !unavailable.length} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
       actions={{ read, onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setExpanded, attach }} />
     {!!unavailable.length && <ConversationSection title={copy.unavailable} count={unavailable.length} className="overview-section-next">
       <List label={copy.unavailable} density="compact">

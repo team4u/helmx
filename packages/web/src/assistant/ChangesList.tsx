@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { IconButton, List, TriageCardGrid, VirtualRows } from '@helmx/ui'
+import { EmptyState, IconButton, List, TriageCardGrid, VirtualRows } from '@helmx/ui'
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -27,13 +27,31 @@ interface Actions {
   attach: ReturnType<typeof useRelationOutlets>['attach']
 }
 
+function ChangeDetails({ card, actions }: { card: ChangeCard; actions: Actions }) {
+  const { root, items } = card
+  const { t } = useWebLocale()
+  const title = conversationItemTitle(root, t)
+  const { attach, onLeave, previews, expanded, onExpand, pinned } = actions
+  const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node), [attach, root.id])
+  return <>
+    {!!items.length && <List className="assistant-list" label={title}>
+      <VirtualRows count={items.length} pinnedIndices={pinned ? [items.findIndex(item => item.key === pinned)] : undefined}
+        getKey={i => items[i]!.key} estimateSize={() => 54} anchorKey={String(root.id)} renderRow={i => {
+          const item = items[i]!
+          return <ActivityEntry item={item} preview={previews.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
+            onToggle={() => onExpand(expanded === item.key ? null : item.key)} />
+        }} />
+    </List>}
+    {card.related && <div ref={outlet} className="assistant-relations" />}
+  </>
+}
+
 function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) {
-  const { root, items, bucket, signal, live } = card
+  const { root, bucket, signal, live } = card
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const host = usePluginClientHost()
-  const { read, attach, onLeave, onPreview, previews, expanded, onExpand, pinned } = actions
-  const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node), [attach, root.id])
+  const { read, onLeave, onPreview, previews } = actions
   const status = signal === 'failed' ? 'error' : signal
   const active = live && isVisibleRun(live)
   const title = conversationItemTitle(root, t)
@@ -70,30 +88,25 @@ function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) 
     {!!card.receipts.length && <ConversationReadActions onJump={done ? jump : undefined}
       hasResult={!!done?.work?.resultEntryId || target?.hasAssistantResult} pending={read.pending === root.id}
       disabled={read.pending !== undefined} onMark={() => read.mark(root.id, card.receipts)} />}
-    {!!items.length && <List className="assistant-list" label={title}>
-      <VirtualRows count={items.length} pinnedIndices={pinned ? [items.findIndex(item => item.key === pinned)] : undefined}
-        getKey={i => items[i]!.key} estimateSize={() => 54} anchorKey={String(root.id)} renderRow={i => {
-          const item = items[i]!
-          return <ActivityEntry item={item} preview={previews.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
-            onToggle={() => onExpand(expanded === item.key ? null : item.key)} />
-        }} />
-    </List>}
-    {card.related && <div ref={outlet} className="assistant-relations" />}
+    <ChangeDetails card={card} actions={actions} />
   </ConversationCard>
 }
 
-export function ChangesList({ items, relations, actions, include, tracking }: {
+export function ChangesList({ items, relations, actions, include, tracking, currentId, showEmpty }: {
+  currentId?: number; showEmpty?: boolean
   items: ActivityItem[]; relations: readonly ConversationRelation[]; actions: Actions; include?: readonly ConversationSummary[]; tracking?: ConversationActivity['tracking']
 }) {
   const { t } = useWebLocale()
   const summaries = useHelmxSelector(s => s.summaryById)
   const [order, setOrder] = useState<ReadonlyMap<number, number>>(new Map())
-  const groups = useMemo(() => changeGroups(items, relations, summaries, t, order, include, tracking),
-    [items, relations, summaries, t, order, include, tracking])
+  const copy = useActivityCopy()
+  const { groups, local } = useMemo(() => changeGroups(items, relations, summaries, t, order, include, tracking, currentId),
+    [items, relations, summaries, t, order, include, tracking, currentId])
   const ids = groups.flatMap(group => group.cards.map(card => card.root.id))
   if (ids.length !== order.size || ids.some((id, i) => order.get(id) !== i)) setOrder(new Map(ids.map((id, i) => [id, i])))
   const { read } = actions
-  return groups.map(({ key, label, cards, bucket }, index) => {
+  if (showEmpty && !groups.length && !local) return <EmptyState compact title={copy.quiet} />
+  const sections = groups.map(({ key, label, cards, bucket }, index) => {
     const unread = cards.filter(card => card.receipts.length)
     return <ConversationSection key={key} data-section={key} bucket={bucket} title={label} count={cards.length}
       className={index ? 'overview-section-next' : undefined} defaultOpen={key !== 'bucket:resolved' || groups.length === 1}
@@ -105,4 +118,12 @@ export function ChangesList({ items, relations, actions, include, tracking }: {
       </TriageCardGrid>
     </ConversationSection>
   })
+  return <>
+    {sections}
+    {local && <ConversationSection title={copy.localWork} className={groups.length ? 'overview-section-next' : undefined}
+      titleExtra={local.receipts.length > 0 && <ConversationReadActions pending={read.pending === local.root.id}
+        disabled={read.pending !== undefined} onMark={() => read.mark(local.root.id, local.receipts)} />}>
+      <ChangeDetails card={local} actions={actions} />
+    </ConversationSection>}
+  </>
 }

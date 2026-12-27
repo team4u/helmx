@@ -22,7 +22,7 @@
   }
   .assistant-detail .assistant-source { max-width: 100%; }
   .assistant-changes { min-width: 0; }
-  .assistant-changes > .segmented-control { margin-bottom: 12px; }
+  .assistant-changes > .helmx-tabs-segmented { margin-bottom: 12px; }
   .assistant-relations { min-width: 0; }
   .assistant-changes [role='alert'] { color: var(--err); font-size: 13px; overflow-wrap: anywhere; }
   @media (max-width: 860px) {

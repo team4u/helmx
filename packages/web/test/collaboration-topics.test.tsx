@@ -384,7 +384,7 @@ function Related({ mobile = false, onNavigate, representedAsks }: Pick<Conversat
   const { relations, outlets, registerChanges, attach } = useRelationOutlets()
   return <>
     <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} />
-    <ChangesList items={[]} relations={relations} actions={{ read: { pending: undefined, error: '', async mark() {} }, attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
+    <ChangesList currentId={root.id} items={[]} relations={relations} actions={{ read: { pending: undefined, error: '', async mark() {} }, attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
   </>
 }
 function relatedView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false, onNavigate?: () => void) {
@@ -831,8 +831,9 @@ test('changes merges local and delegated work by ID, keeping pending review visi
   const pending = { ...result(1), phase: 'review', title: '待复核的交付' }
   const h = fixture([], [local, pending, result(4), result(5), result(6), local])
   await h.withMount(relatedView(new Map([[4, quiet]])), async ({ container }) => {
-    assert.deepEqual(sections(container), ['跟进中2'])
-    assert.match(container.textContent!, /核对账单.*已暂停/)
+    assert.deepEqual(sections(container), ['跟进中1'])
+    assert.ok(!container.querySelector('[data-conversation-id="1"]'))
+    assert.match(container.textContent!, /本会话工作.*核对账单.*已暂停/)
     assert.match(container.textContent!, /待复核的交付.*查看结果/)
     await actClick(buttonByText(container, /核对账单/))
     assert.match(dialog().textContent!, /保留跨月退款/)

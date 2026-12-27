@@ -212,6 +212,28 @@ test('archiving the execution keeps work visible without an actionable request o
   })
 })
 
+test('a running project owner sees its delegated worker once, including after marking progress read', async () => {
+  const store = setup([{ ...quote, phase: 'active', ask: undefined, ownerScope: scope, scope, submissionId: 25 }], true)
+  store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1, { status: 'working' }),
+    makeConversation(2, { status: 'working', runSubmissionId: 25, doing: 'Checking' })] }))
+  await withStoreRoot(store, hostFor(1), async ({ host }) => {
+    await actClick(changes(host))
+    const ids = () => Array.from(dialog().querySelectorAll('article[data-conversation-id]'), el => el.getAttribute('data-conversation-id')).sort()
+    assert.deepEqual(ids(), ['2'])
+    assert.ok(buttonByText(dialog(), 'This conversation 1'))
+    assert.equal(mustQuery(dialog(), '.screen-section-count').textContent, '1')
+    await actClick(buttonByText(dialog(), 'Mark all read (1)'))
+    assert.ok(buttonByText(dialog(), 'This conversation 0'))
+    assert.deepEqual(ids(), ['2'])
+    await actClick(buttonByText(dialog(), /Project/))
+    assert.deepEqual(ids(), ['1', '2'])
+    await actClick(buttonByText(dialog(), /This conversation/))
+    assert.deepEqual(ids(), ['2'])
+    await actClick(mustQuery(dialog(), '[aria-label="Open conversation · #2"]'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
+  })
+})
+
 test('mobile changes show live work phases alongside one copy of the existing run, blocker and pending request', async () => {
   viewport.set(390)
   const active = { ...bill, phase: 'active', ask: undefined, submissionId: 50 }

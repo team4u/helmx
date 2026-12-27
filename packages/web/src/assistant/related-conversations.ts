@@ -37,7 +37,7 @@ export interface ChangeCard {
 
 const priority = { failed: 4, blocked: 3, working: 2, done: 1 }
 export function changeGroups(items: ActivityItem[], relations: readonly ConversationRelation[], summaries: ReadonlyMap<number, ConversationSummary>,
-  t: WebMessageTranslator, previous: ReadonlyMap<number, number>, include?: readonly ConversationSummary[], followUp?: ReadonlyMap<number, ConversationTracking>) {
+  t: WebMessageTranslator, previous: ReadonlyMap<number, number>, include?: readonly ConversationSummary[], followUp?: ReadonlyMap<number, ConversationTracking>, currentId?: number) {
   const cards = new Map<number, ChangeCard>()
   const tracking = new Map<number, ConversationTracking>()
   const work = new Map<string, ChangeCard>()
@@ -58,22 +58,23 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   }
   for (const row of relations) {
     const root = summaries.get(row.conversationId)
-    if (!root || isConversationArchived(root)) continue
+    if (!root || isConversationArchived(root) || root.id === currentId && !row.work) continue
     const card = add(root, row.signal, row.tracking, row.updatedAt)
     card.related = true
     if (row.completionSeq && row.completionSeq === root.completionSeq) card.resultShown = true
-    if (row.source) sourceIds.add(root.id)
+    if (row.source && root.id !== currentId) sourceIds.add(root.id)
     if (row.work) {
       const { pluginId, trackingDoc, workId } = row.work
       work.set(JSON.stringify([`${pluginId}/${trackingDoc}`, workId]), card)
     }
   }
   for (const item of items) {
-    const match = item.work && work.get(item.work.key)
+    const childRequest = currentId !== undefined && item.ask && item.work?.target.id === currentId && item.source.id !== currentId
+    const match = !childRequest && item.work ? work.get(item.work.key) : undefined
     const signal = item.kind === 'error' || item.work?.executionFailed || item.source.status === 'error' && !item.work ? 'failed'
       : item.ask || item.kind === 'blocked' || item.kind === 'question' ? 'blocked'
       : item.kind === 'running' ? 'working' : item.kind === 'done' ? 'done' : undefined
-    const card = add(match?.root ?? item.root, signal, item.kind === 'following' ? 'open' : undefined, item.at)
+    const card = add(childRequest ? item.source : match?.root ?? item.root, signal, item.kind === 'following' ? 'open' : undefined, item.at)
     if (item.kind === 'running' && (!match || match.root.id === item.root.id)) card.live = item.source
     // A plugin can own the visible result while the host still owns its read receipt.
     if (!item.seen && (item.kind === 'done' || item.progressKey)) card.receipts.push(item)
@@ -83,6 +84,9 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
     if (!match || item.ask) card.items.push(item)
   }
   for (const root of include ?? []) if (!cards.has(root.id)) add(root, undefined, followUp?.get(root.id), root.updatedAt)
+  // Keep local work outlets mounted without presenting the current chat as a peer.
+  const local = currentId === undefined ? undefined : cards.get(currentId)
+  if (local) cards.delete(local.root.id)
   const rank = (id: number) => previous.get(id) ?? Infinity
   const ordered = [...cards.values()].sort((a, b) => Number(!!b.items[0]?.ask) - Number(!!a.items[0]?.ask)
     || rank(a.root.id) - rank(b.root.id) || b.at - a.at || b.root.id - a.root.id)
@@ -90,5 +94,5 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
     key, bucket, label: key === 'bucket:quiet' ? t('shell.sidebar.recent') : label, cards,
   }))
   if (sourceIds.size) groups.unshift({ key: 'source', label: t('shell.related.sources'), cards: ordered.filter(card => sourceIds.has(card.root.id)) })
-  return groups
+  return { groups, local }
 }
