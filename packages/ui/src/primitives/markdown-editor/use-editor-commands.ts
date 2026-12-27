@@ -65,11 +65,15 @@ export function useEditorCommands(input: CommandInput) {
     input.onCursorContextChange?.(computeSourceCursorContext(request.next, request.from, request.to))
   }, [request])
 
-  function commit(edit: SourceTextEdit, focus = true) {
+  function scheduleSelection(edit: SourceTextEdit, focus: boolean) {
     const next = { ...edit, focus }
     selectionRef.current = { start: edit.from, end: edit.to }
     pendingEdit.current = next
     setRequest(next)
+  }
+
+  function commit(edit: SourceTextEdit, focus = true) {
+    scheduleSelection(edit, focus)
     latest.current.document.changeSource(edit.next)
   }
 
@@ -119,7 +123,9 @@ export function useEditorCommands(input: CommandInput) {
         if (!ta) return
         ta.focus()
         if (pos) {
-          const offset = pos === 'start' ? 0 : ta.value.length
+          const pending = pendingEdit.current
+          const offset = pos === 'start' ? 0 : (pending?.next ?? ta.value).length
+          if (pending) return scheduleSelection({ next: pending.next, from: offset, to: offset }, true)
           ta.setSelectionRange(offset, offset)
           selectionRef.current = { start: offset, end: offset }
         }

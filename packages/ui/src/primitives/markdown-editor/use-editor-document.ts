@@ -23,11 +23,11 @@ export function useEditorDocument(value: string, withMetadata: boolean, onChange
   const draftRef = useRef<{
     value: string
     withMetadata: boolean
-    pending: boolean
+    pendingBody: boolean
     metadata: Metadata | null
     body: string
   } | null>(null)
-  const draft = draftRef.current ??= { value, withMetadata, pending: false, ...split(value, withMetadata) }
+  const draft = draftRef.current ??= { value, withMetadata, pendingBody: false, ...split(value, withMetadata) }
   const [metadata, setMetadata] = useState(draft.metadata)
 
   function reset(text: string) {
@@ -39,22 +39,22 @@ export function useEditorDocument(value: string, withMetadata: boolean, onChange
 
   useIsomorphicLayoutEffect(() => {
     // A controlled echo can omit the final newline. Re-parsing it would discard unfinished YAML lines.
-    const echo = draft.pending && draft.value.endsWith('\n') && value === draft.value.slice(0, -1)
+    const echo = draft.pendingBody && draft.value.endsWith('\n') && value === draft.value.slice(0, -1)
     if (draft.withMetadata !== withMetadata || (draft.value !== value && !echo)) reset(value)
-    draft.pending = false
+    draft.pendingBody = false
     draft.withMetadata = withMetadata
     draft.value = value
   })
 
-  function publish(text: string) {
+  function publish(text: string, bodyEdit = false) {
     draft.value = text
-    draft.pending = true
+    draft.pendingBody = bodyEdit
     onChange(text)
   }
 
   function changeBody(body: string) {
     draft.body = body
-    publish(compose(draft.metadata, body))
+    publish(compose(draft.metadata, body), true)
   }
 
   function changeMetadata(next: Metadata | null, editor: MarkdownWysiwygEditorInstance | null) {
@@ -71,10 +71,10 @@ export function useEditorDocument(value: string, withMetadata: boolean, onChange
   }
 
   function replaceAllPlainText(text: string, editor: MarkdownWysiwygEditorInstance | null) {
+    if (!editor) return applyMarkdownEdit(text, null)
     const hadMetadata = draft.metadata !== null
     draft.metadata = null
     setMetadata(null)
-    if (!editor) return changeBody(text)
     const previous = draft.value
     editor.replaceAllPlainText(text)
     // ProseMirror emits no document change when only the separately edited header disappeared.

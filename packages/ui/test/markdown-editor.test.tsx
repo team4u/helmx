@@ -1432,6 +1432,51 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
     }),
   )
 
+  test('a whole-document replacement before load separates YAML from the visual body', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const loading = deferred<MarkdownEditorRuntime>()
+    const loader = createMarkdownEditorLoader(() => loading.promise)
+    const replacement = '---\ntitle: Example\n---\n\nBody'
+    await withStatefulEditor('old', { variant: 'field', loader }, async ({ host, ref, getVal }) => {
+      await actRender(() => ref.current!.replaceAllPlainText(replacement))
+      await actAsync(() => loading.resolve(runtime))
+      await waitNoQ(host, '.helmx-md-loading')
+      assert.equal(getVal(), replacement)
+      assert.equal(ref.current!.getMarkdown(), replacement)
+      assert.ok(q(host, '.helmx-md-frontmatter'))
+    }, '.helmx-md-loading')
+  })
+
+  test('Source accepts a controlled newline trim before switching to visual mode', async () => {
+    const ref = React.createRef<MarkdownEditorHandle>()
+    function Harness() {
+      const [value, setValue] = React.useState('hello')
+      return <MarkdownEditor ref={ref} variant="composer" defaultMode="source" value={value} onChange={text => setValue(text.replace(/\n$/, ''))} />
+    }
+    await withMountedRoot(<Harness />, async ({ host }) => {
+      await actType(q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!, 'world\n')
+      await actRender(() => ref.current!.setMode('wysiwyg'))
+      await waitQ(host, '.helmx-md-prosemirror')
+      assert.equal(ref.current!.getMarkdown(), 'world')
+    })
+  })
+
+  test('explicit Source focus overrides a pending caret in the same batch', () =>
+    withStatefulEditor('abcDEF', { defaultMode: 'source' }, async ({ host, ref, getVal }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      ta.setSelectionRange(3, 3)
+      await actRender(() => {
+        ref.current!.insertText('1')
+        ref.current!.focus('start')
+        ref.current!.insertText('2')
+        ref.current!.focus('end')
+        ref.current!.insertText('3')
+      })
+      assert.equal(getVal(), '2abc1DEF3')
+      assert.equal(ta.selectionStart, getVal().length)
+    }, '.helmx-md-source-textarea'),
+  )
+
   test('batched Source commands use the pending caret and publish only the final cursor context', () => {
     const contexts: string[] = []
     return withStatefulEditor('a b', { defaultMode: 'source', onCursorContextChange: ctx => contexts.push(ctx.textBeforeCursor) }, async ({ host, ref, getVal }) => {
