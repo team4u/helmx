@@ -3,7 +3,7 @@ import { isPlainObject } from '@helmx/protocol'
 
 /** Inspect the durable run in the admission transaction. The observer can still describe
  * the previous run, and a continuation owns the original first entry. */
-export async function isQuietRun(tx: Tx, run: LiveRun | undefined) {
+export async function isQuietRun(tx: Tx, run: Pick<LiveRun, 'first' | 'inputs'> | undefined) {
   if (!run) return false
   let first = run.first && await tx.entry(run.first)
   if (first?.kind !== 'helmx.input' && run.inputs.length) {

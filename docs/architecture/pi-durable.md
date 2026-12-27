@@ -64,7 +64,11 @@ flowchart LR
 | **`followUp`** | 批处理、定时触发、异步协作回传 | 追加到待执行队列尾部，等待当前回合彻底结算（`turn_settled`）后再启动下一回合。 |
 | **`reject`** | 严格独占式自动化控制 | 若会话非 `idle`，立即返回 `409 conversation_busy`，不写入队列。 |
 
-同时，每条输入必须携带 **`origin: 'human' | 'agent' | 'trigger'`**，该来源标记在整轮执行期间保持透传，并最终传递给 `turn_settled` Hook 供插件判断是否触发自动化后续策略。
+静默运行期间，内核在接收输入的同一事务内核对活动运行的首条输入。此时 `steer` 以 `followUp` 入队，`reject` 仍拒绝忙时提交。队列可见且可撤回，跨入静默运行的提升请求返回 `409 conversation_busy`。原地续跑静默运行时保留队列，避免把待答的用户问题交给内部处理。
+
+插件通过 `QuietReplyCapability` 提供公开答复和来源。内核将公开来源写入最终答复。历史读取按静默输入、提交对应的答复和模型消息的可见性标记分轮。公开结果本身是阅读锚点，`readingTurnId` 等于该条目的 `id`，`replySource.label` 同时用于时间线和大纲。没有公开结果的静默运行不占阅读轮次。完整记录仍供审计，公开事件流和对话视图省略内部输入、执行过程和中断片段。
+
+每条输入必须携带 **`origin: 'human' | 'agent' | 'trigger'`**，该来源标记在整轮执行期间保持透传，并最终传递给 `turn_settled` Hook 供插件判断是否触发自动化后续策略。
 
 ---
 
@@ -116,7 +120,7 @@ Web 在失败发生的位置显示错误。当前待处理失败显示重试和�
 | 调用方 | 全平权协作范围 | 内核强制的诚实与安全边界 |
 | :--- | :--- | :--- |
 | **Agent（`run_action`）与 `process` Token（`helmx` CLI / HTTP）** | 可对任意其他 `human` / `helmx` 会话执行读写与控制，可调用全部宿主治理写接口（模型、供应商、Profile、节点、插件、技能、模板、Hub 更新）及跨会话 `asks.answer` / `asks.cancel` | `send` 强制写入诚实来源 **`origin: 'agent'`**；破坏性自操作与自批自身 `AskDoc` 报 **`409 self_mutation_forbidden`**；受当前会话 Plan Mode 守卫约束（`403 action_read_only_violation`）；`credentials.*` 维持 `action: false` 以免明文密钥进入 LLM 工具上下文（CLI / `process` Token 可正常调用） |
-| **插件（内置 `builtin:*` 与外部插件）`ctx.host` / `invokeAction`** | 可通过 `ctx.host` 操作 `human` 与 `helmx` 会话（`createConversation` 默认 `'human'`、`forkConversation` 默认继承源 `ownedBy`、`updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport`、`markConversationOwnership`）及经 `invokeAction` 调用 `core:*` 动作 | `deliverAgentReport` 保持结构化汇报契约（锁定 `origin: 'agent'`、必填 `requestId` 与 `meta.renderer`、仅支持 `'followUp' \| 'steer'`，禁附件与历史截断）；`invokeAction` 受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束；后台自动化插件（`triggers`/`workflow`/`swarm`）按策略显式以 `ownedBy: 'helmx'` 创建后台会话 |
+| **插件（内置 `builtin:*` 与外部插件）`ctx.host` / `invokeAction`** | 可通过 `ctx.host` 操作 `human` 与 `helmx` 会话（`createConversation` 默认 `'human'`、`forkConversation` 默认继承源 `ownedBy`、`updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport`、`markConversationOwnership`）及经 `invokeAction` 调用 `core:*` 动作 | `deliverAgentReport` 保持结构化汇报契约（锁定 `origin: 'agent'`、必填 `requestId` 与 `meta.renderer`、支持 `'followUp' \| 'steer' \| 'reject'`，禁历史截断）；`invokeAction` 受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束；后台自动化插件（`triggers`/`workflow`/`swarm`）按策略显式以 `ownedBy: 'helmx'` 创建后台会话 |
 | **人类交互渠道插件**（声明 `ctx.humanChannel(spec)`） | 经专属 `HumanChannelHandle` 将外部真实人类聊天终端（微信、飞书、Telegram、Discord 等）桥接至 `ownedBy === 'human'` 会话，支持投递、新建、分叉、续跑、中止、重置、压缩与答复 `AskDoc` | 入口与 `assertBeforeCommit` 均复核目标会话为 `ownedBy === 'human'`（操作 `'helmx'` 会话报 `409 ownership_conflict`）；强制盖章 **`origin: 'human'`** 与不可伪造的 **`input.channel`**；停用或重载立即吊销（`409 plugin_context_expired`） |
 
 **不可伪造的 `input.channel` 盖章**：通过 `ctx.humanChannel(spec)` 注册的渠道插件在调用 `handle.submitInput()` 时，内核通过 `assertBeforeCommit` 再次确认目标会话为 `ownedBy === 'human'`，并由宿主按该句柄绑定身份直接盖章 `input.channel`（真实字段定义在 [conversation.ts](../../packages/protocol/src/conversation.ts)：**`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`**），任何 `onInput` 钩子或外部调用方提交的伪造 `channel` 都会被拒绝或覆盖（`500 invalid_hook_result`）。

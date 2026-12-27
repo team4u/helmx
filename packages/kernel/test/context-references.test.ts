@@ -263,6 +263,9 @@ describe('KernelRuntime unified @ Context References', () => {
       meta: { renderer: 'test:report', ...forged, origin: 'human', references: [human] } })
     await hold.started
     await kernel.conversations.submitInput(id, 'actually help me', { requestId: 'steer', whenBusy: 'steer', references: [human] })
+    const live = findLive(kernel, id)!
+    assert.deepEqual(live.queuedInputs?.map(input => [input.text, input.mode, input.references]), [['actually help me', 'followUp', [human]]])
+    assert.deepEqual([live.text, live.thinking, live.tools, live.generation], ['', undefined, [], undefined])
     const processCall = () => kernel.plugins.invokeAction(pluginId, 'inspect', {}, forged, { surface: 'http', authKind: 'process' })
     await processCall()
     await kernel.plugins.invokeAction(pluginId, 'inspect', {}, forged, { surface: 'http', authKind: 'user' })

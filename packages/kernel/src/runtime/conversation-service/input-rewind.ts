@@ -787,7 +787,8 @@ export async function continueConversation(
           const hasQueued = inbox.items.some((item) => item.mode === 'steer' || item.mode === 'followUp')
           const latestEntryId = await tx.latestEntryId(convId)
           const actualFailureFirst = live.runFailure?.first !== undefined ? Number(live.runFailure.first) : undefined
-          if (!hasQueued) {
+          const retryQuiet = actualFailureFirst !== undefined && !!carriedInputs && isQuietTurn(carriedInputs)
+          if (!hasQueued || retryQuiet) {
             if (latestEntryId !== preLatestEntryId) return { retry: true as const, ...(actualFailureFirst !== undefined ? { failureFirst: actualFailureFirst } : {}) }
             if (!preContinuable) throw new HelmxError('nothing_to_continue', `Conversation ${id} has no pending user message or tool result to continue`, 409, { conversationId: id })
           }
@@ -796,7 +797,7 @@ export async function continueConversation(
           assertContinueGuards()
           // SDK continue drains the inbox into the failed run. Keep the next audience
           // queued across this boundary, atomically with the new generation.
-          const held = carriedInputs && isQuietTurn(carriedInputs) && hasQueued ? inbox.items.splice(0) : []
+          const held = retryQuiet && hasQueued ? inbox.items.splice(0) : []
           const submissionId = await conversation.admit(tx, { type: 'continue' })
           if (held.length) inbox.items.push(...held)
           return { retry: false as const, submissionId }
