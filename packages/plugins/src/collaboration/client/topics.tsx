@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
 import { isConversationArchived, PluginQueryState, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -18,7 +18,6 @@ import { WorkWarning } from './work-detail.tsx'
 import type { WorkPage } from './work-model.ts'
 import './topics.css'
 
-type Props = ConversationThreadsSlotProps & { cardActions?: ReadonlyMap<number, HTMLElement> }
 type Context = Props & { revision: QueryRevision; members?: Membership }
 
 export function TopicView(props: Props) {
