@@ -37,7 +37,7 @@ export type ResolvedTarget =
    * when the location is applied (boot / `openTarget` / external URL), kept in the live target so the hash stays
    * shareable, but never part of tab identity (`isSameResolvedTarget`, `targetByKey`, persisted scene tokens).
    */
-  | { kind: 'conversation'; conversationId: number; entryId?: number; view?: 'map' }
+  | { kind: 'conversation'; conversationId: number; entryId?: number }
   | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string; draftScope?: DraftScope }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
   | { kind: 'assistant' }

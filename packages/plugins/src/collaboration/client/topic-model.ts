@@ -12,8 +12,8 @@ export type Requests = DispatchList
 export type Relation = DiscussionTopic | Request
 export type Directory = ProjectDirectory
 export type Membership = { pluginId: string; directory: Directory }
-type MapRelation = Relation | WorkView
-export type Branch<T extends MapRelation = MapRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string }
+type BranchRelation = Relation | WorkView
+export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string }
 export type Inbound = Branch<DiscussionTopic>
 
 function destination(scope: DiscussionTopic['targetScope'], target: number, members?: Membership) {
@@ -35,9 +35,10 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
     const project = destination(relation.targetScope, target, members)
     if (relation.targetScope && !project) continue
     if (scope && !destination(scope, source, members)) continue
+    if (isConversationArchived(peer)) continue
     if (!request) {
       const self = get(id)
-      if (!self || isConversationArchived(peer) || isConversationArchived(self)) continue
+      if (!self || isConversationArchived(self)) continue
     }
     if (scope || !request || relation.independent) {
       const groups = members?.directory.byConversation
@@ -56,7 +57,7 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
   for (const work of items) {
     const { sourceConversationId: source, targetConversationId: target, scope, ownerConversationId: owner } = work
     if (current.id !== source && current.id !== target && current.id !== owner) continue
-    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id)
+    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id && !g.archived)
       || members.directory.byConversation[target] !== scope.id
       || (current.id === source && members.directory.byConversation[source] !== scope.id))) continue
     const project = destination(work.targetScope, target, members)
@@ -68,10 +69,16 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     }
     const incoming = !work.local && current.id === target
     const peerId = incoming ? source : target
-    const inScope = !scope || members?.directory.byConversation[peerId] === scope.id
-    const peer = inScope ? get(peerId) : undefined
+    const worker = get(target)
+    if (worker && isConversationArchived(worker)) continue
+    const expected = scope ?? (incoming ? work.sourceScope : work.targetScope)
+    const inScope = expected ? !!destination(expected, peerId, members) : !members?.directory.byConversation[peerId]
+    const candidate = inScope ? get(peerId) : undefined
+    const peer = candidate?.id === peerId && candidate.parentConversationId === undefined && !isConversationArchived(candidate)
+      && (expected || !candidate.hasGroupMembership) ? candidate : undefined
+    if (incoming && !peer && owner !== current.id) continue
     result.push({ relation: work, work, incoming, project: project?.label,
-      peer: peer?.id === peerId && peer.parentConversationId === undefined ? peer : current })
+      peer: peer ?? current })
   }
   return result
 }

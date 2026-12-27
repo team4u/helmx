@@ -44,16 +44,16 @@ function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed,
       return since === undefined ? [] : { reason: kind, conversationId: source.id, askId: ask?.id, since }
     }) : empty
     const old = previous?.get(id)
-    const following = tracking.get(id) === 'open'
+    const followUp = tracking.get(id)
     const hasUnread = tree.members.some(c => c.status === 'done' && c.unread && !viewed.has(c.id))
     const hasWaiting = tree.hasWaiting || items[0]?.kind === 'question' || items[0]?.kind === 'blocked'
     if (old && old.hasRunning === tree.hasMachineActive && old.hasError === tree.hasError && old.hasWaiting === hasWaiting
-      && old.hasUnread === hasUnread && old.following === following && sameTargets(old.targets, targets)) {
+      && old.hasUnread === hasUnread && old.tracking === followUp && sameTargets(old.targets, targets)) {
       next.set(id, old)
       continue
     }
     changed = true
-    next.set(id, { following, hasUnread, hasWaiting, hasRunning: tree.hasMachineActive, hasError: tree.hasError, targets })
+    next.set(id, { tracking: followUp, hasUnread, hasWaiting, hasRunning: tree.hasMachineActive, hasError: tree.hasError, targets })
   }
   if (!next.has(scope.rootId)) return
   return !changed && next.size === previous?.size ? previous : next

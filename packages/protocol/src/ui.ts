@@ -207,6 +207,8 @@ export interface SettingsPanelSpec extends UiSpecBase, SurfaceFields<'settings.p
 export type ConversationTracking = 'open' | 'resolved'
 export interface ConversationTrackingDoc {
   byConversation: Record<number, ConversationTracking>
+  /** Per participant, the last accepted reply on each worker. Check against the worker’s live unread sequence. */
+  completions?: Record<number, [number, number][]>
   /** Open follow-ups needing attention while idle. null denotes an unscoped request. */
   attentionScopes?: Record<number, (DraftScope | null)[]>
   /** Open work only. An ask is a pointer to a live request on the worker or a descendant, never a copy. */
@@ -319,7 +321,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(COMPOSER_ENV_SLOT, 'builtin:composer', 'environment', 'ComposerEnvSlotProps', 'required', 'Read-only badges beside the locked working directory above the composer'),
   hostSlot(COMPOSER_DOCK_SLOT, 'builtin:composer', 'dock', 'ComposerScopeProps', 'required', 'In-flight activity tray directly above AskDock in the composer'),
   hostSlot(CONVERSATION_HEADER_SLOT, 'builtin:conversation', 'header', 'ConversationHeaderSlotProps', 'required', 'Inline title prefix and actions in the conversation More menu'),
-  hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and threads view'),
+  hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and changes dialog'),
   hostSlot(CONVERSATION_SELECTION_SLOT, 'builtin:conversation', 'selection', 'ConversationSelectionSlotProps', 'required', 'Actions for selected conversation text or the current draft'),
   hostSlot(OVERVIEW_CARD_META_SLOT, 'builtin:overview', 'card-meta', 'OverviewCardMetaSlotProps', 'required', 'Read-only metadata pill area on conversation overview cards'),
   hostSlot(PREVIEW_TOOLBAR_SLOT, 'builtin:preview', 'toolbar', 'PreviewToolbarSlotProps', 'optional', 'Compact toolbar actions inside artifact and workspace-file previews (modal and right-stage surface)'),
@@ -414,12 +416,27 @@ export interface ConversationThreadAnchors {
   callIds: readonly string[]
 }
 
+export interface ConversationRelation {
+  conversationId: number
+  source?: true
+  work?: { pluginId: string; trackingDoc: string; workId: string }
+  /** The specific completion already presented by this relation. */
+  completionSeq?: number
+  signal?: 'blocked' | 'failed' | 'working' | 'done'
+  tracking?: ConversationTracking
+  updatedAt: number
+}
+
 export interface ConversationThreadsSlotProps {
   conversation: ConversationSummary
   isSplit: boolean
   mobile: boolean
-  mode: 'header' | 'map' | 'inline'
-  onBack: () => void
+  mode: 'header' | 'changes' | 'inline'
+  /** The host owns grouping. The slot retains editors and previews while card outlets move or disappear. */
+  registerChanges?: (items: readonly ConversationRelation[]) => () => void
+  outlets?: ReadonlyMap<number, HTMLElement>
+  onNavigate?: () => void
+  registerRelated?: (ids: readonly number[], completions: readonly (readonly [number, number])[]) => () => void
   registerAnchors?: (anchors: ConversationThreadAnchors) => () => void
   entryIds?: readonly number[]
   callIds?: readonly string[]

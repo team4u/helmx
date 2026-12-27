@@ -5,18 +5,17 @@
   .assistant-detail p { margin: 0; color: var(--fg-secondary); font-size: var(--reading-secondary-font-size); line-height: 1.65; white-space: pre-wrap; }
   .assistant-list { background: transparent; border: none; border-radius: 0; overflow: visible; }
   .assistant-list .helmx-list-row { border-radius: var(--radius-sm); }
-  .assistant-list .helmx-list-row-trigger { min-height: 66px; padding-inline: 4px; }
+  .assistant-list .helmx-list-row-trigger { min-height: 48px; padding-inline: 4px; }
   .assistant-list .helmx-list-row-primary { gap: 12px; }
   .assistant-list .helmx-list-row-trailing { padding-right: 4px; color: var(--fg-muted); }
   .assistant-list time, .assistant-source time, .assistant-changes h3 span { font-size: 12px; font-variant-numeric: tabular-nums; }
   .assistant-symbol {
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: 20px;
+    height: 20px;
     border-radius: var(--radius-md);
     color: var(--code-token-type);
-    background: color-mix(in srgb, currentColor 9%, transparent);
   }
   .assistant-symbol[data-tone='warn'] { color: var(--warn); }
   .assistant-symbol[data-tone='err'] { color: var(--err); }
@@ -45,6 +44,10 @@
   .assistant-request.is-selected .helmx-list-row-leading { color: var(--accent); }
   .assistant-request .assistant-detail { padding-inline-start: 16px; }
   .assistant-changes { min-width: 0; }
+  .assistant-changes .overview-card { padding: 9px 12px; margin-block-end: 8px; }
+  .assistant-changes .overview-card:has(.assistant-list) { gap: 2px; }
+  .assistant-changes > section { margin-top: 12px; }
+  .assistant-relations { min-width: 0; }
   .assistant-changes h3 { margin: 0 4px 4px; color: var(--fg-muted); font-size: 13px; font-weight: 500; }
   .assistant-changes h3 span { margin-left: 4px; }
   .assistant-changes section + section { margin-top: 16px; }
@@ -53,7 +56,6 @@
     .assistant-changes { padding: 8px 4px; }
   }
   @container (max-width: 680px) {
-    .assistant-list .helmx-list-row-trigger { min-height: 62px; }
     .assistant-list .helmx-list-row-primary { gap: 9px; }
   }
   @container (max-width: 420px) {

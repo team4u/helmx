@@ -23,7 +23,7 @@ export interface ActivityItem {
   progressKey?: string
 }
 
-type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready' | 'global' | 'unavailable'> & { seen: ReadonlySet<string> }
+type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready' | 'global' | 'unavailable'> & { seen: ReadonlySet<string>; related?: ReadonlySet<number>; completed?: ReadonlyMap<number, number> }
 
 function matchingWork(rows: TrackedWork[] | undefined, kind: ActivityKind, source: ConversationSummary) {
   if (!rows || isQuiet(source)) return
@@ -40,7 +40,7 @@ function matchingWork(rows: TrackedWork[] | undefined, kind: ActivityKind, sourc
 
 const workProgressKey = (row: TrackedWork) => `work:${row.key}:${row.phase}:${row.updatedAt}`
 
-export function collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen }: ActivityInput) {
+export function collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen, related, completed }: ActivityInput) {
   const items: ActivityItem[] = []
   if (scope && !scope.conversation) return items
   const byTarget = new Map<number, TrackedWork[]>()
@@ -56,9 +56,10 @@ export function collectChanges({ trees, directories, scope, pending, background,
     const { root } = tree
     let members = tree.members
     let base = root
+    const receiptOnly = scope && root.id !== scope.rootId && !related?.has(root.id) && completed?.get(root.id) === root.completionSeq
     if (scope?.project) {
       if (scope.project.directory.byConversation.get(root.id) !== scope.project.group) continue
-    } else if (scope) {
+    } else if (scope && !receiptOnly && !related?.has(root.id)) {
       if (!scope.conversation || root.id !== scope.rootId) continue
       base = scope.conversation
       if (scope.id !== root.id) {
@@ -74,7 +75,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
       const runKey = kind === 'running' ? `${source.id}:${source.runStartedAt ?? 0}:${source.completionSeq}` : undefined
       const item: ActivityItem = {
         key: ask ? `ask:${ask.id}` : row ? `work:${row.key}` : `${kind}:${source.id}`,
-        root, source, kind, ask, work: row, detail: row && kind === 'running' ? source.doing : detail,
+        root, source, kind, ask, work: row, detail: row && kind === 'running' ? source.doing : detail || row?.summary,
         project: (scope?.project ?? projectOf(directories, root.id))?.group?.label,
         at: ask?.createdAt ?? (kind === 'running' ? source.runStartedAt : undefined) ?? source.updatedAt,
         progressKey: kind === 'done' && row ? workProgressKey(row) : runKey,
@@ -83,6 +84,10 @@ export function collectChanges({ trees, directories, scope, pending, background,
       if (ask) requests.set(ask.id, item)
       items.push(item)
     }
+    if (receiptOnly) {
+      if (root.status === 'done' && root.unread && !viewed.has(root.id)) add(root, 'done')
+      continue
+    }
     let hasRequest = false
     for (const { kind, source, ask } of pending(tree, members)) {
       // A synthetic tracking reminder is covered by the concrete blockers. It must not mask unread results.
@@ -90,20 +95,19 @@ export function collectChanges({ trees, directories, scope, pending, background,
       hasRequest = true
       add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' && !isQuiet(source) ? source.doing : undefined, ask)
     }
-    if (hasRequest) continue
     if (root.ownedBy === 'helmx' && root.id !== scope?.id) continue
     if (tree.hasMachineActive) {
-      const active = (c: ConversationSummary) => isVisibleRun(c) || background.get(c.id)?.active
+      const active = (c: ConversationSummary) => !c.pendingAskCount && (isVisibleRun(c) || background.get(c.id)?.active)
       // Keep the representative stable while unrelated tool calls update sibling timestamps.
       const source = active(base) ? base : members.reduce<ConversationSummary | undefined>((best, member) =>
         active(member) && (!best || member.id > best.id) ? member : best, undefined)
       if (source) {
         add(source, 'running', (!isQuiet(source) && source.doing) || background.get(source.id)?.summary)
-        continue
+        hasRequest = true
       }
     }
     if (base.status === 'done' && base.unread && !viewed.has(base.id)) add(base, 'done')
-    else if (base === root && !rows && tracking.get(root.id) === 'open') add(root, 'following')
+    else if (!hasRequest && base === root && !rows && tracking.get(root.id) === 'open') add(root, 'following')
   }
   for (const entry of work) {
     if (linked.has(entry)) continue
@@ -122,10 +126,11 @@ export function collectChanges({ trees, directories, scope, pending, background,
       items.push(item)
       continue
     }
-    const kind = row.executionFailed ? 'error' : needsWorkAttention(row) ? 'blocked' : 'following'
-    const progressKey = kind === 'following' ? workProgressKey(row) : undefined
+    const running = !row.crossScope && row.submissionId !== undefined && row.submissionId === root.runSubmissionId && matchingWork(byTarget.get(root.id), 'running', root) === entry
+    const kind = running ? 'running' : row.executionFailed ? 'error' : needsWorkAttention(row) ? 'blocked' : 'following'
+    const progressKey = running ? `${root.id}:${root.runStartedAt ?? 0}:${root.completionSeq}` : kind === 'following' ? workProgressKey(row) : undefined
     items.push({
-      key: `work:${row.key}`, work: row, kind, root, source, project, detail: row.summary, at: updatedAt, progressKey,
+      key: `work:${row.key}`, work: row, kind, root, source, project, at: updatedAt, progressKey, detail: running ? root.doing : row.summary,
       seen: !!progressKey && (viewed.has(source.id) || seen.has(progressKey)),
     })
   }

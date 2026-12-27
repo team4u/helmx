@@ -504,11 +504,16 @@ dispatchTest('retry after lost admission invalidates the exact dispatch once, an
   assert.equal(f.sent.length, 1)
   const { requestId, meta } = f.sent[0]!.opts
   await h.host.runHook('turn_settled', {
-    conversation: h.conversations.get(2)!, outcome: 'completed', settledAt: 9,
+    conversation: { ...h.conversations.get(2)!, completionSeq: 11, unread: true }, outcome: 'completed', settledAt: 9,
     inputs: [{ id: requestId, origin: 'agent', text: request.text, meta, createdAt: 1 }],
   })
   const completed = (await h.list({ dispatchId })).dispatches[0]!
   assert.equal(completed.turnEnded, true)
+  assert.equal((await h.query({ workId: dispatchId })).items[0]?.completionSeq, 11)
+  await h.host.runHook('turn_settled', {
+    conversation: { ...h.conversations.get(2)!, completionSeq: 12, unread: true }, quiet: true, outcome: 'completed', settledAt: 10, inputs: [],
+  })
+  assert.equal((await h.query({ workId: dispatchId })).items[0]?.completionSeq, 12)
   assert.equal(completed.status, 'pending')
   assert.equal(completed.reports.length, 0)
 })

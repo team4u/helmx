@@ -15,7 +15,7 @@ import { directorySources } from './use-conversation-grouping.js'
 import { trackingSources } from './use-conversation-tracking.js'
 import { openWork, type Work } from './tracking-doc.js'
 
-export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId' | 'summary' | 'requiresUser' | 'executionFailed'> {
+export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId' | 'summary' | 'sourceConversationId' | 'requiresUser' | 'executionFailed'> {
   key: string
   workId: string
   title: string
@@ -24,6 +24,7 @@ export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId'
   target: ConversationSummary
   source: ConversationSummary
   ownerConversationId?: number
+  crossScope: boolean
   ask?: AskSpec
   // Project changes can show the original request without prompting every composer in the project.
   projectAsk?: AskSpec
@@ -47,7 +48,7 @@ export function globalWork(state: HelmxZustandState, conversationId?: number) {
 /** Only the provider can bind work to a request or transfer its recipient. Never guess from a waiting worker. */
 export function trackedWork(store: HelmxExternalStore, { docs, trees, directories, asks, active, conversationId, global }: WorkInputs) {
   const result = new Map<string, TrackedWork>()
-  const unavailable = new Map<string, Pick<Work, 'workId' | 'title' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
+  const unavailable = new Map<string, Pick<Work, 'workId' | 'title' | 'sourceConversationId' | 'ownerConversationId' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
   const { summaryById } = store.getState()
   const viewer = !global && conversationId !== undefined
     ? projectOf(directories, resolveNotificationRootId(summaryById, conversationId)) : undefined
@@ -69,7 +70,7 @@ export function trackedWork(store: HelmxExternalStore, { docs, trees, directorie
         // Archived roots still have summaries. Never expose their old requests or links.
         if (target ? isConversationArchived(target) : ['blocked', 'uncertain', 'review'].includes(work.phase)) {
           const { workId, title, targetConversationId, phase, updatedAt } = work
-          unavailable.set(key, { key, workId, title, targetConversationId, phase, updatedAt })
+          unavailable.set(key, { key, sourceConversationId: work.sourceConversationId, ownerConversationId: owner, workId, title, targetConversationId, phase, updatedAt })
         }
         continue
       }
@@ -80,7 +81,9 @@ export function trackedWork(store: HelmxExternalStore, { docs, trees, directorie
       if (ref && (!ask || ask.ownerPluginId && !isValidCoreOwnerId(ask.ownerPluginId) && !active.has(ask.ownerPluginId))) continue
       if (!result.has(key)) result.set(key, {
         key, workId: work.workId, title: work.title, phase: work.phase, updatedAt: work.updatedAt, target: tree.root, source,
-        executionFailed: work.executionFailed, requiresUser: work.requiresUser, summary: work.summary, submissionId: work.submissionId, resultEntryId: work.resultEntryId,
+        executionFailed: work.executionFailed, requiresUser: work.requiresUser,
+        crossScope: !!work.targetScope || !!work.sourceScope || (targetScope ? !inProject(targetScope) : !!viewer),
+        summary: work.summary, sourceConversationId: work.sourceConversationId, submissionId: work.submissionId, resultEntryId: work.resultEntryId,
         ownerConversationId: owner, ...(direct ? { ask } : { projectAsk: ask }),
         isCurrent: () => {
           const current = currentWork(store, docKey, conversationId)?.work.find(item => item.key === key)

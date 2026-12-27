@@ -97,8 +97,7 @@ export function createDispatchQueries(
         return {
           workId, title, sourceConversationId, targetConversationId, phase, updatedAt,
           ...((rest.requiresUser || phase === 'blocked' || phase === 'uncertain' || phase === 'waiting' && !rest.ask) && { summary: rest.summary }),
-          ...pickDefinedFields(rest, 'executionFailed', 'requiresUser', 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope'),
-          ...(active(t) && !t.turnEnded && (!t.wake || t.wake.reason === 'amend') && !t.waiting && t.submissionId && { submissionId: t.submissionId }),
+          ...pickDefinedFields(rest, 'executionFailed', 'requiresUser', 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope', 'submissionId'),
           ...(result?.kind === 'result' && result.entryId && { resultEntryId: result.entryId }),
         }
       })

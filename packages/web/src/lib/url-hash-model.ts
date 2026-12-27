@@ -114,10 +114,9 @@ function applyQuery(target: ResolvedTarget, params: URLSearchParams, prefix: str
     const values = extractScreenParams(params, prefix)
     return values ? { ...target, params: values } : target
   }
-  if (target.kind === 'conversation') {
-    const entryId = live && parseConversationEntryParam(params)
+  if (live && target.kind === 'conversation') {
+    const entryId = parseConversationEntryParam(params)
     if (entryId) return { ...target, entryId }
-    if (params.get('view') === 'map') return { ...target, view: 'map' }
   }
   return target
 }
@@ -130,7 +129,6 @@ function tokenParts(raw: string) {
 /** Tab identity token (WorkspaceScene): never carries the conversation entry anchor. */
 export function formatResolvedTargetToken(target: ResolvedTarget): string {
   const base = formatTargetValue(target)
-  if (target.kind === 'conversation' && target.view) return `${base}?view=${target.view}`
   const q = [...formatTargetEnvParams(target), ...formatScreenParams(target, PRIMARY_SCREEN_PARAM_PREFIX)]
   return q.length === 0 ? base : `${base}?${new URLSearchParams(q).toString()}`
 }
@@ -241,7 +239,6 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
     ...formatConversationEntryParam(state.primaryTarget),
     ...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX),
   ]
-  if (state.primaryTarget.kind === 'conversation' && state.primaryTarget.view && !state.primaryTarget.entryId) query.push(['view', state.primaryTarget.view])
   if (state.rightFrame) {
     const norm = normalizeRightStageFrame(state.rightFrame)
     query.push(['right', formatRightFrameToken(norm)])
@@ -272,8 +269,7 @@ function isSamePersistedModal(a: PersistedModal, b: PersistedModal): boolean {
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
   // Same conversation with a different entry anchor is a different location (hash must sync and highlight must re-apply).
-  if (a.primaryTarget.kind === 'conversation' && b.primaryTarget.kind === 'conversation' &&
-      (a.primaryTarget.entryId !== b.primaryTarget.entryId || a.primaryTarget.view !== b.primaryTarget.view)) return false
+  if (a.primaryTarget.kind === 'conversation' && b.primaryTarget.kind === 'conversation' && a.primaryTarget.entryId !== b.primaryTarget.entryId) return false
   if ((a.rightFrame === null) !== (b.rightFrame === null)) return false
   if (a.rightFrame && b.rightFrame && !isSameRightStageFrame(a.rightFrame, b.rightFrame)) return false
   const ma = persistedModal(a.activeModal)
