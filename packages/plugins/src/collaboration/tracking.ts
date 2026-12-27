@@ -91,8 +91,10 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void, b
   })
   return {
     get, set, refresh: (id: number) => publish(id, index.byConversation[id] ?? null),
-    publishWork(work: ConversationTrackingDoc['work']) {
-      if (!work?.length && !index.work) return
+    publishWork(work: ConversationTrackingDoc['work'], completions: ConversationTrackingDoc['completions']) {
+      if (!work?.length && !index.work && !completions && !index.completions) return
+      if (completions) index.completions = completions
+      else delete index.completions
       if (work?.length) index.work = work
       else delete index.work
       projection.set(index)

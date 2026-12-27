@@ -168,8 +168,8 @@ const dispatchTest = test.extend<{ f: DispatchFixture; h: DispatchHost; standalo
   standalone: async ({ f }, provide) => provide(await f.boot(false)),
 })
 
-dispatchTest('stale source scope refuses inline delegation before creating or sending to a peer', async ({ f, h }) => {
-  const input = { placement: 'inline', text: 'Delegate', requestId: 'draft' }
+dispatchTest('stale source scope refuses dispatch before creating or sending to a peer', async ({ f, h }) => {
+  const input = { text: 'Delegate', requestId: 'draft' }
   for (const expectedScope of [null, { ...scope, id: 'old' }, { ...scope, pluginId: 'other' }]) {
     await assertRejectsCode(() => h.dispatch({ ...input, expectedScope }), 'dispatch_scope_changed', 409)
   }
@@ -184,7 +184,7 @@ dispatchTest('stale source scope refuses inline delegation before creating or se
 })
 
 dispatchTest('membership changing during peer preparation leaves no creation intent or peer', async ({ f, h }) => {
-  const input = { placement: 'inline', text: 'Delegate', requestId: 'draft', expectedScope: scope }
+  const input = { text: 'Delegate', requestId: 'draft', expectedScope: scope }
   f.options.onCanonicalRoot = () => { f.members.delete(1) }
   await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed', 409)
   assert.equal(h.createdConversations.length, 0)
@@ -197,13 +197,11 @@ dispatchTest('membership changing during peer preparation leaves no creation int
   assert.equal(h.createdConversations.length, 1)
 })
 
-dispatchTest('inline delegation links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
-  const input = { ...request, targetConversationId: 1, sourceEntryId: 10 }
-  await assertRejectsCode(() => h.dispatch(input, 2), 'validation_error')
-  const action = { ...input, placement: 'inline' }
+dispatchTest('dispatch links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
+  const action = { ...request, targetConversationId: 1, sourceEntryId: 10 }
   const { dispatchId } = await h.dispatch(action, 2)
   const [task] = (await h.list({ dispatchId })).dispatches
-  assert.deepEqual([task?.placement, task?.sourceEntryId, task?.sourceConversationId], ['inline', 10, 2])
+  assert.deepEqual([task?.sourceEntryId, task?.sourceConversationId], [10, 2])
   await assertRejectsCode(() => h.dispatch({ ...action, sourceEntryId: 23 }, 2), 'request_id_conflict')
   assert.equal(f.sent.length, 1)
 })
@@ -292,7 +290,7 @@ dispatchTest('已有会话拒绝任何建会话字段，工作区与显式环境
   assert.equal(f.sent.length, 0)
 })
 
-dispatchTest('项目内省略目标时采用新话题缺省，选区委托保留显式角色和环境', async ({ h, f }) => {
+dispatchTest('项目内省略目标时采用新话题缺省，允许显式指定角色和环境', async ({ h, f }) => {
   delete f.group.defaultProfileId
   delete f.group.defaultWorkspaceId
   await h.upsert(1, { profileId: 'reviewer', cwd: '/repo/transient' })
@@ -307,7 +305,7 @@ dispatchTest('项目内省略目标时采用新话题缺省，选区委托保留
   }
   f.group.defaultWorkspaceId = 'repo'
   const draft = {
-    text: 'selection', placement: 'inline', expectedScope: scope, requestId: 'inline',
+    text: 'Review the selected directory', expectedScope: scope, requestId: 'explicit-directory',
     profileId: 'reviewer', nodeId: 'remote', cwd: '/selected',
   }
   const selected = await h.dispatch(draft)
@@ -511,7 +509,6 @@ dispatchTest('retry after lost admission invalidates the exact dispatch once, an
   })
   const completed = (await h.list({ dispatchId })).dispatches[0]!
   assert.equal(completed.turnEnded, true)
-  assert.equal(completed.completionSeq, 11)
   assert.equal((await h.query({ workId: dispatchId })).items[0]?.completionSeq, 11)
   await h.host.runHook('turn_settled', {
     conversation: { ...h.conversations.get(2)!, completionSeq: 12, unread: true }, quiet: true, outcome: 'completed', settledAt: 10, inputs: [],
@@ -1466,9 +1463,9 @@ dispatchTest('已绑定的新目标迁出后重启不抢回，失败请求不能
   assert.equal(f.sent.length, 0)
 })
 
-dispatchTest('独立会话的内联委托在选择、提交和重试时都拒绝已加入项目的收件人', async ({ h, f }) => {
+dispatchTest('独立会话声明来源归属后在提交和重试时都拒绝已加入项目的收件人', async ({ h, f }) => {
   f.members.delete(1)
-  const input = { ...request, placement: 'inline', expectedScope: null }
+  const input = { ...request, expectedScope: null }
   await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
   f.members.delete(2)
   f.options.before = async () => { f.members.set(2, f.group) }
@@ -1482,33 +1479,15 @@ dispatchTest('独立会话的内联委托在选择、提交和重试时都拒绝
   assert.equal(f.sent.length, 1)
 })
 
-dispatchTest('选定项目但未指定目录时，内联草稿不会沿用发送方的临时目录', async ({ h, f }) => {
-  const project = otherProject(f)
-  delete project.defaultWorkspaceId
-  await h.upsert(1, { nodeId: 'local', cwd: '/source/transient' })
-  delete f.group.defaultWorkspaceId
-  for (const target of [undefined, targetScope]) {
-    const send = (nodeId: string) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
-      text: 'Review the release', requestId: `draft-${target?.id ?? 'current'}`, ...(target && { targetScope: target }),
-      placement: 'inline', expectedScope: scope, nodeId, profileId: 'assistant',
-    }, { conversationId: 1 }, { surface: 'http', authKind: 'user' }) as Promise<DispatchIdentity>
-    await assertRejectsCode(() => send('remote'), 'validation_error')
-    const created = await send('local')
-    assert.notEqual(h.conversations.get(created.targetConversationId)?.cwd, '/source/transient')
-  }
-})
-
-dispatchTest('人工跨项目委托允许新建草稿配置，已有会话只接受正文、选定引用和文件', async ({ h, f }) => {
-  const group = otherProject(f)
+dispatchTest('人工跨项目委托已有会话只接受正文、选定引用和文件', async ({ h, f }) => {
+  otherProject(f)
   const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
-  const input = { ...projectRequest, placement: 'inline', expectedScope: scope }
+  const input = { ...projectRequest, expectedScope: scope }
   const send = (patch: object, authKind: 'user' | 'process' = 'user') => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch',
     { ...input, ...patch }, { conversationId: 1, files }, { surface: 'http', authKind }) as Promise<DispatchIdentity>
   const config = { profileId: 'reviewer', nodeId: 'remote', cwd: '/other/selected', model: 'faux/base' }
   await assertRejectsCode(() => send(config, 'process'), 'validation_error')
-  const created = await send(config)
-  assert.equal(f.members.get(created.targetConversationId), group)
-  assert.equal(h.conversations.get(created.targetConversationId)?.cwd, config.cwd)
+  await assertRejectsCode(() => send(config), 'validation_error')
   const references = [{ provider: 'core:workspace', id: 'selected', label: 'selected' }]
   const pinned = { targetConversationId: 5, requestId: 'pinned', references }
   await assertRejectsCode(() => send(pinned, 'process'), 'validation_error')
@@ -1520,16 +1499,16 @@ dispatchTest('人工跨项目委托允许新建草稿配置，已有会话只接
   assert.deepEqual(await send(pinned), existing)
   assert.equal(existing.targetConversationId, 5)
   assert.deepEqual(h.conversations.get(5), before)
-  assert.equal(f.sent.length, 2)
-  assert.deepEqual(f.sent[1]?.opts.references, references)
-  assert.equal(f.sent[1]?.opts.attachments?.length, 1)
-  assert.equal(h.createdConversations.length, 1)
+  assert.equal(f.sent.length, 1)
+  assert.deepEqual(f.sent[0]?.opts.references, references)
+  assert.equal(f.sent[0]?.opts.attachments?.length, 1)
+  assert.equal(h.createdConversations.length, 0)
 })
 
-dispatchTest('跨项目只复制人工明确选择的资料，模型和进程不能借内联标记授权', async ({ h, f }) => {
+dispatchTest('跨项目只复制人工明确选择的资料，模型和进程不能代替用户授权', async ({ h, f }) => {
   otherProject(f)
   const upload = await h.backend.createArtifact!(1, { name: 'brief.txt', bytes: new TextEncoder().encode('brief') })
-  const input = { ...projectRequest, placement: 'inline', attachments: [upload.id], expectedScope: scope }
+  const input = { ...projectRequest, attachments: [upload.id], expectedScope: scope }
   const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
   const context = { conversationId: 1, files }
   await assertRejectsCode(() => h.host.executeTool('collaboration_dispatch', input, { conversationId: 1, callId: 'model' }), 'conversation_scope_violation')

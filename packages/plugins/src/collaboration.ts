@@ -4,7 +4,7 @@ import {
   CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
-import { remainingTurnContext } from './shared-helpers.js'
+import { getConversationOrUndefined, remainingTurnContext } from './shared-helpers.js'
 import { registerCompanionSkill } from './companion-skill.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { registerConversationQueries } from './collaboration/activity.js'
@@ -115,7 +115,17 @@ export function createCollaborationPlugin(): PluginDefinition {
       const ledger = createLedger(ctx)
       const followUps = registerTracking(ctx, changed, ledger.blockedScopes)
       const { projection, ...work } = registerCoordination(ctx, followUps, ledger, changed)
-      updateWork = () => followUps.publishWork(projection())
+      updateWork = () => {
+        const completions: Record<number, [number, number][]> = {}
+        for (const [id, task] of ledger.latestCompletion) {
+          const worker = getConversationOrUndefined(ctx.host, id)
+          if (!worker?.unread || task.completion?.seq !== worker.completionSeq) continue
+          for (const actor of new Set([task.sourceConversationId, task.takeover?.conversationId])) {
+            if (actor) (completions[actor] ??= []).push([id, worker.completionSeq])
+          }
+        }
+        followUps.publishWork(projection(), Object.keys(completions).length ? completions : undefined)
+      }
       ctx.service({id:'work-projection', start() {}, reconcile:updateWork, stop() {} })
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...work, tracking: id => followUps.get(id) })
       registerConversationQueries(ctx)

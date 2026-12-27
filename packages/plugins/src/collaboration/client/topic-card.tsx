@@ -44,7 +44,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const exact = workReady && execution.id === target && item?.phase === 'waiting' ? item.ask : undefined
   const phase = item?.phase
   // A direct request can point outside the visible scope. Never attach that tree's activity to it.
-  const trackCompletion = phase === 'completed' && !incoming && !item?.local && !!item?.completionSeq && item.completionSeq === peer.completionSeq
+  const trackCompletion = phase === 'completed' && !incoming && !item?.local && !!work?.completionSeq && work.completionSeq === peer.completionSeq
   const facts = useConversationAttention(live && topic ? peer.id : null)
   const attention = useAttentionTarget(live || exact ? execution : undefined, task, exact)
   const action = attention?.action

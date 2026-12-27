@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import type { ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
+import type { ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
 import { PluginQueryState, useConversationAttention, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -7,7 +7,7 @@ import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useText } from './model.ts'
-import { branches, matchesAnchor, workBranches, type Request, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { branches, matchesAnchor, workBranches, type Branch, type Directory, type Membership, type DiscussionTopic, type Requests } from './topic-model.ts'
 import { branchKey, classify } from './topic-order.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
@@ -50,15 +50,17 @@ function Scoped({ binding, ...props }: Context & { binding: ScopeDirectory }) {
   return <Topics {...props} members={{ pluginId: binding.pluginId, directory: directory.data }} revision={revision} />
 }
 
-function HeaderAnchors({ items, register, topics, outgoing, registerRelated }: { outgoing: Branch<Request>[]; items: Branch[]; topics: Branch[]; registerRelated: Props['registerRelated']; register: Props['registerAnchors'] }) {
+function HeaderAnchors({ items, register, topics, registerRelated, id }: {
+  id: number; items: Branch<DiscussionTopic>[]; topics: Branch[]; registerRelated: Props['registerRelated']; register: Props['registerAnchors']
+}) {
+  const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
   const ids = JSON.stringify(topics.filter(b => !b.project).map(b => b.peer.id).sort((a, b) => a - b))
-  const completions = JSON.stringify(outgoing.flatMap(({ relation, peer }) => relation.phase === 'completed' && peer.unread &&
-    relation.completionSeq && relation.completionSeq === peer.completionSeq ? [[peer.id, relation.completionSeq]] : []))
+  const completions = JSON.stringify(projection.data?.completions?.[id] ?? [])
   useEffect(() => registerRelated?.(JSON.parse(ids), JSON.parse(completions)), [registerRelated, ids, completions])
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
-    if ('sourceCallId' in relation && relation.sourceCallId) callIds.add(relation.sourceCallId)
-    if ('sourceEntryId' in relation && relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
+    if (relation.sourceCallId) callIds.add(relation.sourceCallId)
+    if (relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
   }
   const key = entryIds.size || callIds.size ? JSON.stringify({ entryIds: [...entryIds].sort((a, b) => a - b), callIds: [...callIds].sort() }) : ''
   useEffect(() => {
@@ -73,45 +75,43 @@ function Topics(props: Context) {
   const { id } = conversation
   const host = usePluginClientHost()
   const query = useSharedQuery<TopicList>('topics', { conversationId: id, preview: true }, revision)
-  const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: id, limit }, revision)
   const anchored = mode === 'inline' && (entryIds !== undefined || callIds !== undefined)
-  const include = (row: Relation) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
+  const include = (row: DiscussionTopic) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
   const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
   const topics = branches(related, id, members, host.getConversationSummary)
-  const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === id
-    && (mode !== 'inline' || (d.placement === 'inline' && include(d)))) ?? [], id, members, host.getConversationSummary)
-  const cards = [...topics.filter(b => !b.incoming), ...outgoing.filter(b => b.relation.placement === 'inline')]
-  const editor = { workReady: requests.ready, refreshWork: requests.retry, ready: query.ready, monitorRequests: requests.ready && !!members, refresh: query.retry }
+  const cards = topics.filter(b => !b.incoming)
+  const editor = { ready: query.ready, refresh: query.retry, monitorRequests: false, workReady: false, refreshWork: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   if (mode === 'header') {
     const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
     return <>
-      <HeaderAnchors register={props.registerAnchors} items={cards} topics={topics} outgoing={outgoing} registerRelated={props.registerRelated} />
+      <HeaderAnchors register={props.registerAnchors} items={cards} topics={topics} id={id} registerRelated={props.registerRelated} />
       {!group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)}
         group={group?.label} ready={query.ready} refresh={query.retry} />}
     </>
   }
   return <>
     {query.error && <PluginQueryState query={query} />}
-    {requests.error && <PluginQueryState query={requests} />}
-    {mode === 'changes' ? <RelatedItems {...props} editor={editor} topics={topics} outgoing={outgoing} reads={[query, requests]} />
+    {mode === 'changes' ? <RelatedItems {...props} editor={editor} topics={topics} read={query} />
       : <Cards {...props} editor={editor} items={cards} />}
   </>
 }
 
 type WithEditor = Context & { editor: { workReady: boolean; refreshWork: () => void; ready: boolean; monitorRequests: boolean; refresh: () => void } }
 
-type RelatedProps = WithEditor & { topics: Branch[]; outgoing: Branch<Request>[]; reads: ReturnType<typeof useSharedQuery>[] }
+type RelatedProps = WithEditor & { topics: Branch<DiscussionTopic>[]; read: ReturnType<typeof useSharedQuery> }
 
-function RelatedItems({ topics, outgoing, reads, ...props }: RelatedProps) {
+function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { conversation, revision, members } = props
   const t = useText()
   const host = usePluginClientHost()
+  const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: conversation.id, limit }, revision)
+  const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === conversation.id) ?? [], conversation.id, members, host.getConversationSummary)
   const query = useSharedQuery<WorkPage>('work', { conversationId: conversation.id, includeClosed: true, limit }, revision)
   const work = workBranches(query.data?.items ?? [], outgoing, conversation, members, host.getConversationSummary)
   const attention = useConversationAttention()
   const { pluginId } = usePluginContext()
-  const ready = reads.every(q => q.ready) && query.ready
+  const ready = read.ready && requests.ready && query.ready
   const rows = [...topics, ...work].map(branch => classify(branch, attention, conversation))
   const { registerChanges, outlets, onNavigate } = props
   // Re-register only when relation metadata changes, never on outlet mounts or token updates.
@@ -121,8 +121,9 @@ function RelatedItems({ topics, outgoing, reads, ...props }: RelatedProps) {
     completionSeq: signal === 'done' && branch.work ? branch.work.completionSeq : undefined,
   })))
   useLayoutEffect(() => registerChanges?.(JSON.parse(signature)), [signature, registerChanges])
-  const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); props.editor.refreshWork() } }
+  const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); requests.retry() } }
   return <>
+    {requests.error && <PluginQueryState query={requests} />}
     {query.error && <PluginQueryState query={query} />}
     {!query.data && !query.error && <LoadingState label={t('Loading…', '加载中…')} />}
     {query.data && <WorkWarning unavailable={query.data.unavailable} />}
