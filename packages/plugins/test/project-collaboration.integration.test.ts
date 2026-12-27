@@ -344,11 +344,19 @@ test('咨询生成中关闭 Hub 后只接续原投递，保留独立历史并回
   const project = await a.kernel.plugins.invokeAction(projects, 'create', { name: 'Active' }) as Project
   const input = { text: 'Check', targetScope: { pluginId: projects, id: project.id }, requestId: 'restart' }
   const live = deferred()
-  const off = a.kernel.events.subscribeTransientLive(frame => { if (frame.live.text.length) live.resolve() })
+  // Observe token progress on the trusted channel. Quiet generations expose no partial answer to Web.
+  await a.kernel.plugins.register({ id: 'test:consult-progress', definePlugin(ctx) {
+    ctx.host.onEvent('conversation.stream', event => {
+      if (event && typeof event === 'object' && 'kind' in event && event.kind === 'delta') live.resolve()
+    })
+  } })
+  const visible: string[] = []
+  const off = a.kernel.events.subscribeTransientLive(frame => { if (frame.live.text) visible.push(frame.live.text) })
   a.faux.setResponses([fauxAssistantMessage('Streaming an unfinished answer when the Hub shuts down')])
   const initial = a.kernel.plugins.invokeAction(work, 'consult', input, { conversationId: id }).catch(e => e)
   await live.promise
   off()
+  assert.deepEqual(visible, [])
   const active = conversations.listConversations({ tag: 'consult' })
   assert.equal(active.length, 1)
   assert.equal(active[0]!.status, 'working')
