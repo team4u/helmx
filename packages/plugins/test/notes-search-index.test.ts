@@ -356,6 +356,10 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
   assert.deepEqual((await sync.sync(target, ['a.md'])).paths, [])
   assert.equal(scans, 1)
   assert.equal(index.get().search({ query: 'Other' }).length, 1)
+  await writeFile(file, '# Mixed')
+  await utimes(file, fixed, fixed)
+  assert.deepEqual((await sync.sync(target, ['a.md', 'file.txt'])).paths, ['a.md'])
+  assert.equal(index.get().search({ query: 'Mixed' }).length, 1)
   await mkdir(path.join(root, 'empty'))
   assert.equal((await sync.sync(target, ['empty'])).tree, true)
   assert.ok(sync.snapshot(target)?.tree.some(n => n.path === 'empty'))
@@ -366,8 +370,13 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
   failed = true
   assert.deepEqual((await sync.sync(target, null)).paths, [])
   assert.equal(sync.snapshot(target)?.notes.length, 2)
+  // A failed read of b cannot invalidate a confirmed absence of a, or extend a watched TTL.
+  assert.deepEqual((await sync.sync(target, ['a.md', 'sub/b.md'])).paths, ['a.md'])
   failed = false
-  assert.deepEqual((await sync.sync(target, ['a.md'])).paths, ['a.md'])
+  const beforeRetry = scans
+  await index.syncAllVaults()
+  assert.equal(scans, beforeRetry + 1)
+  assert.deepEqual((await sync.sync(target, ['a.md'])).paths, [])
   assert.deepEqual(sync.snapshot(target)?.notes.map(n => n.path), ['sub/b.md'])
   const count = scans
   await index.syncAllVaults()

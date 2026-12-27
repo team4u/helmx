@@ -56,7 +56,7 @@ interface SyncTarget {
   fs: ScopedNodeFs
   signal?: AbortSignal
   tree?: ScannedVaultTreeSnapshot
-  verifyContent?: boolean
+  verifyContent?: true | ReadonlySet<string>
 }
 export type UpsertSingleNoteInput = Omit<RawNoteSaveResult, 'sha256'> & { title?: string; sha256?: string }
 export interface NotesSearchQuery extends SearchNotesInput { vaultIds?: readonly string[] }
@@ -375,7 +375,8 @@ export class NotesSearchIndex {
       if (seen.has(path)) continue
       seen.add(path)
       const prior = existing.get(path)
-      if (!onlyPaths && !verifyContent && prior && prior.mtime_ms === Math.round(file.mtimeMs) && prior.size === Math.max(0, Math.round(file.size))) continue
+      const verify = onlyPaths !== undefined || verifyContent === true || verifyContent?.has(path)
+      if (!verify && prior && prior.mtime_ms === Math.round(file.mtimeMs) && prior.size === Math.max(0, Math.round(file.size))) continue
       changed.push(path)
     }
 
@@ -389,9 +390,10 @@ export class NotesSearchIndex {
     })
     signal?.throwIfAborted()
     const updates = reads.filter(row => row != null)
-    // The query already limits deletion candidates to the watch hint. Incomplete reads prove no deletions.
+    // A partial scan stat-ed each queried path. A failed read of an existing file cannot undo a sibling’s confirmed absence.
     const complete = snapshot.complete && !reads.includes(null)
-    const removedPaths = complete ? [...existing.keys()].filter(p => !seen.has(p)) : []
+    const canRemove = complete || (snapshot.complete && onlyPaths !== undefined)
+    const removedPaths = canRemove ? [...existing.keys()].filter(p => !seen.has(p)) : []
     if (updates.length || removedPaths.length) {
       this.runInTransaction(() => {
         for (const row of updates) this.writePreparedRow(row)

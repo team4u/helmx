@@ -56,14 +56,16 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
       return indexSync.run(async index => {
         signal?.throwIfAborted()
         const previous = cached(target)
-        const partial = previous && paths?.length && paths.every(isNote) ? new Set(paths) : undefined
+        const hints = paths && new Set(paths)
+        const partial = previous && hints?.size && paths?.every(isNote) ? hints : undefined
         const tree = await scan(target, partial, signal)
         signal?.throwIfAborted()
         const diff = await index.syncVault({
           id: target.id, fs: target.fs, signal, tree,
-          // Reconnect and overflow can include metadata-preserving saves.
-          verifyContent: paths === null,
+          // A mixed batch needs a tree scan but retains explicit paths, even for same-mtime saves.
+          verifyContent: hints ?? true,
         })
+        if (!diff.complete) indexSync.invalidateSyncTtl([target.id])
         let dirs = tree.dirs
         if (tree.onlyPaths && previous) dirs = previous.dirs
         else if (!diff.complete && previous) dirs = [...new Set([...previous.dirs, ...dirs])]
