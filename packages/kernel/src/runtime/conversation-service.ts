@@ -24,6 +24,7 @@ import { normalizeAgentReportOptions } from '../plugins/host-api.js'
 import type { ConversationRuntimeModelTarget } from '../shared/request-validation.js'
 import { ConversationDetailService } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
+import { dispatchQuietInbox } from './conversation-service/turn-admission.js'
 import * as submissions from './conversation-service/attachments-submissions.js'
 import { createConversationCtx, type ConversationCtx, type ConversationServiceOptions, type ReadConversationFileOptions } from './conversation-service/ctx.js'
 import { watchConversationFile } from './conversation-service/file-watch.js'
@@ -72,6 +73,7 @@ export class ConversationService {
       harness: options.harness,
       storage: options.storage,
       listUi: options.listUi,
+      replySource: options.replySource,
       store: options.store,
       stash: options.stash,
       getConversation: (id) => this.getConversation(id),
@@ -170,7 +172,7 @@ export class ConversationService {
   }
 
   effectiveModelRefOf(id: number): string | undefined { return this.ctx.effectiveModelRefs.get(id) }
-  isConversationBusy(id: number): boolean { return this.ctx.tracker.isConversationBusy(id) || this.ctx.tracker.hasQueuedInputs(id) }
+  isConversationBusy(id: number): boolean { return this.ctx.quietPending.has(id) || this.ctx.tracker.isConversationBusy(id) || this.ctx.tracker.hasQueuedInputs(id) }
   activitySnapshot() { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 
@@ -370,10 +372,16 @@ export class ConversationService {
   compactConversationGuarded: ContextOp<typeof lifecycle.compactConversation, GuardedMutationExpectation> = this.guarded(lifecycle.compactConversation)
   forkConversation = this.operation(lifecycle.forkConversation)
 
+  async dispatchQueuedReports(id?: number) {
+    if (id !== undefined) return dispatchQuietInbox(this.ctx, id)
+    for (const pending of this.ctx.quietPending) await dispatchQuietInbox(this.ctx, pending)
+  }
   async waitForIdle(id: number): Promise<void> {
     const conversation = await requireSdkConversation(this.ctx.harness, id)
-    await conversation.waitForIdle(BACKGROUND_CONTEXT)
-    await this.ctx.tracker.waitTurnSettled(id)
+    do {
+      await conversation.waitForIdle(BACKGROUND_CONTEXT)
+      await this.ctx.tracker.waitTurnSettled(id)
+    } while (this.ctx.tracker.hasLiveWork(id))
   }
   async getLastAssistantText(id: number): Promise<string> { return (await this.ctx.tracker.getLastAssistantText(id)) ?? '' }
   async search(query: string, options?: SearchOptions) {

@@ -34,6 +34,7 @@ interface FailedAttempt {
 interface SettledResponse { taskId?: number; responseId?: string; traceId?: string }
 
 export interface TurnFacts {
+  readonly replySource?: ConversationEntry['replySource']
   readonly entryIds: readonly number[]
   readonly output: SegmentFacts
   readonly model?: TurnModel
@@ -50,14 +51,14 @@ export class HistoryTurn {
   private model?: TurnModel
   private pending?: FailedAttempt
 
-  constructor(lookup?: ToolViewLookup) {
+  constructor(lookup?: ToolViewLookup, private readonly replySource?: ConversationEntry['replySource']) {
     this.output = new SegmentWriter(lookup)
   }
 
   close(): TurnFacts {
     return {
       entryIds: this.entryIds, output: this.output.snapshot(), timing: this.timing.snapshot(this.output.segments), model: this.model, pending: this.pending,
-      responses: this.responses,
+      responses: this.responses, replySource: this.replySource,
     }
   }
 
@@ -116,7 +117,7 @@ export class HistoryTurn {
   }
 
   assistant(
-    entry: ConversationEntry, model: AssistantModelIdentity | undefined, matches: ReadonlyMap<string, ExternalTurnTrace>,
+    entry: ConversationEntry, model: AssistantModelIdentity | undefined, matches: ReadonlyMap<string, ExternalTurnTrace | undefined>,
     deferred: Map<number, SteeredTimelineItem>, times: ReadonlyMap<number, number>,
   ) {
     this.entryIds.push(entry.id)
@@ -180,7 +181,7 @@ export function emitTurn(items: TimelineItem[], facts: TurnFacts | null, project
   const segments = pending?.partial.length
     ? output.segments.slice(0, pending.at).concat(pending.partial, output.segments.slice(pending.at))
     : output.segments
-  const key = () => `turn:${items.at(-1)?.key ?? previousKey ?? 'root'}`
+  const key = () => facts?.replySource ? `turn:reply:${facts.entryIds[0]}` : `turn:${items.at(-1)?.key ?? previousKey ?? 'root'}`
   const turnKey = key()
   let start = 0
   let last: AssistantTurn | undefined
@@ -196,6 +197,7 @@ export function emitTurn(items: TimelineItem[], facts: TurnFacts | null, project
     }
     last = {
       kind: 'assistant', key: key(), entryIds: facts?.entryIds.slice() ?? [], segments: chunk, live: active,
+      ...(facts?.replySource ? { replySource: facts.replySource } : {}),
       ...(cuts.length ? { turnKey, isFinalChunk: false } : {}), ...(model ? { model } : {}),
     }
     items.push(last)
@@ -231,6 +233,12 @@ export function projectTail(
 ) {
   const items: TimelineItem[] = []
   let { items: history, tail } = prefix
+  const previous = history.at(-1)
+  // An archived publication can arrive before the final quiet generation and live trace disappear.
+  if (!tail && previous?.kind === 'assistant' && previous.replySource) {
+    const task = previous.segments.find(s => s.kind === 'text')?.response.taskId
+    if (!working || !live?.generation || task === undefined || task === live.generation.taskId) return { history, items }
+  }
   let model = (working ? undefined : tail?.pending?.model) ?? tail?.model
   let frame: SegmentWriter | undefined
   // Failed output is authoritative once idle. A leftover frame has its own ordinals and

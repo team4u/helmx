@@ -14,7 +14,7 @@ import {
   type GuardedMutationExpectation,
   type ForkInitializerCapability,
   type PluginContextResolver,
-  type PluginUiContribution,
+  type PluginUiContribution, type QuietReplyInputs,
 } from '@helmx/protocol'
 import type { ProfileReader } from '../../platform-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../../services/index.js'
@@ -35,6 +35,7 @@ import { assertGuardedMutationTarget } from './guarded-mutations.js'
 export interface ConversationServiceOptions {
   readonly harness: Harness
   readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks' | 'submissionByRequest' | 'submission'>
+  readonly replySource: (inputs: QuietReplyInputs) => string
   readonly listUi: () => PluginUiContribution[]
   readonly store: HelmxStore
   readonly tracker: ConversationTracker
@@ -96,6 +97,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
   const ctx = {
     ...o,
     deletingConversations,
+    quietPending: new Set<number>(),
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,

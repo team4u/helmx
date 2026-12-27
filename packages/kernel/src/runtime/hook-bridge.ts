@@ -13,7 +13,7 @@ import type {
   JsonSchema,
   MaybePromise,
   QueuedTurnSteer,
-  TurnRequestContext,
+  TurnRequestContext, QuietReplyInputs,
 } from '@helmx/protocol'
 import { KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
@@ -61,6 +61,7 @@ interface HookBridgeOptions {
   readonly prepareToolResult: (conversationId: number, result: ToolExecutionResult, options?: GuardToolResultOptions) => Promise<ToolExecutionResult>
   readonly safeSummary: (conversationId: number) => ConversationSummary | undefined
   readonly currentRunInputs: (conversationId: number) => BeforeTurnHookPayload['inputs']
+  readonly replySource: (inputs: QuietReplyInputs) => string
   readonly quietReply: (conversationId: number, hasText: boolean) => true | string | undefined
   readonly redact: (text: string) => string
   readonly artifacts: { spill(conversationId: number, id: string, text: string): Promise<{ artifact?: unknown; text: string }> }
@@ -172,14 +173,20 @@ export class HookBridge {
             afterResponse: (message, api) => {
               this.activeTurnCleanups.get(api.taskId)?.cleanup()
               // The SDK will persist this response. A history page can contain just this reply, without its inputs.
-              const response = message as typeof message & { helmxQuiet?: true }
+              const response = message as typeof message & { helmxQuiet?: true; helmxReplySource?: string }
               const success = message.stopReason === 'stop' || message.stopReason === 'length' || message.stopReason === 'toolUse'
               const toolRound = message.stopReason === 'toolUse' && message.content.some(p => p.type === 'toolCall')
-              const quiet = isQuietTurn(this.options.currentRunInputs(api.conversationId))
+              const inputs = this.options.currentRunInputs(api.conversationId)
+              const quiet = isQuietTurn(inputs)
               // Resolve before persistence so the dialogue, settlement and unread state share one answer.
               const reply = success && quiet && !toolRound
                 ? this.options.quietReply(api.conversationId, message.content.some(p => p.type === 'text' && p.text.trim())) : undefined
-              if (typeof reply === 'string') response.content = [{ type: 'text', text: reply }]
+              if (reply) {
+                response.helmxReplySource = this.options.replySource(inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) })))
+                response.content = typeof reply === 'string' ? [{ type: 'text', text: reply }] : message.content.filter(block => block.type === 'text')
+                // The SDK treats toolUse without calls as a final answer.
+                if (response.stopReason === 'toolUse') response.stopReason = 'stop'
+              } else delete response.helmxReplySource
               if (quiet && !reply) response.helmxQuiet = true
               else delete response.helmxQuiet
               if (toolRound) return

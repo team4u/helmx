@@ -244,6 +244,10 @@ export const QUIET_REPLY_CAPABILITY_ID = 'helmx.quiet-reply' as const
 export type QuietReplyInputs = readonly Pick<ConversationInput, 'id' | 'meta'>[]
 export type QuietReplyGuard = (inputs: QuietReplyInputs) => boolean
 export interface QuietReplyCapability {
+  /** Public, plain-text attribution derived solely from the delivery metadata. Also used for history. */
+  source?(inputs: QuietReplyInputs): string | undefined
+  /** Recheck a durable request to publish the model's final text, including on continuation. */
+  publish?(conversationId: number, inputs: QuietReplyInputs): boolean
   resolve(conversationId: number, inputs: QuietReplyInputs): string | undefined
 }
 

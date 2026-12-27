@@ -40,13 +40,13 @@ interface TraceCandidate {
   responseId?: string
   taskId?: number
   timestamp?: number
-  eligible: ReadonlySet<number>
+  eligible?: ReadonlySet<number>
 }
 
 // Drivers may restart their turn IDs for each task. Reserve actual traces, strongest
 // evidence first, so a nearby timestamp cannot consume another message's exact match.
 export function indexSettledTraces(entries: readonly ConversationEntry[], traces?: readonly ExternalTurnTrace[]) {
-  const matches = new Map<string, ExternalTurnTrace>()
+  const matches = new Map<string, ExternalTurnTrace | undefined>()
   const used = new Set<ExternalTurnTrace>(), claimed = new Set<number>()
   if (!traces?.length) return { matches, claimed, used }
   const responses: TraceCandidate[] = []
@@ -59,7 +59,7 @@ export function indexSettledTraces(entries: readonly ConversationEntry[], traces
     for (const [index, msg] of entry.model.entries()) {
       if (!isAssistantMessage(msg) || isFailedMsg(msg)) continue
       responses.push({
-        key: `${entry.id}:${index}`, eligible,
+        key: `${entry.id}:${index}`, eligible: entry.quiet || entry.replySource ? undefined : eligible,
         responseId: typeof msg.responseId === 'string' ? msg.responseId.trim() : undefined,
         taskId: Number.isFinite(entry.taskId) ? entry.taskId : undefined,
         timestamp: readPositiveTs(msg.timestamp) ?? readPositiveTs(entry.createdAt),
@@ -70,7 +70,9 @@ export function indexSettledTraces(entries: readonly ConversationEntry[], traces
 
   function claim(response: TraceCandidate, trace: ExternalTurnTrace) {
     used.add(trace)
-    matches.set(response.key, trace)
+    // Reserve the private trace so it cannot migrate to a nearby answer. Only the result is public.
+    matches.set(response.key, response.eligible ? trace : undefined)
+    if (!response.eligible) return
     for (const steer of trace.steeredInputs ?? []) {
       if (steer && response.eligible.has(steer.entryId) && Number.isSafeInteger(steer.afterContentIndex) && steer.afterContentIndex >= 0) claimed.add(steer.entryId)
     }

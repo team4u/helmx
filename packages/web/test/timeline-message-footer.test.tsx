@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import { publishedReplyEntries } from './helpers/timeline-entries.js'
+import { conversationsApi } from '../src/lib/api.js'
 import { serverNow } from '../src/lib/server-clock.js'
 import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
@@ -335,4 +337,33 @@ test('quiet streaming leaves the public timeline in place and a later unmarked f
     assert.doesNotMatch(host.textContent!, /Internal/)
     assert.equal(turnBlocks(host).length, 2)
   })
+})
+
+test('公开结果只加一行纯文本来源，独立复制和分叉，菜单不会重新生成上一问', async () => {
+  const entries = publishedReplyEntries()
+  const fork = vi.spyOn(conversationsApi, 'fork').mockResolvedValue(conv({ id: 2 }))
+  try {
+    await withMockClipboard(async ({ copied }) => {
+      await withMountedRoot(tree(conv(), entries), async ({ host, rerender }) => {
+        assert.equal(host.querySelectorAll('.msg-human-pill').length, 1)
+        const blocks = turnBlocks(host)
+        assert.deepEqual(blocks.map(block => block.querySelector('.msg-ai-footer .tabular-nums')?.textContent), ['Took 39.9s', 'Took 13.6s'])
+        const label = blocks[1]!.querySelector('.msg-origin-tag')!
+        assert.equal(label.textContent, '工作完成 · #297141')
+        assert.equal(host.querySelectorAll('.msg-origin-tag').length, 1)
+        for (const block of blocks) {
+          assert.deepEqual(actionLabels(block), ['Copy', 'Fork a new conversation from here'])
+          await actClick(getByRole(block, 'button', { name: 'Copy' }))
+        }
+        assert.deepEqual(copied, ['已检查。', '验收通过。\n## 验收记录\n构建成功。'])
+        await actClick(getByRole(blocks[0]!, 'button', { name: 'Fork a new conversation from here' }))
+        await openContextMenu(label)
+        assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
+        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Fork a new conversation from here' }))
+        assert.deepEqual(fork.mock.calls, [[1, 305741], [1, 306023]])
+        await rerender(tree(conv({ status: 'blocked' }), entries))
+        assert.equal(turnBlocks(host)[1]?.querySelector('.msg-ai-body')?.textContent?.includes('验收通过。'), true)
+      })
+    })
+  } finally { fork.mockRestore() }
 })

@@ -12,6 +12,7 @@ import {
   type ConversationLiveModelIdentity,
   type QueuedConversationInput,
 } from '@helmx/protocol'
+import { stampedSource } from './quiet-reading.js'
 import { inputOf, type LiveStateShape, type LiveToolShape } from './conversation-mirror.js'
 
 export interface EntryRecordLike {
@@ -64,8 +65,10 @@ export function toConversationEntry(record: EntryRecordLike): ConversationEntry 
   const quiet = record.kind === 'helmx.input'
     ? isPlainObject(record.data) && record.data.origin === 'agent' && record.data.quiet === true
     : record.kind === 'pi.assistant' && record.model?.some(m => isPlainObject(m) && m.role === 'assistant' && m.helmxQuiet === true)
+  const replySource = record.kind === 'pi.assistant' && !quiet && stampedSource(record.model)
   const entry: ConversationEntry = {
     id: record.id, kind: record.kind,
+    ...(replySource && { replySource, readingTurnId: record.id }),
     ...(quiet ? { quiet: true } : {}),
     ...(record.data !== undefined ? { data: record.data } : {}),
     ...(record.model !== undefined ? { model: [...record.model] } : {}),

@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
 import { buildSettledTimelinePrefix, buildTimelineItems, projectTimeline, type TimelineItem } from '../src/conversation/timeline-model.js'
-import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
+import { entryAnchorId } from '../src/conversation/timeline-entries.js'
+import { lastEditableHumanInput } from '../src/conversation/timeline-input.js'
+import { newTimelineMessages } from '../src/conversation/timeline-unread-model.js'
+import { presentAssistantTurn } from '../src/conversation/turn-presentation.js'
+import { publishedReplyEntries, assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 
 const text = (text: string) => ({ type: 'text' as const, text })
 const thought = (thinking: string) => ({ type: 'thinking' as const, thinking })
@@ -236,4 +240,44 @@ test('外部工具只按最后事实结算，终态可继承、覆盖或从时�
     assert.deepEqual(collectToolTraces(items).map(t => [t.status, t.durationMs]), [['done', expected]])
     assert.deepEqual([turn?.durationMs, turn?.toolDurationMs, turn?.toolWallDurationMs, turn?.settledAt], [expected, expected, expected, 100 + expected])
   }
+})
+
+test('静默回合的公开结果独占原文锚点和计时，翻页、重复投递和连续回报不会改变身份或重复计未读', () => {
+  const entries = publishedReplyEntries()
+  const result = entries.at(-1)!
+  const previous = entries.slice(0, -1)
+  const items = buildTimelineItems(entries)
+  const [answer, report] = turns(items)
+  assert.ok(answer && report)
+  assert.deepEqual(items.map(item => item.kind), ['human', 'assistant', 'assistant'])
+  assert.deepEqual(turns(items).map(turn => [turn.entryIds, turn.durationMs, turn.modelDurationMs, presentAssistantTurn(turn).copyText]), [
+    [[305711, 305741], 39874, 10948, '已检查。'], [[306023], 13631, 13631, '验收通过。\n## 验收记录\n构建成功。'],
+  ])
+  assert.deepEqual([answer.replySource, report.replySource], [undefined, result.replySource])
+  assert.deepEqual([305716, 305741, 306023].map(id => entryAnchorId(items, id)), ['305711', '305711', '306023'])
+  assert.deepEqual(newTimelineMessages(buildTimelineItems(previous), items, previous, entries), [report])
+  assert.deepEqual(newTimelineMessages(buildTimelineItems([result]), items, [result], entries), [])
+  assert.deepEqual(buildTimelineItems([result]), [report])
+  const more = [...entries, { ...result, id: 306024, readingTurnId: 306024 }, assistantEntry(306025, [text('next')])]
+  assert.deepEqual(turns(buildTimelineItems(more)).map(turn => turn.entryIds), [[305711, 305741], [306023], [306024], [306025]])
+  assert.equal(lastEditableHumanInput(more), undefined)
+  assert.equal(lastEditableHumanInput([...more, humanEntry(306026, 'again')])?.entryId, 306026)
+})
+
+test('公开结果不认领插话，不回放静默轨迹、生成帧或渲染卡片，下一次生成另起一轮', () => {
+  const report = publishedReplyEntries().at(-1)!
+  const entries = [humanEntry(1, 'first'), humanEntry(2, 'steer'), report]
+  const trace: ExternalTurnTrace = { turnId: 'private', taskId: 8, attempt: 1, steeredInputs: [{ entryId: 2, afterContentIndex: 1 }],
+    toolSteps: [{ ...read, resultText: 'private', status: 'done' }] }
+  const prefix = buildSettledTimelinePrefix(entries, {
+    externalTraces: { settled: [trace] }, timelineRenderers: [{ pluginId: 'demo', spec: { id: 'echo', kinds: ['pi.assistant'] } }],
+  })
+  const idle = projectTimeline(prefix)
+  assert.deepEqual(idle.map(item => item.kind), ['human', 'human', 'assistant'])
+  assert.deepEqual(collectToolTraces(idle), [])
+  const stale = live({ text: 'private', generation: { taskId: 8, attempt: 1 } })
+  assert.deepEqual(projectTimeline(prefix, { live: stale, externalLive: trace }), idle)
+  assert.deepEqual(projectTimeline(prefix, { working: false, live: live({ text: 'private' }) }), idle)
+  const next = projectTimeline(prefix, { live: live({ text: 'next', generation: { taskId: 9, attempt: 1 } }) })
+  assert.deepEqual(turns(next).map(turn => [turn.entryIds, turn.live, turn.replySource]), [[[306023], false, report.replySource], [[], true, undefined]])
 })

@@ -223,6 +223,37 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
   })
 })
 
+test('静默审核保留已完成答复和用户排队，允许撤回，回到前台才允许提升', async () => {
+  const conversation = makeConv({ status: 'working', quiet: true })
+  const live = makeLive([
+    { id: 'first', submissionId: 81, text: '用户跟进', mode: 'followUp', origin: 'human', createdAt: 10 },
+    { id: 'next', submissionId: 82, text: '继续验证', mode: 'followUp', origin: 'human', createdAt: 11 },
+  ])
+  const store = makeTestStore({ conversations: [conversation], conversationLives: { 1: live },
+    conversationDetails: { 1: { ...conversation, entries: [reply(1, '前台答复')] } }, primaryTarget: { kind: 'conversation', conversationId: 1 } })
+  await withStubbedQueueApi(async ({ promotes, withdraws }) => {
+    await withStoreRoot(store, e(ConversationPane, { conversationId: 1 }), async ({ host }) => {
+      const editor = await waitForComposerEditor(host)
+      assert.ok(host.querySelector('.msg-ai-footer'))
+      assert.deepEqual([...host.querySelectorAll('.msg-human-pill-queued')].map(el => el.textContent), ['用户跟进', '继续验证'])
+      assert.match(host.querySelector('.msg-queued-head')!.textContent!, /Queued · sent after the current turn ends/)
+      assert.ok(!host.querySelector('.msg-queued-promote-btn'))
+      await actClick(mustQuery(host, 'button[aria-label="Withdraw queue and edit"]'))
+      await flushAct()
+      assert.deepEqual(withdraws, [{ id: 1, submissionId: 81 }])
+      assert.equal(readComposerText(editor), '用户跟进')
+      assert.ok(!host.querySelector('.composer-steer-action'))
+      assert.deepEqual(promotes, [])
+      act(() => store.updateLive(prev => ({ ...prev, conversations: [makeConv({ status: 'working' })],
+        conversationLives: { 1: makeLive(live.queuedInputs!.slice(1), 12) } })))
+      await flushAct()
+      assert.ok(host.querySelector('.composer-steer-action'))
+      await actClick(mustQuery(host, 'button.msg-queued-promote-btn'))
+      assert.deepEqual(promotes, [{ id: 1, submissionId: 82 }])
+    }, { tooltip: true })
+  })
+})
+
 test('超限排队预览按 submissionId 读取完整内容后再渲染卡片与消息；非超限零请求；迟到响应不覆盖已落地条目', async () => {
   const rendererUi = [makeRendererUi('ext:reports', 'full-report-card', 'ext:full-report', 'FullReportCard', { kinds: ['helmx.input'] })]
   seedCard('FullReportCard', 'full-report-card')

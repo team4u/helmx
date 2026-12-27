@@ -7,7 +7,7 @@ import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   FORK_INITIALIZER_CAPABILITY_ID,
   QUIET_REPLY_CAPABILITY_ID,
-  type QuietReplyCapability,
+  type QuietReplyCapability, type QuietReplyInputs,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
@@ -266,6 +266,11 @@ export function assembleRuntimeServices(
   })
   init.setStreamObserver(streamObserver)
 
+  const quietProviders = () => pluginHost()?.consumeCapability<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID) ?? []
+  const replySource = (inputs: QuietReplyInputs) => {
+    const labels = new Set(quietProviders().map(({ impl }) => impl.source?.(inputs)).filter(label => label?.trim()))
+    return redact([...labels].join(' · ')).replace(/\s+/g, ' ').trim().slice(0, 256) || '后台回复'
+  }
   const tracker = late.tracker.bind(
     new ConversationTracker({
       harness,
@@ -278,6 +283,7 @@ export function assembleRuntimeServices(
       effectiveModelRefOf: (id) => late.conversations.get().effectiveModelRefOf(id),
       forkSourceOf: (id) => late.conversations.get().forkSourceOf(id),
       activeGenerationOf: (id) => streamObserver.activeGenerationOf(id),
+      onCompactionIdle: id => late.conversations.get().dispatchQueuedReports(id),
       onStopObserving: (id) => streamObserver.clearConversation(id),
       onSettleInflight: options.onSettleInflight,
       events: {
@@ -291,6 +297,7 @@ export function assembleRuntimeServices(
           store.indexFts(conversationId, entryId, store.getConv(conversationId)?.title ?? '', text)
         },
         onEntryCommitted: (conversationId, entry) => {
+          if (entry.quiet) return events.dispatchInternalOnly('conversation.entry', { conversationId, entry })
           if (entry.kind === 'helmx.input') {
             const entryId = entry.id
             const safeText = Number.isSafeInteger(entryId) && entryId > 0 ? redact(helmxInputText(entry)) : ''
@@ -326,8 +333,10 @@ export function assembleRuntimeServices(
     safeSummary: options.safeSummary,
     isAgentTurn: (model): boolean => models.resolveModelRef(model).executionMode === 'agent_turn',
     currentRunInputs: (id) => tracker.currentRunInputs(id),
+    replySource,
     quietReply: (id, hasText) => tracker.resolveQuietReply(id, hasText, inputs => {
-      const providers = pluginHost()?.consumeCapability<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID) ?? []
+      const providers = quietProviders()
+      if (hasText && providers.some(({ impl }) => impl.publish?.(id, inputs))) return true
       const replies = providers.map(({ impl }) => impl.resolve(id, inputs))
       const text = replies.filter(line => line?.trim()).join('\n\n')
       return text ? redact(text) : undefined
@@ -361,6 +370,7 @@ export function assembleRuntimeServices(
     new ConversationService({
       harness,
       listUi: () => runtime.plugins.listUi(),
+      replySource,
       storage: init.database.storage,
       store,
       tracker,

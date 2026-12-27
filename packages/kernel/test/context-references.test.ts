@@ -226,7 +226,7 @@ describe('KernelRuntime unified @ Context References', () => {
     await assertRejectsCode(() => kernel.conversations.submitInput(id, 'read', { references: [reference] }), 'invalid_context_reference_result', 500)
   })
 
-  it('stamps active inputs on model calls and keeps human references distinct after a steer interrupts a quiet turn', async t => {
+  it('isolates active tool inputs and human references when a steer arrives during a quiet turn', async t => {
     const cwd = useTempDir(t, 'helmx-turn-refs-')
     await writeFile(join(cwd, 'notes.md'), 'notes')
     const kernel = await openTestRuntime(t, { cwd })
@@ -252,7 +252,8 @@ describe('KernelRuntime unified @ Context References', () => {
     kernel.refreshPluginTools()
     kernel.__faux.setResponses([
       fauxToolMsg('hold_turn', {}), fauxToolMsg('check_inputs', {}), fauxToolMsg(actionToolAlias(pluginId, 'inspect'), {}),
-      fauxToolMsg('run_action', { actionId: `${pluginId}.inspect`, input: {} }), fauxAssistantMessage('visible reply'),
+      fauxToolMsg('run_action', { actionId: `${pluginId}.inspect`, input: {} }), fauxAssistantMessage('internal reply'),
+      fauxToolMsg('check_inputs', {}), fauxAssistantMessage('visible reply'),
     ])
     const agent = { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'notes.md', label: 'from agent' }
     const human = { ...agent, label: 'from human' }
@@ -262,6 +263,9 @@ describe('KernelRuntime unified @ Context References', () => {
       meta: { renderer: 'test:report', ...forged, origin: 'human', references: [human] } })
     await hold.started
     await kernel.conversations.submitInput(id, 'actually help me', { requestId: 'steer', whenBusy: 'steer', references: [human] })
+    const live = findLive(kernel, id)!
+    assert.deepEqual(live.queuedInputs?.map(input => [input.text, input.mode, input.references]), [['actually help me', 'followUp', [human]]])
+    assert.deepEqual([live.text, live.thinking, live.tools, live.generation], ['', undefined, [], undefined])
     const processCall = () => kernel.plugins.invokeAction(pluginId, 'inspect', {}, forged, { surface: 'http', authKind: 'process' })
     await processCall()
     await kernel.plugins.invokeAction(pluginId, 'inspect', {}, forged, { surface: 'http', authKind: 'user' })
@@ -270,13 +274,14 @@ describe('KernelRuntime unified @ Context References', () => {
     assert.deepEqual(calls, [{ turnInputs: [first], turnReferences: undefined }, empty, empty])
     hold.release()
     await kernel.conversations.waitForIdle(id)
-    const mixed = { turnInputs: [first, { id: 'steer', origin: 'human', references: [human] }], turnReferences: [human] }
-    assert.deepEqual(calls.slice(3), [mixed, mixed, mixed])
+    const internal = { turnInputs: [first], turnReferences: undefined }
+    const visible = { turnInputs: [{ id: 'steer', origin: 'human', references: [human] }], turnReferences: [human] }
+    assert.deepEqual(calls.slice(3), [internal, internal, internal, visible])
     await processCall()
     assert.deepEqual(calls.at(-1), empty)
-    assert.equal(settled.length, 1)
-    assert.equal(settled[0]?.quiet, undefined)
-    assert.equal(settled[0]?.assistantText, 'visible reply')
+    assert.deepEqual(settled.map(turn => [turn.quiet, turn.assistantText, turn.inputs.map(i => i.id)]), [
+      [true, 'internal reply', ['internal']], [undefined, 'visible reply', ['steer']],
+    ])
     assert.equal((await host.getConversationDetail(id, { limit: 1 })).entries[0]?.quiet, undefined)
     assert.equal(host.getConversation(id).unread, true)
     assert.equal(host.getConversation(id).quiet, undefined)
