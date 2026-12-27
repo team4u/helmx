@@ -5,10 +5,10 @@
  */
 import { test, onTestFinished } from 'vitest'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
-import type http from 'node:http'
+import { EventEmitter, once } from 'node:events'
+import http from 'node:http'
 import type { HubListenInfo } from '@helmx/kernel'
-import { waitFor } from '@helmx/test-kit'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { startHub, writeWebResponse } from '../src/index.js'
 import { expectHttpError, makeEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
 
@@ -109,6 +109,42 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
     assert.ok(Date.now() - t0 < 5_000)
     await waitFor(() => events.subscriberCount === 0, { timeoutMs: 5_000 })
   } finally { await sseHub.close() }
+})
+
+test('closing a file watch releases its subscription and leaves the same Hub serving requests', async () => {
+  const stopped = deferred()
+  const hub = await startHub({
+    port: 0,
+    kernel: createHttpTestKernel({
+      auth: { verifyToken: async () => true },
+      conversations: {
+        async readConversationFile() {
+          return { name: 'README.md', resolvedPath: '/workspace/README.md', insideCwd: true, mimeType: 'text/plain', bytes: new TextEncoder().encode('workspace file') }
+        },
+        async watchConversationFile(_id, _path, { emit, signal }) {
+          const aborted = once(signal, 'abort')
+          emit({ type: 'ready', mode: 'native' })
+          await aborted
+          stopped.resolve()
+        },
+      },
+    }),
+  })
+  const client = http.get(`${hub.url}/api/conversations/1/files/watch?path=README.md`, { headers: { authorization: 'Bearer t' } })
+  try {
+    const [response] = await once(client, 'response')
+    assert.equal(response.statusCode, 200)
+    const [frame] = await once(response, 'data')
+    assert.deepEqual(JSON.parse(String(frame)), { type: 'ready', mode: 'native' })
+    response.destroy()
+    await stopped.promise
+    const next = await fetch(`${hub.url}/api/conversations/1/files/content?path=README.md`, { headers: { authorization: 'Bearer t' } })
+    assert.equal(next.status, 200)
+    assert.equal(await next.text(), 'workspace file')
+  } finally {
+    client.destroy()
+    await hub.close()
+  }
 })
 
 test.each(['listen', 'setHubUrl', 'setHubListenInfo'] as const)('startup failure at %s releases attached gateways and socket', async (step) => {

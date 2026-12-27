@@ -77,6 +77,7 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
     : undefined
 
   await new Promise<void>((resolve, reject) => {
+    let settled = false
     let stalled: ReturnType<typeof setTimeout> | undefined
     const onDrain = () => { if (stalled !== undefined) clearTimeout(stalled); stalled = undefined }
     const onPause = () => {
@@ -85,18 +86,25 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
       stalled.unref?.()
     }
     const cleanup = () => {
+      settled = true
       onDrain()
       nodeStream?.off('pause', onPause)
       res.off('drain', onDrain)
-      nodeStream?.off('error', onError)
       res.off('error', onError)
       res.off('finish', onFinish)
       res.off('close', onClose)
     }
     const onFinish = () => { cleanup(); resolve() }
     const onClose = () => { cleanup(); nodeStream?.destroy(); resolve() }
-    const onError = (err: unknown) => { cleanup(); nodeStream?.destroy(); reject(err) }
+    const onError = (err: unknown) => {
+      if (settled) return
+      cleanup()
+      nodeStream?.destroy()
+      reject(err)
+    }
     nodeStream?.on('error', onError)
+    // Aborting a request on response close can emit a Readable error during destruction.
+    nodeStream?.once('close', () => nodeStream.off('error', onError))
     nodeStream?.on('pause', onPause)
     res.on('drain', onDrain)
     res.on('error', onError)
