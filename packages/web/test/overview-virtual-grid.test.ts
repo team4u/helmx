@@ -189,3 +189,16 @@ test('同一根下的搜索命中各自占用独立网格位置，首尾和相�
     assert.equal(buttons(container).filter(b => b.tabIndex === 0).length, 1)
   })
 })
+
+test('标题菜单用下方向键展开，即使下一排仍有可聚焦卡片', async () => {
+  await withGrid('status', async container => {
+    assert.ok(buttons(container).length > 1)
+    await act(async () => buttons(container)[0]!.focus())
+    await actKey(document.activeElement, 'ArrowRight')
+    const menu = document.activeElement!
+    assert.equal(menu.getAttribute('aria-haspopup'), 'menu')
+    await actKey(menu, 'ArrowDown')
+    assert.equal(menu.getAttribute('aria-expanded'), 'true')
+    assert.ok(document.querySelector('[role="menu"]'))
+  })
+})

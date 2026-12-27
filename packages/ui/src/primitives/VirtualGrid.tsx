@@ -126,6 +126,8 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
     if (!isPlainNavKey(event)) return
     const { key, target } = event
     if (!(target instanceof Element) || !(target.closest(triggerSelector) || (actionSelector && target.closest(actionSelector)))) return
+    // Menu triggers handle ArrowDown in React, after the native grid listener.
+    if (key === 'ArrowDown' && target.closest('[aria-haspopup="menu"]')) return
     const node = target.closest<HTMLElement>('[data-grid-row]')
     if (!node || node.closest('[data-virtual-grid]') !== stage.current) return
     const row = Number(node.dataset.gridRow)
