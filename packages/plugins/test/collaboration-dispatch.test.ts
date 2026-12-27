@@ -1472,12 +1472,16 @@ dispatchTest('选定项目但未指定目录时，内联草稿不会沿用发送
   const project = otherProject(f)
   delete project.defaultWorkspaceId
   await h.upsert(1, { nodeId: 'local', cwd: '/source/transient' })
-  const send = (nodeId: string) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
-    ...projectRequest, placement: 'inline', expectedScope: scope, nodeId, profileId: 'assistant',
-  }, { conversationId: 1 }, { surface: 'http', authKind: 'user' }) as Promise<DispatchIdentity>
-  await assertRejectsCode(() => send('remote'), 'validation_error')
-  const created = await send('local')
-  assert.notEqual(h.conversations.get(created.targetConversationId)?.cwd, '/source/transient')
+  delete f.group.defaultWorkspaceId
+  for (const target of [undefined, targetScope]) {
+    const send = (nodeId: string) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+      text: 'Review the release', requestId: `draft-${target?.id ?? 'current'}`, ...(target && { targetScope: target }),
+      placement: 'inline', expectedScope: scope, nodeId, profileId: 'assistant',
+    }, { conversationId: 1 }, { surface: 'http', authKind: 'user' }) as Promise<DispatchIdentity>
+    await assertRejectsCode(() => send('remote'), 'validation_error')
+    const created = await send('local')
+    assert.notEqual(h.conversations.get(created.targetConversationId)?.cwd, '/source/transient')
+  }
 })
 
 dispatchTest('人工跨项目委托允许新建草稿配置，已有会话只接受正文、选定引用和文件', async ({ h, f }) => {
