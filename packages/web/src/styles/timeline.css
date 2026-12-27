@@ -91,9 +91,11 @@
 .conv-activity-line { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; white-space: nowrap; vertical-align: middle; }
 .conv-activity-line > :is(.helmx-timeline-row-icon, .msg-live-indicator) { display: inline-flex; flex: none; }
 .conv-activity-line :is(.msg-live-indicator, .msg-live-label, .msg-live-elapsed, .conv-activity-text) { font-size: inherit; line-height: inherit; }
-.conv-activity-line .conv-activity-text { flex: 0 1 auto; }
-.conv-activity-line .conv-activity-label, .conv-activity-line .conv-activity-text { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
-.conv-activity-line .conv-activity-label:has(+ .conv-activity-text) { flex-shrink: 0; max-width: 60%; }
+/* Match TimelineRow's zero-basis summary so the name only shrinks after the summary runs out of space. */
+.conv-activity-line .conv-activity-text { flex: 1 1 0; min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
+.conv-activity-line .conv-activity-label, .msg-ai-process .conv-activity-item .helmx-timeline-row-title {
+  flex-shrink: 1; max-inline-size: none; min-width: 0; overflow-x: clip; text-overflow: ellipsis;
+}
 .conv-activity-line .conv-activity-error { color: var(--err); opacity: 1; }
 .conv-activity-feed {
   position: relative; display: block; min-width: 0; max-width: 100%; overflow: clip;
@@ -103,8 +105,6 @@
   display: flex; position: absolute; inset: 0 0 auto; height: 1lh; align-items: center; min-width: 0;
 }
 .conv-activity-item .conv-activity-line { flex: 1; }
-.conv-activity-item .conv-activity-label:has(+ .conv-activity-text) { max-width: 36%; }
-.conv-activity-item .conv-activity-text { flex: 1; }
 .conv-activity-item .helmx-timeline-row-icon { opacity: 1; }
 .conv-activity-item :is([data-running], [data-activity='thinking']) { color: var(--fg); }
 .conv-activity-item [data-running] .helmx-timeline-row-icon { color: var(--accent); }
@@ -172,7 +172,6 @@
 .msg-ai-process .conv-activity-item { min-width: 0; }
 .msg-ai-process .conv-activity-item > * { min-width: 0; width: 100%; }
 .msg-ai-process .conv-activity-item .helmx-timeline-row { --timeline-row-start-inset: 4px; color: var(--fg-muted); }
-.msg-ai-process .conv-activity-item .helmx-timeline-row-title { max-width: 35%; min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .msg-ai-process .conv-activity-item[data-running] :is(.helmx-timeline-row, .helmx-timeline-row-summary) { color: var(--fg); }
 .msg-ai-process .conv-activity-item[data-running] .helmx-timeline-row-icon { color: var(--accent); }
 .msg-ai-process .conv-activity-item[data-activity='output'] .helmx-timeline-row { --timeline-row-start-inset: 23px; }
