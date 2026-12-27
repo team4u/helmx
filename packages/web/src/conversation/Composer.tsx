@@ -73,7 +73,6 @@ export interface ComposerProps {
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
   independent?: boolean
-  onSubmitted?: () => void
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
   staged?: boolean
@@ -95,7 +94,6 @@ export const Composer = memo(function Composer({
   onEditingEntryIdChange,
   onSendingChange,
   independent,
-  onSubmitted,
   onNewThread,
   isSplit = false,
   staged = true,
@@ -169,7 +167,6 @@ export const Composer = memo(function Composer({
       onTimelineEditApplied,
       onSendingChange,
       independent,
-      onSubmitted,
       onNewThread,
       textareaRef,
       slashPluginCommands,

@@ -4,7 +4,9 @@ import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
 import { ConversationAttentionContext, type ConversationAttention } from '@helmx/plugin-client'
 import { UiStateProvider } from '@helmx/ui'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { ChangesList } from '../src/assistant/ChangesList.js'
+import { useRelationOutlets } from '../src/assistant/related-conversations.js'
+import type { ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -12,14 +14,11 @@ import { deferred, makeAsk, makeConversation, makeConversationDetail } from './h
 
 ensureHappyDom()
 type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
-let View: ComponentType<Partial<Anchors> & {
-  conversation: ConversationSummary; mode: 'map' | 'header' | 'inline'; mobile: boolean; isSplit: boolean; onBack: () => void
-  registerAnchors?: (anchors: Anchors) => () => void
-}>
+let View: ComponentType<ConversationThreadsSlotProps>
 beforeAll(async () => { View = (await loadCollaborationClient('topics.tsx')).TopicView as typeof View })
 beforeEach(() => resetHappyDom())
 const root = makeConversation(1, { title: 'First question' })
-const props = { conversation: root, mobile: false, isSplit: false, onBack() {} }
+const props = { conversation: root, mobile: false, isSplit: false }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
 const directory = { revision: 1, groups: [{ id: 'alpha', label: 'Design' }], byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha', 4: 'alpha', 5: 'alpha' } }
 const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100, scope, canRemember: true }
@@ -53,12 +52,12 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
         const items = state.tasks.map(row => {
-          const d = row as Omit<typeof task, 'reports'> & { phase?: string; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number }[] }
+          const d = row as Omit<typeof task, 'reports'> & { phase?: string; executionFailed?: true; requiresUser?: true; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
           const r = d.reports.at(-1)
           const phase = d.phase ?? ({ result: 'review', blocked: 'blocked', failed: 'blocked', closed: 'cancelled' }[d.status] ?? 'active')
-          return { sourceConversationId: d.sourceConversationId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
+          return { sourceConversationId: d.sourceConversationId, sourceEntryId: d.sourceEntryId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
             ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations, phase, workId: d.dispatchId,
-            reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
+            executionFailed: d.executionFailed, requiresUser: d.requiresUser, runIds: d.runIds, completionSeq: d.completionSeq, submissionId: d.submissionId, delivery: r?.delivery, reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
         })
         const offset = Number(input.offset ?? 0)
@@ -143,25 +142,26 @@ test('header anchors and inline cards share reads, partition by call or entry an
   assert.equal(released, 1)
 })
 
-test('map follows direct edges only, shows delivery separately from status and opens files on demand', async () => {
+test('changes follows direct edges only, shows delivery separately from status and opens files on demand', async () => {
   const report = { ...task, kind: 'result', delivery: 'stored', reportId: 'r1', summary: 'Ready to ship', entryId: 83, createdAt: 120 }
   const h = fixture([returned, incoming, { ...topic, targetConversationId: 4 }, { ...topic, sourceConversationId: 4, targetConversationId: 5 }],
     [{ ...task, status: 'result', reports: [report] }], 'en')
   h.setConversationSummary(makeConversation(2, { title: 'Tablet', status: 'done' }))
   const previews: unknown[] = []
   h.port.openArtifactPreview = (...args) => previews.push(args)
-  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
-    assert.equal(container.querySelectorAll('article').length, 4)
-    assert.match(container.textContent!, /First question.*Upstream.*Phone/)
-    assert.match(container.textContent!, /Tablet approved.*Saved as a project decision/)
-    assert.match(container.textContent!, /Ready to ship.*Report saved.*Awaiting review/)
+  await h.withMount(<Related />, async ({ container }) => {
+    assert.equal(rows(container).length, 4)
+    assert.ok(rowFor(container, 'Upstream'))
+    assert.ok(rowFor(container, 'Phone'))
+    assert.match(container.textContent!, /Saved as a project decision.*Tablet approved/)
+    assert.match(container.textContent!, /Report saved.*Ready to ship/)
     assert.doesNotMatch(container.textContent!, /Desktop/)
     assert.equal(h.logs.actions.length, 3)
-    await actClick(buttonByText(container, /Upstream/))
+    await actClick(rowFor(container, 'Upstream').querySelector('button'))
     assert.ok(dialog().querySelector('[data-reader="3"]'))
     assert.deepEqual(h.logs.splitScreens, [])
     await actClick(dialog().querySelector('[aria-label="Open source"]'))
-    await actClick(buttonByText(buttonByText(container, /Ready to ship/).closest('article')!, 'View result'))
+    await actClick(buttonByText(rowFor(container, 'Ready to ship'), 'View result'))
     assert.match(dialog().textContent!, /Report saved.*Ready to ship.*Test the layout/)
     assert.ok(!dialog().querySelector('[data-reader]'))
     await actClick(buttonByText(document.body, /Preview.html/))
@@ -355,234 +355,226 @@ test('changing unrelated directory entries preserves the open editor, while logo
   })
 })
 
-const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false, following: false }
+const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false }
 const question: ConversationAttention = { ...quiet, hasWaiting: true, targets: [{ reason: 'question', since: 110, conversationId: 22, askId: 'ask' }] }
-function mapView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false, onBack = props.onBack) {
+function Related({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?: () => void }) {
+  const { relations, outlets, registerChanges, attach } = useRelationOutlets()
+  return <>
+    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} registerChanges={registerChanges} outlets={outlets} />
+    <ChangesList items={[]} relations={relations} actions={{ attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
+  </>
+}
+function relatedView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false, onNavigate?: () => void) {
   return <ConversationAttentionContext.Provider value={{ getSnapshot: () => facts, subscribe: () => () => {} }}>
-    <View {...props} mode="map" mobile={mobile} onBack={onBack} />
+    <Related mobile={mobile} onNavigate={onNavigate} />
   </ConversationAttentionContext.Provider>
 }
 function result(n: number, targetConversationId = 4, delivery = 'delivered') {
   const dispatchId = `task-${n}`
-  return { ...task, targetConversationId, dispatchId, text: `[${n}]`, phase: 'completed', status: 'result', createdAt: 100 - n,
+  return { ...task, completionSeq: n, targetConversationId, dispatchId, text: `[${n}]`, phase: 'completed', status: 'result', createdAt: 100 - n,
     reports: [{ scope, revision: 1, sourceConversationId: 1, dispatchId, targetConversationId, reportId: `report-${n}`, kind: 'result', summary: `Ready [${n}]`, delivery, createdAt: n }] }
 }
-const cards = (container: Element) => Array.from(container.querySelectorAll('article'),
-  el => el.textContent!.match(/\[(\w+)\]/)?.[1] ?? el.getAttribute('aria-label'))
+const rows = (container: Element, group?: string) => Array.from(container.querySelectorAll<HTMLElement>(group ? `[data-section="bucket:${group}"] [role=article]` : '[role=article]' ))
+const rowFor = (container: Element, text: string) => {
+  const row = rows(container).find(row => row.textContent?.includes(text) || row.getAttribute('aria-label') === text)
+  assert.ok(row, `Missing row ${text}: ${container.textContent}`)
+  return row
+}
+const sections = (container: Element) => Array.from(container.querySelectorAll('[data-section] h3'), el => el.textContent?.replaceAll(' ', ''))
+const openFiles = async (row: Element, label = '产物') => {
+  await actClick(row.querySelector('button'))
+  await actClick(buttonByText(dialog(), label))
+}
+const tone = (row: Element) => row.getAttribute('data-signal') ?? undefined
 
-test('map cards distinguish unread and read completions and keep delivery details off the card', async () => {
+test('read completion moves to history without closing the conversation', async () => {
   const completed = result(1)
   const h = fixture([], [{ ...completed, reports: [{ ...completed.reports[0], recipientConversationId: 1 }] }])
-  const peer = makeConversation(4, { title: 'Phone', status: 'done', unread: true })
+  const peer = makeConversation(4, { title: 'Phone', status: 'done', unread: true, completionSeq: 1 })
   h.setConversationSummary(peer)
-  await h.withMount(<>{mapView(new Map([[4, quiet]]))}<View {...props} mode="inline" /></>, async ({ container }) => {
-    const rows = Array.from(container.querySelectorAll('article'))
-    assert.equal(rows.length, 1)
-    for (const row of rows) {
-      assert.equal(row.querySelectorAll('button').length, 2)
-      assert.match(row.textContent!, /Ready .*已完成/)
-      assert.doesNotMatch(row.textContent!, /已送达|来源 #1|负责人 #1/)
-      assert.ok(row.querySelector('[data-tone="done"]'))
-      assert.match(buttonByText(row, '查看结果').getAttribute('aria-label')!, /未读完成/)
-    }
-    const action = buttonByText(rows[0]!, '查看结果')
-    await actClick(action)
+  await h.withMount(<>{relatedView(new Map([[4, quiet]]))}<View {...props} mode="inline" /></>, async ({ container }) => {
+    const row = rowFor(container, 'Ready')
+    assert.ok(!container.querySelector('.collab-inline article'))
+    assert.equal(row.querySelectorAll('button').length, 2)
+    assert.match(row.textContent!, /已完成.*Ready/)
+    assert.doesNotMatch(container.textContent!, /已送达|来源 #1|负责人 #1/)
+    assert.equal(tone(row), 'done')
+    assert.deepEqual(sections(container), ['未读完成1'])
+    assert.ok(row.querySelector('[aria-label=未读完成]'))
+    await openFiles(row)
     assert.match(dialog().textContent!, /负责人 #1.*已送达 #1.*Ready/)
+    const opened = dialog()
     await h.updateConversation({ ...peer, status: 'idle', unread: false })
-    assert.ok(action.isConnected && dialog())
-    for (const row of rows) {
-      assert.match(row.textContent!, /已完成/)
-      assert.ok(!row.querySelector('[data-tone="done"]'))
-      assert.doesNotMatch(buttonByText(row, '查看结果').getAttribute('aria-label')!, /未读完成/)
-    }
+    assert.ok(dialog() === opened)
+    assert.deepEqual(sections(container), ['已解决1'])
+    assert.equal(tone(rowFor(container, 'Ready')), undefined)
+    assert.match(rowFor(container, 'Ready').textContent!, /已完成/)
   })
 })
 
-test('a quiet discussion stays out of live work until the tree reports a visible run', async () => {
-  const h = fixture([{ ...topic, targetConversationId: 3 }, topic, { ...topic, targetConversationId: 4 }], [], 'en')
+test('discussion groups observe child signals, silent turns and follow-up changes', async () => {
+  const h = fixture([topic], [], 'en')
   const wake = makeConversation(2, { title: 'Tablet', status: 'working', quiet: true, doing: 'Internal review' })
   h.setConversationSummary(wake)
-  const view = (facts: ConversationAttention) => mapView(new Map([[2, facts], [3, quiet], [4, { ...quiet, hasRunning: true }]]))
+  const view = (facts: ConversationAttention) => relatedView(new Map([[2, facts]]))
   await h.withMount(view(quiet), async ({ container, rerender }) => {
-    const tablet = () => buttonByText(container, /Tablet/).closest('article')!.textContent!
-    assert.deepEqual(cards(container), ['Phone', 'Upstream', 'Tablet'])
-    const light = () => buttonByText(container, /Tablet/).closest('article')!.querySelector('.helmx-status-light')?.getAttribute('data-tone')
-    assert.match(tablet(), /Idle.*Discussion details/)
-    assert.equal(light(), undefined)
-    assert.doesNotMatch(tablet(), /Working|View progress|Internal review/)
+    const expect = (group: string, light?: string) => {
+      const row = rowFor(container, 'Tablet')
+      assert.ok(rows(container, group).includes(row))
+      assert.equal(tone(row), light)
+      assert.doesNotMatch(row.textContent!, /Internal review/)
+    }
+    expect('quiet')
+    await rerender(view({ ...quiet, tracking: 'open' }))
+    expect('following')
+    await rerender(view({ ...quiet, tracking: 'resolved' }))
+    expect('resolved')
     await rerender(view({ ...quiet, hasUnread: true }))
-    assert.match(tablet(), /Unread child result/)
-    assert.doesNotMatch(tablet(), /Idle|Internal review/)
-    assert.equal(light(), 'done')
+    expect('unread_done', 'done')
     await rerender(view({ ...quiet, hasRunning: true }))
-    assert.match(tablet(), /Working.*Discussion details/)
-    assert.equal(light(), 'background')
-    assert.doesNotMatch(tablet(), /Internal review/)
+    expect('running', 'working')
     await rerender(view(quiet))
     await h.updateConversation({ ...wake, unread: true })
-    assert.match(tablet(), /Turn complete/)
-    assert.equal(light(), 'done')
+    expect('unread_done', 'done')
     await h.updateConversation({ ...wake, pendingAskCount: 1 })
-    assert.match(tablet(), /Waiting for input/)
-    assert.equal(light(), 'blocked')
+    expect('needs_attention', 'blocked')
     await h.updateConversation({ ...wake, status: 'error', lastError: 'Failed to load' })
-    assert.match(tablet(), /Failed to load.*Error/)
-    assert.equal(light(), 'failed')
-    assert.doesNotMatch(tablet(), /Internal review/)
+    expect('needs_attention', 'failed')
+    assert.match(rowFor(container, 'Tablet').textContent!, /Failed to load/)
   })
 })
 
-test('map ranks real questions, blockers, live work, open topics and results once all three reads finish', async () => {
-  const h = fixture([{ ...topic, targetConversationId: 3 }, { ...topic, targetConversationId: 5 }, { ...topic, targetConversationId: 4 }], [
-    result(9, 2), { ...task, dispatchId: 'old', text: '[old]', turnEnded: true },
-    { ...task, dispatchId: 'other', text: '[other]', submissionId: 12 },
-    { ...task, dispatchId: 'live', text: '[live]' }, { ...task, dispatchId: 'blocked', status: 'blocked', text: '[blocked]', targetConversationId: 3 },
-    { ...task, dispatchId: 'failed', status: 'failed', text: '[failed]' },
-    { ...task, sourceConversationId: 2, targetConversationId: 1, text: '[received]' },
-    { ...task, dispatchId: 'late', sourceConversationId: 3, targetConversationId: 1, status: 'blocked', text: '[late]' },
+test('one worker can have a live submission, a queued request, paused and waiting work, review and history', async () => {
+  const h = fixture([{ ...topic, targetConversationId: 3 }], [
+    { ...task, title: 'Live' }, { ...task, dispatchId: 'queue', title: 'Queue', submissionId: 16 },
+    { ...task, dispatchId: 'pause', title: 'Pause', phase: 'paused', submissionId: 13 },
+    { ...task, dispatchId: 'wait', title: 'Wait', phase: 'waiting', submissionId: 14 },
+    { ...task, dispatchId: 'run', title: 'Background', runIds: ['wf_1'], turnEnded: true },
+    { ...result(3, 2), title: 'Review', phase: 'review' }, { ...result(2, 2), title: 'Read' },
+    { ...result(4), title: 'Unread' }, { ...task, title: 'Broken', dispatchId: 'failed', status: 'failed' },
   ])
-  h.setConversationSummary(makeConversation(5, { title: 'Desktop', pendingAskCount: 1 }))
-  h.setConversationSummary(makeConversation(2, { status: 'working', runSubmissionId: 15, runStartedAt: 100, doing: 'Running [live]' }))
-  const late = deferred<void>()
-  h.state.incomingDelay = late.promise
-  const facts = new Map<number, ConversationAttention>([
-    [2, { ...question, targets: [{ reason: 'question', since: 25, conversationId: 21, askId: 'old' }, ...question.targets] }], [3, quiet], [4, { ...quiet, hasRunning: true }],
-    [5, { ...quiet, hasWaiting: true, targets: [{ reason: 'blocked', since: 105, conversationId: 5 }] }],
-  ])
-  await h.withMount(mapView(facts), async ({ container }) => {
-    assert.doesNotMatch(container.textContent!, /项工作/)
-    await act(async () => late.resolve())
-    assert.deepEqual(cards(container),
-      ['live', 'Desktop', 'blocked', 'failed', 'late', 'Phone', 'old', 'other', 'received', 'Upstream', '9'])
-    assert.match(container.textContent!, /3 个关联话题 · 8 项工作/)
+  h.setConversationSummary(makeConversation(4, { status: 'done', unread: true, completionSeq: 4 }))
+  const delayed = deferred<void>()
+  h.state.incomingDelay = delayed.promise
+  await h.withMount(relatedView(new Map([[2, quiet], [3, quiet], [4, quiet]])), async ({ container }) => {
+    assert.deepEqual(sections(container), ['最近1'])
+    await act(async () => delayed.resolve())
+    assert.deepEqual(sections(container), ['需处理1', '未读完成1', '最近1'])
+    assert.equal(container.querySelectorAll('article').length, 3)
+    assert.equal(container.querySelector('article[data-conversation-id="2"]')?.querySelectorAll('[role=article]').length, 8)
+    assert.deepEqual(rows(container).filter(row => tone(row) === 'working').map(row => row.getAttribute('aria-label')), ['Live', 'Background'])
+    for (const name of ['Queue', 'Pause', 'Wait', 'Read']) assert.equal(tone(container.querySelector(`[role=article][aria-label="${name}"]`)!), undefined)
+    assert.equal(tone(rowFor(container, 'Broken')), 'failed')
+    assert.equal(tone(rowFor(container, 'Review')), undefined)
+    assert.equal(tone(rowFor(container, 'Unread')), 'done')
+    assert.equal(rows(container).filter(row => row.textContent?.includes('进行中')).length, 2)
+    assert.equal(rows(container).length, 10)
     assert.equal(h.logs.actions.length, 3)
   })
 })
 
-test('map folds only verified quiet outgoing results, by result time across topics and requests', async () => {
-  const conclusion = { ...returned, targetConversationId: 5, conclusion: { ...returned.conclusion, text: '[decision]', createdAt: 6 } }
-  const h = fixture([conclusion, { ...incoming, conclusion: { ...returned.conclusion, text: '[source]', createdAt: 1 } }], [
-    result(7), result(2), result(5), result(3), result(10, 4, 'stored'), result(11, 4, 'pending'),
-    { ...result(12), phase: 'cancelled', status: 'closed' }, { ...result(13), phase: 'blocked', status: 'failed' }, { ...task, targetConversationId: 4, text: '[pending]' },
-    { ...result(14), sourceConversationId: 3, targetConversationId: 1 }, { ...result(15, 2), scope: undefined },
-  ])
+test('unread belongs to the matching completion, even when another submission uses the same worker', async () => {
+  const h = fixture([], [result(1), result(2), { ...task, targetConversationId: 4, dispatchId: 'queued', title: 'Queued' }])
+  const worker = makeConversation(4, { status: 'done', unread: true, completionSeq: 1 })
+  h.setConversationSummary(worker)
+  await h.withMount(relatedView(new Map([[4, { ...quiet, hasUnread: true }]])), async ({ container }) => {
+    assert.equal(tone(rowFor(container, '[1]')), 'done')
+    assert.ok(rowFor(container, '[1]').querySelector('[aria-label=未读完成]'))
+    assert.ok(!rowFor(container, '[2]').querySelector('[aria-label=未读完成]'))
+    assert.equal(tone(rowFor(container, '[2]')), undefined)
+    await h.updateConversation({ ...worker, completionSeq: 2 })
+    assert.equal(tone(rowFor(container, '[1]')), undefined)
+    assert.equal(tone(rowFor(container, '[2]')), 'done')
+    await h.updateConversation({ ...worker, completionSeq: 3 })
+    assert.equal(rows(container, 'unread_done').length, 0)
+    assert.equal(rows(container, 'following').length, 3)
+  })
+})
+
+test('all results remain reachable, cross-scope requests never read an unrelated activity tree', async () => {
+  const h = fixture([incoming], [result(7), result(2), result(5), result(3), result(10, 4, 'stored'), result(11, 4, 'pending'),
+    { ...result(12), phase: 'cancelled', status: 'closed' }, { ...result(14), sourceConversationId: 3, targetConversationId: 1 },
+    { ...result(15, 2), scope: undefined }])
   h.publishDoc('groups', { ...directory, byConversation: { ...directory.byConversation, 2: 'beta' },
     groups: [...directory.groups, { id: 'beta', label: 'Other' }] }, scope.pluginId)
-  const facts = new Map([[3, quiet], [4, quiet], [5, quiet]])
+  const facts = new Map([[3, quiet], [4, quiet]])
   const get = facts.get.bind(facts)
-  facts.get = id => { assert.notEqual(id, 2, 'direct requests never read peer activity'); return get(id) }
-  await h.withMount(mapView(facts, true), async ({ container }) => {
-    assert.match(container.textContent!, /2 个关联话题 · 已带回 2 条结论 · 11 项工作/)
-    assert.deepEqual(cards(container).sort(), ['10', '11', '12', '13', '14', '15', '5', '7', 'decision', 'pending', 'source'])
-    const toggle = buttonByText(container, '展开较早的结果 · 2')
+  facts.get = id => { assert.notEqual(id, 2); return get(id) }
+  await h.withMount(relatedView(facts, true), async ({ container }) => {
+    const toggle = buttonByText(container, '已解决')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     await actClick(toggle)
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-    assert.deepEqual(cards(container).slice(-6), ['7', 'decision', '5', 'source', '3', '2'])
-    await actClick(buttonByText(container, /收起较早的结果/))
-    assert.equal(cards(container).length, 11)
+    assert.equal(rows(container, 'resolved').length, 8)
+    assert.equal(tone(rowFor(container, '[11]')), undefined)
+    for (const n of [7, 2, 5, 3, 10, 11, 12, 14, 15]) assert.ok(rowFor(container, `[${n}]`))
+    await actClick(toggle)
+    assert.equal(rows(container, 'resolved').length, 0)
   })
 })
 
-test('an independent map reveals activity and revisions permanently, preserves card identity and recounts on explicit collapse', async () => {
-  const conclusion = { ...returned, scope: null, targetConversationId: 5, conclusion: { ...returned.conclusion, text: '[old]', createdAt: 1 } }
-  const requests = [3, 2, 6, 5, 4].map(n => ({ ...result(n, n === 2 ? 3 : 4), scope: undefined, independent: true }))
-  const h = fixture([conclusion], requests, 'en')
-  h.publishDoc('groups', { ...directory, byConversation: {} }, scope.pluginId)
-  const facts = new Map([[3, quiet], [4, quiet], [5, quiet]])
-  await h.withMount(mapView(facts), async ({ container, rerender }) => {
-    assert.deepEqual(cards(container), ['6', '5', '4'])
-    const focused = buttonByText(container, /\[5\]/)
-    focused.focus()
-    await rerender(mapView(new Map(facts).set(3, { ...quiet, hasUnread: true })))
-    await rerender(mapView(facts))
-    assert.deepEqual(cards(container), ['6', '5', '4', '2'])
-    assert.ok(document.activeElement === focused)
-    h.state.topics = [{ ...conclusion, conclusion: { ...conclusion.conclusion, text: '[updated]', createdAt: 8 } }]
-    h.state.tasks = requests.toReversed()
-    const pending = deferred<void>()
-    h.state.delay = pending.promise
+test('a visible preview follows its work through a collapsed section and a partial refresh without remounting', async () => {
+  const pending = { ...result(6), title: 'Ready', phase: 'review' }
+  const h = fixture([incoming], [result(5), pending], 'en')
+  await h.withMount(relatedView(), async ({ container }) => {
+    const trigger = buttonByText(container, 'Ready')
+    await actClick(trigger)
+    const reader = dialog().querySelector('[data-reader="4"]')
+    assert.ok(reader)
+    h.state.failIncoming = true
     await h.revise()
-    assert.match(container.textContent!, /Related topics: 1 · Conclusions: 1 · Work: 5/)
-    assert.ok(document.activeElement === focused)
-    await act(async () => pending.resolve())
-    assert.deepEqual(cards(container), ['6', '5', '4', '2', 'updated'])
-    assert.ok(document.activeElement === focused)
-    await actClick(buttonByText(container, /Show earlier results/))
-    const older = buttonByText(container, /\[3\]/).closest('article')!
-    await actClick(buttonByText(older, 'View result'))
-    const opened = dialog()
-    await rerender(mapView(new Map(facts).set(4, question)))
-    await rerender(mapView(facts))
-    assert.ok(dialog() === opened && older.isConnected)
+    assert.match(container.textContent!, /Incoming unavailable/)
+    assert.ok(dialog().contains(reader))
+    h.state.failIncoming = false
+    const gate = deferred<void>()
+    h.state.outgoingDelay = gate.promise
+    h.state.tasks = [result(6), result(5)]
+    await h.revise()
+    assert.ok(dialog().contains(reader))
+    await act(async () => gate.resolve())
+    assert.ok(dialog().contains(reader))
+    assert.equal(buttonByText(container, 'Resolved').getAttribute('aria-expanded'), 'false')
+    await actClick(buttonByText(dialog(), 'Artifacts'))
     await actClick(buttonByText(dialog(), /Preview.html/))
-    await actClick(buttonByText(container, /Hide earlier results/))
-    assert.deepEqual(cards(container), ['6', '5', 'updated'])
-    assert.ok(buttonByText(container, /\[5\]/) === focused)
+    await actClick(buttonByText(container, 'Resolved'))
+    assert.equal(rows(container, 'resolved').length, 2)
   })
 })
 
-test('unknown or active trees stay visible and failed incoming reads never count as zero', async () => {
+test('a failed work lookup stays explicit and retry recovers the actual count', async () => {
   const h = fixture([], [result(6), result(5), result(4), result(3, 3), result(2, 5), result(1, 2)])
   h.state.failIncoming = true
-  h.setConversationSummary(makeConversation(2))
-  const facts = new Map([[4, quiet], [3, { ...quiet, following: true }], [5, { ...quiet, hasError: true }]])
-  await h.withMount(mapView(facts), async ({ container }) => {
+  await h.withMount(relatedView(), async ({ container }) => {
     assert.match(container.textContent!, /Incoming unavailable/)
-    assert.doesNotMatch(container.textContent!, /项工作|暂无关联/)
+    assert.doesNotMatch(container.textContent!, /暂无关联/)
     h.state.failIncoming = false
     await actClick(buttonByText(container, '重试'))
-    assert.match(container.textContent!, /6 项工作/)
-    assert.equal(cards(container).length, 6)
+    assert.deepEqual(sections(container), ['已解决4'])
+    assert.equal(rows(container).length, 6)
   })
-  await h.withMount(mapView(), ({ container }) => assert.equal(cards(container).length, 6))
 })
 
-test('map keeps an expanded conclusion editor and shows new results without disturbing the existing order', async () => {
+test('an expanded conclusion editor keeps both draft and identity as a discussion changes groups', async () => {
   const conclusion = { ...returned, targetConversationId: 5, conclusion: { ...returned.conclusion, text: '[old]', createdAt: 1 } }
-  const h = fixture([conclusion], [result(3), result(4), result(2)])
+  const h = fixture([conclusion, incoming], [result(3), result(4), result(2)])
   const detail = makeConversationDetail(5)
   h.port.getConversationDetail = () => detail
   const facts = new Map([[4, quiet], [5, quiet]])
-  const view = (activity: ConversationAttention) => <UiStateProvider store={h.store.uiState}>{mapView(new Map(facts).set(5, activity))}</UiStateProvider>
+  const view = (activity: ConversationAttention) => <UiStateProvider store={h.store.uiState}>{relatedView(new Map(facts).set(5, activity))}</UiStateProvider>
   await h.withMount(view(quiet), async ({ container, rerender }) => {
-    await actClick(buttonByText(container, '展开较早的结果 · 1'))
-    await actClick(buttonByText(buttonByText(container, /\[old\]/).closest('article')!, '查看结果'))
+    await actClick(buttonByText(container, '已解决'))
+    await openFiles(rowFor(container, '[old]'))
     await actClick(buttonByText(dialog(), '修订'))
     const editor = text()
     await actType(editor, 'In progress')
     h.state.tasks = [result(7), ...h.state.tasks]
     await h.revise()
     await rerender(view({ ...quiet, hasRunning: true }))
+    assert.ok(rows(container, 'running').includes(rowFor(container, 'Desktop')))
     await rerender(view(quiet))
-    assert.deepEqual(cards(container), ['4', '3', '2', 'old', '7'])
+    assert.equal(rows(container, 'resolved').length, 5)
     assert.ok(text() === editor)
     assert.equal(editor.value, 'In progress')
-  })
-})
-
-test('tree activity reveals quiet history immediately and equal result times retain source order', async () => {
-  const sameTime = result(8)
-  const h = fixture([], [result(6), result(7), { ...sameTime, reports: [{ ...sameTime.reports[0], createdAt: 7 }] },
-    result(1, 3), result(2, 5), result(3, 2)])
-  h.setConversationSummary(makeConversation(2))
-  const facts = new Map([[2, quiet], [3, quiet], [4, quiet], [5, quiet]])
-  await h.withMount(mapView(facts), async ({ container, rerender }) => {
-    assert.deepEqual(cards(container), ['7', '8', '6'])
-    await rerender(mapView(new Map(facts).set(3, { ...quiet, hasRunning: true })))
-    assert.deepEqual(cards(container), ['7', '8', '6', '1'])
-    await rerender(mapView(new Map(facts).set(2, question).set(5, { ...quiet, hasWaiting: true })))
-    await rerender(mapView(facts))
-    assert.deepEqual(cards(container), ['7', '8', '6', '1', '2', '3'])
-    await actClick(buttonByText(container, /收起较早的结果/))
-    assert.deepEqual(cards(container), ['7', '8', '6'])
-    await rerender(mapView(new Map([...facts].filter(([id]) => id !== 4))))
-    assert.deepEqual(cards(container), ['7', '8', '6'])
-    await rerender(mapView())
-    assert.deepEqual(cards(container), ['7', '8', '6'])
-    await rerender(mapView(facts))
-    assert.deepEqual(cards(container), ['7', '8', '6'])
-    assert.equal(h.logs.actions.length, 3)
   })
 })
 
@@ -599,14 +591,14 @@ test('only current outgoing records link a verified descendant ask and release i
   const jumps: unknown[] = []
   h.port.openTarget = (address, options) => jumps.push([address, options?.split, options?.askId])
   const gate = deferred<void>()
-  await h.withMount(mapView(facts), async ({ container }) => {
-    const discussion = buttonByText(container, /话题待答/).closest('article')!
-    const request = buttonByText(container, /执行会话待答/).closest('article')!
-    assert.match(discussion.textContent!, /Previous question.*话题待答/)
+  await h.withMount(relatedView(facts), async ({ container }) => {
+    const discussion = rowFor(container, 'Previous question')
+    const request = rowFor(container, 'Which release')
+    assert.match(discussion.textContent!, /前往回答.*Previous question/)
     assert.doesNotMatch(discussion.textContent!, /Tablet approved|Testing on iPad/)
     assert.doesNotMatch(request.textContent!, /Testing on iPad|Test the layout|Previous question/)
-    assert.match(request.textContent!, /Which release.*执行会话待答/)
-    assert.doesNotMatch(buttonByText(container, /Older/).closest('article')!.textContent!, /Which release|前往回答/)
+    assert.match(request.textContent!, /前往回答.*Which release/)
+    assert.doesNotMatch(rowFor(container, 'Older').textContent!, /Which release|前往回答/)
     await actClick(buttonByText(discussion, '前往回答'))
     await actClick(buttonByText(request, '前往回答'))
     assert.deepEqual(jumps, [['conversation:21', true, 'earlier'], ['conversation:22', true, 'ask']])
@@ -615,21 +607,10 @@ test('only current outgoing records link a verified descendant ask and release i
     await h.revise()
     assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
     await act(async () => gate.resolve())
-    assert.match(request.textContent!, /已取消/)
+    assert.match(rowFor(container, 'Test the layout').textContent!, /已取消/)
     assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
     await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [makeAsk({ conversationId: 22 })] })))
     assert.doesNotMatch(discussion.textContent!, /Previous question|Which release|前往回答|前往审批/)
-  })
-})
-
-test('removing one of four quiet results reveals the previously hidden third result', async () => {
-  const h = fixture([], [result(4), result(3), result(2), result(1)])
-  await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
-    assert.deepEqual(cards(container), ['4', '3', '2'])
-    h.state.tasks = h.state.tasks.slice(1)
-    await h.revise()
-    assert.deepEqual(cards(container), ['3', '2', '1'])
-    assert.doesNotMatch(container.textContent!, /较早的结果/)
   })
 })
 
@@ -643,7 +624,7 @@ test('the single header action fetches only the selected full reply and returns 
   ] })
   h.port.getConversationDetail = () => detail
   await h.withMount(<UiStateProvider store={h.store.uiState}>
-    <View {...props} mode="header" mobile /><View {...props} mode="inline" mobile /><View {...props} mode="map" mobile />
+    <View {...props} mode="header" mobile /><View {...props} mode="inline" mobile /><Related mobile />
   </UiStateProvider>, async ({ container }) => {
     assert.equal([...container.querySelectorAll('button')].filter(b => b.textContent === '带回').length, 1)
     assert.equal(h.logs.actions.filter(a => a.actionId === 'entry').length, 0)
@@ -723,8 +704,8 @@ test('late originals cannot overwrite a hand-written draft or a newly selected a
 
 for (const mobile of [true, false]) test(`preview switches in place and leaves the source untouched on ${mobile ? 'mobile' : 'desktop'}`, async () => {
   const h = fixture([returned])
-  await h.withMount(<View {...props} mobile={mobile} mode="map" />, async ({ container }) => {
-    await actClick(buttonByText(container, /Tablet/))
+  await h.withMount(<Related mobile={mobile} />, async ({ container }) => {
+    await actClick(rowFor(container, 'Tablet').querySelector('button'))
     const window = dialog()
     assert.equal(window.classList.contains('helmx-mobile-sheet'), mobile)
     assert.match(window.textContent!, /Tablet.*进行中/)
@@ -741,7 +722,7 @@ for (const mobile of [true, false]) test(`preview switches in place and leaves t
     assert.deepEqual(h.logs.screens, [])
     assert.deepEqual(h.logs.splitScreens, [])
     assert.deepEqual(h.logs.submissions, [])
-    await actClick(buttonByText(container, /Tablet/))
+    await actClick(rowFor(container, 'Tablet').querySelector('button'))
     assert.ok(dialog())
     await act(async () => h.setConversationSummary(undefined, 2))
     assert.ok(!dialog())
@@ -754,17 +735,17 @@ test('a child preview stays on the selected descendant across attention changes 
   h.setConversationSummary(makeConversation(21, { parentConversationId: 2, createdAt: 105 }))
   h.setConversationSummary(child)
   const original = new Map([[2, { ...quiet, hasError: true, targets: [{ reason: 'error' as const, since: 110, conversationId: 22 }] }]])
-  await h.withMount(mapView(original), async ({ container, rerender }) => {
+  await h.withMount(relatedView(original), async ({ container, rerender }) => {
     await actClick(buttonByText(container, '查看原因'))
     const opened = dialog()
     assert.ok(opened.querySelector('[data-reader="22"]'))
-    await rerender(mapView(new Map([[2, quiet]])))
+    await rerender(relatedView(new Map([[2, quiet]])))
     assert.ok(dialog() === opened)
-    await rerender(mapView(new Map([[2, { ...question, targets: [{ reason: 'blocked', conversationId: 2, since: 112 }] }]])))
+    await rerender(relatedView(new Map([[2, { ...question, targets: [{ reason: 'blocked', conversationId: 2, since: 112 }] }]])))
     assert.ok(dialog() === opened)
-    await rerender(mapView())
+    await rerender(relatedView())
     assert.ok(dialog() === opened)
-    await rerender(mapView(original))
+    await rerender(relatedView(original))
     await h.updateConversation(makeConversation(21, { parentConversationId: 3 }))
     assert.ok(!dialog())
     await h.updateConversation(makeConversation(21, { parentConversationId: 2 }))
@@ -777,20 +758,10 @@ test('a child preview stays on the selected descendant across attention changes 
   })
 })
 
-test('a missing unrelated tree does not prevent the third most recent quiet result from moving up', async () => {
-  const h = fixture([], [result(5), result(4), result(3), result(2), result(1, 3)])
-  await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
-    assert.deepEqual(cards(container), ['5', '4', '3', '1'])
-    h.state.tasks = h.state.tasks.slice(1)
-    await h.revise()
-    assert.deepEqual(cards(container), ['4', '3', '1', '2'])
-  })
-})
-
 test('a new ledger generation and a failed page refresh do not erase folded results', async () => {
-  const h = fixture([], [result(4), result(3), result(2), result(1)])
-  await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
-    assert.deepEqual(cards(container), ['4', '3', '2'])
+  const h = fixture([incoming], [result(4), result(3), result(2), result(1)])
+  await h.withMount(relatedView(new Map([[4, quiet]])), async ({ container }) => {
+    assert.equal(buttonByText(container, '已解决').getAttribute('aria-expanded'), 'false')
     const gate = deferred<void>()
     h.state.outgoingDelay = gate.promise
     await act(async () => h.publishDoc('revision', { generation: 'two', revision: 0, recent: [] }))
@@ -798,7 +769,7 @@ test('a new ledger generation and a failed page refresh do not erase folded resu
     assert.match(container.textContent!, /Connection interrupted/)
     h.state.outgoingDelay = undefined
     await actClick(buttonByText(container, '重试'))
-    assert.deepEqual(cards(container), ['4', '3', '2'])
+    assert.equal(buttonByText(container, '已解决').getAttribute('aria-expanded'), 'false')
   })
 })
 
@@ -807,8 +778,8 @@ test('a blocker replaces the request text while a delivery failure and the full 
   const blocked = { ...result(8, 2, 'pending'), phase: 'blocked', status: 'blocked', text: 'Original task' }
   const report = { ...blocked.reports[0], kind: 'blocked', summary: 'No build slot', error: 'Recipient offline' }
   const h = fixture([], [{ ...blocked, reports: [report] }])
-  await h.withMount(mapView(new Map([[2, quiet]])), async ({ container }) => {
-    assert.match(container.textContent!, /No build slot.*待负责人排障/)
+  await h.withMount(relatedView(new Map([[2, quiet]])), async ({ container }) => {
+    assert.match(container.textContent!, /待负责人排障.*查看原因.*No build slot/)
     assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad|回报未送达/)
     assert.ok(!container.querySelector('.collab-state [data-tone="blocked"]'))
     await actClick(buttonByText(container, '查看原因'))
@@ -816,16 +787,14 @@ test('a blocker replaces the request text while a delivery failure and the full 
   })
 })
 
-test('map merges local and delegated work by ID, keeping pending review visible and local details in the same pane', async () => {
+test('changes merges local and delegated work by ID, keeping pending review visible and local details in the same pane', async () => {
   const local = { ...task, local: true, sourceEntryId: 8, targetConversationId: 1, title: '核对账单', text: '保留跨月退款', phase: 'paused' }
   const pending = { ...result(1), phase: 'review', title: '待复核的交付' }
   const h = fixture([], [local, pending, result(4), result(5), result(6), local])
-  await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
-    assert.equal(container.querySelectorAll('article').length, 5)
-    assert.match(container.textContent!, /5 项工作/)
-    assert.match(container.textContent!, /核对账单.*本地工作.*已暂停/)
-    assert.match(container.textContent!, /待复核的交付.*待验收/)
-    assert.doesNotMatch(container.textContent!, /展开较早的结果/)
+  await h.withMount(relatedView(new Map([[4, quiet]])), async ({ container }) => {
+    assert.deepEqual(sections(container), ['跟进中2'])
+    assert.match(container.textContent!, /核对账单.*已暂停/)
+    assert.match(container.textContent!, /待复核的交付.*查看结果/)
     await actClick(buttonByText(container, /核对账单/))
     assert.match(dialog().textContent!, /保留跨月退款/)
     assert.ok(!dialog().querySelector('[data-reader]'))
@@ -844,8 +813,8 @@ test('a standalone owner sees the original project request and follows only the 
   h.store.updateLive(s => ({ ...s, pendingAsks: [other, ask] }))
   const jumps: unknown[] = []
   h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
-  await h.withMount(mapView(), async ({ container }) => {
-    assert.match(container.textContent!, /接手测试.*Use the simulator.*来源 #3 · 负责人 #1.*执行会话待答/)
+  await h.withMount(relatedView(), async ({ container }) => {
+    assert.match(container.textContent!, /接手测试.*来源 #3 · 负责人 #1.*Use the simulator/)
     assert.doesNotMatch(container.textContent!, /Other question/)
     await actClick(buttonByText(container, '前往回答'))
     assert.deepEqual(jumps, [['conversation:22', 'current']])
@@ -854,7 +823,7 @@ test('a standalone owner sees the original project request and follows only the 
     await h.updateConversation(makeConversation(22, { parentConversationId: 2 }))
     await act(async () => h.store.updateLive(s => ({ ...s, pendingAsks: [other] })))
     assert.doesNotMatch(container.textContent!, /前往回答|Other question|Use the simulator/)
-    await actClick(buttonByText(container, '工作详情'))
+    await openFiles(rowFor(container, '接手测试'))
     assert.match(dialog().textContent!, /#3 → #2.*负责人 #1.*Test the layout/)
     assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 1)
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
@@ -867,7 +836,7 @@ test('a standalone owner sees the original project request and follows only the 
   })
 })
 
-test('map cards use the exact cross-project approval and omit stored automatic notices after resolution', async () => {
+test('related cards use the exact cross-project approval and omit stored automatic notices after resolution', async () => {
   const targetScope = { ...scope, id: 'delivery' }
   const approval = makeAsk({ id: 'current', kind: 'approval', conversationId: 2, title: 'Allow quote?' })
   const automatic = { ...result(1).reports[0], revision: 1, kind: 'blocked', automaticAsk: true, delivery: 'stored' }
@@ -879,10 +848,11 @@ test('map cards use the exact cross-project approval and omit stored automatic n
   h.store.updateLive(s => ({ ...s, pendingAsks: [makeAsk({ conversationId: 2, title: 'Unrelated' }), approval] }))
   const jumps: unknown[] = []
   h.port.openTarget = (route, options) => jumps.push([route, options?.askId])
-  await h.withMount(<>{mapView()}<View {...props} mode="inline" /></>, async ({ container }) => {
-    assert.equal(container.querySelectorAll('article').length, 1)
-    for (const row of container.querySelectorAll('article')) {
-      assert.match(row.textContent!, /Allow quote.*待审批/)
+  await h.withMount(<>{relatedView()}<View {...props} mode="inline" /></>, async ({ container }) => {
+    const both = container.querySelectorAll('.collab-inline article, [role=article]')
+    assert.equal(both.length, 1)
+    for (const row of both) {
+      assert.match(row.textContent!, /Allow quote/)
       assert.doesNotMatch(row.textContent!, /Unrelated|回报已保存|Testing on iPad/)
       await actClick(buttonByText(row, '前往审批'))
     }
@@ -893,7 +863,7 @@ test('map cards use the exact cross-project approval and omit stored automatic n
   })
 })
 
-test('map labels personal cross-project links and work by verified destination and counts each work ID once', async () => {
+test('changes labels personal cross-project links and work by verified destination and counts each work ID once', async () => {
   const targetScope = { ...scope, id: 'beta' }
   const cross = { ...task, scope: undefined, targetScope, title: 'Verify design', text: 'Review screens' }
   const h = fixture([{ ...topic, targetScope, canRemember: false }], [cross, cross,
@@ -901,15 +871,14 @@ test('map labels personal cross-project links and work by verified destination a
     { ...cross, dispatchId: 'wrong', title: 'Other project', targetScope: scope }])
   const groups = [...directory.groups, { id: 'beta', label: 'Delivery' }]
   h.publishDoc('groups', { ...directory, groups, byConversation: { ...directory.byConversation, 2: 'beta' } }, scope.pluginId)
-  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
-    assert.match(container.textContent!, /1 个关联话题 · 1 项工作/)
+  await h.withMount(<Related />, async ({ container }) => {
     assert.match(container.textContent!, /Verify design.*项目 · Delivery/)
     assert.doesNotMatch(container.textContent!, /Unrelated|Other project|Testing on iPad/)
-    assert.equal(container.querySelectorAll('article').length, 2)
+    assert.equal(rows(container).length, 2)
     await act(async () => h.publishDoc('groups', { ...directory, revision: 2, byConversation: { 1: 'alpha' } }, scope.pluginId))
-    assert.equal(container.querySelectorAll('article').length, 0)
+    assert.equal(rows(container).length, 0)
     await act(async () => h.publishDoc('groups', { ...directory, revision: 3 }, scope.pluginId))
-    assert.equal(container.querySelectorAll('article').length, 1)
+    assert.equal(rows(container).length, 1)
     assert.match(container.textContent!, /Other project.*项目 · Design/)
   })
 })
@@ -931,11 +900,11 @@ test('a project topic from a standalone assistant offers an explicit return with
 test('progress opens the worker, while review opens the current evidence and keeps source navigation in details', async () => {
   const h = fixture([], [{ ...task, sourceEntryId: 12 }])
   let back = 0
-  await h.withMount(mapView(new Map([[2, quiet]]), true, () => { back++ }), async ({ container }) => {
-    const card = container.querySelector('article')!
-    assert.match(card.textContent!, /已委托 #2.*Testing on iPad.*进行中/)
+  await h.withMount(relatedView(new Map([[2, quiet]]), true, () => { back++ }), async ({ container }) => {
+    let card = rows(container)[0]!
+    assert.equal(tone(card), 'working')
     assert.doesNotMatch(card.textContent!, /产物|原问题|查看原文|预览|来源 #1|负责人 #1/)
-    await actClick(buttonByText(card, 'Testing on iPad'))
+    await actClick(buttonByText(card, 'Work'))
     assert.ok(dialog().querySelector('[data-reader="2"][data-active="true"]'))
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const report = { ...task, reportId: 'report', kind: 'result', entryId: 83, delivery: 'delivered', summary: 'Tablet OK',
@@ -943,7 +912,8 @@ test('progress opens the worker, while review opens the current evidence and kee
     const review = { ...task, sourceEntryId: 12, phase: 'review', status: 'result', operations: ['amend', 'accept'], reports: [report] }
     h.state.tasks = [review]
     await h.revise()
-    assert.match(card.textContent!, /Tablet OK.*待验收/)
+    card = rows(container)[0]!
+    assert.match(card.textContent!, /查看结果并验收.*Tablet OK/)
     assert.doesNotMatch(card.textContent!, /查看进展|原问题|验收通过|查看原文/)
     await actClick(buttonByText(card, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Tablet OK.*查看原文.*证据 #2 · 消息 71.*原问题/)
@@ -973,10 +943,10 @@ test('an exact approval takes priority over progress on received work without re
   h.store.updateLive(s => ({ ...s, pendingAsks: [approval] }))
   const jumps: unknown[] = []
   h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
-  await h.withMount(mapView(), async ({ container }) => {
-    assert.match(container.textContent!, /收到委托 #3.*Allow this action.*待审批/)
+  await h.withMount(relatedView(), async ({ container }) => {
+    assert.match(container.textContent!, /前往审批.*Allow this action/)
     assert.doesNotMatch(container.textContent!, /查看进展|Test the layout/)
-    await actClick(buttonByText(container, /收到委托/))
+    await actClick(buttonByText(container, 'Work'))
     assert.ok(dialog().querySelector('[data-reader="3"]'))
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     await actClick(buttonByText(container, '前往审批'))
@@ -985,20 +955,83 @@ test('an exact approval takes priority over progress on received work without re
   })
 })
 
-test('the map distinguishes open work from a matching execution and hides quiet turn details', async () => {
+test('the changes panel distinguishes open work from a matching execution and hides quiet turn details', async () => {
   const h = fixture([], [{ ...task, phase: 'active' }], 'en')
   h.setConversationSummary(makeConversation(2, { title: 'Tablet', status: 'working', runSubmissionId: 16, doing: 'Another dispatch' }))
-  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
-    const card = () => container.querySelector('article')!.textContent!
+  await h.withMount(<Related />, async ({ container }) => {
+    const card = () => rows(container)[0]!.textContent!
     assert.doesNotMatch(card(), /In progress|Working|Another dispatch/)
     const run = makeConversation(2, { title: 'Tablet', status: 'working', runSubmissionId: 15, doing: 'Checking layout' })
     act(() => h.setConversationSummary({ ...run, quiet: true }))
     assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
     act(() => h.setConversationSummary(run))
-    assert.match(card(), /Checking layout.*Working/)
+    assert.equal(tone(rows(container)[0]!), 'working')
+    assert.deepEqual(sections(container), ['Running1'])
     h.state.tasks = [{ ...task, phase: 'waiting' }]
     await h.revise()
-    assert.match(card(), /Waiting/)
+    assert.deepEqual(sections(container), ['Following1'])
     assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
+  })
+})
+
+test('header counts exact unread receipts for non-inline work and drops archived targets in both surfaces', async () => {
+  const h = fixture([], [result(4)])
+  h.publishDoc('tracking-index', { byConversation: {}, completions: { 1: [[4, 4]] } })
+  const worker = makeConversation(4, { status: 'done', unread: true, completionSeq: 4 })
+  h.setConversationSummary(worker)
+  let receipts: readonly (readonly [number, number])[] = []
+  const register: ConversationThreadsSlotProps['registerRelated'] = (_, completed) => { receipts = completed; return () => { receipts = [] } }
+  await h.withMount(<><View {...props} mode="header" registerRelated={register} /><Related /></>, async ({ container }) => {
+    assert.deepEqual(receipts, [[4, 4]])
+    assert.equal(rows(container).length, 1)
+    await h.updateConversation({ ...worker, completionSeq: 5 })
+    await act(async () => h.publishDoc('tracking-index', { byConversation: {} }))
+    assert.deepEqual(receipts, [])
+    await h.updateConversation({ ...worker, tags: ['helmx:archived'] })
+    assert.deepEqual(receipts, [])
+    assert.equal(rows(container).length, 0)
+  })
+})
+
+test('verified sources precede status groups, merge work and discussion, and retain each original after acceptance', async () => {
+  const received = { ...result(20), targetConversationId: 1, sourceConversationId: 3, ownerConversationId: 4, title: 'First request', sourceEntryId: 88 }
+  const second = { ...received, title: 'Second request', dispatchId: 'another', sourceEntryId: 89 }
+  const h = fixture([incoming, { ...incoming, sourceConversationId: 5 }, topic], [received, second])
+  await h.withMount(relatedView(), async ({ container }) => {
+    assert.deepEqual(sections(container), ['来源会话2', '进行中1'])
+    const sources = container.querySelector('[data-section=source]')!
+    assert.equal(sources.querySelectorAll('article').length, 2)
+    assert.equal(container.querySelectorAll('article[data-conversation-id="3"]').length, 1)
+    assert.match(sources.textContent!, /收到委托 #3 · 负责人 #4/)
+    for (const [name, entry] of [['First request', 88], ['Second request', 89], ['Upstream', 5]] as const) {
+      const row = rowFor(sources, name)
+      await actClick(buttonByText(row, '原问题'))
+      assert.ok(dialog().querySelector(`[data-reader="3"][data-entry="${entry}"]`))
+      await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    }
+    await h.updateConversation(makeConversation(3, { tags: ['helmx:archived'] }))
+    assert.deepEqual(sections(container), ['来源会话1', '进行中1'])
+    assert.doesNotMatch(container.textContent!, /First request|Second request/)
+    await act(async () => h.setConversationSummary(undefined, 5))
+    assert.deepEqual(sections(container), ['进行中1'])
+  })
+})
+
+test('internal notifications, owner blockers and reviews stay neutral while a failure outranks an actionable approval', async () => {
+  const report = { ...result(9, 2, 'pending').reports[0], error: 'Offline', kind: 'blocked' }
+  const blocker = { ...task, status: 'blocked', phase: 'blocked', title: 'Blocked', reports: [report] }
+  const h = fixture([], [blocker, { ...result(8, 2), title: 'Review', phase: 'review' }, { ...task, phase: 'uncertain', title: 'Checking', dispatchId: 'uncertain' }])
+  await h.withMount(relatedView(), async ({ container }) => {
+    assert.deepEqual(sections(container), ['跟进中1'])
+    assert.ok(!container.querySelector('[data-tone=blocked],[data-tone=failed]'))
+    assert.ok(buttonByText(rowFor(container, 'Blocked'), '查看原因'))
+    assert.ok(buttonByText(rowFor(container, 'Review'), '查看结果'))
+    const approval = makeAsk({ id: 'review-now', kind: 'approval', conversationId: 2, title: 'Approve?' })
+    h.store.updateLive(s => ({ ...s, pendingAsks: [approval] }))
+    h.state.tasks = [{ ...blocker, executionFailed: true }, { ...task, phase: 'waiting', dispatchId: 'ask-task', ask: { askId: approval.id, conversationId: 2 } }]
+    await h.revise()
+    assert.deepEqual(sections(container), ['需处理1'])
+    assert.ok(container.querySelector('.overview-card-status-slot [data-tone=failed]'))
+    assert.ok(buttonByText(container, '前往审批'))
   })
 })

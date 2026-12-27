@@ -1,27 +1,25 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { CONVERSATION_THREADS_SLOT, type ConversationSummary, type ConversationThreadAnchors } from '@helmx/protocol/browser'
-import { useHelmxSelector, usePluginCatalogReady, useStoreActions } from '../../lib/store-context.js'
+import { useHelmxSelector } from '../../lib/store-context.js'
 import { matchesUiScope } from '../../lib/types.js'
 import { turnTools } from '../timeline-tools.js'
 import type { TimelineItem } from '../timeline-model.js'
 
 const noAnchors: readonly ConversationThreadAnchors[] = []
 
-export function useThreadView(conversation: ConversationSummary | undefined, staged: boolean, isSplit: boolean) {
-  const { openTarget } = useStoreActions()
-  const catalogReady = usePluginCatalogReady()
+export function useThreadAnchors(conversation: ConversationSummary | undefined, staged: boolean) {
   const enabled = useHelmxSelector(s => !!conversation && staged && s.groupedUi.pluginSlots.some(({ spec }) =>
     spec.target === CONVERSATION_THREADS_SLOT && matchesUiScope(conversation, spec.scope)))
-  const requested = useHelmxSelector(({ nav: { primaryTarget } }) => staged && !isSplit && primaryTarget.kind === 'conversation' &&
-    primaryTarget.conversationId === conversation?.id ? primaryTarget.view ?? 'chat' : undefined)
-  const view = enabled ? requested : undefined
-  const id = conversation?.id
-  const select = useCallback((map: boolean) => {
-    if (id !== undefined) openTarget({ kind: 'conversation', conversationId: id, ...(map && { view: 'map' as const }) }, { history: 'replace' })
-  }, [id, openTarget])
-  const onBack = useCallback(() => select(false), [select])
-  // Retiring the contribution must also restore the timeline’s read receipts and canonical URL.
-  useEffect(() => { if (catalogReady && !enabled && requested === 'map') onBack() }, [catalogReady, enabled, requested, onBack])
+  type Related = { ids: readonly number[]; completions: readonly (readonly [number, number])[] }
+  const [peers, setPeers] = useState<Related[]>([])
+  const registerRelated = useCallback((ids: Related['ids'], completions: Related['completions']) => {
+    const source = { ids, completions }
+    setPeers(list => [...list, source])
+    return () => setPeers(list => list.filter(item => item !== source))
+  }, [])
+  const related = useMemo(() => ({
+    ids: new Set(peers.flatMap(row => row.ids)), completed: new Map(peers.flatMap(row => row.completions)),
+  }), [peers])
   const [sources, setSources] = useState(noAnchors)
   const registerAnchors = useCallback((anchors: ConversationThreadAnchors) => {
     setSources(list => [...list, anchors])
@@ -42,5 +40,5 @@ export function useThreadView(conversation: ConversationSummary | undefined, sta
       if (callIds.length || item.entryIds.some(entry => entries.has(entry))) return { entryIds: item.entryIds, callIds }
     }
   }, [sources])
-  return { enabled, view, select, onBack, registerAnchors, match }
+  return { enabled, registerAnchors, match, registerRelated, related }
 }

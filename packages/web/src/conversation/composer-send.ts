@@ -88,7 +88,6 @@ export interface ComposerSendInput {
   onTimelineEditApplied?: () => void
   onSendingChange?: (sending: boolean) => void
   independent?: boolean
-  onSubmitted?: () => void
   onNewThread?: () => void
   textareaRef: { current: HTMLTextAreaElement | null }
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
@@ -677,7 +676,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (editor.stale()) return
       revealSubmittedInput(conversationId)
       if (cleared) {
-        if (editor.mounted) input.onSubmitted?.()
         draftPersistence.recordInputHistory(sessionScopeKey, message.text, references)
         if (attachments.length) patchDraft({ attachments: read().draft.attachments.filter(item => !attachments.includes(item)) })
       }

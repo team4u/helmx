@@ -505,7 +505,7 @@ interface GroupOptions {
   tracking?: ReadonlyMap<number, ConversationTracking>
 }
 
-function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
+export function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
   cards: readonly T[], t: WebMessageTranslator, tracking?: GroupOptions['tracking'],
 ) {
   const groups = new Map<StatusGroup, T[]>()

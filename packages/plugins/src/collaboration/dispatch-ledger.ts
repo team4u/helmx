@@ -35,6 +35,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'next' | 'execut
   takeover?: { conversationId: number; scope?: DraftScope; version: number }
   stopping?: { revision: number; cancel: boolean; error?: string }
   creation?: { bindingPending?: true; projectDefaults?: string; workspaceId?: string }
+  completion?: { revision: number; seq: number }
   progressDue?: number
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
@@ -108,6 +109,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   const open = new Set<Dispatch>()
   const records = new Map<string, Dispatch>()
   const byTarget = new Map<number, Set<Dispatch>>()
+  const latestCompletion = new Map<number, Dispatch>()
   // Even archived revisions determine the next arrival time after eviction or restart.
   const lastReportAt = new Map<string, number>()
   const nextReportAt = (task: Dispatch) => Math.max(Date.now(), (lastReportAt.get(task.dispatchId) ?? 0) + 1)
@@ -121,6 +123,8 @@ export function createLedger(ctx: HelmxPluginContext) {
   }
   function index(task: Dispatch) {
     records.set(task.dispatchId, task)
+    if (task.decision && task.completion?.revision === task.revision && !task.local &&
+      task.completion.seq >= (latestCompletion.get(task.targetConversationId)?.completion?.seq ?? 0)) latestCompletion.set(task.targetConversationId, task)
     if (task.wake) wakes.add(task)
     else wakes.delete(task)
     if (unfinished(task)) open.add(task)
@@ -170,6 +174,7 @@ export function createLedger(ctx: HelmxPluginContext) {
     wakes.clear()
     open.clear()
     byTarget.clear()
+    latestCompletion.clear()
     lastReportAt.clear()
     outbox.clear()
     queued.clear()
@@ -268,6 +273,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       lastReportAt.delete(task.dispatchId)
       outbox.delete(task)
       unwatch(task)
+      if (latestCompletion.get(task.targetConversationId) === task) latestCompletion.delete(task.targetConversationId)
       const peers = byTarget.get(task.targetConversationId)
       peers?.delete(task)
       if (!peers?.size) byTarget.delete(task.targetConversationId)
@@ -277,7 +283,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   }
   return {
     prepare, open, wakes, history, changes, deliveryIssues, command: (key: string) => commands.get(key), findReport, records,
-    outbox, queued, asking, unwatch, byTarget, outstanding, submissionFor, visibleStatus, currentBlocker,
+    outbox, queued, asking, unwatch, byTarget, latestCompletion, outstanding, submissionFor, visibleStatus, currentBlocker,
     save, nextReportAt, saveReport, removeIf, createPeer,
   }
 }

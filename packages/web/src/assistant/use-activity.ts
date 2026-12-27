@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { usePersistedState } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isPageActive } from '../lib/browser-notification.js'
@@ -17,23 +17,28 @@ function rememberRuns(previous: string[], keys: string[]) {
   return [...previous.filter(key => !latest.has(key)), ...latest].slice(-MAX_SEEN_RUNS)
 }
 
-export function useActivity(activity: ConversationActivity) {
+export function useActivity(activity: ConversationActivity, related?: ReadonlySet<number>, completed?: ReadonlyMap<number, number>) {
   const { global, directoryIssue, trees, directories, pending, background, tracking, work, unavailable, viewed } = activity
   // Keep the actual reading target for receipts. Only the changes list spans all trees.
   const conversationId = activity.scope?.id
-  const scope = global ? undefined : activity.scope
+  const scope = useMemo(() => related && activity.scope ? { ...activity.scope, project: undefined } : global ? undefined : activity.scope,
+    [related, global, activity.scope])
+  const direct = useCallback((row: { ownerConversationId?: number; targetConversationId: number; sourceConversationId: number }) =>
+    conversationId === row.ownerConversationId || conversationId === row.targetConversationId || conversationId === row.sourceConversationId, [conversationId])
   const [keys, setKeys] = usePersistedState<string[]>('assistant-seen-runs', [], { tier: 'local', parse: parseSeen })
   const seen = useMemo(() => new Set(keys), [keys])
-  const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen }),
-    [scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed, seen])
+  const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, related, completed, viewed, seen,
+    work: related ? work.filter(row => direct({ ...row, targetConversationId: row.target.id })) : work }),
+    [scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed, seen, related, completed, direct])
   // Only reading the actual conversation or explicitly marking it read acknowledges a run.
   useEffect(() => {
     if (conversationId === undefined || !viewed.has(conversationId) || !isPageActive()) return
     const active = items.flatMap(item => item.source.id === conversationId && item.progressKey ? [item.progressKey] : []).slice(0, MAX_SEEN_RUNS)
     if (active.some(key => !seen.has(key))) setKeys(prev => rememberRuns(prev, active))
   }, [items, conversationId, viewed, seen, setKeys])
-  const count = items.reduce((n, item) => item.seen ? n : n + 1, unavailable.length)
-  return { items, unavailable, count, scope, assistantId: global ? conversationId : undefined, directoryIssue, setKeys }
+  const missing = related ? unavailable.filter(direct) : unavailable
+  const count = items.reduce((n, item) => item.seen ? n : n + 1, missing.length)
+  return { items, unavailable: missing, count, scope, assistantId: global ? conversationId : undefined, directoryIssue, setKeys }
 }
 
 export type Activity = ReturnType<typeof useActivity>

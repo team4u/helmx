@@ -6,9 +6,10 @@ import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { actClick, actEvent, actType, ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
+import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { actClick, actEvent, actKey, actType, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
-import { makeConversation, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
+import { makeConversation, makePlugin, makeUserEntry, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
 import {
   buildWorkspaceTabGroups, buildWorkspaceTabMruKeys, createEmptyWorkspaceTabsState,
   resolveWorkspaceTabSubtitle,
@@ -20,11 +21,13 @@ import { groupUiContributions } from '../src/lib/types.js'
 
 ensureHappyDom()
 const { createShellRoot } = await import('./helpers/shell-root.js')
-const { ScreenFrame, TooltipProvider } = await import('@helmx/ui')
+const { Button, ScreenFrame, TooltipProvider } = await import('@helmx/ui')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
 const { useTaskTabControls } = await import('../src/shell/use-task-tab-controls.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
+const { seedPluginClientModule, resetPluginClientCache } = await import('../src/lib/plugin-client.js')
+const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 
@@ -167,7 +170,47 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
   })
 
-  test('ConversationPaneActions renders [N] on primary mobile, keeps the workbench toggle as the only top bar entry, and leads the more menu with New topic', async () => {
+  test('320px 会话顶栏保留讨论锚点、关联和大纲，标签数上移时可从菜单恢复工作台', async t => {
+    const conv = makeConv(1, { title: 'Long conversation title' })
+    const pluginId = 'test:discussion'
+    const store = makeMobileStore({
+      conversations: [conv, makeConv(2)],
+      conversationDetails: { 1: { ...conv, entries: [makeUserEntry('Question', { id: 11 })] } },
+      rightTarget: { kind: 'conversation', conversationId: 2 }, rightCollapsed: true,
+      plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
+      uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'discussion', target: CONVERSATION_THREADS_SLOT,
+        client: { module: 'threads.tsx', export: 'Discussion' } } }],
+    }, 320)
+    function Discussion({ mode, registerAnchors, entryIds }: ConversationThreadsSlotProps) {
+      React.useEffect(() => registerAnchors?.({ entryIds: [11], callIds: [] }), [registerAnchors])
+      if (mode === 'header') return <Button size="sm" variant="ghost" icon="corner-up-left">Bring back</Button>
+      return entryIds?.includes(11) ? <span data-related="11">Discussion</span> : null
+    }
+    seedPluginClientModule(pluginId, 'threads.tsx', { Discussion })
+    t.onTestFinished(resetPluginClientCache)
+    const host = await mountMobileScreen(store, '', <ConversationPane conversationId={1} />)
+    await waitForCondition(() => !!host.querySelector('[data-entry-id="11"] [data-related="11"]'))
+    const header = host.querySelector('.conversation-topbar')!
+    assert.equal(header.querySelector('.pane-title')?.textContent, conv.title)
+    assert.equal(header.querySelector('.conversation-header-slot button')?.textContent, 'Bring back')
+    const changes = header.querySelector<HTMLButtonElement>('.pane-actions > button[aria-label*="Related" i]')
+    const outline = header.querySelector<HTMLButtonElement>('.pane-actions > .conversation-outline-trigger')
+    assert.ok(changes && outline && changes.nextElementSibling === outline && header.querySelector('.helmx-tab-count-btn'))
+    assert.ok(changes.querySelector('.pane-action-label') && outline.querySelector('.pane-action-label'))
+    assert.ok(header.querySelector('.conv-workbench-btn') && !header.querySelector('.conv-right-stage-restore-btn'))
+    await actClick(outline)
+    assert.equal(outline.getAttribute('aria-expanded'), 'true')
+    await actClick(outline)
+    await actClick(changes)
+    assert.equal(changes.getAttribute('aria-expanded'), 'true')
+    await actKey(document, 'Escape')
+    await waitForCondition(() => changes.getAttribute('aria-expanded') === 'false')
+    await flushMacrotask(0)
+    await openMenuAndClick(header.querySelector('.pane-more-menu button'), 'Restore workbench', { scope: document })
+    assert.ok(store.getRightOpen())
+  })
+
+  test('ConversationPaneActions keeps Related, workbench and [N] without an outline, and leads the more menu with New topic', async () => {
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeMobileStore({ conversations: [conv] })
     let workbenchCount = 0
@@ -179,7 +222,7 @@ describe('mobile-workspace-tabs', () => {
         <div className="pane-topbar conversation-topbar">
           <ConversationPaneActions
             conversation={conv} isCompacting={false} compactPending={false} actionPending={null}
-            archived={false} canManageArchive showOutline={false} timelineHasItems={false}
+            archived={false} canManageArchive timelineHasItems={false}
             outline={{ open: false, onOpenChange: () => {}, nodes: [], activeNodeKey: undefined, source: undefined, paged: false, onSelectTarget: () => {}, scrollRequest: null, onActiveAnchorChange: () => {}, close: () => {} }}
             workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen}
@@ -195,6 +238,7 @@ describe('mobile-workspace-tabs', () => {
     // toggle stays reachable even with no panel and no artifact (it is the mobile entry to the right stage).
     assert.ok(host.querySelector('.pane-actions .conv-new-topic-btn') === null && host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
     assert.ok(host.querySelector('.pane-actions .helmx-tab-count-btn') !== null)
+    assert.ok(host.querySelector('.pane-actions > button[aria-label*="Related" i]') && !host.querySelector('.conversation-outline-trigger'))
     const workbenchBtn = host.querySelector<HTMLButtonElement>('.pane-actions button[aria-label="Workbench"]')!
     assert.ok(workbenchBtn !== null && workbenchBtn.getAttribute('data-badge-tone') === null && workbenchBtn.querySelector('.badge') === null)
     await actClick(workbenchBtn)

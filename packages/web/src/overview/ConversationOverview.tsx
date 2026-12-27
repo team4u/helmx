@@ -1,4 +1,4 @@
-import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
+import { ConversationCard, ConversationLiveSummary } from './ConversationCard.js'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
@@ -10,7 +10,7 @@ import {
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
   VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger,
-  type StatusLightTone, type TriageCardTone,
+  type StatusLightTone,
 } from '@helmx/ui'
 import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
 import { conversationScopeKey } from './conversation-groups.js'
@@ -83,9 +83,6 @@ interface OverviewCardCtx {
   onToggleSelect: (id: number, shiftKey?: boolean) => void
   onToggleExpanded: (rootId: number) => void
 }
-
-const cardToneOf = (bucket: OverviewCardBucket): TriageCardTone =>
-  bucket === 'needs_attention' ? 'attention' : bucket === 'running' ? 'running' : 'default'
 
 function OverviewLiveDurationReadout({
   waitingSince, runningSince, priorRunDurationMs, leadingSeparator, trailingSeparator,
@@ -220,7 +217,7 @@ const OverviewCardView = memo(function OverviewCardView({
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
   const trailingSummary = needsAttention ? null : workLabel && card.bucket !== 'running' ? workLabel : isVisibleRun(card.root) ? (
-    <ConversationActivityLine conversationId={card.root.id} status="working" className="overview-card-sub-summary" />
+    <ConversationLiveSummary conversationId={card.root.id} />
   ) : card.summaryText ? <span className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
     <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
@@ -258,32 +255,21 @@ const OverviewCardView = memo(function OverviewCardView({
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
 
   return (
-    <TriageCard
-      className={`overview-card overview-card-${card.bucket}`}
-      tone={cardToneOf(card.bucket)}
-      quiet={collapseByDefault}
+    <ConversationCard conversationId={card.root.id} bucket={card.bucket}
       selected={selected}
       data-batch={batchMode || undefined}
       onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary()}
       onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
-      headClassName="overview-card-head"
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect} /> : undefined}
-      triggerClassName="overview-card-open"
       triggerProps={{ tabIndex, title: buttonLabel, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
-      leading={<span className="overview-card-id mono tabular-nums">#{card.root.id}</span>}
       title={titleText}
-      titleClassName="overview-card-title"
       headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
-      statusSlotClassName="overview-card-status-slot"
       status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
-      actionsClassName="overview-card-actions"
       actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}
-      attentionClassName="overview-card-attention"
       attentionId={needsAttention ? attentionId : undefined}
       attentionProps={needsAttention && errorText ? { title: errorText } : undefined}
       attention={needsAttention ? <>{!card.hasWaiting && !card.hasError && (workLabel ?? t('status.needsAttention'))}{card.hasWaiting && t('shell.overview.waitingForYou')}{card.hasError && card.hasWaiting && ' · '}{card.hasError && t('shell.overview.hasError')}{errorText && ` · ${errorText}`}</> : undefined}
-      subtitleClassName="overview-card-sub"
       subtitle={
         hasSubtitle ? (
           <>
@@ -295,7 +281,6 @@ const OverviewCardView = memo(function OverviewCardView({
           </>
         ) : undefined
       }
-      contextClassName="overview-card-context"
       context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={() => ctx.onSelectProject(projectKey)} /> : undefined}
       {...contextMenu.triggerProps}
     >
@@ -358,7 +343,7 @@ const OverviewCardView = memo(function OverviewCardView({
           )}
         </div>
       )}
-    </TriageCard>
+    </ConversationCard>
   )
 })
 

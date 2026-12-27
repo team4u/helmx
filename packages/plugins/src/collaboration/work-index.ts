@@ -184,12 +184,14 @@ export function createWorkIndex(
       next,
       ...(task.wake?.issue && !task.wake.queued ? { notification: { id: keyOf(task.wake.key), reason: task.wake.reason, error: task.wake.issue.error } }
         : report?.delivery === 'pending' && report.error && { notification: { id: report.reportId, reason: 'report' as const, error: report.error } }),
-      ...pickDefinedFields(task, 'local', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
+      ...pickDefinedFields(task, 'local', 'sourceEntryId', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
       ...responsible,
       summary: compactOneLine(host.redact(detail), 220) ?? title,
       updatedAt: Math.max(task.updatedAt, report?.createdAt ?? 0),
       ...(report && { reportId: report.reportId, delivery: report.delivery }),
       ...(ask && { ask }),
+      ...(task.completion?.revision === revision && { completionSeq: task.completion.seq }),
+      ...(active(task) && !task.turnEnded && (!task.wake || task.wake.reason === 'amend') && !task.waiting && task.submissionId && { submissionId: task.submissionId }),
       ...(executions.length && { runIds: executions.map(e => e.id) }),
     }
   }

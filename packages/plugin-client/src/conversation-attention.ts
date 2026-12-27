@@ -1,3 +1,4 @@
+import type { ConversationTracking } from '@helmx/protocol/browser'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { NOOP_UNSUBSCRIBE, UNDEFINED_SNAPSHOT } from './internal/hooks.js'
 
@@ -7,7 +8,7 @@ export interface ConversationAttention {
   readonly hasWaiting: boolean
   readonly hasError: boolean
   readonly hasUnread: boolean
-  readonly following: boolean
+  readonly tracking?: ConversationTracking
   /** Ordered by urgency, then recency. No message content is retained. */
   readonly targets: readonly {
     readonly conversationId: number

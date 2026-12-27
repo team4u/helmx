@@ -65,7 +65,7 @@ export function useSharedQuery<T>(action: string, input: object, revision: Query
       const args = JSON.parse(body)
       const first = await callAction(action, args, { intent: 'query' })
       if (id || (action !== 'dispatches' && action !== 'work')) return first
-      // Anchors and map relations span pages. Discard overlaps and stop walking superseded reads.
+      // Anchors and related work span pages. Discard overlaps and stop walking superseded reads.
       type Row = DispatchList['dispatches'][number] | WorkView
       const all = new Map<string, Row>()
       const unavailable = new Set<string>()
@@ -84,7 +84,7 @@ export function useSharedQuery<T>(action: string, input: object, revision: Query
     }
     void load().then(
       data => finish({ ready: true, data }),
-      error => finish({ error: formatErrorMessage(error) }),
+      error => finish({ ...pending, error: formatErrorMessage(error) }),
     )
   }, [host, callAction, key, action, body, id, revision])
   useEffect(() => refresh(), [refresh])
