@@ -5,7 +5,7 @@ import {
   type InputOrigin, type TimelineRendererProps, type ToolResultTruncation,
 } from '@helmx/protocol/browser'
 import { isQuiet } from '../lib/quiet-turn.js'
-import { filterRewoundEntries, readPositiveTs } from './timeline-entries.js'
+import { filterRewoundEntries, parseProcessRange, readPositiveTs } from './timeline-entries.js'
 import { extractUserMessageText, inputItem, parseHelmxInputData } from './timeline-input.js'
 import { parseAssistantModelIdentity, type AssistantModelIdentity } from './timeline-model-identity.js'
 import {
@@ -42,6 +42,7 @@ export interface ThinkingTrace {
   responseDurationMs?: number
 }
 export interface TurnFailureAttempt {
+  readonly entryId?: number
   readonly key: string
   readonly taskId?: number
   readonly message?: string
@@ -60,9 +61,21 @@ export interface AssistantResponse {
   readonly stopReason?: string
   readonly taskId?: number
 }
+export interface ProcessRange {
+  kind: 'range'
+  key: string
+  fromEntryId: number
+  throughEntryId: number
+  toolCount: number
+  thinkingCount: number
+  startedAt?: number
+  endedAt?: number
+  toolViews?: readonly QualifiedToolView[]
+}
 export type AssistantSegment =
-  | { kind: 'text'; key: string; text: string; response: AssistantResponse }
-  | { kind: 'thinking'; key: string; thinking: ThinkingTrace }
+  | ProcessRange
+  | { kind: 'text'; key: string; text: string; response: AssistantResponse; entryId?: number }
+  | { kind: 'thinking'; key: string; thinking: ThinkingTrace; entryId?: number }
   | { kind: 'tool'; key: string; tool: ToolTrace }
   | TurnFailureSegment
 export interface AssistantTurn {
@@ -193,6 +206,12 @@ export function buildSettledTimelinePrefix(
     }
     if (quietTools && entry.kind === 'pi.tool-result') continue
     quietTools = false
+    if (entry.kind === 'helmx.process') {
+      const range = parseProcessRange(entry, options.toolViews)
+      turn ??= new HistoryTurn(lookupToolView)
+      turn.process(range)
+      continue
+    }
     const renderer = matchSortedTimelineRenderer(entry, sortedRenderers)
     if (!renderer && entry.kind === 'pi.user') {
       const text = extractUserMessageText(entry)

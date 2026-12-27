@@ -250,6 +250,10 @@ test('卡片校验失败仅返回诊断，成功后从原会话与分叉历史�
     const summary = preview.model?.[0] as { content: { arguments: { actionId: string; _truncated?: boolean } }[] }
     assert.equal(summary.content[0]!.arguments.actionId, 'builtin:openui.present')
     assert.equal(summary.content[0]!.arguments._truncated, true)
+    const dialogue = await conversations.getConversationDetail(id, { view: 'dialogue', turns: 1 })
+    assert.equal(dialogue.entries.filter(e => e.kind === 'pi.tool-result').length, 2)
+    assert.equal(dialogue.entries.filter(e => e.kind === 'helmx.process').length, 1)
+    assert.equal((dialogue.entries.find(e => e.id === preview.id)?.model?.[0] as typeof summary).content[0]!.arguments.actionId, 'builtin:openui.present')
     const original = await conversations.getConversationEntry(id, preview.id)
     const message = original.model?.[0] as { content: { arguments: unknown }[] }
     assert.deepEqual(message.content[0]!.arguments, { actionId: 'builtin:openui.present', input: ui })

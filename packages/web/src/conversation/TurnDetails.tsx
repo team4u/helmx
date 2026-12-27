@@ -1,21 +1,25 @@
 import { useRef, type ReactNode } from 'react'
 import { HelmxIcon, TimelineDetailGroup, useIsomorphicLayoutEffect, type OpenTimelineDetail } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { ProcessPageAction } from './ProcessPageAction.js'
+import { useProcessPages, type ProcessPages } from './use-process-pages.js'
 import { MarkdownView } from './MarkdownView.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import { hasToolTiming, toolLinePresentation } from './tool-line.js'
 import { resolveTurnDetail, type AssistantTurnPresentation, type TurnBlock } from './turn-presentation.js'
 
-export function TurnDetails({ presentation, conversationId, renderNote, children }: {
+export function TurnDetails({ presentation, conversationId, processEntryId, renderNote, children }: {
   presentation: AssistantTurnPresentation
   conversationId: number
+  processEntryId?: number
   renderNote: (note: Extract<TurnBlock, { kind: 'text' }>) => ReactNode
-  children: (open: OpenTimelineDetail) => ReactNode
+  children: (open: OpenTimelineDetail, pages: ProcessPages) => ReactNode
 }) {
   const { t, locale } = useWebLocale()
+  const pages = useProcessPages(conversationId, presentation.process, processEntryId)
   return <TimelineDetailGroup.Source resolve={(key, close, navigate) => {
-    const detail = resolveTurnDetail(presentation, key)
+    const detail = resolveTurnDetail({ ...presentation, process: pages.records }, key)
     if (!detail) return
     const { record, index, steps } = detail
     if (record.kind === 'text') return { title: t('conv.exec.note'), children: renderNote(record) }
@@ -34,11 +38,15 @@ export function TurnDetails({ presentation, conversationId, renderNote, children
         previousLabel: t('conv.exec.prevStep'), nextLabel: t('conv.exec.nextStep'),
         onChange: next => navigate(steps[next]!.key),
       } : undefined,
-      children: record.kind === 'thinking'
-        ? <ThinkingBody key={key} text={record.thinking.text} conversationId={conversationId} active={running} />
-        : <div key={key} className="trace-expanded-body"><ToolExpandedBody tool={record.tool} conversationId={conversationId} onClose={close} /></div>,
+      children: <>
+        {pages.older && index === 0 && <ProcessPageAction pages={pages} request={pages.older.request} />}
+        {record.kind === 'thinking'
+          ? <ThinkingBody key={key} text={record.thinking.text} conversationId={conversationId} active={running} />
+          : <div key={key} className="trace-expanded-body"><ToolExpandedBody tool={record.tool} conversationId={conversationId} onClose={close} /></div>}
+        {pages.newer && steps && index === steps.length - 1 && <ProcessPageAction pages={pages} request={pages.newer.request} />}
+      </>,
     }
-  }}>{children}</TimelineDetailGroup.Source>
+  }}>{open => children(open, pages)}</TimelineDetailGroup.Source>
 }
 
 function ThinkingBody({ text, active, conversationId }: { text: string; active: boolean; conversationId?: number }) {

@@ -64,18 +64,17 @@ export function ConversationPaneActions({
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
   const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
   const workbenchLabel = workbenchPanels === '' ? t('common.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
-  const showOutlineEntry = showOutline && timelineHasItems
+  const showOutlineEntry = showOutline && (timelineHasItems || outline.paged)
 
   return (
     <div className="pane-actions">
       {showOutlineEntry ? (
         <ConversationOutlinePopover
-          open={outline.open} onOpenChange={outline.onOpenChange} hasItems={timelineHasItems}
+          open={outline.open} onOpenChange={outline.onOpenChange} hasItems={showOutlineEntry}
           panel={isSplit ? 'split' : 'primary'} nodes={outline.nodes}
           activeNodeKey={outline.activeNodeKey} totalRunMs={conversation.runDurationMs} liveTiming={conversation}
           summaryTurnCount={conversation.completionSeq > 0 ? conversation.completionSeq : undefined}
-          hasEarlierHistory={outline.hasEarlierHistory} loadingEarlierHistory={outline.loadingEarlierHistory}
-          onLoadEarlierHistory={outline.loadEarlierHistory} onSelectTarget={outline.onSelectTarget}
+          source={outline.source} onSelectTarget={outline.onSelectTarget}
         />
       ) : null}
       {onRestoreRightStage !== undefined ? (

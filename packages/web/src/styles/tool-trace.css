@@ -4,6 +4,9 @@
 .tool-call-details .code-block-pre { max-height: 220px; overflow: auto; }
 .trace-toolview { margin: 2px 0; }
 .trace-group-steps { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.trace-page-action { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; padding-inline: 4px; }
+.trace-page-action [role="alert"] { color: var(--err); overflow-wrap: anywhere; }
+.trace-process-target { background: var(--accent-bg); border-radius: var(--radius-xs); }
 .trace-process-group { container-type: inline-size; }
 .trace-process-limited {
   /* Keep positioned descendants, including screen reader labels, inside the scrollport. */

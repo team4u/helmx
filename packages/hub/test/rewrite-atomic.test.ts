@@ -160,9 +160,17 @@ test('小分页投影、FTS 索引重建与新回合失败缓存失效', async (
   await runTurn(env, conv.id, 'ftsq1 one')
   await runTurn(env, conv.id, 'ftsq2 old')
   const secondId = await findInputId(conv.id, 'ftsq2 old')
+  const latest = await env.kernel.conversations.getConversationDetail(conv.id, { view: 'outline', turns: 1 })
+  assert.equal(latest.outline![0]!.entryId, secondId)
   await env.kernel.conversations.submitInput(conv.id, 'ftsq3 new', { replaceFromEntryId: secondId })
   await env.kernel.conversations.waitForIdle(conv.id)
   await runTurn(env, conv.id, 'ftsq4 cont')
+  const updated = await env.kernel.conversations.getConversationDetail(conv.id, { view: 'outline' })
+  assert.deepEqual(updated.outline?.map(row => row.question), ['ftsq1 one', 'ftsq3 new', 'ftsq4 cont'])
+  for (const view of ['outline', 'dialogue', 'process'] as const) {
+    await assert.rejects(env.kernel.conversations.getConversationDetail(conv.id, view === 'process'
+      ? { view, fromEntryId: secondId, throughEntryId: secondId } : { view, aroundEntryId: secondId }), isHelmxErr('not_found', 404))
+  }
 
   const seenBlobs: string[] = []
   let pages = 0

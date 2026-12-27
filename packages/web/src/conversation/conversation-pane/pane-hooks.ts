@@ -1,12 +1,12 @@
 /** Consolidated hooks for ConversationPane: actions, outline, and timeline normalization. */
 import { matchesUiScope } from '../../lib/types.js'
 import { isQuiet } from '../../lib/quiet-turn.js'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
 import {
-  useConversationLive, useConversationSummary, useGroupedUi, useHelmxExternalStore, useStoreActions,
+  useConversationLive, useConversationSummary, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useStoreActions,
 } from '../../lib/store-context.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
@@ -15,11 +15,13 @@ import { isConversationTailTrimmed } from '../entry-window-model.js'
 import type { TimelineView } from '../use-timeline-view.js'
 import type { OutlineScrollRequest } from '../ConversationTimeline.js'
 import {
-  buildConversationOutline, resolveOutlineNodeKey, type OutlineAnchor, type OutlineNode,
+  buildConversationOutline, indexOutlineTurns, type OutlineAnchor, type OutlineNode,
 } from '../outline-model.js'
 import {
-  buildSettledTimelinePrefix, projectTimeline, type TimelineItem,
+  buildSettledTimelinePrefix, buildTimelineItems, projectTimeline, type TimelineItem,
 } from '../timeline-model.js'
+import { entryAnchorId, isSafePositiveInt } from '../timeline-entries.js'
+import type { OutlineSource } from '../use-outline-browser.js'
 import { useExternalTurnTraces } from '../use-external-turn-traces.js'
 
 // ── Actions ───────────────────────────────────────────────────────────────────
@@ -103,36 +105,59 @@ export function useConversationPaneOutline(
   conversationId: number, view: TimelineView, hasEarlier: boolean, conversationStatus: string | undefined,
 ) {
   const { visibleItems: timelineItems, presentationFor } = view
-  const hasEarlierHistory = hasEarlier && !view.isForkFolded
-  const { loadEarlierEntries } = useStoreActions()
+  const { loadConversationAroundEntry, pushNotice } = useStoreActions()
   const { t, locale } = useWebLocale()
+  const { timelineRenderers, toolViews } = useGroupedUi()
   const [open, setOpen] = useState(false)
   const [scrollRequest, setScrollRequest] = useState<OutlineScrollRequest | null>(null)
-  const [activeAnchor, setActiveAnchor] = useState<OutlineAnchor | undefined>(undefined)
-  const [loadingEarlierHistory, setLoadingEarlierHistory] = useState(false)
+  const [activeAnchor, setActiveAnchor] = useState<OutlineAnchor>()
   const tickRef = useRef(0)
+  const jump = useRef<AbortController | undefined>(undefined)
+  const detail = useHelmxSelector(state => state.live.conversationDetails[conversationId])
+  const entries = detail?.entries ?? EMPTY_ENTRIES
+  const paged = !view.isForkFolded && (hasEarlier || view.tailTrimmed || !!detail?.newerCursor)
+  const options = useMemo(() => ({ locale, presentationFor, latestAssistantTurnFailed: !view.tailTrimmed && conversationStatus === 'error' }),
+    [locale, presentationFor, view.tailTrimmed, conversationStatus])
+  const index = useMemo(() => open ? indexOutlineTurns(timelineItems, entries, options, t) : undefined,
+    [open, timelineItems, entries, options, t])
+  const activeTurn = activeAnchor && (index?.owner.get(activeAnchor.entryId) ?? activeAnchor.entryId)
+  const nodes = index?.roots ?? EMPTY_OUTLINE_NODES
+  const activeNodeKey = activeTurn && nodes.find(node => node.entryId === activeTurn)?.key
+  const source = useMemo<OutlineSource | undefined>(() => index && ({
+    id: conversationId, paged,
+    sparse: !view.isForkFolded && index.sparse, active: activeAnchor, activeTurn,
+    cached: entryId => {
+      const turn = index.turns.get(entryId)
+      return turn && buildConversationOutline(turn, options, t)
+    },
+    project: detail => buildConversationOutline(buildTimelineItems(detail.entries, {
+      timelineRenderers, toolViews: toolViews.filter(view => matchesUiScope(detail, view.spec.scope)), quiet: isQuiet(detail),
+    }), { locale }, t),
+    search: () => buildConversationOutline(timelineItems, options, t),
+  }), [index, conversationId, view.isForkFolded, paged, activeAnchor, activeTurn, options, t, timelineRenderers, toolViews, locale, timelineItems])
 
-  const nodes = useMemo(
-    () => (open ? buildConversationOutline(timelineItems, { locale, presentationFor, latestAssistantTurnFailed: !view.tailTrimmed && conversationStatus === 'error' }, t) : EMPTY_OUTLINE_NODES),
-    [open, timelineItems, presentationFor, view.tailTrimmed, conversationStatus, t, locale],
-  )
-  const activeNodeKey = useMemo(() => (!open || activeAnchor === undefined ? undefined : resolveOutlineNodeKey(nodes, activeAnchor)), [open, nodes, activeAnchor])
-
-  const onSelectTarget = useCallback((target: OutlineAnchor): void => {
-    setScrollRequest({ ...target, tick: ++tickRef.current })
-  }, [])
-
-  const loadEarlierHistory = useStableCallback((): void => {
-    if (loadingEarlierHistory || !hasEarlierHistory) return
-    setLoadingEarlierHistory(true)
-    void loadEarlierEntries(conversationId).finally(() => setLoadingEarlierHistory(false))
+  useEffect(() => () => jump.current?.abort(), [conversationId])
+  const onSelectTarget = useStableCallback((target: OutlineAnchor): void => {
+    jump.current?.abort()
+    const entryId = Number(target.entryId)
+    const move = () => setScrollRequest({ ...target, tick: ++tickRef.current })
+    if (!isSafePositiveInt(entryId) || entryAnchorId(view.items, entryId) || entries.some(entry => entry.id === entryId)) return move()
+    const { signal } = jump.current = new AbortController()
+    void loadConversationAroundEntry(conversationId, entryId, { signal }).then(result => {
+      if (signal.aborted) return
+      if (result === 'ready') move()
+      else pushNotice({ type: 'notification', level: 'error', title: t(result === 'missing' ? 'shell.nav.searchEntryGone' : 'shell.history.entryLoadFailed') })
+    })
   })
-
-  const close = useStableCallback((): void => { setOpen(false); setScrollRequest(null); setActiveAnchor(undefined) })
-
+  const close = useStableCallback((): void => {
+    jump.current?.abort()
+    setOpen(false)
+    setScrollRequest(null)
+    setActiveAnchor(undefined)
+  })
   return {
-    open, onOpenChange: (next: boolean) => { if (!next) setActiveAnchor(undefined); setOpen(next) }, nodes, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor,
-    hasEarlierHistory, loadingEarlierHistory, loadEarlierHistory, onSelectTarget, close,
+    open, onOpenChange: (next: boolean) => { if (!next) setActiveAnchor(undefined); setOpen(next) }, nodes, source,
+    paged, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor, onSelectTarget, close,
   }
 }
 

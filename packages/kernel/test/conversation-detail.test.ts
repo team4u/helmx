@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { Conversation } from '@earendil-works/pi-durable'
-import { HelmxError, MAX_CONVERSATION_DETAIL_TURNS, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, MAX_CONVERSATION_DETAIL_TURNS, type ConversationSummary, type PluginUiContribution } from '@helmx/protocol'
 import { COMPACT_DETAIL_MAX_BYTES, FULL_DETAIL_MAX_BYTES, ConversationDetailService } from '../src/runtime/conversation-detail.js'
 import { classifyDescendingEntry, TURN_HARD_ENTRY_CAP, TURN_SOFT_ENTRY_BUDGET, TurnBoundaryTracker } from '../src/runtime/conversation-pagination.js'
 import { assertRejectsCode, deferred, makeConversationSummary } from './helpers.js'
@@ -31,6 +31,8 @@ function makeService(state: HostState, opts: { useScheduleHost?: boolean; missin
   const fauxConv = { entries: async (_o: unknown, limit: number) => ({ items: state.entries.slice(0, limit) }) }
   return new ConversationDetailService({
     harness: { conversation: async () => opts.missingConversation ? undefined : fauxConv as unknown as Conversation },
+    storage: { submission: async () => undefined, submissionByRequest: async () => undefined },
+    listUi: () => [],
     store: { rebuildFts: async () => assert.fail('unexpected rebuild') },
     stash: { redact: text => text },
     getConversation: () => state.summary,
@@ -47,34 +49,40 @@ function makeService(state: HostState, opts: { useScheduleHost?: boolean; missin
   })
 }
 
-function makeTurnService(allAsc: FauxEntry[], id = 15) {
-  const allDesc = [...allAsc].sort((a, b) => b.id - a.id)
+function makeTurnService(allAsc: FauxEntry[], id = 15, ui: PluginUiContribution[] = []) {
+  const reads = { indexed: 0, loaded: 0 }
+  const redact = { text: (value: string) => value }
   const scanLog: Array<{ limit: number; after?: number }> = []
-  const summary = summaryOf(id, true, { lastEntryId: allDesc[0]?.id ?? 0 })
+  const summary = summaryOf(id, true, { lastEntryId: allAsc.at(-1)?.id ?? 0 })
   let collectCalls = 0
   const fauxConv = {
     entries: async (query: { minEntryId?: number; maxEntryId?: number; order?: string }, limit: number, cursor?: { after?: number }) => {
       if (query.minEntryId !== undefined && query.maxEntryId !== undefined) {
-        const hit = allDesc.find((e) => e.id === query.minEntryId)
+        reads.loaded++
+        const hit = allAsc.find((e) => e.id === query.minEntryId)
         return { items: hit ? [hit] : [] }
       }
       if (query.order === 'ascending' && !cursor) collectCalls++
       else scanLog.push({ limit, after: cursor?.after })
       const ascending = query.order === 'ascending'
-      const ordered = ascending ? allAsc : allDesc
+      const bounded = allAsc.filter(e => e.id >= (query.minEntryId ?? 1) && e.id <= (query.maxEntryId ?? Infinity))
+      const ordered = ascending ? bounded : bounded.reverse()
       const filtered = cursor?.after !== undefined ? ordered.filter((e) => ascending ? e.id > cursor.after! : e.id < cursor.after!) : ordered
       const slice = filtered.slice(0, limit)
+      reads.indexed += slice.length
       const last = slice.at(-1)
       return { items: slice, ...(slice.length < filtered.length && last ? { next: { after: last.id, order: ascending ? 'ascending' : 'descending' } } : {}) }
     },
   }
   const service = new ConversationDetailService({
     harness: { conversation: async () => fauxConv as unknown as Conversation },
+    storage: { submission: async () => undefined, submissionByRequest: async () => undefined },
+    listUi: () => ui,
     store: { rebuildFts: async () => assert.fail('unexpected rebuild') },
-    stash: { redact: text => text },
+    stash: { redact: text => redact.text(text) },
     getConversation: () => summary,
   })
-  return { service, scanLog, summary, get collectCalls() { return collectCalls } }
+  return { service, scanLog, summary, reads, redact, get collectCalls() { return collectCalls } }
 }
 
 test('async decoupling: suspended/failed/scheduled contextUsage and 404 missing conversation', async () => {
@@ -276,4 +284,172 @@ test('history windows seek directly around a visible entry and continue in eithe
   await assertRejectsCode(() => service.getConversationDetail(15, { aroundEntryId: 86 }), 'not_found', 404)
   const rewound = makeTurnService([inputE(1, 'start'), asstE(2, 'hidden'), rewindE(3, 2, 2)])
   await assertRejectsCode(() => rewound.service.getConversationDetail(15, { aroundEntryId: 2 }), 'not_found', 404)
+})
+
+const toolRound = (id: number, name = 'bash', args: unknown = { command: 'large-private-input' }, details?: unknown): FauxEntry[] => [
+  { id, kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: id * 10, stopReason: 'toolUse', content: [
+    { type: 'text', text: `narration ${id}` }, { type: 'thinking', thinking: 'deep thought', thinkingSignature: 'signature' },
+    { type: 'toolCall', name, id: 'call', arguments: args },
+  ] }] },
+  { id: id + 1, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: name, toolCallId: 'call', timestamp: id * 10 + 5,
+    content: 'large-private-result', ...(details ? { details } : {}) }] },
+]
+
+test('dialogue seeks a sparse tail, pages both ways and only indexes the delta after new entries', async () => {
+  const history: FauxEntry[] = []
+  const { service, reads, summary } = makeTurnService(history)
+  const latest = () => service.getConversationDetail(15, { view: 'dialogue', turns: 2 })
+  assert.deepEqual((await latest()).entries, [])
+  for (let i = 1; i < 8001; i += 4) history.push(inputE(i, `question ${i}`), ...toolRound(i + 1), asstE(i + 3, `answer ${i}`))
+  summary.lastEntryId = 8000
+  const tail = await latest()
+  assert.deepEqual(tail.entries.map(e => e.id), [7993, 7994, 7996, 7997, 7998, 8000])
+  assert.ok(reads.indexed <= 64 && reads.loaded === 4)
+  const cold = reads.indexed
+  const older = await service.getConversationDetail(15, { view: 'dialogue', turns: 2, cursor: tail.nextCursor })
+  assert.deepEqual(older.entries.map(e => e.id), [7985, 7986, 7988, 7989, 7990, 7992])
+  const newer = await service.getConversationDetail(15, { view: 'dialogue', turns: 2, cursor: older.newerCursor })
+  assert.deepEqual(newer.entries, tail.entries)
+  assert.equal(reads.indexed, cold)
+  const outline = await service.getConversationDetail(15, { view: 'outline', turns: 2 })
+  assert.deepEqual(outline.outline?.map(row => row.turnIndex), [1999, 2000])
+  assert.equal(reads.indexed, 8000)
+  const earlier = await service.getConversationDetail(15, { view: 'outline', turns: 2, cursor: outline.nextCursor })
+  assert.deepEqual(earlier.outline?.map(row => row.turnIndex), [1997, 1998])
+  const lookup = await service.getConversationDetail(15, { view: 'dialogue', turns: 1, aroundEntryId: 3 })
+  assert.deepEqual(lookup.entries.map(e => e.id), [1, 2, 4])
+  assert.equal(lookup.nextCursor, undefined)
+  history.push(inputE(8002, 'new'), asstE(8003, 'final'))
+  summary.lastEntryId = 8003
+  assert.deepEqual((await latest()).entries.map(e => e.id), [7997, 7998, 8000, 8002, 8003])
+  assert.equal(reads.indexed, 8002)
+})
+
+test('long tool runs neither displace prose nor transfer tool payloads, process pages preserve pairs and scope', async () => {
+  const body = '字'.repeat(24_000)
+  const history = [inputE(1, body), ...Array.from({ length: 600 }, (_, i) => toolRound(2 * i + 2)).flat(), asstE(1202, body)]
+  const { service, reads } = makeTurnService(history)
+  const page = await service.getConversationDetail(15, { view: 'dialogue', turns: 1, aroundEntryId: 451 })
+  assert.deepEqual(page.entries.map(e => e.kind), ['helmx.input', 'helmx.process', 'pi.assistant'])
+  assert.deepEqual(page.entries[1], { id: 2, readingTurnId: 1, kind: 'helmx.process', data: {
+    throughEntryId: 1201, toolCount: 600, thinkingCount: 600, startedAt: 20, endedAt: 12005,
+  } })
+  assert.equal((page.entries[0]!.data as { text: string }).text, body)
+  assert.deepEqual(page.entries[2]!.model, history.at(-1)!.model)
+  assert.doesNotMatch(JSON.stringify(page), /large-private|thought|narration/)
+  assert.equal(reads.loaded, 2)
+  const range = { view: 'process', fromEntryId: 2, throughEntryId: 1201, limit: 3 } as const
+  const tail = await service.getConversationDetail(15, range)
+  assert.deepEqual(tail.entries.map(e => e.id), [1200, 1201])
+  assert.equal(tail.newerCursor, undefined)
+  const middle = await service.getConversationDetail(15, { ...range, aroundEntryId: 451 })
+  assert.deepEqual(middle.entries.map(e => e.id), [450, 451])
+  assert.match(JSON.stringify(middle), /large-private-result/)
+  assert.doesNotMatch(JSON.stringify(middle), /signature/)
+  for (const [cursor, expected] of [[middle.nextCursor, [448, 449]], [middle.newerCursor, [452, 453]]] as const) {
+    const page = await service.getConversationDetail(15, { ...range, cursor })
+    assert.deepEqual(page.entries.map(e => e.id), expected)
+  }
+  assert.equal(reads.indexed, history.length)
+  await assertRejectsCode(() => service.getConversationDetail(15, { ...range, aroundEntryId: 1 }), 'validation_error', 400)
+  await assertRejectsCode(() => service.getConversationDetail(15, { ...range, cursor: middle.nextCursor, fromEntryId: 900 }), 'validation_error', 400)
+})
+
+test('outline searches redacted narration and full replies, skipping quiet and hidden records while retaining reset and failure', async () => {
+  const report = { id: 5, kind: 'helmx.input', data: { origin: 'agent', text: 'handoff', meta: { renderer: 'test:report' } } }
+  const history = [inputE(1, 'first'), ...toolRound(2), asstE(4, 'initial reply'), report, { id: 6, kind: 'pi.compaction' },
+    asstE(7, '第一句。第二句\n## Internal SECRET'), { id: 8, kind: 'pi.reset' }, inputE(9, 'second'),
+    { id: 10, kind: 'helmx.turn_failure', data: { reason: 'interrupted' } }, sysE(11), inputE(12, 'hidden'), rewindE(13, 12, 12),
+    { id: 14, kind: 'helmx.input', data: { text: 'scheduled', origin: 'trigger' } },
+    { id: 15, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'SECRET' }, { type: 'text', text: 'Done! Next.' }] }] },
+  ]
+  const { service, redact } = makeTurnService(history)
+  const outline = await service.getConversationDetail(15, { view: 'outline' })
+  assert.deepEqual(outline.entries, [])
+  assert.deepEqual(outline.outline?.map(row => [row.entryId, row.answerEntryId, row.answer, row.hasChildren, row.origin]), [
+    [1, 7, '第一句。', true, 'human'], [9, undefined, undefined, true, 'human'], [14, 15, 'Done!', true, 'trigger'],
+  ])
+  redact.text = text => text.replaceAll('SECRET', '[redacted]')
+  for (const q of ['SECRET', 'hidden', 'large-private-result']) assert.deepEqual((await service.getConversationDetail(15, { view: 'outline', q })).outline, [])
+  for (const [q, expected] of [['narration', 2], ['第二句', 7], ['handoff', 5]] as const) {
+    const match = await service.getConversationDetail(15, { view: 'outline', q })
+    assert.deepEqual(match.outline?.map(row => row.matchEntryId), [expected])
+  }
+  const around = await service.getConversationDetail(15, { view: 'dialogue', aroundEntryId: 3, turns: 1 })
+  assert.equal(around.latestResetEntryId, 8)
+  assert.deepEqual(around.entries.map(row => row.id), [1, 2, 4, 5, 6, 7])
+  assert.doesNotMatch(JSON.stringify(around), /SECRET/)
+  const mixed = await service.getConversationDetail(15, { view: 'dialogue', turns: 1 })
+  assert.deepEqual(mixed.entries.at(-1)?.process, { throughEntryId: 15, toolCount: 0, thinkingCount: 1 })
+  const trace = await service.getConversationDetail(15, { view: 'process', fromEntryId: 15, throughEntryId: 15 })
+  assert.match(JSON.stringify(trace), /redacted/)
+  for (const id of [11, 12]) {
+    await assertRejectsCode(() => service.getConversationDetail(15, { view: 'outline', aroundEntryId: id }), 'not_found')
+    await assertRejectsCode(() => service.getConversationDetail(15, { view: 'process', fromEntryId: id, throughEntryId: 15 }), 'not_found')
+  }
+})
+
+test('dialogue uses active declarations, retains action routing and file stats, drops hidden and unpromoted inputs', async () => {
+  const ui = [
+    { toolNames: ['choose'], actionId: 'choose', line: [{ source: 'meta', outcome: 'decision' }] },
+    { toolNames: ['publish'], actionId: 'publish', placement: 'after-answer' },
+    { toolNames: ['record'], placement: 'record' },
+  ].map(spec => ({ surface: 'tool.view', pluginId: 'test:demo', spec }))
+  const history = [inputE(1, 'edit'), ...toolRound(2, 'edit', { path: 'file', newText: 'private change' }, {
+    path: 'file', nodeId: 'node', replaced: true, diff: { addedLines: 2, removedLines: 1, rows: [{ text: 'private change' }] },
+  }), ...toolRound(4, 'run_action', { actionId: 'test:demo.choose' }, { decision: 'chosen' }),
+  ...toolRound(6, 'choose', { input: 'private unpromoted' }), ...toolRound(8, 'mcp__helmx__publish', { title: 'publish me' }),
+  ...toolRound(10, 'record', { label: 'recorded' }), asstE(12, 'result')]
+  const { service } = makeTurnService(history, 15, ui)
+  const visible = async () => (await service.getConversationDetail(15, { view: 'dialogue' })).entries
+  const entries = await visible()
+  assert.deepEqual(entries.map(entry => entry.id), [1, 2, 3, 4, 5, 8, 9, 10, 11, 12])
+  assert.equal(entries[1]!.process?.throughEntryId, 11)
+  assert.equal(entries[1]!.process?.toolCount, 2)
+  const json = JSON.stringify(entries)
+  for (const text of ['test:demo.choose', 'chosen', 'publish me', 'recorded', 'addedLines']) assert.ok(json.includes(text))
+  assert.doesNotMatch(json, /private change|private unpromoted|deep thought|narration/)
+  ui.length = 0
+  assert.deepEqual((await visible()).map(entry => entry.id), [1, 2, 3, 12])
+})
+
+test('byte limits keep the requested process anchor and stop dialogue at complete turn boundaries', async () => {
+  const large = 'x'.repeat(60_000)
+  const history = [inputE(1, 'one'), asstE(2, large.repeat(18)), inputE(3, 'two'), toolRound(4)[0]!,
+    ...Array.from({ length: 45 }, (_, i) => ({ id: 5 + i, kind: 'pi.tool-result', model: [{
+      role: 'toolResult', toolName: 'bash', toolCallId: `batch-${i}`, content: JSON.stringify({ value: large }),
+    }] })), asstE(50, large.repeat(18))]
+  const { service } = makeTurnService(history)
+  const tail = await service.getConversationDetail(15, { view: 'dialogue', turns: 2 })
+  assert.deepEqual(tail.entries.map(row => row.id), [3, 4, 50])
+  const older = await service.getConversationDetail(15, { view: 'dialogue', turns: 2, cursor: tail.nextCursor })
+  assert.deepEqual(older.entries.map(row => row.id), [1, 2])
+  const range = { view: 'process', fromEntryId: 4, throughEntryId: 49, limit: 50 } as const
+  const around = await service.getConversationDetail(15, { ...range, aroundEntryId: 47 })
+  assert.ok(around.entries.some(entry => entry.id === 47))
+  assert.ok(Buffer.byteLength(JSON.stringify(around)) <= FULL_DETAIL_MAX_BYTES)
+  const seen: number[] = []
+  let cursor: string | undefined
+  do {
+    const page = await service.getConversationDetail(15, { ...range, cursor })
+    assert.ok(page.entries.length && Buffer.byteLength(JSON.stringify(page)) <= FULL_DETAIL_MAX_BYTES)
+    seen.unshift(...page.entries.map(entry => entry.id))
+    cursor = page.nextCursor
+  } while (cursor)
+  assert.deepEqual(seen, history.slice(3, -1).map(row => row.id))
+})
+
+test('a concurrent rewind invalidates a page being materialized and the next read rebuilds visibility', async () => {
+  const history = [inputE(1, 'original'), asstE(2, 'old answer')]
+  const { service, summary, redact } = makeTurnService(history)
+  redact.text = text => {
+    if (text === 'old answer' && summary.lastEntryId === 2) {
+      history.push(inputE(3, 'new question'), rewindE(4, 1, 2), asstE(5, 'replacement'))
+      summary.lastEntryId = 5
+    }
+    return text
+  }
+  await assertRejectsCode(() => service.getConversationDetail(15, { view: 'dialogue' }), 'conversation_history_changed', 409)
+  const updated = await service.getConversationDetail(15, { view: 'outline' })
+  assert.deepEqual(updated.outline?.map(row => [row.entryId, row.answerEntryId]), [[3, 5]])
 })

@@ -1,17 +1,18 @@
 /** Conversation outline pure-function layer (zero React/DOM deps). */
-import type { HelmxLocale, ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
+import type { ConversationDetail, ConversationEntry, HelmxLocale, ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
 import { extractMarkdownFrontmatter, getOutlineHeadingParents } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
-import { parseHelmxInputData } from './timeline-input.js'
+import { inputItem, parseHelmxInputData } from './timeline-input.js'
 import type { AssistantTurn, DividerItem, HumanInputItem, PluginCardItem, TimelineItem, ToolTrace } from './timeline-model.js'
-import { timelineAnchorId } from './timeline-entries.js'
+import { resolveAssistantAnchorEntry, timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
 import { formatAskUserInlineSummary, parseAskUserToolMeta } from './tool-body-model.js'
 import { toolLinePresentation } from './tool-line.js'
 import { isProcessStep, presentAssistantTurn } from './turn-presentation.js'
 
 export interface OutlineHumanNode {
   kind: 'human'; key: string; entryId: string; turnIndex: number; label: string; fullText: string
+  answer?: OutlineAssistantNode; hasChildren?: boolean; hasExtras?: boolean; matchEntryId?: string
   origin: InputOrigin; createdAt?: number; queuedMode?: 'steer' | 'followUp'; attachmentCount: number
 }
 export type OutlineAssistantStatus = 'generating' | 'failed' | 'no-content'
@@ -96,8 +97,15 @@ export function buildMarkdownOutline(markdown: string): MarkdownOutlineHeadingNo
 
 // MarkdownView parses each block independently. Only the heading hierarchy spans blocks.
 function scanConversationHeadings(blocks: readonly { text: string }[]) {
-  const titles = blocks.flatMap(block => extractAstHeadings(block.text).filter(h => h.level <= 3).map(h => ({ ...h, block })))
-  return layoutHeadings(titles.map((h, headingIndex) => ({ ...h, headingIndex })))
+  const lines: string[] = []
+  const titles = blocks.flatMap(block => {
+    const offset = lines.length
+    for (const line of block.text.split('\n')) lines.push(line)
+    return extractAstHeadings(block.text).filter(h => h.level <= 3).map(h => ({ ...h, block, start: offset + h.line - 1 }))
+  })
+  return layoutHeadings(titles.map((h, headingIndex) => ({
+    ...h, headingIndex, searchText: lines.slice(headingIndex ? h.start : 0, titles[headingIndex + 1]?.start).join('\n'),
+  })))
 }
 
 export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], t: WebMessageTranslator): { label: string; searchText: string } {
@@ -161,13 +169,11 @@ function appendAssistantNodes(
         label: summarizeOutlineText(block.text, 0, tt), fullText: block.text, live: false,
       })
     } else {
-      const lines = block.text.split('\n')
-      titles.forEach((h, i) => {
-        const next = titles[i + 1]
+      titles.forEach(h => {
         out.push({
           kind: 'heading', key: `${key}:${h.headingIndex}`, entryId: anchorId, processBlock, ...parent,
           headingIndex: h.headingIndex, level: h.level, text: h.text,
-          searchText: lines.slice(i === 0 ? 0 : h.line - 1, next && next.line - 1).join('\n'),
+          searchText: h.searchText,
           parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : `${key}:${h.parentHeadingIndex}`,
         })
       })
@@ -190,6 +196,7 @@ function appendAssistantNodes(
       out.push({
         kind: 'heading', key: lastHeadingKey, entryId: anchorId, ...parent,
         headingIndex: h.headingIndex, level: h.level, text: h.text,
+        searchText: h.searchText,
         parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : headingKey(h.parentHeadingIndex),
       })
     }
@@ -197,6 +204,15 @@ function appendAssistantNodes(
   if (out.length === start) {
     const status: OutlineAssistantStatus = turn.live ? 'generating' : failed ? 'failed' : 'no-content'
     out.push(makeAssistantNode(turn, anchorId, tt(ASSISTANT_STATUS_KEY[status]), '', parentHumanKey, status))
+  }
+}
+
+function questionNode(h: HumanInputItem, turnIndex: number, t: WebMessageTranslator): OutlineHumanNode {
+  const attachmentCount = h.attachments?.length ?? 0
+  return {
+    kind: 'human', key: `outline:human:${h.key}`, entryId: timelineAnchorId(h), turnIndex,
+    label: summarizeOutlineText(h.text, attachmentCount, t, h.references), fullText: h.text, origin: h.origin,
+    createdAt: h.createdAt, queuedMode: h.queuedMode, attachmentCount,
   }
 }
 
@@ -212,15 +228,7 @@ export function buildConversationOutline(
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!
     if (item.kind === 'human') {
-      const h: HumanInputItem = item
-      const attachmentCount = h.attachments?.length ?? 0
-      const node: OutlineHumanNode = {
-        kind: 'human', key: `outline:human:${h.key}`, entryId: timelineAnchorId(h), turnIndex: ++humanTurnCount,
-        label: summarizeOutlineText(h.text, attachmentCount, t, h.references), fullText: h.text, origin: h.origin,
-        ...(h.createdAt !== undefined ? { createdAt: h.createdAt } : {}),
-        ...(h.queuedMode !== undefined ? { queuedMode: h.queuedMode } : {}),
-        attachmentCount,
-      }
+      const node = questionNode(item, ++humanTurnCount, t)
       lastHumanKey = node.key
       nodes.push(node)
     } else if (item.kind === 'assistant') {
@@ -265,7 +273,7 @@ export function outlineNodeMatchesQuery(node: OutlineNode, q: string): boolean {
 export function outlineModeNodes(nodes: ReadonlyArray<OutlineNode>, mode: OutlineFilterMode, searching: boolean): OutlineNode[] {
   if (mode === 'all') return [...nodes]
   return nodes.filter(node => {
-    if (node.kind === 'human') return node.origin === 'human'
+    if (node.kind === 'human') return node.origin === 'human' || (mode === 'dialogue' && node.hasChildren !== undefined)
     if (node.kind === 'divider') return true
     return mode === 'dialogue' && node.kind !== 'card' && (searching || !isProcessText(node))
   })
@@ -306,4 +314,89 @@ export function resolveOutlineNodeKey(nodes: ReadonlyArray<OutlineNode>, anchor:
     if (exact) return exact.key
   }
   return (turn.find(node => node.kind !== 'card' && !isProcessText(node)) ?? turn.find(node => node.kind === 'card'))?.key
+}
+
+export function outlinePageNode(row: NonNullable<ConversationDetail['outline']>[number], t: WebMessageTranslator): OutlineHumanNode {
+  const key = `outline:turn:${row.entryId}`
+  return {
+    kind: 'human', key, entryId: String(row.entryId), turnIndex: row.turnIndex, origin: row.origin,
+    label: summarizeOutlineText(row.question, 0, t), fullText: row.question, createdAt: row.createdAt,
+    attachmentCount: 0, hasChildren: row.hasChildren,
+    matchEntryId: row.matchEntryId === undefined ? undefined : String(row.matchEntryId),
+    answer: !row.answer || !row.answerEntryId ? undefined : {
+      kind: 'assistant', key: `${key}:answer`, entryId: String(row.answerEntryId), parentHumanKey: key,
+      label: row.answer, fullText: row.answer, live: false,
+    },
+  }
+}
+
+function firstSentence(markdown: string, t: WebMessageTranslator): string {
+  const line = summarizeOutlineText(markdown, 0, t)
+  return line.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0] ?? line
+}
+
+/** Index visible turns without parsing their Markdown trees or reading any hidden steps. */
+export function indexOutlineTurns(
+  items: readonly TimelineItem[], entries: readonly ConversationEntry[], options: BuildConversationOutlineOptions, t: WebMessageTranslator,
+) {
+  const roots: OutlineNode[] = []
+  const turns = new Map<string, TimelineItem[]>()
+  const owner = new Map<string, string>()
+  const byId = new Map(entries.map(entry => [entry.id, entry]))
+  const { presentationFor = presentAssistantTurn } = options
+  let root: OutlineHumanNode | undefined
+  let turnIndex = 0
+  const lastAssistant = options.latestAssistantTurnFailed ? items.findLast(item => item.kind === 'assistant') : undefined
+  for (const item of items) {
+    const anchor = timelineAnchorId(item)
+    const ids = timelineEntryIds(item)
+    const group = ids.length ? byId.get(ids[0]!)?.readingTurnId : undefined
+    if (item.kind === 'divider' || (group !== undefined && String(group) !== root?.entryId)) root = undefined
+    const input = item.kind === 'plugin-card' && group === item.entryId && group !== undefined && item.entry.kind === 'helmx.input'
+      ? parseHelmxInputData(item.entry.data) : undefined
+    const question = item.kind === 'plugin-card' && input ? inputItem(item.entry, input, undefined) : item
+    if (question.kind === 'human' && (!root || group === undefined)) {
+      root = questionNode(question, ++turnIndex, t)
+      root.hasChildren = false
+      roots.push(root)
+      turns.set(root.entryId, [])
+    }
+    if (!root) {
+      roots.push(...buildConversationOutline([item], { ...options, latestAssistantTurnFailed: item === lastAssistant }, t))
+      continue
+    }
+    turns.get(root.entryId)!.push(item)
+    owner.set(anchor, root.entryId)
+    for (const id of ids) owner.set(String(id), root.entryId)
+    if (item.kind !== 'assistant') {
+      if (anchor !== root.entryId) root.hasExtras = true
+      continue
+    }
+    const { answer, copyText, process } = presentationFor(item)
+    if (copyText) {
+      const response = answer.findLast(block => block.kind === 'text')?.response
+      const first = answer.find(block => block.kind === 'text' && block.response === response)
+      const answerId = resolveAssistantAnchorEntry(ids, byId)?.id
+      root.answer = makeAssistantNode(item, answerId ? String(answerId) : anchor,
+        firstSentence(first?.kind === 'text' ? first.text : copyText, t), copyText, root.key)
+    } else if (!root.answer && (item.live || item === lastAssistant)) {
+      const status = item.live ? 'generating' : 'failed'
+      root.answer = makeAssistantNode(item, anchor, t(ASSISTANT_STATUS_KEY[status]), '', root.key, status)
+    }
+    root.hasExtras ||= answer.some(block => block.kind === 'tool') ||
+      process.some(block => block.kind === 'text' || (block.kind === 'tool' && !isProcessStep(block)))
+    root.hasChildren ||= /^(?:[ \t>]*#{1,3}\s|[ \t>]*(?:=+|-+)\s*$)/m.test(copyText)
+  }
+  return { roots, turns, owner, sparse: entries.some(e => e.kind === 'helmx.process') }
+}
+
+/** A fetched turn has its own timeline keys. Attach its children to the summary row shown in this page. */
+export function outlineBranch(nodes: readonly OutlineNode[], root: OutlineHumanNode): OutlineNode[] {
+  const children: OutlineNode[] = []
+  for (const node of nodes) {
+    if (node.kind === 'human' || node.kind === 'divider') continue
+    if (node.kind === 'assistant' && !isProcessText(node) && (root.answer || node.status === 'no-content')) continue
+    children.push({ ...node, parentHumanKey: root.key })
+  }
+  return children
 }

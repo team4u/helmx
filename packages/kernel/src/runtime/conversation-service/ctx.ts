@@ -14,6 +14,7 @@ import {
   type GuardedMutationExpectation,
   type ForkInitializerCapability,
   type PluginContextResolver,
+  type PluginUiContribution,
 } from '@helmx/protocol'
 import type { ProfileReader } from '../../platform-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../../services/index.js'
@@ -33,7 +34,8 @@ import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
 export interface ConversationServiceOptions {
   readonly harness: Harness
-  readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks'>
+  readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks' | 'submissionByRequest' | 'submission'>
+  readonly listUi: () => PluginUiContribution[]
   readonly store: HelmxStore
   readonly tracker: ConversationTracker
   readonly events: EventHub

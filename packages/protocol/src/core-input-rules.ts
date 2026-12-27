@@ -24,10 +24,27 @@ function checkEnum<T extends string>(value: unknown, allowed: readonly T[], flag
 }
 
 export function validateConversationPaginationInput(
-  input: { limit?: unknown; turns?: unknown; view?: unknown; cursor?: unknown; aroundEntryId?: unknown },
+  input: { limit?: unknown; turns?: unknown; view?: unknown; cursor?: unknown; aroundEntryId?: unknown; q?: unknown; fromEntryId?: unknown; throughEntryId?: unknown },
   fail: InputRuleFail,
 ): { limit?: number; turns?: number; view?: (typeof CONVERSATION_DETAIL_VIEWS)[number] } {
-  const { limit, turns, view, aroundEntryId, cursor } = input
+  const { limit, turns, view, aroundEntryId, cursor, q, fromEntryId, throughEntryId } = input
+  if (q !== undefined && (view !== 'outline' || typeof q !== 'string' || !q.trim() || q.length > 256)) {
+    fail('--q requires --view outline and 1 to 256 characters of non-blank text', 'invalid_flag_value')
+  }
+  if ((view === 'dialogue' || view === 'outline') && limit !== undefined) {
+    fail(`--view ${view} uses --turns and cannot be combined with --limit`, 'invalid_flag_value')
+  }
+  if (view === 'process') {
+    if (turns !== undefined || typeof fromEntryId !== 'number' || !Number.isSafeInteger(fromEntryId) || fromEntryId < 1 ||
+        typeof throughEntryId !== 'number' || !Number.isSafeInteger(throughEntryId) || throughEntryId < fromEntryId) {
+      fail('--view process requires ordered positive --from-entry-id and --through-entry-id and cannot use --turns', 'invalid_flag_value')
+    }
+    if (typeof aroundEntryId === 'number' && (aroundEntryId < fromEntryId || aroundEntryId > throughEntryId)) {
+      fail('--around-entry-id must be inside the requested process range', 'invalid_flag_value')
+    }
+  } else if (fromEntryId !== undefined || throughEntryId !== undefined) {
+    fail('--from-entry-id and --through-entry-id require --view process', 'invalid_flag_value')
+  }
   if (view === 'summary' && (limit !== undefined || turns !== undefined || cursor !== undefined || aroundEntryId !== undefined)) {
     fail('--view summary cannot be combined with timeline pagination flags', 'invalid_flag_value')
   }

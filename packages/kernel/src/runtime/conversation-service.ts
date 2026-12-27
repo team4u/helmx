@@ -70,6 +70,8 @@ export class ConversationService {
     this.readConversationFile = this.ctx.readConversationFile
     this.detailOps = new ConversationDetailService({
       harness: options.harness,
+      storage: options.storage,
+      listUi: options.listUi,
       store: options.store,
       stash: options.stash,
       getConversation: (id) => this.getConversation(id),

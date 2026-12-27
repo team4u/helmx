@@ -1,0 +1,250 @@
+import type { Conversation } from '@earendil-works/pi-durable'
+import {
+  HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, isPlainObject, omitUndefined, redactJsonValue,
+  type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
+  type ConversationOutlineItem, type ConversationProcessData, type ConversationSummary,
+} from '@helmx/protocol'
+import type { DetailCursor } from './conversation-pagination.js'
+import { textContentOf, toConversationEntry } from './entries.js'
+import { projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
+import { readSdkEntryPage } from './sdk-ids.js'
+import { retainTools } from './reading-tools.js'
+import type { ReadingIndex, ReadingRow, ReadingTurn } from './reading-index.js'
+
+type Load = (id: number) => Promise<ConversationEntry>
+
+function textOf(entry: ConversationEntry) {
+  if (entry.kind === 'helmx.input' && isPlainObject(entry.data) && typeof entry.data.text === 'string') return entry.data.text
+  return (entry.model ?? []).filter(isPlainObject).map(msg => textContentOf(msg.content)).join('\n')
+}
+
+function excerpt(text: string, sentence = false) {
+  const line = text.trimStart().split(/\r?\n/, 1)[0]!.replace(/^#{1,6}\s+/, '').trim()
+  const first = sentence ? line.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0] ?? line : line
+  return first.length <= 200 ? first : first.slice(0, 199) + '…'
+}
+
+async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: number, load: Load, query?: string): Promise<ConversationOutlineItem | undefined> {
+  const rows = index.rows
+  const head = rows[turn.head]!
+  if (!head.origin || head.quiet) return
+  let reply: ReadingRow | undefined, matchEntryId: number | undefined
+  let hasChildren = false
+  for (let i = turn.start; i < turn.end; i++) {
+    const row = rows[i]!
+    if (row.quiet) continue
+    if (row.reply) {
+      if (reply) hasChildren = true
+      reply = row
+    } else if (i !== turn.head && row.kind !== 'helmx.rewind') hasChildren = true
+    if (row.heading || row.thoughts) hasChildren = true
+    if (query && !matchEntryId && (row.origin || row.text) && textOf(await load(row.id)).toLowerCase().includes(query)) matchEntryId = row.id
+  }
+  if (query && !matchEntryId) return
+  const input = await load(head.id)
+  const data = isPlainObject(input.data) ? input.data : undefined
+  const labels = [data?.references, data?.attachments].flatMap(items => Array.isArray(items)
+    ? items.filter(isPlainObject).map(item => item.label ?? item.name).filter(value => typeof value === 'string') : [])
+  const message = input.model?.[0]
+  const createdAt = data?.createdAt ?? (isPlainObject(message) ? message.timestamp : undefined)
+  return {
+    entryId: head.id, origin: head.origin, turnIndex: ordinal, question: excerpt(textOf(input)) || excerpt(labels.join(' · ')), hasChildren,
+    ...omitUndefined({ matchEntryId, answerEntryId: reply?.id, answer: reply ? excerpt(textOf(await load(reply.id)), true) : undefined,
+      createdAt: typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0 ? createdAt : undefined }),
+  }
+}
+
+function body(entry: ConversationEntry): ConversationEntry {
+  if (entry.kind === 'helmx.input' && isPlainObject(entry.data) && typeof entry.data.text === 'string') {
+    const { model: _model, ...input } = entry
+    return input
+  }
+  if (entry.kind !== 'pi.assistant') return projectPublicEntry(entry)!
+  const model = entry.model?.filter(isPlainObject).map(msg => ({ ...msg,
+    content: Array.isArray(msg.content) ? msg.content.filter(b => isPlainObject(b) && b.type === 'text') : msg.content,
+  }))
+  return stripEntrySignatures({ ...entry, model })
+}
+
+async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, maxBytes: number) {
+  const entries: ConversationEntry[] = []
+  const { rows } = index
+  const readingTurnId = rows[turn.head]!.id
+  let process: ConversationProcessData | undefined
+  let kept = new Map<number, ConversationEntry>()
+  let size = 0
+  let quietTools = false
+  for (let i = turn.start; i < turn.end; i++) {
+    const row = rows[i]!
+    if (row.quiet || (quietTools && row.kind === 'pi.tool-result')) {
+      quietTools = row.kind !== 'helmx.input'
+      process = undefined
+      continue
+    }
+    quietTools = false
+    let visibleTools = 0
+    if (row.candidate) {
+      const results: ConversationEntry[] = []
+      for (let j = i + 1; j < turn.end && rows[j]!.kind === 'pi.tool-result'; j++) results.push(await load(rows[j]!.id))
+      const selected = retainTools(index.tools, await load(row.id), results)
+      kept = selected.kept
+      visibleTools = selected.visibleTools
+    }
+    const receipt = kept.get(row.id)
+    const assistant = row.kind === 'pi.assistant'
+    const showBody = assistant ? row.reply || row.failure : row.kind !== 'pi.tool-result'
+    const entry = receipt ?? (showBody ? body(await load(row.id)) : undefined)
+    const hidden = !entry || row.thoughts || (row.tools ?? 0) > visibleTools || (row.toolRound && row.text)
+    if (hidden || (receipt && process)) {
+      if (!process) {
+        process = { throughEntryId: row.id, toolCount: 0, thinkingCount: 0 }
+        // A mixed response needs one stable ID for both the retained blocks and the process anchor.
+        if (entry) entry.process = process
+        else entries.push({ id: row.id, readingTurnId, kind: 'helmx.process', data: process })
+        // Reserve the maximum serialized size of the evolving summary, including timestamps.
+        size += 256
+      }
+      process.throughEntryId = row.id
+      process.toolCount += (row.tools ?? 0) - visibleTools
+      process.thinkingCount += row.thoughts ?? 0
+      if (row.startedAt !== undefined) process.startedAt ??= row.startedAt
+      if (row.endedAt !== undefined) process.endedAt = row.endedAt
+    } else process = undefined
+    if (entry) {
+      entry.readingTurnId = readingTurnId
+      entries.push(entry)
+      size += Buffer.byteLength(JSON.stringify(entry)) + 1
+    }
+    if (size > maxBytes) break
+  }
+  return { entries, size }
+}
+
+/** Keep a call and its contiguous receipt batch together when the hard wire caps permit it. */
+async function processPage(index: ReadingIndex, options: ConversationDetailOptions, cursor: DetailCursor | undefined, load: Load, budget: number) {
+  const { rows } = index
+  const from = index.position(options.fromEntryId!), through = index.position(options.throughEntryId!)
+  const anchor = options.aroundEntryId !== undefined ? index.position(options.aroundEntryId) : undefined
+  const pivot = cursor ? index.position(cursor.after) : undefined
+  if (pivot !== undefined && (pivot < from || pivot > through)) throw new HelmxError('validation_error', 'Cursor outside process range', 400)
+  const limit = options.limit ?? 50
+  let left = anchor ?? (cursor?.order === 'ascending' ? pivot! + 1 : pivot ?? through + 1)
+  let right = left
+  const entries: ConversationEntry[] = []
+  const append = async (forward: boolean, count: number) => {
+    while (budget > 0 && entries.length < count && (forward ? right <= through : left > from)) {
+      let start = forward ? right : left - 1, end = start + 1
+      if (forward && rows[start]!.kind === 'pi.assistant') {
+        while (end <= through && rows[end]!.kind === 'pi.tool-result' && end - start < MAX_CONVERSATION_DETAIL_LIMIT) end++
+      } else if (!forward) {
+        while (start > from && rows[start]!.kind === 'pi.tool-result' && end - start < MAX_CONVERSATION_DETAIL_LIMIT) start--
+      }
+      if (entries.length && entries.length + end - start > count) break
+      const batch: ConversationEntry[] = []
+      let size = 0
+      for (let i = forward ? start : end - 1; i >= start && i < end; i += forward ? 1 : -1) {
+        const entry = projectPublicEntry(await load(rows[i]!.id))!
+        const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1
+        if (size + bytes > budget) {
+          if (entries.length) return
+          // A single parallel round can exceed the byte budget. Always include the anchor.
+          if (anchor !== undefined && start + batch.length <= anchor) {
+            const target = projectPublicEntry(await load(rows[anchor]!.id))!
+            if (Buffer.byteLength(JSON.stringify(target)) > budget) return
+            left = anchor
+            right = anchor + 1
+            entries.push(target)
+            budget = 0
+            return
+          }
+          break
+        }
+        batch.push(entry)
+        size += bytes
+      }
+      if (!batch.length) return
+      budget -= size
+      if (forward) { entries.push(...batch); right += batch.length } else { entries.unshift(...batch.reverse()); left -= batch.length }
+    }
+  }
+  if (anchor !== undefined) {
+    while (left > from && rows[left]!.kind === 'pi.tool-result' && anchor - left < MAX_CONVERSATION_DETAIL_LIMIT - 1) left--
+    right = left
+    await append(true, Math.ceil(limit / 2))
+    await append(false, limit)
+    await append(true, limit)
+  } else await append(cursor?.order === 'ascending', limit)
+  return { entries, before: left > from ? rows[left]?.id : undefined, after: right <= through ? rows[right - 1]?.id : undefined }
+}
+
+export async function readConversationPage(
+  index: ReadingIndex, conversation: Conversation, summary: ConversationSummary, options: ConversationDetailOptions,
+  cursor: DetailCursor | undefined, encode: (cursor: DetailCursor) => string, redact: (text: string) => string, maxBytes: number,
+): Promise<ConversationDetail> {
+  const load: Load = async id => {
+    const raw = (await readSdkEntryPage(conversation, id)).items[0]
+    if (raw?.id !== id) throw new HelmxError('not_found', `Entry ${id} is not visible`, 404)
+    return redactJsonValue(toConversationEntry(raw), redact) as ConversationEntry
+  }
+  const result = { ...summary, ...omitUndefined({ latestResetEntryId: index.latestResetEntryId }) }
+  const page = (entries: ConversationEntry[], before?: number, after?: number, outline?: ConversationOutlineItem[]): ConversationDetail => ({
+    ...result, entries, ...omitUndefined({ outline,
+      nextCursor: before === undefined ? undefined : encode({ after: before, order: 'descending' }),
+      newerCursor: after === undefined ? undefined : encode({ after, order: 'ascending' }),
+    }),
+  })
+  let budget = maxBytes - Buffer.byteLength(JSON.stringify(page([], Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, [])))
+  const tooLarge = () => new HelmxError('conversation_detail_too_large', `Conversation ${summary.id} page exceeds ${maxBytes} bytes`, 413)
+  if (budget <= 0) throw tooLarge()
+  if (options.view === 'process') {
+    const { entries, before, after } = await processPage(index, options, cursor, load, budget)
+    if ((!entries.length && !cursor) || (options.aroundEntryId && !entries.some(entry => entry.id === options.aroundEntryId))) throw tooLarge()
+    return page(entries, before, after)
+  }
+  const { rows, turns } = index
+  const anchor = options.aroundEntryId === undefined ? undefined : index.turnOf(index.position(options.aroundEntryId))
+  const pivot = cursor ? index.turnOf(index.position(cursor.after)) : undefined
+  const outline = options.view === 'outline' ? [] as ConversationOutlineItem[] : undefined
+  const limit = options.turns ?? (outline ? 30 : 5)
+  const query = options.q?.trim().toLowerCase()
+  const chunks: ConversationEntry[][] = []
+  const headId = (i: number) => turns[i] ? rows[turns[i]!.head]!.id : undefined
+  let left = anchor ?? (cursor?.order === 'ascending' ? pivot! + 1 : pivot ?? turns.length)
+  let right = left
+  const count = () => outline?.length ?? chunks.length
+  const append = async (forward: boolean, target: number) => {
+    while (forward ? right < turns.length : left > 0) {
+      const at = forward ? right : left - 1
+      const turn = turns[at]!
+      if (outline) {
+        const item = await outlineItem(index, turn, at + 1, load, query)
+        if (item) {
+          if (count() >= target) break
+          const size = Buffer.byteLength(JSON.stringify(item)) + 1
+          if (size > budget) {
+            if (!count()) throw tooLarge()
+            break
+          }
+          budget -= size
+          if (forward) outline.push(item); else outline.unshift(item)
+        }
+      } else {
+        if (count() >= target) break
+        const chunk = await dialogueTurn(index, turn, load, budget)
+        if (chunk.size > budget) {
+          if (!count()) throw tooLarge()
+          break
+        }
+        budget -= chunk.size
+        if (forward) chunks.push(chunk.entries); else chunks.unshift(chunk.entries)
+      }
+      if (forward) right++; else left--
+    }
+  }
+  if (anchor !== undefined) {
+    await append(true, Math.ceil(limit / 2))
+    await append(false, limit)
+    await append(true, limit)
+  } else await append(cursor?.order === 'ascending', limit)
+  return page(chunks.flat(), left > 0 ? headId(left) : undefined, right < turns.length ? headId(right - 1) : undefined, outline)
+}

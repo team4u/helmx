@@ -11,6 +11,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   buildConversationOutline,
   filterOutlineNodes,
+  indexOutlineTurns,
   outlineNodeAnchor,
   resolveOutlineNodeKey,
   sameOutlineAnchor,
@@ -42,6 +43,19 @@ const bgReport: ConversationEntry = {
   },
 }
 const kindsOf = (nodes: ReadonlyArray<ReturnType<typeof buildConversationOutline>[number]>) => nodes.map((n) => n.kind)
+
+test('一级大纲按 readingTurnId 归组，回答首句与锚点均取最近的正式回复', () => {
+  const entries = [
+    hEntry(1, '分析'), aText(2, '第一份结果。'), hEntry(3, '追加条件'),
+    aText(4, '新结果。后一句。\n## 校验'), hEntry(5, '下一轮'),
+  ].map(entry => ({ ...entry, readingTurnId: entry.id < 5 ? 1 : 5 }))
+  const { roots, owner, turns } = indexOutlineTurns(buildTimelineItems(entries), entries, {}, enT)
+  assert.deepEqual(roots.map(node => node.entryId), ['1', '5'])
+  const root = roots[0]!
+  assert.ok(root.kind === 'human' && root.hasChildren)
+  assert.deepEqual([root.answer?.label, root.answer?.entryId, owner.get('4')], ['新结果。', '4', '1'])
+  assert.equal(turns.get('1')?.length, 4)
+})
 
 test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标题代表、正文与业务卡按真实顺序输出、代码围栏按渲染块隔离', () => {
   // 无标题正文

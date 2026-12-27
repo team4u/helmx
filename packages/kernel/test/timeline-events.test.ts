@@ -271,6 +271,37 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.equal(tracker.summaryOf(id).lastEntryId, Number(ids.at(-1)))
   })
 
+  it('reads a long SDK transcript across scan boundaries and expands the selected tool batch', async t => {
+    const kernel = await openTestRuntime(t)
+    const conv = (await harnessOf(kernel).conversation(1 as never, BACKGROUND_CONTEXT))!
+    const ids = await conv.commit(async tx => {
+      const result = []
+      for (let i = 0; i < 90; i++) {
+        const input = await tx.appendEntry(conv.id, { kind: 'helmx.input', data: { id: `q${i}`, origin: 'human', text: `question ${i}` } })
+        const call = await tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [fauxToolMsg('read', { path: 'private' }, { id: `tool${i}` })] })
+        const receipt = await tx.appendEntry(conv.id, { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'read',
+          toolCallId: `tool${i}`, content: [{ type: 'text', text: 'x'.repeat(8192) }], isError: false, timestamp: 100 }] })
+        const reply = await tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [fauxAssistantMessage(`response ${i}. More.`)] })
+        result.push([input.id, call.id, receipt.id, reply.id] as const)
+      }
+      return result
+    }, BACKGROUND_CONTEXT)
+    const seen: number[] = []
+    let cursor: string | undefined
+    do {
+      const page = await kernel.conversations.getConversationDetail(1, { view: 'dialogue', turns: 7, cursor })
+      seen.unshift(...page.entries.map(entry => entry.id))
+      assert.doesNotMatch(JSON.stringify(page.entries), /private|xxxx/)
+      cursor = page.nextCursor
+    } while (cursor)
+    assert.deepEqual(seen, ids.flatMap(([input, call, , reply]) => [input, call, reply]))
+    const [, fromEntryId, throughEntryId] = ids[26]!
+    const range = await kernel.conversations.getConversationDetail(1, { view: 'process', fromEntryId, throughEntryId })
+    assert.deepEqual(range.entries.map(entry => entry.id), [fromEntryId, throughEntryId])
+    const outline = await kernel.conversations.getConversationDetail(1, { view: 'outline', q: 'response 26.' })
+    assert.deepEqual(outline.outline?.map(row => [row.turnIndex, row.answer]), [[27, 'response 26.']])
+  })
+
   it('publishes and loads attachment-only inputs by reference while preserving the model image', async (t) => {
     const kernel = await openTestRuntime(t)
     const bytes = Buffer.alloc(415_890, 0xa1)

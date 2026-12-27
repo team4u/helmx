@@ -94,7 +94,7 @@ export class SegmentWriter {
       if (repeat) return
       const tail = this.chunkTail
       if (tail?.kind === 'text' && tail.response === response) tail.text += text
-      else this.segments.push({ kind: 'text', key: `text:${this.cursor.text++}`, text, response })
+      else this.segments.push({ kind: 'text', key: `text:${this.cursor.text++}`, text, response, entryId: history?.entry.id })
     }
     let firstThought: ThinkingTrace | undefined
     let replayOffset = 0
@@ -103,7 +103,7 @@ export class SegmentWriter {
       const key = `think:${this.cursor.thinking++}`
       const thinking = { key, text, active }
       firstThought ??= thinking
-      this.segments.push({ kind: 'thinking', key, thinking })
+      this.segments.push({ kind: 'thinking', key, thinking, entryId: history?.entry.id })
     }
     const flatThinking = nonEmptyString(live?.thinking)
     const useFlat = flatThinking && !content.some(part => isJsonObject(part) && part.type === 'thinking' && nonEmptyString(part.thinking))

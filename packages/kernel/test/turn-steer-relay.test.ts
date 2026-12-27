@@ -187,6 +187,8 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     assert.ok(peekBeforePromote.length === 1 && peekBeforePromote[0]!.submissionId === Number(followUpPromote.submissionId) && peekBeforePromote[0]!.origin === 'trigger')
     assert.ok(batch2.length === 1 && batch2[0]!.submissionId === Number(followUpPromote.submissionId) && !promotedResolved)
 
+    const running = await kernel.conversations.getConversationDetail(conv.id, { view: 'dialogue', turns: 1 })
+    assert.equal(running.entries.filter(entry => entry.kind === 'helmx.input').length, 3)
     const waitFollowUp = kernel.conversations.waitForInput(conv.id, followUpKeep.submissionId)
     finishTurn1.resolve()
     const [rInit, rSteer, rProm, rFu] = await Promise.all([waitInitial, waitSteer1, waitPromoted, waitFollowUp])
@@ -200,6 +202,16 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     assert.deepEqual(settled[0]!.inputs.map((i) => [i.text, i.origin]), [['initial task', 'human'], ['steer now', 'human'], ['promote me later', 'trigger']])
     assert.deepEqual(settled[1]!.inputs.map((i) => [i.text, i.origin]), [['stay as followup', 'agent']])
     assert.equal(committedEntries.find((e) => e.id === batch1[0]!.entryId)?.kind, 'helmx.input')
+    const fork = await kernel.conversations.forkConversation(conv.id)
+    for (const { id } of [conv, fork]) {
+      const page = await kernel.conversations.getConversationDetail(id, { view: 'outline' })
+      assert.deepEqual(page.outline?.map(item => [item.origin, item.question, item.answerEntryId]), [
+        ['human', 'initial task', rInit.entryId], ['agent', 'stay as followup', rFu.entryId],
+      ])
+      const around = await kernel.conversations.getConversationDetail(id, { view: 'dialogue', turns: 1, aroundEntryId: batch2[0]!.entryId })
+      assert.equal(around.entries.filter(entry => entry.kind === 'helmx.input').length, 3)
+      assert.ok(around.entries.every(entry => entry.readingTurnId === page.outline![0]!.entryId))
+    }
     assert.deepEqual(turn1Ctx!.peekQueuedSteers!(), [])
     assert.deepEqual(await turn1Ctx!.consumeQueuedSteers!(), [])
   })

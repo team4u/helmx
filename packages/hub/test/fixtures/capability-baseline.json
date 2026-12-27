@@ -298,7 +298,10 @@
       "queryParams": [
         "aroundEntryId",
         "cursor",
+        "fromEntryId",
         "limit",
+        "q",
+        "throughEntryId",
         "turns",
         "view"
       ],
@@ -310,7 +313,10 @@
         "aroundEntryId",
         "conversationId",
         "cursor",
+        "fromEntryId",
         "limit",
+        "q",
+        "throughEntryId",
         "turns",
         "view"
       ]
@@ -3431,7 +3437,10 @@
         "aroundEntryId",
         "conversationId",
         "cursor",
+        "fromEntryId",
         "limit",
+        "q",
+        "throughEntryId",
         "turns",
         "view"
       ]

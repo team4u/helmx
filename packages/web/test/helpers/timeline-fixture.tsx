@@ -46,7 +46,7 @@ export function ProcessFixture({ steps, active, conversationId }: { steps: StepF
   const records = steps.map(step => ({ ...step, key: step.kind === 'tool' ? step.tool.key : step.thinking.key }))
   const presentation = presentAssistantTurn({ kind: 'assistant', key: 'process', entryIds: [], live: active, segments: records })
   return <TurnDetails presentation={presentation} renderNote={() => null} conversationId={conversationId}>
-    {open => <TurnProcess presentation={presentation} conversationId={conversationId} renderBlock={() => null} onOpenDetail={open} />}
+    {(open, pages) => <TurnProcess pages={pages} presentation={presentation} conversationId={conversationId} renderBlock={() => null} onOpenDetail={open} />}
   </TurnDetails>
 }
 

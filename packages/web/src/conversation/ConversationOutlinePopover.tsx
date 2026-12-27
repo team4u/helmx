@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   isElementVisibleInDocument, Button,
-  EmptyState,
+  EmptyState, LoadingState,
   HelmxIcon,
   OutlineTreeRow,
   Popover,
@@ -16,6 +16,7 @@ import {
 } from '@helmx/ui'
 import { usePanelShortcut, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useOutlineBrowser, type OutlineSource } from './use-outline-browser.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   formatDurationMs,
@@ -50,9 +51,7 @@ export interface ConversationOutlinePopoverProps {
   totalRunMs?: number
   liveTiming?: ConversationTimingInput
   summaryTurnCount?: number
-  hasEarlierHistory?: boolean
-  loadingEarlierHistory?: boolean
-  onLoadEarlierHistory?: () => void
+  source?: OutlineSource
   open?: boolean
   onOpenChange?: (open: boolean) => void
   hasItems?: boolean
@@ -61,7 +60,7 @@ export interface ConversationOutlinePopoverProps {
 }
 
 export function ConversationOutlinePopover({
-  nodes,
+  nodes: localNodes,
   activeNodeKey,
   triggerLabel,
   searchPlaceholder,
@@ -74,9 +73,7 @@ export function ConversationOutlinePopover({
   totalRunMs,
   liveTiming,
   summaryTurnCount,
-  hasEarlierHistory = false,
-  loadingEarlierHistory = false,
-  onLoadEarlierHistory,
+  source,
   open: openProp,
   onOpenChange,
   hasItems,
@@ -105,7 +102,10 @@ export function ConversationOutlinePopover({
   const closedBySelectRef = useRef(false)
   const openRef = useRef(open)
   openRef.current = open
-  const hasAnyItems = hasItems ?? nodes.length > 0
+  const hasAnyItems = hasItems ?? localNodes.length > 0
+  const effectiveMode: OutlineFilterMode = showModeToggle ? mode : 'all'
+  const browser = useOutlineBrowser(source, localNodes, open, effectiveMode, query)
+  const { nodes, page } = browser
 
   const liveClockActive =
     open &&
@@ -121,7 +121,6 @@ export function ConversationOutlinePopover({
   const effectiveTotalRunMs =
     resolvedTiming?.totalRunMs ?? (typeof totalRunMs === 'number' && Number.isFinite(totalRunMs) && totalRunMs > 0 ? totalRunMs : undefined)
 
-  const effectiveMode: OutlineFilterMode = showModeToggle ? mode : 'all'
   const outlineSummaryText =
     open && effectiveTotalRunMs !== undefined && effectiveTotalRunMs > 0
       ? (() => {
@@ -134,24 +133,30 @@ export function ConversationOutlinePopover({
       : ''
 
   const hasFilterableNodes = useMemo(
-    () => open && nodes.some((n) => (n.kind === 'human' && n.origin !== 'human') || (n.kind !== 'human' && n.kind !== 'divider')),
-    [open, nodes],
+    () => open && (!!source || nodes.some((n) => (n.kind === 'human' && n.origin !== 'human') || (n.kind !== 'human' && n.kind !== 'divider'))),
+    [open, source, nodes],
   )
   const searching = query.trim() !== ''
   const treeNodes = useMemo(() => {
     if (!open && !forceMount) return []
-    return outlineModeNodes(nodes, effectiveMode, searching).map((node) => ({
+    const visible = outlineModeNodes(nodes, effectiveMode, searching)
+    const filtered = browser.remoteSearch && effectiveMode === 'questions'
+      ? visible.filter(node => node.kind === 'human' && (node.matchEntryId === node.entryId || outlineNodeMatchesQuery(node, query.trim().toLowerCase())))
+      : visible
+    return filtered.map((node) => ({
       id: node.key,
       parentId: node.kind === 'heading' || node.kind === 'card' ? node.parentHeadingKey ?? node.parentHumanKey
         : node.kind === 'assistant' ? node.parentHumanKey : undefined,
       node,
     }))
-  }, [open, forceMount, nodes, effectiveMode, searching])
+  }, [open, forceMount, nodes, effectiveMode, searching, browser.remoteSearch, query])
   const matches = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    return normalized === '' ? undefined : new Set(treeNodes.filter(({ node }) => outlineNodeMatchesQuery(node, normalized)).map(({ id }) => id))
-  }, [treeNodes, query])
-  const { rows, currentId, toggle, cancelOpeningScroll } = useOutlineTree(treeNodes, { matches, open, activeId: activeNodeKey, listRef })
+    return normalized === '' || browser.remoteSearch ? undefined : new Set(treeNodes.filter(({ node }) => outlineNodeMatchesQuery(node, normalized)).map(({ id }) => id))
+  }, [treeNodes, query, browser.remoteSearch])
+  const { rows, currentId, toggle, cancelOpeningScroll } = useOutlineTree(treeNodes, {
+    matches, open, page, listRef, activeId: source?.paged && !page ? undefined : browser.activeKey ?? activeNodeKey,
+  })
   const defaultIndex = rows.findIndex(({ node }) => matches === undefined ? node.id === currentId : matches.has(node.id))
   const candidateIndex = rows.findIndex(({ node }) => node.id === candidateId)
   const selectedIndex = candidateIndex >= 0 ? candidateIndex : Math.max(0, defaultIndex)
@@ -160,7 +165,10 @@ export function ConversationOutlinePopover({
   useEffect(() => {
     setCandidateId(undefined)
     setKeyboardNavigation(false)
-  }, [open, query, effectiveMode])
+  }, [open, query, effectiveMode, page])
+  useEffect(() => {
+    if (page && listRef.current) listRef.current.scrollTop = 0
+  }, [page])
 
   // The host dispatches one cancelable `toggle-outline` to the focused panel; whichever outline
   // is mounted and visible there claims it (conversation, Markdown preview, plugin screens).
@@ -181,16 +189,16 @@ export function ConversationOutlinePopover({
 
   if (!hasAnyItems) return null
 
-  const triggerSelect = (node: OutlineNode): void => {
+  const triggerSelect = (node: OutlineNode, target = outlineNodeAnchor(node)): void => {
     closedBySelectRef.current = true
     setOpen(false)
-    onSelectTarget(outlineNodeAnchor(node))
+    onSelectTarget(target)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
     if (e.defaultPrevented || isImeComposing(e) || e.altKey || e.ctrlKey || e.metaKey) return
     const target = e.target instanceof HTMLElement ? e.target : null
-    const inControlBar = target?.closest('.conversation-outline-earlier-btn, .conversation-outline-mode, [role="tablist"], .search-box-clear, [data-outline-toggle]') != null
+    const inControlBar = target?.closest('button:not([data-outline-node]), .conversation-outline-mode, [role="tablist"]') != null
     if (e.key === 'Escape') {
       if (query !== '') { e.preventDefault(); e.stopPropagation(); setQuery(''); searchInputRef.current?.focus({ preventScroll: true }) }
       return
@@ -211,7 +219,9 @@ export function ConversationOutlinePopover({
     } else if (e.key === 'Enter' && !inControlBar) {
       e.preventDefault()
       const targetNode = rows[selectedIndex]?.node.node
-      if (targetNode !== undefined) triggerSelect(targetNode)
+      if (targetNode?.kind === 'human' && targetNode.matchEntryId && target === searchInputRef.current && effectiveMode !== 'questions') {
+        triggerSelect(targetNode, { entryId: targetNode.matchEntryId })
+      } else if (targetNode !== undefined) triggerSelect(targetNode)
     }
   }
 
@@ -220,6 +230,14 @@ export function ConversationOutlinePopover({
     const label = node.kind === 'heading' ? node.text : node.label
     const isSelected = idx === selectedIndex
     const isActive = node.kind !== 'divider' && node.key === currentId
+    const root = node.kind === 'human' && browser.browsing && effectiveMode !== 'questions' ? node : undefined
+    const answer = root?.answer
+    const match = root?.matchEntryId
+    const focusRow = () => { cancelOpeningScroll(); setCandidateId(node.key) }
+    const expandable = root && (root.hasChildren || (effectiveMode === 'all' && root.hasExtras))
+    const saved = browser.branches.get(node.key)
+    const branch = expandable && !(saved?.expanded && !item.firstChildId)
+      ? { ...item, expanded: saved?.expanded === true || browser.loadingTurn === node.key } : item
     let kindCls = 'conversation-outline-human'
     let title: string | undefined
     let dataStatus: string | undefined
@@ -289,7 +307,8 @@ export function ConversationOutlinePopover({
             <HelmxIcon name={node.origin === 'trigger' ? 'webhook' : 'bot'} size={11} className="conversation-outline-origin-icon" />
           ) : null}
           <span className="conversation-outline-item-label">{node.label}</span>
-          {timeText !== '' ? <span className="conversation-outline-time mono tabular-nums">{timeText}</span> : null}
+          {browser.loadingTurn === node.key ? <HelmxIcon name="loader" size={11} className="spin-slow" /> : null}
+          {timeText !== '' && !answer ? <span className="conversation-outline-time mono tabular-nums">{timeText}</span> : null}
         </>
       )
     }
@@ -297,17 +316,32 @@ export function ConversationOutlinePopover({
     return (
       <OutlineTreeRow
         key={node.key}
-        item={item}
+        item={branch}
+        trailing={root && <>
+          {answer && (
+            <button type="button" className="helmx-outline-entry conversation-outline-answer conversation-outline-assistant"
+              tabIndex={isSelected ? 0 : -1} title={answer.fullText || answer.label} onFocus={focusRow} onClick={() => triggerSelect(answer)}>
+              <HelmxIcon name={answer.live ? 'loader' : 'sparkles'} size={11} className={answer.live ? 'spin-slow' : undefined} />
+              <span className="conversation-outline-item-label">{answer.label}</span>
+              {answer.status === 'failed' && <span className="conversation-outline-status-badge">{t('status.failed')}</span>}
+              {answer.durationMs && <span className="conversation-outline-duration mono tabular-nums">{formatDurationMs(answer.durationMs)}</span>}
+            </button>
+          )}
+          {match && match !== node.entryId && match !== answer?.entryId && (
+            <Button variant="inline" size="xs" tabIndex={isSelected ? 0 : -1} className="conversation-outline-match"
+              onFocus={focusRow} onClick={() => triggerSelect(root, { entryId: match })}>{t('conv.outline.match')}</Button>
+          )}
+        </>}
         label={isProcessText(node) ? `${t('conv.exec.note')} · ${label}` : label}
         selected={isSelected}
         current={isActive}
         keyboardTarget={isSelected && keyboardNavigation}
-        onToggleBranch={matches === undefined ? toggle : undefined}
+        onToggleBranch={root ? () => { cancelOpeningScroll(); void browser.toggleTurn(root) } : matches === undefined ? toggle : undefined}
         data-outline-idx={idx}
         {...(dataStatus !== undefined ? { 'data-status': dataStatus } : {})}
         className={`conversation-outline-item ${kindCls}`}
         title={title}
-        onFocus={() => { cancelOpeningScroll(); setCandidateId(node.key) }}
+        onFocus={focusRow}
         onClick={() => triggerSelect(node)}
       >
         {body}
@@ -385,24 +419,26 @@ export function ConversationOutlinePopover({
             ) : null}
           </div>
           {outlineSummaryText !== '' ? <div className="conversation-outline-summary mono tabular-nums">{outlineSummaryText}</div> : null}
-          {hasEarlierHistory && onLoadEarlierHistory !== undefined ? (
-            <div className="conversation-outline-earlier-bar">
-              <Button
-                variant="ghost"
-                size="xs"
-                icon={<HelmxIcon name="arrow-up" size={11} />}
-                pending={loadingEarlierHistory}
-                className="conversation-outline-earlier-btn"
-                onClick={onLoadEarlierHistory}
-              >
-                {loadingEarlierHistory ? t('conv.outline.loadingEarlier') : t('conv.outline.loadEarlier')}
-              </Button>
-            </div>
-          ) : null}
+          {browser.error && <EmptyState compact title={browser.error} action={
+            <Button size="xs" variant="inline" onClick={browser.retry}>{t('common.retry')}</Button>
+          } />}
+          {page?.nextCursor && (
+            <Button variant="ghost" size="xs" icon={<HelmxIcon name="arrow-up" size={11} />} disabled={browser.pending}
+              className="conversation-outline-earlier-btn" onClick={() => browser.loadPage(page.nextCursor)}>
+              {t('conv.outline.loadEarlier')}
+            </Button>
+          )}
+          {browser.pending && <LoadingState />}
           <div ref={listRef} className="helmx-outline-tree" role="tree" aria-label={t('conv.outline.entries')}
             onPointerDown={() => { setKeyboardNavigation(false); cancelOpeningScroll() }} onWheel={cancelOpeningScroll} onTouchMove={cancelOpeningScroll}>
-            {rows.length === 0 ? <EmptyState compact title={t('conv.outline.noMatches')} /> : rows.map(renderNodeRow)}
+            {rows.length === 0 && !browser.error && !browser.pending ? <EmptyState compact title={t('conv.outline.noMatches')} /> : rows.map(renderNodeRow)}
           </div>
+          {page?.newerCursor && (
+            <Button variant="ghost" size="xs" icon={<HelmxIcon name="arrow-down" size={11} />} disabled={browser.pending}
+              className="conversation-outline-newer-btn" onClick={() => browser.loadPage(page.newerCursor)}>
+              {t('conv.outline.loadNewer')}
+            </Button>
+          )}
         </PopoverContent>
       ) : null}
     </Popover>
