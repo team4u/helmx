@@ -18,7 +18,7 @@ import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
 import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
-test('restart reconciles durable project records while preserving memberships and memory', async t => {
+test('restart preserves durable project records, memberships and memory', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-store-')
   const plugin: PluginDefinition = {
     id: pluginId,
@@ -32,7 +32,7 @@ test('restart reconciles durable project records while preserving memberships an
   }
   const boot = () => openMinimalRuntime([plugin, createMemoryPlugin()], { t, dataDir })
   const first = await boot()
-  const { plugins, conversations, kvStore } = first.kernel
+  const { plugins, conversations } = first.kernel
   const { id } = await conversations.createConversation({})
   const project = await plugins.invokeAction(pluginId, 'create', { name: 'Durable' }) as Project
   const target = { projectId: project.id, conversationId: id }
@@ -44,8 +44,6 @@ test('restart reconciles durable project records while preserving memberships an
   assert.ok(membership)
   const text = 'Durable project memory'
   await plugins.invokeAction('builtin:memory', 'set', { projectId: project.id, text })
-  kvStore.put(pluginId, 'projects', project.id, JSON.stringify({ ...project, storageMetadata: { extra: true } }))
-  await kvStore.flush()
   await first.close()
 
   const { kernel } = await boot()

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, isPlainObject, parseOrThrow, s,
+  FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, parseOrThrow, s,
   type ForkInitializerCapability, type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
@@ -17,12 +17,8 @@ import { collectTrees } from '../collaboration/query-scope.js'
 import { validateProject } from './store-fields.js'
 
 const inputScope = s.object({ scopeId: s.nullable(projectIdSchema) })
-const projectProperties = projectSchema.properties as Record<string, unknown>
 
 function projectRecord(id: string, value: unknown): Project {
-  if (isPlainObject(value) && Object.keys(value).some(key => !Object.hasOwn(projectProperties, key))) {
-    value = Object.fromEntries(Object.entries(value).filter(([key]) => Object.hasOwn(projectProperties, key)))
-  }
   const project = parseOrThrow(projectSchema, value, `Invalid project record '${id}'`, 'invalid_project_record', 500)
   if (project.id !== id) throw new HelmxError('invalid_project_record', `Invalid project record '${id}': ID differs from its storage key`, 500)
   return project
@@ -328,9 +324,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
           continue
         }
         ids.add(key)
-        const project = readForDirectory(key, value, true)
-        // Keep damaged records and memberships available for diagnosis.
-        if (project && project !== value) projects.set(key, project)
+        readForDirectory(key, value, true)
       }
       for (const id of memberships.listConversationIds()) {
         const record = membership(id)
