@@ -4,6 +4,7 @@
  */
 import { HelmxError, compareCodeUnit, errorMessageOf } from '@helmx/protocol'
 import { isWorkflowNonResumableCode } from '../../contracts.js'
+import { automationSourceHash } from '../automation.js'
 import {
   journalCoordKey,
   readJournal,
@@ -18,7 +19,7 @@ import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../b
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
-import { childIdsOfHeader, compactObj, progressOf, subagentExecutionOf } from './run-repository.js'
+import { childIdsOfHeader, compactObj, containsRedactedMarker, progressOf, subagentExecutionOf } from './run-repository.js'
 import type { ResolvedWorkflowScriptSource } from './script-source.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
@@ -257,6 +258,14 @@ export function inspectRunResumability(
 
   const { scriptPath, savedName, skillSource } = header
   let script = detail.script
+  if (header.trigger !== undefined) {
+    if (typeof script !== 'string' || automationSourceHash(script) !== header.automationSourceHash) {
+      return notResumable('missing_script_source', `工作流 ${header.id} 缺少完整的自动触发源码快照`)
+    }
+    if (detail.argsRedacted === true || containsRedactedMarker(detail.args)) {
+      return notResumable('validation_error', `工作流 ${header.id} 的参数快照包含脱敏数据，无法按已批准参数恢复`)
+    }
+  }
   if (script === undefined && scriptPath !== undefined) {
     try { script = ctx.readScriptFile === undefined ? '' : ctx.readScriptFile(scriptPath) } catch { /* report the mode-specific failure below */ }
   }
@@ -538,7 +547,8 @@ export class StartupRecoveryCoordinator {
               saved = repo.checkpointHeader({ ...header, nodes: settle(header.nodes, header.error) })
             }
             changed = true
-            maybeQueueOutbox(saved)
+            if (saved.kind === 'workflow' && saved.trigger !== undefined) this.pendingOutboxNotifies.push(saved)
+            else maybeQueueOutbox(saved)
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(saved) })
             continue
           }
@@ -618,6 +628,10 @@ export class StartupRecoveryCoordinator {
 
   private async notifyOutbox(header: RunHeader): Promise<void> {
     const { host, repo } = this.core
+    if (header.kind === 'workflow' && header.trigger !== undefined) {
+      await host.onRunSettled?.(repo.summaryOfHeader(header))
+      return
+    }
     const parentConversationId = header.conversationId
     if (parentConversationId === undefined || host.onBackgroundAgentSettled === undefined) return
     let detail: RunDetail

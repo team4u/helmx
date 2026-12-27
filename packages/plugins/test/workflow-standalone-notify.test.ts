@@ -59,6 +59,10 @@ describe('standalone workflow notifications', () => {
     const aborted = buildStandaloneSettlementNotification(baseRun({ id: 'wf_3', name: 'cleanup', status: 'aborted', updatedAt: 6_000, settledAt: 6_000 }))
     assert.deepEqual([aborted?.level, aborted?.body], ['warning', { en: 'Aborted after 5.0s', 'zh-CN': '运行已中止 · 耗时 5.0s' }])
 
+    const trigger = { kind: 'cron', id: 'nightly', rev: 'rev-1', deliveryId: 'manual-tick', notify: 'auto' } as const
+    assert.equal(buildStandaloneSettlementNotification(baseRun({ status: 'aborted', trigger }))?.level, 'warning')
+    assert.equal(buildStandaloneSettlementNotification(baseRun({ status: 'aborted', trigger: { ...trigger, notify: 'never' } })), null)
+
     const settledBase = baseRun({ status: 'completed', updatedAt: 2_000, settledAt: 2_000 })
     for (const ignored of [{ ...settledBase, conversationId: 42 }, { ...settledBase, kind: 'subagent' as const }, { ...settledBase, status: 'running' as const }]) {
       assert.equal(buildStandaloneSettlementNotification(ignored), null)

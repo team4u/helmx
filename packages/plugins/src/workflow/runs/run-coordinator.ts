@@ -9,13 +9,17 @@ import {
   HelmxError,
   errorMessageOf,
   isPlainObject,
+  parseOrThrow,
+  s,
   redactJsonValue,
   type AgentSpawnRequest,
   type AgentExecutionInfo,
   type ConversationSummary,
   type ContextReference,
 } from '@helmx/protocol'
-import type { RunRuntimeCaps } from '../dsl/types.js'
+import type { WorkflowAutomation } from '../../workflow-automation.js'
+import { automationSourceHash, automationTarget, bindingPassesPayload, prepareAutomationBinding } from '../automation.js'
+import type { RunRuntimeCaps, WorkflowMeta } from '../dsl/types.js'
 import { workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
@@ -35,6 +39,7 @@ import type {
   WorkflowSkillRef,
 } from '../../contracts.js'
 import {
+  assertBoundarySafe,
   defaultWorkflowConcurrency,
   JournalWriter,
   MAX_SCRIPT_LENGTH,
@@ -76,6 +81,7 @@ import {
   recordCompletedResult,
   RunRepository,
   subagentExecutionOf,
+  WORKFLOW_TRIGGER_SCHEMA,
   type AnyWorkflowKvStore,
   type WorkflowKvStore,
 } from './run-repository.js'
@@ -370,7 +376,12 @@ export class RunCoordinatorCore {
     if (options?.initialNode !== undefined) run.progress.setNode(0, options.initialNode)
     this.live.set(run.runId, run)
     try {
-      await this.persistRun(run)
+      if (header.kind === 'workflow' && header.trigger !== undefined) {
+        const records = this.runRecords(run)
+        await this.repo.acceptAutomationRun(records.header, records.detail)
+      } else {
+        await this.persistRun(run)
+      }
       return run
     } catch (error) {
       try { await options?.onRollback?.(this.repo.tryGetHeader(run.runId) !== undefined) } finally {
@@ -649,6 +660,15 @@ interface WorkflowLaunchContext {
   signal?: AbortSignal
 }
 
+type AutomationLaunch = Omit<Parameters<WorkflowAutomation['run']>[0], 'presetId'>
+
+const AUTOMATION_RUN_SCHEMA = s.object({
+  presetId: s.string({ minLength: 1, maxLength: 64 }),
+  fingerprint: s.string({ minLength: 1, maxLength: 128 }),
+  trigger: WORKFLOW_TRIGGER_SCHEMA,
+  payload: s.optional(s.unknown()),
+})
+
 export class WorkflowService {
   private readonly approvals = new Map<AbortController, { work: WorkBinding; done: Promise<void> }>()
   private readonly confirmLaunch: WorkflowServiceOptions['confirmLaunch']
@@ -657,6 +677,7 @@ export class WorkflowService {
   private readonly dslDriver: DslRunDriver
   private readonly subagentDriver: SubagentRunDriver
   private readonly recovery: StartupRecoveryCoordinator
+  private pendingAutomationLaunches = 0
 
   constructor(options: WorkflowServiceOptions) {
     this.confirmLaunch = options.confirmLaunch
@@ -823,6 +844,65 @@ export class WorkflowService {
       }),
       this.latestRunMapByPresetId(),
     )
+  }
+
+  readonly automation: WorkflowAutomation = {
+    bind: (presetId, passPayload) => {
+      this.core.assertNotClosed()
+      if (typeof presetId !== 'string' || typeof passPayload !== 'boolean') {
+        throw new HelmxError('validation_error', '自动触发绑定需要 presetId 字符串与 passPayload 布尔值', 400)
+      }
+      const preset = this.presets.getRaw(presetId)
+      const { script } = this.readSavedScript(preset.workflowName)
+      return prepareAutomationBinding(preset, script, passPayload, Date.now(), this.core.redact).fingerprint
+    },
+    run: async (input) => {
+      this.core.assertNotClosed()
+      const { presetId, trigger, fingerprint, payload } = parseOrThrow(AUTOMATION_RUN_SCHEMA, input, 'Invalid workflow automation launch')
+      if ([trigger.id, trigger.rev, trigger.deliveryId].some(value => this.core.redact(value) !== value)) {
+        throw new HelmxError('validation_error', '触发来源标识不得包含已登记的机密', 400)
+      }
+      const triggerSnapshot = { ...trigger }
+      let payloadSnapshot: unknown
+      if (payload !== undefined) {
+        if (trigger.kind !== 'webhook' || !bindingPassesPayload(fingerprint)) {
+          throw new HelmxError('validation_error', '仅允许已绑定请求体的 Webhook 运行传入 payload', 400)
+        }
+        try {
+          assertBoundarySafe(payload, 'args.webhook', false)
+        } catch (error) {
+          throw new HelmxError('validation_error', errorMessageOf(error), 400)
+        }
+        payloadSnapshot = JSON.parse(encodeBoundedJson(payload, MAX_WORKER_MESSAGE_BYTES, 'workflow webhook payload')!)
+      }
+      this.pendingAutomationLaunches++
+      try {
+        const { id } = await this.launch({ preset: presetId }, undefined, { fingerprint, trigger: triggerSnapshot, payload: payloadSnapshot })
+        return { id }
+      } finally {
+        this.pendingAutomationLaunches--
+      }
+    },
+    activeCron: (id) => {
+      this.core.assertNotClosed()
+      return this.core.repo.findActiveCron(id, this.core.live)
+    },
+    findDelivery: (id, rev, deliveryId, since) => {
+      this.core.assertNotClosed()
+      if (!Number.isFinite(since)) throw new HelmxError('validation_error', 'since 必须为有限的时间戳', 400)
+      return this.core.repo.findDelivery(id, rev, deliveryId, since)
+    },
+  }
+
+  liveTasks(): string[] {
+    const tasks: string[] = []
+    for (const { header, phase } of this.core.live.values()) {
+      if ((phase === 'active' && header.status === 'running') || (header.kind === 'workflow' && header.trigger !== undefined)) {
+        tasks.push(`workflow:${header.id}`)
+      }
+    }
+    if (this.pendingAutomationLaunches > 0) tasks.push('workflow:automation-launch')
+    return tasks
   }
 
   // ---- Queries ----
@@ -1070,9 +1150,14 @@ export class WorkflowService {
     return binding
   }
 
-  async run(
+  run(request: WorkflowRunRequest, context?: WorkflowLaunchContext): Promise<WorkflowRunSummary> {
+    return this.launch(request, context)
+  }
+
+  private async launch(
     request: WorkflowRunRequest,
     context?: WorkflowLaunchContext,
+    automation?: AutomationLaunch,
   ): Promise<WorkflowRunSummary> {
     this.core.assertNotClosed()
     await this.init()
@@ -1182,9 +1267,10 @@ export class WorkflowService {
     let carrierConversationId: number | undefined
     if (conversationId === undefined) {
       if (resolvedPreset !== undefined) {
-        effectiveNodeId ??= resolvedPreset.nodeId
-        effectiveCwd ??= resolvedPreset.cwd
-        effectiveProfileId ??= resolvedPreset.profileId
+        const target = automation === undefined ? resolvedPreset : automationTarget(resolvedPreset)
+        effectiveNodeId ??= target.nodeId
+        effectiveCwd ??= target.cwd
+        effectiveProfileId ??= target.profileId
         if (effectiveProfileId !== undefined) {
           await this.assertProfileExists(effectiveProfileId, `预设关联的 profileId 不存在：${effectiveProfileId}`, { presetId: resolvedPreset.id, profileId: effectiveProfileId })
         }
@@ -1231,6 +1317,8 @@ export class WorkflowService {
     const sourceTarget = parent ?? { nodeId: effectiveNodeId, cwd: effectiveCwd, profileId: effectiveProfileId }
     const { nodeId: sourceNodeId = 'local', cwd: sourceCwd } = sourceTarget
 
+    let automationCheckedAt: number | undefined
+    let automationMeta: WorkflowMeta | undefined
     let script = ''
     let scriptPath: string | undefined
     let savedName: string | undefined
@@ -1238,6 +1326,14 @@ export class WorkflowService {
     let replayJournal: RecoveryJournal | undefined
 
     if (resolvedPreset !== undefined) {
+      if (automation !== undefined) {
+        // Target checks can await. Bind the actual inputs here, then carry the checked bytes to persistence and execution.
+        resolvedPreset = structuredClone(this.presets.getRaw(resolvedPreset.id))
+        const target = automationTarget(resolvedPreset)
+        if (target.nodeId !== effectiveNodeId || target.cwd !== effectiveCwd || target.profileId !== effectiveProfileId) {
+          throw new HelmxError('workflow_binding_changed', `预设 ${resolvedPreset.id} 的运行靶点已变更`, 409, { presetId: resolvedPreset.id })
+        }
+      }
       try {
         ({ savedName, scriptPath, script } = this.readSavedScript(resolvedPreset.workflowName))
       } catch (error) {
@@ -1248,6 +1344,14 @@ export class WorkflowService {
           })
         }
         throw error
+      }
+      if (automation !== undefined) {
+        automationCheckedAt = Date.now()
+        const binding = prepareAutomationBinding(resolvedPreset, script, bindingPassesPayload(automation.fingerprint), automationCheckedAt, this.core.redact)
+        if (binding.fingerprint !== automation.fingerprint) {
+          throw new HelmxError('workflow_binding_changed', `预设 ${resolvedPreset.id} 的运行绑定已变更`, 409, { presetId: resolvedPreset.id })
+        }
+        automationMeta = binding.meta
       }
     } else if (rerunHeader !== undefined && rerunDetail !== undefined) {
       if (rerunHeader.savedName !== undefined) {
@@ -1299,13 +1403,16 @@ export class WorkflowService {
       throw new HelmxError('validation_error', `工作流脚本 ${script.length} 字符，超过上限 ${MAX_SCRIPT_LENGTH}`, 400)
     }
 
-    const meta = this.core.library.peekMeta(script)
+    const meta = automationMeta ?? this.core.library.peekMeta(script)
     const priorDetail = rerunDetail ?? replayDetail
     const reuseArgs = priorDetail !== undefined && request.args === undefined
-    const explicitArgs = normalizeWorkflowArgs(request.args)
+    const webhookArgs = automation?.payload === undefined ? undefined : { webhook: automation.payload }
+    const explicitArgs = webhookArgs ?? normalizeWorkflowArgs(request.args)
     let args = reuseArgs ? priorDetail.args : explicitArgs
     if (resolvedPreset !== undefined) {
-      if (request.args === undefined) {
+      if (automation !== undefined) {
+        args = webhookArgs === undefined ? resolvedPreset.args : { ...resolvedPreset.args, ...webhookArgs }
+      } else if (request.args === undefined) {
         args = resolvedPreset.args
       } else if (resolvedPreset.args !== undefined && isPlainObject(explicitArgs)) {
         // Merge only declared object fields, while arrays, undeclared fields and null replace wholesale.
@@ -1314,7 +1421,7 @@ export class WorkflowService {
         args = merged.args
       }
     }
-    const createdAt = Date.now()
+    const createdAt = automationCheckedAt ?? Date.now()
     args = materializeWorkflowDateRules({
       dateRules: request.dateRules === undefined ? resolvedPreset?.dateRules : request.dateRules,
       inherited: request.dateRules === undefined,
@@ -1332,10 +1439,12 @@ export class WorkflowService {
           priorRunId: replayHeader.id,
         })
       }
-      try {
-        precheckScriptSyntax(script)
-      } catch (error) {
-        throw new HelmxError('workflow_script_invalid', `工作流脚本校验失败：${error instanceof Error ? error.message : String(error)}`, 400)
+      if (automationMeta === undefined) {
+        try {
+          precheckScriptSyntax(script)
+        } catch (error) {
+          throw new HelmxError('workflow_script_invalid', `工作流脚本校验失败：${errorMessageOf(error)}`, 400)
+        }
       }
       if (sourceNodeId !== 'local' && this.core.host.isNodeOnline?.(sourceNodeId) === false) {
         throw new HelmxError('node_offline', `目标节点 ${sourceNodeId} 当前离线，无法执行节点脚本 "${meta.name}"`, 409, { nodeId: sourceNodeId })
@@ -1431,6 +1540,8 @@ export class WorkflowService {
       savedName,
       presetId: resolvedPreset?.id ?? rerunHeader?.presetId,
       presetName: resolvedPreset?.name ?? rerunHeader?.presetName,
+      trigger: automation?.trigger,
+      automationSourceHash: automation === undefined ? undefined : automationSourceHash(script),
       skillSource,
       replayedFrom: replayHeader?.id,
     })
@@ -1439,7 +1550,7 @@ export class WorkflowService {
     const detail: RunDetail = compactObj({
       id: runId,
       // Recovery of an approved launch must use the same bytes, even after a library edit.
-      script: savedName === undefined || approvedSource || (explicitSources.length === 0 && replayDetail?.script !== undefined) ? script : undefined,
+      script: savedName === undefined || approvedSource || automation !== undefined || (explicitSources.length === 0 && replayDetail?.script !== undefined) ? script : undefined,
       description: header.description,
       phases: header.phases,
       args: redactedArgs,

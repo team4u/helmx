@@ -81,6 +81,8 @@ const RUNS_INPUT_SCHEMA = s.object({
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Filter by conversation' })),
   savedName: s.optional(s.string({ minLength: 1, description: 'Filter by saved workflow name' })),
   presetId: s.optional(s.string({ minLength: 1, description: 'Filter by workflow preset ID' })),
+  triggerKind: s.optional(s.enum(['cron', 'webhook'], { description: 'Filter by automation trigger kind' })),
+  triggerId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Filter by automation trigger ID' })),
   standalone: s.optional(s.boolean({ description: 'Filter standalone runs (mutually exclusive with conversationId)' })),
   status: s.optional(s.enum(['running', 'completed', 'failed', 'aborted'] as const, { description: 'Filter by run status' })),
   q: s.optional(
@@ -241,11 +243,11 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('runs', RUNS_INPUT_SCHEMA, RUNS_OUTPUT_SCHEMA, {
-    description: 'List workflow and subagent run records with optional conversationId, workId, savedName, presetId, standalone, status, query, and pagination filters',
+    description: 'List workflow and subagent run records with optional conversationId, workId, savedName, presetId, triggerKind, triggerId, standalone, status, query, and pagination filters',
     idempotent: true, readOnly: true,
     cli: { description: 'List workflow run records' },
     async handler(input, context) {
-      const { conversationId, savedName, presetId, standalone, status, q, limit, before, order, offset: rawOffset } = input
+      const { conversationId, savedName, presetId, triggerKind, triggerId, standalone, status, q, limit, before, order, offset: rawOffset } = input
       assertConversationIdConsistent(conversationId, context.conversationId)
       if (standalone === true && (conversationId !== undefined || context.conversationId !== undefined)) {
         throw new HelmxError('validation_error', 'standalone 与 conversationId / --current 互斥，请仅指定其一', 400, {
@@ -264,6 +266,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         if (input.workId !== undefined && r.workId !== input.workId) return false
         if (savedName !== undefined && r.savedName !== savedName) return false
         if (presetId !== undefined && r.presetId !== presetId) return false
+        if (triggerKind !== undefined && r.trigger?.kind !== triggerKind) return false
+        if (triggerId !== undefined && r.trigger?.id !== triggerId) return false
         if (status !== undefined && r.status !== status) return false
         return true
       })
@@ -278,7 +282,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const version = runPageFingerprint(runs.map(run => [position(run), run.status, run.status === 'running' ? undefined : run.updatedAt]))
       const offset = rawOffset ?? 0
       if (limit === undefined) return { runs: runs.slice(offset), total, resumableStandaloneCount, runningCount, version, hasMore: false }
-      const scope = runPageFingerprint(['runs', filter, input.workId, savedName, presetId, standalone, status, trimmedQ, order])
+      const scope = runPageFingerprint(['runs', filter, input.workId, savedName, presetId, triggerKind, triggerId, standalone, status, trimmedQ, order])
       const { rows, nextCursor } = selectRunPage(runs.slice(offset), position, { limit, scope, before })
       return { runs: rows, total, resumableStandaloneCount, runningCount, version, ...compactObj({ nextCursor }), hasMore: nextCursor !== undefined }
     },

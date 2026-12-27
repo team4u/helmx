@@ -107,9 +107,10 @@ export interface SubagentRunHeader extends RunHeaderBase {
 
 export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSummary,
   'runtime' | 'savedName' | 'presetId' | 'presetName' | 'skillSource' | 'description' | 'phases' |
-  'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId'
+  'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId' | 'trigger'
 > {
   kind: 'workflow'
+  automationSourceHash?: string
   settledNodeCount?: number
   journalPath: string
   scriptPath?: string

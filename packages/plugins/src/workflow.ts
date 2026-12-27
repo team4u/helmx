@@ -36,6 +36,7 @@ import {
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
+import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from './workflow-automation.js'
 import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './workflow/actions.js'
 import { BACKGROUND_REPORT_RENDERER, createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
 import { InflightSubagentRegistry } from './workflow/dispatch-core.js'
@@ -364,7 +365,7 @@ export function createWorkflowPlugin(): PluginDefinition {
           await presetsKv.flush()
           await depthDoc.flush()
         },
-        liveTasks: () => workflows.listActiveRuns().filter((r) => r.status === 'running').map((r) => `workflow:${r.id}`),
+        liveTasks: () => workflows.liveTasks(),
       })
 
       const sharedDispatchDeps = {
@@ -374,6 +375,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         inflightSubagents: new InflightSubagentRegistry(),
       }
       registerWorkflowTools(ctx, sharedDispatchDeps)
+      ctx.provide<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID, workflows.automation)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
           conversationId, execution: {

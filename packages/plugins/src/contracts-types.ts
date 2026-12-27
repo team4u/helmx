@@ -4,6 +4,7 @@
  * of server-only SDK/TypeBox declarations).
  */
 import type { AgentGateResult, ScreenActivityItem, SidebarBadgeTone } from '@helmx/protocol/browser'
+import type { WorkflowTrigger } from './workflow-automation.js'
 import type { WorkflowDateRule } from './workflow/date-rule-contract.js'
 export { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './workflow/date-rule-contract.js'
 export * from './git-diff/git-diff-types.js'
@@ -164,6 +165,8 @@ export interface WorkflowRunSummary {
   presetId?: string
   /** 触发本次 run 的快捷预设展示名快照。 */
   presetName?: string
+  /** 由自动触发能力记录的运行来源。 */
+  trigger?: WorkflowTrigger
   /** 触发本次 run 的技能包伴生脚本来源（从 `skill: { skillId, path }` 启动时保留）。 */
   skillSource?: WorkflowSkillRef
   /** 经 inspect 返回的已脱敏运行参数（列表投影与高频 sessionDoc 不携带）。 */

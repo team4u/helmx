@@ -12,7 +12,7 @@ import {
 } from '@helmx/protocol'
 import { isResumableFailedRun } from './execution-status.js'
 import { indexWorkflowTasks, workflowTaskPage } from './run-pages.js'
-import { firstNonEmptyLine, resolveDisplayName } from './standalone-notify.js'
+import { firstNonEmptyLine, resolveDisplayName, shouldNotifyStandaloneSettlement } from './standalone-notify.js'
 import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../contracts.js'
 import {
   compactObj,
@@ -218,7 +218,7 @@ export function createRunsProjection(deps: {
 
   function updateUnreadStandaloneRun(prev: WorkflowRunSummary | undefined, run: WorkflowRunSummary): boolean {
     if (!isEligibleUnreadStandaloneRun(run)) return unreadStandaloneRunIds.delete(run.id)
-    if (prev?.status !== 'running') return false
+    if (prev?.status !== 'running' || !shouldNotifyStandaloneSettlement(run)) return false
     const had = unreadStandaloneRunIds.delete(run.id)
     unreadStandaloneRunIds.add(run.id)
     if (unreadStandaloneRunIds.size > MAX_UNREAD_STANDALONE_RUNS) {

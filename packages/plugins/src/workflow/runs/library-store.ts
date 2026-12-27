@@ -352,9 +352,9 @@ function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
   return rec as unknown as WorkflowPreset
 }
 
-function validatePresetArgs(
+export function validatePresetArgs(
   preset: Pick<WorkflowPreset, 'args' | 'dateRules'>,
-  workflow: SavedWorkflowSummary,
+  workflow: Pick<SavedWorkflowSummary, 'name' | 'inputSchema'>,
   now: number,
 ): void {
   const schema = workflow.inputSchema

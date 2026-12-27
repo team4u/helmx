@@ -1,7 +1,7 @@
 /**
  * Standalone workflow run notifications (launch, settlement & pending human approval).
  */
-import type { AskSpec, LocalizedText, NotificationEvent } from '@helmx/protocol'
+import { isPlainObject, type AskSpec, type LocalizedText, type NotificationEvent } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../contracts.js'
 import { formatResultPreview, truncateText } from './runs/run-repository.js'
 
@@ -55,7 +55,7 @@ const buildStandaloneNotice = (
 })
 
 export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): NotificationEvent | null {
-  if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status !== 'running') return null
+  if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status !== 'running' || summary.trigger !== undefined) return null
   const name = resolveDisplayName(summary)
   return buildStandaloneNotice(
     summary.id,
@@ -66,8 +66,15 @@ export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): 
   )
 }
 
+export function shouldNotifyStandaloneSettlement(summary: WorkflowRunSummary): boolean {
+  const policy = summary.trigger?.notify
+  if (policy === 'never') return false
+  return policy !== 'auto' || summary.status !== 'completed' ||
+    (isPlainObject(summary.result) && summary.result['notify'] === true)
+}
+
 export function buildStandaloneSettlementNotification(summary: WorkflowRunSummary): NotificationEvent | null {
-  if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status === 'running') return null
+  if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status === 'running' || !shouldNotifyStandaloneSettlement(summary)) return null
   const name = resolveDisplayName(summary)
   const duration =
     summary.settledAt !== undefined && summary.settledAt >= summary.createdAt
@@ -75,7 +82,8 @@ export function buildStandaloneSettlementNotification(summary: WorkflowRunSummar
       : undefined
 
   if (summary.status === 'completed') {
-    const preview = firstNonEmptyLine(
+    const message = summary.trigger !== undefined && isPlainObject(summary.result) ? summary.result['message'] : undefined
+    const preview = (typeof message === 'string' ? firstNonEmptyLine(message) : undefined) ?? firstNonEmptyLine(
       summary.resultPreview ?? (summary.result !== undefined ? formatResultPreview(summary.result) : undefined),
     )
     const body: LocalizedText =

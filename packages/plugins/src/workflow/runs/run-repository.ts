@@ -15,9 +15,12 @@ import {
   isPlainObject,
   isValidNodeId,
   redactJsonValue,
+  s,
+  validateOrThrow,
   type PluginKvHandle,
   type PluginKvListOptions,
   type PluginKvListResult,
+  type Schema,
 } from '@helmx/protocol'
 import {
   WORK_ID_PATTERN,
@@ -31,15 +34,25 @@ import {
   type WorkflowRunStatus,
   type WorkflowRunSummary,
 } from '../../contracts.js'
+import type { WorkflowTrigger } from '../../workflow-automation.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
 import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
-import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase, SubagentRunHeader } from './types.js'
+import { writeRedactedStderr } from './diagnostics.js'
+import type { ActiveRun, DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase, SubagentRunHeader } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
 export const MAX_HEADER_NODES = 128
 export const MAX_HEADER_PROGRESS = 64
+
+export const WORKFLOW_TRIGGER_SCHEMA: Schema<WorkflowTrigger> = s.object({
+  kind: s.enum(['cron', 'webhook']),
+  id: s.string({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+(?![\\s\\S])' }),
+  rev: s.string({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+(?![\\s\\S])' }),
+  deliveryId: s.string({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+(?![\\s\\S])' }),
+  notify: s.enum(['auto', 'always', 'never']),
+})
 
 const VALID_STATUSES: ReadonlySet<string> = new Set<WorkflowRunStatus>(['running', 'completed', 'failed', 'aborted'])
 const VALID_PHASES: ReadonlySet<string> = new Set<RunPhase>(['running', 'suspended', 'cleanup_pending', 'settled'])
@@ -353,6 +366,11 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
   if (r['nonResumableCode'] !== undefined && !isWorkflowNonResumableCode(r['nonResumableCode'])) fail('nonResumableCode invalid')
   if (r['kind'] === 'workflow' && (typeof r['journalPath'] !== 'string' || r['journalPath'] === '')) fail('journalPath invalid')
+  if (r['trigger'] !== undefined) {
+    if (r['kind'] !== 'workflow' || r['conversationId'] !== undefined || typeof r['automationSourceHash'] !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(r['automationSourceHash'])) fail('automation snapshot invalid')
+    validateOrThrow(WORKFLOW_TRIGGER_SCHEMA, r['trigger'], `workflow run ${key} trigger invalid`, 'workflow_record_corrupt', 500, { runId: key })
+  }
   if (r['skillSource'] !== undefined) {
     const s = r['skillSource']
     if (!isPlainObject(s) || !isNonEmptyStr(s['skillId']) || !isNonEmptyStr(s['path'])) fail('skillSource invalid')
@@ -546,6 +564,26 @@ export class RunRepository {
     return [...this.headers.values()].sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  findActiveCron(id: string, live: ReadonlyMap<string, ActiveRun>): string | undefined {
+    this.ensureHydrated()
+    const matches = (header: RunHeader) => header.kind === 'workflow' && header.status === 'running' && header.trigger?.kind === 'cron' && header.trigger.id === id
+    for (const run of live.values()) if (matches(run.header)) return run.runId
+    for (const header of this.headers.values()) {
+      if (!live.has(header.id) && matches(header)) return header.id
+    }
+    return undefined
+  }
+
+  findDelivery(id: string, rev: string, deliveryId: string, since: number): string | undefined {
+    this.ensureHydrated()
+    for (const header of this.headers.values()) {
+      if (header.kind !== 'workflow' || header.createdAt < since) continue
+      const trigger = header.trigger
+      if (trigger?.kind === 'webhook' && trigger.id === id && trigger.rev === rev && trigger.deliveryId === deliveryId) return header.id
+    }
+    return undefined
+  }
+
   getHeader(runId: string): RunHeader {
     this.ensureHydrated()
     const header = this.headers.get(runId)
@@ -666,6 +704,33 @@ export class RunRepository {
       if (this.detailWriteChains.get(detail.id) === settled) this.detailWriteChains.delete(detail.id)
     })
     return writeTask
+  }
+
+  async acceptAutomationRun(header: RunHeader, detail: RunDetail): Promise<void> {
+    const { id } = header
+    // Publish the delivery receipt to readers only after both the replay snapshot and the header are durable.
+    const snapshotSeq = this.nextSnapshot(header, detail)
+    const compact = compactHeader({ ...header, snapshotSeq }, this.redact)
+    let headerQueued = false
+    try {
+      await this.saveDetail({ ...detail, snapshotSeq })
+      this.ensureHydrated()
+      this.kv.set(id, compact)
+      headerQueued = true
+      await this.kv.flush()
+      this.headers.set(id, compact)
+    } catch (error) {
+      this.evictDetail(id)
+      // Even if KV is no longer writable, recovery must never execute an unaccepted snapshot.
+      const rollback = await Promise.allSettled([
+        fsPromises.rm(this.detailPathFor(id), { force: true }),
+        ...(headerQueued ? [(async () => { this.kv.delete(id); await this.kv.flush() })()] : []),
+      ])
+      for (const item of rollback) {
+        if (item.status === 'rejected') writeRedactedStderr(this.redact, `workflow ${id}: automation acceptance rollback failed`, item.reason)
+      }
+      throw error
+    }
   }
 
   private async writeDetailFileAtomic(
@@ -856,6 +921,7 @@ export class RunRepository {
     return compactObj({
       id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, ...workIdentity(header),
       runtime: wf?.runtime, savedName: wf?.savedName, presetId: wf?.presetId, presetName: wf?.presetName,
+      trigger: wf?.trigger === undefined ? undefined : { ...wf.trigger },
       skillSource: wf?.skillSource, description: wf?.description, phases: wf?.phases,
       carrierConversationId: wf?.carrierConversationId, nodeId: wf?.nodeId, cwd: wf?.cwd, profileId: wf?.profileId,
       parentToolCallId: header.parentToolCallId, status: header.status, createdAt: header.createdAt,

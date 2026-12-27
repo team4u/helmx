@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
+import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation, type WorkflowTrigger } from '../src/workflow-automation.js'
+import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createTempDir, openMinimalRuntime } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
@@ -48,4 +50,33 @@ test.for([
   for (const key of Object.keys(badgeEntry)) {
     assert.ok(key === 'count' || key === 'tone' || key === 'footerText', `unexpected badge key ${key}`)
   }
+})
+
+
+test('automation run returns only after its delivery receipt and source snapshot are durable', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-workflow-automation-durable-')
+  const first = await openWorkflowRuntime({ t, autoStart: true, dataDir, cwd: dataDir })
+  const pluginHost = first.kernel.plugins
+  const presetId = 'persist-webhook'
+  const script = 'export const meta = { name: "persist-webhook", description: "Durable delivery" }; await new Promise(() => {})'
+  await pluginHost.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script })
+  await pluginHost.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_save', { id: presetId, name: 'Durable delivery', workflowName: 'persist-webhook', cwd: dataDir })
+  const automation = pluginHost.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
+  const trigger: WorkflowTrigger = { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId: 'a'.repeat(64), notify: 'never' }
+  const { id } = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger })
+  const db = await openHelmxDatabase(dataDir)
+  try {
+    const rows = await db.db.all<{ value_json: string }>(
+      'SELECT value_json FROM helmx_plugin_kv WHERE plugin_id = ? AND namespace = ? AND key = ?', WORKFLOW_PLUGIN_ID, 'runs', id,
+    )
+    assert.equal(rows.length, 1)
+    assert.deepEqual(JSON.parse(rows[0]!.value_json).trigger, trigger)
+    assert.equal(readPersistedDetail(dataDir, id).script, script)
+  } finally { await db.close() }
+  await first.close()
+
+  const reopened = await openWorkflowRuntime({ t, autoStart: true, dataDir, cwd: dataDir })
+  const recovered = reopened.kernel.plugins.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
+  assert.equal(recovered.findDelivery(trigger.id, trigger.rev, trigger.deliveryId, Date.now() - 600_000), id)
+  assert.equal(recovered.findDelivery(trigger.id, trigger.rev, trigger.deliveryId, Date.now() + 1), undefined)
 })
