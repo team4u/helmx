@@ -342,10 +342,12 @@ test('清理终态运行时等待已排队的详情写入，缓存、文件和�
   const id = 'wf_pending_purge'
   const { journalPath } = seedRun(dataDir, kv, { runId: id, conversationId: 1, status: 'completed' })
   const header = repo.getHeader(id)
+  await repo.saveDetail({ id, result: 'persisted' })
   const first = repo.saveDetail({ id, result: 'first' })
   const last = repo.saveDetail({ id, result: 'last' })
   assert.equal(repo.loadDetail(header).result, 'last')
   const purge = repo.purgeConversationTerminalRuns(1, new Set())
+  assert.deepEqual(repo.loadDetail(header), { id })
   await Promise.all([first, last])
   assert.deepEqual(await purge, [id])
   assert.equal(kv.get(id), undefined)

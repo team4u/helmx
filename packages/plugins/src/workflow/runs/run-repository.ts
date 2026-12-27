@@ -793,7 +793,7 @@ export class RunRepository {
   }
 
   async flush(): Promise<void> {
-    while (this.details.hasWrites) await this.details.flushPending()
+    await this.details.flush()
     await this.kv.flush()
   }
 

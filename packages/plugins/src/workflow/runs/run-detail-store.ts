@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, isPlainObject, isValidNodeId } from '@helmx/protocol'
-import { trackLatest } from '../../task-lifetime.js'
+import { createKeyedMutex } from '@helmx/env-io'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
 import type { RunDetail } from './types.js'
 
@@ -24,7 +24,8 @@ export function validSnapshotCoordinates(record: Record<string, unknown>): boole
 export class RunDetailStore {
   private readonly lru = new Map<string, { detail: RunDetail; bytes: number }>()
   private cacheBytes = 0
-  private readonly writes = new Map<string, Promise<void>>()
+  private readonly writes = createKeyedMutex()
+  private readonly removing = new Set<string>()
 
   constructor(private readonly dir: string) {}
 
@@ -35,23 +36,23 @@ export class RunDetailStore {
   write(snapshot: RunDetail): Promise<void> {
     const payload = encodeBoundedJson(snapshot, MAX_DETAIL_BYTES, 'workflow detail')!
     this.cache(snapshot, Buffer.byteLength(payload))
-    const previous = this.writes.get(snapshot.id) ?? Promise.resolve()
-    const write = previous.then(() => this.writeAtomic(snapshot, payload))
-    // Only the caller owns the failure. Later writes and deletion still wait for this attempt.
-    trackLatest(this.writes, snapshot.id, write.catch(() => {}))
-    return write
+    return this.writes.run(snapshot.id, () => this.writeAtomic(snapshot, payload))
   }
 
   async remove(runId: string): Promise<void> {
+    // Don't repopulate the cache from an older file while queued writes finish.
+    this.removing.add(runId)
     this.evict(runId)
-    const pending = this.writes.get(runId)
-    if (pending) await pending
-    await fsPromises.rm(this.pathFor(runId), { force: true })
+    try {
+      await this.writes.run(runId, () => fsPromises.rm(this.pathFor(runId), { force: true }))
+    } finally {
+      this.removing.delete(runId)
+    }
   }
 
-  get hasWrites(): boolean { return this.writes.size > 0 }
-
-  flushPending() { return Promise.all(this.writes.values()) }
+  async flush(): Promise<void> {
+    while (this.writes.size) await this.writes.drain()
+  }
 
   private async writeAtomic(cachedSnapshot: RunDetail, payload: string): Promise<void> {
     const { id: runId } = cachedSnapshot
@@ -81,6 +82,7 @@ export class RunDetailStore {
   }
 
   read(id: string): RunDetail | undefined {
+    if (this.removing.has(id)) return undefined
     const cached = this.lru.get(id)
     if (cached !== undefined) {
       this.lru.delete(id)
