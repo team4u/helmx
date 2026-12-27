@@ -19,7 +19,7 @@ import {
 } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
-  useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore,
+  useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore, useHelmxSelector,
   useLocationTargets, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences,
 } from '../lib/store-context.js'
@@ -422,11 +422,12 @@ export function RightStageShell({
 
   const screenDynamicMetaByKey = useRightTabMeta()
   const dirtyTabKeySet = useMemo(() => new Set([...screenDynamicMetaByKey].filter(([, meta]) => meta.dirty === true).map(([key]) => key)), [screenDynamicMetaByKey])
+  const trackedAttention = useHelmxSelector(s => s.workspaceTabs.trackedAttention)
   const tabItems = useMemo(() => buildRightStageTabStripItems({
-    rightStage, conversations, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
+    rightStage, conversations, trackedAttention, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
     primaryConversationId: activeConversationId, artifactNames,
     dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, locale, t,
-  }), [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t])
+  }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t])
 
   // Dirty frames are never evicted from keep-alive: their drafts only live in the mounted instance.
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES, dirtyTabKeySet), [rightStage, dirtyTabKeySet])

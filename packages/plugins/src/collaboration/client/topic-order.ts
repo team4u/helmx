@@ -1,6 +1,6 @@
 import { currentReport } from './work-model.ts'
 import type { ConversationAttention } from '@helmx/plugin-client'
-import { attentionTarget, monitorsRequest, topicKey, type Branch, type Request } from './topic-model.ts'
+import { attentionTarget, monitorsRequest, topicKey, topicState, type Branch, type Request } from './topic-model.ts'
 
 type Attention = ReadonlyMap<number, ConversationAttention> | undefined
 const recentResults = 3
@@ -13,8 +13,9 @@ export function branchKey({ relation }: Branch) {
 function activity({ peer }: Branch, facts?: ConversationAttention, task?: Request) {
   const target = facts && attentionTarget(facts, peer, task)
   if (target?.reason === 'question') return priority.question
-  if (target || (!task && (facts?.hasWaiting || facts?.hasError)) || peer.pendingAskCount || peer.status === 'blocked' || peer.status === 'error') return priority.blocked
-  if (facts?.hasRunning || peer.status === 'working') return priority.working
+  const status = topicState(peer, facts)
+  if (target || (!task && (facts?.hasWaiting || facts?.hasError)) || status === 'blocked' || status === 'error') return priority.blocked
+  if (status === 'working') return priority.working
 }
 
 function classify(branch: Branch, attention: Attention) {

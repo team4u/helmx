@@ -138,7 +138,7 @@ function activityVersion(byId: Map<number, ConversationSummary>, projectId: stri
     const { current, missing } = projectAncestor(byId, c, belongs)
     if (!belongs(missing ?? current.id)) continue
     // Tool-by-tool progress updates come straight from the live summary.
-    versions.push([c.id, c.status, c.pendingAskCount, c.completionSeq, c.status === 'working' ? '' : c.updatedAt].join(':'))
+    versions.push([c.id, c.status, c.quiet, c.contextUsage?.compacting, c.pendingAskCount, c.completionSeq, c.status === 'working' ? '' : c.updatedAt].join(':'))
   }
   return versions.sort().join(',')
 }
@@ -180,7 +180,7 @@ function AttentionRow({ root, targetId, askId, multipleProfiles, report, executi
   const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask?.kind === 'approval' ? t('Review approval', '前往审批') : t('Review', '前往处理')
   const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (pending && t('Awaiting a response', '等待回复'))
     || (subject?.status === 'error' && (subject.lastError || t('Conversation failed', '会话出错')))
-    || (report?.kind === 'blocked' && report.summary) || subject?.doing || execution || report?.summary
+    || (report?.kind === 'blocked' && report.summary) || (!subject?.quiet && subject?.doing) || execution || report?.summary
   const info = [reason, (multipleProfiles || subject?.profileId !== root.profileId) && subject?.profileId,
     subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId].filter(Boolean).join(' · ')
   const reviewTarget = () => jump(target(targetId), ask && { askId: ask.id })
@@ -326,7 +326,7 @@ function Activity({ project, directory, details, revision, preview, navigation }
           <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId))}>{t('View all', '查看全部')}</Button>}>
           <List density="compact" label={recentTitle}>{topics.map(({ conversation: c, bucket, report, executions }) =>
             <ListRow key={c.id} data-conversation-id={c.id} title={c.title || `#${c.id}`} meta={bucket !== 'recent' && labels[bucket]}
-              description={c.doing || executions[0]?.title || report?.summary} trailing={<span className="text-muted tabular-nums">{formatTime(c.updatedAt)}</span>}
+              description={(!c.quiet && c.doing) || executions[0]?.title || report?.summary} trailing={<span className="text-muted tabular-nums">{formatTime(c.updatedAt)}</span>}
               onSelect={() => jump(target(c.id))}
               actions={details && <IconButton size="xs" icon="info" label={t(`Conversation details #${c.id}`, `会话详情 #${c.id}`)} onClick={() => details.select(c.id)} />} />)}
           </List>

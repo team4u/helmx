@@ -376,6 +376,30 @@ function result(n: number, targetConversationId = 4, delivery = 'delivered') {
 const cards = (container: Element) => Array.from(container.querySelectorAll('article'),
   el => el.textContent!.match(/\[(\w+)\]/)?.[1] ?? el.querySelector('strong')!.textContent)
 
+test('a quiet discussion stays out of live work until the tree reports a visible run', async () => {
+  const h = fixture([{ ...topic, targetConversationId: 3 }, topic, { ...topic, targetConversationId: 4 }], [], 'en')
+  const wake = makeConversation(2, { title: 'Tablet', status: 'working', quiet: true, doing: 'Internal review' })
+  h.setConversationSummary(wake)
+  const view = (facts: ConversationAttention) => mapView(new Map([[2, facts], [3, quiet], [4, { ...quiet, hasRunning: true }]]))
+  await h.withMount(view(quiet), async ({ container, rerender }) => {
+    const tablet = () => buttonByText(container, /Tablet/).closest('article')!.textContent!
+    assert.deepEqual(cards(container), ['Phone', 'Upstream', 'Tablet'])
+    assert.match(tablet(), /Idle.*View conversation/)
+    assert.doesNotMatch(tablet(), /Working|View progress|Internal review/)
+    await rerender(view({ ...quiet, hasRunning: true }))
+    assert.match(tablet(), /Working.*View progress/)
+    assert.doesNotMatch(tablet(), /Internal review/)
+    await rerender(view(quiet))
+    await h.updateConversation({ ...wake, unread: true })
+    assert.match(tablet(), /Turn complete/)
+    await h.updateConversation({ ...wake, pendingAskCount: 1 })
+    assert.match(tablet(), /Waiting for input/)
+    await h.updateConversation({ ...wake, status: 'error', lastError: 'Failed to load' })
+    assert.match(tablet(), /Error.*Failed to load/)
+    assert.doesNotMatch(tablet(), /Internal review/)
+  })
+})
+
 test('map ranks real questions, blockers, live work, open topics and results once all three reads finish', async () => {
   const h = fixture([{ ...topic, targetConversationId: 3 }, { ...topic, targetConversationId: 5 }, { ...topic, targetConversationId: 4 }], [
     result(9, 2), { ...task, dispatchId: 'old', text: '[old]', turnEnded: true },

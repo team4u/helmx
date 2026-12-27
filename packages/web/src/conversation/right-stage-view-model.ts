@@ -145,9 +145,10 @@ export function resolveRightFrameParentInfo(frame: RightStageFrame | undefined, 
 }
 
 export function buildRightStageTabStripItems({
-  rightStage, conversations, background, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, locale, t,
+  rightStage, conversations, background, trackedAttention, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, locale, t,
 }: {
   rightStage: RightStageState; conversations: ReadonlyArray<ConversationSummary>; background?: ConversationBackgroundIndex
+  trackedAttention?: ReadonlySet<number>
   activeConversationDetailTitle?: string; primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>; dirtyTabKeys?: ReadonlySet<string>; dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>; locale: HelmxLocale; t: WebMessageTranslator
@@ -162,7 +163,7 @@ export function buildRightStageTabStripItems({
     })
     const label = dynamicMeta?.title?.trim() || baseLabel
     const status = frame.kind === 'conversation'
-      ? resolveConversationTabStatus(conversations.find((c) => c.id === frame.conversationId), isActive, background, conversations, t)
+      ? resolveConversationTabStatus(conversations.find((c) => c.id === frame.conversationId), isActive, background, conversations, t, trackedAttention)
       : undefined
     const parentInfo = resolveRightFrameParentInfo(frame, conversations)
     const rawTitle = resolveRightFrameTitle({ frame, label })

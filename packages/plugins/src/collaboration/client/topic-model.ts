@@ -101,10 +101,21 @@ export function topicKey(topic: DiscussionTopic) {
 
 type Text = ReturnType<typeof useText>
 type Status = { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'err'; progress?: string }
-export function conversationStatus(peer: ConversationSummary, t: Text): Status {
+export function topicState(peer: ConversationSummary, facts?: ConversationAttention | null): ConversationSummary['status'] {
+  if (peer.pendingAskCount) return 'blocked'
+  if (peer.status === 'error' || peer.status === 'blocked') return peer.status
+  if (facts?.hasRunning || peer.contextUsage?.compacting) return 'working'
+  if (peer.status === 'working' && peer.quiet) return peer.unread ? 'done' : 'idle'
+  return peer.status
+}
+
+export function conversationStatus(peer: ConversationSummary, t: Text, facts?: ConversationAttention | null): Status {
   if (peer.pendingAskCount) return { label: t('Waiting for input', '等待答复'), tone: 'warn' }
-  switch (peer.status) {
-    case 'working': return { label: t('Working', '进行中'), tone: 'accent', progress: !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined }
+  switch (topicState(peer, facts)) {
+    case 'working': {
+      const progress = peer.status === 'working' && !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined
+      return { label: t('Working', '进行中'), tone: 'accent', progress }
+    }
     case 'blocked': return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
     case 'error': return { label: t('Error', '出错'), tone: 'err', progress: peer.lastError }
     case 'done': return { label: t('Turn complete', '本轮完成'), tone: 'ok' }
