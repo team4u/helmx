@@ -17,7 +17,7 @@ import {
   jsonOk,
   markStreamingJsonBody,
   readOptionalJsonBody,
-  readBounded,
+  readBoundedResponse,
   readJsonBody,
   routeNotFound,
   type JsonRedactor,
@@ -358,7 +358,7 @@ async function redactPluginBody(source: ReadableStream<Uint8Array>, headers: Hea
   }
   if (!json) return createRedactingTextStream(source, stash)
 
-  const body = await readBounded(source, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES)
+  const body = await readBoundedResponse(source, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES)
   return body instanceof Uint8Array
     ? redactJsonOrText(new TextDecoder().decode(body), stash)
     : markStreamingJsonBody(createRedactingTextStream(body, stash))

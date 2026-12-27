@@ -3,11 +3,10 @@
  * `Profile.restrictToCwd` boundary enforcement, and session-scoped cleanup for `builtin:terminal`.
  */
 import { truncateUtf8 } from '@helmx/env-io'
-import { readBoundedUpload } from '../bounded-upload.js'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HelmxError, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import { HelmxError, readBody, sniffBinaryMime, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import { createKeyedQueue } from '../shared-helpers.js'
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor-io.js'
 import type { TerminalSession } from './contracts.js'
@@ -30,15 +29,15 @@ const UNSAFE_FILENAME_CHAR_RE = /[^\p{L}\p{N}._-]+/gu
 const COMPOUND_EXTENSIONS = ['.tar.gz', '.tar.bz2', '.tar.xz', '.tar.zst', '.tar.lz', '.d.ts', '.d.mts', '.d.cts'] as const
 const MAX_PRESERVED_EXT_BYTES = 24
 
-const matchBytes = (b: Uint8Array, offset: number, sig: readonly number[]) =>
-  b.byteLength >= offset + sig.length && sig.every((v, i) => b[offset + i] === v)
-
 export function sniffTerminalImageMagic(bytes: Uint8Array): SniffedTerminalImageMagic | null {
-  if (matchBytes(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { mime: 'image/png', ext: 'png' }
-  if (matchBytes(bytes, 0, [0xff, 0xd8, 0xff])) return { mime: 'image/jpeg', ext: 'jpg' }
-  if (bytes.byteLength >= 6 && matchBytes(bytes, 0, [0x47, 0x49, 0x46, 0x38]) && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return { mime: 'image/gif', ext: 'gif' }
-  if (matchBytes(bytes, 0, [0x52, 0x49, 0x46, 0x46]) && matchBytes(bytes, 8, [0x57, 0x45, 0x42, 0x50])) return { mime: 'image/webp', ext: 'webp' }
-  return null
+  const { mime } = sniffBinaryMime(bytes)
+  switch (mime) {
+    case 'image/png': return { mime, ext: 'png' }
+    case 'image/jpeg': return { mime, ext: 'jpg' }
+    case 'image/gif': return { mime, ext: 'gif' }
+    case 'image/webp': return { mime, ext: 'webp' }
+    default: return null
+  }
 }
 
 export function normalizeAttachmentMime(rawContentType: string | null | undefined, sniffedMime?: string): string {
@@ -56,8 +55,10 @@ export async function readAttachmentUploadStreamWithLimit(
   maxBytes: number = MAX_TERMINAL_ATTACHMENT_BYTES,
   options?: ReadAttachmentUploadOptions,
 ): Promise<Uint8Array> {
-  const bytes = await readBoundedUpload(request, maxBytes, attachmentTooLargeError, () =>
-    new HelmxError('aborted', 'Attachment upload aborted', 499))
+  const bytes = await readBody(request, maxBytes, {
+    tooLarge: attachmentTooLargeError,
+    abort: { signal: request.signal, error: () => new HelmxError('aborted', 'Attachment upload aborted', 499) },
+  })
   if (!bytes.length && options?.allowEmpty !== true) throw new HelmxError('validation_error', 'Attachment upload body must not be empty', 400)
   return bytes
 }

@@ -4,7 +4,7 @@
  */
 import type { Api, AuthResult, Model, Models, Provider, RefreshModelsContext } from '@earendil-works/pi-ai'
 import type { ModelProviderTestResult, ProviderConfig } from '@helmx/protocol'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, readBody } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000
@@ -140,42 +140,6 @@ function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
       (e) => { signal.removeEventListener('abort', onAbort); reject(e) },
     )
   })
-}
-
-async function readBoundedText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
-  const len = Number(response.headers.get('content-length'))
-  if (response.headers.get('content-length') !== null && Number.isFinite(len) && len > maxBytes) {
-    await response.body?.cancel().catch(() => {})
-    throw new HelmxError('probe_payload_too_large', `Catalog response exceeded ${maxBytes} byte limit`, 502)
-  }
-  if (!response.body) return ''
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
-  try {
-    while (true) {
-      if (signal.aborted) {
-        await reader.cancel().catch(() => {})
-        throw abortReasonError(signal)
-      }
-      const { done, value } = await raceWithSignal(reader.read(), signal)
-      if (done) break
-      if (value) {
-        totalBytes += value.byteLength
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {})
-          throw new HelmxError('probe_payload_too_large', `Catalog response exceeded ${maxBytes} byte limit`, 502)
-        }
-        chunks.push(value)
-      }
-    }
-  } catch (err) {
-    if (signal.aborted) await reader.cancel().catch(() => {})
-    throw err
-  } finally {
-    reader.releaseLock()
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks, totalBytes))
 }
 
 function extractDiscoveredModels(payload: unknown): { totalCount: number; sampleIds: string[]; allIds: Set<string> } | null {
@@ -330,7 +294,11 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
 
   let bodyText = ''
   try {
-    bodyText = await readBoundedText(response, maxResponseBytes, signal)
+    const bytes = await readBody(response, maxResponseBytes, {
+      tooLarge: () => new HelmxError('probe_payload_too_large', `Catalog response exceeded ${maxResponseBytes} byte limit`, 502),
+      abort: { signal, error: () => abortReasonError(signal) },
+    })
+    bodyText = new TextDecoder().decode(bytes)
   } catch (err) {
     const message = redactDiagnostic(err instanceof Error ? err.message : String(err), stash, extraSecrets)
     const tooLarge = err instanceof HelmxError && err.code === 'probe_payload_too_large'

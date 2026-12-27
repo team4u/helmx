@@ -2,6 +2,7 @@
  * Binary, streaming, upload, and SSE special routes outside declarative `CORE_OPERATIONS`.
  */
 import {
+  buildSafeContentDisposition,
   compileValidator,
   formatValidationIssues,
   HelmxError,
@@ -33,7 +34,6 @@ import {
 } from '@helmx/kernel'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
-  buildContentDisposition,
   createStreamingTextRedactor,
   decodeSegment,
   errorResponse,
@@ -91,7 +91,7 @@ export async function handleArtifactsDomain(
       'content-type': metadata.mimeType,
       'content-length': String(buffer.byteLength),
       'cache-control': 'private, max-age=31536000, immutable',
-      'content-disposition': buildContentDisposition(metadata.name, inline),
+      'content-disposition': buildSafeContentDisposition(metadata.name, inline),
       ...documentHeaders(metadata.mimeType, inline),
     },
   })
@@ -189,7 +189,7 @@ export async function getConversationFile(
       'content-length': String(result.bytes.byteLength),
       'cache-control': 'private, no-store',
       ...documentHeaders(result.mimeType, inline),
-      'content-disposition': buildContentDisposition(result.name, inline),
+      'content-disposition': buildSafeContentDisposition(result.name, inline),
       'x-helmx-resolved-path': encodeURIComponent(result.resolvedPath),
       'x-helmx-inside-cwd': result.insideCwd ? '1' : '0',
       'access-control-expose-headers': 'x-helmx-resolved-path,x-helmx-inside-cwd,x-helmx-workspace-path',

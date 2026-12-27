@@ -9,6 +9,7 @@ import {
   HelmxError,
   buildSafeContentDisposition,
   isInlineSafeMime,
+  readBody,
   s,
   sniffBinaryMime,
   type EnvScanTreeOptions,
@@ -19,7 +20,6 @@ import {
   type SniffedBinaryMime,
 } from '@helmx/protocol'
 import { truncateUtf8 } from '@helmx/env-io'
-import { readBoundedUpload } from '../bounded-upload.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import { NOTES_ASSET_DIR, MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
@@ -213,7 +213,7 @@ function buildBinaryResponse(
 }
 
 export function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTES_MAX_ASSET_BYTES): Promise<Uint8Array> {
-  return readBoundedUpload(request, maxBytes, assetTooLargeError)
+  return readBody(request, maxBytes, { tooLarge: assetTooLargeError })
 }
 
 function mapScopedFsAssetError(err: unknown, relPath?: string): never {
