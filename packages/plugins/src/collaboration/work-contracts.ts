@@ -67,7 +67,7 @@ export const workQuery = s.object({
   scope: s.optional(scopeSchema),
   workId: s.optional(workId),
   phase: s.optional(phase),
-  q: s.optional(s.string({ pattern: /\S/, maxLength: 500 })),
+  q: s.optional(s.string({ pattern: /\S/, maxLength: 500, description: 'Requirements, latest summary, work or conversation title, or # followed by an exact source, worker or current owner conversation ID.' })),
   includeClosed: s.optional(s.boolean()),
   offset: s.optional(s.integer({ minimum: 0 })),
   limit: s.optional(s.integer({ minimum: 0, maximum: 100 })),

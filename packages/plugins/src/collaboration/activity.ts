@@ -6,6 +6,7 @@ import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
   type ConversationActivityCapability, type ConversationExecution,
 } from '../contracts.js'
+import { isConsultation } from '../projects/visibility.js'
 import { registerConversationArtifacts } from './artifacts.js'
 import { cid, collaboration, trackingSchema } from './contracts.js'
 import { collectTrees, conversationIds, explicitRoots } from './query-scope.js'
@@ -27,7 +28,9 @@ export function activityPageSchema<T>(item: Schema<T>) {
   return s.object({ total: s.integer(), unavailable: s.array(s.string()), items: s.array(item) })
 }
 export type ConversationActivityItem = Infer<typeof activityItemSchema>
-const inputSchema = s.extend(activityOptions, { conversationIds })
+const inputSchema = s.extend(activityOptions, {
+  conversationIds: s.optional(conversationIds), range: s.optional(s.literal('global')),
+}, { oneOf: [{ required: ['conversationIds'] }, { required: ['range'] }] })
 const outputSchema = activityPageSchema(activityItemSchema)
 export type ConversationActivity = Infer<typeof outputSchema>
 
@@ -57,26 +60,34 @@ export function hasExecutions(ctx: HelmxPluginContext, ids: ReadonlySet<number>)
 }
 
 const rank = { attention: 0, running: 1, tracking: 2, recent: 3, resolved: 4 }
+// In the global feed, recent contains only unread results. Match the conversation lights.
+const globalRank = { attention: 0, recent: 1, running: 2, tracking: 3, resolved: 4 }
 export function readActivity<T extends object>(
-  ctx: HelmxPluginContext, roots: number[], input: Infer<typeof activityOptions>,
+  ctx: HelmxPluginContext, roots: number[] | 'global', input: Infer<typeof activityOptions>,
   fieldsFor: (id: number) => T | undefined, scope?: DraftScope,
 ) {
   const { offset = 0, limit = 100 } = input
-  const { ids, trees } = collectTrees(ctx, input.rootId === undefined ? roots : roots.filter(id => id === input.rootId))
+  const { ids, trees } = collectTrees(ctx, roots === 'global'
+    ? root => !isConversationArchived(root) && (input.rootId === undefined || root.id === input.rootId)
+    : input.rootId === undefined ? roots : roots.filter(id => id === input.rootId))
   const { byConversation, unavailable } = executionsFor(ctx, ids)
   const service = collaboration(ctx)
   const items: Array<ConversationActivityItem & T> = []
   for (const { root, members } of trees) {
     if (input.previewLimit !== undefined && isConversationArchived(root)) continue
+    if (roots === 'global' && isConsultation(root) && !members.some(c => c.pendingAskCount > 0)) continue
     const fields = fieldsFor(root.id)
     if (!fields) continue
     const tracking = service?.tracking(root.id)
     const report = service?.latest(root.id, scope)
     const executions = members.flatMap((c) => byConversation.get(c.id) ?? [])
-    const tree = summarizeConversationActivity(root, members, (id) => byConversation.get(id)?.some((e) => e.status === 'running') === true)
+    const visible = roots === 'global' ? members.filter(c => !c.quiet || c.pendingAskCount || c.status !== 'working' || byConversation.has(c.id)) : members
+    const tree = summarizeConversationActivity(root, visible, (id) => byConversation.get(id)?.some((e) => e.status === 'running') === true)
     const unresolvedBlock = report?.kind === 'blocked' && tracking === 'open' && !tree.hasMachineActive
-    const bucket = tree.hasWaiting || tree.hasError || unresolvedBlock ? 'attention' : tree.hasMachineActive ? 'running'
+    const unread = roots === 'global' && root.status === 'done' && root.unread && !root.quiet
+    const bucket = tree.hasWaiting || tree.hasError || unresolvedBlock ? 'attention' : unread ? 'recent' : tree.hasMachineActive ? 'running'
       : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
+    if (roots === 'global' && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
     const targetConversationId = !tree.hasWaiting && tree.hasError ? members.find((c) => c.status === 'error')!.id : tree.targetConversationId
     items.push({
       ...fields, conversation: root, bucket, targetConversationId, executions,
@@ -85,7 +96,8 @@ export function readActivity<T extends object>(
   }
   const latest = (a: ConversationActivityItem, b: ConversationActivityItem) => b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id
   // Priority paging can otherwise bury the newest conversation under a full page of approvals.
-  const rows = input.previewLimit === undefined ? items.sort((a, b) => rank[a.bucket] - rank[b.bucket] || latest(a, b))
+  const priority = roots === 'global' ? globalRank : rank
+  const rows = input.previewLimit === undefined ? items.sort((a, b) => priority[a.bucket] - priority[b.bucket] || latest(a, b))
     : items.filter(i => i.bucket === 'attention').sort(latest).slice(0, input.previewLimit)
       .concat(items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').sort(latest).slice(0, input.previewLimit))
   // In-memory summaries contain unset optional fields. The action boundary requires JSON DTOs.
@@ -96,8 +108,8 @@ export function readActivity<T extends object>(
 export function registerConversationQueries(ctx: HelmxPluginContext): void {
   ctx.action<Infer<typeof inputSchema>, ConversationActivity>({
     id: 'activity', idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Review activity, approvals, active executions, follow-ups and latest reports for the specified conversations.',
-    handler: input => readActivity(ctx, explicitRoots(ctx, input.conversationIds), input, () => ({})),
+    description: 'Find activity even without registered work. Pass range global for unarchived conversations needing attention, running, followed or done and unread. Or pass conversationIds to inspect specific trees including idle ones. Check unavailable sources.',
+    handler: input => readActivity(ctx, input.range ?? explicitRoots(ctx, input.conversationIds!), input, () => ({})),
   })
   registerConversationArtifacts(ctx)
 }

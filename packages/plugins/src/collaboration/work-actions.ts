@@ -74,6 +74,17 @@ export function registerWorkActions(
       return task.local && actor === index.ownerOf(task) ? 'direct' : 'internal'
     },
   })
+  // The caller can regenerate a request ID after a lost tool result. Only the host can identify the same human input.
+  function assertNewRequest(source: number, fingerprint: string, context: PluginActionContext) {
+    const { inputIds } = provenance(context)
+    if (!inputIds) return
+    for (const task of ledger.open) {
+      if (task.sourceConversationId !== source || task.fingerprint !== fingerprint) continue
+      if (task.inputIds?.length === inputIds.length && inputIds.every((id, i) => task.inputIds?.[i] === id)) {
+        throw invalidWork(`This input already has work ${task.dispatchId}. Inspect that work and reuse the original requestId on retry.`, 'work_already_registered')
+      }
+    }
+  }
   function validateParent(parentId: string | undefined, source: number, target?: number) {
     const parent = parentId ? index.resolve(parentId) : undefined
     if (parent) index.check(parent, parent.revision, source)
@@ -477,7 +488,7 @@ export function registerWorkActions(
     id: 'work_create',
     exposeToPrompt: false,
     description:
-      'Record a commitment the current conversation owns across turns. For independent peer work use dispatch instead. Use a stable requestId.',
+      'Record a local commitment before promising later follow-up, waiting or verification. First look for matching work. Reuse open work for corrections. Ordinary replies and one-off executions need no record. Use dispatch alone for a peer assignment. Retry with the same requestId.',
     inputSchema: workCreate,
     outputSchema: workView,
     handler: (input: Infer<typeof workCreate>, context) =>
@@ -492,6 +503,7 @@ export function registerWorkActions(
           if (previous.fingerprint !== fingerprint) throw conflict()
           return index.view(previous)
         }
+        assertNewRequest(id, fingerprint, context)
         if (input.sourceEntryId) await readEntry(ctx, id, input.sourceEntryId)
         const parent = validateParent(input.parentWorkId, id)
         const provider = scopeProvider(ctx)
@@ -523,5 +535,5 @@ export function registerWorkActions(
         return index.view(task)
       }),
   })
-  return { validateParent, waits, flush, schedule, children, withdraw }
+  return { assertNewRequest, validateParent, waits, flush, schedule, children, withdraw }
 }

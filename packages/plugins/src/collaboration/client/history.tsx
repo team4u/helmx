@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
 import { PluginQueryState, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
-import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, Stack, formatTime } from '@helmx/ui'
+import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
 import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useText } from './model.ts'
 import { WorkDetail, WorkLookup, WorkWarning } from './work-detail.tsx'
@@ -25,11 +25,12 @@ export function DispatchDialog({ conversationId, close, onNavigate }: { conversa
   const changes = usePluginDocState<{ revision: number }>('revision')
   const jump = (target: string) => { close(); open(target); onNavigate?.() }
   const [page, setPage] = useState(0)
+  const [range, setRange] = useState<'related' | 'global'>('related')
   const [q, search] = useState('')
   const [workId, select] = useState<string>()
   const revision = changes.data?.revision
   const limit = 10
-  const history = usePluginQuery<WorkPage>('work', { conversationId, includeClosed: true, ...(workId ? { workId, limit: 1 }
+  const history = usePluginQuery<WorkPage>('work', { conversationId, includeClosed: true, ...(range === 'global' && { range }), ...(workId ? { workId, limit: 1 }
     : { ...(q.trim() && { q: q.trim() }), limit, offset: page * limit }) }, { revision, enabled: changes.status === 'ready', delay: q && !workId ? 180 : 0 })
   const data = history.data
   const work = data?.items.find(w => w.workId === workId)
@@ -41,8 +42,14 @@ export function DispatchDialog({ conversationId, close, onNavigate }: { conversa
   return <ModalDialog open allowFullscreen mobilePreview title={work?.title || title} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
     {changes.status !== 'ready' ? <PluginQueryState query={changes} /> : <Stack gap="md">
       {workId ? <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => select(undefined)}>{t('Back to history', '返回工作记录')}</Button>
-        : <SearchBox ariaLabel={t('Search work', '搜索工作')} placeholder={t('Search work', '搜索工作')} value={q}
-          onChange={value => { search(value.slice(0, 500)); setPage(0) }} />}
+        : <Stack direction="horizontal" align="center" gap="sm" wrap>
+          <SegmentedControl<'related' | 'global'> size="sm" aria-label={t('Work scope', '工作范围')} value={range}
+            onValueChange={next => { setRange(next); setPage(0) }} items={[
+              { value: 'related', label: t('This conversation', '本会话') }, { value: 'global', label: t('All conversations', '全部会话') },
+            ]} />
+          <SearchBox size="sm" className="flex-1" ariaLabel={t('Search work', '搜索工作')} placeholder={t('Work, conversation or #ID', '工作、会话或 #编号')} value={q}
+            onChange={value => { search(value.slice(0, 500)); setPage(0) }} />
+        </Stack>}
       <PluginQueryState query={history} />
       {data && <WorkWarning unavailable={data.unavailable} />}
       {workId && work && <>

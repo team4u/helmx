@@ -7,7 +7,7 @@ import { registerProjectQueries } from '../src/projects/activity.js'
 import { PROJECTS_PLUGIN_ID, type ProjectActivity } from '../src/projects/contracts.js'
 import { assertRejectsCode, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
-test('both queries require a bounded explicit set of existing roots, including when a filter narrows it', async t => {
+test('queries with explicit roots require a bounded set of existing roots, including when a filter narrows it', async t => {
   const { host } = await openPluginHostHarness(t, {
     seedConversations: [makeConversationSummary(), makeConversationSummary({ id: 2, parentConversationId: 1 })],
     plugins: [{ id: pluginId, definePlugin: registerConversationQueries }],
@@ -29,6 +29,30 @@ test('both queries require a bounded explicit set of existing roots, including w
     await assertRejectsCode(() => query({ conversationIds: [1, 2], ...filter }), 'conversation_scope_violation', 403)
     await assertRejectsCode(() => query({ conversationIds: [1, 99], ...filter }), 'not_found', 404)
   }
+})
+
+test('全局活动发现未登记的执行、待处理和未读结果，跳过静默与已归档会话', async t => {
+  const { host } = await openPluginHostHarness(t, {
+    seedConversations: [
+      makeConversationSummary({ id: 1 }),
+      makeConversationSummary({ id: 2, status: 'working', parentConversationId: 1 }),
+      makeConversationSummary({ id: 3, status: 'done', unread: true }),
+      makeConversationSummary({ id: 4, status: 'done', unread: false }),
+      makeConversationSummary({ id: 5, status: 'working', quiet: true }),
+      makeConversationSummary({ id: 6, status: 'done', unread: true, tags: ['helmx:archived'] }),
+      makeConversationSummary({ id: 7, ownedBy: 'helmx', tags: ['consult'], status: 'working' }),
+      makeConversationSummary({ id: 8, ownedBy: 'helmx', tags: ['consult'], status: 'working' }),
+      makeConversationSummary({ id: 9, parentConversationId: 8, pendingAskCount: 1 }),
+    ], plugins: [{ id: pluginId, definePlugin: registerConversationQueries }],
+  })
+  const query = (opts = {}) => host.invokeAction(pluginId, 'activity', { range: 'global', ...opts }) as Promise<ConversationActivity>
+  const { items, unavailable } = await query()
+  assert.deepEqual(items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
+    [8, 'attention', 9], [3, 'recent', 3], [1, 'running', 1],
+  ])
+  assert.ok(unavailable.includes(WORKFLOW_PLUGIN_ID))
+  assert.deepEqual((await query({ limit: 1, offset: 2 })).items, items.slice(2))
+  await assertRejectsCode(() => query({ conversationIds: [1] }), 'validation_error')
 })
 
 test('activity aggregates execution descendants once, excludes forks and orders attention before running and tracking', async t => {

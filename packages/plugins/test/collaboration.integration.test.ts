@@ -12,7 +12,7 @@ import { TRACKING_DOC } from '../src/collaboration/tracking.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { assertRejectsCode, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
 async function fixture(t: TestContext) {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
@@ -40,6 +40,52 @@ async function fixture(t: TestContext) {
   }
   return { kernel, conversations, plugins, faux, source, target, project, call, follow, dispatch, report }
 }
+
+test('同一用户输入中重复登记只保留一项，原请求号可重试，新输入仍可发起相同工作', async t => {
+  const { conversations, faux, call, source } = await fixture(t)
+  const create = (requestId: string) => fauxToolMsg('run_action', {
+    actionId: `${work}.work_create`, input: { title: '构建', text: '稍后核对结果', requestId },
+  })
+  const records = () => call<DispatchList>('dispatches', {}, source)
+  faux.setResponses([create('first'), create('first'), create('retry'), fauxAssistantMessage('已登记')])
+  await conversations.submitInput(source, '稍后核对结果')
+  await conversations.waitForIdle(source)
+  const page = await records()
+  assert.equal(page.total, 1)
+  const results = (await conversations.getConversationDetail(source)).entries.filter(e => e.kind === 'pi.tool-result')
+  assert.deepEqual(results.map(e => !!(e.model?.[0] as { isError?: boolean }).isError), [false, false, true])
+  assert.ok(JSON.stringify(results[2]).includes(page.dispatches[0]!.dispatchId))
+  faux.setResponses([create('again'), fauxAssistantMessage('已登记')])
+  await conversations.submitInput(source, '再安排一份')
+  await conversations.waitForIdle(source)
+  assert.equal((await records()).total, 2)
+})
+
+test('同一输入换请求号重复派给忙碌的会话，只排队一次且不等待对方完成', async t => {
+  const { source, target, faux, conversations, call } = await fixture(t)
+  const entered = deferred(), release = deferred()
+  const delegate = (requestId: string) => fauxToolMsg('collaboration_dispatch', {
+    targetConversationId: target, text: '核对构建结果', requestId,
+  })
+  faux.setResponses([
+    async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('原工作结束') },
+    delegate('send'), delegate('retry'), fauxAssistantMessage('已排队'), fauxAssistantMessage('已收到'),
+  ])
+  try {
+    await conversations.submitInput(target, '原工作')
+    await entered.promise
+    await conversations.submitInput(source, '交给构建会话核对')
+    await conversations.waitForIdle(source)
+    assert.equal((await call<DispatchList>('dispatches', {}, source)).total, 1)
+    assert.equal(conversations.getConversation(target).status, 'working')
+    const rows = (await conversations.getConversationDetail(source)).entries.filter(e => e.kind === 'pi.tool-result')
+    assert.equal(rows.length, 2)
+    assert.match(JSON.stringify(rows[1]), /work_already_registered|already has work/)
+  } finally { release.resolve() }
+  await conversations.waitForIdle(target)
+  const entries = (await conversations.getConversationDetail(target)).entries
+  assert.equal(entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).origin === 'agent').length, 1)
+})
 
 test('run_action 复用动作工具的展示投影，保留原始动作结果并校验元数据', async t => {
   const { conversations, plugins, faux, source } = await fixture(t)
@@ -363,6 +409,12 @@ test('外部代理只收到当前已投影的协作工具指引，不依赖项�
   assert.doesNotMatch(parts[0]!.text, /projects|collaboration_report/)
   assert.deepEqual(await provider.buildContext({ ...base, isTopLevel: false, mcp }), [])
   assert.deepEqual(await provider.buildContext({ ...base, mcp: { ...mcp, connected: false } }), [])
+  const read = await provider.buildContext({ ...base, readOnly: true, mcp: {
+    connected: true, resolveActionTool: key => ['activity', 'work', 'work_create'].includes(key.split('.').at(-1)!)
+      ? { kind: 'direct' as const, toolName: `read_${key.split('.').at(-1)}` } : undefined,
+  } })
+  assert.match(read[0]!.text, /read_work.*read_activity.*global/)
+  assert.doesNotMatch(read[0]!.text, /work_create|work_update|work_publish/)
   const { request } = await dispatch()
   const assigned = { ...base, conversation: conversations.getConversation(target), mcp: {
     connected: true, resolveActionTool: (key: string) => key === `${work}.report` ? { kind: 'meta' as const, metaToolName: 'invoke', actionId: key } : undefined,

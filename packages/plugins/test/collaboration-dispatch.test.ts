@@ -1118,6 +1118,28 @@ dispatchTest('自动提问解除只更新对应委托，重放保留历史，不
   assert.equal(f.sent.length, 4)
 })
 
+dispatchTest('第三个会话按原会话名或编号找到工作，查询不转移验收责任', async ({ h, f }) => {
+  await h.upsert(2, { title: '移动端布局' })
+  const { dispatchId } = await h.dispatch({ ...request, text: '调整输入框' })
+  const global = (q: string) => h.query({ range: 'global', q }, 3)
+  assert.equal((await h.query({ q: '移动端' }, 3)).total, 0)
+  for (const q of ['移动端', '#1', '#2', '调整']) {
+    const page = await global(q)
+    assert.equal(page.total, 1)
+    assert.equal(page.items[0]?.ownerConversationId, 1)
+  }
+  assert.equal((await global('#3')).total, 0)
+  const change = { workId: dispatchId, requestId: 'edit', expectedRevision: 1, operation: 'amend', text: '覆盖横屏' }
+  await assertRejectsCode(() => h.work('update', change, 3), 'conversation_scope_violation')
+  assert.equal(f.sent.length, 1)
+  await h.takeover(dispatchId, 3, 1)
+  assert.equal((await global('#3')).items[0]?.ownerConversationId, 3)
+  assert.equal((await h.work('update', change, 3)).revision, 2)
+  assert.equal((await global('横屏')).items[0]?.workId, dispatchId)
+  assert.equal(f.sent.at(-1)?.id, 2)
+  assert.equal((await h.list()).total, 1)
+})
+
 dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证据与当前版验收，回放不会重复执行', async ({ f, h, onTestFinished }) => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
   onTestFinished(() => { clock.mockRestore() })

@@ -207,6 +207,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
       return receipt(previous)
     }
 
+    if (!previous) work.assertNewRequest(source.id, fingerprint, context)
     const plan = planDispatch(ctx, ledger, index, work, request)
     const { draft, existing, resolve } = plan
     const peer = await resolve(existing)
