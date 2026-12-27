@@ -6,16 +6,17 @@ import type { ScreenProps } from '@helmx/protocol/browser'
 import { useScreenDialog } from '@helmx/plugin-client'
 import {
   encodeTriggerSelection, filterCronJobs, filterWebhooks, parseTriggerSelection, triggerDeleteKey,
-  type TriggerDetailSelection, type TriggersManagerTab,
+  type CronJobRow, type TriggerDetailSelection, type TriggersManagerTab, type WebhookRow,
 } from './models.ts'
 import { useTriggerData } from './useTriggerData.ts'
 import { triggersCronDeletedNotice, triggersCronTriggeredNotice, triggersWebhookDeletedNotice } from './copy.ts'
+
+export type WorkflowTriggerEditor = { kind: 'cron'; job?: CronJobRow } | { kind: 'webhook'; webhook?: WebhookRow }
 
 export type TriggersManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
 
 export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const { ctx, locale, actions, jobs, hooks, conversations, runs, trigger, cronsLoading, webhooksLoading } = useTriggerData()
-  const docsLoading = cronsLoading && webhooksLoading
 
   const hosted = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TriggersManagerTab>('cron')
@@ -32,22 +33,43 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const dialog = useScreenDialog({
     param: 'trigger',
     hasItem: (raw) => {
-      if (docsLoading) return true
-      const parsed = parseTriggerSelection(raw)
+      if (raw === 'new-cron' || raw === 'new-webhook') return true
+      const parsed = parseTriggerSelection(raw.startsWith('edit:') ? raw.slice(5) : raw)
       if (!parsed) return false
-      return parsed.kind === 'cron' ? jobs.some((job) => job.id === parsed.id) : hooks.some((hook) => hook.id === parsed.id)
+      return parsed.kind === 'cron'
+        ? cronsLoading || jobs.some((job) => job.id === parsed.id)
+        : webhooksLoading || hooks.some((hook) => hook.id === parsed.id)
     },
     scope: props,
   })
-  const selection = parseTriggerSelection(dialog.itemId)
+  const editing = dialog.itemId?.startsWith('edit:') === true
+  const selection = parseTriggerSelection(editing ? dialog.itemId?.slice(5) : dialog.itemId)
   const selectionRef = useRef(selection)
   selectionRef.current = selection
-  const [triggeredJob, setTriggeredJob] = useState<string | undefined>(undefined)
+  const itemIdRef = useRef(dialog.itemId)
+  itemIdRef.current = dialog.itemId
+  const [triggered, setTriggered] = useState<{ jobId: string; runId?: string }>()
   const [pendingDelete, setPendingDelete] = useState<TriggerDetailSelection | null>(null)
 
   const selectedCron = selection?.kind === 'cron' ? jobs.find((job) => job.id === selection.id) : undefined
   const selectedWebhook = selection?.kind === 'webhook' ? hooks.find((hook) => hook.id === selection.id) : undefined
-  const dialogVisible = selectedCron !== undefined || selectedWebhook !== undefined
+  const dialogVisible = !editing && (selectedCron !== undefined || selectedWebhook !== undefined)
+  const editor: WorkflowTriggerEditor | undefined = dialog.itemId === 'new-cron' ? { kind: 'cron' }
+    : dialog.itemId === 'new-webhook' ? { kind: 'webhook' }
+      : editing && selectedCron?.workflowPresetId ? { kind: 'cron', job: selectedCron }
+        : editing && selectedWebhook?.workflowPresetId ? { kind: 'webhook', webhook: selectedWebhook }
+          : undefined
+
+  const openItem = (key: string) => {
+    actions.clearError()
+    dialog.openItem(key)
+  }
+  const closeEditor = () => {
+    if (itemIdRef.current !== dialog.itemId) return
+    actions.clearError()
+    if (editing && selection) dialog.openItem(encodeTriggerSelection(selection))
+    else dialog.close()
+  }
 
   const wasDialogVisibleRef = useRef(false)
   useEffect(() => {
@@ -55,12 +77,12 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
     wasDialogVisibleRef.current = dialogVisible
   }, [dialogVisible])
 
-  useEffect(() => { setTriggeredJob(undefined) }, [selection?.kind, selection?.id])
+  useEffect(() => { setTriggered(undefined) }, [dialog.itemId])
 
   const triggerNow = (jobId: string, fromDetail = false): void => {
-    if (fromDetail) setTriggeredJob(undefined)
-    trigger(jobId, () => {
-      if (fromDetail && selectionRef.current?.kind === 'cron' && selectionRef.current.id === jobId) setTriggeredJob(jobId)
+    if (fromDetail) setTriggered(undefined)
+    trigger(jobId, (runId) => {
+      if (fromDetail && itemIdRef.current === `cron:${jobId}`) setTriggered({ jobId, runId })
       else ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info')
     })
   }
@@ -84,12 +106,18 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   }
 
   return {
-    actions, locale, cronsLoading, webhooksLoading,
+    ctx, actions, locale, cronsLoading, webhooksLoading,
     jobs, hooks, conversations, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
     selectedCron, selectedWebhook, dialogVisible, selectedRuns: dialog.itemId ? runs.get(dialog.itemId) : undefined,
-    openTrigger: (target: TriggerDetailSelection) => dialog.openItem(encodeTriggerSelection(target)),
+    editor, editorKey: dialog.itemId,
+    openEditor: (kind: TriggersManagerTab) => openItem(`new-${kind}`),
+    editTrigger: (target: TriggerDetailSelection) => openItem(`edit:${encodeTriggerSelection(target)}`),
+    closeEditor,
+    openTrigger: (target: TriggerDetailSelection) => openItem(encodeTriggerSelection(target)),
     closeDialog: () => dialog.close(),
-    triggerNotice: triggeredJob !== undefined && triggeredJob === selectedCron?.id ? triggersCronTriggeredNotice(triggeredJob, locale) : undefined,
+    toggleCron: (job: CronJobRow) => { void actions.run('cron_update', { id: job.id, enabled: !job.enabled }, { key: `schedule:${job.id}` }) },
+    triggerNotice: triggered && triggered.jobId === selectedCron?.id ? triggersCronTriggeredNotice(triggered.jobId, locale) : undefined,
+    triggeredRunId: triggered?.jobId === selectedCron?.id ? triggered?.runId : undefined,
     triggerNow, pendingDelete, requestDelete: setPendingDelete, confirmDelete,
   }
 }

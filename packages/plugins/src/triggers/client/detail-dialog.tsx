@@ -6,14 +6,16 @@ import { useMemo, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ModalDialog, IconButton, KvGrid, List, ListRow, ScreenSection,
-  Stack, StatusLight, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
+  Stack, StatusLight, Switch, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
 import {
-  formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel,
+  formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel, TRIGGER_NOTIFY_COPY,
   type CronJobRow, type TriggerDetailSelection, type WebhookRow,
 } from './models.ts'
 import { TRIGGERS_COPY } from './copy.ts'
+import { TriggerWorkflowRuns } from './workflow-runs.tsx'
+import { workflowRunTarget } from './workflow-data.ts'
 
 function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
   run: ConversationSummary; nowMs?: number; onPeek: (id: number) => void; onOpen: (id: number) => void
@@ -61,16 +63,30 @@ function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
 export interface TriggerDetailDialogProps {
   cronJob?: CronJobRow; webhook?: WebhookRow; conversations: ReadonlyArray<ConversationSummary>
   runs?: ReadonlyArray<ConversationSummary>; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
-  notice?: string; onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
+  notice?: string; triggeredRunId?: string; presetLabels?: ReadonlyMap<string, string>
+  onToggleCron?: (job: CronJobRow) => void; onEdit?: (target: TriggerDetailSelection) => void
+  onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
 export function TriggerDetailDialog({
-  cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, notice, onTrigger, onClose, onRequestDelete,
+  cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, notice, triggeredRunId, presetLabels,
+  onToggleCron, onEdit, onTrigger, onClose, onRequestDelete,
 }: TriggerDetailDialogProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const title = cronJob?.id ?? webhook?.id ?? t(TRIGGERS_COPY.detailTitle)
+  const trigger = cronJob ?? webhook
+  const title = trigger?.id ?? t(TRIGGERS_COPY.detailTitle)
+  const workflowPresetId = trigger?.workflowPresetId
+  const presetLabel = workflowPresetId ? presetLabels?.get(workflowPresetId) : undefined
+  const targetFields = trigger ? [{
+    key: t(workflowPresetId ? TRIGGERS_COPY.workflowPreset : TRIGGERS_COPY.kvDeliveryTarget),
+    value: formatTriggerTargetSummary(trigger, locale, presetLabel),
+  }] : []
+  if (workflowPresetId) {
+    targetFields.push({ key: t(TRIGGERS_COPY.notifyField), value: t(TRIGGER_NOTIFY_COPY[trigger?.notify ?? 'auto'].label) })
+    if (webhook) targetFields.push({ key: t(TRIGGERS_COPY.passPayload), value: t(webhook.passPayload ? TRIGGERS_COPY.on : TRIGGERS_COPY.off) })
+  }
   const targetConversationId = cronJob?.targetConversationId ?? webhook?.targetConversationId
 
   const targetConversation = useMemo(
@@ -106,6 +122,11 @@ export function TriggerDetailDialog({
               {t(TRIGGERS_COPY.delete)}
             </Button>
             <div className="flex-1" />
+            {workflowPresetId && onEdit && (
+              <Button variant="secondary" size="sm" icon="pencil" disabled={busy} onClick={() => onEdit(deleteTarget)}>
+                {t(TRIGGERS_COPY.edit)}
+              </Button>
+            )}
             {cronJob ? (
               <Button variant="primary" size="sm" icon="zap" disabled={busy} pending={pendingKey === `trigger:${cronJob.id}`} onClick={() => onTrigger(cronJob.id)}>
                 {t(TRIGGERS_COPY.triggerNow)}
@@ -116,7 +137,18 @@ export function TriggerDetailDialog({
       }
     >
       {error !== undefined ? <Callout tone="err"><span className="callout-text" role="alert">{error}</span></Callout> :
-        notice !== undefined ? <Callout><span role="status">{notice}</span></Callout> : null}
+        notice !== undefined ? (
+          <Callout>
+            <Stack direction="horizontal" gap="sm" align="center" wrap>
+              <span role="status">{notice}</span>
+              {triggeredRunId && (
+                <Button size="xs" variant="inline" icon="external-link" onClick={() => ctx.openScreen(workflowRunTarget(triggeredRunId))}>
+                  {t(TRIGGERS_COPY.openWorkflowRun)}
+                </Button>
+              )}
+            </Stack>
+          </Callout>
+        ) : null}
 
       {cronJob ? (
         <>
@@ -126,7 +158,12 @@ export function TriggerDetailDialog({
               { key: t(TRIGGERS_COPY.kvCronExpression), value: <span className="mono">{cronJob.schedule}</span> },
               { key: t(TRIGGERS_COPY.kvTimezone), value: <span className="mono">{cronJob.timezone || 'UTC'}</span> },
               { key: t(TRIGGERS_COPY.kvCatchUp), value: t(cronJob.catchUp ? TRIGGERS_COPY.on : TRIGGERS_COPY.off) },
-              { key: t(TRIGGERS_COPY.kvDeliveryTarget), value: formatTriggerTargetSummary(cronJob, locale) },
+              ...targetFields,
+              ...(workflowPresetId && onToggleCron ? [{
+                key: t(TRIGGERS_COPY.enabled),
+                value: <Switch checked={cronJob.enabled} disabled={busy} aria-label={t(cronJob.enabled ? TRIGGERS_COPY.disableCron : TRIGGERS_COPY.enableCron)}
+                  onChange={() => onToggleCron(cronJob)} />,
+              }] : []),
               { key: t(TRIGGERS_COPY.kvLastRun), value: formatTime(cronJob.lastRunAt) || '—' },
               { key: t(TRIGGERS_COPY.kvNextRun), value: formatTime(cronJob.nextRunAt) || '—' },
               ...(cronJob.lastSkippedAt !== undefined
@@ -137,23 +174,28 @@ export function TriggerDetailDialog({
                 : []),
             ]}
           />
-          <ScreenSection title={t(TRIGGERS_COPY.commandSection)}>
-            <pre className="tg-detail-text selectable mono">{cronJob.text}</pre>
-          </ScreenSection>
-          {cronJob.lastError ? <Callout tone="err"><span className="callout-text selectable">{cronJob.lastError}</span></Callout> : null}
+          {cronJob.text !== undefined && (
+            <ScreenSection title={t(TRIGGERS_COPY.commandSection)}>
+              <pre className="tg-detail-text selectable mono">{cronJob.text}</pre>
+            </ScreenSection>
+          )}
         </>
       ) : webhook ? (
         <KvGrid
           items={[
             { key: t(TRIGGERS_COPY.kvDescription), value: webhook.description ?? '—' },
-            { key: t(TRIGGERS_COPY.kvDeliveryTarget), value: formatTriggerTargetSummary(webhook, locale) },
+            ...targetFields,
+            ...(workflowPresetId ? [{ key: t(TRIGGERS_COPY.webhookPath), value: <code className="mono">/webhook/{webhook.id}</code> }] : []),
             { key: t(TRIGGERS_COPY.kvSecretState), value: t(webhook.hasSecret ? TRIGGERS_COPY.secretConfigured : TRIGGERS_COPY.secretMissing) },
             { key: t(TRIGGERS_COPY.kvCreated), value: formatTime(webhook.createdAt) || '—' },
           ]}
         />
       ) : null}
 
-      {targetConversationId !== undefined ? (
+      {trigger?.lastError && <Callout tone="err"><span className="callout-text selectable">{trigger.lastError}</span></Callout>}
+      {workflowPresetId && deleteTarget ? (
+        <TriggerWorkflowRuns key={`${deleteTarget.kind}:${deleteTarget.id}:${triggeredRunId ?? ''}`} source={deleteTarget} />
+      ) : targetConversationId !== undefined ? (
         <ScreenSection title={t(TRIGGERS_COPY.targetConversationSection)}>
           {targetConversation ? (
             <List density="compact" label={t(TRIGGERS_COPY.targetConversationSection)}>

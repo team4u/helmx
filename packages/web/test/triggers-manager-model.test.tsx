@@ -144,7 +144,7 @@ describe('triggers-manager-model', () => {
 
     for (const [kind, props, messages] of [
       ['cron', { loading: true }, [/Loading cron jobs/]],
-      ['webhook', { hasItems: false, rows: [] }, [/No webhook endpoints yet/, /Secrets are never shown in docs/]],
+      ['webhook', { hasItems: false, rows: [] }, [/No webhook endpoints yet/]],
     ] as const) {
       await withElement(sample, ctx, e(loaded.TriggerRoster, rosterProps(kind, props)), (host) => {
         for (const message of messages) assert.match(host.textContent ?? '', message)

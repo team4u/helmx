@@ -8,8 +8,16 @@ import type { CronJob } from '../cron/contracts.js'
 import { TRIGGERS_COPY, triggerModeIsolated, triggerTargetConversation, triggerTargetProfile } from './copy.ts'
 
 export type { TriggerSessionMode }
-export type CronJobRow = Omit<CronJob, 'rev'>
-export type WebhookRow = Omit<WebhookMeta, 'rev'>
+export type TriggerNotify = 'auto' | 'always' | 'never'
+export interface WorkflowTriggerBinding {
+  workflowPresetId?: string
+  workflowFingerprint?: string
+  notify?: TriggerNotify
+}
+
+// Public trigger action/doc fields until the server contracts land.
+export type CronJobRow = Omit<CronJob, 'rev' | 'text'> & WorkflowTriggerBinding & { text?: string }
+export type WebhookRow = Omit<WebhookMeta, 'rev'> & WorkflowTriggerBinding & { passPayload?: boolean; lastError?: string }
 export type TriggersManagerTab = TriggerKind
 export interface TriggerDetailSelection { kind: TriggersManagerTab; id: string }
 
@@ -24,9 +32,11 @@ export function parseTriggerSelection(raw: string | undefined): TriggerDetailSel
 }
 
 export function formatTriggerTargetSummary(
-  row: NormalizedTriggerTarget,
+  row: NormalizedTriggerTarget & WorkflowTriggerBinding,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+  presetLabel?: string,
 ): string {
+  if (row.workflowPresetId !== undefined) return presetLabel ?? row.workflowPresetId
   if (row.targetConversationId !== undefined) {
     const delivery = triggerTargetConversation(row.targetConversationId, locale)
     return row.replyToConversationId ? `${delivery} · ${locale === 'zh-CN' ? '回报给' : 'Reply to'} #${row.replyToConversationId}` : delivery
@@ -70,14 +80,14 @@ export function filterCronJobs(jobs: ReadonlyArray<CronJobRow>, query: string): 
   return q === ''
     ? jobs.slice()
     : jobs.filter((j) =>
-        j.id.toLowerCase().includes(q) || j.schedule.toLowerCase().includes(q) || j.text.toLowerCase().includes(q) ||
+        j.id.toLowerCase().includes(q) || j.schedule.toLowerCase().includes(q) || j.text?.toLowerCase().includes(q) || j.workflowPresetId?.toLowerCase().includes(q) ||
         (j.description?.toLowerCase().includes(q) ?? false) || (j.lastError?.toLowerCase().includes(q) ?? false),
       )
 }
 
 export function filterWebhooks(hooks: ReadonlyArray<WebhookRow>, query: string): WebhookRow[] {
   const q = query.trim().toLowerCase()
-  return q === '' ? hooks.slice() : hooks.filter((h) => h.id.toLowerCase().includes(q) || (h.description?.toLowerCase().includes(q) ?? false))
+  return q === '' ? hooks.slice() : hooks.filter((h) => h.id.toLowerCase().includes(q) || h.description?.toLowerCase().includes(q) || h.workflowPresetId?.toLowerCase().includes(q) || h.lastError?.toLowerCase().includes(q))
 }
 
 const RUN_STATUS_COPY = {
@@ -103,3 +113,9 @@ export const triggerManagerScreenTarget = (selection?: TriggerDetailSelection): 
   selection === undefined
     ? 'screen:builtin:triggers/manager'
     : `screen:builtin:triggers/manager?tab=${selection.kind}&trigger=${encodeURIComponent(encodeTriggerSelection(selection))}`
+
+export const TRIGGER_NOTIFY_COPY = {
+  auto: { label: TRIGGERS_COPY.notifyAuto, hint: TRIGGERS_COPY.notifyAutoHint },
+  always: { label: TRIGGERS_COPY.notifyAlways, hint: TRIGGERS_COPY.notifyAlwaysHint },
+  never: { label: TRIGGERS_COPY.notifyNever, hint: TRIGGERS_COPY.notifyNeverHint },
+} as const

@@ -3,14 +3,16 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, test } from 'vitest'
+import { describe, onTestFinished, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginClientContext as PluginClientContextType, ProfileDetailSlotProps, ScreenProps } from '@helmx/protocol'
 import type { HelmxLocale } from '@helmx/ui'
+import { applyEventFrame } from '../src/lib/live-state.js'
+import { useHelmxExternalStore } from '../src/lib/store-context.js'
 import { loadBuiltinExports, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, flushAct, mustQuery } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makeSpyHost } from './helpers/fixtures.js'
+import { actClick, actType, buttonByText, ensureHappyDom, flushAct, mockMatchMedia, mustQuery } from './helpers/dom-harness.js'
+import { deferred, makeConversation, makePlugin, makeSpyHost } from './helpers/fixtures.js'
 
 import { CRONS_DOC, WEBHOOKS_DOC } from './helpers/triggers-fixture.js'
 
@@ -55,7 +57,7 @@ describe('triggers-client-interactions', () => {
 
       await actClick(findTab(host, 'Webhook'))
       assert.equal(host.querySelectorAll('.helmx-list-row[data-trigger-kind="webhook"]').length, 1)
-      assert.ok(/ci/.test(host.textContent ?? '') && /CI 构建/.test(host.textContent ?? '') && /Secrets are never shown in docs/.test(host.textContent ?? '') && !/hasSecret/.test(host.textContent ?? ''))
+      assert.ok(/ci/.test(host.textContent ?? '') && /CI 构建/.test(host.textContent ?? '') && /New workflow webhook/.test(host.textContent ?? '') && !/hasSecret/.test(host.textContent ?? ''))
     })
 
     await withCtx({ docs: { crons: undefined, webhooks: undefined } }, makeSpyCtx(), managerEl(), async (host) => {
@@ -217,5 +219,213 @@ describe('triggers-client-interactions', () => {
       assert.deepEqual(spyEmpty.openScreenCalls.map((c) => c.target), ['screen:builtin:triggers/manager'])
     })
 
+  })
+})
+
+const workflowPluginId = 'builtin:workflow'
+const workflowOptions = { pluginId: workflowPluginId }
+const presets = [
+  { id: 'daily-preset', name: 'Daily shortcuts', workflowName: 'daily' },
+  { id: 'webhook-preset', name: 'CI report', workflowName: 'ci-report' },
+  { id: 'manual-preset', name: 'Manual approval', workflowName: 'daily', confirmBeforeRun: true },
+]
+const workflowTriggers = {
+  docs: {
+    crons: { jobs: [{ id: 'report', schedule: '0 9 * * *', timezone: 'UTC', catchUp: false, enabled: true, workflowPresetId: 'daily-preset', workflowFingerprint: 'first' }] },
+    webhooks: { webhooks: [{ id: 'report', hasSecret: true, createdAt: 1, workflowPresetId: 'daily-preset', lastError: 'Binding changed' }] },
+  },
+  conversations: [makeConversation({ id: 98, title: 'Unrelated conversation', tags: ['cron:report'] })],
+  plugins: [makePlugin({ id: workflowPluginId })],
+  pluginDocs: { [`${workflowPluginId}/runs-signal`]: { rev: 1, activityItems: [] } },
+}
+
+const currentDialog = (host: HTMLElement) => mustQuery(host, '[role="dialog"].helmx-modal')
+const changeField = async (dialog: HTMLElement, label: string, value: string) => {
+  const field = [...dialog.querySelectorAll('label')].find(el => el.textContent === label)
+  assert.ok(field?.htmlFor)
+  const input = mustQuery<HTMLInputElement>(dialog, `input[id="${field.htmlFor}"]`)
+  await actType(input, value, { dispatchChange: true })
+}
+const choosePreset = async (dialog: HTMLElement, option: string) => {
+  await actClick(mustQuery(dialog, '[role="combobox"]'))
+  const item = [...dialog.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(el => el.textContent?.includes(option))
+  assert.ok(item)
+  await actClick(item)
+}
+
+describe('workflow trigger bindings', () => {
+  test('creates a Cron from a saved preset and excludes presets requiring launch confirmation', async () => {
+    const spy = makeSpyCtx('en', async (action) => action === 'preset_list' ? { presets } : {})
+    await withBuiltinScreen(sample, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host, patches }) => {
+      await actClick(buttonByText(host, 'New workflow cron job'))
+      assert.deepEqual(patches.at(-1), { patch: { trigger: 'new-cron' }, options: { push: true } })
+      assert.deepEqual(spy.actionCalls[0], { actionId: 'preset_list', input: {}, options: workflowOptions })
+      const dialog = currentDialog(host)
+      await changeField(dialog, 'Trigger ID', 'morning')
+      await changeField(dialog, 'Cron expression', '30 8 * * *')
+      const create = buttonByText(dialog, 'Authorize and create')
+      assert.ok(create.disabled)
+      await choosePreset(dialog, 'Manual approval')
+      assert.ok(create.disabled)
+      const combobox = mustQuery(dialog, '[role="combobox"]')
+      if (combobox.getAttribute('aria-expanded') === 'true') await actClick(combobox)
+      await choosePreset(dialog, 'Daily shortcuts')
+      assert.match(dialog.textContent ?? '', /current workflow definition and preset/)
+      await actClick(findTab(dialog, 'All results'))
+      await actClick(create)
+      assert.deepEqual(spy.actionCalls.at(-1), {
+        actionId: 'cron_create', input: { id: 'morning', schedule: '30 8 * * *', timezone: 'UTC', description: '', catchUp: false, workflowPresetId: 'daily-preset', notify: 'always' },
+      })
+      assert.equal(patches.at(-1)?.patch.trigger, undefined)
+      assert.equal(spy.notifyCalls.at(-1)?.message, 'Workflow trigger created.')
+    })
+  })
+
+  test('creates signed webhooks only with a declared payload input and keeps secret-bearing errors private', async () => {
+    const media = mockMatchMedia(query => query === '(max-width: 680px)', { innerWidth: 390 })
+    onTestFinished(media.restore)
+    const signingSecret = 'test-only-signing-secret'
+    let failCreate = true
+    const spy = makeSpyCtx('en', async (action) => {
+      if (action === 'preset_list') return { presets }
+      if (action === 'list') return { workflows: [
+        { name: 'daily', inputSchema: { additionalProperties: true } },
+        { name: 'ci-report', inputSchema: { properties: { webhook: { type: 'object' } } } },
+      ] }
+      if (failCreate) throw new Error(`server echoed ${signingSecret}`)
+      return {}
+    })
+
+    await withBuiltinScreen(sample, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host, params, patches }) => {
+      await actClick(buttonByText(host, 'New workflow webhook'))
+      const dialog = currentDialog(host)
+      assert.ok(dialog.classList.contains('helmx-mobile-sheet'))
+      const field = mustQuery<HTMLInputElement>(dialog, 'input[type="password"]')
+      assert.equal(field.value, '')
+      await actType(field, signingSecret, { dispatchChange: true })
+      await changeField(dialog, 'Trigger ID', 'new-hook')
+      await choosePreset(dialog, 'Daily shortcuts')
+      await actClick(mustQuery(dialog, '[role="checkbox"][aria-label="Pass signed JSON"]'))
+      assert.match(dialog.textContent ?? '', /does not declare a webhook input/)
+      assert.ok(buttonByText(dialog, 'Authorize and create').disabled)
+      await choosePreset(dialog, 'CI report')
+      await actClick(buttonByText(dialog, 'Authorize and create'))
+      assert.match(dialog.textContent ?? '', /Could not create the webhook/)
+      assert.ok(!dialog.outerHTML.includes(signingSecret) && !JSON.stringify(params).includes(signingSecret) && !JSON.stringify(patches).includes(signingSecret))
+      assert.ok(!JSON.stringify(spy.notifyCalls).includes(signingSecret))
+      failCreate = false
+      await actClick(buttonByText(dialog, 'Authorize and create'))
+      assert.deepEqual(spy.actionCalls.at(-1), {
+        actionId: 'webhook_create', input: { id: 'new-hook', description: '', workflowPresetId: 'webhook-preset', notify: 'auto', passPayload: true, secret: signingSecret },
+      })
+      assert.ok(!host.querySelector('input[type="password"]'))
+    }, { tab: 'webhook' })
+  })
+
+  test('keeps settings changes and Cron pause separate from explicit reauthorization, including payload changes', async () => {
+    const spy = makeSpyCtx('en', async (action) => {
+      if (action === 'preset_list') return { presets }
+      if (action === 'runs') return { runs: [], total: 0, hasMore: false }
+      if (action === 'list') return { workflows: [{ name: 'ci-report', inputSchema: { properties: { webhook: {} } } }] }
+      return {}
+    })
+    const data = { ...workflowTriggers, docs: { ...workflowTriggers.docs, webhooks: { webhooks: [
+      { ...workflowTriggers.docs.webhooks.webhooks[0], workflowPresetId: 'webhook-preset', notify: 'always', passPayload: true },
+    ] } } }
+    const writeCalls = () => spy.actionCalls.filter(call => call.actionId.endsWith('_update'))
+    await withBuiltinScreen(data, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host, setParams, patches }) => {
+      assert.match(host.textContent ?? '', /Daily shortcuts · daily/)
+      await actClick(mustQuery(currentDialog(host), '[role="switch"][aria-label="Pause schedule"]'))
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', enabled: false } })
+      await actClick(buttonByText(currentDialog(host), 'Edit binding'))
+      assert.equal(patches.at(-1)?.patch.trigger, 'edit:cron:report')
+      let dialog = currentDialog(host)
+      assert.match(dialog.textContent ?? '', /keeps the existing authorization/)
+      await actClick(findTab(dialog, 'None'))
+      await actClick(buttonByText(dialog, /^Save$/))
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', notify: 'never' } })
+      assert.equal(patches.at(-1)?.patch.trigger, 'cron:report')
+
+      await actClick(buttonByText(currentDialog(host), 'Edit binding'))
+      dialog = currentDialog(host)
+      await actClick(mustQuery(dialog, '[aria-label="Rebind to the current version"]'))
+      await actClick(buttonByText(dialog, 'Authorize and save'))
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', workflowPresetId: 'daily-preset' } })
+
+      setParams({ tab: 'webhook', trigger: 'webhook:report' })
+      assert.match(host.textContent ?? '', /Binding changed/)
+      await actClick(buttonByText(currentDialog(host), 'Edit binding'))
+      dialog = currentDialog(host)
+      assert.ok(!dialog.querySelector('input[type="password"]'))
+      await actClick(mustQuery(dialog, '[aria-label="Pass signed JSON"]'))
+      await actClick(buttonByText(dialog, 'Authorize and save'))
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', workflowPresetId: 'webhook-preset', passPayload: false } })
+
+      await actClick(buttonByText(currentDialog(host), 'Edit binding'))
+      dialog = currentDialog(host)
+      await actClick(mustQuery(dialog, '[aria-label="Pass signed JSON"]'))
+      await choosePreset(dialog, 'Daily shortcuts')
+      await actClick(buttonByText(dialog, 'Authorize and save'))
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', workflowPresetId: 'daily-preset', notify: 'always', passPayload: false } })
+    }, { trigger: 'cron:report' })
+  })
+
+  test('queries runs by trigger kind and ID, refreshes from the signal, and opens exact workflow runs', async () => {
+    let store: ReturnType<typeof useHelmxExternalStore>
+    function ManagerWithStore({ scope }: { scope: Pick<ScreenProps, 'params' | 'setParams' | 'isSplit'> }) {
+      store = useHelmxExternalStore()
+      return managerEl({ ...scope, inlineDialog: true })
+    }
+    let status = 'running'
+    const lateCron = deferred<unknown>()
+    const spy = makeSpyCtx('en', async (action, raw) => {
+      if (action === 'preset_list') return { presets }
+      if (action === 'cron_trigger') return { triggered: true, runId: 'wf_manual' }
+      assert.equal(action, 'runs')
+      const input = raw as { triggerKind: string; offset: number }
+      if (input.offset > 0) return lateCron.promise
+      return {
+        runs: [{ id: input.triggerKind === 'cron' ? 'wf_cron' : 'wf_webhook', name: 'Daily', status, createdAt: 1 }],
+        total: input.triggerKind === 'cron' ? 21 : 1, hasMore: input.triggerKind === 'cron',
+      }
+    })
+    await withBuiltinScreen(workflowTriggers, spy, scope => e(ManagerWithStore, { scope }), async ({ host, setParams }) => {
+      let dialog = currentDialog(host)
+      assert.deepEqual(spy.actionCalls.find(call => call.actionId === 'runs'), {
+        actionId: 'runs', input: { triggerKind: 'cron', triggerId: 'report', limit: 20, offset: 0 }, options: workflowOptions,
+      })
+      assert.match(dialog.textContent ?? '', /Running/)
+      assert.doesNotMatch(dialog.textContent ?? '', /Unrelated conversation/)
+      await actClick(buttonByText(dialog, 'Trigger now'))
+      await actClick(buttonByText(dialog, 'Open workflow run'))
+      assert.equal(spy.openScreenCalls.at(-1)?.target, 'screen:builtin:workflow/library?tab=runs&run=wf_manual')
+      status = 'completed'
+      await act(async () => {
+        assert.ok(store)
+        store.updateLive(prev => applyEventFrame({ ...prev, seq: 0 }, { seq: 1, event: {
+          type: 'plugin.doc.updated', doc: { pluginId: workflowPluginId, name: 'runs-signal', value: { rev: 2, activityItems: [] } },
+        } }))
+      })
+      assert.match(dialog.textContent ?? '', /Completed/)
+      await actClick(buttonByText(dialog, 'Next'))
+      assert.deepEqual(spy.actionCalls.at(-1)?.input, { triggerKind: 'cron', triggerId: 'report', limit: 20, offset: 20 })
+      setParams({ tab: 'webhook', trigger: 'webhook:report' })
+      await act(async () => { lateCron.resolve({ runs: [{ id: 'wf_old', name: 'Old cron run', status: 'failed', createdAt: 1 }], total: 21, hasMore: false }) })
+      dialog = currentDialog(host)
+      assert.deepEqual(spy.actionCalls.at(-1)?.input, { triggerKind: 'webhook', triggerId: 'report', limit: 20, offset: 0 })
+      assert.doesNotMatch(dialog.textContent ?? '', /Old cron run/)
+      await actClick(mustQuery(dialog, '[data-workflow-run-id="wf_webhook"] .helmx-list-row-trigger'))
+      assert.equal(spy.openScreenCalls.at(-1)?.target, 'screen:builtin:workflow/library?tab=runs&run=wf_webhook')
+    }, { trigger: 'cron:report' })
+  })
+
+  test('explains unavailable Workflows in the editor and run history', async () => {
+    const spy = makeSpyCtx('en', async () => { throw Object.assign(new Error('disabled'), { code: 'plugin_disabled' }) })
+    await withBuiltinScreen(workflowTriggers, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host }) => {
+      assert.match(currentDialog(host).textContent ?? '', /Workflows plugin is unavailable/)
+      await actClick(buttonByText(currentDialog(host), 'Edit binding'))
+      assert.match(currentDialog(host).textContent ?? '', /Workflows plugin is unavailable/)
+      assert.ok(buttonByText(currentDialog(host), /^Save$/).disabled)
+    }, { trigger: 'cron:report' })
   })
 })

@@ -3,11 +3,13 @@
  */
 import './styles.css'
 import type { ReactNode } from 'react'
-import { Callout, ConfirmDialog, Screen, ScreenToolbar, SearchBox, SegmentedControl, TabCount } from '@helmx/ui'
+import { Button, Callout, ConfirmDialog, Screen, ScreenToolbar, SearchBox, SegmentedControl, TabCount } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { TriggerRoster } from './list.tsx'
 import { TriggerDetailDialog } from './detail-dialog.tsx'
 import { useTriggersManagerModel, type TriggersManagerScreenProps } from './useTriggersManagerModel.ts'
+import { WorkflowTriggerEditorDialog } from './workflow-editor.tsx'
+import { parseTriggerPresets, useWorkflowQuery, useWorkflowRunsSignal, workflowPresetLabel } from './workflow-data.ts'
 import { TRIGGERS_COPY, triggersConfirmDeleteBody } from './copy.ts'
 
 /** Trigger manager fullscreen view (single-bar segmented toolbar + Hairline Roster Lists + detail dialog). */
@@ -16,10 +18,21 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
   const t = usePluginTranslator()
   const { actions, locale } = model
   const isCron = model.activeTab === 'cron'
+  const signal = useWorkflowRunsSignal()
+  const hasWorkflowBindings = [...model.jobs, ...model.hooks].some(item => item.workflowPresetId !== undefined)
+  const presets = useWorkflowQuery('preset_list', hasWorkflowBindings || model.editor ? {} : undefined, signal?.rev, parseTriggerPresets)
+  const presetLabels = new Map(presets.data?.map(preset => [preset.id, workflowPresetLabel(preset)]))
+  const createLabel = t(isCron ? TRIGGERS_COPY.newCron : TRIGGERS_COPY.newWebhook)
 
   return (
     <Screen
       title={t(TRIGGERS_COPY.screenTitle)}
+      actions={(
+        <Button size="sm" variant="primary" icon="plus" aria-label={createLabel} title={createLabel} disabled={actions.pending}
+          onClick={() => model.openEditor(model.activeTab)}>
+          <span className="pane-action-label">{createLabel}</span>
+        </Button>
+      )}
       toolbar={
         <ScreenToolbar
           label={t(TRIGGERS_COPY.screenTitle)}
@@ -41,13 +54,13 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
         </ScreenToolbar>
       }
     >
-      {!model.dialogVisible && actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
+      {!model.dialogVisible && !model.editor && actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
 
       <TriggerRoster
         {...(isCron
           ? { kind: 'cron', rows: model.filteredJobs, loading: model.cronsLoading, hasItems: !!model.jobs.length, selectedId: model.selectedCron?.id }
           : { kind: 'webhook', rows: model.filteredHooks, loading: model.webhooksLoading, hasItems: !!model.hooks.length, selectedId: model.selectedWebhook?.id })}
-        runs={model.runs} busy={actions.pending} pendingKey={actions.pendingKey}
+        runs={model.runs} busy={actions.pending} pendingKey={actions.pendingKey} presetLabels={presetLabels}
         onTrigger={model.triggerNow} onRequestDelete={model.requestDelete}
         onOpen={model.openTrigger} onResetQuery={() => model.setQuery('')}
       />
@@ -56,8 +69,18 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
         <TriggerDetailDialog
           cronJob={model.selectedCron} webhook={model.selectedWebhook} conversations={model.conversations} runs={model.selectedRuns}
           inline={props.inlineDialog} busy={actions.pending} pendingKey={actions.pendingKey} error={actions.error}
-          notice={model.triggerNotice} onTrigger={(id) => model.triggerNow(id, true)} onClose={model.closeDialog} onRequestDelete={model.requestDelete}
+          notice={model.triggerNotice} triggeredRunId={model.triggeredRunId} presetLabels={presetLabels}
+          onTrigger={(id) => model.triggerNow(id, true)} onToggleCron={model.toggleCron} onEdit={model.editTrigger}
+          onClose={model.closeDialog} onRequestDelete={model.requestDelete}
         />
+      )}
+
+      {model.editor && (
+        <WorkflowTriggerEditorDialog key={model.editorKey} editor={model.editor} inline={props.inlineDialog} actions={actions}
+          presets={presets} revision={signal?.rev} onClose={model.closeEditor} onSaved={(creating) => {
+            model.closeEditor()
+            if (creating) model.ctx.notify(t(TRIGGERS_COPY.created), 'success')
+          }} />
       )}
 
       <ConfirmDialog

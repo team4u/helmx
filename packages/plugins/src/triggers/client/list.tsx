@@ -23,6 +23,7 @@ interface RowActions {
 
 interface Management {
   selectedId?: string
+  presetLabels?: ReadonlyMap<string, string>
   onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
@@ -37,13 +38,15 @@ function TriggerRows({ jobs, hooks, runs, busy, pendingKey, onTrigger, onOpen, m
     const { id } = item
     const target = { kind, id }
     const key = encodeTriggerSelection(target)
-    const history = runs.get(key) ?? []
+    const workflowPresetId = item.workflowPresetId
+    const history = workflowPresetId ? [] : runs.get(key) ?? []
     const alerting = alertingRunStatus(history)
     const latest = history[0]
     const job = kind === 'cron' ? item : undefined
     const enabled = kind === 'cron' ? item.enabled : item.hasSecret
     const label = t(enabled ? C.enabled : job ? C.disabled : C.secretMissing)
-    const error = job ? job.lastError : !manager && latest?.status === 'error' ? latest.lastError : undefined
+    const error = item.lastError ?? (!manager && latest?.status === 'error' ? latest.lastError : undefined)
+    const targetSummary = formatTriggerTargetSummary(item, locale, workflowPresetId ? manager?.presetLabels?.get(workflowPresetId) : undefined)
     const time = manager
       ? kind === 'cron' ? formatTime(item.nextRunAt) || formatTime(item.lastRunAt) : formatTime(item.createdAt) || '—'
       : formatTime(job ? job.lastRunAt : latest?.createdAt)
@@ -57,22 +60,23 @@ function TriggerRows({ jobs, hooks, runs, busy, pendingKey, onTrigger, onOpen, m
       <ListRow
         key={key} {...(manager ? { 'data-trigger-kind': kind, 'data-trigger-id': id, selected: manager.selectedId === id }
           : { 'data-profile-trigger-kind': kind, 'data-profile-trigger-id': id })}
-        tone={job?.lastError || alerting === 'error' ? 'danger' : alerting === 'blocked' || job?.enabled === false ? 'warn' : 'default'}
+        tone={error || alerting === 'error' ? 'danger' : alerting === 'blocked' || job?.enabled === false ? 'warn' : 'default'}
         leading={manager && job ? undefined : <HelmxIcon name={ROSTER_COPY[kind].icon} size={13} className="text-muted" />}
         title={<span className="mono">{id}</span>}
-        meta={manager && !job ? <Badge tone="neutral">{formatTriggerTargetSummary(item, locale)}</Badge> : (
+        meta={(
           <>
-            <code className="mono">{job ? job.schedule : `/webhook/${id}`}</code>
+            {job || !manager ? <code className="mono">{job ? job.schedule : `/webhook/${id}`}</code> : null}
             {job && (manager || !enabled) ? <Badge tone={enabled ? 'ok' : 'neutral'}>{label}</Badge> : null}
+            {manager && (!job || workflowPresetId) ? <span className="truncate" title={targetSummary}>{targetSummary}</span> : null}
             {!manager && time ? <span className="mono text-muted tabular-nums">{triggersProfileLastRun(time, locale)}</span> : null}
             {error ? <span className="tg-row-err truncate" title={error}>{error}</span> : null}
           </>
         )}
-        description={manager && job ? job.text : item.description || undefined}
+        description={manager && job ? job.text ?? job.description : item.description || undefined}
         trailing={manager && trigger ? <Stack direction="horizontal" align="center" gap="sm">{timestamp}{trigger}</Stack> : trigger ?? timestamp}
         status={alerting ? <StatusLight tone={triggerHealthTone(alerting)} label={triggerRunStatusLabel(alerting, locale)} />
-          : !manager && job?.lastError ? <StatusLight tone="failed" label={t(C.statusError)} />
-          : (job || !manager) && <StatusLight tone={enabled ? 'done' : 'pending'} label={label} />}
+          : error && (workflowPresetId || !manager) ? <StatusLight tone="failed" label={t(C.statusError)} />
+            : (job || !manager || workflowPresetId) && <StatusLight tone={enabled ? 'done' : 'pending'} label={label} />}
         actions={manager && (
           <IconButton icon="trash-2" size="xs" variant="ghost" className="tg-row-delete-btn"
             label={`${t(C.delete)} ${id}`} disabled={busy} pending={pendingKey === triggerDeleteKey(target)}
@@ -97,10 +101,10 @@ type RosterProps = RowActions & (
 export function TriggerRoster(source: RosterProps): ReactNode {
   const t = usePluginTranslator()
   if (source.kind === 'profile') return <TriggerRows {...source} />
-  const { loading, hasItems, selectedId, onRequestDelete, onResetQuery } = source
+  const { loading, hasItems, selectedId, presetLabels, onRequestDelete, onResetQuery } = source
   const copy = ROSTER_COPY[source.kind]
   if (loading) return <LoadingState label={t(copy.loading)} />
-  if (!hasItems) return <EmptyState icon={copy.icon} title={t(copy.empty)} hint={t(C.managerNote)} hintSubtle />
+  if (!hasItems) return <EmptyState icon={copy.icon} title={t(copy.empty)} />
   if (source.rows.length === 0) return (
     <EmptyState icon="search" title={t(C.filterEmpty)} action={
       <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={onResetQuery}>{t(C.resetFilters)}</Button>
@@ -108,12 +112,9 @@ export function TriggerRoster(source: RosterProps): ReactNode {
   )
 
   return (
-    <>
-      <List label={t(copy.label)}>
-        <TriggerRows {...source} manager={{ selectedId, onRequestDelete }}
-          {...(source.kind === 'cron' ? { jobs: source.rows } : { hooks: source.rows })} />
-      </List>
-      <div className="tg-note">{t(C.managerNote)}</div>
-    </>
+    <List label={t(copy.label)}>
+      <TriggerRows {...source} manager={{ selectedId, presetLabels, onRequestDelete }}
+        {...(source.kind === 'cron' ? { jobs: source.rows } : { hooks: source.rows })} />
+    </List>
   )
 }
