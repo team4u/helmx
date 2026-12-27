@@ -369,11 +369,18 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     assert.equal((await runs('webhook', 'preset-hook')).runs.length, 1)
     assert.equal((await runs('webhook', 'other')).runs.length, 0)
     assert.equal(app.kernel.conversations.listConversations().length, conversationsBefore)
-    await workflow('save', { script: definition.replace('Read trigger inputs', 'Updated definition'), overwrite: true })
+    await workflow('save', { script: definition.replace('webhook:', 'changedParameter:'), overwrite: true })
     await assert.rejects(() => trigger('cron_trigger', { id: 'preset-cron' }), { status: 409 })
     assert.equal((await send(body)).status, 409)
+    const getHookError = async () => (await trigger<{ webhooks: Array<{ id: string; lastError?: string }> }>('webhook_list', {})).webhooks.find(hook => hook.id === 'preset-hook')?.lastError
+    const errorBeforeRetry = await getHookError()
+    assert.ok(errorBeforeRetry)
+    const repeated = await send(body, headers)
+    assert.deepEqual(await repeated.json(), { accepted: true, runId: previousRunId })
+    assert.equal(await getHookError(), errorBeforeRetry)
     await trigger('cron_update', { id: 'preset-cron', workflowPresetId: 'check' })
-    assert.ok((await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })).runId)
+    const rebound = await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })
+    assert.equal((await settled(rebound.runId)).status, 'completed')
   } finally { await app.close() }
 
   app = await open()

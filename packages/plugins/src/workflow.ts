@@ -235,9 +235,13 @@ export function createWorkflowPlugin(): PluginDefinition {
 
       const initialConcurrency = readIntConfig(ctx, 'maxConcurrentAgents', 1, 128, defaultConcurrency)
       const readMaxSubagentDepth = () => readIntConfig(ctx, 'maxSubagentDepth', 1, HARD_MAX_SUBAGENT_DEPTH, DEFAULT_MAX_SUBAGENT_DEPTH)
-      const isEffectiveAutoRecover = () => readAutoRecoverOnRestart(ctx) && !isAutoRecoverEnvDisabled()
+      // A worker can finish after host disposal starts but before this service enters its stop window.
+      let recoverOnRestart = readAutoRecoverOnRestart(ctx)
+      ctx.host.onEvent('plugin.changed', () => {
+        if (!ctx.host.isClosing) recoverOnRestart = readAutoRecoverOnRestart(ctx)
+      })
+      const isEffectiveAutoRecover = () => recoverOnRestart && !isAutoRecoverEnvDisabled()
       readMaxSubagentDepth()
-      readAutoRecoverOnRestart(ctx)
 
       const registry = createManagedSubagentRegistry({
         depthDoc,

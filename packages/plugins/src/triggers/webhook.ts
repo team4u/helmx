@@ -469,28 +469,29 @@ function createWebhookRequestHandler(
       const deliveryId = createHash('sha256').update(auth.deliveryId).digest('hex')
       const key = `${id}:${metaAtDispatch.rev}:${deliveryId}`
       try {
+        const previous = workflowProvider(ctx)?.findDelivery(id, metaAtDispatch.rev, deliveryId, Date.now() - WEBHOOK_DEDUP_TTL_MS)
+        if (previous !== undefined) return acceptedResponse(previous)
         const runId = await runOnce(workflowStarts, key, async () => {
-          const previous = workflowProvider(ctx)?.findDelivery(id, metaAtDispatch.rev, deliveryId, Date.now() - WEBHOOK_DEDUP_TTL_MS)
-          if (previous !== undefined) return previous
           let payload: unknown
           if (metaAtDispatch.passPayload) {
             let parsed: unknown
             try { parsed = JSON.parse(text) } catch { throw new HelmxError('invalid_webhook_payload', 'Expected a JSON request body', 400) }
-            payload = assertJsonSafe(parsed, { path: 'webhook', redact: (value) => host.redact(value), maxDepth: 64, maxNodes: 20_000 })
+            payload = assertJsonSafe(parsed, { path: 'webhook', code: 'invalid_webhook_payload', redact: (value) => host.redact(value), maxDepth: 64, maxNodes: 20_000 })
           }
           const run = await launchWorkflow(ctx, 'webhook', metaAtDispatch, deliveryId, payload)
+          // The run is already durable. A diagnostic write must not change the acknowledgement.
+          try { await store.updateLaunchError(metaAtDispatch, undefined) } catch (err) {
+            console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, err)}`)
+          }
           return run.id
         })
-        // The run is already durable. A diagnostic write must not change the acknowledgement.
-        try { await store.updateLaunchError(metaAtDispatch, undefined) } catch (err) {
-          console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, err)}`)
-        }
         return acceptedResponse(runId)
       } catch (err) {
         const code = err instanceof HelmxError ? err.code : 'webhook_dispatch_failed'
         const status = err instanceof HelmxError ? err.status : 500
         const message = safeRedactError(host, err).slice(0, 500)
-        if (status !== 400) {
+        const invalidPayload = code === 'invalid_webhook_payload'
+        if (!invalidPayload) {
           try {
             if (await store.updateLaunchError(metaAtDispatch, message)) {
               reportPluginError(host, { logTag: 'triggers', title: `Webhook ${id} could not start its workflow`, detail: message, notify: metaAtDispatch.notify !== 'never' })
@@ -499,7 +500,7 @@ function createWebhookRequestHandler(
             console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, writeErr)}`)
           }
         }
-        return webhookError(status, code, status === 400 ? message : 'The workflow could not be started. Check Trigger Manager for details.')
+        return webhookError(status, code, invalidPayload ? message : 'The workflow could not be started. Check Trigger Manager for details.')
       }
     }
 

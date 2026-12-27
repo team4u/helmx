@@ -838,11 +838,22 @@ export class RunRepository {
   ): Promise<string[]> {
     this.ensureHydrated()
     const victims = new Set<string>()
+    let detached = false
     for (const header of this.headers.values()) {
-      if (excludeRunIds.has(header.id) || header.status === 'running' || header.phase !== 'settled') continue
-      if (shouldPurge(header)) victims.add(header.id)
+      if (excludeRunIds.has(header.id) || header.status === 'running' || header.phase !== 'settled' || !shouldPurge(header)) continue
+      if (header.kind === 'workflow' && header.trigger !== undefined && header.carrierConversationId !== undefined) {
+        // An automated launch is a standalone receipt even when an execution-only carrier disappears.
+        const { carrierConversationId: _carrier, ...retained } = header
+        this.commitHeader(retained)
+        detached = true
+      } else {
+        victims.add(header.id)
+      }
     }
-    if (victims.size === 0) return []
+    if (victims.size === 0) {
+      if (detached) await this.kv.flush()
+      return []
+    }
     // A surviving run may read settled results from its predecessors on its next replay.
     for (const header of this.headers.values()) {
       if (header.kind !== 'workflow' || victims.has(header.id)) continue

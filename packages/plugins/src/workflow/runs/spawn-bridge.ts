@@ -418,6 +418,9 @@ export function buildEngineHost(
   const loadWorkflowRef = async (ref: WorkflowScriptRef): Promise<WorkflowScriptSource> => {
     try {
       const header = run.header as DslWorkflowRunHeader
+      if (header.trigger !== undefined) {
+        return { ok: false, message: 'Automated workflows must inline nested workflows in the approved source using workflow({ script }).' }
+      }
       let effectiveParent = parent
       if (run.conversationId !== undefined) {
         try { effectiveParent = host.getConversation(run.conversationId) } catch { /* fall back to launch snapshot */ }

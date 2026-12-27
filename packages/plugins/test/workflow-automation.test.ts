@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import type { NotificationEvent } from '@helmx/protocol'
+import { HelmxError, type NotificationEvent } from '@helmx/protocol'
 import type { WorkflowPreset, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../src/contracts.js'
 import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation, type WorkflowTrigger } from '../src/workflow-automation.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
@@ -52,7 +52,7 @@ test('binding validates saved sources, preset health, and exclusive request-body
     await assertRejectsCode(() => automation.run({ presetId, fingerprint, trigger: trigger({ deliveryId }) }), 'validation_error', 400)
   }
   await assertRejectsCode(() => automation.run({ presetId, fingerprint, trigger: trigger(), payload: { constructor: 1 } }), 'validation_error', 400, /args.webhook/)
-  await assertRejectsCode(() => automation.run({ presetId, fingerprint, trigger: trigger(), payload: false }), 'validation_error', 400)
+  await assertRejectsCode(() => automation.run({ presetId, fingerprint, trigger: trigger(), payload: false }), 'invalid_webhook_payload', 400)
   assert.deepEqual(service.listRuns(), [])
 
   const first = await automation.run({ presetId, fingerprint, trigger: trigger(), payload: null })
@@ -62,12 +62,69 @@ test('binding validates saved sources, preset health, and exclusive request-body
 
   await service.save({ script: script('return args', { mode: { type: 'string' } }), overwrite: true })
   assert.throws(() => automation.bind(presetId, true), /webhook/)
+  await assert.rejects(automation.run({ presetId, fingerprint, trigger: trigger(), payload: {} }), isCode('workflow_binding_changed'))
   await service.save({ script: script('return args', { mode: { type: 'number' } }), overwrite: true })
   assert.throws(() => automation.bind(presetId, false), /inputSchema/)
   writeFileSync(join(cwd, 'workflows', `${workflowName}.js`), script('return )'))
   assert.throws(() => automation.bind(presetId, false), /syntax error/)
   service.delete(workflowName)
   assert.throws(() => automation.bind(presetId, false), isCode('not_found'))
+})
+
+test('signed inputs cannot replace date rules or load mutable nested scripts', async (t) => {
+  const cwd = createTempDir(t, 'helmx-wf-automation-input-boundary-')
+  const service = openTestService(t, { dataDir: cwd })
+  const { automation } = service
+  const preset = { id: presetId, name: 'Automation', workflowName, cwd, overwrite: true }
+  await service.save({ script: script('return args', { ...fields, webhook: { type: 'object', properties: { from: fields.from, to: fields.to } } }) })
+  await service.savePreset({ ...preset, dateRules: [{ preset: 'today', timezone: 'UTC', start: '/webhook/from', end: '/webhook/to' }] })
+  assert.throws(() => automation.bind(presetId, true), /webhook 参数不能同时由预设日期规则写入/)
+  await service.save({ script: 'export const meta = { name: "nested", description: "Mutable child" }\nreturn 42' })
+  await service.save({ script: script('return await workflow("nested")'), overwrite: true })
+  await service.savePreset(preset)
+  const manual = await service.run({ preset: presetId })
+  assert.equal(await service.wait(manual.id), 42)
+  const run = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger: trigger() })
+  await service.wait(run.id)
+  assert.match(service.getRun(run.id).error ?? '', /must inline nested workflows/)
+
+  const inline = JSON.stringify('export const meta = { name: "nested", description: "Inline child" }\nreturn 43')
+  await service.save({ script: script(`return await workflow({ script: ${inline} })`), overwrite: true })
+  const inlined = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger: trigger({ deliveryId: 'inline' }) })
+  assert.equal(await service.wait(inlined.id), 43)
+})
+
+test.for([false, true])('deleting a carrier keeps its standalone webhook receipt (orphaned at startup: %s)', async (orphaned, t) => {
+  const cwd = createTempDir(t, 'helmx-wf-automation-carrier-delete-')
+  const kv = createMemoryKvStore<RunHeader>()
+  const carrier = makeConversationSummary({ id: 99, cwd, ownedBy: 'helmx' })
+  let carrierAlive = true
+  const host = makeWorkflowServiceHost({
+    createConversation: async () => carrier,
+    getConversation: () => {
+      if (!carrierAlive) throw new HelmxError('not_found', 'carrier was deleted', 404)
+      return carrier
+    },
+    spawnAgent: async () => 'done',
+  })
+  const service = openTestService(t, { dataDir: cwd, kv, host })
+  await service.save({ script: script('return await agent("step")') })
+  await service.savePreset({ id: presetId, name: 'Automation', workflowName, cwd })
+  const source = trigger()
+  const { id } = await service.automation.run({ presetId, fingerprint: service.automation.bind(presetId, false), trigger: source })
+  assert.equal(await service.wait(id), 'done')
+  assert.equal(service.getRun(id).carrierConversationId, carrier.id)
+  carrierAlive = false
+  if (!orphaned) await service.purgeDeletedConversation(carrier.id)
+  await service.close()
+
+  const reopened = openTestService(t, { dataDir: cwd, kv, host })
+  await reopened.init()
+  await reopened.reconcile()
+  assert.equal(reopened.automation.findDelivery(source.id, source.rev, source.deliveryId, 0), id)
+  const retained = reopened.getRun(id)
+  assert.equal(retained.carrierConversationId, undefined)
+  assert.equal(retained.result, 'done')
 })
 
 test('launch rechecks source, preset args and effective target after asynchronous profile resolution', async (t) => {

@@ -1347,11 +1347,9 @@ export class WorkflowService {
       }
       if (automation !== undefined) {
         automationCheckedAt = Date.now()
-        const binding = prepareAutomationBinding(resolvedPreset, script, bindingPassesPayload(automation.fingerprint), automationCheckedAt, this.core.redact)
-        if (binding.fingerprint !== automation.fingerprint) {
-          throw new HelmxError('workflow_binding_changed', `预设 ${resolvedPreset.id} 的运行绑定已变更`, 409, { presetId: resolvedPreset.id })
-        }
-        automationMeta = binding.meta
+        automationMeta = prepareAutomationBinding(
+          resolvedPreset, script, bindingPassesPayload(automation.fingerprint), automationCheckedAt, this.core.redact, automation.fingerprint,
+        ).meta
       }
     } else if (rerunHeader !== undefined && rerunDetail !== undefined) {
       if (rerunHeader.savedName !== undefined) {
@@ -1407,12 +1405,10 @@ export class WorkflowService {
     const priorDetail = rerunDetail ?? replayDetail
     const reuseArgs = priorDetail !== undefined && request.args === undefined
     const webhookArgs = automation?.payload === undefined ? undefined : { webhook: automation.payload }
-    const explicitArgs = webhookArgs ?? normalizeWorkflowArgs(request.args)
+    const explicitArgs = normalizeWorkflowArgs(request.args)
     let args = reuseArgs ? priorDetail.args : explicitArgs
     if (resolvedPreset !== undefined) {
-      if (automation !== undefined) {
-        args = webhookArgs === undefined ? resolvedPreset.args : { ...resolvedPreset.args, ...webhookArgs }
-      } else if (request.args === undefined) {
+      if (request.args === undefined) {
         args = resolvedPreset.args
       } else if (resolvedPreset.args !== undefined && isPlainObject(explicitArgs)) {
         // Merge only declared object fields, while arrays, undeclared fields and null replace wholesale.
@@ -1430,6 +1426,7 @@ export class WorkflowService {
       explicitArgs,
       now: createdAt,
     })
+    if (webhookArgs !== undefined) args = { ...(isPlainObject(args) ? args : {}), ...webhookArgs }
 
     encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const isNodeRuntime = meta?.runtime === 'node'
@@ -1503,7 +1500,7 @@ export class WorkflowService {
 
     if (meta?.inputSchema !== undefined) {
       const checked = validateWorkflowInputArgs(meta.inputSchema, args, { applyDefaults: !approvedSource && !reuseArgs })
-      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name, errors: checked.errors })
+      if (!checked.ok) throw new HelmxError(webhookArgs === undefined ? 'validation_error' : 'invalid_webhook_payload', checked.message, 400, { workflow: meta.name, errors: checked.errors })
       args = checked.args
     }
     encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
