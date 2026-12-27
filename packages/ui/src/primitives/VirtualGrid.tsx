@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { scrollListItemIntoView, useArrowItemNavigation, isPlainNavKey } from './roving-nav.js'
 import { VirtualRows, type VirtualRowsHandle } from './VirtualRows.js'
@@ -122,11 +122,14 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
     const column = card ? Array.from(node.querySelectorAll(cardSelector)).indexOf(card) : -1
     return rows[row]!.items[column]
   }
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>, row: number) => {
+  const onKeyDown = (event: KeyboardEvent) => {
     if (!isPlainNavKey(event)) return
-    const { key, target, currentTarget } = event
-    if (!(target instanceof Element) || !currentTarget.contains(target) || !(target.closest(triggerSelector) || (actionSelector && target.closest(actionSelector)))) return
-    const item = itemAt(row, currentTarget, target)
+    const { key, target } = event
+    if (!(target instanceof Element) || !(target.closest(triggerSelector) || (actionSelector && target.closest(actionSelector)))) return
+    const node = target.closest<HTMLElement>('[data-grid-row]')
+    if (!node || node.closest('[data-virtual-grid]') !== stage.current) return
+    const row = Number(node.dataset.gridRow)
+    const item = itemAt(row, node, target)
     if (item === undefined) return
     const { column } = cells.get(getItemKey(item))!
     const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
@@ -148,7 +151,7 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
         event.preventDefault()
         const next = getItemKey(items[nearest]!)
         api.current?.scrollToIndex(index)
-        if (next === activeKey) currentTarget.querySelectorAll<HTMLElement>(triggerSelector)[nearest]?.focus()
+        if (next === activeKey) node.querySelectorAll<HTMLElement>(triggerSelector)[nearest]?.focus()
         else {
           pendingFocus.current = next
           setActiveKey(next)
@@ -159,8 +162,15 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
     }
   }
 
+  // Portalled card actions bubble through their React owner, outside the grid.
+  useIsomorphicLayoutEffect(() => {
+    const node = stage.current!
+    node.addEventListener('keydown', onKeyDown)
+    return () => node.removeEventListener('keydown', onKeyDown)
+  }, [onKeyDown])
+
   return (
-    <div ref={stage} className={className} onBlurCapture={() => { focusedTrigger.current = null }}>
+    <div ref={stage} data-virtual-grid="" className={className} onBlurCapture={() => { focusedTrigger.current = null }}>
       <VirtualRows
         apiRef={api}
         count={rows.length}
@@ -170,7 +180,7 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
         pinnedIndices={pinnedIndices}
         estimateSize={index => estimateSize(rows[index]!)}
         renderRow={index => (
-          <div data-grid-row={index} onKeyDown={event => onKeyDown(event, index)} onFocusCapture={event => {
+          <div data-grid-row={index} onFocusCapture={event => {
             const item = itemAt(index, event.currentTarget, event.target)
             focusedTrigger.current = event.target.closest(triggerSelector)
             if (item !== undefined) setActiveKey(getItemKey(item))

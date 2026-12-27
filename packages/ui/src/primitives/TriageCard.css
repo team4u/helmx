@@ -109,7 +109,7 @@
 }
 
 @media (hover: none) {
-  .helmx-triage-card-status-slot { width: 14px; }
+  .helmx-triage-card-status-slot { order: 1; width: 14px; }
   .helmx-triage-card-actions { position: static; transform: none; display: inline-flex; opacity: 1; pointer-events: auto; background: transparent; padding-left: 0; }
   .helmx-triage-card-actions:empty { display: none; }
 }

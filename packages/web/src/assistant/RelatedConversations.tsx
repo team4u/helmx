@@ -105,7 +105,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
             previewResult: !!preview && previews.has(root.id),
             actions: <>
               {card.related && <CardActions id={root.id} attach={actions.attachActions} />}
-              <IconButton size="sm" variant="ghost" icon="arrow-up-right" label={`${copy.open} · #${root.id}`} onClick={() => open(root.id)} />
+              <IconButton size="sm" variant="ghost" icon="arrow-up-right" tabIndex={-1} label={`${copy.open} · #${root.id}`} onClick={() => open(root.id)} />
             </>,
             requests: requests(card),
             content: <ChangeDetails card={card} actions={actions} previews={previews} />,

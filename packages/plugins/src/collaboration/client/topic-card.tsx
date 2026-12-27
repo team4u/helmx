@@ -124,7 +124,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const rowLabel = `${duplicate ? detailsLabel : relationLabel} · ${short}`
   return <>
     {change ? outlet && createPortal(<PluginScope>
-      {compact ? <IconButton size="xs" icon="info" label={detailsLabel} title={`${detailsLabel} · ${short}`} aria-haspopup="dialog" onClick={details} />
+      {compact ? <IconButton size="xs" tabIndex={change.cardAction ? -1 : undefined} icon="info" label={detailsLabel} title={`${detailsLabel} · ${short}`} aria-haspopup="dialog" onClick={details} />
       : <div className="collab-change" role="article" aria-label={short} data-signal={signal} data-phase={phase}>
         {!shortcutOpensDetails && <Button size="sm" variant="inline" className="collab-change-open" title={rowLabel} aria-label={rowLabel} aria-description={reminder === state ? undefined : state} aria-haspopup="dialog" onClick={openRow}>
           <HelmxIcon name={icon} size={14} /><span className="truncate">{subject}</span>

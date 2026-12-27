@@ -4,7 +4,7 @@ import { act, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
@@ -863,6 +863,19 @@ test('a stale relation cannot expose or acknowledge a moved peer, even before th
     await actClick(mustQuery(host, 'button'))
     const dialog = mustQuery(document, '[role="dialog"]')
     await waitForCondition(() => !!dialog.querySelector('.assistant-card-actions button'))
+    const card = mustQuery(dialog, '[data-conversation-id="3"]')
+    const trigger = mustQuery<HTMLButtonElement>(card, '.overview-card-open')
+    const actions = [...card.querySelectorAll('button')].filter(el => el.closest('.overview-card-actions'))
+    assert.equal(actions.length, 3)
+    act(() => trigger.focus())
+    for (const action of actions) {
+      await actKey(document.activeElement, 'ArrowRight')
+      assert.ok(document.activeElement === action)
+    }
+    for (const previous of [actions[1], actions[0], trigger]) {
+      await actKey(document.activeElement, 'ArrowLeft')
+      assert.ok(document.activeElement === previous)
+    }
     await actClick(buttonByText(dialog, /整个项目/))
     assert.ok(buttonByText(dialog, 'Work details'))
     const { openDropdownTrigger } = await import('./helpers/overview-harness.js')

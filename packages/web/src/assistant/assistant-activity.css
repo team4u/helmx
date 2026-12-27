@@ -25,7 +25,7 @@
   .assistant-changes-actions { display: flex; gap: 4px; margin-inline-start: auto; }
   .assistant-changes-actions:empty { display: none; }
   .assistant-changes > .helmx-tabs-segmented { margin-bottom: 12px; }
-  .assistant-card-actions:empty { display: none; }
+  .assistant-card-actions:empty, .assistant-relations:empty { display: none; }
   .assistant-relations { min-width: 0; }
   .assistant-changes [role='alert'] { color: var(--err); font-size: 13px; overflow-wrap: anywhere; }
   @media (max-width: 860px) {

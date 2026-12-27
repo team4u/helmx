@@ -79,7 +79,7 @@ export interface UseArrowItemNavigationOptions {
 
 export interface UseArrowItemNavigationResult<T extends HTMLElement = HTMLDivElement> {
   containerRef: RefObject<T | null>
-  onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void
+  onKeyDown: (event: ReactKeyboardEvent<HTMLElement> | KeyboardEvent) => void
   onFocusCapture: (event: ReactFocusEvent<HTMLElement>) => void
 }
 
@@ -511,9 +511,10 @@ export function useArrowItemNavigation<T extends HTMLElement = HTMLDivElement>(
       if (owner) sync(container, navigable(container, itemSelector), owner)
     }
 
-    function onKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    function onKeyDown(event: ReactKeyboardEvent<HTMLElement> | KeyboardEvent) {
       if (!enabled || !isPlainNavKey(event)) return
       const { key, currentTarget: container, target } = event
+      if (!(container instanceof HTMLElement)) return
       const jump = key === 'Home' || key === 'End'
       const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
       const vertical = key === 'ArrowUp' || key === 'ArrowDown'
