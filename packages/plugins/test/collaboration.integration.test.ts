@@ -65,11 +65,11 @@ test('同一输入换请求号重复派给忙碌的会话，只排队一次且�
   const { source, target, faux, conversations, call } = await fixture(t)
   const entered = deferred(), release = deferred()
   const delegate = (requestId: string) => fauxToolMsg('collaboration_dispatch', {
-    targetConversationId: target, text: '核对构建结果', requestId,
+    targetConversationId: target, title: '核对构建结果', text: '核对构建结果并附上日志', requestId,
   })
   faux.setResponses([
     async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('原工作结束') },
-    delegate('send'), delegate('retry'), fauxAssistantMessage('已排队'), fauxAssistantMessage('已收到'),
+    delegate('send'), delegate('send'), delegate('retry'), fauxAssistantMessage('已排队'), fauxAssistantMessage('已收到'),
   ])
   try {
     await conversations.submitInput(target, '原工作')
@@ -79,10 +79,11 @@ test('同一输入换请求号重复派给忙碌的会话，只排队一次且�
     assert.equal((await call<DispatchList>('dispatches', {}, source)).total, 1)
     assert.equal(conversations.getConversation(target).status, 'working')
     const rows = (await conversations.getConversationDetail(source)).entries.filter(e => e.kind === 'pi.tool-result')
-    assert.equal(rows.length, 2)
-    assert.match(JSON.stringify(rows[1]), /work_already_registered|already has work/)
+    assert.deepEqual(rows.map(e => !!(e.model?.[0] as { isError?: boolean }).isError), [false, false, true])
+    assert.match(JSON.stringify(rows[2]), /work_already_registered|already has work/)
   } finally { release.resolve() }
   await conversations.waitForIdle(target)
+  assert.equal(conversations.getConversation(target).title, 'Target')
   const entries = (await conversations.getConversationDetail(target)).entries
   assert.equal(entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).origin === 'agent').length, 1)
 })
@@ -640,7 +641,7 @@ test('交接后只向新负责人发布，跨项目不带原始委托文本或�
   assert.deepEqual(await replies(), [])
   assert.equal(conversations.getConversation(source).unread, false)
   assert.equal(conversations.getConversation(id).unread, true)
-  assert.equal(await conversations.getLastAssistantText(id), `「委托 #${target} · ${dispatchId.slice(0, 6)}」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`)
+  assert.equal(await conversations.getLastAssistantText(id), `「委托工作」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`)
 })
 
 test('请求发布后发生交接，原负责人的待决说明不再公开', async t => {

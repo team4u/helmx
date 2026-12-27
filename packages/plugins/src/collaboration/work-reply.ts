@@ -40,7 +40,7 @@ export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLed
   function render(task: Dispatch, status: string) {
     const target = task.targetConversationId
     const local = sameScope(assignedScope(task), task.scope ?? task.sourceScope)
-    const title = local && task.named ? task.title.replace(/[\\`*_{}[\]()<>~|]/g, '\\$&') : `委托 #${target} · ${task.dispatchId.slice(0, 6)}`
+    const title = local && task.named ? task.title.replace(/[\\`*_{}[\]()<>~|]/g, '\\$&') : '委托工作'
     const link = getConversationOrUndefined(ctx.host, target)
       ? `[查看执行会话 #${target}](conversation:${target})` : '执行会话已删除，可在工作历史中回看。'
     const detail = task.review?.message ?? (task.state === 'closed' ? '负责人已取消工作，交付未通过验收。如需继续，请在执行会话确认剩余事项。' : undefined)
