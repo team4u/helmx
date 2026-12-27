@@ -87,6 +87,62 @@ test('projects actions are public, query safe and expose only the three context 
   assert.deepEqual(await h.act('get', { projectId: project.id }), project)
 })
 
+test('project reads and writes use only project fields when stored records contain extra properties', async t => {
+  const h = await setup(t)
+  const project = await h.act('create', {
+    name: 'Existing', description: 'Details', instructions: 'Review first', defaultProfileId: 'assistant', defaultWorkspaceId: 'ws',
+    resources: [workspace, file, { ...reference, reference: { ...reference.reference, hint: 'Context', icon: 'book', target: 'note:1' } }],
+  })
+  const target = { projectId: project.id }
+  const readStored = () => h.kv.getParsed(pluginId, 'projects', project.id)
+  const addExtraProperty = (record: Project) => {
+    const value = { ...record, storageMetadata: { extra: true } }
+    h.kv.setParsed(pluginId, 'projects', record.id, value)
+    return value
+  }
+  const membership = await h.act<ProjectMembership>('attach', { ...target, conversationId: 1 })
+  const stored = addExtraProperty(project)
+  assert.deepEqual(await h.act('get', target), project)
+  assert.deepEqual(await h.act('list', {}), { projects: [project] })
+  assert.deepEqual(await h.act('current', {}, { conversationId: 1 }), { project, membership })
+  assert.deepEqual(await h.act('current', { conversationId: 3 }), { project, membership: null })
+  assert.deepEqual(readStored(), stored)
+
+  const updated = await h.act('update', { ...target, expectedUpdatedAt: project.updatedAt, name: 'Renamed' })
+  assert.ok(updated.updatedAt > project.updatedAt)
+  assert.deepEqual(updated, { ...project, name: 'Renamed', updatedAt: updated.updatedAt })
+  assert.deepEqual(readStored(), updated)
+
+  addExtraProperty(updated)
+  const archived = await h.act('archive', target)
+  assert.ok(archived.archivedAt !== undefined && archived.updatedAt > updated.updatedAt)
+  assert.deepEqual(archived, { ...updated, archivedAt: archived.archivedAt, updatedAt: archived.updatedAt })
+  assert.deepEqual(readStored(), archived)
+  addExtraProperty(archived)
+  assert.deepEqual(await h.act('archive', target), archived)
+  assert.deepEqual(await h.act('list', {}), { projects: [] })
+  assert.deepEqual(await h.act('list', { includeArchived: true }), { projects: [archived] })
+
+  const restored = await h.act('restore', target)
+  assert.ok(restored.updatedAt > archived.updatedAt)
+  assert.deepEqual(restored, { ...updated, updatedAt: restored.updatedAt })
+  assert.deepEqual(readStored(), restored)
+  assert.deepEqual(h.membership(1), membership)
+})
+
+test('invalid values in declared project fields fail validation and leave the record intact', async t => {
+  const h = await setup(t)
+  const project = await h.create('Existing')
+  const target = { projectId: project.id }
+  for (const invalid of [{ description: 42 }, { resources: undefined }, { resources: [{ ...workspace, cwd: 42 }] }]) {
+    const value = { ...project, storageMetadata: true, ...invalid }
+    h.kv.setParsed(pluginId, 'projects', project.id, value)
+    await assertRejectsCode(() => h.act('get', target), 'invalid_project_record', 500, /Invalid project record/)
+    await assertRejectsCode(() => h.act('update', { ...target, description: 'New', resources: [] }), 'invalid_project_record', 500)
+    assert.deepEqual(h.kv.getParsed(pluginId, 'projects', project.id), JSON.parse(JSON.stringify(value)))
+  }
+})
+
 test('batch display names respect normalized project uniqueness and leave room for suffixes', async t => {
   const h = await setup(t)
   const long = '长'.repeat(120)

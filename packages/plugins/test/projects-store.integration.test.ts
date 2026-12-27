@@ -18,7 +18,7 @@ import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
 import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
-test('real first input, durable project and membership, disabled cascade and reactivation repair', async t => {
+test('restart reconciles durable project records while preserving memberships and memory', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-store-')
   const plugin: PluginDefinition = {
     id: pluginId,
@@ -30,8 +30,9 @@ test('real first input, durable project and membership, disabled cascade and rea
       createProjectStore(ctx, { busy: () => false })
     },
   }
-  const first = await openMinimalRuntime([plugin], { t, dataDir })
-  const { plugins, conversations } = first.kernel
+  const boot = () => openMinimalRuntime([plugin, createMemoryPlugin()], { t, dataDir })
+  const first = await boot()
+  const { plugins, conversations, kvStore } = first.kernel
   const { id } = await conversations.createConversation({})
   const project = await plugins.invokeAction(pluginId, 'create', { name: 'Durable' }) as Project
   const target = { projectId: project.id, conversationId: id }
@@ -41,8 +42,19 @@ test('real first input, durable project and membership, disabled cascade and rea
   await conversations.waitForIdle(id)
   const membership = plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value
   assert.ok(membership)
+  const text = 'Durable project memory'
+  await plugins.invokeAction('builtin:memory', 'set', { projectId: project.id, text })
+  kvStore.put(pluginId, 'projects', project.id, JSON.stringify({ ...project, storageMetadata: { extra: true } }))
+  await kvStore.flush()
   await first.close()
-  const { kernel } = await openMinimalRuntime([plugin], { t, dataDir })
+
+  const { kernel } = await boot()
+  const row = kernel.kvStore.get(pluginId, 'projects', project.id)
+  assert.ok(row)
+  assert.deepEqual(JSON.parse(row.valueJson), project)
+  assert.deepEqual(await kernel.plugins.invokeAction(pluginId, 'get', { projectId: project.id }), project)
+  const memory = await kernel.plugins.invokeAction('builtin:memory', 'get', { projectId: project.id }) as { content: string }
+  assert.equal(memory.content, text)
   const directory = () => kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
   assert.deepEqual(directory().byConversation, { [id]: project.id })
   assert.deepEqual(kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value, membership)

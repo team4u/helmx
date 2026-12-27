@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, s, type ForkInitializerCapability, type HelmxPluginContext } from '@helmx/protocol'
+import {
+  FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, isPlainObject, parseOrThrow, s,
+  type ForkInitializerCapability, type HelmxPluginContext,
+} from '@helmx/protocol'
 import {
   asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
 } from '../shared-helpers.js'
 import { registerProjectActions, type CreateProject, type UpdateProject } from './actions.js'
 import {
   PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID,
-  projectIdSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
+  projectIdSchema, projectSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from './contracts.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, collaboration, type CollaborationScope, type ScopeProvider } from '../collaboration/contracts.js'
@@ -14,6 +17,14 @@ import { collectTrees } from '../collaboration/query-scope.js'
 import { validateProject } from './store-fields.js'
 
 const inputScope = s.object({ scopeId: s.nullable(projectIdSchema) })
+const projectProperties = projectSchema.properties as Record<string, unknown>
+
+function projectRecord(id: string, value: unknown): Project {
+  if (isPlainObject(value) && Object.keys(value).some(key => !Object.hasOwn(projectProperties, key))) {
+    value = Object.fromEntries(Object.entries(value).filter(([key]) => Object.hasOwn(projectProperties, key)))
+  }
+  return parseOrThrow(projectSchema, value, `Invalid project record '${id}'`, 'invalid_project_record', 500)
+}
 
 function group(project: Project): ProjectDirectory['groups'][number] {
   const workspace = project.resources.find(r => r.id === project.defaultWorkspaceId)
@@ -28,7 +39,7 @@ function group(project: Project): ProjectDirectory['groups'][number] {
 export function createProjectStore(ctx: HelmxPluginContext, deps: {
   busy: (ids: ReadonlySet<number>) => boolean
 }) {
-  const projects = ctx.kv<Project | 'deleting'>('projects')
+  const projects = ctx.kv<unknown>('projects')
   const memberships = ctx.sessionDoc<ProjectMembership | null>(PROJECT_MEMBERSHIP_DOC, null, { public: true, durable: true })
   // Membership may already have been removed when an interrupted peer creation
   // retries after a restart. An empty conversation alone cannot prove it is new.
@@ -48,11 +59,11 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   function get(id: string): Project | undefined {
     const row = projects.get(id)
-    return row === 'deleting' ? undefined : row
+    return row === undefined || row === 'deleting' ? undefined : projectRecord(id, row)
   }
 
   function list(): Project[] {
-    return listAllKvEntries(projects).flatMap(({ value }) => value === 'deleting' ? [] : [value])
+    return listAllKvEntries(projects).flatMap(({ key, value }) => value === 'deleting' ? [] : [projectRecord(key, value)])
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
   }
 
@@ -100,7 +111,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   async function save(project: Project, initial = false): Promise<Project> {
     if (!initial) project.updatedAt = Math.max(Date.now(), project.updatedAt + 1)
-    projects.set(project.id, project)
+    projects.set(project.id, projectRecord(project.id, project))
     rebuild()
     await projects.flush()
     return requireProject(project.id)
@@ -293,8 +304,17 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     id: 'project-store', start: rebuild, stop: writes.drain,
     liveTasks: () => pendingWrites ? [`project-store:${pendingWrites}`] : [],
     reconcile: () => enqueue(async () => {
-      for (const { key, value } of listAllKvEntries(projects)) if (value === 'deleting') await finishDelete(key)
-      const ids = new Set(list().map(project => project.id))
+      const ids = new Set<string>()
+      for (const { key, value } of listAllKvEntries(projects)) {
+        if (value === 'deleting') {
+          await finishDelete(key)
+          continue
+        }
+        const project = projectRecord(key, value)
+        // Reconcile the stored shape without changing the project revision.
+        if (project !== value) projects.set(key, project)
+        ids.add(project.id)
+      }
       for (const id of memberships.listConversationIds()) {
         const record = membership(id)
         const conversation = getConversationOrUndefined(ctx.host, id)
