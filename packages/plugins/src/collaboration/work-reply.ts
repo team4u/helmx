@@ -8,18 +8,18 @@ import { assignedScope } from './dispatch-scope.js'
 import { invalidWork, type createWorkIndex } from './work-index.js'
 
 // Submission IDs are local to the recipient. A batch key proves receipt, never acceptance.
-function reviewInput(task: Dispatch, actor: number, context: PluginActionContext) {
+function reviewInput(task: Dispatch, actor: number, inputs: readonly { id: string }[]) {
   const report = latestReport(task)
-  if (!context.publishTurnReply || task.parentWorkId || task.local || report?.delivery !== 'delivered' ||
+  if (task.parentWorkId || task.local || report?.delivery !== 'delivered' ||
     report.recipientConversationId !== actor || report.askKey) return
   const key = reportInputKey(report)
-  if (!context.turnInputs?.some(i => i.origin === 'agent' && i.id === key)) return
+  if (!inputs.some(i => i.id === key)) return
   return report.ownerVersion === (task.takeover?.version ?? 0) ? key : undefined
 }
 
 // Commit the public message with the decision. A resumed turn can finish without replaying any tools.
 export function recordReview(task: Dispatch, actor: number, context: PluginActionContext, message?: string) {
-  const inputId = reviewInput(task, actor, context)
+  const inputId = reviewInput(task, actor, context.turnInputs ?? [])
   if (!task.userRequested || !context.publishTurnReply) return
   if (!inputId) throw invalidWork('This review does not match the current report and owner')
   task.review = { inputId, ownerVersion: task.takeover?.version ?? 0, ...(message && { message }) }
@@ -61,6 +61,28 @@ export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLed
     return lines
   }
 
+  // Only the current review can publish. Bind the request to the exact reports, including
+  // the whole batch, and recheck ownership and approvals before committing any text.
+  type Publication = { workIds: string[]; inputs: string[]; needsUser: boolean }
+  const publication = ctx.sessionDoc<Publication | null>('publication', null, { public: false, durable: true })
+  function eligible(actor: number, request: Publication) {
+    const inputs = request.inputs.map(id => ({ id }))
+    return running() && request.workIds.every(id => {
+      const task = ledger.records.get(id)
+      if (!task || index.ownerOf(task) !== actor) return false
+      const { phase, ask } = index.view(task)
+      if (ask) return false
+      if (phase === 'cancelled' || phase === 'paused') return inputs.some(i => outcome(task, actor, i.id))
+      return (phase === 'completed' || (request.needsUser && (phase === 'blocked' || phase === 'uncertain'))) && !!reviewInput(task, actor, inputs)
+    })
+  }
+
+  function canPublish(actor: number, inputs: QuietReplyInputs) {
+    const request = publication.get(actor)
+    return !!request && inputs.length === request.inputs.length && inputs.every((i, n) => i.id === request.inputs[n]) &&
+      eligible(actor, request) && [...conclusions(actor, inputs).keys()].every(id => request.workIds.includes(id))
+  }
+
   ctx.provide<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID, {
     source(inputs) {
       const peers = new Set<number>()
@@ -71,25 +93,21 @@ export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLed
       }
       if (peers.size) return peers.size === 1 ? `工作回报 · #${[...peers][0]}` : '工作回报'
     },
+    publish: canPublish,
     resolve(actor, inputs) {
       return [...conclusions(actor, inputs).values()].join('\n\n') || undefined
     },
   })
 
-  return (workIds: string[], actor: number, context: PluginActionContext, needsUser?: boolean) => {
+  return async (workIds: string[], actor: number, context: PluginActionContext, needsUser?: boolean) => {
     if (!context.publishTurnReply) throw invalidWork('No current model turn to publish')
-    const current = () => running() && workIds.every(id => {
-      const task = ledger.records.get(id)
-      if (!task || index.ownerOf(task) !== actor) return false
-      const { phase, ask } = index.view(task)
-      if (ask) return false
-      if (phase === 'cancelled' || phase === 'paused')
-        return context.turnInputs?.some(i => outcome(task, actor, i.id))
-      return (phase === 'completed' || (needsUser && (phase === 'blocked' || phase === 'uncertain'))) && !!reviewInput(task, actor, context)
-    })
-    if (!current()) throw invalidWork('Publish only current verified outcomes or a necessary user decision without a pending ask')
-    // A later acceptance must not be lost behind an earlier, partial publication request.
-    context.publishTurnReply(inputs => current() && [...conclusions(actor, inputs).keys()].every(id => workIds.includes(id)))
+    const request = { workIds, inputs: context.turnInputs?.map(i => i.id) ?? [], needsUser: !!needsUser }
+    if (!eligible(actor, request)) throw invalidWork('Publish only current verified outcomes or a necessary user decision without a pending ask')
+    // Check the live turn token before recording the durable request. The provider
+    // also evaluates this policy on a continuation with a new token.
+    context.publishTurnReply(inputs => canPublish(actor, inputs))
+    publication.set(actor, request)
+    await publication.flush()
     return { published: true as const }
   }
 }

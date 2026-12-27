@@ -211,9 +211,7 @@ export class ReadingIndex {
   async extend(conversation: Conversation, storage: Submissions, target: number, count: number) {
     if (this.complete) return
     const offset = lowerBound(this.turns, target, turn => this.rows[turn.head]!.id)
-    const range = count === 0
-    if (range && this.before !== undefined && this.before <= target) return
-    let needed = range ? 1 : count + (target === Infinity ? 1 : 2) - offset
+    let needed = count + (target === Infinity ? 1 : 2) - offset
     if (needed <= 0) return
     const earlier: ReadingRow[] = []
     let previous: ReadingRow | undefined
@@ -226,14 +224,13 @@ export class ReadingIndex {
         if (classifyDescendingEntry(raw, this.cuts, true) === 'hidden') continue
         if (raw.kind === 'pi.reset') this.latestResetEntryId ??= raw.id
         const row = await describeReadingRow(raw, storage, this.tools)
-        if (!range && (row.published || (row.origin && !row.background)) && row.id < target) {
+        if ((row.published || (row.origin && !row.background)) && row.id < target) {
           if (!previous || !sameExecution(row, previous)) needed--
           previous = row
         }
         earlier.push(row)
       }
       this.complete = page.next === undefined || this.before === 1
-      if (range && this.before !== undefined && this.before <= target) break
     }
     if (!earlier.length) return
     this.rows = earlier.reverse().concat(this.rows)

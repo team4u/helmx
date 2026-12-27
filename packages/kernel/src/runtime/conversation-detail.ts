@@ -101,7 +101,7 @@ export class ConversationDetailService {
       const detail = await this.readingCache.read(id, tools, async index => {
         await index.update(conversation, this.host.storage)
         await index.extend(conversation, this.host.storage, options?.fromEntryId ?? anchorId ?? sdkCursor?.after ?? Infinity,
-          view === 'outline' ? Infinity : view === 'process' ? 0 : options?.turns ?? 5)
+          view === 'outline' ? Infinity : view === 'process' ? 1 : options?.turns ?? 5)
         const page = await readConversationPage(index, conversation, this.redacted(this.host.getConversation(id)), options!, sdkCursor,
           cursor => this.encodeDetailCursor(id, cursor), text => this.host.stash.redact(text), FULL_DETAIL_MAX_BYTES, this.host.replySource)
         await index.checkVisibility(conversation, this.host.getConversation(id).lastEntryId)

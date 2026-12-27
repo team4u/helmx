@@ -181,10 +181,12 @@ export class HookBridge {
               // Resolve before persistence so the dialogue, settlement and unread state share one answer.
               const reply = success && quiet && !toolRound
                 ? this.options.quietReply(api.conversationId, message.content.some(p => p.type === 'text' && p.text.trim())) : undefined
-              if (reply) response.helmxReplySource = this.options.replySource(inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) })))
-              else delete response.helmxReplySource
-              if (reply) response.content = typeof reply === 'string'
-                ? [{ type: 'text', text: reply }] : message.content.filter(block => block.type === 'text')
+              if (reply) {
+                response.helmxReplySource = this.options.replySource(inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) })))
+                response.content = typeof reply === 'string' ? [{ type: 'text', text: reply }] : message.content.filter(block => block.type === 'text')
+                // The SDK treats toolUse without calls as a final answer.
+                if (response.stopReason === 'toolUse') response.stopReason = 'stop'
+              } else delete response.helmxReplySource
               if (quiet && !reply) response.helmxQuiet = true
               else delete response.helmxQuiet
               if (toolRound) return

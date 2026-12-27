@@ -97,6 +97,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
   const ctx = {
     ...o,
     deletingConversations,
+    quietPending: new Set<number>(),
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,

@@ -156,6 +156,9 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
 async function processPage(index: ReadingIndex, options: ConversationDetailOptions, cursor: DetailCursor | undefined, load: Load, budget: number) {
   const { rows } = index
   const from = index.position(options.fromEntryId!), through = index.position(options.throughEntryId!)
+  for (let i = from; i <= through; i++) {
+    if (rows[i]!.hidden) throw new HelmxError('not_found', 'Process range contains an internal entry', 404)
+  }
   const anchor = options.aroundEntryId !== undefined ? index.position(options.aroundEntryId) : undefined
   const pivot = cursor ? index.position(cursor.after) : undefined
   if (pivot !== undefined && (pivot < from || pivot > through)) throw new HelmxError('validation_error', 'Cursor outside process range', 400)

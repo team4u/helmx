@@ -283,6 +283,7 @@ export function assembleRuntimeServices(
       effectiveModelRefOf: (id) => late.conversations.get().effectiveModelRefOf(id),
       forkSourceOf: (id) => late.conversations.get().forkSourceOf(id),
       activeGenerationOf: (id) => streamObserver.activeGenerationOf(id),
+      onCompactionIdle: id => late.conversations.get().dispatchQueuedReports(id),
       onStopObserving: (id) => streamObserver.clearConversation(id),
       onSettleInflight: options.onSettleInflight,
       events: {
@@ -334,7 +335,9 @@ export function assembleRuntimeServices(
     currentRunInputs: (id) => tracker.currentRunInputs(id),
     replySource,
     quietReply: (id, hasText) => tracker.resolveQuietReply(id, hasText, inputs => {
-      const replies = quietProviders().map(({ impl }) => impl.resolve(id, inputs))
+      const providers = quietProviders()
+      if (hasText && providers.some(({ impl }) => impl.publish?.(id, inputs))) return true
+      const replies = providers.map(({ impl }) => impl.resolve(id, inputs))
       const text = replies.filter(line => line?.trim()).join('\n\n')
       return text ? redact(text) : undefined
     }),

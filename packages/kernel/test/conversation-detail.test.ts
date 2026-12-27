@@ -532,6 +532,7 @@ test('公开的静默结果以答复本身分轮，前后翻页、增量、重�
   const outline = async (q?: string) => (await service.getConversationDetail(15, { view: 'outline', q })).outline
   assert.deepEqual((await outline())?.map(row => [row.entryId, row.answerEntryId, row.origin]), [[305706, 305741, 'human'], [306023, 306023, 'agent']])
   for (const q of ['内部', '中断片段']) assert.deepEqual(await outline(q), [])
+  await assertRejectsCode(() => service.getConversationDetail(15, { view: 'process', fromEntryId: 305820, throughEntryId: 306008 }), 'not_found')
   for (const q of ['另一项', page.entries[0].replySource.label]) assert.deepEqual((await outline(q))?.map(row => row.matchEntryId), [306023])
   const cold = makeTurnService(history.filter(e => e.id !== 306008)).service
   assert.deepEqual((await cold.getConversationDetail(15, { view: 'dialogue', turns: 1 })).entries, page.entries)

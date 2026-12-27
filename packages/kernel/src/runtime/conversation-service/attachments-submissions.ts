@@ -22,7 +22,7 @@ import {
   type ReadArtifactOptions,
 } from '@helmx/protocol'
 import { BINARY_MIME, isTextMime } from '../../services/file-mime.js'
-import { isQuietRun } from './turn-admission.js'
+import { isQuietRun, QuietInbox } from './turn-admission.js'
 import { normalizeContextReferences, publicInputOrigin } from '../conversation-mirror.js'
 import { collectReachableConversationIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
@@ -223,7 +223,8 @@ export async function readQueuedInput(
   // Copy inside the transaction: the document overlay settles once the commit returns.
   const item = await ctx.harness.commit(async (tx) => {
     const inbox = await tx.doc(InboxDoc, asConversationId(id))
-    const found = inbox.items.find((it) => it.id === submissionId)
+    const found = inbox.items.find((it) => it.id === submissionId) ?? (ctx.quietPending.has(id)
+      ? (await tx.doc(QuietInbox, asConversationId(id))).items.find(it => it.id === submissionId) : undefined)
     return found === undefined ? undefined : (copyJson({ mode: found.mode, entry: found.entry }, { omitUndefinedProperties: true }) as unknown as { mode: string; entry?: { kind?: string; data?: unknown } })
   }, BACKGROUND_CONTEXT)
   if (item === undefined || (item.mode !== 'steer' && item.mode !== 'followUp')) return undefined
@@ -346,14 +347,20 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
         return { status, entryId: record.entry, ...draft }
       }
       if (action === 'promotion') check()
-      const inbox = await tx.doc(InboxDoc, asConversationId(id))
-      const index = inbox.items.findIndex((item) => item.id === subId)
+      let inbox = await tx.doc(InboxDoc, asConversationId(id))
+      let index = inbox.items.findIndex((item) => item.id === subId)
+      const internal = index < 0 && ctx.quietPending.has(id)
+      if (internal) {
+        inbox = await tx.doc(QuietInbox, asConversationId(id))
+        index = inbox.items.findIndex(item => item.id === subId)
+      }
       const item = inbox.items[index]
       if (action === 'withdrawal') {
         const draft = withdrawnDraft(ctx, item?.entry?.data)
         check()
         tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
         if (index >= 0) inbox.items.splice(index, 1)
+        if (internal && !inbox.items.length) ctx.quietPending.delete(id)
         requestId = record.requestId
         return { status: 'withdrawn', ...draft }
       }
@@ -361,7 +368,8 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
       if (item.mode === 'write') {
         throw new HelmxError('validation_error', `submission ${submissionId} is an internal write and cannot be promoted`, 400, { conversationId: id, submissionId })
       }
-      if ((isPlainObject(item.entry?.data) && item.entry.data.quiet === true) || await isQuietRun(tx, (await tx.doc(LiveDoc, asConversationId(id))).run)) {
+      const live = await tx.doc(LiveDoc, asConversationId(id))
+      if ((isPlainObject(item.entry?.data) && item.entry.data.quiet === true) || await isQuietRun(tx, live.run ?? live.runFailure)) {
         throw new HelmxError('conversation_busy', 'Cannot promote across an internal turn. This message remains queued.', 409)
       }
       if (item.mode === 'steer') return { status: 'already_steer' }

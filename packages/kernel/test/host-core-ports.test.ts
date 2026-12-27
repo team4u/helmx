@@ -326,7 +326,7 @@ describe('host public mechanism suite', () => {
   test('quiet agent completions keep history and previous unread state, while ordinary reports still notify', async t => {
     const { runtime, faux } = await openTestRuntimeCtx(t)
     const host = await captureHostApi(runtime.plugins, 'test:quiet')
-    const { id } = await host.createConversation({ title: 'recipient', ownedBy: 'human' })
+    const { id } = await host.createConversation({ ownedBy: 'human' })
     const { frames } = recordUpserts(runtime, id, t)
     const settled = await collectSettled(runtime)
     const notifications: unknown[] = []
@@ -341,7 +341,7 @@ describe('host public mechanism suite', () => {
     turn.resolve('internal answer')
     await runtime.conversations.waitForIdle(id)
     assert.ok(frames.some(f => f.status === 'working' && f.quiet))
-    assert.partialDeepStrictEqual(host.getConversation(id), { quiet: true, unread: false, status: 'idle', completionSeq: 1 })
+    assert.partialDeepStrictEqual(host.getConversation(id), { title: '', quiet: true, unread: false, status: 'idle', completionSeq: 1 })
     assert.partialDeepStrictEqual(settled[0], { quiet: true, outcome: 'completed', assistantText: 'internal answer' })
     assert.equal(notifications.length, 0)
     const { entries } = await host.getConversationDetail(id)
@@ -394,7 +394,7 @@ describe('host public mechanism suite', () => {
       fauxToolMsg('run_action', { discover: true }),
       fauxAssistantMessage('requested final'),
     ])
-    await host.deliverAgentReport(id, 'decide', opts)
+    await host.deliverAgentReport(id, 'privateinstruction', opts)
     await runtime.conversations.waitForIdle(id)
     assert.ok(publish)
     assert.equal(settled[0]?.quiet, undefined)
@@ -409,6 +409,13 @@ describe('host public mechanism suite', () => {
     ])
     const outline = (await host.getConversationDetail(id, { view: 'outline' })).outline!
     assert.deepEqual(outline.map(row => [row.entryId, row.answerEntryId, row.origin, row.answer]), [[answerId, answerId, 'agent', 'requested final']])
+    for (const rebuild of [false, true]) {
+      if (rebuild) await runtime.conversations.rebuildFts()
+      assert.equal((await runtime.conversations.search('privateinstruction')).hits.length, 0)
+      assert.deepEqual((await runtime.conversations.search('requested final')).hits.map(hit => hit.entryId), [answerId])
+    }
+    const fork = await runtime.conversations.forkConversation(id, { entryId: answerId })
+    assert.deepEqual((await host.getConversationDetail(fork.id, { view: 'outline' })).outline, outline)
     await runtime.conversations.updateConversation(id, { unread: false })
     const next = holdNextTurn(runtime, t)
     await host.deliverAgentReport(id, 'separate turn', { ...opts, requestId: 'later' })
@@ -418,6 +425,54 @@ describe('host public mechanism suite', () => {
     await runtime.conversations.waitForIdle(id)
     assert.equal(settled[1]?.quiet, true)
     assert.equal(host.getConversation(id).unread, false)
+  })
+
+  test('a queued internal report cannot share a final SDK boundary with ordinary messages', async t => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:separate')
+    const { id } = await host.createConversation({ title: 'separate' })
+    const settled = await collectSettled(runtime)
+    const turn = holdNextTurn(runtime, t)
+    await runtime.conversations.submitInput(id, 'first')
+    await turn.started
+    await host.deliverAgentReport(id, 'private', { requestId: 'private', quiet: true, meta: { renderer: 'test:private' } })
+    await runtime.conversations.submitInput(id, 'second', { whenBusy: 'followUp' })
+    await host.deliverAgentReport(id, 'withdrawn', { requestId: 'withdraw', quiet: true, meta: { renderer: 'test:private' } })
+    const submissionId = (await host.getConversationSubmission(id, 'withdraw'))!.id
+    await rejectsCode(() => runtime.conversations.promoteQueuedInput(id, { submissionId }), 'conversation_busy', 409)
+    assert.equal((await runtime.conversations.withdrawQueuedInput(id, { submissionId })).status, 'withdrawn')
+    faux.appendResponses([fauxAssistantMessage('public answer'), fauxAssistantMessage('internal answer')])
+    turn.resolve('first answer')
+    await runtime.conversations.waitForIdle(id)
+    assert.deepEqual(settled.map(turn => [turn.quiet, turn.inputs.map(i => i.text)]), [
+      [undefined, ['first']], [undefined, ['second']], [true, ['private']],
+    ])
+  })
+
+  test('internal queue survives restart while a foreground failure is awaiting retry', async t => {
+    const { runtime, dir, faux } = await openTestRuntimeCtx(t)
+    const { id } = await runtime.conversations.createConversation({ title: 'recovery' })
+    const host = await captureHostApi(runtime.plugins, 'test:pending')
+    const requestId = 'internal-task'
+    faux.setResponses([async () => {
+      await host.deliverAgentReport(id, 'internal', { quiet: true, requestId, meta: { renderer: 'test:private' } })
+      return fauxAssistantMessage('failed', { stopReason: 'error', errorMessage: 'boom' })
+    }])
+    await runtime.conversations.submitInput(id, 'first')
+    await runtime.conversations.waitForIdle(id)
+    const pending = await host.getConversationSubmission(id, requestId)
+    assert.equal(pending?.status, 'queued')
+    await runtime.close()
+    const { runtime: restarted, faux: next } = await openTestRuntimeCtx(t, { dir })
+    const settled = await collectSettled(restarted)
+    assert.equal((await restarted.conversations.readQueuedInput(id, pending!.id))?.input.quiet, true)
+    next.setResponses([fauxAssistantMessage('retried'), fauxAssistantMessage('private reply')])
+    await restarted.conversations.continueConversation(id)
+    await restarted.conversations.waitForIdle(id)
+    assert.deepEqual(settled.map(turn => [turn.quiet, turn.inputs.map(i => i.text)]), [
+      [undefined, ['first']], [true, ['internal']],
+    ])
+    assert.equal((await restarted.conversations.getConversationSubmission(id, requestId))?.status, 'done')
   })
 
   test('quiet reports survive the inbox and retries, but failures surface normally', async t => {

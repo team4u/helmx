@@ -61,6 +61,7 @@ export interface TrackerCoreOptions {
   readonly effectiveModelRefOf?: (conversationId: number) => string | undefined
   readonly forkSourceOf?: (conversationId: number) => ConversationForkSource | undefined
   readonly activeGenerationOf?: (conversationId: number) => ObservedLiveGeneration | undefined
+  readonly onCompactionIdle?: (conversationId: number) => Promise<void>
   readonly onStopObserving?: (conversationId: number) => void
   readonly onSettleInflight?: (run: Promise<void>) => void
   readonly onDiagnostic?: KernelDiagnosticSink
@@ -344,8 +345,11 @@ export class ConversationTracker {
     const { latestVisible, newCompaction } = windowWatermarks(appended, previousWatermark)
 
     // Only the transition to an idle, empty compaction set without a new entry needs reconciliation.
-    if (prev?.compactions?.length && !live?.compactions?.length && !live?.run && !newCompaction) {
-      void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, prev.compactions)
+    if (prev?.compactions?.length && !live?.compactions?.length && !live?.run) {
+      if (!newCompaction) void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, prev.compactions)
+      if (!inboxItems.length && !live?.compactionFailure) void this.o.onCompactionIdle?.(id).catch(error => {
+        this.reportDiagnostic({ level: 'error', source: 'tracker.compaction', message: 'Could not resume internal inputs', error, conversationId: id })
+      })
     }
 
     const prevLast = mirror.lastEntryId ?? this.o.store.getConv(id)?.lastEntryId ?? 0
@@ -455,7 +459,7 @@ export class ConversationTracker {
   }
 
   // Keep live tools and generation private until the final answer has been selected.
-  resolveQuietReply(id: number, hasText: boolean, fallback: (inputs: QuietReplyInputs) => string | undefined): true | string | undefined {
+  resolveQuietReply(id: number, hasText: boolean, fallback: (inputs: QuietReplyInputs) => true | string | undefined): true | string | undefined {
     const mirror = this.mirrors.get(id)
     const inputs = this.currentRunInputs(id)
     if (!mirror || !isQuietTurn(inputs)) return

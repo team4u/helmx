@@ -29,7 +29,7 @@ import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
 import { asConversationId, asEntryId, requireSdkConversation, getSdkSubmission } from '../sdk-ids.js'
 import type { ConvMeta } from '../store.js'
 import { abortConversation, buildAttachmentContent, type PromptContent, type ResolvedAttachment } from './attachments-submissions.js'
-import { isQuietRun } from './turn-admission.js'
+import { isQuietRun, QuietInbox } from './turn-admission.js'
 import type { ConversationCtx } from './ctx.js'
 import { applyRuntimeModelOverride, assertRuntimeModelAvailable, resolveEffectiveModelDetails, updateConversationConfiguration, validateThinkingLevelStr } from './profile-lifecycle.js'
 
@@ -75,6 +75,8 @@ export interface DurableInputSubmitOptions {
   readonly onAbort?: 'withdraw' | 'keep'
   readonly tracker?: DurableInputTracker
   readonly assertMutationGuard?: () => void
+  readonly quietPending?: Set<number>
+  readonly acknowledgedFailure?: number
   readonly requireEmptyInbox?: boolean
   readonly oneTurnModel?: { readonly change: AgentChange; readonly markOverride: () => void }
 }
@@ -159,31 +161,48 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const running = live.run !== undefined
       // A steer is meaningful only within the same audience. Both the stored input and
       // its inbox mode must describe the actual delivery, including across restarts.
-      const isolated = running && await isQuietRun(tx, live.run)
+      const failed = !running && live.runFailure && live.runFailure.reason !== 'aborted' && live.runFailure.reason !== 'reset' &&
+        live.runFailure.taskId !== options.acknowledgedFailure ? live.runFailure : undefined
+      const isolated = await isQuietRun(tx, live.run ?? failed)
+      const awaitingRetry = !running && isolated && whenIdle !== 'reject'
       const admitted = input.whenBusy === 'steer' && (isolated || input.quiet)
         ? { ...input, whenBusy: 'followUp' as const } : input
       const { whenBusy } = admitted
       const { queued, bytes } = prepareAdmission(conversationId, admitted, content, onAbort)
+      const pending = options.quietPending?.has(conversationId) ? await tx.doc(QuietInbox, convId) : undefined
       if (requireEmptyInbox || oneTurnModel !== undefined) {
-        if (running || (live.compactions?.length ?? 0) > 0) {
+        if (pending) assertNoQueuedModelInput(conversationId, pending.items)
+        if (running || awaitingRetry || (live.compactions?.length ?? 0) > 0) {
           throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before this submission`, 409, { conversationId })
         }
         assertNoQueuedModelInput(conversationId, inbox.items)
       }
       const duringCompaction = !running && (live.compactions?.length ?? 0) > 0 && whenIdle !== 'reject'
+      if (awaitingRetry && whenBusy === 'reject') {
+        throw new HelmxError('conversation_busy', `Conversation ${conversationId} is waiting for retry`, 409, { conversationId })
+      }
       if (duringCompaction && whenBusy === 'reject') {
         throw new HelmxError('conversation_busy', `conversation ${conversationId} is currently compacting context; rejecting submission (whenBusy=reject)`, 409, { conversationId })
       }
       // SDK admission can also enqueue behind an idle inbox, e.g. after an aborted run kept its inputs.
-      const canQueue = running ? whenBusy !== 'reject' : whenIdle !== 'reject' && (duringCompaction || inbox.items.length > 0)
-      if (canQueue) assertQueueCapacity(conversationId, inbox.items, bytes)
+      const canQueue = running ? whenBusy !== 'reject' : whenIdle !== 'reject' && (duringCompaction || awaitingRetry || inbox.items.length > 0)
+      if (canQueue) assertQueueCapacity(conversationId, pending ? [...inbox.items, ...pending.items] : inbox.items, bytes)
+      if (input.quiet && canQueue) {
+        if (!options.quietPending) throw new HelmxError('conversation_busy', 'No scheduler for queued internal input', 409)
+        const internal = pending ?? await tx.doc(QuietInbox, convId)
+        assertMutationGuard?.()
+        const sub = await tx.createSubmission({ conversationId: convId, requestId, type: 'input', status: 'queued' })
+        internal.items.push({ ...queued, id: sub.id })
+        options.quietPending.add(conversationId)
+        return { submissionId: sub.id, fresh: false, isolated }
+      }
       assertMutationGuard?.()
       tracker?.registerInput(conversationId, admitted)
       registered = tracker !== undefined
-      if (duringCompaction) {
+      if (duringCompaction || awaitingRetry) {
         const sub = await tx.createSubmission({ conversationId: convId, requestId, type: 'input', status: 'queued' })
         inbox.items.push({ ...queued, id: sub.id })
-        return { submissionId: sub.id, fresh: true }
+        return { submissionId: sub.id, fresh: true, isolated }
       }
       const submissionId = await conversation.admit(tx, {
         type: 'input', content: queued.content, whenBusy, whenIdle, onAbort, entry: queued.entry, requestId,
@@ -648,6 +667,7 @@ async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOp
     const { submissionId, isolated } = await submitDurableInput({
       harness: ctx.harness, conversation, conversationId: id, tracker: ctx.tracker, input, content, oneTurnModel,
       whenIdle: opts.whenIdle, onAbort: opts.onAbort ?? (opts.whenIdle === 'reject' ? 'withdraw' : 'keep'),
+      quietPending: ctx.quietPending, acknowledgedFailure: ctx.store.getConv(id)?.failureAckTaskId,
       requireEmptyInbox: change?.scope === 'session' || (opts.preserveRejectPolicies && input.whenBusy === 'reject'),
       assertMutationGuard: () => {
         if (plan.guard !== undefined) ctx.assertMutationGuard(id, plan.guard)
@@ -705,7 +725,7 @@ async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOp
     await rollback?.().catch(() => {})
     throw error
   }
-  if (!opts.preserveTitle) applyFirstInputTitle(ctx, id, input)
+  if (!input.quiet && !opts.preserveTitle) applyFirstInputTitle(ctx, id, input)
   if (plan.supersede) await ctx.supersedePendingAsks(id)
   return result
 }
