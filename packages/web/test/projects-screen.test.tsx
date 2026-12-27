@@ -19,7 +19,7 @@ ensureHappyDom()
 const pluginId = 'builtin:projects'
 let Screen: ComponentType<ScreenProps>
 let Panel: ComponentType<WorkbenchPanelProps>
-let ReferencePreview: ComponentType<{ reference: ContextReference; onClose: () => void; onOpenInWorkbench?: () => void }>
+let ReferencePreview: ComponentType<{ reference: ContextReference; onClose: (navigate?: () => void) => void; onOpenInWorkbench?: () => void }>
 const collaborationId = 'builtin:collaboration'
 const memoryId = 'builtin:memory'
 const slot = (pluginId: string, id: string, target: string, module: string, component: string) => ({
@@ -1381,7 +1381,7 @@ test('project reference preview reads the referenced project and closes before e
     h.store.actions.openTarget(target, options)
   }
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference}
-    onClose={() => { navigation.push('close') }} onOpenInWorkbench={() => { navigation.push('close', 'workbench') }} />)
+    onClose={navigate => { navigation.push('close'); navigate?.() }} onOpenInWorkbench={() => { navigation.push('close', 'workbench') }} />)
 
   assert.deepEqual(h.last('get'), { projectId: 'alpha' })
   assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })

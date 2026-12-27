@@ -313,7 +313,7 @@ export function ProjectQuickResources({ project, onNavigate }: { project: Projec
   return <Stack gap="sm">
     <ProjectResourceLinks open={() => manage()} />
     <ResourceRows plugins={plugins} quick project={project} directory={directory} preview={manage} onNavigate={onNavigate} />
-    <ProjectArtifacts compact mode={onNavigate ? 'modal' : 'preview'} projectId={project.id} onNavigate={onNavigate} />
+    <ProjectArtifacts compact mode={onNavigate ? 'modal' : 'preview'} projectId={project.id} onNavigate={onNavigate && (navigate => { onNavigate(); navigate() })} />
   </Stack>
 }
 

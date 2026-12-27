@@ -11,7 +11,7 @@ import { makeConversation, makePlugin } from './helpers/fixtures.js'
 ensureHappyDom()
 const pluginId = 'builtin:projects'
 const resources = 'screen:builtin:projects/projects?projectId=alpha&tab=resources'
-let Artifacts: ComponentType<{ projectId: string; compact: boolean; onNavigate?: () => void }>
+let Artifacts: ComponentType<{ projectId: string; compact: boolean; onNavigate?: (navigate: () => void) => void }>
 let Quick: ComponentType<{ project: Project; onNavigate?: () => void }>
 beforeAll(async () => {
   Artifacts = (await importBuiltinClientModule(pluginId, 'artifacts.tsx')).ProjectArtifacts as typeof Artifacts
@@ -55,7 +55,7 @@ function setup() {
 
 test('compact artifacts preview the owning conversation, copy without navigating and jump only to evidenced entries', async () => {
   const h = setup()
-  const leave = vi.fn()
+  const leave = vi.fn((navigate: () => void) => navigate())
   await h.withMount(<Artifacts compact projectId="alpha" onNavigate={leave} />, async ({ container }) => {
     assert.deepEqual(h.logs.actions[0]?.input, { projectId: 'alpha', offset: 0, limit: 3 })
     assert.match(container.textContent!, /Generated/)

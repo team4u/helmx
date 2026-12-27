@@ -73,6 +73,31 @@ test('restart reconciles durable project records while preserving memberships an
   assert.deepEqual(directory().byConversation, {})
 })
 
+test('restart keeps a damaged project and its membership without blocking healthy project reads', async t => {
+  const dataDir = await useTempDir(t, 'helmx-damaged-project-')
+  const boot = () => openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
+  const first = await boot()
+  const { plugins, conversations, kvStore } = first.kernel
+  const { id } = await conversations.createConversation({})
+  const damaged = await plugins.invokeAction(pluginId, 'create', { name: 'Damaged' }) as Project
+  const healthy = await plugins.invokeAction(pluginId, 'create', { name: 'Healthy' }) as Project
+  await plugins.invokeAction(pluginId, 'attach', { projectId: damaged.id, conversationId: id })
+  const row = { ...damaged, description: 42 }
+  kvStore.put(pluginId, 'projects', damaged.id, JSON.stringify(row))
+  await kvStore.flush()
+  await first.close()
+
+  const { kernel } = await boot()
+  const action = (name: string, input: object) => kernel.plugins.invokeAction(pluginId, name, input)
+  const directory = kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
+  assert.deepEqual(directory.byConversation, { [id]: damaged.id })
+  assert.deepEqual(directory.groups.map(group => group.id), [healthy.id])
+  assert.equal(kernel.kvStore.get(pluginId, 'projects', damaged.id)?.valueJson, JSON.stringify(row))
+  assert.deepEqual(await action('get', { projectId: healthy.id }), healthy)
+  await assertRejectsCode(() => action('get', { projectId: damaged.id }), 'invalid_project_record', 500)
+  await assertRejectsCode(() => action('current', { conversationId: id }), 'invalid_project_record', 500)
+})
+
 test('personal input respects durable group membership when Projects is disabled, including across restart', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-independent-')
   const first = await openMinimalRuntime([createProjectsPlugin()], { t, dataDir })

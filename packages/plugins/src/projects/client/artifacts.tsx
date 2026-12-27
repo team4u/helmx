@@ -9,7 +9,7 @@ import { ProjectPager } from './shared.tsx'
 import { projectAncestor, projectResourcesTarget, useProjectLink, useText } from './project-model.ts'
 
 interface ArtifactProps {
-  projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: () => void
+  projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: (navigate: () => void) => void
   navigationOptions?: OpenScreenOptions
 }
 
@@ -45,9 +45,10 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate, navigati
   const title = compact ? t('Recent artifacts', '最近成果') : t('Project artifacts', '项目成果')
   const labels = { user: t('User attachment', '用户附件'), generated: t('Generated', '生成成果'),
     registered: t('Registered', '已登记'), upload: t('Upload', '上传文件') }
+  const navigate = (open: () => void) => onNavigate ? onNavigate(open) : open()
   return <ScreenSection title={title} count={data?.total} rule titleExtra={<>
     <IconButton size="sm" icon="refresh-cw" label={t('Refresh artifacts', '刷新成果')} onClick={query.retry} />
-    {compact && <Button size="sm" variant="inline" onClick={() => { onNavigate?.(); openPage(projectResourcesTarget(projectId), navigationOptions) }}>
+    {compact && <Button size="sm" variant="inline" onClick={() => navigate(() => openPage(projectResourcesTarget(projectId), navigationOptions))}>
       {t('All artifacts', '全部成果')}
     </Button>}
   </>}>
@@ -65,12 +66,10 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate, navigati
           description={<span className="tabular-nums">{!compact && `${formatTime(artifact.createdAt)} · ${formatBytes(artifact.size)} · `}#{conversationId} {conversationTitle}</span>}
           onSelect={() => {
             const options = { conversationId, mode } as const
-            onNavigate?.()
-            ctx.openArtifact(id, options)
+            navigate(() => ctx.openArtifact(id, options))
           }} trailing={<>
             <IconButton size="sm" icon="message-square" label={jump} onClick={() => {
-              onNavigate?.()
-              openSource(`conversation:${conversationId}${entryId ? `?entry=${entryId}` : ''}`, navigationOptions)
+              navigate(() => openSource(`conversation:${conversationId}${entryId ? `?entry=${entryId}` : ''}`, navigationOptions))
             }} />
             <CopyButton text={`artifact:${id}`} ariaLabel={copy} title={copy} />
           </>} />

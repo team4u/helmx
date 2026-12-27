@@ -253,7 +253,7 @@ export const REFERENCE_PREVIEW_SLOT = 'builtin:preview/reference' as const
 
 export type ReferencePreviewSlotProps = {
   reference: ContextReference
-  onClose: () => void
+  onClose: (navigate?: () => void) => void
   onOpenInWorkbench?: () => void
 }
 

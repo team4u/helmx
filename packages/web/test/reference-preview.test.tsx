@@ -27,12 +27,12 @@ const plugin = makePlugin({ id: provider, clientHashes: { [client.module]: 'seed
 const initialTarget = { kind: 'conversation', conversationId: source.id } as const
 const primary = { conversations: [source], primaryTarget: initialTarget, locale: 'en' as const }
 
-function message(references: ContextReference[], queued = false) {
+function message(references: ContextReference[], queued = false, conversation = source) {
   const item: HumanInputItem = {
     kind: 'human', key: 'message', entryId: 1, fallback: false, origin: 'human', text: 'See references', references,
     ...(queued ? { queuedMode: 'followUp', queuedSubmissionId: 7 } : {}),
   }
-  return e(TimelineHumanMessage, { item, conversation: source, onRequestEdit() {}, async onForkFromHere() {}, async onWithdrawQueuedEdit() {} })
+  return e(TimelineHumanMessage, { item, conversation, onRequestEdit() {}, async onForkFromHere() {}, async onWithdrawQueuedEdit() {} })
 }
 
 function seedPreview(report: (props: ReferencePreviewSlotProps) => void = () => {}) {
@@ -40,7 +40,7 @@ function seedPreview(report: (props: ReferencePreviewSlotProps) => void = () => 
     Preview: (props: ReferencePreviewSlotProps) => {
       report(props)
       return e('div', null, e('p', null, `Preview of ${props.reference.id}`),
-        e('button', { onClick: props.onClose }, 'Done reading'),
+        e('button', { onClick: () => props.onClose() }, 'Done reading'),
         props.onOpenInWorkbench && e('button', { onClick: props.onOpenInWorkbench }, 'Keep side by side'))
     },
   })
@@ -140,6 +140,27 @@ test('queued and settled references only mount the active provider, with explici
   })
 })
 
+test('a callback retained by a replaced slot cannot navigate its replacement', async () => {
+  const received: ReferencePreviewSlotProps[] = []
+  seedPreview(props => { received.push(props) })
+  const tagged = { ...source, tags: ['review'] }
+  const scoped: PluginUiContribution = { ...ownSlot, spec: { ...ownSlot.spec, id: 'scoped', priority: 1, scope: { tags: ['review'] } } }
+  const store = makeTestStore({ ...primary, conversations: [tagged], plugins: [plugin], uiContributions: [ownSlot, scoped, screen] })
+  await withStoreRoot(store, message([reference], false, tagged), async ({ host, rerender }) => {
+    await actClick(getByRole(host, 'button', { name: reference.label }))
+    const staleOpen = received.at(-1)?.onOpenInWorkbench
+    assert.ok(staleOpen)
+    await act(async () => store.updateLive(live => ({ ...live, conversations: [source] })))
+    await rerender(message([reference]))
+    await act(async () => staleOpen())
+    assert.ok(findDialog())
+    assert.equal(store.getNavSlice().rightOpen, false)
+    await actClick(getByRole(dialog(), 'button', { name: 'Keep side by side' }))
+    assert.ok(!findDialog())
+    assert.equal(store.getNavSlice().rightTarget?.kind, 'screen')
+  })
+})
+
 test('standby references open in the mobile sheet while the first-message draft stays mounted', async () => {
   seedPreview()
   const media = mockMatchMedia(query => query.includes('max-width'), { innerWidth: 420 })
@@ -187,6 +208,6 @@ test('ordinary conversation references open the full conversation composer and p
     assert.ok(!findDialog())
     assert.equal(scroller.scrollTop, 42)
     assert.deepEqual(store.getNavSlice().primaryTarget, initialTarget)
-    assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 2, entryId: 8 })
+    assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 2, entryId: 9 })
   })
 })

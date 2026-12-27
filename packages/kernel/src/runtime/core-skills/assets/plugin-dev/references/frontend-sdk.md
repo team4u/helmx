@@ -111,7 +111,7 @@ A `timelineRenderer` manages its own expansion via `disclosure`. Pass `navigatio
 - **Conversation header**. In `CONVERSATION_HEADER_SLOT`, call `registerMenuItems(items)` in an effect while `menuOpen` and return its disposer. For row menus set `Component.supportsMenuOnly = true`. In `menuOnly` omit title UI, respect `isSplit`, call `onNavigate?.()` after navigation and retain dialogs with `useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])`.
 - **Drafts**. `openAgentStandby(profileId, { draftScope, references, appendText, onlyIfEmpty: true })` returns false on conflict. `openScreen("conversation:5", { draft: { text, references } })` preserves edits. Neither sends.
 - `ctx.ui.slot` targets host or plugin slots. `NODE_DETAIL_SECTION_SLOT` and `MODEL_PROVIDER_DETAIL_SECTION_SLOT` receive existing IDs and safe metadata. `COMPOSER_ENV_SLOT` displays read-only environment badges. Use `SKILL_CATALOG_SLOT` for file groups, `SKILL_BADGE_SLOT` for badges and `SKILL_DETAIL_SECTION_SLOT` for actions. Read public docs with `usePluginDoc(name, pluginId)` and call `callAction(actionId, input, { pluginId })`.
-- Register `ctx.ui.slot` with `REFERENCE_PREVIEW_SLOT` from `@helmx/protocol`. Helmx mounts one slot from the active reference provider. `ReferencePreviewSlotProps` from `@helmx/protocol/browser` supplies `reference`, `onClose()` and `onOpenInWorkbench` for available screen targets.
+- Register `REFERENCE_PREVIEW_SLOT` via `ctx.ui.slot`. The active provider mounts with `ReferencePreviewSlotProps` from `@helmx/protocol/browser`: `reference`, `onClose(navigate?)` and `onOpenInWorkbench` for available screen targets. Pass navigation to `onClose` for focus handoff.
 
 ## `@helmx/ui` shared exports (`UI_SHARED_EXPORTS`)
 

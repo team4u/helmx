@@ -393,7 +393,7 @@ export const Composer = memo(function Composer({
                   <ComposerRecoveryBanner
                     icon="history"
                     className="composer-session-draft-banner"
-                    text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || displayModel(sendState.savedSessionDraft.modelOverride?.model).title || sendState.savedSessionDraft.modelOverride?.thinkingLevel || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
+                    text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || displayModel(sendState.savedSessionDraft.modelOverride?.model).title || sendState.savedSessionDraft.modelOverride?.thinkingLevel || sendState.savedSessionDraft.attachments?.[0]?.name || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
                   >
                     <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
                     <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>

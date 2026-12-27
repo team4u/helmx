@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ConversationPreview } from '@helmx/plugin-client'
 import {
   isPluginSummaryActive, parseNavigationTarget, REFERENCE_PREVIEW_SLOT,
@@ -23,21 +23,21 @@ function previewContribution(provider: string, plugins: readonly PluginSummary[]
 const PreviewConversation = createContext<{ id: number; locate: (entryId: number) => void; close: () => void } | null>(null)
 
 type ConversationTarget = Extract<NonNullable<ReturnType<typeof parseNavigationTarget>>, { kind: 'conversation' }>
-type OpenPreview = { kind: 'plugin' } | { kind: 'conversation'; target: ConversationTarget; route: string }
+type OpenPreview = { kind: 'plugin' } | { kind: 'conversation'; target: ConversationTarget }
 
 function ReferenceConversationDialog({ title, target, onClose, onCloseAutoFocus, onOpenInWorkbench }: {
   title: string
   target: ConversationTarget
   onClose: () => void
   onCloseAutoFocus: ModalDialogProps['onCloseAutoFocus']
-  onOpenInWorkbench: () => void
+  onOpenInWorkbench: (target: ConversationTarget) => void
 }) {
   const { t } = useWebLocale()
   const [entryId, locate] = useState(target.entryId)
   return (
     <PreviewConversation.Provider value={{ id: target.conversationId, locate, close: onClose }}>
       <ConversationPreview title={title} view="chat" conversationId={target.conversationId} entryId={entryId}
-        actions={<Button size="sm" onClick={onOpenInWorkbench}>{t('common.openInWorkbench')}</Button>}
+        actions={<Button size="sm" onClick={() => onOpenInWorkbench({ ...target, entryId })}>{t('common.openInWorkbench')}</Button>}
         onClose={onClose} onCloseAutoFocus={onCloseAutoFocus} />
     </PreviewConversation.Provider>
   )
@@ -61,11 +61,19 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
   const ui = useOptionalGroupedUi()
   const enclosingConversation = useContext(PreviewConversation)
   const [preview, setPreview] = useState<OpenPreview>()
+  const opened = useRef<OpenPreview | undefined>(undefined)
   const handoff = useRef(false)
   const origin = useRef<HTMLElement | null>(null)
   const action = resolveContextReferenceAction(reference, catalogReady ? plugins : undefined, ui)
   const canUseSlot = action.kind !== 'workspace' && action.kind !== 'artifact'
   const contribution = canUseSlot ? previewContribution(reference.provider, plugins, ui, scope) : undefined
+  const contributionId = contribution?.spec.id
+  const binding = useMemo(() => ({ preview, contributionId, target: reference.target }), [preview, contributionId, reference.target])
+  const liveBinding = useRef<typeof binding | null>(null)
+  useLayoutEffect(() => {
+    liveBinding.current = binding
+    return () => { liveBinding.current = null }
+  }, [binding])
   const target = action.kind === 'target' ? parseNavigationTarget(action.target) : null
   const screenRoute = target?.kind === 'screen' && action.kind === 'target' && action.availability === 'available' ? action.target : undefined
   const pending = (action.kind === 'target' || action.kind === 'workbench') && action.availability === 'pending'
@@ -81,27 +89,45 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
   const title = unavailable ? t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: unavailableTarget })
     : contextReferenceTooltip(reference)
 
-  const close = () => setPreview(undefined)
+  const showPreview = (next: OpenPreview) => {
+    opened.current = next
+    setPreview(next)
+  }
+  const close = (navigate?: () => void) => {
+    handoff.current = navigate !== undefined
+    opened.current = undefined
+    setPreview(undefined)
+    navigate?.()
+  }
   const restoreFocus = (event: Event) => {
-    if (handoff.current && document.activeElement !== document.body) event.preventDefault()
-    else if (origin.current && isElementVisibleInDocument(origin.current, { checkInert: true }) && document.activeElement === document.body) {
+    if (handoff.current) {
+      event.preventDefault()
+      if (document.activeElement !== document.body) return
+      const panel = store?.getFocusedPanel()
+      const pane = panel && document.querySelector<HTMLElement>(`[data-helmx-region="${panel}"]`)
+      if (pane && isElementVisibleInDocument(pane, { checkInert: true })) pane.focus({ preventScroll: true })
+    } else if (origin.current && isElementVisibleInDocument(origin.current, { checkInert: true }) && document.activeElement === document.body) {
       event.preventDefault()
       origin.current.focus({ preventScroll: true })
     }
   }
-  const openInWorkbench = (route: string) => {
-    handoff.current = true
-    close()
-    enclosingConversation?.close()
-    openTarget(route, { split: true })
+  const openInWorkbench = (route: string | ConversationTarget) => {
+    close(() => {
+      enclosingConversation?.close()
+      openTarget(route, { split: true })
+    })
   }
-  const openScreenInWorkbench = screenRoute === undefined ? undefined : () => {
-    // A plugin may retain the callback while its contribution or target is being removed.
-    if (!store) return
+  const isCurrentContribution = () => {
+    if (!store || !preview || opened.current !== preview || liveBinding.current !== binding || !contribution) return false
+    const currentScope = conversationId === undefined ? scope
+      : store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
     const currentPlugins = store.getLiveState().plugins
     const currentUi = store.getGroupedUi()
-    if (!previewContribution(reference.provider, currentPlugins, currentUi, scope)) return
-    const current = resolveContextReferenceAction(reference, currentPlugins, currentUi)
+    return previewContribution(reference.provider, currentPlugins, currentUi, currentScope)?.spec.id === contribution.spec.id
+  }
+  const openScreenInWorkbench = !screenRoute || !store ? undefined : () => {
+    if (!isCurrentContribution()) return
+    const current = resolveContextReferenceAction(reference, store.getLiveState().plugins, store.getGroupedUi())
     if (current.kind === 'target' && current.availability === 'available') openInWorkbench(screenRoute)
   }
 
@@ -120,7 +146,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
     handoff.current = false
     origin.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : event.currentTarget
     if (contribution && (!direct || !canRoute)) {
-      setPreview({ kind: 'plugin' })
+      showPreview({ kind: 'plugin' })
       return
     }
     if (action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined) {
@@ -139,7 +165,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
         if (!enclosingConversation && id !== conversationId && !store?.getConversationDraftPanel(id) &&
           !(nav?.primaryTarget.kind === 'conversation' && nav.primaryTarget.conversationId === id) &&
           !(right?.kind === 'conversation' && right.conversationId === id)) {
-          setPreview({ kind: 'conversation', target, route: action.target })
+          showPreview({ kind: 'conversation', target })
           return
         }
       }
@@ -158,11 +184,13 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       : !message && !unavailable ? children : <span className={message ? `msg-human-file-chip msg-human-file-chip-static${unavailable ? ' msg-human-file-chip-unavailable' : ''}` : 'composer-file-ref-unavailable'}
         role={unavailable ? 'link' : undefined} aria-disabled={unavailable || undefined} aria-busy={unavailable && pending || undefined} title={title}>{children}</span>}
     {preview?.kind === 'plugin' && <ModalDialog open size="lg" title={reference.label} onClose={close} onCloseAutoFocus={restoreFocus}>
-      {contribution ? <PluginUiView pluginId={contribution.pluginId} spec={contribution.spec} conversationId={conversationId}
-        slotProps={{ reference, onClose: close, ...(openScreenInWorkbench ? { onOpenInWorkbench: openScreenInWorkbench } : {}) } satisfies ReferencePreviewSlotProps} />
+      {contribution ? <PluginUiView key={contributionId} pluginId={contribution.pluginId} spec={contribution.spec} conversationId={conversationId}
+        slotProps={{ reference, onClose: navigate => {
+          if (isCurrentContribution()) close(navigate)
+        }, ...(openScreenInWorkbench ? { onOpenInWorkbench: openScreenInWorkbench } : {}) } satisfies ReferencePreviewSlotProps} />
         : <div className="callout callout-warn" role="alert"><HelmxIcon name="alert-triangle" size={13} />{t('conv.attachment.referencePreviewUnavailable', { provider: reference.provider })}</div>}
     </ModalDialog>}
     {preview?.kind === 'conversation' && <ReferenceConversationDialog title={reference.label} target={preview.target}
-      onClose={close} onCloseAutoFocus={restoreFocus} onOpenInWorkbench={() => openInWorkbench(preview.route)} />}
+      onClose={close} onCloseAutoFocus={restoreFocus} onOpenInWorkbench={openInWorkbench} />}
   </>
 }

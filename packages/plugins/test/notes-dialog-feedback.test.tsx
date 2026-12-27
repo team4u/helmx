@@ -59,7 +59,7 @@ test('A whole note reference previews all saved Markdown and opens its original 
     openScreen: (target, options) => { events.push([target, options]) },
   })
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview
-    reference={{ provider: NOTES_PLUGIN_ID, id: note.path, label: note.title }} onClose={() => { events.push('close') }} />), async ({ container }) => {
+    reference={{ provider: NOTES_PLUGIN_ID, id: note.path, label: note.title }} onClose={navigate => { events.push('close'); navigate?.() }} />), async ({ container }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
     assert.deepEqual(events, [['read_text', { path: note.path }]])
     assert.ok(container.querySelector('[role="dialog"]') === null)
@@ -81,7 +81,7 @@ test('A section reference reads its exact range from the selected vault and offe
     openScreen: target => { events.push(target) },
   })
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview reference={reference}
-    onClose={() => { events.push('close') }} onOpenInWorkbench={() => { events.push('close', 'workbench') }} />), async ({ container }) => {
+    onClose={navigate => { events.push('close'); navigate?.() }} onOpenInWorkbench={() => { events.push('close', 'workbench') }} />), async ({ container }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
     assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, offset: 2, limit: 3 }]])
     await dom.actClick(button(container, 'Open note'))
@@ -96,7 +96,7 @@ test('A changed revision or a shortened file hides the section and leaves the or
   let nextRead = Promise.resolve(note)
   const opened: string[] = []
   const host = createNotesDialogHost({ markdown }, { callAction: () => nextRead, openScreen: target => opened.push(target) })
-  const render = (revision?: string) => host.wrap(<NoteReferencePreview onClose={noop} reference={{
+  const render = (revision?: string) => host.wrap(<NoteReferencePreview onClose={navigate => navigate?.()} reference={{
     provider: NOTES_PLUGIN_ID, id: 'Review.md#L2-L4', label: 'Review', target: buildNoteTarget(note.path, note.vault, 'L2-L4', revision),
   }} />)
   await dom.withMountedRoot(render(reviewedSha), async ({ container, rerender }) => {

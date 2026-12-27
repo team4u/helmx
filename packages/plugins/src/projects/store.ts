@@ -4,7 +4,7 @@ import {
   type ForkInitializerCapability, type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
-  asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
+  asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries, reportPluginError,
 } from '../shared-helpers.js'
 import { registerProjectActions, type CreateProject, type UpdateProject } from './actions.js'
 import {
@@ -27,6 +27,8 @@ function projectRecord(id: string, value: unknown): Project {
   if (project.id !== id) throw new HelmxError('invalid_project_record', `Invalid project record '${id}': ID differs from its storage key`, 500)
   return project
 }
+
+const compareProjects = (a: Project, b: Project) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
 
 function group(project: Project): ProjectDirectory['groups'][number] {
   const workspace = project.resources.find(r => r.id === project.defaultWorkspaceId)
@@ -66,7 +68,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   function list(): Project[] {
     return listAllKvEntries(projects).flatMap(({ key, value }) => value === 'deleting' ? [] : [projectRecord(key, value)])
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      .sort(compareProjects)
   }
 
   const membership = (id: number) => ignoreConversationNotFound(() => memberships.get(id)) ?? undefined
@@ -94,15 +96,28 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     throw new HelmxError('conversation_parent_cycle', `Parent cycle at conversation #${id}`, 409)
   }
 
+  function readForDirectory(id: string, value: unknown, report = false): Project | undefined {
+    try { return projectRecord(id, value) } catch (error) {
+      if (!(error instanceof HelmxError) || error.code !== 'invalid_project_record') throw error
+      if (report) reportPluginError(ctx.host, { logTag: 'projects', title: 'Could not index project', detail: error, notify: false })
+    }
+  }
+
   function rebuild(): void {
-    const groups = list().map(group)
-    const ids = new Set(groups.map(g => g.id))
+    const valid: Project[] = []
+    const ids = new Set<string>()
+    for (const { key, value } of listAllKvEntries(projects)) {
+      if (value === 'deleting') continue
+      ids.add(key)
+      const project = readForDirectory(key, value)
+      if (project) valid.push(project)
+    }
     const byConversation: Record<string, string> = {}
     for (const id of memberships.listConversationIds()) {
       const record = membership(id)
       if (record && ids.has(record.projectId)) byConversation[id] = record.projectId
     }
-    directory.set({ revision: directory.get().revision + 1, groups, byConversation })
+    directory.set({ revision: directory.get().revision + 1, groups: valid.sort(compareProjects).map(group), byConversation })
   }
 
   // Publish the directory from the same synchronous snapshot as the membership.
@@ -312,10 +327,10 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
           await finishDelete(key)
           continue
         }
-        const project = projectRecord(key, value)
-        // Reconcile the stored shape without changing the project revision.
-        if (project !== value) projects.set(key, project)
-        ids.add(project.id)
+        ids.add(key)
+        const project = readForDirectory(key, value, true)
+        // Keep damaged records and memberships available for diagnosis.
+        if (project && project !== value) projects.set(key, project)
       }
       for (const id of memberships.listConversationIds()) {
         const record = membership(id)

@@ -31,7 +31,7 @@ function readReferenceLocation(reference: ContextReference) {
 }
 
 export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: ReferencePreviewSlotProps): ReactNode {
-  const { fetchRoute, locale, notify, openScreen } = usePluginContext()
+  const { fetchRoute, locale, notify, openScreen, openSplitScreen } = usePluginContext()
   const t = usePluginTranslator()
   const location = readReferenceLocation(reference)
   const range = location?.range
@@ -52,12 +52,19 @@ export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: 
     (revision !== undefined && revision !== note.sha256))
 
   const openNote = ({ relPath, vaultId, anchor, revision }: NoteLinkTarget): void => {
-    onClose()
-    openScreen(buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, revision), { tabMode: 'pinned' })
+    onClose(() => openScreen(buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, revision), { tabMode: 'pinned' }))
   }
   const assetPath = (href: string) => resolveRelativeAssetPath(relPath, href, { allowAnyVaultFolder: vaultId !== NOTES_DEFAULT_VAULT_ID })
   const onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']> = async (href, event) => {
     if (event.currentTarget.matches('[data-footnote-ref], [data-footnote-backref]')) return
+    if (parseNavigationTarget(href)?.kind === 'conversation') {
+      event.preventDefault()
+      onClose(() => {
+        if (event.metaKey || event.ctrlKey) openScreen(href, { tabMode: 'pinned', history: 'push' })
+        else openSplitScreen(href)
+      })
+      return
+    }
     const link = resolveNoteLink(location, href)
     if (link) {
       event.preventDefault()

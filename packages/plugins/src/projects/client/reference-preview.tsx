@@ -29,8 +29,8 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
   const canOpenInWorkbench = onOpenInWorkbench && workbenchTarget?.kind === 'screen'
     && `screen:${workbenchTarget.pluginId}/${workbenchTarget.screenId}` === projectsTarget
     && workbenchTarget.params?.projectId === project.id
-  const open = (address: string) => { onClose(); openPage(address, pinned) }
-  const jump = (address: string, options?: OpenScreenOptions) => { onClose(); openConversation(address, { ...options, ...pinned }) }
+  const open = (address: string) => onClose(() => openPage(address, pinned))
+  const jump = (address: string, options?: OpenScreenOptions) => onClose(() => openConversation(address, { ...options, ...pinned }))
   return <Stack gap="sm">
     <ProjectDetailState query={query} />
     <PaneToolbar density="compact" surface="transparent" border="none" label={t('Project navigation', '项目导航')}
