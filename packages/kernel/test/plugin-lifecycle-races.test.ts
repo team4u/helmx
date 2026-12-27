@@ -8,10 +8,10 @@ import { join } from 'node:path'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
-import { HelmxError } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, HelmxError } from '@helmx/protocol'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
 import { createBarrier, deferred, useTempDir } from './helpers.js'
-import { MemoryToggleStore, servicePlugin, makeInput, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
+import { MemorySessionDocStore, MemoryToggleStore, servicePlugin, makeInput, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 const inputPayload = (id = 'e1') => makeInput({ input: { id, text: 'x', origin: 'human', whenBusy: 'steer', createdAt: 1 } })
@@ -461,4 +461,42 @@ test('unregister rejects plugin_in_use, never forces liveTasks, and rollbackIsol
   } finally {
     stopRelease.resolve()
   }
+})
+
+test.for([true, false])('hot enable protects both membership directories while starting and publishes the final membership (fail=%s)', async (fail, t) => {
+  const sessionDocs = new MemorySessionDocStore()
+  const { host, eventPayloads } = await openTestPluginHost(t, { sessionDocs })
+  const id = 'test:teams'
+  sessionDocs.put(id, 'first', 2, '"team"')
+  const started = deferred(), finish = deferred()
+  let name = 'first'
+  await host.register(makeTestPlugin(id, ctx => {
+    const members = ctx.sessionDoc(name, null as string | null, { public: true })
+    ctx.ui.sidebarItem({
+      id: 'teams', label: 'Teams', target: `screen:${id}/teams`,
+      conversationGroups: { doc: 'directory', membershipDoc: name, label: 'Team', groupParam: 'team' },
+    })
+    ctx.service({ id: 'service', async start() {
+      members.set(1, 'team')
+      started.resolve()
+      await finish.promise
+      if (fail) throw new Error('failed start')
+    }, stop() {} })
+  }), { enabled: false })
+  name = 'second'
+  const enabling = host.enable(id)
+  await started.promise
+  const updates = () => eventPayloads.filter(e => e.type === 'conversation.upsert').map(e => (e.payload as { id: number }).id)
+  try {
+    for (const conversationId of [1, 2]) {
+      assert.throws(() => host.guardInputScopes(conversationId, { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }), { code: 'input_blocked' })
+    }
+    assert.deepEqual(updates(), [1])
+  } finally {
+    finish.resolve()
+    if (fail) await rejectsCode(enabling, 'plugin_service_start_failed')
+    else await enabling
+  }
+  assert.deepEqual([host.hasGroupMembership(1), host.hasGroupMembership(2)], [!fail, fail])
+  assert.deepEqual(updates(), [1, fail ? 1 : 2])
 })

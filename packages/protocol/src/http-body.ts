@@ -40,7 +40,8 @@ export async function readBody(
   const overflow = tooLarge ?? (() => new BodyError('body_too_large', `Request body exceeds the ${maxBytes}-byte limit`, 413))
   const declared = Number(source.headers.get('content-length') ?? NaN)
   if (abort?.signal.aborted || (Number.isFinite(declared) && declared > maxBytes)) {
-    await source.body?.cancel().catch(() => {})
+    // A tee branch can wait for its sibling forever. Initiate cancellation without blocking rejection.
+    void source.body?.cancel().catch(() => {})
     if (abort?.signal.aborted) throw abort.error()
     throw overflow(maxBytes, { declaredBytes: declared })
   }
@@ -49,14 +50,18 @@ export async function readBody(
   // A stalled read must wake on abort even when the source never produces another chunk.
   const cancel = () => { void reader.cancel().catch(() => {}) }
   abort?.signal.addEventListener('abort', cancel, { once: true })
+  let result: Awaited<ReturnType<typeof readBoundedBytes>>
   try {
-    const result = await readBoundedBytes(reader, maxBytes)
-    if (!(result instanceof Uint8Array)) await reader.cancel().catch(() => {})
+    result = await readBoundedBytes(reader, maxBytes)
+    if (!(result instanceof Uint8Array)) cancel()
+  } catch (error) {
     if (abort?.signal.aborted) throw abort.error()
-    if (!(result instanceof Uint8Array)) throw overflow(maxBytes)
-    return result
+    throw error
   } finally {
     abort?.signal.removeEventListener('abort', cancel)
     reader.releaseLock()
   }
+  if (abort?.signal.aborted) throw abort.error()
+  if (!(result instanceof Uint8Array)) throw overflow(maxBytes)
+  return result
 }

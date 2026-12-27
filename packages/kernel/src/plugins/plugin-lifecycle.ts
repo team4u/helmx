@@ -212,7 +212,7 @@ export interface PluginHostRegistries {
   channelRegistry: PluginChannelRegistry;
 }
 
-export interface PluginLifecycleContext extends PluginHostRegistries, ClientLifecycleLookup, Pick<PluginHostOptions, 'host' | 'providers' | 'buildProvider'> {
+export interface PluginLifecycleContext extends PluginHostRegistries, ClientLifecycleLookup, Pick<PluginHostOptions, 'host' | 'providers' | 'buildProvider' | 'sessionDocs'> {
   plugins: Map<string, PluginState>;
   tracker: PluginTaskTracker;
   configStore?: PluginConfigStore;
@@ -428,6 +428,23 @@ function resolveConversationGroups(pluginId: string, ctx: PluginHostRegistries):
   return groups.length ? groups : undefined;
 }
 
+// Until activation commits, both the old and candidate directories guard independent input.
+// Refresh only memberships that can disappear when the commit or rollback drops a directory.
+function settleConversationGroups(state: PluginState, groups: PluginState['conversationGroups'], ctx: PluginLifecycleContext): void {
+  const previous = state.conversationGroups;
+  state.conversationGroups = groups;
+  if (previous === groups || !previous || !ctx.sessionDocs) return;
+  const affected = new Set<number>();
+  for (const { membershipDoc } of previous) {
+    if (!membershipDoc || groups?.some(g => g.membershipDoc === membershipDoc)) continue;
+    for (const id of ctx.sessionDocs.listConversationIds(state.definition.id, membershipDoc)) affected.add(id);
+  }
+  for (const id of affected) {
+    try { ctx.host.emitEvent('conversation.upsert', ctx.host.getConversation(id)); }
+    catch (error) { ctx.emitDiagnostic?.({ source: 'plugins.membership', message: 'Failed to refresh conversation membership', conversationId: id, error }); }
+  }
+}
+
 async function defineAndActivate(
   state: PluginState, ctx: PluginLifecycleContext,
   registration?: { options: PluginRegisterOptions; seq: number; wantsEnabled: boolean },
@@ -447,8 +464,7 @@ async function defineAndActivate(
   try {
     await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
     const groups = resolveConversationGroups(pluginId, ctx);
-    // Keep disabled membership readable until the replacement actually commits.
-    if (registration) state.conversationGroups = groups;
+    state.conversationGroups = conversationGroups ? [...conversationGroups, ...(groups ?? [])] : groups;
     assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
     registration?.options.onManifestProjected?.(buildPluginManifestProjection({ ...ctx, state, includeCurrentRegistrations: true }));
     if (registration?.wantsEnabled === false) {
@@ -465,7 +481,7 @@ async function defineAndActivate(
         persisted = true;
       }
       checkActivation(state, ctx);
-      state.conversationGroups = groups;
+      settleConversationGroups(state, groups, ctx);
       state.lastError = undefined;
       state.enabled = true;
       state.phase = 'idle';
@@ -483,7 +499,7 @@ async function defineAndActivate(
     }
     state.configSchema = configSchema;
     state.humanChannel = humanChannel;
-    state.conversationGroups = conversationGroups;
+    try { settleConversationGroups(state, conversationGroups, ctx); } catch (e) { rollbackError ??= toJsonSafeError(e); }
     state.epoch += 1;
     state.phase = 'idle';
     if (persisted && ctx.configStore?.setEnabled) {

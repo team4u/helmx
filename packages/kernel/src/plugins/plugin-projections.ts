@@ -37,7 +37,7 @@ function cloneDiagnosticValue(value: unknown, seen = new WeakSet<object>()): unk
   if (seen.has(value)) return '[Circular]';
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.map((i) => (i === undefined ? null : cloneDiagnosticValue(i, seen)));
+    if (Array.isArray(value)) return Array.from(value, i => i === undefined ? null : cloneDiagnosticValue(i, seen));
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) if (v !== undefined) out[k] = cloneDiagnosticValue(v, seen);
     return out;

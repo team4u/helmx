@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { test, beforeAll, afterAll, vi } from 'vitest'
 import { join } from 'node:path'
 import { stat, writeFile } from 'node:fs/promises'
-import { HelmxError, type PluginSummary, type NodeForwardEvent, type NodeForwardSession } from '@helmx/protocol'
+import { HelmxError, readBody, type PluginSummary, type NodeForwardEvent, type NodeForwardSession } from '@helmx/protocol'
 import { ArtifactService, InMemoryArtifactRepository, PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import { handleApi } from '../src/index.js'
@@ -235,4 +235,32 @@ test('bounded HTTP reads preserve the prefix and propagate cancellation on eithe
   } })
   assert.deepEqual(await readBoundedResponse(exact, 2), Uint8Array.of(1, 2))
   assert.equal(exact.locked, false)
+})
+
+test.for([true, false])('reject oversized requests without waiting on the other branch of a cloned stream (declared=%s)', async declared => {
+  const request = new Request('http://hub/upload', {
+    method: 'POST', body: Uint8Array.of(1, 2), headers: declared ? { 'content-length': '2' } : {},
+  })
+  const copy = request.clone()
+  const rejected = assert.rejects(readBody(request, 1), isHelmxErr('body_too_large', 413))
+  try {
+    assert.equal(await Promise.race([rejected.then(() => 'rejected'), new Promise(resolve => setImmediate(resolve, 'blocked'))]), 'rejected')
+  } finally {
+    await copy.arrayBuffer()
+    await rejected
+  }
+})
+
+test.for([true, false])('body read failures retain their cause unless the caller aborted (abort=%s)', async abort => {
+  const ac = new AbortController()
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start(c) { controller = c } })
+  const read = readBody({ headers: new Headers(), body }, 100, {
+    abort: { signal: ac.signal, error: () => new HelmxError('aborted', 'Cancelled', 499) },
+  })
+  controller.error(new Error('stream closed'))
+  if (abort) ac.abort()
+  if (abort) await assert.rejects(read, isHelmxErr('aborted', 499))
+  else await assert.rejects(read, /stream closed/)
+  assert.equal(body.locked, false)
 })

@@ -733,6 +733,7 @@ export class PluginHost {
       plugins: this.plugins,
       tracker: this.tracker,
       configStore: this.configStore,
+      sessionDocs: this.options.sessionDocs,
       dataDir: this.options.dataDir,
       host: this.options.host,
       providers: this.options.providers,
