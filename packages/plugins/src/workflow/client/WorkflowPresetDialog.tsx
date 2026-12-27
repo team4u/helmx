@@ -17,7 +17,8 @@ import {
   type WorkflowDateRuleDraft,
 } from './date-rule-model.js'
 import { extractSchemaFormFields } from './models.js'
-import { PROFILE_DEFAULT_OPTION, resolveLaunchPayload, useConversationsById, useT, useWorkflowAction, useWorkflowArgsState, useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
+import { PROFILE_DEFAULT_OPTION, resolveLaunchPayload, useConversationsById, useT, useWorkflowAction, useWorkflowArgsState } from './hooks.js'
+import { useWorkflowHistoryQuery } from './pagination.js'
 import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers.js'
 
 export interface PresetDraftSeed {
@@ -62,7 +63,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
 
   const selectedWorkflow = useMemo(() => savedWorkflows.find((w) => w.name === draft.workflowName), [savedWorkflows, draft.workflowName])
   const argsState = useWorkflowArgsState(selectedWorkflow?.inputSchema, preset?.args ?? initialDraft?.args)
-  const { conversationsById } = useConversationsById(), signal = useWorkflowRunsSignal()
+  const { conversationsById } = useConversationsById()
 
   const resetIdentity = preset?.id ?? `new:${initialDraft?.workflowName ?? ''}:${initialDraft?.name ?? ''}`
   useEffect(() => {
@@ -72,7 +73,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
   }, [resetIdentity])
 
   const saveCtl = useWorkflowAction(() => COPY.save, false), deleteCtl = useWorkflowAction(() => COPY.delete, false)
-  const presetRunsQuery = useWorkflowRunsQuery({ presetId: preset?.id, limit: 50, enabled: !isCreate && drawerTab === 'runs', refreshKey: signal?.rev ?? 0 })
+  const presetRunsQuery = useWorkflowHistoryQuery({ presetId: preset?.id, enabled: !isCreate && drawerTab === 'runs' })
 
   const workflowOptions = useMemo(() => {
     const opts = savedWorkflows.map((wf) => ({ value: wf.name, label: wf.metadataError ? `${wf.name} [${t(COPY.libMetadataBadge)}]` : wf.name }))
@@ -170,11 +171,11 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : 'config')}>
             <TabsList>
               <TabsTrigger value="config">{t(COPY.presetsTabConfig)}</TabsTrigger>
-              <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{presetRunsQuery.runs !== undefined ? <TabCount>{presetRunsQuery.runs.length}</TabCount> : null}</TabsTrigger>
+              <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{presetRunsQuery.total !== undefined ? <TabCount>{presetRunsQuery.total}</TabCount> : null}</TabsTrigger>
             </TabsList>
             <TabsContent value="config" className="wf-lib-tab-panel flex-col gap-3">{renderConfigForm()}</TabsContent>
             <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-              <WorkflowRunListSection runs={presetRunsQuery.runs} loading={presetRunsQuery.loading} error={presetRunsQuery.error} onRetry={() => void presetRunsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />} showSavedName={false} onSelectRun={onOpenRun} />
+              <WorkflowRunListSection page={presetRunsQuery} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />} showSavedName={false} onSelectRun={onOpenRun} />
             </TabsContent>
           </Tabs>
         )}

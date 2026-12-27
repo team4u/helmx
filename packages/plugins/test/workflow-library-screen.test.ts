@@ -3,7 +3,7 @@ import { workflowReference } from '../src/workflow/reference-model.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import { compareRunPagePositions, workflowRunMatchesQuery, workflowRunPosition } from '../src/workflow/run-pages.js'
+import { compareRunPagePositions, selectRunPage, workflowRunMatchesQuery, workflowRunPosition } from '../src/workflow/run-pages.js'
 import type { WorkflowPresetView, WorkflowRunSummary } from '../src/contracts.js'
 import {
   React, act, actClick, actSetValue, actTab, findButtonByText as buttonByText,
@@ -368,6 +368,56 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
   }, { initialTicks: 1 })
 })
 
+test.each([
+  { label: '工作流定义', routeParam: 'wf', routeValue: 'release', scope: { savedName: 'release' }, returnTab: 'Run' },
+  { label: '快捷预设', routeParam: 'preset', routeValue: 'preset_release', scope: { presetId: 'preset_release' }, returnTab: 'Configuration' },
+])('$label 运行记录保留筛选和总数，可翻过原来的 50 条上限', async ({ routeParam, routeValue, scope, returnTab }) => {
+  const preset = makeWfPreset('preset_release', 'Staging Release', 'release')
+  const history = Array.from({ length: 53 }, (_, i) => makeWfRun(`wf_history_${i}`, `Run ${i}`, {
+    savedName: 'release', presetId: preset.id, status: 'completed', createdAt: 100 + i, updatedAt: 300 - i, settledAt: 300 - i,
+  }))
+  const unrelated = makeWfRun('wf_other', 'Other run', { savedName: 'audit', presetId: 'preset_other' })
+  const position = (run: WorkflowRunSummary) => workflowRunPosition(run, new Map())
+  await mountLibrary({ onAction: (_plugin, action, input) => {
+    if (action === 'list') return LIST_RAW
+    if (action === 'get') return GET_RESULT
+    if (action === 'preset_list') return { presets: [preset] }
+    if (action !== 'runs') return undefined
+    const { limit, before, savedName, presetId } = input as { limit: number; before?: string; savedName?: string; presetId?: string }
+    const runs = [...history, unrelated].filter(run => (savedName === undefined || run.savedName === savedName) && (presetId === undefined || run.presetId === presetId))
+    runs.sort((a, b) => compareRunPagePositions(position(a), position(b)))
+    const { rows, nextCursor } = selectRunPage(runs, position, { limit, before, scope: 'history' })
+    return { runs: rows, nextCursor, total: runs.length, version: 'current', resumableStandaloneCount: 0, runningCount: 0 }
+  } }, { [routeParam]: routeValue }, async ({ h, ui }) => {
+    const dialog = ui.container.querySelector('.wf-lib-dialog')!
+    const runsTab = () => [...dialog.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(tab => tab.textContent?.startsWith('Runs'))!
+    const rows = () => [...dialog.querySelectorAll('.helmx-list-row[data-run-id]')].map(row => row.getAttribute('data-run-id'))
+    const requests = () => h.log.actions.filter(call => call.actionId === 'runs').map(call => call.input)
+    assert.equal(requests().length, 0)
+    await actTab(runsTab())
+    await flushAct()
+    assert.deepEqual(rows(), history.slice(0, 20).map(run => run.id))
+    assert.match(runsTab().textContent ?? '', /53/)
+    await actClick(exactButton(dialog, 'Load more'))
+    await actClick(exactButton(dialog, 'Load more'))
+    assert.deepEqual(rows(), history.map(run => run.id))
+    assert.match(runsTab().textContent ?? '', /53/)
+    assert.ok(![...dialog.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Load more'))
+    const [first, ...rest] = requests()
+    assert.deepEqual(first, { limit: 20, order: 'display', ...scope })
+    assert.equal(rest.length, 2)
+    for (const request of rest) {
+      const { before, ...filters } = request as Record<string, unknown>
+      assert.equal(typeof before, 'string')
+      assert.deepEqual(filters, first)
+    }
+    await actTab(exactButton(dialog, returnTab))
+    assert.match(runsTab().textContent ?? '', /53/)
+    await actTab(runsTab())
+    assert.deepEqual(rows(), history.map(run => run.id))
+  })
+})
+
 test('工作流启动表单保留 JSON 中显式传入的 false，并显示对应条件字段', async () => {
   const schema = {
     type: 'object', properties: { auto: { type: 'boolean' }, label: { type: 'string', title: '手动标签' } },
@@ -653,7 +703,7 @@ test('Workflow preset deletion failure remains visible on the Runs tab and can b
     onAction: (_p, id) => {
       if (id === 'list') return LIST_RAW
       if (id === 'preset_list') return { presets: [preset] }
-      if (id === 'runs') return { runs: [], hasMore: false, total: 2, resumableStandaloneCount: 0, runningCount: 0, version: 'current' }
+      if (id === 'runs') return { runs: [], hasMore: false, total: 0, resumableStandaloneCount: 0, runningCount: 0, version: 'current' }
       if (id === 'preset_delete') {
         if (++deleteCalls === 1) throw new Error('Preset is in use')
         return { deleted: true }

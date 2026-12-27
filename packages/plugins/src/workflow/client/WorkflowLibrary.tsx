@@ -25,7 +25,7 @@ import {
 import type { WorkflowDateRuleDraft } from './date-rule-model.js'
 import {
   resolveLaunchPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
-  useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunsQuery, useWorkflowRunsSignal,
+  useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunsSignal,
 } from './hooks.js'
 import { useWorkflowHistoryQuery } from './pagination.js'
 import { executionLightStatus, extractSchemaFormFields, statusFromRun } from './models.js'
@@ -89,7 +89,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
   }, { key: item.name, resetKey: item.name, keepLoadingOnReload: true })
   const detail = detailReq.data
   const argsState = useWorkflowArgsState(detail?.inputSchema ?? item.inputSchema)
-  const { conversationsById } = useConversationsById(), signal = useWorkflowRunsSignal()
+  const { conversationsById } = useConversationsById()
   const currentConversation = ctx.conversationId !== undefined ? conversationsById.get(ctx.conversationId) : undefined
   const runCtl = useWorkflowAction(() => COPY.run, false), deleteCtl = useWorkflowAction(() => COPY.delete, false)
   const itemSchemaRef = useLatestRef(item.inputSchema), seedRef = useLatestRef(initialRunSeed), clearDelErrRef = useLatestRef(deleteCtl.clearError)
@@ -103,7 +103,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
   useEffect(() => { if (initialRunSeed?.workflowName === item.name) applySeed(initialRunSeed, detail?.inputSchema ?? itemSchemaRef.current) }, [initialRunSeed?.nonce, item.name, applySeed])
   useEffect(() => { argsState.mergeDefaults(detail?.inputSchema) }, [detail?.inputSchema, argsState.mergeDefaults])
 
-  const defRunsQuery = useWorkflowRunsQuery({ savedName: item.name, limit: 50, enabled: drawerTab === 'runs', refreshKey: signal?.rev ?? 0 })
+  const defRunsQuery = useWorkflowHistoryQuery({ savedName: item.name, enabled: drawerTab === 'runs' })
   const editRequestText = useMemo(() => buildWorkflowEditRequest(item.name, { description: detail?.description }, locale), [item.name, detail?.description, locale])
   const effectiveBrowseNodeId = draft.nodeId || currentConversation?.nodeId || 'local'
 
@@ -171,7 +171,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
         <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : next === 'source' ? 'source' : 'run')}>
           <TabsList>
             <TabsTrigger value="run">{t(COPY.run)}</TabsTrigger>
-            <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{defRunsQuery.runs !== undefined ? <TabCount>{defRunsQuery.runs.length}</TabCount> : null}</TabsTrigger>
+            <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{defRunsQuery.total !== undefined ? <TabCount>{defRunsQuery.total}</TabCount> : null}</TabsTrigger>
             <TabsTrigger value="source">{t(COPY.libDrawerTabSource)}</TabsTrigger>
           </TabsList>
           <TabsContent value="run" className="wf-lib-tab-panel flex-col gap-3">
@@ -203,7 +203,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
             </div>
           </TabsContent>
           <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-            <WorkflowRunListSection runs={defRunsQuery.runs} loading={defRunsQuery.loading} error={defRunsQuery.error} onRetry={() => void defRunsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />} onSelectRun={onOpenRun} />
+            <WorkflowRunListSection page={defRunsQuery} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />} onSelectRun={onOpenRun} />
           </TabsContent>
           <TabsContent value="source" className="wf-lib-tab-panel flex-col gap-3">
             <KvGrid items={kvItems} />
@@ -345,7 +345,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const filteredPresets = useMemo(() => (presetsQuery.presets ? filterWorkflowPresets(presetsQuery.presets, queryDraft) : undefined), [presetsQuery.presets, queryDraft])
   const filteredDefs = useMemo(() => (items ? filterSavedWorkflows(items, queryDraft) : undefined), [items, queryDraft])
-  const runTotal = runsQuery.pages?.[0]?.total
+  const runTotal = runsQuery.total
   const runningCount = activeTab === 'runs' ? runsQuery.pages?.[0]?.runningCount ?? 0 : signal?.runningCount ?? 0
   const resumableStandaloneCount = runsQuery.pages?.[0]?.resumableStandaloneCount ?? 0
 
@@ -535,12 +535,10 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             ) : undefined}
           />
           <WorkflowRunListSection
-            runs={runsQuery.runs} loading={runsQuery.loading} error={runsQuery.error}
-            onRetry={() => void runsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)}
+            page={runsQuery} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)}
             emptyState={<EmptyState icon={<HelmxIcon name="workflow" size={20} />} title={t(COPY.libRunsEmptyTitle)} hint={t(COPY.libRunsEmptyHint)} />}
             noMatchState={queryDraft.trim() ? <EmptyState compact title={libRunsNoMatch(queryDraft.trim(), locale)} /> : undefined}
             selectedRunId={selectedRunId} onSelectRun={openRun}
-            page={runsQuery}
           />
         </>
       )}

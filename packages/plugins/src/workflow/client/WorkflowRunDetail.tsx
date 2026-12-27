@@ -18,7 +18,7 @@ import { AbortRunFooter, DetailBlock, MarkdownOrCode, ProgressBadge, RetryableEr
 import { useT } from './hooks.js'
 import {
   buildWorkflowPhaseSections, collectPendingAskConversations, extractWorkflowLogs, resolveRunDisplayName,
-  resolveRunDisplayStatus, resolveRunModelSpecs, sortWorkflowRunsForDisplay, statusFromRun, type ExecutionNode, type ExecutionStatus,
+  resolveRunDisplayStatus, resolveRunModelSpecs, statusFromRun, type ExecutionNode, type ExecutionStatus,
 } from './models.js'
 import { firstLineOf, parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
 
@@ -278,32 +278,31 @@ export function WorkflowRunListRow({ run, effectiveStatus, selected = false, loc
 }
 
 export interface WorkflowRunListSectionProps {
-  runs: ReadonlyArray<WorkflowRunSummary> | undefined; rawRunsCount?: number; loading: boolean; error: string | undefined; onRetry: () => void
   conversationsById: ReadonlyMap<number, ConversationSummary>; listLabel: string; emptyState: ReactNode; noMatchState?: ReactNode
   selectedRunId?: string; showSavedName?: boolean; onSelectRun: (run: WorkflowRunSummary) => void
-  page?: { hasMore: boolean; loadingMore: boolean; pending: boolean; loadMore: () => void }
+  page: {
+    runs: readonly WorkflowRunSummary[] | undefined; loading: boolean; error: string | undefined; reload: () => void
+    hasMore: boolean; loadingMore: boolean; pending: boolean; loadMore: () => void
+  }
 }
 
-export function WorkflowRunListSection({ runs, rawRunsCount, loading, error, onRetry, conversationsById, listLabel, emptyState, noMatchState, selectedRunId, showSavedName = true, onSelectRun, page }: WorkflowRunListSectionProps): ReactNode {
+export function WorkflowRunListSection({ page, conversationsById, listLabel, emptyState, noMatchState, selectedRunId, showSavedName = true, onSelectRun }: WorkflowRunListSectionProps): ReactNode {
   const { locale, t } = useT()
-  const serverOrdered = page !== undefined
-  const sortedRuns = useMemo(() => (runs && !serverOrdered ? sortWorkflowRunsForDisplay(runs, conversationsById) : runs), [runs, serverOrdered, conversationsById])
-  const effectiveRawCount = rawRunsCount ?? sortedRuns?.length
+  const { runs, loading, error, reload, hasMore, loadingMore, pending, loadMore } = page
   return (
     <>
       {loading && runs === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
-      {error ? <RetryableErrorCallout error={error} onRetry={onRetry} /> : null}
-      {effectiveRawCount === 0 && !error && noMatchState === undefined ? emptyState : null}
-      {sortedRuns?.length === 0 && !error && noMatchState ? noMatchState : null}
-      {sortedRuns && sortedRuns.length > 0 ? (
+      {error ? <RetryableErrorCallout error={error} onRetry={reload} /> : null}
+      {runs?.length === 0 && !error ? noMatchState ?? emptyState : null}
+      {runs && runs.length > 0 ? (
         <List label={listLabel}>
-          {sortedRuns.map((run) => (
+          {runs.map((run) => (
             <WorkflowRunListRow key={run.id} run={run} effectiveStatus={resolveRunDisplayStatus(run, conversationsById)} selected={selectedRunId === run.id} locale={locale} showSavedName={showSavedName} onSelect={onSelectRun} />
           ))}
         </List>
       ) : null}
-      {page?.hasMore && !error ? (
-        <Button variant="ghost" size="sm" pending={page.loadingMore} disabled={page.pending} onClick={page.loadMore}>{t(COPY.loadMoreRuns)}</Button>
+      {hasMore && !error ? (
+        <Button variant="ghost" size="sm" pending={loadingMore} disabled={pending} onClick={loadMore}>{t(COPY.loadMoreRuns)}</Button>
       ) : null}
     </>
   )

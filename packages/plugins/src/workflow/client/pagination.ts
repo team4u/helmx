@@ -73,7 +73,7 @@ function useWorkflowPages<T extends PageInfo>(options: {
     return () => { cancelled = true }
   }, [enabled, key, staleError, state, fetchRef])
 
-  const current = enabled && key === state.key ? state : undefined
+  const current = key === state.key ? state : undefined
   const cursor = current?.pages.at(-1)?.nextCursor
   return {
     pages: current?.pages, loading: enabled && (current === undefined || (current.pages.length === 0 && current.request !== undefined)),
@@ -92,14 +92,18 @@ function parsePageInfo(value: Record<string, unknown> | undefined): PageInfo | u
   return { total, nextCursor, version }
 }
 
-export function useWorkflowHistoryQuery(options: { q: string; standalone?: boolean; status?: WorkflowRunStatus; enabled: boolean }) {
+export function useWorkflowHistoryQuery({ q, savedName, presetId, standalone, status, enabled }: {
+  q?: string; savedName?: string; presetId?: string; standalone?: boolean; status?: WorkflowRunStatus; enabled: boolean
+}) {
   const { t } = useT(), ctx = usePluginContext(), signal = useWorkflowRunsSignal()
-  const q = options.q.trim()
-  const input = { limit: 20, order: 'display', ...(q !== '' ? { q } : {}),
-    ...(options.standalone !== undefined ? { standalone: options.standalone } : {}), ...(options.status !== undefined ? { status: options.status } : {}),
+  const queryText = q?.trim()
+  const input = {
+    limit: 20, order: 'display', ...(queryText ? { q: queryText } : {}),
+    ...(savedName !== undefined ? { savedName } : {}), ...(presetId !== undefined ? { presetId } : {}),
+    ...(standalone !== undefined ? { standalone } : {}), ...(status !== undefined ? { status } : {}),
   }
   const query = useWorkflowPages({
-    key: JSON.stringify(input), enabled: options.enabled, refreshKey: signal?.rev ?? 0, staleError: t(COPY.runPageChanged),
+    key: JSON.stringify([ctx.conversationId, input]), enabled, refreshKey: signal?.rev ?? 0, staleError: t(COPY.runPageChanged),
     async fetchPage(before) {
       const raw = await ctx.callAction('runs', before === undefined ? input : { ...input, before })
       const value = asPlainRecord(raw), info = parsePageInfo(value), runs = parseWorkflowRunList(raw)
@@ -111,7 +115,7 @@ export function useWorkflowHistoryQuery(options: { q: string; standalone?: boole
   const runs = useMemo(() => query.pages && query.pages.length > 0
     ? [...new Map(query.pages.flatMap(page => page.runs.map(run => [run.id, run] as const))).values()]
     : undefined, [query.pages])
-  return { ...query, runs }
+  return { ...query, runs, total: query.pages?.[0]?.total }
 }
 
 function taskConversationKey(root: number | undefined, conversations: readonly ConversationSummary[]): string {

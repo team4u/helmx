@@ -38,21 +38,6 @@ export const statusFromRun = (run: Pick<WorkflowRunSummary, 'status'>): Executio
 export const statusFromRunNode = (node: Pick<WorkflowNodeState, 'status'>): ExecutionStatus => NODE_STATUS_MAP[node.status] ?? 'pending'
 export const firstPositiveTimestamp = (...values: Array<number | undefined>): number | undefined => values.find((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
 
-export interface ExecutionListSortableItem { status: ExecutionStatus; updatedAt: number; createdAt?: number; id: string }
-
-export function compareExecutionListItems(a: ExecutionListSortableItem, b: ExecutionListSortableItem): number {
-  const bucketDiff = executionListSortBucket(a.status) - executionListSortBucket(b.status)
-  if (bucketDiff !== 0) return bucketDiff
-  const aC = a.createdAt ?? 0, bC = b.createdAt ?? 0
-  if (isActiveExecutionStatus(a.status)) {
-    if (aC !== bC) return bC - aC
-  } else {
-    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
-    if (aC !== bC) return bC - aC
-  }
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-}
-
 export function toSyntheticWorkflowNode(node: ExecutionNode, options?: { includeRunError?: boolean }): WorkflowNodeState {
   if (node.runNode !== undefined) return node.runNode
   return {
@@ -71,9 +56,6 @@ export function resolveRunDisplayStatus(run: Pick<WorkflowRunSummary, 'status' |
   }
   return statusFromRun(run)
 }
-
-export const sortWorkflowRunsForDisplay = (runs: ReadonlyArray<WorkflowRunSummary>, byId?: ReadonlyMap<number, Pick<ConversationSummary, 'status' | 'pendingAskCount'>>): WorkflowRunSummary[] =>
-  [...runs].sort((a, b) => compareExecutionListItems({ status: resolveRunDisplayStatus(a, byId), updatedAt: a.updatedAt, createdAt: a.createdAt, id: a.id }, { status: resolveRunDisplayStatus(b, byId), updatedAt: b.updatedAt, createdAt: b.createdAt, id: b.id }))
 
 export const aggregateStatuses = (statuses: ReadonlyArray<ExecutionStatus>): ExecutionStatus =>
   statuses.reduce<ExecutionStatus | undefined>((best, s) => (!best || STATUS_PRIORITY[s] < STATUS_PRIORITY[best] ? s : best), undefined) ?? 'pending'

@@ -370,7 +370,7 @@ test('改参重跑不带入日期规则：物化日期原样回填，原样运�
     return drawer
   }
   const mountSeeded = (fn: Parameters<typeof mountLibrary>[2]) => mountLibrary({
-    onAction: (_p, id, input) => (id === 'inspect' ? { run: seeded } : id === 'runs' ? { runs: [seeded] } : actions(_p, id, input)),
+    onAction: (_p, id, input) => (id === 'inspect' ? { run: seeded } : id === 'runs' ? { runs: [seeded], total: 1, version: 'current', resumableStandaloneCount: 0, runningCount: 0 } : actions(_p, id, input)),
   }, { run: 'wf_hist' }, fn)
 
   await mountSeeded(async ({ h, ui, navigate }) => {

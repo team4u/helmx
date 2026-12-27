@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
+import { compareRunPagePositions, workflowRunPosition } from '../src/workflow/run-pages.js'
 import { React, createWorkflowHostHarness, loadWorkflowComponents, importWorkflowModels, makeConvSummary, makeWorkflowNode as node, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
@@ -139,7 +140,7 @@ test('resolveNodeTitle 与 buildActiveTraySummary 进度/审批/稳定排序/兜
   assert.deepEqual([fbZh.items[0]!.title, fbZh.items[0]!.startedAt, fbEn.items[0]!.title, fbEn.items[0]!.startedAt], ['子代理', 11_500, 'Subagent', 13_000])
 })
 
-test('排序契约：活跃置顶、创建锚点稳定全序、sortWorkflowRunsForDisplay 与 SP-6b 导出', async () => {
+test('排序契约：活跃置顶、创建锚点稳定全序、服务端运行记录顺序与 SP-6b 导出', async () => {
   const rootConv = summary(1, 'idle')
   const blockedChild = summary(11, 'blocked', 1, { pendingAskCount: 1, updatedAt: 50 })
   const workingChild = summary(12, 'working', 1, { updatedAt: 90 })
@@ -150,8 +151,10 @@ test('排序契约：活跃置顶、创建锚点稳定全序、sortWorkflowRunsF
     run({ id: 'wf_done_new', kind: 'workflow', status: 'completed', createdAt: 400, updatedAt: 500, nodes: [node({ id: 'n1' })] }),
     run({ id: 'wf_blocked', kind: 'workflow', createdAt: 10, updatedAt: 50, nodes: [node({ id: 'n1', status: 'running', conversationId: 11 })] }),
   ]
+  const sortRuns = (runs: WorkflowRunSummary[], conversations = new Map<number, ConversationSummary>()) =>
+    runs.sort((a, b) => compareRunPagePositions(workflowRunPosition(a, conversations), workflowRunPosition(b, conversations)))
   const expUnified = ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest']
-  assert.deepEqual(m.sortWorkflowRunsForDisplay(unifiedRuns, new Map([[1, rootConv], [11, blockedChild], [12, workingChild]])).map((r) => r.id), expUnified)
+  assert.deepEqual(sortRuns(unifiedRuns, new Map([[1, rootConv], [11, blockedChild], [12, workingChild]])).map((r) => r.id), expUnified)
   assert.deepEqual(m.buildExecutionTree({ rootConversationId: 1, conversations: [rootConv, blockedChild, workingChild], runs: unifiedRuns }).map((n) => n.run?.id), expUnified)
 
   const wRoot = summary(1, 'working')
@@ -188,11 +191,11 @@ test('排序契约：活跃置顶、创建锚点稳定全序、sortWorkflowRunsF
     run({ id: 'wf_failed', status: 'failed', createdAt: 40, updatedAt: 2_000 }),
   ]
   const expRuns = ['wf_active_new', 'wf_active_mid', 'wf_active_old', 'wf_done', 'wf_failed']
-  assert.deepEqual(m.sortWorkflowRunsForDisplay([rOld, rDone, rNew, rFail, rMid]).map((r) => r.id), expRuns)
-  assert.deepEqual(m.sortWorkflowRunsForDisplay([{ ...rOld, updatedAt: 99_000 }, rDone, rNew, rFail, { ...rMid, updatedAt: 98_000 }]).map((r) => r.id), expRuns)
-  assert.deepEqual(m.sortWorkflowRunsForDisplay([rOld, rDone, rNew, { ...rFail, updatedAt: 9_000 }, rMid]).map((r) => r.id), ['wf_active_new', 'wf_active_mid', 'wf_active_old', 'wf_failed', 'wf_done'])
+  assert.deepEqual(sortRuns([rOld, rDone, rNew, rFail, rMid]).map((r) => r.id), expRuns)
+  assert.deepEqual(sortRuns([{ ...rOld, updatedAt: 99_000 }, rDone, rNew, rFail, { ...rMid, updatedAt: 98_000 }]).map((r) => r.id), expRuns)
+  assert.deepEqual(sortRuns([rOld, rDone, rNew, { ...rFail, updatedAt: 9_000 }, rMid]).map((r) => r.id), ['wf_active_new', 'wf_active_mid', 'wf_active_old', 'wf_failed', 'wf_done'])
   const rBlk = run({ id: 'wf_blocked_oldest', status: 'running', createdAt: 10, updatedAt: 10, nodes: [node({ id: 'b1', status: 'running', conversationId: 11 })] })
-  assert.deepEqual(m.sortWorkflowRunsForDisplay([rNew, rBlk, rMid], new Map([[11, blockedChild]])).map((r) => r.id), ['wf_blocked_oldest', 'wf_active_new', 'wf_active_mid'])
+  assert.deepEqual(sortRuns([rNew, rBlk, rMid], new Map([[11, blockedChild]])).map((r) => r.id), ['wf_blocked_oldest', 'wf_active_new', 'wf_active_mid'])
 
   const models = await import('../src/workflow/client/models.ts')
   for (const fn of ['resolveRunDisplayStatus', 'buildActiveTraySummary', 'resolveRunElapsedMs', 'buildWorkflowPhaseSections'] as const) assert.equal(typeof models[fn], 'function')

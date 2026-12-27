@@ -1,7 +1,7 @@
 /**
  * Shared client hooks for `builtin:workflow`:
  * - `useT`, `useLatestRef`, `useAsyncRequest`, `useWorkflowAction`, `buildTargetPayload`;
- * - `useWorkflowRunsDoc`, `useWorkflowRunsSignal`, `useInspectedRun`, `useWorkflowLibrary`, `useWorkflowPresets`, `useWorkflowRunsQuery`;
+ * - `useWorkflowRunsDoc`, `useWorkflowRunsSignal`, `useInspectedRun`, `useWorkflowLibrary`, `useWorkflowPresets`;
  * - `useWorkflowArgsState`, `useWorkflowTargetOptions`, `usePersistedIdList`, `useResumeFailedRuns`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
@@ -11,7 +11,7 @@ import {
   schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
+import type { WorkflowNodeState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, type WorkflowDateRuleDraft } from './date-rule-model.js'
 import { COPY, dateRuleIssueMessage, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeInvalidResult, workbenchResumeOutcome } from './copy.js'
 import {
@@ -20,7 +20,7 @@ import {
 } from './models.js'
 import {
   asPlainRecord, extractWorkflowRunId, parseResumeFailedResult, parseSavedWorkflowList,
-  parseWorkflowArgsInput, parseWorkflowPresetList, parseWorkflowRunList,
+  parseWorkflowArgsInput, parseWorkflowPresetList,
 } from './parsers.js'
 
 export const PROFILE_DEFAULT_OPTION = '__default__'
@@ -296,16 +296,6 @@ export function useWorkflowLibrary() {
 export function useWorkflowPresets(refreshKey: number | string = 0) {
   const q = useWorkflowActionQuery({ action: 'preset_list', input: EMPTY_INPUT, inputKey: '', parse: parseWorkflowPresetList, invalidError: (l) => resolveLocalizedText(COPY.presetsListInvalid, l), refreshKey })
   return { presets: q.data, loading: q.loading, error: q.error, reload: q.reload }
-}
-
-export function useWorkflowRunsQuery(options: { savedName?: string; presetId?: string; standalone?: boolean; status?: WorkflowRunStatus; limit?: number; enabled?: boolean; refreshKey?: number | string } = {}) {
-  const { savedName, presetId, standalone, status, limit = 100, enabled = true, refreshKey = 0 } = options
-  const input: Record<string, unknown> = { limit, ...(savedName !== undefined ? { savedName } : {}), ...(presetId !== undefined ? { presetId } : {}), ...(standalone !== undefined ? { standalone } : {}), ...(status !== undefined ? { status } : {}) }
-  const q = useWorkflowActionQuery({
-    action: 'runs', input, inputKey: `${savedName ?? ''}|${presetId ?? ''}|${String(standalone ?? '')}|${status ?? ''}|${limit}`,
-    parse: parseWorkflowRunList, invalidError: (l) => resolveLocalizedText(COPY.libRunsLoadError, l), enabled, refreshKey,
-  })
-  return { runs: q.data, loading: q.loading, refreshing: q.refreshing, error: q.error, reload: q.reload }
 }
 
 export function useWorkflowTargetOptions(selectedNodeId?: string) {
