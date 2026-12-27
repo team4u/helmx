@@ -17,6 +17,7 @@ import {
   pluginConfigMetadata,
   pluginConfigProperties,
   resolveConversationToolPolicy,
+  resolvePluginConfig,
   s,
   type ActionManifest,
   type ConversationActionGuardCapability,
@@ -68,29 +69,23 @@ import { HOOK_ALLOWED_ACTIONS, HookPipeline, type RegisteredHook } from './hooks
 import { PluginKvRegistry } from './kv-registry.js';
 import { createPluginContext } from './plugin-context.js';
 import { doctorHostOptions } from './plugin-doctor-host.js';
-import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from './plugin-host-deps.js';
+import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder, getActiveEnabledPluginIds, isPluginStateActive } from './plugin-host-deps.js';
+import { buildPluginConfigCatalogEntry, buildPluginManifestProjection, buildPluginSummary, readPluginConfig } from './plugin-projections.js';
+import { assertProviderAvailable } from './plugin-providers.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
   assertPluginIdle,
-  assertProviderAvailable,
-  buildPluginConfigCatalogEntry,
-  buildPluginManifestProjection,
-  buildPublicConfig,
   disposePlugins,
-  getActiveEnabledPluginIds,
-  isPluginStateActive,
   preparePluginDefinition,
   registerFailedPlaceholder,
   requirePlugin,
-  resolveEffectiveConfig,
   rollbackIsolatedPlugin,
   deactivatePlugin,
   runEnableTransaction,
   runRegisterTransaction,
   runServiceBarrier,
   stopEnabledPluginServices,
-  summaryWithManagedPackage,
   type PluginHostRegistries,
   type PluginLifecycleContext,
 } from './plugin-lifecycle.js';
@@ -637,8 +632,8 @@ export class PluginHost {
 
   getConfig(pluginId: string): Record<string, unknown> {
     this.assertNotDisposed();
-    const schema = this.plugins.get(pluginId)?.configSchema ?? null;
-    return resolveEffectiveConfig(schema, schema ? this.configStore?.get(pluginId, schema) ?? {} : {});
+    const state = this.plugins.get(pluginId);
+    return state ? readPluginConfig(state, this.configStore) : {};
   }
 
   getConfigSchema(pluginId: string): JsonSchema {
@@ -651,7 +646,7 @@ export class PluginHost {
     const schema = requirePlugin(this.plugins, pluginId).configSchema;
     if (!schema) return {};
     const stored = this.configStore?.get(pluginId, schema) ?? {};
-    const effective = resolveEffectiveConfig(schema, stored);
+    const effective = resolvePluginConfig(schema, stored);
     function sourceTree(group: JsonSchema, raw: unknown, resolved: unknown): PluginConfigSources {
       const sources: PluginConfigSources = {};
       for (const [key, field] of Object.entries(pluginConfigProperties(group) ?? {})) {
@@ -790,9 +785,7 @@ export class PluginHost {
   }
 
   private summaryOf(state: PluginState): PluginSummary {
-    const stored = state.configSchema ? this.configStore?.get(state.definition.id, state.configSchema) ?? {} : {};
-    const publicConfig = buildPublicConfig(state, resolveEffectiveConfig(state.configSchema, stored), (t) => this.redactProjectionText(t));
-    return summaryWithManagedPackage(state, this.capabilityRegistry, this.uiRegistry, this.managedRecordOf, publicConfig);
+    return buildPluginSummary(state, this.capabilityRegistry, this.uiRegistry, this.configStore, t => this.redactProjectionText(t), this.managedRecordOf);
   }
 
   private ensureTransientSessionDocCleanupListener(pluginId: string): void {

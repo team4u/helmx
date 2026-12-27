@@ -208,6 +208,16 @@ test('PluginHost.getManifest / listManifests: sorted read-only projection withou
     { status: 'failed', enabled: false, code: 'boom_define', message: 'broken [HOST_REDACTED]', actions: [] },
   )
 
+  const summary = host.get('z:full')!
+  assert.equal(summary.description, full.description)
+  assert.ok(typeof summary.name !== 'string')
+  Object.assign(summary.name, { en: 'Changed by consumer' })
+  assert.deepEqual(host.getManifest('z:full').name, full.name)
+  const failure = host.get('m:broken')!.error!
+  assert.deepEqual(failure, broken.error)
+  failure.details!['nested'] = 'Changed by consumer'
+  assert.deepEqual(host.getManifest('m:broken').error, broken.error)
+
   await host.disable('z:full')
   const disabled = host.getManifest('z:full')
   assert.equal(disabled.status, 'disabled')

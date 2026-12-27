@@ -10,6 +10,12 @@ export function isPluginStateActive(state: PluginState): boolean {
   return state.enabled && state.phase === 'idle' && state.lastError === undefined;
 }
 
+export function getActiveEnabledPluginIds(plugins: ReadonlyMap<string, PluginState>): string[] {
+  const ids: string[] = [];
+  for (const [id, state] of plugins) if (isPluginStateActive(state)) ids.push(id);
+  return ids;
+}
+
 export function normalizeDependencies(definition: PluginDefinition): string[] {
   const deps = definition.dependencies;
   if (deps === undefined) return [];
@@ -54,45 +60,42 @@ export function findDependencyCycle(
   return walk(startDependencies);
 }
 
-export function topoSortByDependencies<T>(
-  items: T[],
-  idOf: (item: T) => string,
-  dependenciesOf: (item: T) => readonly string[],
-): T[] {
-  const byId = new Map(items.map(item => [idOf(item), item]));
-  const depsOf = new Map<string, Set<string>>();
-  const dependentsOf = new Map<string, string[]>();
-  for (const item of items) {
-    const id = idOf(item);
-    const deps = new Set(dependenciesOf(item).filter((d) => byId.has(d) && d !== id));
-    depsOf.set(id, deps);
-    for (const dep of deps) {
-      const list = dependentsOf.get(dep) ?? [];
-      list.push(id);
-      dependentsOf.set(dep, list);
+function indexDependents(states: Iterable<PluginState>, reconcile = false): Map<string, PluginState[]> {
+  const dependents = new Map<string, PluginState[]>();
+  for (const state of states) {
+    const dependencies = new Set(state.dependencies);
+    if (reconcile) {
+      for (const service of state.services) for (const id of service.reconcileAfter ?? []) dependencies.add(id);
+    }
+    for (const id of dependencies) {
+      const list = dependents.get(id);
+      if (list) list.push(state);
+      else dependents.set(id, [state]);
     }
   }
-  const pending = items.filter((item) => (depsOf.get(idOf(item))?.size ?? 0) === 0);
-  const queued = new Set(pending.map(idOf));
-  const out: T[] = [];
-  while (pending.length > 0) {
-    const item = pending.shift()!;
-    out.push(item);
-    const id = idOf(item);
-    for (const depId of dependentsOf.get(id) ?? []) {
-      const deps = depsOf.get(depId)!;
-      deps.delete(id);
-      if (deps.size === 0 && !queued.has(depId)) {
-        queued.add(depId);
-        pending.push(byId.get(depId)!);
-      }
+  return dependents;
+}
+
+export function topoSortByDependencies(states: PluginState[], reconcile = false): PluginState[] {
+  const dependents = indexDependents(states, reconcile);
+  const remaining = new Map<PluginState, number>();
+  // Only edges from participating plugins count. Soft ordering may name absent or disabled plugins.
+  for (const state of states) {
+    for (const child of dependents.get(state.definition.id) ?? []) remaining.set(child, (remaining.get(child) ?? 0) + 1);
+  }
+  const ordered = states.filter(state => !remaining.has(state));
+  for (let i = 0; i < ordered.length; i++) {
+    for (const child of dependents.get(ordered[i]!.definition.id) ?? []) {
+      const count = remaining.get(child)! - 1;
+      remaining.set(child, count);
+      if (count === 0) ordered.push(child);
     }
   }
-  if (out.length !== items.length) {
-    const stuck = items.filter((i) => !out.includes(i)).map(idOf);
+  if (ordered.length !== states.length) {
+    const stuck = states.filter(state => remaining.get(state)).map(state => state.definition.id);
     throw new HelmxError('plugin_dependency_cycle', `Plugin dependency graph contains a cycle and cannot be sorted: ${stuck.join(' -> ')}`, 409, { pluginIds: stuck });
   }
-  return out;
+  return ordered;
 }
 
 export function assertNoDependencyCycle(plugins: ReadonlyMap<string, PluginState>, pluginId: string, dependencies: readonly string[]): void {
@@ -126,14 +129,15 @@ export function assertDependenciesSatisfied(plugins: ReadonlyMap<string, PluginS
 }
 
 export function collectDependents(plugins: ReadonlyMap<string, PluginState>, pluginId: string): PluginState[] {
+  const dependents = indexDependents(plugins.values());
   const out: PluginState[] = [];
   const seen = new Set([pluginId]);
-  const queue = [pluginId];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    for (const [id, s] of plugins) {
-      if (seen.has(id) || (!s.enabled && s.phase !== 'defining') || !s.dependencies.includes(current)) continue;
-      seen.add(id); out.push(s); queue.push(id);
+  // Set iteration visits newly added IDs in insertion order, preserving breadth-first notifications.
+  for (const parent of seen) {
+    for (const state of dependents.get(parent) ?? []) {
+      if (seen.has(state.definition.id) || (!state.enabled && state.phase !== 'defining')) continue;
+      seen.add(state.definition.id);
+      out.push(state);
     }
   }
   return out;
@@ -168,17 +172,9 @@ export function markDependentsBroken(plugins: ReadonlyMap<string, PluginState>, 
 }
 
 export function enabledStatesInDependencyOrder(plugins: ReadonlyMap<string, PluginState>): PluginState[] {
-  return topoSortByDependencies([...plugins.values()].filter((s) => s.enabled), (s) => s.definition.id, (s) => s.dependencies);
+  return topoSortByDependencies([...plugins.values()].filter((s) => s.enabled));
 }
 
 export function enabledStatesInReconcileOrder(plugins: ReadonlyMap<string, PluginState>): PluginState[] {
-  return topoSortByDependencies(
-    [...plugins.values()].filter(isPluginStateActive),
-    (s) => s.definition.id,
-    (s) => {
-      const edges = new Set(s.dependencies);
-      for (const svc of s.services) for (const target of svc.reconcileAfter ?? []) edges.add(target);
-      return [...edges];
-    },
-  );
+  return topoSortByDependencies([...plugins.values()].filter(isPluginStateActive), true);
 }

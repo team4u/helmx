@@ -1,39 +1,11 @@
 import { mkdirSync } from 'node:fs';
-import type { Provider } from '@earendil-works/pi-ai';
 import { registerPluginTsRoot } from '@helmx/env-io';
 import {
   HelmxError,
-  MODEL_EXECUTION_MODES,
-  PLUGIN_HOOK_NAMES,
-  assertModuleRefShape,
-  compareCodeUnit,
-  isAbsoluteTargetPath,
-  isBuiltinNamespace,
-  isPlainObject,
-  parseNonEmptyLocalizedText,
-  parsePluginUiContribution,
-  pickDefinedFields,
-  redactJsonValue,
-  type HelmxPluginContext,
-  type HookName,
-  type LocalizedText,
-  type MaybePromise,
-  type ModelExecutionMode,
-  type ModelTurnTraceSource,
-  type PluginConfigCatalogEntry,
-  pluginConfigMetadata,
-  pluginConfigProperties,
-  resolvePluginConfig,
-  type JsonSchema,
-  type PluginDefinition,
-  type PluginDiagnosticError,
-  type PluginManifestConfigField,
-  type PluginManifestProjection,
-  type PluginManifestRouteMethod,
-  type PluginPackageRecord,
-  type PluginProviderOptions,
-  type PluginProviderTurnTraceOptions,
-  type PluginSummary,
+  assertModuleRefShape, errorMessageOf, isAbsoluteTargetPath, isPlainObject,
+  parseNonEmptyLocalizedText, parsePluginUiContribution,
+  type HelmxPluginContext, type HookName, type LocalizedText,
+  type PluginDefinition, type PluginDiagnosticError, type PluginInUseItem,
 } from '@helmx/protocol';
 import { emitDiagnostic, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import type { CapabilityRegistry } from './capability-registry.js';
@@ -47,24 +19,20 @@ import {
   assertNoDependencyCycle,
   assertNoEnabledDependents,
   dependencyUsages,
+  getActiveEnabledPluginIds,
   PLUGIN_ID_PATTERN,
-  isPluginStateActive,
   markDependentsBroken,
   normalizeDependencies,
   topoSortByDependencies,
 } from './plugin-host-deps.js';
 import type { PluginRegisterOptions } from './plugin-host.js';
-import { jsonClone, toJsonSafeError, type JsonSafeErrorInfo } from './shared.js';
+import { buildPluginManifestProjection } from './plugin-projections.js';
+import { registerProviders, unregisterProviders } from './plugin-providers.js';
+import { toJsonSafeError, type JsonSafeErrorInfo } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
-import type { PluginConfigStore, PluginHostOptions, PluginInUseItem, PluginProviderPort, PluginState, ProviderEntry, ServiceEntry } from './types.js';
+import type { PluginConfigStore, PluginHostOptions, PluginProviderPort, PluginState } from './types.js';
 import type { ClientLifecycleLookup, UiRegistry } from './ui-registry.js';
 import { assertUiCompleterActionBindings } from './ui-validation.js';
-
-export { isPluginStateActive };
-
-const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set<string>(MODEL_EXECUTION_MODES);
-const ERROR_CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 export function preparePluginDefinition(input: PluginDefinition): PluginDefinition {
   const id = input?.id;
@@ -83,7 +51,7 @@ export function preparePluginDefinition(input: PluginDefinition): PluginDefiniti
       throw new HelmxError('invalid_plugin_definition', `Plugin ${def.id} ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`, 400, { pluginId: def.id, field });
     }
   }
-  normalizeDependencies(def);
+  def.dependencies = normalizeDependencies(def);
   if (def.clientEntries !== undefined) {
     if (!Array.isArray(def.clientEntries) || def.clientEntries.some((ref) =>
       !isPlainObject(ref) || typeof ref.module !== 'string' || typeof ref.export !== 'string' || !/^[A-Za-z0-9_$]+$/.test(ref.export))) {
@@ -106,10 +74,6 @@ export function requirePlugin(plugins: ReadonlyMap<string, PluginState>, pluginI
   return s;
 }
 
-export function getActiveEnabledPluginIds(plugins: Map<string, PluginState>): string[] {
-  return [...plugins.entries()].filter(([, s]) => isPluginStateActive(s)).map(([id]) => id);
-}
-
 export function assertActive(state: PluginState): void {
   if (!state.enabled || state.phase !== 'idle') {
     throw new HelmxError('plugin_disabled', `Plugin ${state.definition.id} is disabled or transitioning`, 409, { pluginId: state.definition.id, phase: state.phase });
@@ -119,122 +83,14 @@ export function assertActive(state: PluginState): void {
   }
 }
 
-export function resolveEffectiveConfig(schema: JsonSchema | null, stored: Record<string, unknown>): Record<string, unknown> {
-  return schema ? resolvePluginConfig(schema, stored) as Record<string, unknown> : {};
-}
-
-export function buildPublicConfig(state: PluginState, rawConfig: Record<string, unknown>, redactText?: (text: string) => string): Record<string, unknown> | undefined {
-  if (!state.configSchema) return undefined;
-  let hasPublic = false;
-  const out: Record<string, unknown> = {};
-  for (const [k, f] of Object.entries(pluginConfigProperties(state.configSchema) ?? {})) {
-    if (pluginConfigMetadata(f)?.secret === true) continue;
-    hasPublic = true;
-    if (Object.hasOwn(rawConfig, k) && rawConfig[k] !== undefined) out[k] = jsonClone(rawConfig[k]);
-  }
-  if (!hasPublic) return undefined;
-  return redactText ? (redactJsonValue(out, redactText) as Record<string, unknown>) : out;
-}
-
-export function assertValidProviderShape(pluginId: string, provider: Provider): void {
-  function fail(detail: string): never { throw new HelmxError('invalid_provider_spec', `Plugin ${pluginId} declared provider ${detail}`, 400, { pluginId }); }
-  if (!isPlainObject(provider)) fail('must be a plain object');
-  const { id, name, auth } = provider as { id?: unknown; name?: unknown; auth?: unknown };
-  if (typeof id !== 'string' || !id) fail('missing non-empty string id');
-  if (typeof name !== 'string' || !name) fail(`(${id}) missing non-empty string name`);
-  if (!isPlainObject(auth)) fail(`(${id}) auth must be a plain object`);
-  if (auth['apiKey'] === undefined && auth['oauth'] === undefined) fail(`(${id}) auth must declare apiKey or oauth (pi-ai ProviderAuth contract)`);
-  for (const fn of ['getModels', 'stream', 'streamSimple'] as const) {
-    if (typeof (provider as Record<string, unknown>)[fn] !== 'function') fail(`(${id}) is missing ${fn} function`);
-  }
-}
-
-export function normalizePluginProviderOptions(ownerLabel: string, providerId: string, options: PluginProviderOptions | undefined): PluginProviderOptions | undefined {
-  if (options === undefined) return undefined;
-  function fail(detail: string): never { throw new HelmxError('invalid_provider_spec', `${ownerLabel} declared provider (${providerId}) options ${detail}`, 400, { providerId }); }
-  if (!isPlainObject(options)) fail('must be a plain object');
-  const rec = options as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  if (rec['executionMode'] !== undefined) {
-    if (typeof rec['executionMode'] !== 'string' || !VALID_EXECUTION_MODES.has(rec['executionMode'])) fail(`executionMode must be one of ${MODEL_EXECUTION_MODES.join(' | ')}`);
-    out['executionMode'] = rec['executionMode'] as ModelExecutionMode;
-  }
-  if (rec['disableAutoCompaction'] !== undefined) {
-    if (typeof rec['disableAutoCompaction'] !== 'boolean') fail('disableAutoCompaction must be a boolean');
-    out['disableAutoCompaction'] = rec['disableAutoCompaction'];
-  }
-  if (rec['statelessCompletionErrorCode'] !== undefined) {
-    if (typeof rec['statelessCompletionErrorCode'] !== 'string' || !ERROR_CODE_PATTERN.test(rec['statelessCompletionErrorCode'])) fail(`statelessCompletionErrorCode must match ${ERROR_CODE_PATTERN.source}`);
-    out['statelessCompletionErrorCode'] = rec['statelessCompletionErrorCode'];
-  }
-  if (rec['turnTrace'] !== undefined) {
-    if (!isPlainObject(rec['turnTrace'])) fail('turnTrace must be a plain object');
-    const { liveDoc, archiveDoc } = rec['turnTrace'];
-    if (typeof liveDoc !== 'string' || !liveDoc.trim()) fail('turnTrace.liveDoc must be a non-empty string');
-    if (typeof archiveDoc !== 'string' || !archiveDoc.trim()) fail('turnTrace.archiveDoc must be a non-empty string');
-    out['turnTrace'] = Object.freeze({ liveDoc: liveDoc.trim(), archiveDoc: archiveDoc.trim() });
-  }
-  return Object.keys(out).length > 0 ? Object.freeze(out as PluginProviderOptions) : undefined;
-}
-
-export function stampProviderTurnTrace(pluginId: string | undefined, providerId: string, turnTrace: PluginProviderTurnTraceOptions | undefined): ModelTurnTraceSource | undefined {
-  if (!turnTrace) return undefined;
-  if (typeof pluginId !== 'string' || !pluginId.trim()) {
-    throw new HelmxError('invalid_provider_spec', `Runtime provider (${providerId}) declared options.turnTrace without an owning pluginId`, 400, { providerId });
-  }
-  return Object.freeze({ pluginId: pluginId.trim(), liveDoc: turnTrace.liveDoc, archiveDoc: turnTrace.archiveDoc });
-}
-
-async function unregisterReverse(entries: readonly ProviderEntry[]): Promise<Array<{ providerId: string; error: JsonSafeErrorInfo }>> {
-  const errors: Array<{ providerId: string; error: JsonSafeErrorInfo }> = [];
-  for (const entry of [...entries].reverse()) {
-    const unreg = entry.unregister;
-    entry.unregister = null;
-    if (!unreg) continue;
-    try { await unreg(); } catch (err) { errors.push({ providerId: entry.provider.id, error: toJsonSafeError(err) }); }
-  }
-  return errors;
-}
-
-async function registerProviders(state: PluginState, port?: PluginProviderPort): Promise<void> {
-  if (state.providers.length === 0) return;
-  const pluginId = state.definition.id;
-  if (!port) {
-    throw new HelmxError('provider_port_unavailable', `Plugin ${pluginId} declared providers, but PluginHost has no provider mount port wired (runtime missing)`, 501, {
-      pluginId, providers: state.providers.map((p) => p.provider.id),
-    });
-  }
-  const mounted: ProviderEntry[] = [];
-  try {
-    for (const e of state.providers) { e.unregister = await port.register(e.provider, pluginId, e.options); mounted.push(e); }
-  } catch (err) {
-    const unregisterErrors = await unregisterReverse(mounted);
-    if (err instanceof HelmxError) {
-      throw unregisterErrors.length > 0 ? new HelmxError(err.code, err.message, err.status, { ...((err.details as object) ?? {}), unregisterErrors }) : err;
-    }
-    throw new HelmxError('plugin_provider_register_failed', `Plugin ${pluginId} failed to register provider: ${errMsg(err)}`, 500, { pluginId, unregisterErrors });
-  }
-}
-
 export function assertPluginIdle(state: PluginState, tracker: PluginTaskTracker, port?: PluginProviderPort): void {
   const pluginId = state.definition.id;
   assertNoLiveTasks(pluginId, state, tracker);
   if (state.providers.length === 0) return;
   try { port?.assertIdle?.(pluginId); } catch (err) {
     if (err instanceof HelmxError) throw err;
-    throw new HelmxError('plugin_has_live_tasks', `Plugin ${pluginId} provider port reported active in-flight tasks: ${errMsg(err)}`, 409, { pluginId, providerIdleCheckError: toJsonSafeError(err) });
+    throw new HelmxError('plugin_has_live_tasks', `Plugin ${pluginId} provider port reported active in-flight tasks: ${errorMessageOf(err)}`, 409, { pluginId, providerIdleCheckError: toJsonSafeError(err) });
   }
-}
-
-export function assertProviderAvailable(state: PluginState | undefined, pluginId: string): void {
-  if (state && (state.phase === 'deactivating' || (!state.enabled && state.phase === 'idle'))) {
-    throw new HelmxError('plugin_disabled', `Plugin ${pluginId} is deactivating or disabled`, 409);
-  }
-}
-
-async function runControlledStop(state: PluginState, stop: () => MaybePromise<void>): Promise<void> {
-  state.stopWindow = true;
-  try { await stop(); } finally { state.stopWindow = false; }
 }
 
 async function runServiceHook(state: PluginState, stage: 'prepare' | 'reconcile'): Promise<void> {
@@ -245,42 +101,45 @@ async function runServiceHook(state: PluginState, stage: 'prepare' | 'reconcile'
       await fn();
       if (stage === 'prepare') svc.prepared = true; else svc.reconciled = true;
     } catch (err) {
-      throw err instanceof HelmxError ? err : new HelmxError(`plugin_service_${stage}_failed`, `Plugin ${state.definition.id} service ${svc.id} ${stage} failed: ${errMsg(err)}`, 500, { pluginId: state.definition.id, serviceId: svc.id });
+      throw err instanceof HelmxError ? err : new HelmxError(`plugin_service_${stage}_failed`, `Plugin ${state.definition.id} service ${svc.id} ${stage} failed: ${errorMessageOf(err)}`, 500, { pluginId: state.definition.id, serviceId: svc.id });
     }
   }
 }
 
-async function stopServiceList(state: PluginState, list: readonly ServiceEntry[]): Promise<Array<{ serviceId: string; error: JsonSafeErrorInfo }>> {
+async function stopServices(state: PluginState): Promise<Array<{ serviceId: string; error: JsonSafeErrorInfo }>> {
   const errors: Array<{ serviceId: string; error: JsonSafeErrorInfo }> = [];
-  for (const svc of [...list].reverse()) {
+  for (const svc of state.services.toReversed()) {
     if (!svc.started) continue;
-    try { await runControlledStop(state, () => svc.stop()); }
+    state.stopWindow = true;
+    try { await svc.stop(); }
     catch (err) { errors.push({ serviceId: svc.id, error: toJsonSafeError(err) }); }
-    finally { svc.started = false; svc.reconciled = false; }
+    finally { state.stopWindow = false; svc.started = false; svc.reconciled = false; }
   }
   return errors;
 }
 
 async function startServices(state: PluginState): Promise<void> {
-  const started: ServiceEntry[] = [];
   try {
-    for (const svc of state.services) { await svc.start(); svc.started = true; started.push(svc); }
+    for (const svc of state.services) {
+      await svc.start();
+      svc.started = true;
+    }
   } catch (err) {
-    const stopErrors = await stopServiceList(state, started);
+    const stopErrors = await stopServices(state);
     if (err instanceof HelmxError) throw stopErrors.length > 0 ? new HelmxError(err.code, err.message, err.status, { ...(err.details as object), stopErrors }) : err;
-    throw new HelmxError('plugin_service_start_failed', `Plugin ${state.definition.id} service failed to start: ${errMsg(err)}`, 500, { pluginId: state.definition.id, stopErrors });
+    throw new HelmxError('plugin_service_start_failed', `Plugin ${state.definition.id} service failed to start: ${errorMessageOf(err)}`, 500, { pluginId: state.definition.id, stopErrors });
   }
 }
 
 async function rollbackStartedPlugins(started: PluginState[], err: unknown): Promise<never> {
   const rollbackStopErrors: Array<{ pluginId: string; stopErrors: Array<{ serviceId: string; error: JsonSafeErrorInfo }> }> = [];
   for (const prev of [...started].reverse()) {
-    const stopErrors = await stopServiceList(prev, prev.services);
+    const stopErrors = await stopServices(prev);
     if (stopErrors.length > 0) rollbackStopErrors.push({ pluginId: prev.definition.id, stopErrors });
   }
   if (rollbackStopErrors.length > 0) {
     if (err instanceof HelmxError) throw new HelmxError(err.code, err.message, err.status, { ...((err.details as object) ?? {}), rollbackStopErrors });
-    throw new HelmxError('plugin_service_start_failed', `Plugin service failed to start: ${errMsg(err)}`, 500, { rollbackStopErrors });
+    throw new HelmxError('plugin_service_start_failed', `Plugin service failed to start: ${errorMessageOf(err)}`, 500, { rollbackStopErrors });
   }
   throw err;
 }
@@ -314,7 +173,7 @@ export async function stopEnabledPluginServices(enabledInOrder: PluginState[]): 
   const errors: Array<{ pluginId: string; error: JsonSafeErrorInfo }> = [];
   for (const state of [...enabledInOrder].reverse()) {
     if (!state.enabled) continue;
-    const stopErrors = await stopServiceList(state, state.services);
+    const stopErrors = await stopServices(state);
     if (stopErrors.length > 0) {
       errors.push({
         pluginId: state.definition.id,
@@ -383,11 +242,11 @@ function clearPluginRegistrations(state: PluginState, r: PluginHostRegistries & 
   removePluginRegistries(pluginId, r, state.enabled);
 }
 
-async function teardownPluginState(state: PluginState, r: PluginLifecycleContext, stopServices = true): Promise<void> {
+async function teardownPluginState(state: PluginState, r: PluginLifecycleContext): Promise<void> {
   const pluginId = state.definition.id;
   r.channelRegistry.closePluginSessions(pluginId);
-  const stopErrors = stopServices ? await stopServiceList(state, state.services) : [];
-  const providerErrors = await unregisterReverse(state.providers);
+  const stopErrors = await stopServices(state);
+  const providerErrors = await unregisterProviders(state.providers);
   const releaseErrors: Array<{ error: JsonSafeErrorInfo }> = [];
   try {
     for (const release of [...state.hostReleases]) {
@@ -411,7 +270,7 @@ async function teardownPluginState(state: PluginState, r: PluginLifecycleContext
 const toDiagError = (err: unknown, stage: PluginDiagnosticError['stage']): PluginDiagnosticError =>
   err instanceof HelmxError
     ? { code: err.code, message: err.message, stage, ...(err.details !== undefined ? { details: err.details as Record<string, unknown> } : {}) }
-    : { code: 'plugin_execution_failed', message: errMsg(err), stage };
+    : { code: 'plugin_execution_failed', message: errorMessageOf(err), stage };
 
 const attachRollbackError = (err: unknown, rollbackError?: JsonSafeErrorInfo): HelmxError | undefined =>
   err instanceof HelmxError
@@ -429,7 +288,7 @@ function purgePluginEntries(pluginId: string, ctx: PluginLifecycleContext): void
 
 export async function rollbackIsolatedPlugin(state: PluginState, err: unknown, stage: PluginDiagnosticError['stage'], ctx: PluginLifecycleContext): Promise<void> {
   state.phase = 'deactivating';
-  try { await teardownPluginState(state, ctx, stage === 'enable'); } catch (rollbackErr) {
+  try { await teardownPluginState(state, ctx); } catch (rollbackErr) {
     const diag = { level: 'error' as const, source: 'plugins.rollback', message: `isolated teardown failed for ${state.definition.id}`, error: rollbackErr };
     if (ctx.emitDiagnostic) ctx.emitDiagnostic(diag); else emitDiagnostic(undefined, undefined, diag);
   }
@@ -440,7 +299,7 @@ export async function rollbackIsolatedPlugin(state: PluginState, err: unknown, s
 async function persistEnabled(store: PluginConfigStore | undefined, state: PluginState, enabled: boolean): Promise<void> {
   if (!store?.setEnabled) return;
   try { await store.setEnabled(state.definition.id, enabled); } catch (err) {
-    throw new HelmxError('plugin_enabled_persist_failed', `Failed to persist enablement state for plugin ${state.definition.id}: ${errMsg(err)}`, 500, {
+    throw new HelmxError('plugin_enabled_persist_failed', `Failed to persist enablement state for plugin ${state.definition.id}: ${errorMessageOf(err)}`, 500, {
       pluginId: state.definition.id, enabled, persistError: toJsonSafeError(err),
     });
   }
@@ -454,7 +313,7 @@ function settleLifecycleChanged(state: PluginState, stopError: { err: unknown } 
   const extras = { ...(stopError && persistError ? { persistError: toJsonSafeError(persistError.err) } : {}), ...(eventError ? { eventError } : {}) };
   if (primary instanceof HelmxError) throw new HelmxError(primary.code, primary.message, primary.status, { ...((primary.details as Record<string, unknown>) ?? {}), ...extras });
   if (persistError && !stopError) {
-    throw new HelmxError('plugin_enabled_persist_failed', `Plugin ${state.definition.id} was disabled, but persisting enablement state failed: ${errMsg(persistError.err)}`, 500, {
+    throw new HelmxError('plugin_enabled_persist_failed', `Plugin ${state.definition.id} was disabled, but persisting enablement state failed: ${errorMessageOf(persistError.err)}`, 500, {
       pluginId: state.definition.id, persistError: toJsonSafeError(persistError.err), ...(eventError ? { eventError } : {}),
     });
   }
@@ -518,13 +377,13 @@ function notifyProvided(state: PluginState, ctx: PluginLifecycleContext): void {
 export async function runRegisterTransaction(definition: PluginDefinition, options: PluginRegisterOptions, seq: number, isolate: boolean, ctx: PluginLifecycleContext): Promise<void> {
   const pluginId = definition.id;
   if (ctx.plugins.has(pluginId)) throw new HelmxError('plugin_already_registered', `Plugin is already registered: ${pluginId}`, 409, { pluginId });
-  const dependencies = normalizeDependencies(definition);
+  const dependencies = [...(definition.dependencies ?? [])];
   assertNoDependencyCycle(ctx.plugins, pluginId, dependencies);
 
   let persisted: boolean | undefined;
   try { persisted = ctx.configStore?.getEnabled?.(pluginId); } catch (err) {
     if (err instanceof HelmxError) throw err;
-    throw new HelmxError('plugin_registration_failed', `Plugin ${pluginId} registration failed while reading persisted enablement state: ${errMsg(err)}`, 500, { pluginId });
+    throw new HelmxError('plugin_registration_failed', `Plugin ${pluginId} registration failed while reading persisted enablement state: ${errorMessageOf(err)}`, 500, { pluginId });
   }
   if (persisted !== undefined && typeof persisted !== 'boolean') {
     throw new HelmxError('plugin_enabled_state_invalid', `Plugin ${pluginId} has invalid persisted enablement state (expected boolean, got ${typeof persisted})`, 500, { pluginId, persisted: String(persisted) });
@@ -555,12 +414,26 @@ export async function runEnableTransaction(pluginId: string, ctx: PluginLifecycl
   return defineAndActivate(state, ctx);
 }
 
+function resolveConversationGroups(pluginId: string, ctx: PluginHostRegistries): PluginState['conversationGroups'] {
+  const groups = ctx.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
+    const ui = parsePluginUiContribution(item);
+    if (ui?.surface !== 'sidebar.item' || !ui.spec.conversationGroups) return [];
+    const { doc, membershipDoc } = ui.spec.conversationGroups;
+    if (membershipDoc && !ctx.docRegistry.listPublicDocDescriptors(pluginId).some(d =>
+      d.kind === 'sessionDoc' && d.name === membershipDoc && d.durable)) {
+      throw new HelmxError('invalid_ui_spec', `${pluginId} conversationGroups.membershipDoc must name a public durable sessionDoc: ${membershipDoc}`, 400);
+    }
+    return [{ doc, membershipDoc }];
+  });
+  return groups.length ? groups : undefined;
+}
+
 async function defineAndActivate(
   state: PluginState, ctx: PluginLifecycleContext,
   registration?: { options: PluginRegisterOptions; seq: number; wantsEnabled: boolean },
 ): Promise<void> {
   const pluginId = state.definition.id;
-  const { configSchema, humanChannel } = state;
+  const { configSchema, humanChannel, conversationGroups } = state;
   if (!registration) {
     state.epoch += 1;
     state.servicesStopped = false;
@@ -573,21 +446,13 @@ async function defineAndActivate(
   let persisted = false;
   try {
     await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
-    const groups = ctx.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
-      const ui = parsePluginUiContribution(item);
-      if (ui?.surface !== 'sidebar.item' || !ui.spec.conversationGroups) return [];
-      const { doc, membershipDoc } = ui.spec.conversationGroups;
-      if (membershipDoc && !ctx.docRegistry.listPublicDocDescriptors(pluginId).some(d =>
-        d.kind === 'sessionDoc' && d.name === membershipDoc && d.durable)) {
-        throw new HelmxError('invalid_ui_spec', `${pluginId} conversationGroups.membershipDoc must name a public durable sessionDoc: ${membershipDoc}`, 400);
-      }
-      return [{ doc, membershipDoc }];
-    });
-    state.conversationGroups = groups.length ? groups : undefined;
+    const groups = resolveConversationGroups(pluginId, ctx);
+    // Keep disabled membership readable until the replacement actually commits.
+    if (registration) state.conversationGroups = groups;
     assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
     registration?.options.onManifestProjected?.(buildPluginManifestProjection({ ...ctx, state, includeCurrentRegistrations: true }));
     if (registration?.wantsEnabled === false) {
-      await teardownPluginState(state, ctx, false);
+      await teardownPluginState(state, ctx);
       state.epoch += 1;
       state.phase = 'idle';
     } else {
@@ -600,6 +465,7 @@ async function defineAndActivate(
         persisted = true;
       }
       checkActivation(state, ctx);
+      state.conversationGroups = groups;
       state.lastError = undefined;
       state.enabled = true;
       state.phase = 'idle';
@@ -608,15 +474,16 @@ async function defineAndActivate(
   } catch (err) {
     if (registration && state.isolateFailure) return rollbackIsolatedPlugin(state, err, stage, ctx);
     let rollbackError: JsonSafeErrorInfo | undefined;
-    try { await teardownPluginState(state, ctx, stage === 'enable'); } catch (e) { rollbackError = toJsonSafeError(e); }
+    try { await teardownPluginState(state, ctx); } catch (e) { rollbackError = toJsonSafeError(e); }
     state.enabled = false;
     if (registration) {
       purgePluginEntries(pluginId, ctx);
       throw attachRollbackError(err, rollbackError) ??
-        new HelmxError('plugin_registration_failed', `Plugin ${pluginId} registration failed: ${errMsg(err)}`, 500, { pluginId, registerSeq: registration.seq, ...(rollbackError ? { rollbackError } : {}) });
+        new HelmxError('plugin_registration_failed', `Plugin ${pluginId} registration failed: ${errorMessageOf(err)}`, 500, { pluginId, registerSeq: registration.seq, ...(rollbackError ? { rollbackError } : {}) });
     }
     state.configSchema = configSchema;
     state.humanChannel = humanChannel;
+    state.conversationGroups = conversationGroups;
     state.epoch += 1;
     state.phase = 'idle';
     if (persisted && ctx.configStore?.setEnabled) {
@@ -625,7 +492,7 @@ async function defineAndActivate(
     state.lastError = toDiagError(err, 'enable');
     ctx.emitPluginChanged(state);
     throw attachRollbackError(err, rollbackError) ??
-      new HelmxError('plugin_enable_failed', `Failed to enable plugin ${pluginId}: ${errMsg(err)}`, 500, { pluginId, ...(rollbackError ? { rollbackError } : {}) });
+      new HelmxError('plugin_enable_failed', `Failed to enable plugin ${pluginId}: ${errorMessageOf(err)}`, 500, { pluginId, ...(rollbackError ? { rollbackError } : {}) });
   }
   ctx.emitPluginChanged(state);
 }
@@ -635,7 +502,7 @@ async function collectPluginInUse(pluginId: string, state: PluginState, ctx: Plu
   for (const svc of state.services) {
     if (!svc.started || !svc.inUse) continue;
     let declared: PluginInUseItem[];
-    try { declared = (await svc.inUse()) as PluginInUseItem[]; } catch (err) {
+    try { declared = await svc.inUse(); } catch (err) {
       throw new HelmxError('plugin_in_use_check_failed', `Plugin ${pluginId} service ${svc.id} inUse check threw an error; refusing disable`, 500, { pluginId, serviceId: svc.id, error: toJsonSafeError(err) });
     }
     if (!Array.isArray(declared) || declared.some((i) => !isPlainObject(i) || typeof i['kind'] !== 'string' || !i['kind'] || typeof i['id'] !== 'string' || !i['id'] || typeof i['label'] !== 'string' || !i['label'])) {
@@ -648,17 +515,19 @@ async function collectPluginInUse(pluginId: string, state: PluginState, ctx: Plu
     usages.unshift(...dependencyUsages(ctx.plugins, pluginId).filter(d => !known.has(d.id)));
   };
   appendDeps();
-  const providerIds = state.providers.map((p) => p.provider.id);
-  if (providerIds.length === 0) return usages;
+  if (state.providers.length === 0) return usages;
+  const prefixes = state.providers.map(({ provider }) => `${provider.id}/`);
+  const usesProvider = (model: string | undefined) => typeof model === 'string' && prefixes.some(prefix => model.startsWith(prefix));
   const ignoreUnsupported = <T>(fn: () => Promise<T> | T, fallback: T): Promise<T> =>
     Promise.resolve().then(fn).catch((err: unknown) => { if (err instanceof HelmxError && err.code === 'unsupported') return fallback; throw err; });
-  for (const p of (ctx.host.profiles?.list ? await ignoreUnsupported(() => ctx.host.profiles.list(), []) : []) as Array<{ id: string; name?: string; model?: string }>) {
-    if (typeof p.model === 'string' && providerIds.some((pid) => p.model!.startsWith(`${pid}/`))) {
+  const profiles = ctx.host.profiles?.list ? await ignoreUnsupported(() => ctx.host.profiles.list(), []) : [];
+  for (const p of profiles) {
+    if (usesProvider(p.model)) {
       usages.push({ kind: 'profile_model', id: p.id, label: `profile "${p.name || p.id}" uses default model ${p.model}` });
     }
   }
-  for (const c of (await ignoreUnsupported(() => ctx.host.listConversations(), [])) as Array<{ id: number; model?: string }>) {
-    if (typeof c.model === 'string' && c.model && providerIds.some((pid) => c.model!.startsWith(`${pid}/`))) {
+  for (const c of await ignoreUnsupported(() => ctx.host.listConversations(), [])) {
+    if (usesProvider(c.model)) {
       usages.push({ kind: 'conversation_model', id: String(c.id), label: `conversation #${c.id} uses model ${c.model}` });
     }
   }
@@ -674,7 +543,7 @@ export async function deactivatePlugin(
   if (remove) assertNoEnabledDependents(ctx.plugins, pluginId);
   if (!state.enabled) {
     if (!remove) return;
-    await teardownPluginState(state, ctx, false);
+    await teardownPluginState(state, ctx);
     purgePluginEntries(pluginId, ctx);
     return ctx.emitPluginChanged(state);
   }
@@ -712,7 +581,7 @@ export async function deactivatePlugin(
 export async function disposePlugins(ctx: PluginLifecycleContext): Promise<void> {
   const { plugins, tracker } = ctx;
   const errors: Array<{ pluginId: string; error: JsonSafeErrorInfo }> = [];
-  for (const state of topoSortByDependencies([...plugins.values()], (s) => s.definition.id, (s) => s.dependencies).reverse()) {
+  for (const state of topoSortByDependencies([...plugins.values()]).reverse()) {
     state.phase = 'deactivating';
     try { await teardownPluginState(state, ctx); state.enabled = false; }
     catch (err) { errors.push({ pluginId: state.definition.id, error: toJsonSafeError(err) }); }
@@ -723,119 +592,4 @@ export async function disposePlugins(ctx: PluginLifecycleContext): Promise<void>
   }
   plugins.clear();
   if (errors.length > 0) throw new HelmxError('plugin_dispose_failed', `Failed to clean up some plugins during dispose: ${errors.map((e) => e.pluginId).join(', ')}`, 500, { errors });
-}
-
-function cloneDiagnosticValue(value: unknown, seen = new WeakSet<object>()): unknown {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
-  if (typeof value !== 'object') return String(value);
-  if (seen.has(value)) return '[Circular]';
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) return value.map((i) => (i === undefined ? null : cloneDiagnosticValue(i, seen)));
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) if (v !== undefined) out[k] = cloneDiagnosticValue(v, seen);
-    return out;
-  } finally { seen.delete(value); }
-}
-
-function projectPluginConfigFields(schema: JsonSchema | null): PluginManifestConfigField[] {
-  const fields: PluginManifestConfigField[] = [];
-  function visit(group: JsonSchema, prefix: string[]): void {
-    for (const [name, field] of Object.entries(pluginConfigProperties(group) ?? {}).sort(([a], [b]) => compareCodeUnit(a, b))) {
-      const path = [...prefix, name];
-      if (pluginConfigProperties(field)) {
-        visit(field, path);
-        continue;
-      }
-      const { title, description, secret, ...metadata } = pluginConfigMetadata(field) ?? {};
-      const label = title ?? field['title'] as string | undefined;
-      const copy = description ?? field['description'] as string | undefined;
-      const enumValues = field['enum'] ?? (field['items'] as JsonSchema | undefined)?.['enum'];
-      const required = (group['required'] as string[] | undefined)?.includes(name) ?? false;
-      fields.push({
-        key: path.map((part) => part.replaceAll('\\', '\\\\').replaceAll('.', '\\.')).join('.'), path,
-        type: field['type'] as string, secret: secret === true, required,
-        ...(Array.isArray(enumValues) ? { enum: jsonClone(enumValues) } : {}),
-        ...(typeof field['format'] === 'string' ? { format: field['format'] } : {}),
-        ...(label !== undefined ? { label: jsonClone(label) } : {}),
-        ...(copy !== undefined ? { description: jsonClone(copy) } : {}),
-        ...(secret !== true && field['default'] !== undefined ? { default: jsonClone(field['default']) } : {}),
-        ...(typeof field['minimum'] === 'number' ? { minimum: field['minimum'] } : {}),
-        ...(typeof field['maximum'] === 'number' ? { maximum: field['maximum'] } : {}),
-        ...(Object.keys(metadata).length > 0 ? { metadata: jsonClone(metadata) } : {}),
-      });
-    }
-  }
-  if (schema) visit(schema, []);
-  return fields;
-}
-
-export function buildPluginConfigCatalogEntry(state: PluginState, redactText?: (text: string) => string): PluginConfigCatalogEntry | undefined {
-  const fields = projectPluginConfigFields(state.configSchema);
-  if (fields.length === 0) return undefined;
-  const raw: PluginConfigCatalogEntry = {
-    pluginId: state.definition.id, pluginName: jsonClone(state.definition.name ?? state.definition.id),
-    ...(state.definition.icon ? { pluginIcon: state.definition.icon } : {}), enabled: state.enabled, fields,
-  };
-  return (redactText ? redactJsonValue(raw, redactText) : raw) as PluginConfigCatalogEntry;
-}
-
-export function buildPluginManifestProjection(options: {
-  state: PluginState; capabilityRegistry: CapabilityRegistry; uiRegistry: UiRegistry; docRegistry: PluginDocRegistry
-  redactText?: (text: string) => string; includeCurrentRegistrations?: boolean;
-}): PluginManifestProjection {
-  const { state, capabilityRegistry, uiRegistry, docRegistry, redactText } = options;
-  const pluginId = state.definition.id, failed = state.lastError !== undefined, active = isPluginStateActive(state);
-  const inc = options.includeCurrentRegistrations === true || active;
-  const hashes = active ? uiRegistry.getClientHashes(pluginId) : undefined;
-  const raw: PluginManifestProjection = {
-    id: pluginId, name: jsonClone(state.definition.name ?? pluginId),
-    ...(state.definition.description !== undefined ? { description: jsonClone(state.definition.description) } : {}),
-    ...(state.definition.icon ? { icon: state.definition.icon } : {}),
-    ...(state.definition.version !== undefined ? { version: state.definition.version } : {}),
-    enabled: state.enabled, status: failed ? 'failed' : active ? 'active' : 'disabled',
-    ...(failed && state.lastError ? { error: { code: state.lastError.code, message: state.lastError.message, stage: state.lastError.stage, ...(state.lastError.details !== undefined ? { details: cloneDiagnosticValue(state.lastError.details) as Record<string, unknown> } : {}) } } : {}),
-    dependencies: [...state.dependencies].sort(compareCodeUnit),
-    ...(state.humanChannel !== null ? { humanChannel: jsonClone(state.humanChannel) } : {}),
-    hooks: inc ? PLUGIN_HOOK_NAMES.filter((h) => state.hooks.has(h)) : [],
-    actions: inc ? capabilityRegistry.listActions([pluginId]).map(jsonClone).sort((a, b) => compareCodeUnit(a.id, b.id)) : [],
-    tools: inc ? capabilityRegistry.listTools([pluginId]).map((s) => jsonClone({
-      name: s.name, description: s.description, inputSchema: s.inputSchema, sourceKind: s.sourceKind,
-      ...pickDefinedFields(s, 'structuredOutputSchema', 'presentationMetaSchema', 'replay', 'scope', 'promptSnippet', 'promptGuidelines', 'qualifiedId'),
-    })).sort((a, b) => compareCodeUnit(a.name, b.name)) : [],
-    ui: inc ? uiRegistry.getUiByPlugin(pluginId).map((c) => { const spec = jsonClone(c.spec) as Record<string, unknown>; return { surface: c.surface, id: String(spec['id']), spec }; }).sort((a, b) => compareCodeUnit(a.surface, b.surface) || compareCodeUnit(a.id, b.id)) : [],
-    routes: inc ? capabilityRegistry.listRoutes([pluginId]).map((r) => ({ method: r.method as PluginManifestRouteMethod, path: r.path, public: r.public === true })).sort((a, b) => compareCodeUnit(a.path, b.path) || compareCodeUnit(a.method, b.method)) : [],
-    docs: inc ? docRegistry.listPublicDocDescriptors(pluginId) : [],
-    configFields: projectPluginConfigFields(state.configSchema),
-    providers: inc ? state.providers.map((e) => ({ id: e.provider.id, name: e.provider.name })).sort((a, b) => compareCodeUnit(a.id, b.id)) : [],
-    services: inc ? state.services.map((s) => s.id).sort(compareCodeUnit) : [],
-    clientModules: inc ? uiRegistry.getDeclaredClientModules(pluginId).map((m) => ({ module: m, ...(hashes?.[m] !== undefined ? { contentHash: hashes[m] } : {}) })).sort((a, b) => compareCodeUnit(a.module, b.module)) : [],
-  };
-  return (redactText ? redactJsonValue(raw, redactText) : raw) as PluginManifestProjection;
-}
-
-export function summaryWithManagedPackage(
-  state: PluginState, capabilityRegistry: CapabilityRegistry, uiRegistry: UiRegistry,
-  managedRecordOf?: (pluginId: string) => PluginPackageRecord | undefined, publicConfig?: Record<string, unknown>,
-): PluginSummary {
-  const failed = state.lastError !== undefined, active = isPluginStateActive(state);
-  const clientHashes = active ? uiRegistry.getClientHashes(state.definition.id) : undefined;
-  const base: PluginSummary = {
-    id: state.definition.id, name: state.definition.name ?? state.definition.id, description: state.definition.description,
-    ...(state.definition.icon ? { icon: state.definition.icon } : {}), version: state.definition.version,
-    ...(state.dependencies.length > 0 ? { dependencies: [...state.dependencies] } : {}),
-    ...(state.humanChannel !== null ? { humanChannel: jsonClone(state.humanChannel) } : {}),
-    enabled: state.enabled, status: failed ? 'failed' : active ? 'active' : 'disabled',
-    ...(failed ? { error: state.lastError } : {}),
-    hooks: active ? [...state.hooks] : [],
-    actions: active ? capabilityRegistry.getActionIds(state.definition.id) : [],
-    tools: active ? capabilityRegistry.getToolNames(state.definition.id) : [],
-    ...(clientHashes !== undefined ? { clientHashes } : {}),
-    ...(publicConfig !== undefined ? { publicConfig } : {}),
-  };
-  const record = managedRecordOf?.(base.id);
-  return record && !isBuiltinNamespace(base.id)
-    ? { ...base, managed: { source: record.source, installId: record.id, installedVersion: record.version, installedAt: record.updatedAt } }
-    : base;
 }

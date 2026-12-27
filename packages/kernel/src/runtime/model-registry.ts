@@ -23,7 +23,7 @@ import {
   type ProvidedCapability,
 } from '@helmx/protocol'
 import type { ModelDefaultsStore, ModelSource } from '../platform-ports.js'
-import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/plugin-lifecycle.js'
+import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/plugin-providers.js'
 import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
