@@ -65,16 +65,21 @@ export function workRowStatus(work: WorkView, worker: ConversationSummary | unde
   if (work.executionFailed) return { label: phaseStatus(work, t).label, signal: 'failed' }
   if (attention) return { label: attention.label, signal: attention.failed ? 'failed' : 'blocked' }
   if (work.requiresUser) return { label: phaseStatus(work, t).label, signal: 'blocked' }
-  if (worker?.status === 'error') return { label: t('Error', '出错'), signal: 'failed', progress: worker.lastError }
+  if (worker?.status === 'error') return { label: t('Error', '出错'), signal: 'failed' }
   if (worker?.status === 'blocked' || worker?.pendingAskCount) return { label: t('Waiting for input', '等待答复'), signal: 'blocked' }
-  if (worker?.status === 'working' && !worker.quiet) {
-    return { label: t('Working', '进行中'), signal: 'working', progress: worker.doing !== 'thinking...' ? worker.doing : undefined }
-  }
+  if (worker?.status === 'working' && !worker.quiet) return { label: t('Working', '进行中'), signal: 'working' }
   if (work.phase === 'active' && work.runIds?.length) return { label: phaseStatus(work, t).label, signal: 'working' }
   if (completionSeq) return { label: t('Unread completion', '未读完成'), signal: 'done' }
   return { label: phaseStatus(work, t).label }
 }
 
+// Active summaries may be the original requirement, and a blocked target's text may be live activity.
+export function workRowSummary(work: WorkView, attention: ReturnType<typeof useAttentionTarget>, peer: ConversationSummary, restricted?: boolean) {
+  if (attention) return attention.action?.askId || attention.failed ? attention.text : undefined
+  if (work.phase === 'blocked' || work.phase === 'uncertain') return work.summary
+  if (!work.reportId || (work.phase !== 'completed' && work.phase !== 'review')) return
+  if (restricted || peer.status !== 'working') return work.summary
+}
 
 type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]
 function priority({ change, live, branch: { work } }: AssignmentRow) {
