@@ -9,6 +9,7 @@ import {
   isNodeOfflineError,
   vaultActionParam,
   type NoteReadResult,
+  type NoteTabSession,
   type NotesVaultInfo,
 } from './models.ts'
 
@@ -29,10 +30,10 @@ export interface CachedVaultsSnapshot {
   readonly stale: boolean
 }
 
-interface DocumentSeed {
+// Transfer drafts to a replacement frame without carrying over its writer, timers or view identity.
+export interface DocumentSeed extends Partial<Pick<NoteTabSession, 'draftContent' | 'draftTitle' | 'titleError' | 'saveError' | 'saveConflict'>> {
   note: NoteReadResult
   editing?: boolean
-  draftContent?: string
   initialFocus?: 'title' | 'body' | null
   viewportSnapshot?: NoteViewportSnapshot | null
 }

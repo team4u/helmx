@@ -53,8 +53,12 @@ export const hasPendingTitleRename = (s: NoteTabSession | undefined): boolean =>
   return t !== '' && t !== s.note.title
 }
 
+// Undo can match the previous disk snapshot while a different version is still being written.
 export const isNoteSessionDirty = (s: NoteTabSession | undefined): boolean =>
-  isNoteContentDirty(s) || hasPendingTitleRename(s)
+  !!s && (s.saving || s.renamingTitle || isNoteContentDirty(s) || hasPendingTitleRename(s))
+
+export const hasNoteSaveFailure = (s: NoteTabSession): boolean =>
+  s.saveConflict || s.saveError !== undefined || s.titleError !== undefined
 
 // Default-safe DTO helpers
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)

@@ -637,8 +637,10 @@ describe('notes-client-interactions', () => {
   })
 
   test('Sidebar folder CRUD (create/rename/delete with 409 folder_not_empty non-.md guard) & file rename/move dialogs', async () => {
+    const refreshed = deferred<void>()
     const mem = createNotesMemoryActions({
-      onAction: (id, input, store) => {
+      onAction: async (id, input, store) => {
+        if (id === 'index' && mem.indexData.tree.some(n => n.path === 'archive')) await refreshed.promise
         if (id === 'create_folder') { const p = String(input['path'] ?? ''); mem.indexData.tree.push({ name: p, path: p, kind: 'dir', count: 0, children: [] }); return { path: p, created: true } }
         if (id === 'rename_folder') {
           const [oldP, newP] = [String(input['path'] ?? ''), String(input['newPath'] ?? '')]
@@ -668,6 +670,9 @@ describe('notes-client-interactions', () => {
       assert.ok((stageHost.textContent ?? '').includes('reserved') && harness.calls('create_folder').length === 0)
       await actType(folderInput, 'archive'); await actClick(buttonByText(stageHost, 'Create'))
       assert.deepEqual(harness.calls('create_folder')[0]?.input, { path: 'archive' })
+      await act(async () => refreshed.resolve())
+      await waitForCondition(() => !!sidebarSlot!.querySelector('button[title="archive"]'))
+      assert.ok(sidebarSlot!.querySelector('button[aria-label="Collapse folder archive"]'))
 
       await openDropdownMenu(sidebarSlot!.querySelector<HTMLButtonElement>('button[aria-label="Folder actions for topics"]')!)
       await clickMenuItemByText(stageHost, 'Rename / Move')
