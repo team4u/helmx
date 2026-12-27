@@ -541,7 +541,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
     withStack('helmx-acp-t17-18-', async ({ kernel, rootDir, dataDir, notifications, save, getTurns }) => {
       // T17
       const stateFile = join(rootDir, 't17-state.json')
-      await kernel.profiles.save({ id: 'acp-arch', name: 'ACP Architect', system: 'PROFILE_SYSTEM_RULE: Always answer concisely in strict TypeScript.' })
+      await kernel.profiles.save({ id: 'acp-arch', name: 'ACP Architect', resources: [{ id: 'spec', name: 'Shared spec', kind: 'file', path: '/private/spec.txt', nodeId: 'local' }], system: 'PROFILE_SYSTEM_RULE: Always answer concisely in strict TypeScript.' })
       await kernel.plugins.invokeAction('builtin:memory', 'set', { profileId: 'acp-arch', text: 'MEMORY_FACT_ALPHA: Never commit generated dist folders.', mode: 'replace' })
       await kernel.plugins.invokeAction('builtin:memory', 'set', { profileId: 'acp-arch', topic: 'deploy-checklist', description: 'Production deploy steps', text: 'Run pnpm verify before deploy.', mode: 'replace' })
       await save({ id: 'parity-acp', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_INTERLEAVED_TIMELINE: '1' } })
@@ -552,6 +552,10 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const p1 = String(readStateEvents(stateFile).find((e) => e['event'] === 'session/prompt')!['promptText'])
       for (const s of ['<helmx_session_context>', 'PROFILE_SYSTEM_RULE: Always answer concisely in strict TypeScript.', 'MEMORY_FACT_ALPHA: Never commit generated dist folders.', 'deploy-checklist']) assert.ok(p1.includes(s))
       for (const f of ['prompt.tools.', 'run_action', 'load_skill', 'update_memory', '<available_actions>']) assert.equal(p1.includes(f), false)
+      assert.match(p1, /<profile_resources id="acp-arch">/)
+      assert.match(p1, /Shared spec/)
+      assert.match(p1, /core:profiles\.read_resource/)
+      assert.doesNotMatch(p1, /private\/spec\.txt/)
       const ctxMatch = p1.match(/<helmx_session_context>[\s\S]*?<\/helmx_session_context>/)
       assert.ok(ctxMatch !== null && Buffer.byteLength(ctxMatch[0], 'utf8') <= 8 * 1024)
 
@@ -576,6 +580,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await playTurn(kernel, conv.id, 'third turn after skill change', 3)
       const pAfterT3 = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
       assert.notEqual(pAfterT3[2]!['sessionId'], pAfterT3[1]!['sessionId'])
+      assert.doesNotMatch(String(pAfterT3[2]!['promptText']), /profile_resources|Shared spec/)
       assert.ok(String(pAfterT3[2]!['promptText']).includes('<conversation_history_handoff>') && String(pAfterT3[2]!['promptText']).includes('[Executed: bash(git status --short), read(src/app.ts)]'))
       assert.ok(notifications.slice(notifBefore).some((n) => n.level === 'info' && localizedBodyText(n.body).includes('MCP')))
 

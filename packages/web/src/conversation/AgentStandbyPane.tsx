@@ -7,7 +7,7 @@ import {
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
   isCoarseTouchViewport,
 } from '@helmx/ui'
-import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
+import { ComposerCommandContext, PluginClientContext, nodeIssue, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
@@ -19,6 +19,7 @@ import {
   useHelmxSelector,
   useLoadError,
   useModelDefaults,
+  useNodes,
   usePlugins,
   useProfilesSlice,
   useStoreActions,
@@ -163,9 +164,13 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     [groupedUi.commands, anchoredConversation, standbyScopeTarget, commands.commandRegistry, commands.commandRegistryVersion],
   )
 
-  const envError = standbyEnvError(draft, t)
+  const nodes = useNodes()
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
   const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
+  // An embedded draft can switch profiles, models and directories after its source was verified.
+  const checkNode = purpose && !action?.fixedConfiguration && !action?.inheritedEnvironment && !draft.conversationId && defaultEnv.nodeId !== 'local'
+  const offline = checkNode ? nodeIssue(nodes, defaultEnv.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
+  const envError = standbyEnvError(draft, t) ?? offline ?? null
   const hasUsableModel = useMemo(
     () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
     [hostModels],
@@ -175,8 +180,8 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     : 'ready'
   const baselineModel = resolveStandbyEffectiveModel(undefined, profile?.model, modelDefaults.defaultModel)
   const modelPreflight = useMemo(
-    () => ({ known: assetsLoaded && hostModels !== undefined, ...(baselineModel !== undefined ? { baselineModel } : {}) }),
-    [assetsLoaded, hostModels, baselineModel],
+    () => ({ known: !action?.fixedConfiguration && assetsLoaded && hostModels !== undefined, ...(baselineModel !== undefined ? { baselineModel } : {}) }),
+    [action?.fixedConfiguration, assetsLoaded, hostModels, baselineModel],
   )
 
   useEffect(() => {
@@ -274,7 +279,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
             <HelmxIcon name="lock" size={20} />
             <span>{t('composer.standby.notHumanSelectable')}</span>
           </div>
-        ) : (
+        ) : !action?.fixedConfiguration && (
           <>
             {!embedded && (
               <div className="agent-standby-hero">
@@ -298,7 +303,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
                 onFallbackFocusComposer={focus}
                 editorFocused={topicSlot ? editorFocused : undefined}
               />
-              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
+              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} resources={profile.resources} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
             </div>
             {envError && <div className="agent-standby-env-error" role="alert">{envError}</div>}
             {modelReadiness !== 'ready' ? (

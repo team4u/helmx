@@ -2,7 +2,10 @@
  * Core kernel actions (`core:*`) and the shared command tables behind both `core:*` actions
  * and `@helmx/hub-http` JSON routes.
  */
+import { readResourcePage, type ResourceReader } from '@helmx/env-io'
 import {
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
+  type PluginContextResolver,
   omitUndefined,
   ASK_CORE_OPERATIONS,
   CONVERSATION_CORE_OPERATIONS,
@@ -198,8 +201,10 @@ export function createPreferenceCommands(deps: PreferenceCommandsDeps): CoreOper
 }
 
 export type ProfileCommandsDeps = {
-  readonly profiles: Pick<ProfileCatalogPort, 'list' | 'getEnriched' | 'createProfile' | 'patchProfile' | 'replaceProfile' | 'deleteProfile'>
-  readonly conversations: Pick<ConversationService, 'listConversations' | 'alignProfileConversations'>
+  readonly profiles: Pick<ProfileCatalogPort, 'list' | 'get' | 'getEnriched' | 'createProfile' | 'patchProfile' | 'replaceProfile' | 'deleteProfile'>
+  readonly conversations: Pick<ConversationService, 'listConversations' | 'getConversation' | 'alignProfileConversations'>
+  readonly nodes: Pick<NodeCommandsDeps['nodes'], 'envFabric'>
+  readonly stash: Pick<CoreActionsRuntimeHost['stash'], 'redact'>
   readonly models: Pick<ModelRegistry, 'assertModelEnabled'>
 }
 
@@ -209,11 +214,26 @@ const profileHooks = (deps: ProfileCommandsDeps): ProfileMutationHooks => ({
   isProfileInUse: (profileId) => deps.conversations.listConversations().some((c) => c.profileId === profileId),
 })
 
-export function createProfileCommands(deps: ProfileCommandsDeps): CoreOperationCommands<typeof PROFILE_CORE_OPERATIONS> {
+export function createProfileCommands(deps: ProfileCommandsDeps, plugins: Pick<PluginHost, 'consumeCapability'>): CoreOperationCommands<typeof PROFILE_CORE_OPERATIONS> {
   const hooks = profileHooks(deps)
+  const reader: ResourceReader = {
+    getConversation: id => deps.conversations.getConversation(id),
+    getProfile: id => deps.profiles.get(id),
+    isOnline: id => deps.nodes.envFabric.isOnline(id),
+    scopedFs: target => deps.nodes.envFabric.scopedFs(target),
+    resolver: provider => plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === provider)?.impl,
+    redact: text => deps.stash.redact(text),
+  }
   return {
     'profiles.list': () => deps.profiles.list(),
     'profiles.get': (input) => deps.profiles.getEnriched(input.id),
+    'profiles.read_resource': async (input, caller) => {
+      const profile = await reader.getProfile(input.id)
+      if (!profile) throw new HelmxError('not_found', `Profile '${input.id}' does not exist`, 404)
+      const resource = profile.resources?.find(r => r.id === input.resourceId)
+      if (!resource) throw new HelmxError('not_found', `Resource '${input.resourceId}' does not exist on Profile '${input.id}'`, 404)
+      return readResourcePage(reader, resource, input, caller)
+    },
     'profiles.create': (input) => deps.profiles.createProfile(normalizeProfileBody(input), hooks),
     'profiles.update': (input) => deps.profiles.patchProfile(input.id, { ...input }, normalizeProfileBody(input), hooks),
     'profiles.delete': async (input) => {
@@ -311,7 +331,7 @@ type CoreCommandsOptions =
 /** Keep the action manifest order and the set of handlers shared with the transport in one place. */
 export function createCoreCommands(
   deps: CommandDeps,
-  plugins: PluginCommandsHost,
+  plugins: PluginCommandsHost & Pick<PluginHost, 'consumeCapability'>,
   { registrar, redact }: CoreCommandsOptions,
 ): CoreOperationCommands<typeof CORE_OPERATIONS> {
   function bind<Ops extends readonly CoreOperationSpec[]>(operations: Ops, commands: CoreOperationCommands<Ops>) {
@@ -321,7 +341,7 @@ export function createCoreCommands(
   const pluginDeps = { plugins, get pluginManagement() { return deps.pluginManagement } }
   return {
     ...bind(CONVERSATION_CORE_OPERATIONS, createConversationCommands(deps)),
-    ...bind(PROFILE_CORE_OPERATIONS, createProfileCommands(deps)),
+    ...bind(PROFILE_CORE_OPERATIONS, createProfileCommands(deps, plugins)),
     ...bind(MODEL_CORE_OPERATIONS, createModelCommands(deps, registrar ? redact : undefined)),
     ...bind(NODE_CORE_OPERATIONS, createNodeCommands(deps)),
     ...bind(PLUGIN_CORE_OPERATIONS, createPluginCommands(pluginDeps, { doctorAllowsTarget: !!registrar, redact })),

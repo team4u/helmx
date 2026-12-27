@@ -371,7 +371,7 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
     assert.deepEqual([uiSpec('builtin:notes', 'screen')?.id, uiSpec('builtin:notes', 'composer.completer')?.id, notes.ui.filter((u) => u.surface === 'sidebar.item').length], ['library', 'note-references', 2])
     assert.deepEqual(notes.ui.filter((u) => u.surface === 'plugin.slot').map((u) => [u.spec.id, u.spec.target]), [
       ['notes-capture-menu-item', 'builtin:composer/menu'], ['notes-picker', 'builtin:notes/picker'],
-      ['notes-preview-save-button', 'builtin:preview/toolbar'], ['notes-reference-preview', 'builtin:preview/reference'],
+      ['notes-preview-save-button', 'builtin:preview/toolbar'], ['notes-profile-picker', 'builtin:profile/resource-picker'], ['notes-reference-preview', 'builtin:preview/reference'],
     ])
     assert.deepEqual(notes.ui.filter((u) => u.surface === 'commandPalette').map((u) => u.spec.id), ['ask-ai-note', 'capture-conversation', 'create-note', 'edit-note', 'new-note', 'note-history', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'])
     const capCmd = uiSpec('builtin:notes', 'commandPalette', 'capture-conversation')

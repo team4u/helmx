@@ -2,7 +2,9 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
-import { beforeAll, beforeEach, test } from 'vitest'
+import { afterEach, beforeAll, beforeEach, test } from 'vitest'
+import { getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -14,6 +16,7 @@ beforeAll(async () => {
   Row = (await loadCollaborationClient('discussion.tsx')).DiscussionRow as typeof Row
 })
 beforeEach(() => resetHappyDom())
+afterEach(() => resetStandbyHarness())
 const topic = { title: 'Release', draft: 'Which platforms should we support?' }
 const described = { ...topic, description: 'Decide which devices to support.' }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
@@ -40,7 +43,12 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
   const state = { response: mode !== 'scoped' ? { scope: null, profileId: 'author', reference: { ...reference, id: '1' } }
     : { ...binding, profileId: 'design', cwd: '/app', nodeId: 'local', reference }, blocked: false, delay: undefined as Promise<void> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN',
-    plugins: [makePluginSummary({ id: scope.pluginId, enabled: mode !== 'disabled' })],
+    plugins: [makePluginSummary({ id: scope.pluginId, enabled: mode !== 'disabled' }), makePluginSummary({ id: pluginId, enabled: true })],
+    profiles: [{ id: 'design', name: 'Design' }, { id: 'author', name: 'Author' }],
+    models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }], modelDefaults: { defaultModel: 'test/model' },
+    uiContributions: [{ pluginId: scope.pluginId, surface: 'sidebar.item', spec: { id: 'groups', label: 'Teams', target: 'screen:builtin:groups/teams',
+      conversationGroups: { doc: provider.doc, label: 'Team', groupParam: 'team' } } }],
+    pluginDocs: { [`${scope.pluginId}/groups`]: directory },
     conversations: [makeConversation(1, { title: 'Planning', profileId: 'author' }), makeConversation(2, { title: 'Release targets' })],
     onAction: async (_, action, input) => {
       if (action === 'discussion_source') {
@@ -366,7 +374,7 @@ const projectProps = { ...props, input: projectInput, inputEntryId: 41,
   presentationMeta: { ...projectInput, scope: null } }
 const namedInput = { ...suggestion, suggestions: [{ ...projectTopic, targetConversationId: 2 }] }
 const namedProps = { ...projectProps, input: namedInput, presentationMeta: { ...namedInput, scope: null } }
-const projectButton = '到项目中继续讨论'
+const projectButton = '单独讨论'
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 
 test('a project card defaults to a new topic, verifies the selected peer and keeps background edits local when continuing', async () => {
@@ -376,51 +384,79 @@ test('a project card defaults to a new topic, verifies the selected peer and kee
     assert.match(container.textContent!, /Release.*Alpha/)
     assert.doesNotMatch(container.textContent!, /Which platforms/)
     await actClick(buttonByText(container, projectButton))
-    assert.match(dialog().textContent!, /新话题/)
-    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
-    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Release targets #2')))
+    assert.match(dialog().textContent!, /新建会话/)
     assert.equal(dialog().querySelector('textarea')?.value, topic.draft)
     await actType(dialog().querySelector('textarea')!, 'Private edits')
-    assert.match(dialog().textContent!, /保留已有草稿/)
-    assert.deepEqual([h.logs.actions, h.logs.screens, h.opens], [[], [], []])
+    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
+    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Release targets #2')))
+    assert.match(dialog().textContent!, /Private edits.*保留已有草稿/)
+    assert.deepEqual([h.logs.screens, h.opens, h.logs.submissions], [[], [], []])
     await actClick(buttonByText(dialog(), '打开会话'))
-    assert.deepEqual(h.logs.actions, [{ pluginId, actionId: 'discussion_source', input: {
+    assert.deepEqual(h.logs.actions.at(-1), { pluginId, actionId: 'discussion_source', input: {
       conversationId: 1, expectedScope: null, sourceEntryId: 41, sourceCallId: 't1', targetScope: scope, targetConversationId: 2,
-    } }])
+    } })
+    assert.equal(JSON.stringify(h.logs.actions).includes('Private edits'), false)
     assert.deepEqual([h.logs.splitScreens, h.opens, h.logs.submissions], [['conversation:2'], [], []])
   })
 })
 
-test('a project draft preserves a busy composer and offers a copy, then opens only the edited text and verified reference', async () => {
+test('project suggestion uses the full embedded draft once, keeping a busy standby draft and sending only on explicit submit', async () => {
+  installStandbyFetch()
   const h = fixture(false, 'standalone')
-  await h.revise({ groups: [projectGroup], byConversation: { 2: scope.id } })
-  let busy = true
-  h.port.openAgentStandby = (profileId, options) => { h.opens.push({ profileId, options }); return !busy }
+  const key = standbyDraftKey({ panel: 'primary', profileId: 'design', nodeId: 'local', cwd: '/app', draftScope: scope })
+  const before = updateStandbyDraft(key, { text: 'Unsent', sending: true })
+  h.port.conversationPane = ({ conversationId }) => <div>Accepted #{conversationId}</div>
   await h.withMount(<Row {...projectProps} />, async ({ container }) => {
     await actClick(buttonByText(container, projectButton))
+    assert.ok(dialog().querySelector('.agent-standby-embedded textarea'))
+    assert.ok(!dialog().classList.contains('helmx-mobile-sheet'))
+    assert.equal(standbyDirtyDraftKeys().length, 2)
     await actType(dialog().querySelector('textarea')!, 'Edited text')
-    await actClick(buttonByText(dialog(), '打开草稿'))
-    assert.match(dialog().textContent!, /已保留原草稿/)
-    assert.ok(buttonByText(dialog(), '复制背景'))
-    assert.equal(dialog().querySelector('textarea')!.value, 'Edited text')
-    busy = false
-    await actClick(buttonByText(dialog(), '打开草稿'))
-    assert.deepEqual(h.opens, Array(2).fill({ profileId: 'design', options: { onlyIfEmpty: true, nodeId: 'local', cwd: '/app', draftScope: scope,
-      appendText: 'Edited text', references: [projectReference] } }))
-    assert.deepEqual([h.logs.screens, h.logs.submissions], [[], []])
-    assert.equal(JSON.stringify(h.logs.actions).includes('Edited text'), false)
+    assert.deepEqual([standbyState.createCalls, standbyState.submitCalls, h.opens], [[], [], []])
+    await actClick(dialog().querySelector('.btn-send'))
+    assert.deepEqual(standbyState.createCalls, [{ profileId: 'design', nodeId: 'local', cwd: '/app' }])
+    assert.equal(standbyState.submitCalls[0]?.body.text, 'Edited text')
+    assert.deepEqual(standbyState.submitCalls[0]?.body.references, [projectReference])
+    assert.deepEqual(standbyState.submitCalls[0]?.body.meta, { [scope.pluginId]: { scopeId: scope.id } })
+    assert.equal(getStandbyDraft(key), before)
+    assert.match(dialog().textContent!, /Accepted #9/)
+  })
+})
+
+test.each(['move', 'disable'])('a project proposal keeps unsent edits and local files across a directory %s', async change => {
+  const h = fixture(false, 'standalone')
+  await h.withMount(<Row {...projectProps} />, async ({ container }) => {
+    await actClick(buttonByText(container, projectButton))
+    await actType(dialog().querySelector('textarea')!, 'Edited before membership change')
+    const key = standbyDirtyDraftKeys()[0]!
+    const file = new File(['private'], 'local.txt')
+    act(() => { updateStandbyDraft(key, { localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }) })
+    if (change === 'move') await h.move(1)
+    else {
+      const get = h.port.getPluginDocValue
+      h.port.getPluginDocValue = key => key === `${pluginId}/scope-directory` ? null : get(key)
+      await h.revise({})
+    }
+    const editor = dialog().querySelector('textarea')!
+    assert.equal(editor.value, 'Edited before membership change')
+    assert.ok(editor.closest('[inert]'))
+    assert.equal(getStandbyDraft(key).localFiles[0]?.file, file)
+    assert.ok(dialog().querySelector('[aria-label="复制草稿"]'))
+    assert.deepEqual([h.logs.screens, h.opens, h.logs.submissions], [[], [], []])
+    await actClick(dialog().querySelector('[aria-label="关闭"],[aria-label="Close"]'))
+    assert.equal(standbyDirtyDraftKeys().length, 0)
   })
 })
 
 test.each(['member', 'source', 'archive', 'deleted'])('a delayed project check cannot follow a changed %s', async change => {
   const h = fixture(false, 'standalone')
   const done = deferred<void>()
-  h.state.delay = done.promise
   await h.revise({ groups: [projectGroup], byConversation: { 2: scope.id } })
   await h.withMount(<Row {...namedProps} />, async ({ container }) => {
     await actClick(buttonByText(container, projectButton))
+    h.state.delay = done.promise
     await actClick(buttonByText(dialog(), '打开会话'))
-    assert.equal(h.logs.actions.length, 1)
+    assert.equal(h.logs.actions.length, 2)
     if (change === 'member') await h.move(2)
     if (change === 'source') await h.move(1)
     if (change === 'archive') await h.revise({ groups: [{ ...projectGroup, archived: true }] })
@@ -437,7 +473,7 @@ test('an explicitly named conversation stays pinned and replay rejects substitut
   const row = namedProps
   await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
     await rerender(<Row {...row} input={{ ...input, suggestions: [{ ...input.suggestions[0], targetScope: { ...scope, id: 'beta' } }] }} />)
-    assert.doesNotMatch(container.textContent!, /到项目中继续讨论/)
+    assert.doesNotMatch(container.textContent!, /单独讨论/)
     await rerender(<Row {...row} />)
     await actClick(buttonByText(container, projectButton))
     await actClick(buttonByText(dialog(), '打开会话'))

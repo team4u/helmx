@@ -3,7 +3,7 @@ import type { DraftScope, ToolViewProps } from '@helmx/protocol/browser'
 import { isPosInt, formatErrorMessage, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { ActionCard, Button, HelmxIcon, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
-import { ProjectDiscussion } from './project-discussion.tsx'
+import { DiscussionDialog } from './project-discussion.tsx'
 import type { Directory } from './topic-model.ts'
 import { sameScope, useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
 import './discussion.css'
@@ -57,28 +57,47 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
   return { ...proposal, scope }
 }
 
-type RowProps = { entryId?: number; callId: string; proposal: DiscussionProposal; detail: ToolViewProps['detail'] }
+type RowProps = { discuss: (topic: Topic) => void; entryId?: number; callId: string; proposal: DiscussionProposal; detail: ToolViewProps['detail'] }
 
 export function DiscussionRow(props: ToolViewProps) {
   const { callId, detail, status, isError, inputEntryId: entryId } = props
   const t = useText()
-  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
   const label = t('Discussion suggestions', '讨论建议')
   if (isError || status === 'error') return <TimelineRow title={label} detail={detail} icon="x" error errorLabel={t('Suggestion failed', '建议生成失败')} />
   if (status === 'running') return <TimelineRow title={label} detail={detail} icon="loader" spinning />
   const proposal = readProposal(props)
+  if (!proposal) return <TimelineRow title={label} detail={detail} icon="message-square" summary={t('Unavailable here', '当前会话不可用')} />
+  return <ProposalRow key={callId} entryId={entryId} callId={callId} proposal={proposal} detail={detail} />
+}
+
+// Membership checks may replace the row. The open editor owns unsent text and local files until explicitly closed.
+function ProposalRow(props: Omit<RowProps, 'discuss'>) {
+  const [choice, select] = useState<Topic>()
+  const { proposal, entryId, callId } = props
+  return <>
+    <SuggestionRow {...props} discuss={select} />
+    {choice?.targetScope && <DiscussionDialog conversationId={proposal.conversationId} entryId={entryId} callId={callId}
+      expectedScope={proposal.scope} text={choice.draft} targetScope={choice.targetScope} targetConversationId={choice.targetConversationId}
+      close={() => select(undefined)} />}
+  </>
+}
+
+function SuggestionRow(props: RowProps) {
+  const { proposal, detail } = props
+  const t = useText()
+  const label = t('Discussion suggestions', '讨论建议')
+  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
   if (binding.status !== 'ready') return <TimelineRow title={label} detail={detail} icon="message-square" summary={binding.error ?? t('Checking membership…', '正在核对归属…')}
     actions={binding.error && <TimelineRowAction><Button variant="inline" size="xs" onClick={binding.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
   const directory = binding.data
-  if (proposal && directory && (!proposal.scope || proposal.scope.pluginId === directory.pluginId)) {
-    return <DirectoryRow key={callId} entryId={entryId} callId={callId} proposal={proposal} detail={detail} directory={directory} />
-  }
-  if (proposal?.scope === null) return <DiscussionActions key={callId} entryId={entryId} callId={callId} proposal={proposal} detail={detail} />
+  if (directory && (!proposal.scope || proposal.scope.pluginId === directory.pluginId)) return <DirectoryRow {...props} directory={directory} />
+  if (!proposal.scope) return <DiscussionActions {...props} />
   return <TimelineRow title={label} detail={detail} icon="message-square" summary={t('Unavailable here', '当前会话不可用')} />
 }
 
-function DirectoryRow({ entryId, callId, proposal, detail, directory }: RowProps & { directory: ScopeDirectory }) {
+function DirectoryRow({ directory, ...props }: RowProps & { directory: ScopeDirectory }) {
   const t = useText()
+  const { proposal, detail } = props
   const { data, error, retry, status } = usePluginDocState<Directory>(directory.doc, directory.pluginId)
   const { conversationId, scope } = proposal
   const group = data?.groups.find(g => g.id === scope?.id)
@@ -88,10 +107,10 @@ function DirectoryRow({ entryId, callId, proposal, detail, directory }: RowProps
   if (problem) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={detail} summary={problem} actions={error && <TimelineRowAction>
     <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button>
   </TimelineRowAction>} />
-  return <DiscussionActions entryId={entryId} callId={callId} proposal={proposal} detail={detail} group={group} directory={data} binding={directory} />
+  return <DiscussionActions {...props} group={group} directory={data} binding={directory} />
 }
 
-function DiscussionActions({ entryId, callId, proposal, detail, group, directory, binding }: RowProps & { group?: Directory['groups'][number]; directory?: Directory; binding?: ScopeDirectory }) {
+function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, directory, binding }: RowProps & { group?: Directory['groups'][number]; directory?: Directory; binding?: ScopeDirectory }) {
   const members = directory?.byConversation
   const t = useText()
   const ctx = usePluginContext()
@@ -101,7 +120,6 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, directory
   const source = usePeerSummary(conversationId)
   const check = useEnvironmentCheck()
   const profileId = group?.profileId ?? source?.profileId
-  const [choice, selectProject] = useState<DiscussionProposal['suggestions'][number]>()
   const selected = useRef<Topic | undefined>(undefined)
   // One action serializes choices across the group. Its callback sees current membership and node availability.
   const action = usePluginAction<DiscussionDestination>({ notifyError: true, onSuccess: result => {
@@ -139,12 +157,9 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, directory
   const [pendingIndex, pendingMode] = action.pendingKey?.split('/') ?? []
   return <div className="collaboration-discussion" data-multiple={multiple || undefined} role="group" aria-label={label}>
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
-    {choice?.targetScope && binding && <ProjectDiscussion binding={binding} conversationId={conversationId} entryId={entryId} callId={callId}
-      expectedScope={scope} text={choice.draft} targetScope={choice.targetScope} targetConversationId={choice.targetConversationId}
-      close={() => selectProject(undefined)} />}
     {suggestions.map((item, index) => <TopicRow key={index} item={item} multiple={multiple} showTarget={!!members} detail={multiple ? undefined : detail}
       project={binding && binding.pluginId === item.targetScope?.pluginId ? directory?.groups.find(g => g.id === item.targetScope?.id && !g.archived)?.label : undefined}
-      discuss={() => selectProject(item)}
+      discuss={() => discuss(item)}
       canResume={!item.targetScope && item.targetConversationId !== undefined && members?.[item.targetConversationId] === scope?.id}
       pending={action.pending} pendingKey={pendingIndex === String(index) ? pendingMode : undefined}
       open={resume => {
@@ -174,7 +189,7 @@ function TopicRow({ item, project, discuss, multiple, detail, showTarget, canRes
       {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
     </>}
     actions={item.targetScope ? <Button size="xs" variant="inline" aria-haspopup="dialog" disabled={pending || !project} onClick={discuss}>
-      {t('Continue in a project', '到项目中继续讨论')}<HelmxIcon name="arrow-right" size={13} />
+      {t('Discuss separately', '单独讨论')}<HelmxIcon name="arrow-right" size={13} />
     </Button> : <>
       <Button size="xs" variant={canResume ? 'ghost' : 'inline'} disabled={pending} pending={pendingKey === 'new'} onClick={() => open(false)}>
         <span>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</span>

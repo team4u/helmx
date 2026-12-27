@@ -256,7 +256,10 @@ test('provider declarations protect direct tools, action aliases, discovery and 
         handler() { executed.push('schedule'); return {} } })
     },
   })
-  const parent = await conversations.createConversation({ title: 'Tool policy parent' })
+  await plugins.invokeAction('core:profiles', 'create', { id: 'btw-reader', resources: Array.from({ length: 13 }, (_, i) => ({
+    id: `file-${i + 1}`, name: `File ${i + 1}`, kind: 'file', nodeId: 'local', path: join(env.dataDir, 'sample-note.txt'),
+  })) })
+  const parent = await conversations.createConversation({ title: 'Tool policy parent', profileId: 'btw-reader' })
   let prompt = ''
   faux.setResponses([
     fauxAssistantMessage('Ready.'),
@@ -284,6 +287,9 @@ test('provider declarations protect direct tools, action aliases, discovery and 
     assert.ok(!receipt().toolNames.includes(name), name)
   }
   assert.doesNotMatch(prompt, /Forbidden dispatch guideline|test:btw-policy.schedule|<available_profiles>|collaboration.guidance|prompt.tools.ask_user|update_steps/)
+  assert.match(prompt, /file-13/)
+  assert.match(prompt, /core:profiles\.read_resource/)
+  assert.doesNotMatch(prompt, /core:profiles\.get/)
   assert.deepEqual(executed, ['inspect'])
   const results = (await conversations.getConversationDetail(conversationId, { limit: 100 })).entries.filter(e => e.kind === 'pi.tool-result')
   assert.equal(results.length, 6)

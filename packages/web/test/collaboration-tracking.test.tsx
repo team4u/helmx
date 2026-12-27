@@ -8,14 +8,14 @@ import { PluginSlot } from '@helmx/plugin-client'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { actClick, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 
 ensureHappyDom()
 const module = 'tracking.tsx'
-const conversations = [makeConversation(1, { status: 'working' }), makeConversation(2)]
+const conversations = [makeConversation(1, { status: 'working' }), makeConversation(2, { profileId: 'author' })]
 let client: Record<string, unknown>
 beforeAll(async () => {
   client = await loadCollaborationClient(module)
@@ -26,6 +26,7 @@ function setup() {
   const calls: unknown[] = []
   const { listeners, update, actions } = trackingSession()
   const store = makeTestStore({
+    profiles: [{id: 'author'}], profilesLoaded: true, assetsLoaded: true,
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
     plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: { [`${pluginId}/revision`]: { revision: 1 } },
     uiContributions: [
@@ -36,6 +37,7 @@ function setup() {
       invokePluginAction: async (plugin, action, input, id) => {
         assert.equal(plugin, pluginId)
         calls.push([action, input, id])
+        if (action === 'discussion_source') return { conversationId: id, profileId: 'author', scope: null, reference: { provider: pluginId, id: '2', label: 'Two', target: 'conversation:2' } }
         if (action === 'work') return { total: 0, items: [], unavailable: [] }
         return input
       },
@@ -132,7 +134,7 @@ test('embedded tracking controls save only after successful writes and clear eit
   })
 })
 
-test('the ordinary conversation menu opens a blank project background and drops the action when the directory disappears', async () => {
+test('the conversation menu opens a blank discussion without projects and reacts to directory availability', async () => {
   const h = setup()
   const key = `${pluginId}/scope-directory`
   const setBinding = (value: unknown) => act(async () => h.store.updateLive(live => ({ ...live, pluginDocs: {
@@ -141,17 +143,16 @@ test('the ordinary conversation menu opens a blank project background and drops 
   await setBinding(null)
   await withStoreRoot(h.store, <ConversationPane conversationId={2}/>, async ({ host }) => {
     await openMenu(host)
-    assert.ok(!menuItem('Continue in a project'))
-    await setBinding({ pluginId: 'test:groups', doc: 'groups' })
-    await clickMenuItem(menuItem('Continue in a project'))
+    await clickMenuItem(menuItem('Discuss separately'))
     const dialog = mustQuery(document.body, '[role="dialog"]')
     assert.equal(mustQuery<HTMLTextAreaElement>(dialog, 'textarea').value, '')
-    assert.ok(buttonByText(dialog, 'Open draft').disabled)
+    assert.equal(dialog.querySelectorAll('[role="combobox"]').length, 1)
+    await setBinding({ pluginId: 'test:groups', doc: 'groups' })
+    assert.match(dialog.textContent!, /Independent/)
     await setBinding(null)
+    assert.ok(!dialog.querySelector('[aria-label="Location"]'))
+    assert.deepEqual(h.calls, [['discussion_source', { conversationId: 2, expectedScope: null }, 2]])
+    await h.disable()
     assert.ok(!document.querySelector('[role="dialog"]'))
-    await flushMacrotask(0) // Let Radix restore focus before reopening the menu.
-    await openMenu(host)
-    assert.ok(!menuItem('Continue in a project'))
-    assert.deepEqual(h.calls, [])
   })
 })

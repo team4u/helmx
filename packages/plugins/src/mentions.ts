@@ -28,7 +28,7 @@ import {
   describeProfile,
   isCollaborationCandidate,
   renderProfileCatalogSection,
-  type ProfileCatalogEntry,
+  type ProfileCatalogEntry, type RoleDispatchTool,
 } from './mentions/catalog.js'
 import {
   PROFILE_REF_PREFIX,
@@ -55,21 +55,21 @@ export * from './mentions/artifacts.js'
 export * from './mentions/profiles.js'
 export {
   PROFILE_SUMMARY_MAX_CODEPOINTS, describeHint, describePosition, extractSystemSummary, isCollaborationCandidate,
-  renderProfileCatalogSection, toCatalogEntry, truncateCodePoints, type ProfileCatalogEntry,
+  renderProfileCatalogSection, toCatalogEntry, truncateCodePoints, type ProfileCatalogEntry, type RoleDispatchTool,
 } from './mentions/catalog.js'
 export * from './mentions/workspace-files.js'
 
 function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
   const { profiles } = ctx.host
-  const collectProvidedDispatchTools = (activePluginIds?: ReadonlySet<string>): string[] => {
-    const names = new Set<string>()
+  const collectProvidedDispatchTools = (activePluginIds?: ReadonlySet<string>): RoleDispatchTool[] => {
+    const tools = new Map<string, RoleDispatchTool>()
     for (const entry of ctx.consume<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)) {
       if (activePluginIds && !activePluginIds.has(entry.pluginId)) continue
       for (const name of entry.impl?.toolNames ?? []) {
-        if (typeof name === 'string' && name.length > 0) names.add(name)
+        if (typeof name === 'string' && name.length > 0) tools.set(name, { name, target: entry.impl.roleTargets?.[name] })
       }
     }
-    return [...names]
+    return [...tools.values()]
   }
   return {
     async computeCatalog(currentProfileId: string): Promise<ProfileCatalogEntry[]> {
@@ -83,8 +83,8 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
       )
     },
     collectProvidedDispatchTools,
-    dispatchToolNames: (tools: readonly { name: string }[]): string[] =>
-      collectProvidedDispatchTools().filter((name) => tools.some((t) => t.name === name)),
+    dispatchTools: (tools: readonly { name: string }[]) =>
+      collectProvidedDispatchTools().filter(({ name }) => tools.some((t) => t.name === name)),
   }
 }
 
@@ -141,13 +141,13 @@ export function createMentionsPlugin(): PluginDefinition {
           withoutMentions.length !== turn.sections.length
             ? ({ action: 'transform', value: { ...turn, sections: withoutMentions } } as const)
             : ({ action: 'continue' } as const)
-        const tools = helpers.dispatchToolNames(turn.tools)
+        const tools = helpers.dispatchTools(turn.tools)
         if (tools.length === 0) return fallback()
         const entries = await helpers.computeCatalog(turn.conversation.profileId)
         if (entries.length === 0) return fallback()
         return {
           action: 'transform',
-          value: { ...turn, sections: [...withoutMentions, { id: MENTIONS_CATALOG_SECTION_ID, text: renderProfileCatalogSection(entries, { dispatchToolNames: tools }) }] },
+          value: { ...turn, sections: [...withoutMentions, { id: MENTIONS_CATALOG_SECTION_ID, text: renderProfileCatalogSection(entries, tools) }] },
         }
       }, { priority: CATALOG_HOOK_PRIORITY })
 
@@ -294,7 +294,7 @@ export function createMentionsPlugin(): PluginDefinition {
                 getProfile: (id) => profiles.get(id),
                 getProfileSystem: (id) => profiles.getSystem(id),
                 listPlugins: () => ctx.host.listPlugins(),
-                collectDispatchToolNames: helpers.collectProvidedDispatchTools,
+                collectDispatchTools: helpers.collectProvidedDispatchTools,
                 redact,
               },
             })

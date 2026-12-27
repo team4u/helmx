@@ -30,7 +30,7 @@ import {
   type JsonSafeValue,
   type JsonSchema,
   type LocalizedText,
-  type ToolNamesCapability,
+  type DispatchToolsCapability, type ToolNamesCapability,
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
 import type {
@@ -503,6 +503,10 @@ export interface AcquireWorktreeResult {
  * - builtin:mentions 以存活派工工具解锁 `<available_profiles>`。
  */
 export { DISPATCH_TOOLS_CAPABILITY_ID }
+
+export function roleDispatchTools(roleTargets: NonNullable<DispatchToolsCapability['roleTargets']>): DispatchToolsCapability {
+  return { toolNames: Object.keys(roleTargets), roleTargets }
+}
 
 /** 能力契约：协作规划/协调工具白名单（如 Swarm Coordinator / Workflow steer 工具集，供单轨守卫剥离外部轨道）。 */
 export const PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID = 'helmx.planning-orchestration-tools' as const

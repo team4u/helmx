@@ -135,7 +135,7 @@ flowchart LR
 
 ### 6.2 输入框资源引用
 
-插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
+插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。`PluginContextResolverInput.purpose` 区分随消息解析的 `input` 和按需查阅已保存指针的 `resource`。查阅资料时不得推断用户本轮点名或授权。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
 
 ```ts
 ctx.ui.composerCompleter({
@@ -156,6 +156,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | 常量标识 | 插槽 ID | 传入 Props 类型 | 会话上下文要求 | 挂载位置说明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`) | `none` | Profile 详情弹窗扩展分区（如关联知识库/记忆配置） |
+| `PROFILE_RESOURCE_PICKER_SLOT` | `builtin:profile/resource-picker` | `ResourcePickerSlotProps` | `none` | 角色资料引用选择，由当前可用的首个提供方挂载，保存前复核选项有效性。 |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `ModelProviderDetailSlotProps` (`providerId`, `pluginId?`, `isDynamic`, `isNew`) | `none` | 模型中心 Provider 详情区扩展分区（如分层路由或自定义网关配置） |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情弹窗扩展分区（如端口转发列表、远端探测工具） |
 | `SKILL_CATALOG_SLOT` | `builtin:skill/catalog` | `SkillCatalogSlotProps` | `none` | 技能中心按作用域挂载一次，提供目录级提示和文件分组。技能预览只传当前技能供文件分组。 |
@@ -169,7 +170,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `ConversationHeaderSlotProps` (`conversation`, `isSplit`, `mobile`, `menuOpen`, `registerMenuItems`) | `required` | 会话标题前的快捷导航和「更多会话操作」菜单。菜单打开时注册操作，关闭和卸载时注销。组件声明 `supportsMenuOnly = true` 可在侧栏和总览复用。`menuOnly` 时只提供菜单，在布局效果中用 `retainMenu()` 保持弹窗和在途操作，返回释放函数。导航后调用 `onNavigate?.()` 关闭手机抽屉。 |
 | `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `ConversationThreadsSlotProps` (`header`, `map`, `inline`) | `required` | 登记关联条目和调用，按位置展示讨论、进展及结论 |
 | `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `ConversationSelectionSlotProps` (`text`, `entryId`, `registerActions`, `dismiss`) | `required` | 为选中文字及会话草稿登记可卸载的操作 |
-| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览通过 `byConversation` 读取跟进状态。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。只对仍在跟进且没有活跃执行的会话生效，项目内按实际归属匹配。 |
+| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览通过 `byConversation` 读取跟进状态。`work` 中的 `submissionId`、`resultEntryId` 分别指向目标会话的执行输入和回报引用的结果。只有唯一匹配当前提交或未读结果时，变化面板才合并展示。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。只对仍在跟进且没有活跃执行的会话生效，项目内按实际归属匹配。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 | `REFERENCE_PREVIEW_SLOT` | `builtin:preview/reference` | `ReferencePreviewSlotProps` (`reference`, `onClose`, `onOpenInWorkbench?`) | `optional` | 输入框和历史消息中的引用预览。只选择引用提供方的一个启用贡献。 |
 

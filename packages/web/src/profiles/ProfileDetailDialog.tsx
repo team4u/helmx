@@ -21,6 +21,7 @@ import {
   newStarterItem, saveProfileForm, settleProfileForm, validateProfileFieldHints,
   validateProfileForm, type ProfileFormState,
 } from './profile-detail/profile-form-model.js'
+import { ProfileResourcesCard } from './profile-detail/ProfileResourcesCard.js'
 import { ProfileStartersCard } from './profile-detail/ProfileStartersCard.js'
 import { ProfileSystemPromptCard } from './profile-detail/ProfileSystemPromptCard.js'
 
@@ -47,8 +48,9 @@ export function ProfileDetailDialog({
   useEffect(() => { if (!open) setSaveFeedback(null) }, [open])
   const editor = useResourceEditor<Profile, ProfileFormState>({
     item: profile, isNew, open, scopeKey: profile?.id ?? '', onClose,
-    toDraft: (item) => createInitialForm(item, isNew),
+    toDraft: (item, baseline) => createInitialForm(item, isNew, baseline),
     load: { fetch: (item) => profilesApi.get(item.id), merge: mergeHydratedDetailPreservingEdits },
+    refresh: mergeHydratedDetailPreservingEdits,
     isDirty: isProfileFormDirty,
     validate: (draft) => validateProfileForm(draft, isNew, t) ?? (isNew && existingProfileIds.includes(draft.id.trim()) ? t('profiles.drawer.error.idDuplicate', { id: draft.id.trim() }) : null),
     save: (draft) => saveProfileForm(draft, isNew),
@@ -134,6 +136,9 @@ export function ProfileDetailDialog({
             </Stack>
           </Card>
         )}
+
+        {matchedSections.resources && <ProfileResourcesCard key={profile?.id ?? ''} resources={form.resources} disabled={editor.busy}
+          onChange={resources => patch({ resources })} />}
 
         {matchedSections.guardrail && (
           <CollapsibleSettingsGroup title={t('profiles.drawer.advancedTitle')} summary={<Badge tone={form.restrictToCwd ? 'accent' : 'neutral'}>{t(form.restrictToCwd ? 'profiles.drawer.guardrailOn' : 'profiles.drawer.guardrailOff')}</Badge>}

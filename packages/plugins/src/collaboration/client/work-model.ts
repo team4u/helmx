@@ -8,9 +8,11 @@ export type WorkPage = { items: WorkView[]; total: number; unavailable: string[]
 export type Report = Request['reports'][number]
 type Text = ReturnType<typeof useText>
 
-export function phaseStatus(phase: WorkPhase, t: Text) {
+export function phaseStatus(work: WorkView | WorkPhase, t: Text) {
+  const phase = typeof work === 'string' ? work : work.phase
+  if (phase === 'active' && typeof work !== 'string' && work.runIds?.length) return { label: t('In progress', '进行中'), tone: 'accent' } as const
   return ({
-    active: { label: t('In progress', '进行中'), tone: 'accent' },
+    active: { label: t('Open', '未完成'), tone: 'neutral' },
     waiting: { label: t('Waiting', '等待中'), tone: 'neutral' },
     blocked: { label: t('Blocked', '遇到阻塞'), tone: 'warn' },
     review: { label: t('Awaiting review', '待验收'), tone: 'warn' },

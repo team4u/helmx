@@ -73,6 +73,7 @@ export const buildConversationTreeItemModel = (
   selectable: isConversationBulkSelectable(card.root),
   status: resolveConversationStatusIndication({
     conv: card.root,
+    aggregate: card.trackedAttention ? { needsAttention: true } : undefined,
     background: { active: card.backgroundActive, summary: card.backgroundSummary },
     viewedConversationIds,
   }),

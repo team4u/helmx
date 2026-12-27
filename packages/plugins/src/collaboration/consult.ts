@@ -225,7 +225,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   }
   ctx.action<ConsultInput, Advice>({
     id: 'consult', scope: { topLevelOnly: true }, exposeToPrompt: false, exposeAsTool: { name: 'collaboration_consult' },
-    description: 'Ask a project (targetScope) or use a conversation’s role and environment (targetConversationId) in a fresh temporary session with normal tools. No inherited history, Work or authority. Reuse requestId to retrieve the answer, never repeat an uncertain operation.',
+    description: 'Wait for an answer in a fresh temporary session with normal tools. Use project defaults (targetScope) or a conversation’s role and environment (targetConversationId). No inherited history, Work or authority. Reuse requestId to retrieve the answer, never repeat an uncertain operation.',
     inputSchema: consultInput, outputSchema: adviceSchema,
     presentationMetaSchema: s.object({ text: s.string(), model: s.string() }),
     projectPresentationMeta: (input, out) => ({ text: truncate(host.redact(input.text), 160), model: out.model }),

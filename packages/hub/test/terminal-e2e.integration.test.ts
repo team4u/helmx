@@ -283,7 +283,7 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await assert.rejects(termAction(kernel, 'list_workspace_files', { id: 'term_missing' }), isErr('not_found', 404))
 
   const termResolver = kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((r) => r.pluginId === TERMINAL_PLUGIN_ID)!.impl
-  const readContext = (maxBytes: number) => termResolver.resolve({ reference: comp.items[0]!.reference, conversation: makeConversationSummary({ id: 1, cwd: workDir }), maxBytes })
+  const readContext = (maxBytes: number) => termResolver.resolve({ purpose: 'input', reference: comp.items[0]!.reference, conversation: makeConversationSummary({ id: 1, cwd: workDir }), maxBytes })
   const resolvedCtx = await readContext(16_384)
   assert.equal((await readContext(5)).content, '[Term')
   assert.ok(resolvedCtx.content.includes('READ_OK_中文') && !resolvedCtx.content.includes(SECRET))
@@ -362,9 +362,9 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await assert.rejects(termAction(kernel, 'create', { nodeId: 'local', cwd: workDir }, { conversationId: scopedConv.id }), scopeRefused)
 
   const scopedSum = kernel.conversations.getConversation(scopedConv.id)
-  await assert.rejects(termResolver.resolve({ reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'out' }, conversation: scopedSum, maxBytes: 4_096 }), scopeRefused)
-  assert.ok((await termResolver.resolve({ reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'in' }, conversation: scopedSum, maxBytes: 4_096 })).content.startsWith(`[Terminal ${scopedTerm.id}`))
-  await assert.rejects(termResolver.resolve({ reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'mp' }, conversation: { ...scopedSum, profileId: 'missing-profile' }, maxBytes: 4_096 }), scopeRefused)
+  await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'out' }, conversation: scopedSum, maxBytes: 4_096 }), scopeRefused)
+  assert.ok((await termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'in' }, conversation: scopedSum, maxBytes: 4_096 })).content.startsWith(`[Terminal ${scopedTerm.id}`))
+  await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'mp' }, conversation: { ...scopedSum, profileId: 'missing-profile' }, maxBytes: 4_096 }), scopeRefused)
 
   const sig = new AbortController().signal
   assert.deepEqual((await termSearch.suggest!({ surface: { kind: 'conversation', conversationId: scopedConv.id }, limit: 10 }, sig)).map((i) => i.id), [`terminal:${scopedTerm.id}`])

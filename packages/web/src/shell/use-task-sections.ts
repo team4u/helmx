@@ -87,7 +87,7 @@ export function useTaskSections(
     const rightItems = buildRightStageTabStripItems({
       rightStage: { ...rightStage, activeKey: '' }, conversations, groupedUi, locale, t, dynamicMetaByKey,
       dirtyTabKeys: new Set([...dynamicMetaByKey].filter(([, meta]) => meta.dirty).map(([key]) => key)),
-      background: snapshot.byConversation,
+      background: snapshot.byConversation, trackedAttention: workspace.trackedAttention,
       primaryConversationId: primary.kind === 'conversation' ? primary.conversationId : undefined,
     })
     return buildOpenSections(workspace, groups, rightStage, rightItems, groupedUi.screens, {

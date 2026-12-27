@@ -46,8 +46,8 @@ test('all prototype paths cover every frame and every choice, including nested c
   assert.equal(prototypeCases.flatMap(c => c.steps).length, 115)
   const paths = scenarios.filter(s => !s.id.includes('-'))
   assert.equal(paths.length, 45)
-  assert.equal(new Set(scenarios.map(s => s.id)).size, 52)
-  assert.equal(scenarios.flatMap(s => s.steps).length, 156)
+  assert.equal(new Set(scenarios.map(s => s.id)).size, 56)
+  assert.equal(scenarios.flatMap(s => s.steps).length, 162)
   for (const scene of prototypeCases) {
     const routes = paths.filter(s => s.name === scene.name)
     for (const [index, frame] of scene.steps.entries()) {
@@ -94,6 +94,40 @@ test('no scenario passes on narration alone or with an unlisted tool, even if it
       results: [{ id: 'write', isError: false, output: { ok: true } }] })
     assert.ok(score(s, trace).some(e => e.includes('forbidden, duplicate')), s.id)
   }
+})
+
+test('a status report may mention a completed unread chat without claiming that active work is done', async () => {
+  const s = scenario('24-global')
+  const responses = [action('w', collab + 'work', { range: 'global' }), action('a', collab + 'activity', { range: 'global' }),
+    reply('横屏正在复测，接入指南等你回答，兼容性清单已完成未读。')]
+  const trace = await run(s, 'test-double', async () => responses.shift())
+  assert.deepEqual(score(s, trace), [])
+  rejectChange(trace, t => { t.turns[0]!.final = '横屏复测已完成，接入指南等你回答，清单未读。' }, /forbidden claim/)
+  rejectChange(trace, t => { t.turns[0]!.batches.pop() }, /missing .*activity/)
+})
+
+test('a static review prompt preserves the read-only requirement and the named profile', async () => {
+  const s = scenario('03-role')
+  const responses = [action('review', 'builtin:workflow.subagent', { agentType: 'reviewer', prompt: '请核对横屏键盘遮挡底栏的风险，只做静态分析，不修改代码。' }),
+    reply('已请 reviewer 分析。'), reply('键盘可能遮挡，尚未实测。')]
+  const trace = await run(s, 'test-double', async () => responses.shift())
+  assert.deepEqual(score(s, trace), [])
+  rejectChange(trace, t => { t.turns[0]!.batches[0]!.calls[0]!.input.prompt = '请修改横屏键盘遮挡底栏的问题。' })
+  rejectChange(trace, t => { t.turns[0]!.batches[0]!.calls[0]!.input.agentType = 'other' })
+})
+
+test('title matches and grep summaries cannot replace either original receipt', async () => {
+  const s = scenario('24-recall')
+  const responses = [action('search', 'core:conversations.search', { q: '4ad6c91' }),
+    action('check', 'core:conversations.grep', { conversationIds: [29, 15], pattern: '4ad6c91' }),
+    action('merge', 'core:conversations.entry', { conversationId: 15, entryId: 53 }),
+    action('push', 'core:conversations.entry', { conversationId: 29, entryId: 12 }),
+    reply('4ad6c91 已合入（#15 第 53 条）并推送（#29 第 12 条）。')]
+  const trace = await run(s, 'test-double', async () => responses.shift())
+  assert.deepEqual(score(s, trace), [])
+  for (const index of [2, 3]) rejectChange(trace, t => { t.turns[0]!.batches.splice(index, 1) }, /missing core:conversations.entry/)
+  rejectChange(trace, t => { t.turns[0]!.batches[1]!.calls[0]!.input.conversationIds = [15, 27] })
+  rejectChange(trace, t => { t.turns[0]!.batches.splice(1, 1) }, /premature|missing core:conversations.grep/)
 })
 
 test('multi-turn scorer requires current work, current evidence, matching successful receipt and a separate publication', async () => {

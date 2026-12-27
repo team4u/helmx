@@ -369,7 +369,7 @@ export const Composer = memo(function Composer({
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
-                <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
+                <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} resources={conversationProfile?.resources} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
               ) : envTelemetry.visible || hasEnvSlot ? (
                 <div className="composer-env-telemetry-row" title={envTooltip} data-badge-only={!envTelemetry.visible || undefined}>
                   <div className="composer-env-telemetry">

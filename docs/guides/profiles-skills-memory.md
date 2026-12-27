@@ -67,6 +67,32 @@ helmx profiles update code-reviewer --all-skills
 
 更多模型档位与模板复用技巧，参见 [Model Tiers 插件](../plugins/tiers.md)。
 
+<a id="profile-resources"></a>
+
+### 4. 让角色关联多个工作目录和资料
+
+在角色设置的「角色资料」里点「添加资料」，选择工作目录、文件或引用。设好节点和路径后点「应用」，最后保存角色。移除资料只会解除关联。新建或调整会话执行环境时，在「角色工作目录」里选择已关联的目录，节点和路径会一起切换。已锁定环境的会话仍遵守原有约束。
+
+即使没有加入项目，角色也可以关联多台节点上的工作目录、文件和插件引用。角色和[项目](../plugins/projects.md)使用相同的三种资源格式，各自保存列表。停用 Projects 后，角色资源仍可用。`noteScope` 只适用于项目。
+
+例如，给上面的 `code-reviewer` 关联本机仓库、远端仓库和一份本机评审指南。
+
+```bash
+helmx profiles update code-reviewer --resources '[
+  {"id":"app","kind":"workspace","name":"应用仓库","nodeId":"local","cwd":"/root/code/my-app"},
+  {"id":"api","kind":"workspace","name":"接口仓库","nodeId":"build","cwd":"/srv/api"},
+  {"id":"guide","kind":"file","name":"评审指南","nodeId":"local","path":"/root/code/my-app/REVIEW.md"}
+]'
+helmx profiles get code-reviewer --json
+helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
+```
+
+- **默认环境**仍由角色的 `nodeId` 和 `cwd` 指定。新建会话时显式传入的节点和目录优先。要在远端仓库工作，可用 `helmx conversations create --profile-id code-reviewer --node build --cwd /srv/api`。保存或读取资源都不会改变当前会话环境。
+- **插件引用**使用 `{"id":"spec","kind":"reference","name":"接口说明","reference":{"provider":"…","id":"…","label":"…"}}`。将 `reference` 换成提供方返回的完整引用。命令行读取时用 `--conversation <会话编号>` 指定解析会话，在受管会话中可用 `--current`。
+- **修改列表**时先查看已有配置。`--resources` 整组替换，`--resources '[]'` 清空指针，源文件和笔记会保留。每个角色最多关联 64 项。资源 ID 由 1 到 80 个英文字母、数字或连字符组成。名称去掉首尾空白后不得为空，最多 120 个字符。ID 和名称分别唯一，名称忽略大小写。目录和文件使用目标节点上的绝对路径，禁止 `..` 路径段。
+- **按需读取**时，Agent 通常先看到前 12 项的名称、类型、ID 和适用的节点，可用 `core:profiles.get` 获取完整列表。只允许只读动作的旁问直接列出全部指针摘要。`core:profiles.read_resource` 按需读取文件或引用。读取保存的角色引用只提供资料，不表示用户在当前回合点名。文件必须是 UTF-8 文本，最大 2 MiB。将返回的 `nextOffset` 作为下一次的 `offset`。正文不会自动载入角色提示词或写入记忆。
+- **访问范围**沿用调用会话的限制。启用 `restrictToCwd` 后，角色文件只能从当前节点的会话工作目录内读取。指定其他会话编号无法扩大范围。节点离线会返回 `node_offline`，引用提供方停用会返回 `reference_provider_unavailable`。
+
 ---
 
 ## 二、跨角色 `@` 点名协作（`builtin:mentions`）
@@ -76,7 +102,7 @@ helmx profiles update code-reviewer --all-skills
 当你正在主对话里干活，想把某块评审或排查交给另一个专长角色时，直接在输入框键入 **`@`**：
 
 - 补全浮层会列出除当前角色之外的所有活跃角色，并展示它的**默认节点/目录位置**和从 `SYSTEM.md` 首段提取的**职责摘要**。
-- 回车选中（如 `@code-reviewer`），配合 `subagent` 或 Swarm 派工时，助手就能根据上下文把对应子任务派给该角色执行。
+- 回车选中 `@code-reviewer`，再说明要它做什么。单次审查可以用子代理，独立委托交给另一个会话并跟进结果。点名本身不会创建工作。
 
 ### 2. 协作边界与开关
 
@@ -86,7 +112,7 @@ helmx profiles update code-reviewer --all-skills
 
 ### 3. 把当前对话交给另一个角色（`/handoff`）
 
-`@` 点名是让另一个角色在本对话里接一块子任务；要把整条线索交给它另开会话接着做，在输入框执行 **`/handoff [@<角色>] <目标>`**（`builtin:plan`，不必先走计划审批）：
+如果希望另一角色接管整段对话，在输入框执行 **`/handoff [@<角色>] <目标>`**（`builtin:plan`，不必先走计划审批）：
 
 - **角色缺省为当前会话的 Profile**；只有参数首位的 `@<角色>` 才算角色，目标文本里的 `@`（邮箱、文件引用）保持为正文。
 - **给了目标：先出可编辑开场，确认后才建会话。** 助手围绕目标从当前对话提炼开场，提示词要求写清早期决定、后续纠正与反转、验证只引用工具结果（没有就写「未知」）和待办问题，并内联 `conversation:<会话id>#<entryId>` 引用；当前会话已有计划时只以按目标筛选的摘录进入，不整份拼接。弹窗里可以改标题和正文，确认后原文发送并跳转到新会话，取消不创建会话。开场是模型写的摘要，发送前请核对——系统保证的只有：材料有界且脱敏；最新一条用户输入优先入选（预算不足时裁剪并标注，更早的纠正可能随中段一起省略）；引用只能锚定材料内真实存在的条目，材料外的引用会被拒绝。这只说明引用有出处，不证明摘要说的就是对的。
@@ -181,7 +207,7 @@ helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo -
 ├── workflows/                      # 可选：伴生工作流脚本（免安装直接运行）
 └── helmx/
     ├── kit.json                    # 伴生套件清单（schemaVersion: 1）
-    ├── profiles/<profileId>/       # 便携 profile.json + SYSTEM.md（无 nodeId/cwd/MEMORY.md）
+    ├── profiles/<profileId>/       # 便携 profile.json + SYSTEM.md（无 nodeId/cwd/resources/MEMORY.md）
     ├── templates/templates.json    # { "templates": [...] }
     └── plugins/<pluginId>/         # 可选：bundle 单产物或 source 源码目录
 ```

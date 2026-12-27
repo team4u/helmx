@@ -89,7 +89,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'conversations reset', 'conversations compact', 'conversations fork', 'conversations watch',
   'ask', 'send', 'conversations continue', 'conversations rewrite', 'conversations withdraw', 'conversations promote', 'conversations queued-input', 'abort',
   'asks list', 'asks answer', 'asks cancel',
-  'profiles list', 'profiles get', 'profiles create', 'profiles update', 'profiles delete',
+  'profiles list', 'profiles get', 'profiles read-resource', 'profiles create', 'profiles update', 'profiles delete',
   'templates list', 'templates save', 'templates delete',
   'preferences ui',
   'providers list', 'providers set',

@@ -1,6 +1,6 @@
 import type {
   CoreRpcInput, HostModelsSlice, ModelDisplayResolver, PluginSummary,
-  Profile, ProfileStarterPrompt, PromptModelScope,
+  Profile, ProfileResource, ProfileStarterPrompt, PromptModelScope,
 } from '@helmx/protocol/browser'
 import {
   pickDefinedFields,
@@ -28,7 +28,7 @@ export interface EffectiveProfileModelInfo { model?: string; thinkingLevel?: str
 export interface ProfileLocationInfo { nodeId: string; isRemoteNode: boolean; isPinnedNode: boolean; cwd?: string }
 export interface ProfileSaveInput {
   id: string; name?: string; model?: string; thinkingLevel?: string; nodeId?: string; cwd?: string
-  restrictToCwd?: boolean; system?: string; skills?: string[]; starters?: StarterDraft[]
+  resources?: ProfileResource[]; restrictToCwd?: boolean; system?: string; skills?: string[]; starters?: StarterDraft[]
   tags?: string[]; source?: Profile | null; isNew: boolean; includeSystem?: boolean
 }
 
@@ -130,6 +130,7 @@ export function buildProfileSavePayload(input: ProfileSaveInput): Profile {
     const val = input[field]?.trim()
     if (val) payload[field] = val
   }
+  if (input.resources !== undefined) payload.resources = input.resources
   if (input.restrictToCwd !== undefined) payload.restrictToCwd = input.restrictToCwd
   if (input.skills !== undefined) payload.skills = [...input.skills]
   if (input.starters !== undefined) {

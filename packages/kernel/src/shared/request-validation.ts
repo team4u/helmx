@@ -12,6 +12,7 @@ import {
   isAbsoluteTargetPath,
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
+  normalizeResources,
   validateProfileStarters,
   type ConversationInit,
   type ConversationPatch,
@@ -214,6 +215,7 @@ export function normalizeProfileBody(
     skills: parsed.skills ? [...new Set(parsed.skills)] : undefined,
     managedByPlugin: parsed.managedByPlugin,
     restrictToCwd: parsed.restrictToCwd,
+    resources: parsed.resources !== undefined ? normalizeResources(parsed.resources) : undefined,
     starters: parsed.starters !== undefined ? validateProfileStarters(parsed.starters, { fail: throwValidationError }) : undefined,
     system: parsed.system,
   }) as Profile

@@ -9,6 +9,7 @@ import { mergeContextReferences } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
+import { readComposerGroups } from '../conversation/composer-groups.js'
 import { setRecoverableDraft } from '../conversation/composer-recovery.js'
 import {
   canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey,
@@ -143,11 +144,11 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const id = options?.askId
       const draft = options?.draft
       if (draft) {
-        if (link?.kind !== 'conversation' || id !== undefined || !draft.text.trim() || !store.getConversationSummary(link.conversationId)) {
-          throw new Error('A draft requires an existing conversation target and non-empty text')
+        if (link?.kind !== 'conversation' || id !== undefined || (!draft.text.trim() && !draft.references?.length) || !store.getConversationSummary(link.conversationId)) {
+          throw new Error('A draft requires an existing conversation target and text or references')
         }
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
-          attachments: [], references: draft.references?.map(r => ({ ...r })) })
+          groups: readComposerGroups(store, link.conversationId).groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
       if (id === undefined) return open()
       if (link?.kind !== 'conversation' || !store.getConversationPendingAsks(link.conversationId).some(a => a.id === id && a.status === 'pending')) {

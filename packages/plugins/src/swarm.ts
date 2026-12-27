@@ -6,14 +6,14 @@ import { createSwarmAdmission } from './swarm/admission.js'
 import {
   s,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError,
-  type ConversationSummary, type DispatchToolsCapability, type ExternalAgentContextCapability,
+  type ConversationSummary, type ExternalAgentContextCapability,
   type MaybePromise, type PluginContextResolver, type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, workIdentity, type ConversationActivityCapability,
-  CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID,
+  CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
   type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
   type PlanningOrchestrationToolsCapability,
@@ -165,7 +165,9 @@ export function createSwarmPlugin(): PluginDefinition {
           } }]
         }),
       })
-      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['swarm_dispatch_worker'] })
+      ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools({
+        swarm_dispatch_worker: { parameter: 'profileId', purpose: 'ongoing collaboration on an active board' },
+      }))
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, { toolNames: [...SWARM_TOOL_NAMES] })
       ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
         depthOf(conversationId) {

@@ -190,6 +190,21 @@ export function createWorkIndex(
       ...(executions.length && { runIds: executions.map(e => e.id) }),
     }
   }
+  // Look up a remembered participant once per query. Never search an unrelated conversation's messages.
+  function workMatcher(needle: string) {
+    const participant = /^#([1-9][0-9]*)$/.exec(needle)
+    const matches = new Map<number, boolean>()
+    function matchesTitle(id: number) {
+      if (!matches.has(id)) matches.set(id, getConversationOrUndefined(host, id)?.title.toLowerCase().includes(needle) ?? false)
+      return matches.get(id)
+    }
+    return (t: Dispatch) => {
+      const ids = [t.sourceConversationId, t.targetConversationId, ownerOf(t)]
+      if (participant) return ids.includes(Number(participant[1]))
+      return [t.title, t.text, t.requirement, latestReport(t)?.summary].some(x => x?.toLowerCase().includes(needle))
+        || ids.some(id => id !== undefined && matchesTitle(id))
+    }
+  }
   function query(id: number, input: WorkQuery = {}) {
     const { range = input.scope ? 'project' : 'related', offset = 0, limit = 30, phase, workId, includeClosed } = input
     if (input.scope && range !== 'project') throw new HelmxError('validation_error', 'scope requires the project range', 400)
@@ -197,7 +212,7 @@ export function createWorkIndex(
     const group = input.scope ? provider?.impl.get(input.scope.id) : provider?.impl.resolve(id)
     if (range === 'project' && !group) throw invalidWork('Project unavailable', 'work_scope_unavailable')
     const scope = provider && group && { pluginId: provider.pluginId, id: group.id }
-    const needle = input.q?.trim().toLowerCase()
+    const matches = input.q && workMatcher(input.q.trim().toLowerCase())
     const unavailable: string[] = []
     const candidates = workId
       ? [resolve(workId)]
@@ -212,7 +227,7 @@ export function createWorkIndex(
         unavailable.push(t.dispatchId)
         continue
       }
-      if (needle && ![t.title, t.text, t.requirement, latestReport(t)?.summary].some(x => x?.toLowerCase().includes(needle))) continue
+      if (matches && !matches(t)) continue
       scoped.push(t)
     }
     if (!limit && !phase) return { items: [], total: scoped.length, unavailable }
@@ -231,7 +246,7 @@ export function createWorkIndex(
     id: 'work',
     exposeToPrompt: false,
     description:
-      'Read open work by responsibility. Use range project or global for a broader view. Supply scope to see work sent or received by a particular project. Filter by q, phase, workId or includeClosed. Treat missing sources as unknown.',
+      'Find registered work. Default range related, use global across conversations or project with optional scope. Match q against work and conversation titles or #conversationId. Check owner, worker and revision before changes. Use includeClosed for history. Check activity separately for unregistered work.',
     inputSchema: workQuery,
     outputSchema: workPage,
     idempotent: true,
@@ -248,7 +263,7 @@ export function createWorkIndex(
     const group = provider?.impl.resolve(id)
     const personal = isPersonalAssistant(host, id)
     const range = personal ? 'global' : group ? 'project' : undefined
-    const role = personal ? 'Personal assistant. Coordinate across projects. Keep project decisions with their project. For work status query the ledger. For sustained discussions offer a project draft.'
+    const role = personal ? 'Personal assistant. Coordinate across projects. Keep project decisions with their project. For sustained discussions offer a project draft.'
       : undefined
     const extra = range ? query(id, { range, limit: 0 }).total : undefined
     if (!total && !extra && !unavailable.length) return role

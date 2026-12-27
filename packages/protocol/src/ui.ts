@@ -218,6 +218,10 @@ export interface ConversationTrackingDoc {
     title: string
     phase: string
     updatedAt: number
+    /** Input assigned to this work. Only matches the target's unique current runSubmissionId. */
+    submissionId?: number
+    /** Entry explicitly cited by the current result in the target conversation. */
+    resultEntryId?: number
     ask?: { conversationId: number; askId: string }
     scope?: DraftScope
     sourceScope?: DraftScope
@@ -249,7 +253,17 @@ export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
 export const CONVERSATION_SELECTION_SLOT = 'builtin:conversation/selection' as const
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
 export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
+export const PROFILE_RESOURCE_PICKER_SLOT = 'builtin:profile/resource-picker' as const
 export const REFERENCE_PREVIEW_SLOT = 'builtin:preview/reference' as const
+
+export interface ResourcePickerSlotProps {
+  value: readonly { reference: ContextReference }[]
+  multiple: boolean
+  disabledIds: readonly string[]
+  disabledReason: string
+  onValidityChange: (valid: boolean) => void
+  onChange: (choices: { reference: ContextReference }[]) => void
+}
 
 export type ReferencePreviewSlotProps = {
   reference: ContextReference
@@ -265,7 +279,7 @@ export function slotTargetIssue(target: string): 'separator' | 'identifier' | un
 }
 
 export const HOST_SLOT_TARGETS = [
-  PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
+  PROFILE_DETAIL_SECTION_SLOT, PROFILE_RESOURCE_PICKER_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
   COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
@@ -289,6 +303,7 @@ const hostSlot = <T extends HostSlotTarget>(
 
 export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(PROFILE_DETAIL_SECTION_SLOT, 'builtin:profile', 'detail-section', 'ProfileDetailSlotProps', 'none', 'Profile detail dialog extension section'),
+  hostSlot(PROFILE_RESOURCE_PICKER_SLOT, 'builtin:profile', 'resource-picker', 'ResourcePickerSlotProps', 'none', 'Pick context references for profile resources', 'single'),
   hostSlot(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model', 'provider-detail-section', 'ModelProviderDetailSlotProps', 'none', 'Model provider detail dialog extension section'),
   hostSlot(NODE_DETAIL_SECTION_SLOT, 'builtin:node', 'detail-section', 'NodeDetailSlotProps', 'none', 'Existing node detail dialog extension section'),
   hostSlot(SKILL_CATALOG_SLOT, 'builtin:skill', 'catalog', 'SkillCatalogSlotProps', 'none', 'Skill catalog diagnostics and file group registration for the center and preview'),
@@ -856,7 +871,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'resolveTemplateSlotComposerCopy', 'mergeTemplateSlotComposerCopy', 'parsePromptTemplate', 'hasTemplateSlots',
   'createTemplateSession', 'updateTemplateSessionValue', 'renderTemplateText', 'findFirstMissingRequiredSlot',
   'isTemplateUntouched', 'findTemplateSlotOccurrences', 'formatTemplateSlotToken',
-  'DirectoryPickerModal', 'DirectoryInput', 'formatModelShortName', 'resolveEffectiveThinkingLevel', 'resolveDefaultChainThinkingLevel',
+  'DirectoryPickerModal', 'DirectoryInput', 'ResourceEditorDialog', 'ResourceListRow', 'WorkspaceSelect', 'formatModelShortName', 'resolveEffectiveThinkingLevel', 'resolveDefaultChainThinkingLevel',
   'resolveModelPickerCopy', 'modelCatalogRefreshNotice', 'resolveSchemaFieldCopy', 'resolveSchemaFormCopy', 'mergeSchemaFormCopy',
   'SCHEMA_FORM_ENUM_UNSET_VALUE', 'allowsUnsetChoice', 'toSchemaFieldSpec', 'resolveSchemaFieldPlaceholder',
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',

@@ -30,7 +30,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 | [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、移动端标签切换与活动、桌面全局活动、主标签与工作台之间移动页面、锁定工作台、临时详情、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、历史问答与大纲导航、按需读取执行详情、文件与 Diff 预览、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
 | [预览 HTML 原型](guides/daily-conversation.md#html-preview) | 在正文卡片中切换方案、在手机上运行交互、打包多页网站、在工作台切换视口宽度 |
 | [全键盘操作指南](guides/keyboard-first.md) | `F6` 焦点区域循环与高亮、侧栏整理/方向键漫游、标签切换与找回、`Alt+Shift+F` 专注模式、`Esc` 分层退出、弹窗与抽屉焦点闭环、「当前视图」裸键与终端逃生舱 |
-| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现与父目录继承、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
+| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制、[多工作目录与角色资料](guides/profiles-skills-memory.md#profile-resources)、工作目录护栏、跨节点技能发现与父目录继承、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
 | [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片（状态、刷新、表格图表联动、`validate_spec`）、Mermaid 与 `plugin-dev` 微应用 |
 | [跨机器节点、端口映射与运维](guides/remote-nodes-and-ops.md) | `@helmx/node` 无 SSH 接入、持久/临时端口转发、节点自动升级与重试、Hub 后台备包切换与离线变更日志 |
 
@@ -42,7 +42,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 个人助手与全局变化、临时咨询、项目事件通知、话题脉络与结论带回、跟进、委托、等待、审批、验收与[外部操作回执](plugins/work-effects.md) |
+| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 跨会话进展查询、[讨论与委托的目标选择](plugins/collaboration.md#选择讨论或委托的位置)、工作记录与交接、临时咨询、项目事件通知、脉络与带回、跟进、委托、等待、审批、验收与[外部操作回执](plugins/work-effects.md) |
 | `builtin:projects` | [项目](plugins/projects.md) | `@` 引用项目、项目首页与最近回报、按范围管理会话与分屏对照、资料与成果、共享记忆 |
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
@@ -103,6 +103,6 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 
 ### 仓库协作、发布与归档
 
-- [协作行为评测](guides/agent-eval.md) 覆盖 32 个场景的多轮工具调用、结果和反例，支持隔离推理和导入轨迹。
+- [协作行为评测](guides/agent-eval.md) 覆盖 32 个基础场景和补充用例的多轮工具调用、结果和反例，支持隔离推理和导入轨迹。
 
 - [仓库开发约定](../AGENTS.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档](archive/README.md)

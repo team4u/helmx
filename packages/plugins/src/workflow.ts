@@ -7,7 +7,6 @@ import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
-  type DispatchToolsCapability,
   type ExternalAgentContextCapability,
   type HelmxPluginContext,
   type PluginDefinition,
@@ -19,7 +18,7 @@ import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
   DEFAULT_MAX_SUBAGENT_DEPTH,
-  DISPATCH_TOOLS_CAPABILITY_ID,
+  DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
   HARD_MAX_SUBAGENT_DEPTH,
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
@@ -53,7 +52,7 @@ import { WORKFLOW_LIBRARY_TARGET } from './workflow/reference-model.js'
 import { confirmWorkflowLaunch, registerWorkflowReferences } from './workflow/references.js'
 import { createWorkflowSearchProvider } from './workflow/search.js'
 import { SUBAGENT_STEER_RENDERER } from './workflow/steer.js'
-import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME, WORKFLOW_DISPATCH_TOOL_NAMES } from './workflow/tools.js'
+import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from './workflow/tools.js'
 
 export { WORKFLOW_PLUGIN_ID, WORKFLOW_SKILL_ID }
 
@@ -395,9 +394,13 @@ export function createWorkflowPlugin(): PluginDefinition {
             (conversationId === undefined || header.conversationId === conversationId || childIdsOfHeader(header).includes(conversationId))
         },
       })
-      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES] })
+      const dispatch = roleDispatchTools({
+        [SUBAGENT_TOOL_NAME]: { parameter: 'agentType', purpose: 'one self-contained task or second opinion' },
+        [SUBAGENT_WORKFLOW_TOOL_NAME]: { parameter: 'agentType', purpose: 'agent steps in a fixed workflow' },
+      })
+      ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, dispatch)
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
-        toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
+        toolNames: [...dispatch.toolNames, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext(input) {

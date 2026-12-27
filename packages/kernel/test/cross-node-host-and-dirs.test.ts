@@ -51,6 +51,14 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
     )
   }
 
+  await writeFile(path.join(outsideDir, 'private.md'), 'outside')
+  await runtime.profiles.save({ id: 'shared', resources: [
+    { kind: 'file', nodeId: 'local', id: 'link', name: 'Linked', path: path.join(workspace, 'escape-link', 'private.md') },
+  ] })
+  await assert.rejects(runtime.plugins.invokeAction('core:profiles', 'read_resource', { id: 'shared', resourceId: 'link' }, {
+    conversationId: restrictedConv.id,
+  }), isHelmxError('path_escape', 403))
+
   // 5. HTTP route with process token scoped to restricted conversation still browses outsideDir
   const scopedHttp = await handleApi(
     new Request(`http://hub/api/nodes/local/dirs?path=${encodeURIComponent(outsideDir)}`),

@@ -100,10 +100,11 @@ test('useResourceEditor: scope switch drops late detail/save/error; validation b
     },
   )
 
+  const lateDetail = deferred<Item>()
   const submitted: string[] = []
   await withEditor(
     { id: 'a', title: 'A' },
-    { save: async (draft) => { submitted.push(draft.title); return { id: 'a', title: draft.title } } },
+    { load: () => lateDetail.promise, save: async (draft) => { submitted.push(draft.title); return { id: 'a', title: draft.title } } },
     async (h) => {
       await actType(h.input(), '   ')
       await h.clickBtn('save')
@@ -111,7 +112,8 @@ test('useResourceEditor: scope switch drops late detail/save/error; validation b
       await actType(h.input(), 'Valid')
       await h.clickBtn('save')
       await waitForCondition(() => submitted.length === 1)
-      assert.equal(h.editor()?.error, null)
+      await act(async () => { lateDetail.resolve({ id: 'a', title: 'Stale detail' }) })
+      assert.deepEqual([h.editor()?.error, h.editor()?.draft.title, h.editor()?.isDirty], [null, 'Valid', false])
     },
   )
 })

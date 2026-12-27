@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, cleanupAllowingUnverifiedUsage } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
-import { access, mkdir, readFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
 import { runCli } from '../../cli/src/index.js'
@@ -57,6 +57,34 @@ async function openNodeTestEnv() {
 
 beforeAll(async () => { env = await openNodeTestEnv() })
 afterAll(async () => { await env?.close() })
+
+test('角色从本地会话按需读取远端文件，节点断开后同一路径明确失败', async () => {
+  const id = 'linked-reader'
+  const nodeId = 'integration-node'
+  const path = join(env.remoteCwd, 'linked.md')
+  await writeFile(path, 'Remote guide\nSecond line')
+  const resources = [
+    { id: 'work', name: 'Remote', kind: 'workspace', nodeId, cwd: env.remoteCwd },
+    { id: 'guide', name: 'Guide', kind: 'file', nodeId, path },
+  ]
+  const created = await env.cli(['profiles', 'create', id, '--node', 'local', '--cwd', env.hubDir, '--resources', JSON.stringify(resources), '--json'])
+  assert.equal(created.code, 0, created.err)
+  const { kernel } = env.hubEnv
+  const conversation = await kernel.conversations.createConversation({ profileId: id })
+  const read = () => env.cli(['profiles', 'read-resource', id, 'guide', '--conversation', String(conversation.id), '--limit', '1', '--json'])
+  const first = await read()
+  assert.equal(first.code, 0, first.err)
+  assert.deepEqual(JSON.parse(first.out), { content: 'Remote guide', nextOffset: 2, totalLines: 2, truncated: true })
+  await env.daemon.close()
+  try {
+    await eventually(() => !kernel.envFabric.isOnline(nodeId), 'remote disconnect')
+    const disconnected = await read()
+    assert.notEqual(disconnected.code, 0)
+    assert.equal(JSON.parse(disconnected.err).error.code, 'node_offline')
+  } finally { await env.connect() }
+  const after = kernel.conversations.getConversation(conversation.id)
+  assert.deepEqual([after.nodeId, after.cwd], ['local', env.hubDir])
+})
 
 test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行远端 gate、CLI 清理受管 worktree', async () => {
   const repoDir = join(env.remoteCwd, 'wt-repo')

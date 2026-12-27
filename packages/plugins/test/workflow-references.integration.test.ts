@@ -70,7 +70,7 @@ test('resolves multiple references as read-only context, bounds metadata, and dr
 
   const resolver = kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
     .find((candidate) => candidate.pluginId === WORKFLOW_PLUGIN_ID)!.impl
-  const tiny = await resolver.resolve({ reference: alpha, conversation: conversations.getConversation(id), maxBytes: 24 })
+  const tiny = await resolver.resolve({ purpose: 'input', reference: alpha, conversation: conversations.getConversation(id), maxBytes: 24 })
   assert.equal(tiny.content, 'Name: alpha')
   assert.ok(tiny.totalBytes! > 24)
   assert.match(tiny.readMoreHint ?? '', /builtin:workflow.get/)

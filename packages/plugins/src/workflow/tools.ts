@@ -25,7 +25,6 @@ export { executionOf }
 
 export const SUBAGENT_TOOL_NAME = 'subagent' as const
 export const SUBAGENT_WORKFLOW_TOOL_NAME = 'SubagentWorkflow' as const
-export const WORKFLOW_DISPATCH_TOOL_NAMES: readonly string[] = [SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME]
 
 function toolOutput(value: unknown, backgroundStatus?: string) {
   const blocks = [{ type: 'text' as const, text: safeResultText(value) }]

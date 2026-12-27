@@ -221,7 +221,7 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
       continue
     }
     const resolved = assertValidResolvedContent(ref.provider, ref.id, await resolver.resolve({
-      reference: { ...ref }, conversation: deps.conversation, maxBytes: budget, ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+      purpose: 'input', reference: { ...ref }, conversation: deps.conversation, maxBytes: budget, ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
     }))
     const redactedContent = deps.redact(resolved.content)
     const redactedBytes = Buffer.byteLength(redactedContent, 'utf8')

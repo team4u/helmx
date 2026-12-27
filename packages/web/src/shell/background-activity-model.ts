@@ -3,7 +3,7 @@ import type { StatusLightTone } from '@helmx/ui'
 import { resolveWorkbenchPanelBadge } from '../conversation/workbench-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type QualifiedUiSpec } from '../lib/types.js'
-import { conversationStatusTooltip, conversationSubtreeIds, isPublishedBackgroundIndex, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { conversationStatusTooltip, conversationSubtreeIds, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 
 const SUMMARY_SEPARATOR = ' · '
 const STANDING_STATUS_RANK: Record<string, number> = { error: 4, blocked: 3, working: 2, done: 1 }
@@ -30,6 +30,7 @@ export interface StatusAggregateCounts {
   activeCount?: number
   errorCount?: number
   waitingCount?: number
+  needsAttention?: boolean
 }
 
 export interface ResolvedConversationStatusLight {
@@ -130,9 +131,9 @@ export function resolveAggregateConversationStatus(
   aggregate?: StatusAggregateCounts,
 ): ConversationSummary['status'] {
   if (conv.status === 'error' || (aggregate?.errorCount ?? 0) > 0) return 'error'
-  if (conv.status === 'blocked' || (conv.pendingAskCount ?? 0) > 0 || (aggregate?.waitingCount ?? 0) > 0) return 'blocked'
-  if (conv.status === 'working' || (aggregate?.activeCount ?? 0) > 0) return 'working'
-  return conv.status
+  if (aggregate?.needsAttention || conv.status === 'blocked' || (conv.pendingAskCount ?? 0) > 0 || (aggregate?.waitingCount ?? 0) > 0) return 'blocked'
+  if (isVisibleRun(conv) || (aggregate?.activeCount ?? 0) > 0) return 'working'
+  return conv.status === 'working' ? 'idle' : conv.status
 }
 
 export function resolveConversationSubtreeBackground(
@@ -166,9 +167,8 @@ export function resolveConversationStatusLight(input: ResolveConversationStatusL
 
   const parts = input.background?.active && input.background.summary.trim() ? input.background.summary.trim().split(SUMMARY_SEPARATOR) : []
   if (compacting && input.t) appendUniqueFragment(parts, input.t('shell.background.compacting'))
-  const tooltip = input.t
-    ? backgroundAwareStatusTooltip({ status, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
-    : ''
+  const tooltip = !input.t ? '' : input.aggregate?.needsAttention && status === 'blocked' ? input.t('status.needsAttention')
+    : backgroundAwareStatusTooltip({ status, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
   return { tone, background: backgroundActive, tooltip }
 }
 

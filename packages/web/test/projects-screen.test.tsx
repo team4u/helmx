@@ -2,14 +2,15 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
-import { ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
+import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
-import type { ContextReference, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ContextReference, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
+import { ProfileResourcesCard } from '../src/profiles/profile-detail/ProfileResourcesCard.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore } from './helpers/store.js'
@@ -26,6 +27,7 @@ const slot = (pluginId: string, id: string, target: string, module: string, comp
   pluginId, surface: 'plugin.slot' as const, spec: { id, target, client: { module, export: component } },
 })
 const slots = [
+  slot('builtin:notes', 'notes-profile-picker', 'builtin:profile/resource-picker', 'notes-picker.tsx', 'NotesPicker'),
   slot('builtin:notes', 'notes-picker', 'builtin:notes/picker', 'notes-picker.tsx', 'NotesPicker'),
   slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
   slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
@@ -758,6 +760,27 @@ test('editing a stored vault can narrow it to one note without replacing its ide
   assert.equal(edited.reference.id, 'work:plan 2.md')
 })
 
+test('profile editor reuses the Notes picker for individual references without project context or note scopes', async () => {
+  const h = setup()
+  let saved: ProfileResource[] = []
+  await h.withMount(<PluginClientContext.Provider value={null}>
+    <ProfileResourcesCard disabled={false} resources={[]} onChange={next => { saved = next }} />
+  </PluginClientContext.Provider>, async ({ container }) => {
+    await click('Add resource', container)
+    await click('Reference', dialog())
+    await click('Research', dialog())
+    assert.ok(!dialog().querySelector('[aria-label="Select Work"]'))
+    await actClick(labeled(folder))
+    await click('Work', dialog())
+    await actClick(labeled(workGuide))
+    await click('Apply', dialog())
+    assert.deepEqual(saved.map(r => r.kind === 'reference' && [r.name, r.reference.id]), [
+      ['Guide', 'Research/Interviews/one & two.md'], ['guide (2)', 'Research/draft.md'], ['Guide (3)', 'work:plan 2.md'],
+    ])
+    assert.ok(h.logs.actions.every(a => a.pluginId === note.provider))
+  })
+})
+
 test('project note tree selects across vaults and folders, filters by body, and writes one guarded batch of whole notes', async () => {
   const h = await mountNotesPicker()
   assert.ok(labeled('Travel').disabled)
@@ -1109,6 +1132,27 @@ test('pending preview shows the actual question, progress and report of attentio
   await h.updateConversation(makeConversation(11, { parentConversationId: 3, status: 'blocked', pendingAskCount: 1 }))
   await waitForCondition(() => activityCount() > 1)
   assert.equal(activityCount(), 2)
+})
+
+test('project activity hides quiet progress and refreshes the bucket on a quiet-only change', async () => {
+  const h = setup()
+  const run = { ...conversation, status: 'working' as const, doing: 'Checking types' }
+  const wake = { ...run, quiet: true as const, doing: 'Internal review', stateChangeSeq: run.stateChangeSeq + 1 }
+  h.setConversationSummary(run)
+  const attention = { ...item(makeConversation(3, { title: 'Check', quiet: true, status: 'blocked', doing: 'Internal wait' }), 'attention'),
+    report: { kind: 'result' as const, summary: 'Last report', createdAt: 1 } }
+  h.state.items = [item(run, 'running'), attention]
+  const { container } = await mountPage(home, h)
+  const recent = () => mustQuery(container, '[aria-label="Recent topics"]').textContent!
+  assert.match(recent(), /Running.*Checking types/)
+  assert.match(container.textContent!, /Last report/)
+  assert.doesNotMatch(container.textContent!, /Internal wait/)
+  h.state.items = [item(wake, 'recent'), attention]
+  await h.updateConversation(wake)
+  assert.doesNotMatch(recent(), /Internal review|Checking types/)
+  await waitForCondition(() => !recent().includes('Running'))
+  assert.match(recent(), /Design/)
+  assert.doesNotMatch(recent(), /Internal review/)
 })
 
 test('project home keeps the scoped composer, pending work and recent artifacts', async () => {

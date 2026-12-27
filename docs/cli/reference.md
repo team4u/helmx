@@ -135,8 +135,9 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | --- | --- |
 | `helmx profiles list` | 列出所有 Profile 摘要 |
 | `helmx profiles get <id>` | 查看单个 Profile 完整配置及系统提示词 |
-| `helmx profiles create [id]` | `--name <n>`、`--model <m>`、`--thinking <level>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--system <text>`、`--system-file <path>`、`--skills <jsonArray>`、`--all-skills`（与 `--skills` 互斥）、`--starters <jsonArray>`（最多 6 条）、`--restrict-to-cwd`、`--input <json>` |
-| `helmx profiles update <id>` | 同 `create` 全部语义参数；使用语义参数时先 GET 再合并字段避免丢绑定，`--restrict-to-cwd=false` 可关闭目录限制，单传 `--input` 则执行全量替换 |
+| `helmx profiles read-resource <id> <resourceId>` | 读取角色文件或插件引用。`--conversation <id>` 与 `--current` 互斥，会话外读取引用时需指定会话。`--offset <行号>` 从 1 开始，`--limit <1–500>` 默认 200。`--json` 返回 `content`、`totalLines`、`truncated` 和可选的 `nextOffset`、`readMoreHint`。工作目录不可作为文件读取 |
+| `helmx profiles create [id]` | `--name <n>`、`--model <m>`、`--thinking <level>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--system <text>`、`--system-file <path>`、`--skills <jsonArray>`、`--all-skills`（与 `--skills` 互斥）、`--starters <jsonArray>`（最多 20 条）、`--resources <jsonArray>`（最多 64 个[角色资源](../guides/profiles-skills-memory.md#profile-resources)）、`--restrict-to-cwd`、`--input <json>` |
+| `helmx profiles update <id>` | 同 `create` 全部语义参数。使用语义参数时先 GET 再合并，`--resources` 替换整组资源，`--resources '[]'` 清空，`--restrict-to-cwd=false` 关闭目录限制。单传 `--input` 执行全量替换 |
 | `helmx profiles delete <id>` | 删除 Profile（受管或在用 Profile 受服务端保护） |
 | `helmx preferences ui` | 读取或更新服务端持久化的侧栏视图偏好（`GET/PUT /api/preferences/ui`）。选项式编辑会核对原设置，`--input` 可用 `expected` 传入上一次完整快照，冲突返回 `409 ui_preferences_conflict`。支持 `--input <json>`、`--pin <pluginId/screenId>`（可重复）、`--unpin <pluginId/screenId>`（可重复）、`--order <a,b,...>`（空串清空自定义排序）、`--reset`（恢复插件默认） |
 

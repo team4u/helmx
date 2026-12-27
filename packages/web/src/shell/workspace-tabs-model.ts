@@ -91,6 +91,7 @@ export interface ConversationActivityBaseline {
 export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
   conversationsLoaded: boolean
+  trackedAttention?: ReadonlySet<number>
   background?: ConversationBackgroundIndex
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   pluginsLoaded: boolean
@@ -136,6 +137,7 @@ export interface WorkspaceTabReplacement {
 
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
+  trackedAttention?: ReadonlySet<number>
   targetByKey: Readonly<Record<string, ResolvedTarget>>
   persistedLabels: Readonly<Record<string, string>>
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
@@ -362,11 +364,13 @@ export function resolveConversationTabStatus(
   background?: ConversationBackgroundIndex,
   conversations?: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>,
   t?: WebMessageTranslator,
+  trackedAttention?: ReadonlySet<number>,
 ): ConversationTabStatus {
   if (!conv) return {}
   const resolved = resolveConversationStatusLight({
     conv,
     background: resolveConversationSubtreeBackground(conv.id, background, conversations),
+    aggregate: trackedAttention?.has(conv.id) ? { needsAttention: true } : undefined,
     showDone: conv.unread === true && !isActive,
     t,
   })
@@ -517,7 +521,7 @@ export function buildWorkspaceTabItem(
     const conv = conversationIndex(catalog.conversations).get(id)
     const fallback = catalog.t('conv.labelWithId', { id })
     const label = conv ? conv.title.trim() || fallback : persistedLabel?.trim() || fallback
-    const status = resolveConversationTabStatus(conv, isActive, catalog.background, catalog.conversations, catalog.t)
+    const status = resolveConversationTabStatus(conv, isActive, catalog.background, catalog.conversations, catalog.t, catalog.trackedAttention)
     return { key, label, icon: 'message-square', title: label, ...status }
   }
   if (key.startsWith('agent:')) {
@@ -938,6 +942,8 @@ export function reconcileWorkspaceTabsCatalog(
   dynamicMetaByKey?: TabMetadata,
   softPrune?: WorkspaceTabSoftPruneContext,
 ): WorkspaceTabsControllerState {
+  // A tracking update can affect only a right-stage tab, leaving the primary strip unchanged.
+  if (catalog.trackedAttention !== state.trackedAttention) state = { ...state, trackedAttention: catalog.trackedAttention }
   if (state.strip.tabs.length === 0) {
     if (state.recentlyClosed.length === 0) return state
     const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, undefined, softPrune)

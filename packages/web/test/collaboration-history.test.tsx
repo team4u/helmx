@@ -233,6 +233,27 @@ async function selectOwner(label: string, name: RegExp) {
   return choices
 }
 
+test('a third conversation can review global work without claiming it, then explicitly take over', async () => {
+  const h = historyFixture()
+  await h.withMount(h.view(3), async () => {
+    const all = getByRole(dialog(), 'tab', { name: 'All conversations' })
+    await actPointerDown(all)
+    await actClick(all)
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 3, includeClosed: true, range: 'global', limit: 10, offset: 0 })
+    await h.open()
+    assert.deepEqual(h.logs.actions.filter(x => x.actionId === 'work').at(-1)?.input,
+      { conversationId: 3, includeClosed: true, range: 'global', workId: task.dispatchId, limit: 1 })
+    assert.doesNotMatch(dialog().textContent!, /Accept delivery/)
+    assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
+    await selectOwner('Hand off', /#3 ·/)
+    assert.deepEqual(h.writes(), [])
+    await actClick(buttonByText(dialog(), 'Confirm handoff'))
+    assert.equal(h.writes().length, 1)
+    assert.equal(h.writes()[0]!.conversationId, 3)
+    assert.match(dialog().textContent!, /Owner #3.*Accept delivery/)
+  })
+})
+
 test('handoff explicitly targets an independent assistant, preserves the original request and pins the current owner on retries', async () => {
   const h = historyFixture()
   h.setConversationSummary(makeConversation(3, { profileId: 'personal', title: 'Planning' }))
@@ -413,5 +434,16 @@ test('a rename or project move requires a fresh choice, and a pending handoff lo
     assert.deepEqual(h.writes()[0]?.expectedOwnerScope, scope)
     await act(async () => pending.resolve())
     assert.doesNotMatch(dialog().textContent!, /Confirm handoff/)
+  })
+})
+
+test('an open work record without runs stays neutral in history and details', async () => {
+  const h = historyFixture()
+  h.state.phase = 'active'
+  h.state.reports = []
+  await h.withMount(h.view(), async () => {
+    assert.doesNotMatch(dialog().textContent!, /In progress/)
+    await h.open()
+    assert.doesNotMatch(dialog().textContent!, /In progress/)
   })
 })

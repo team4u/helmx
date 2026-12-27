@@ -22,6 +22,7 @@ import type { NodeForwardSession } from './node-forward.js'
 import type * as Plugin from './plugin-dto.js'
 import type { PluginManifestProjection } from './plugin-manifest.js'
 import type * as Search from './search.js'
+import type { ResourcePage } from './resources.js'
 import type { RequestBody } from './request-schemas.js'
 import type { UiPreferences } from './ui-preferences.js'
 
@@ -221,6 +222,9 @@ const routes = {
 
   'profiles.list': rpc<EmptyInput, Assets.Profile[]>()('GET', '/api/profiles'),
   'profiles.get': rpc<IdInput, Assets.Profile>()('GET', '/api/profiles/:id', BY_ID),
+  'profiles.read_resource': rpc<IdInput & { resourceId: string; conversationId?: number; offset?: number; limit?: number }, ResourcePage>()(
+    'GET', '/api/profiles/:id/resources/:resourceId', { pathParams: { id: 'id', resourceId: 'resourceId' }, queryParams: ['conversationId', 'offset', 'limit'] },
+  ),
   'profiles.create': rpc<IdInput & ProfileUpsertBody, Assets.Profile>()('POST', '/api/profiles', REQUIRED),
   'profiles.update': rpc<{ profileId: string; id?: string } & ProfileUpsertBody, Assets.Profile>()(
     'PUT', '/api/profiles/:id', { pathParams: { id: 'profileId' }, ...REQUIRED },

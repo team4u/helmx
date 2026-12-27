@@ -7,7 +7,7 @@ import { registerProjectQueries } from '../src/projects/activity.js'
 import { PROJECTS_PLUGIN_ID, type ProjectActivity } from '../src/projects/contracts.js'
 import { assertRejectsCode, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
-test('both queries require a bounded explicit set of existing roots, including when a filter narrows it', async t => {
+test('queries with explicit roots require a bounded set of existing roots, including when a filter narrows it', async t => {
   const { host } = await openPluginHostHarness(t, {
     seedConversations: [makeConversationSummary(), makeConversationSummary({ id: 2, parentConversationId: 1 })],
     plugins: [{ id: pluginId, definePlugin: registerConversationQueries }],
@@ -29,6 +29,63 @@ test('both queries require a bounded explicit set of existing roots, including w
     await assertRejectsCode(() => query({ conversationIds: [1, 2], ...filter }), 'conversation_scope_violation', 403)
     await assertRejectsCode(() => query({ conversationIds: [1, 99], ...filter }), 'not_found', 404)
   }
+})
+
+test('全局活动发现未登记的执行、待处理和未读结果，跳过静默与已归档会话', async t => {
+  const { host } = await openPluginHostHarness(t, {
+    seedConversations: [
+      makeConversationSummary({ id: 1, status: 'done', unread: true }),
+      makeConversationSummary({ id: 2, status: 'working', parentConversationId: 1 }),
+      makeConversationSummary({ id: 3, status: 'done', unread: true, quiet: true }),
+      makeConversationSummary({ id: 10, status: 'working', ownedBy: 'helmx' }),
+      makeConversationSummary({ id: 4, status: 'done', unread: false }),
+      makeConversationSummary({ id: 5, status: 'working', quiet: true }),
+      makeConversationSummary({ id: 6, status: 'done', unread: true, tags: ['helmx:archived'] }),
+      makeConversationSummary({ id: 7, ownedBy: 'helmx', tags: ['consult'], status: 'working' }),
+      makeConversationSummary({ id: 8, ownedBy: 'helmx', tags: ['consult'], status: 'working' }),
+      makeConversationSummary({ id: 9, parentConversationId: 8, pendingAskCount: 1 }),
+    ], plugins: [{ id: pluginId, definePlugin: registerConversationQueries }],
+  })
+  const query = (opts = {}) => host.invokeAction(pluginId, 'activity', { range: 'global', ...opts }) as Promise<ConversationActivity>
+  const { items, unavailable } = await query()
+  assert.deepEqual(items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
+    [8, 'attention', 9], [3, 'recent', 3], [1, 'running', 1],
+  ])
+  assert.ok(items[1]?.conversation.unread && items[2]?.conversation.unread)
+  assert.ok(unavailable.includes(WORKFLOW_PLUGIN_ID))
+  assert.deepEqual((await query({ limit: 1, offset: 2 })).items, items.slice(2))
+  await assertRejectsCode(() => query({ conversationIds: [1] }), 'validation_error')
+})
+
+test('quiet turns keep requests, existing unread results and real executions across activity scopes', async t => {
+  const wake = { status: 'working' as const, quiet: true as const, doing: 'Internal review' }
+  const { host, conversations } = await openPluginHostHarness(t, {
+    seedConversations: [
+      makeConversationSummary({ id: 1, ...wake }), makeConversationSummary({ id: 2, ...wake, unread: true }),
+      makeConversationSummary({ id: 3, ...wake, pendingAskCount: 1 }), makeConversationSummary({ id: 4, ...wake, status: 'error', lastError: 'Failed' }),
+      makeConversationSummary({ id: 5, ...wake }), makeConversationSummary({ id: 6, ...wake, parentConversationId: 1 }),
+      makeConversationSummary({ id: 7, ...wake, contextUsage: { tokens: 2400, compacting: true } }),
+    ], plugins: [
+      { id: pluginId, definePlugin: registerConversationQueries },
+      { id: WORKFLOW_PLUGIN_ID, definePlugin(ctx) {
+        ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+          active: () => [
+            { conversationId: 1, execution: { kind: 'swarm', id: 'group', title: 'Group', status: 'idle' } },
+            { conversationId: 5, execution: { kind: 'workflow', id: 'build', title: 'Build', status: 'running' } },
+          ],
+        })
+      } },
+    ],
+  })
+  const read = async (input: object) => {
+    const { items } = await host.invokeAction(pluginId, 'activity', input) as ConversationActivity
+    assert.ok(items.every(i => !i.conversation.doing))
+    return Object.fromEntries(items.map(i => [i.conversation.id, i.bucket]))
+  }
+  const visible = { 2: 'recent', 3: 'attention', 4: 'attention', 5: 'running', 7: 'running' }
+  assert.deepEqual(await read({ range: 'global' }), visible)
+  assert.deepEqual(await read({ conversationIds: [1, 2, 3, 4, 5, 7] }), { 1: 'recent', ...visible })
+  assert.equal(conversations.get(1)?.doing, 'Internal review')
 })
 
 test('activity aggregates execution descendants once, excludes forks and orders attention before running and tracking', async t => {
@@ -87,7 +144,7 @@ test('activity aggregates execution descendants once, excludes forks and orders 
 test('projects request only their own reports and keep serving activity after collaboration is disabled', async t => {
   const project = { id: 'alpha', name: 'Alpha', resources: [], createdAt: 1, updatedAt: 1 }
   const { host } = await openPluginHostHarness(t, {
-    seedConversations: [makeConversationSummary()],
+    seedConversations: [makeConversationSummary({ status: 'working', quiet: true, doing: 'Private' })],
     plugins: [
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {

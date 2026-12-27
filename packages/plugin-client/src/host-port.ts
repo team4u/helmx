@@ -176,7 +176,9 @@ export interface GroupActivityProps {
 }
 
 export interface ConversationDraftInput {
-  profileId: string
+  /** An explicit destination change carries the edited content to new defaults. */
+  destinationKey?: string
+  profileId?: string
   nodeId?: string
   cwd?: string
   draftScope?: DraftScope
@@ -202,6 +204,7 @@ export interface ConversationDraftAction {
   label: string
   confirm?: boolean
   inheritedEnvironment?: boolean
+  fixedConfiguration?: boolean
   defaults?: (profileId: string) => { model?: string; thinkingLevel?: string }
   submit: (draft: ConversationDraftSubmission, files: readonly File[]) => Promise<number>
 }
@@ -210,7 +213,14 @@ export interface ConversationDraftProps {
   action?: ConversationDraftAction
   initial?: ConversationDraftInput
   onAccepted: (conversationId: number) => void
-  children: (editor: ReactNode, sending: boolean) => ReactNode
+  children: (editor: ReactNode, sending: boolean, draft: {
+    anchored: boolean
+    text: string
+    references: readonly ContextReference[]
+    hasFiles: boolean
+    hasTemplate: boolean
+    hasInputMeta: boolean
+  }) => ReactNode
 }
 
 export interface PluginClientRenderPort {

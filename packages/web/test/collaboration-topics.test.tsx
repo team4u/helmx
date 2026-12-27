@@ -376,6 +376,30 @@ function result(n: number, targetConversationId = 4, delivery = 'delivered') {
 const cards = (container: Element) => Array.from(container.querySelectorAll('article'),
   el => el.textContent!.match(/\[(\w+)\]/)?.[1] ?? el.querySelector('strong')!.textContent)
 
+test('a quiet discussion stays out of live work until the tree reports a visible run', async () => {
+  const h = fixture([{ ...topic, targetConversationId: 3 }, topic, { ...topic, targetConversationId: 4 }], [], 'en')
+  const wake = makeConversation(2, { title: 'Tablet', status: 'working', quiet: true, doing: 'Internal review' })
+  h.setConversationSummary(wake)
+  const view = (facts: ConversationAttention) => mapView(new Map([[2, facts], [3, quiet], [4, { ...quiet, hasRunning: true }]]))
+  await h.withMount(view(quiet), async ({ container, rerender }) => {
+    const tablet = () => buttonByText(container, /Tablet/).closest('article')!.textContent!
+    assert.deepEqual(cards(container), ['Phone', 'Upstream', 'Tablet'])
+    assert.match(tablet(), /Idle.*View conversation/)
+    assert.doesNotMatch(tablet(), /Working|View progress|Internal review/)
+    await rerender(view({ ...quiet, hasRunning: true }))
+    assert.match(tablet(), /Working.*View progress/)
+    assert.doesNotMatch(tablet(), /Internal review/)
+    await rerender(view(quiet))
+    await h.updateConversation({ ...wake, unread: true })
+    assert.match(tablet(), /Turn complete/)
+    await h.updateConversation({ ...wake, pendingAskCount: 1 })
+    assert.match(tablet(), /Waiting for input/)
+    await h.updateConversation({ ...wake, status: 'error', lastError: 'Failed to load' })
+    assert.match(tablet(), /Error.*Failed to load/)
+    assert.doesNotMatch(tablet(), /Internal review/)
+  })
+})
+
 test('map ranks real questions, blockers, live work, open topics and results once all three reads finish', async () => {
   const h = fixture([{ ...topic, targetConversationId: 3 }, { ...topic, targetConversationId: 5 }, { ...topic, targetConversationId: 4 }], [
     result(9, 2), { ...task, dispatchId: 'old', text: '[old]', turnEnded: true },
@@ -792,6 +816,9 @@ test('a standalone owner sees the original project request and follows only the 
     assert.doesNotMatch(container.textContent!, /Other question/)
     await actClick(buttonByText(container, '前往回答'))
     assert.deepEqual(jumps, [['conversation:22', 'current']])
+    await h.updateConversation(makeConversation(22, { parentConversationId: 3 }))
+    assert.doesNotMatch(container.textContent!, /前往回答|Use the simulator/)
+    await h.updateConversation(makeConversation(22, { parentConversationId: 2 }))
     await act(async () => h.store.updateLive(s => ({ ...s, pendingAsks: [other] })))
     assert.doesNotMatch(container.textContent!, /前往回答|Other question|Use the simulator/)
     await actClick(buttonByText(container, '工作详情'))
@@ -896,5 +923,23 @@ test('an exact approval takes priority over progress on received work without re
     await actClick(buttonByText(container, '前往审批'))
     assert.deepEqual(jumps, [['conversation:1', 'permission']])
     assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('the map distinguishes open work from a matching execution and hides quiet turn details', async () => {
+  const h = fixture([], [{ ...task, phase: 'active' }], 'en')
+  h.setConversationSummary(makeConversation(2, { title: 'Tablet', status: 'working', runSubmissionId: 16, doing: 'Another dispatch' }))
+  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
+    const card = () => container.querySelector('article')!.textContent!
+    assert.doesNotMatch(card(), /In progress|Working|Another dispatch/)
+    const run = makeConversation(2, { title: 'Tablet', status: 'working', runSubmissionId: 15, doing: 'Checking layout' })
+    act(() => h.setConversationSummary({ ...run, quiet: true }))
+    assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
+    act(() => h.setConversationSummary(run))
+    assert.match(card(), /Working.*Checking layout/)
+    h.state.tasks = [{ ...task, phase: 'waiting' }]
+    await h.revise()
+    assert.match(card(), /Waiting/)
+    assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
   })
 })

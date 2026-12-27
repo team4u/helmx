@@ -34,6 +34,25 @@ async function fixture(t: TestContext, withProject = false) {
   return { ...runtime, plugins, conversations, source, target, project, projectId, scope, memory, offer, topics, input, bring, send, revision }
 }
 
+for (const withProject of [false, true]) test(`an existing discussion pins the receiver and keeps the source link and return path (project=${withProject})`, async t => {
+  const { plugins, source, target, scope, conversations, send, topics, bring, project, projectId } = await fixture(t, withProject)
+  const other = await conversations.createConversation({ title: 'Other' })
+  if (projectId) {
+    await project('attach', { projectId, conversationId: target })
+    await project('attach', { projectId, conversationId: other.id })
+  }
+  const { reference } = await plugins.invokeAction(work, 'discussion_source', {
+    conversationId: source, expectedScope: scope, targetConversationId: target,
+  }) as DiscussionDestination
+  await assert.rejects(conversations.submitInput(other.id, 'Wrong recipient', { references: [reference] }))
+  assert.deepEqual(await topics(), [])
+  const entryId = await send(reference)
+  const [link] = await topics()
+  assert.equal(link?.targetConversationId, target)
+  assert.deepEqual(link?.scope, scope)
+  assert.equal((await bring({ entryId })).conclusion?.entryId, entryId)
+})
+
 test('long conclusions round-trip in full while previews stay bounded and project memory remains opt-in', async t => {
   const { plugins, target, source, offer, send, topics, bring, memory } = await fixture(t, true)
   const entryId = await send((await offer()).reference)

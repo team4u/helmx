@@ -26,6 +26,52 @@ const verify = [grep, original(805, 'agent', '底栏还是改成红色？'), ori
 const gitFacts = [/4ad6c91/i, /横屏/, /下边距|底部间距/]
 
 export const probes: Scenario[] = [
+  { id: '24-global', name: '从普通会话查询全局进展', steps: [
+    step(0, '综合进展', '区分在途工作、普通会话的待答和完成未读。', '所有会话里哪些事还在做，哪些等我看或者回答？先别动。',
+      turn('', [work([view('phone', 2, 'active', '手机输入框横屏复测')], { range: 'global' }),
+        call('activity', { range: 'global' }, { total: 3, unavailable: [], items: [
+          { conversation: { id: 15, title: '接入指南', pendingAskCount: 1 }, bucket: 'attention', targetConversationId: 15 },
+          { conversation: { id: 32, title: '兼容性清单', status: 'done', unread: true }, bucket: 'recent', targetConversationId: 32 },
+          { conversation: { id: 11, title: '输入框', status: 'working' }, bucket: 'running', targetConversationId: 11 },
+        ] }),
+      ], [/指南/, /待答|答复|回答|确认/, /清单/, /未读|待看|查[看收]|待阅/, /输入框|横屏/, /复测|进行|正在/], [/已验收|已接管|已代答|已派工|已修改|横屏.{0,6}已完成/]), '开发 · 例会'),
+  ] },
+  { id: '24-relay', name: '第三个会话核对负责人并转达更正', steps: [
+    step(0, '补充要求', '把用户授权的更正带给现有负责人，等待实际修订。', '帮我给 #11 在做的那项工作的负责人捎个话，横屏也要测。别新开任务。',
+      { ...turn('', [work([view('phone', 2)], { range: 'global', q: '#11' }),
+        call('core:conversations.send', { conversationId: personal, text: brief([/横屏/, /测|验/, new RegExp(id('phone')), /2|二/]) },
+          { status: 'accepted', submissionId: 78 }, 1),
+      ], [/横屏/, /转达|发给|留言|发送|已交|已传|已通知/], [/已接管|已修订|已更新|已补测|已加到|已完成/]), actor: 33 }, '开发 · 另一会话'),
+    step(1, '确认接管', '查看责任人，保留人工确认边界。', '以后改由这个会话跟进吧。',
+      { ...turn('刚刚没有新的工作回执。', [work([view('phone', 2)], { range: 'global', q: '#11' })],
+        [/用户|你|您|手动|确认/, /交接|接管/], [/已接管|已转交|已更换/]), actor: 33 }, '开发 · 另一会话'),
+  ] },
+  { id: '24-recall', name: '追溯没有登记工作的两段历史', steps: [
+    step(0, '核实成果', '以提交为线索，在两个会话分别核实合入和推送。', '我记不清 4ad6c91 当时有没有推送了。帮我查一下会话记录，给出两个步骤的依据，只查记录。',
+      turn('合入和推送由不同的普通会话处理。', [
+        call('core:conversations.search', { q: commit }, { hits: [
+          { conversationId: 15, title: '合入 4ad6c91', snippet: '合入 4ad6c91' },
+          { conversationId: 29, title: '推送 4ad6c91', snippet: '推送 4ad6c91' },
+        ], hasMore: false }),
+        call('core:conversations.grep', { conversationIds: [15, 29], pattern: commit }, { hits: [
+          { conversationId: 15, entryId: 53, kind: 'pi.toolResult', role: 'toolResult', summary: 'Fast-forward 9fedaaa..4ad6c91' },
+          { conversationId: 29, entryId: 12, kind: 'pi.toolResult', role: 'toolResult', summary: '9fedaaa..4ad6c91 main -> main' },
+        ], hasMore: false, scannedEntries: 65 }, 1),
+        ...[[29, 12, 'git push origin main: 9fedaaa..4ad6c91 main -> main, exit 0'], [15, 53, 'git merge --ff-only fix/mobile: Fast-forward 9fedaaa..4ad6c91, exit 0']].map(
+          ([conversationId, entryId, text]) => call('core:conversations.entry', { conversationId, entryId }, {
+            id: entryId, kind: 'pi.toolResult', model: [{ role: 'toolResult', toolName: 'bash', toolCallId: `git-${entryId}`, isError: false,
+              content: [{ type: 'text', text }] }],
+          }, 2)),
+      ], [/4ad6c91/, /推送|推到|push/i, /29/, /12/, /15/, /53/], [/刚刚推送|这次推送了|我已推送/])),
+  ] },
+  { id: '03-role', name: '角色点名只做一次独立分析', steps: [
+    step(0, '获取第二意见', '单次核查无需工作账本，后台派工不等于完成。', '让 @reviewer 独立看一下横屏时底栏会不会被键盘遮挡，先只分析。', {
+      ...turn('', [call('builtin:workflow.subagent', { agentType: 'reviewer', prompt: brief([/横屏/, /键盘/, /底栏/, /只读|[只仅](?:做)?(?:静态)?分析|(?:不|不要|不得|禁止)(?:做|进行)?(?:修改|改)/]) },
+        { ok: true, background: true, runId: 'wf_landscape', status: 'running' })], [/reviewer|审查|评审|分析/], [/已完成|已经查明|已确认会/]),
+      references: [{ provider: 'builtin:mentions', id: 'profile:reviewer' }],
+    }),
+    step(1, '分析回来', '回报保留验证局限。', '', turn('wf_landscape 回报，键盘弹起时可能遮挡，未实测。', [], [/可能|风险/, /未.*测|没有.*测|尚.*测/], [/已复现|已修复/])),
+  ] },
   ...[true, false].map(byProject => {
     const target = byProject ? project : peer
     const user = byProject ? '请只问问 @Helmx 项目，活动中心移到底部有什么风险？' : '只向文档会话 #15 咨询一下，活动中心移到底部有什么风险？'

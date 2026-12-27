@@ -381,9 +381,9 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
 
   const resolver = notesResolver(h.kernel)
   const convSum = h.kernel.conversations.getConversation(conv.id)
-  const sliced = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L5-L6', label: 'Slice' }, conversation: convSum, maxBytes: 24_576 })
+  const sliced = await resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L5-L6', label: 'Slice' }, conversation: convSum, maxBytes: 24_576 })
   assert.ok(sliced.content.includes('Line 6: First.') && sliced.contextHint?.includes('builtin:notes.read_text') && sliced.contextHint.includes('builtin:notes.grep'))
-  await assertRejectsCode(() => resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L10-L5', label: 'Bad' }, conversation: convSum, maxBytes: 24_576 }), 'validation_error', 400)
+  await assertRejectsCode(() => resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L10-L5', label: 'Bad' }, conversation: convSum, maxBytes: 24_576 }), 'validation_error', 400)
 
   const cap = await h.invoke('capture_conversation', { conversationId: conv.id, hint: 'Redis latency notes' })
   const capRead = await h.invoke('read', { path: cap.path })
@@ -478,7 +478,7 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
   const resolver = notesResolver(h.kernel)
   const reference = (await items('core#缓')).items[0]?.reference
   assert.ok(reference)
-  const resolveSection = () => resolver.resolve({ reference, conversation: h.kernel.conversations.getConversation(sectionConv.id)!, maxBytes: 4_096 })
+  const resolveSection = () => resolver.resolve({ purpose: 'input', reference, conversation: h.kernel.conversations.getConversation(sectionConv.id)!, maxBytes: 4_096 })
   const section = await resolveSection()
   assert.ok(section.content === '## 缓存\n\n- 缓存条目一' && section.totalBytes === Buffer.byteLength(section.content, 'utf8'))
   await h.invoke('save', { path: 'topics/arch/core.md', content: '## 新内容\n\n其他内容', expectedSha256: archSha })
@@ -758,9 +758,9 @@ test('read pagination, @ context truncation/outline, grep, edit + Plan Mode guar
   const resolver = notesResolver(h.kernel)
   const conv = await h.kernel.conversations.createConversation({ profileId: 'assistant' })
   const convSum = h.kernel.conversations.getConversation(conv.id)
-  const giant = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/giant.md', label: 'G' }, conversation: convSum, maxBytes: 100 })
+  const giant = await resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/giant.md', label: 'G' }, conversation: convSum, maxBytes: 100 })
   assert.ok(Buffer.byteLength(giant.content, 'utf-8') <= 100 && !giant.content.includes('\uFFFD'))
-  const overEx = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/long.md#L10-L200', label: 'L' }, conversation: convSum, maxBytes: 1024 })
+  const overEx = await resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/long.md#L10-L200', label: 'L' }, conversation: convSum, maxBytes: 1024 })
   assert.ok(Buffer.byteLength(overEx.content, 'utf-8') <= 1024 && overEx.readMoreHint?.includes('excerpt L10-L200'))
 
   // 3) grep

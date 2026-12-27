@@ -152,10 +152,20 @@ test('协作4 & 9: subagent delegation chain + profile:<id> ContextReference inj
   const parentCat = env.requests.at(-1)!.systemSections.find((s) => s.includes('<available_profiles>'))!
   assert.ok(parentCat.includes('@reviewer') && parentCat.includes(REVIEWER_SIGN) && !parentCat.includes(ORPHAN_SIGN) && !parentCat.includes('@assistant'))
 
+  const linked = { provider: 'builtin:mentions', id: 'profile:reviewer', label: '@reviewer', icon: 'bot', target: 'agent:reviewer' }
+  await kernel.plugins.invokeAction('core:profiles', 'create', { id: 'resource-reader', resources: [
+    { id: 'review', name: 'Review', kind: 'reference', reference: linked },
+  ] })
+  const page = await kernel.plugins.invokeAction('core:profiles', 'read_resource', { id: 'resource-reader', resourceId: 'review' },
+    { conversationId: env.rootId }) as { content: string }
+  assert.match(page.content, /Linked role: @reviewer/)
+  assert.doesNotMatch(page.content, /Explicitly Mentioned|explicitly selected|Directive|collaboration_dispatch|agentType/)
+  await kernel.plugins.invokeAction('core:profiles', 'delete', { id: 'resource-reader' })
+
   // Explicit profile:<id> ContextReference injection + missing profile 404
   env.faux.setResponses([env.scriptedStep(() => fauxAssistantMessage('已按显式点名处理'))])
   await kernel.conversations.submitInput(env.rootId, '帮我审查并发安全', {
-    references: [{ provider: 'builtin:mentions', id: 'profile:reviewer', label: '@reviewer', icon: 'bot', target: 'agent:reviewer' }],
+    references: [linked],
   })
   await kernel.conversations.waitForIdle(env.rootId)
   const prompt = env.requests.at(-1)!.userTexts.at(-1) ?? ''

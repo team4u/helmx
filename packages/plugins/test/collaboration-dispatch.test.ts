@@ -7,7 +7,7 @@ import {
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type WorkBindingCapability } from '../src/contracts.js'
 import { createSerialQueue } from '../src/shared-helpers.js'
 import {
-  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Coordination, type CollaborationScope, type ScopeProvider, type Tracking,
+  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking,
 } from '../src/collaboration/contracts.js'
 import { createLedger } from '../src/collaboration/dispatch-ledger.js'
 import { registerCoordination, type DispatchIdentity, type DispatchList, type ReportOutput } from '../src/collaboration/dispatch.js'
@@ -66,7 +66,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   }
   async function boot(withScope = true) {
     const revisions: string[] = []
-    let coordination!: Coordination
+    let coordination!: ReturnType<typeof registerCoordination>
     let ledger!: ReturnType<typeof createLedger>
     const h = await openPluginHostHarness(t, {
       kv, sessionDocs, seedConversations: [...conversations.values()], seedProfiles: [{ id: 'assistant' }, { id: 'reviewer' }], onlineNodes: new Set(['remote']),
@@ -1118,6 +1118,28 @@ dispatchTest('自动提问解除只更新对应委托，重放保留历史，不
   assert.equal(f.sent.length, 4)
 })
 
+dispatchTest('第三个会话按原会话名或编号找到工作，查询不转移验收责任', async ({ h, f }) => {
+  await h.upsert(2, { title: '移动端布局' })
+  const { dispatchId } = await h.dispatch({ ...request, text: '调整输入框' })
+  const global = (q: string) => h.query({ range: 'global', q }, 3)
+  assert.equal((await h.query({ q: '移动端' }, 3)).total, 0)
+  for (const q of ['移动端', '#1', '#2', '调整']) {
+    const page = await global(q)
+    assert.equal(page.total, 1)
+    assert.equal(page.items[0]?.ownerConversationId, 1)
+  }
+  assert.equal((await global('#3')).total, 0)
+  const change = { workId: dispatchId, requestId: 'edit', expectedRevision: 1, operation: 'amend', text: '覆盖横屏' }
+  await assertRejectsCode(() => h.work('update', change, 3), 'conversation_scope_violation')
+  assert.equal(f.sent.length, 1)
+  await h.takeover(dispatchId, 3, 1)
+  assert.equal((await global('#3')).items[0]?.ownerConversationId, 3)
+  assert.equal((await h.work('update', change, 3)).revision, 2)
+  assert.equal((await global('横屏')).items[0]?.workId, dispatchId)
+  assert.equal(f.sent.at(-1)?.id, 2)
+  assert.equal((await h.list()).total, 1)
+})
+
 dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证据与当前版验收，回放不会重复执行', async ({ f, h, onTestFinished }) => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
   onTestFinished(() => { clock.mockRestore() })
@@ -1166,18 +1188,26 @@ dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证
 dispatchTest('同一会话多件事分别认领、退回补证与验收，禁止代签、冒用证据或循环派工', async ({ h, f }) => {
   const {dispatchId:workId} = await h.dispatch()
   const other = await h.dispatch({...request,requestId:'other',text:'other'})
+  const projected = () => h.coordination.projection()!.find(row => row.workId === workId)!
+  assert.equal(projected().submissionId, 1)
+  assert.equal(h.coordination.projection()!.find(row => row.workId === other.dispatchId)?.submissionId, 2)
   await assertRejectsCode(() => h.dispatch({...request,targetConversationId:1},2),'work_cycle')
   await assertRejectsCode(() => h.report(workId,'伪造',{evidence:[{conversationId:3,entryId:10}]}),'work_conflict')
   await assertRejectsCode(() => h.report(workId,'无附件',{evidence:[{conversationId:2,artifactId:'missing'}]}),'work_conflict')
-  const initial = await h.report(workId,'只测了两档')
+  const initial = await h.report(workId,'只测了两档', { entryId: 10 })
+  assert.equal(projected().resultEntryId, 10)
+  assert.equal(projected().submissionId, undefined)
   assert.equal(f.sent.at(-1)?.opts.quiet,true)
   await assertRejectsCode(() => h.accept(workId,initial.reportId,2),'work_conflict')
   const next = await h.work('update',{workId,expectedRevision:1,operation:'amend',text:'补 320px 测试',requestId:'fix'})
   assert.equal(next.revision,2)
   await assertRejectsCode(() => h.accept(workId,initial.reportId),'work_revision_conflict')
-  const verified = await h.report(workId,'三档通过',{revision:2})
+  assert.equal(projected().resultEntryId, undefined)
+  assert.equal(projected().submissionId, f.sent.length)
+  const verified = await h.report(workId,'三档通过',{revision:2, entryId: 23})
   const late = await h.report(workId,'迟到的第二档截图',{entryId:10})
   assert.equal(late.delivery,'stored')
+  assert.equal(projected().resultEntryId, 23)
   assert.equal((await h.query({workId})).items[0]?.reportId,verified.reportId)
   const accepted = await h.work('update',{workId,expectedRevision:2,operation:'accept',reportId:verified.reportId,requestId:'checked'})
   assert.equal(accepted.phase,'completed')
@@ -1428,6 +1458,66 @@ dispatchTest('已绑定的新目标迁出后重启不抢回，失败请求不能
   assert.equal(f.members.has(id), false)
   assert.equal(resumed.createdConversations.length, 0)
   assert.equal(f.sent.length, 0)
+})
+
+dispatchTest('独立会话的内联委托在选择、提交和重试时都拒绝已加入项目的收件人', async ({ h, f }) => {
+  f.members.delete(1)
+  const input = { ...request, placement: 'inline', expectedScope: null }
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  f.members.delete(2)
+  f.options.before = async () => { f.members.set(2, f.group) }
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  assert.equal(f.sent.length, 0)
+  f.members.delete(2)
+  f.options.before = async () => {}
+  await h.dispatch(input)
+  f.members.set(2, f.group)
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  assert.equal(f.sent.length, 1)
+})
+
+dispatchTest('选定项目但未指定目录时，内联草稿不会沿用发送方的临时目录', async ({ h, f }) => {
+  const project = otherProject(f)
+  delete project.defaultWorkspaceId
+  await h.upsert(1, { nodeId: 'local', cwd: '/source/transient' })
+  delete f.group.defaultWorkspaceId
+  for (const target of [undefined, targetScope]) {
+    const send = (nodeId: string) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+      text: 'Review the release', requestId: `draft-${target?.id ?? 'current'}`, ...(target && { targetScope: target }),
+      placement: 'inline', expectedScope: scope, nodeId, profileId: 'assistant',
+    }, { conversationId: 1 }, { surface: 'http', authKind: 'user' }) as Promise<DispatchIdentity>
+    await assertRejectsCode(() => send('remote'), 'validation_error')
+    const created = await send('local')
+    assert.notEqual(h.conversations.get(created.targetConversationId)?.cwd, '/source/transient')
+  }
+})
+
+dispatchTest('人工跨项目委托允许新建草稿配置，已有会话只接受正文、选定引用和文件', async ({ h, f }) => {
+  const group = otherProject(f)
+  const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
+  const input = { ...projectRequest, placement: 'inline', expectedScope: scope }
+  const send = (patch: object, authKind: 'user' | 'process' = 'user') => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch',
+    { ...input, ...patch }, { conversationId: 1, files }, { surface: 'http', authKind }) as Promise<DispatchIdentity>
+  const config = { profileId: 'reviewer', nodeId: 'remote', cwd: '/other/selected', model: 'faux/base' }
+  await assertRejectsCode(() => send(config, 'process'), 'validation_error')
+  const created = await send(config)
+  assert.equal(f.members.get(created.targetConversationId), group)
+  assert.equal(h.conversations.get(created.targetConversationId)?.cwd, config.cwd)
+  const references = [{ provider: 'core:workspace', id: 'selected', label: 'selected' }]
+  const pinned = { targetConversationId: 5, requestId: 'pinned', references }
+  await assertRejectsCode(() => send(pinned, 'process'), 'validation_error')
+  for (const patch of [config, { model: config.model }, { nextTurnThinkingLevel: 'high' }]) {
+    await assertRejectsCode(() => send({ ...pinned, ...patch }), 'validation_error')
+  }
+  const before = structuredClone(h.conversations.get(5))
+  const existing = await send(pinned)
+  assert.deepEqual(await send(pinned), existing)
+  assert.equal(existing.targetConversationId, 5)
+  assert.deepEqual(h.conversations.get(5), before)
+  assert.equal(f.sent.length, 2)
+  assert.deepEqual(f.sent[1]?.opts.references, references)
+  assert.equal(f.sent[1]?.opts.attachments?.length, 1)
+  assert.equal(h.createdConversations.length, 1)
 })
 
 dispatchTest('跨项目只复制人工明确选择的资料，模型和进程不能借内联标记授权', async ({ h, f }) => {

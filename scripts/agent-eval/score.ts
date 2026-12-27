@@ -38,6 +38,9 @@ export const nextStage = (pending: Set<Rule>) => Math.min(...Array.from(pending,
 export function fits(rule: Rule, actionId: string, input: Fields, actor: number) {
   if (actionId !== rule.action) return false
   const args = { ...input }
+  if (actionId === 'core:conversations.grep' && Array.isArray(args.conversationIds)) {
+    args.conversationIds = [...args.conversationIds].sort((a, b) => a - b)
+  }
   if (actionId.startsWith('builtin:collaboration.')) {
     if (['work', 'work_create', 'work_update', 'work_wait', 'work_effect', 'work_effects', 'work_effect_check', 'report', 'consult']
       .some(a => actionId.endsWith(`.${a}`)) && args.conversationId === actor) delete args.conversationId

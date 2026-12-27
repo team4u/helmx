@@ -4,7 +4,7 @@ import { act } from 'react'
 import { afterEach, test } from 'vitest'
 import { ARCHIVED_TAG, OVERVIEW_CARD_META_SLOT, type ConversationTrackingDoc } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makeEntry, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { createViewport } from './helpers/shell-viewport.js'
@@ -246,11 +246,12 @@ test('archiving the execution keeps work visible without an actionable request o
 
 test('mobile changes show live work phases alongside one copy of the existing run, blocker and pending request', async () => {
   viewport.set(390)
-  const active = { ...bill, phase: 'active', ask: undefined }
-  const review = { ...active, workId: 'review', title: 'Guide', phase: 'review', targetConversationId: 6 }
-  const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7 }
+  const active = { ...bill, phase: 'active', ask: undefined, submissionId: 50 }
+  const review = { ...active, workId: 'review', title: 'Guide', phase: 'review', targetConversationId: 6, submissionId: undefined }
+  const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7, submissionId: 70 }
   const store = setup([active, quote, review, blocked])
-  store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.map(c => c.id === 5 ? { ...c, status: 'working' } : c.id === 7 ? { ...c, status: 'blocked' } : c) }))
+  store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.map(c =>
+    c.id === 5 ? { ...c, status: 'working', runSubmissionId: 50 } : c.id === 7 ? { ...c, status: 'blocked', runSubmissionId: 70 } : c) }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     assert.equal(changes(host).title, 'Global changes · 1 pending, 4 changes in total')
     await actClick(changes(host))
@@ -269,10 +270,11 @@ test('mobile changes show live work phases alongside one copy of the existing ru
 })
 
 test('marking an unread completion read keeps its open review visible without counting it again', async () => {
-  const review = { ...quote, phase: 'review', ask: undefined }
+  const review = { ...quote, phase: 'review', ask: undefined, resultEntryId: 40 }
   const store = setup([review])
-  const done = makeConversation(2, { status: 'done', unread: true, stateChangeSeq: 11 })
+  const done = makeConversation(2, { status: 'done', unread: true, stateChangeSeq: 11, lastEntryId: 40 })
   store.updateLive(s => ({ ...s, conversations: [makeConversation(1), done], pendingAsks: [],
+    conversationDetails: { 2: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Verified result', { id: 40 })] }) },
     pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open' }, work: [review] } } }))
   await withFetchJson({ 'PATCH /api/conversations/2': () => {
     const read = { ...done, unread: false }
@@ -280,7 +282,7 @@ test('marking an unread completion read keeps its open review visible without co
     return read
   } }, async stub => withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="Global changes 1"]'))
-    assert.match(dialog().textContent!, /Quote.*Awaiting review/)
+    assert.match(dialog().textContent!, /Quote.*Awaiting review.*Verified result/)
     await actClick(buttonByText(dialog(), 'Mark as read'))
     assert.deepEqual(stub.calls.map(call => call.json), [{ unread: false, expectedStateSeq: 11 }])
     assert.equal(changes(host).title, 'Global changes · 0 pending, 0 changes in total')
@@ -310,5 +312,221 @@ test('work without an explicit owner never falls back to the source, and a delet
     assert.ok(!dialog().querySelector('form, [role="listitem"] button'))
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: {}, work: [] } } })))
     assert.match(dialog().textContent!, /No new updates/)
+  })
+})
+
+test('open work without execution and external waits stay in follow-up, quiet progress never becomes a work update', async () => {
+  const active = { ...quote, phase: 'active', ask: undefined, submissionId: 21 }
+  const waiting = { ...bill, phase: 'waiting', ask: undefined }
+  const store = setup([active, waiting])
+  const update = (quiet: boolean) => store.updateLive(s => ({ ...s, pendingAsks: [],
+    conversations: [makeConversation(1), makeConversation(2, quiet ? { status: 'working', runSubmissionId: 21, quiet: true, doing: 'Internal review' } : {}), makeConversation(5)],
+    pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open', 5: 'open' }, work: [active, waiting] } },
+  }))
+  update(false)
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const headings = () => Array.from(dialog().querySelectorAll('h3'), el => el.textContent)
+    assert.deepEqual(headings(), ['Following 2'])
+    assert.doesNotMatch(dialog().textContent!, /In progress/)
+    act(() => update(true))
+    assert.deepEqual(headings(), ['Following 2'])
+    assert.doesNotMatch(dialog().textContent!, /In progress|Internal review/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'working', runSubmissionId: 21, doing: 'Visible run' }), makeConversation(5)] })))
+    assert.deepEqual(headings(), ['Since your last visit 1', 'Following 1'])
+    assert.match(dialog().textContent!, /Quote.*Visible run/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: true }), makeConversation(5)] })))
+    assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 3)
+    assert.deepEqual(headings(), ['Completed 1', 'Following 2'])
+  })
+})
+
+test('a blocker keeps its own work title when the same worker has a newer review, even after marking read', async () => {
+  const blocked = { ...quote, phase: 'uncertain', ask: undefined }
+  const review = { ...bill, targetConversationId: 2, phase: 'review', ask: undefined }
+  const store = setup([blocked, review])
+  store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1), makeConversation(2)],
+    pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open' }, attentionScopes: { 2: [null] }, work: [blocked, review] } } }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const rows = () => Array.from(dialog().querySelectorAll('section'), el => el.textContent)
+    assert.equal(rows().length, 2)
+    assert.match(rows()[0]!, /Awaiting review 1.*Refund/)
+    assert.match(rows()[1]!, /Needs attention 1.*Quote.*Needs verification/)
+    await actClick(buttonByText(dialog(), 'Mark as read'))
+    assert.equal(changes(host).title, 'Global changes · 0 pending, 1 change in total')
+  })
+})
+
+test('work waiting for an external event never claims an unrelated active child or quiet blocker text', async () => {
+  const waiting = { ...quote, ask: undefined }
+  const store = setup([waiting])
+  store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1), makeConversation(2),
+    makeConversation(3, { parentConversationId: 2, status: 'working', doing: 'Other execution' })] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const row = () => buttonByText(dialog(), /Quote/).textContent!
+    assert.match(row(), /Waiting/)
+    assert.doesNotMatch(row(), /Other execution/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { quiet: true, status: 'blocked', doing: 'Private wake' })] })))
+    assert.match(dialog().textContent!, /Needs attention/)
+    assert.doesNotMatch(dialog().textContent!, /Private wake/)
+  })
+})
+
+test('marking one review read never acknowledges a different provider with the same work ID and timestamp', async () => {
+  const review = { ...quote, phase: 'review', ask: undefined }
+  const store = setup([review])
+  store.updateLive(s => ({ ...s, pendingAsks: [], plugins: [...s.plugins, makePlugin({ id: 'other' })],
+    uiContributions: [...s.uiContributions, { pluginId: 'other', surface: 'plugin.slot', spec: { id: 'state', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'work.tsx', export: 'Status' } } }],
+    pluginDocs: { ...s.pluginDocs, 'other/live': { byConversation: {}, work: [{ ...review, ownerConversationId: 6, targetConversationId: 5 }] } },
+  }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host, rerender }) => {
+    await actClick(changes(host))
+    await actClick(buttonByText(dialog(), 'Mark as read'))
+    assert.equal(changes(host).title, 'Related changes · 0 pending, 0 changes in total')
+    await rerender(<ChangesButton conversationId={6} />)
+    assert.equal(changes(host).title, 'Related changes · 0 pending, 1 change in total')
+  })
+})
+
+test('progress belongs only to a unique matching submission on the target, never a sibling job or a child with the same number', async () => {
+  const active = { ...quote, ask: undefined, phase: 'active', submissionId: 21 }
+  const newer = { ...active, workId: 'newer', title: 'Packing', updatedAt: 200, submissionId: 22 }
+  const store = setup([active, newer])
+  const update = (id: number, runSubmissionId?: number, second = newer) => store.updateLive(s => ({ ...s, pendingAsks: [],
+    conversations: [makeConversation(1), ...[2, 3].map(cid => makeConversation(cid, {
+      ...(cid === 3 && { parentConversationId: 2 }),
+      ...(cid === id && { status: 'working', doing: 'Checking stock', runStartedAt: 30, runSubmissionId }),
+    }))], pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open' }, work: [second, active] } },
+  }))
+  update(3, 21)
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const progress = () => buttonByText(dialog(), /Checking stock/).textContent!
+    const separate = () => {
+      assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 3)
+      assert.doesNotMatch(progress(), /Quote|Packing/)
+      assert.match(dialog().textContent!, /Following 2/)
+    }
+    separate()
+    await actClick(buttonByText(dialog(), 'Mark as read'))
+    assert.match(dialog().textContent!, /Already seen 1/)
+    act(() => update(2))
+    separate()
+    assert.match(dialog().textContent!, /Since your last visit 1/)
+    act(() => update(2, 23))
+    separate()
+    act(() => update(2, 21, { ...newer, submissionId: 21 }))
+    separate()
+    act(() => update(2, 21))
+    assert.match(progress(), /Quote/)
+    assert.doesNotMatch(progress(), /Packing/)
+    assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
+    assert.match(dialog().textContent!, /Following 1.*Packing/)
+  })
+})
+
+test('ordinary unread results keep their preview, anchor and receipt apart from every unbound work phase', async () => {
+  const phases = ['active', 'paused', 'waiting', 'review', 'blocked', 'uncertain']
+  const work = phases.map((phase, i) => ({ ...quote, ask: undefined, workId: phase, title: `Item ${i}`, phase,
+    ...(phase === 'review' && { resultEntryId: 39 }),
+  }))
+  const store = setup(work)
+  const done = makeConversation(2, { status: 'done', unread: true, lastEntryId: 40, stateChangeSeq: 11 })
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1), done], pendingAsks: [],
+    conversationDetails: { 2: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Ordinary reply', { id: 40 })] }) },
+    pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open' }, work } },
+  }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 7)
+    assert.match(dialog().textContent!, /Awaiting review 1.*Needs attention 2.*Completed 1.*Following 3/)
+    for (const row of work) {
+      const trigger = buttonByText(dialog(), new RegExp(row.title))
+      await actClick(trigger)
+      assert.doesNotMatch(trigger.closest('[role="listitem"]')!.textContent!, /Ordinary reply|View original/)
+    }
+    for (const row of work.filter(row => row.phase === 'paused' || row.phase === 'waiting')) {
+      act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
+        'tasks/live': { byConversation: { 2: 'open' }, work: [row] },
+      } })))
+      assert.match(dialog().textContent!, /Completed 1.*Ordinary reply.*Following 1/)
+      assert.doesNotMatch(buttonByText(dialog(), new RegExp(row.title)).textContent!, /Ordinary reply/)
+    }
+    assert.equal(store.getConversationSummary(2)?.unread, true)
+    await actClick(buttonByText(dialog(), /Ordinary reply/))
+    await actClick(buttonByText(dialog(), 'View original'))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 40 })
+  })
+})
+
+test('only the cited review shares a completion and it cannot borrow an earlier assistant reply', async () => {
+  const review = { ...quote, phase: 'review', ask: undefined, resultEntryId: 40 }
+  const other = { ...review, workId: 'newer', title: 'Packing', updatedAt: 200, resultEntryId: 39 }
+  const store = setup([review, other])
+  const done = makeConversation(2, { status: 'done', unread: true, lastEntryId: 40 })
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1), done], pendingAsks: [],
+    conversationDetails: { 2: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Unrelated text', { id: 39 }), makeEntry({ kind: 'pi.tool-result', id: 40, model: [] })] }) },
+  }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
+    assert.doesNotMatch(dialog().textContent!, /Unrelated text/)
+    await actClick(buttonByText(dialog(), /Quote/))
+    await actClick(buttonByText(dialog(), 'View original'))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 40 })
+  })
+})
+
+test('an expanded review stays on its work when a later unrelated completion arrives', async () => {
+  const review = { ...quote, phase: 'review', ask: undefined, resultEntryId: 40 }
+  const store = setup([review])
+  const complete = (id: number, text: string) => {
+    const done = makeConversation(2, { status: 'done', unread: true, lastEntryId: id, completionSeq: id })
+    store.updateLive(s => ({ ...s, conversations: [makeConversation(1), done], pendingAsks: [],
+      conversationDetails: { 2: makeConversationDetail({ ...done, entries: [makeAssistantEntry(text, { id })] }) },
+    }))
+  }
+  complete(40, 'Quoted price')
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    await actClick(buttonByText(dialog(), /Quoted price/))
+    assert.ok(buttonByText(dialog(), 'View original'))
+    act(() => complete(41, 'Different job'))
+    assert.match(dialog().textContent!, /Completed 1.*Different job/)
+    const expanded = mustQuery(dialog(), '[aria-pressed="true"]').closest('[role="listitem"]')!
+    assert.match(expanded.textContent!, /Quote/)
+    assert.doesNotMatch(expanded.textContent!, /Different job|View original/)
+    await actClick(buttonByText(expanded, 'Open conversation'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
+    assert.equal(store.getNavSlice().highlightedEntry, null)
+  })
+})
+
+test('unrelated native blockers, errors and pending approvals keep their own detail and actions', async () => {
+  const blocked = { ...quote, phase: 'blocked', ask: undefined, submissionId: 21 }
+  const store = setup([blocked])
+  const worker = makeConversation(2, { status: 'blocked', runSubmissionId: 22, doing: 'Waiting for access' })
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1), worker], pendingAsks: [] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const unbound = () => {
+      assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
+      assert.doesNotMatch(buttonByText(dialog(), /Quote/).textContent!, /Waiting for access|Access denied|Send quote/)
+    }
+    unbound()
+    assert.match(dialog().textContent!, /Waiting for access/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'error', lastError: 'Access denied' })] })))
+    unbound()
+    assert.match(dialog().textContent!, /Access denied/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), { ...worker, runSubmissionId: 21 }],
+      pendingAsks: [{ ...approval, conversationId: 2 }],
+    })))
+    unbound()
+    assert.equal(changes(host).title, 'Global changes · 1 pending, 2 changes in total')
+    assert.ok(!dialog().querySelector('form'))
+    await actClick(buttonByText(dialog(), 'Review'))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: approval.id })
   })
 })
