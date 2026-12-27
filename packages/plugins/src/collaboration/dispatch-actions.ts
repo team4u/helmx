@@ -64,9 +64,17 @@ export type DispatchIdentity = Infer<typeof dispatchOutput>
 export type ReportOutput = Infer<typeof reportOutput>
 export type DispatchList = Infer<typeof listOutput>
 
-function assertExistingTargetInput(input: DispatchInput, context: PluginActionContext) {
-  if (context.files?.length) throw new HelmxError('validation_error', 'Files require a new conversation', 400)
-  const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k))
+// Inline drafts carry the scope observed when the user opened the editor.
+function assertTargetInput(input: DispatchInput, context: PluginActionContext) {
+  const draft = context.authKind === 'user' && !context.callerPrincipal && input.placement === 'inline' && input.expectedScope !== undefined
+  if (input.targetConversationId === undefined) {
+    if (input.targetScope && !draft && (input.nodeId !== undefined || input.cwd !== undefined || input.profileId !== undefined)) {
+      throw new HelmxError('validation_error', 'Project dispatch uses its configured profile and workspace. Select a project workspace with workspaceId.', 400)
+    }
+    return
+  }
+  if (!draft && context.files?.length) throw new HelmxError('validation_error', 'Files require a new conversation', 400)
+  const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k) && !(draft && k === 'references'))
   if (key) throw new HelmxError('validation_error', `${key} applies only when creating a conversation`, 400)
 }
 
@@ -98,7 +106,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
-      if (input.targetConversationId !== undefined) assertExistingTargetInput(input, context)
+      assertTargetInput(input, context)
       if (input.workspaceId !== undefined && (input.nodeId !== undefined || input.cwd !== undefined)) {
         throw new HelmxError('validation_error', 'workspaceId cannot be combined with nodeId or cwd', 400)
       }

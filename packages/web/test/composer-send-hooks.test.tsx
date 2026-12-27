@@ -521,6 +521,25 @@ async function startPending(step: 'upload' | 'submit') {
   return { h, finish, api }
 }
 
+test('a menu can prefill a source reference without text and preserve the target draft without sending', async () => {
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const api = stubApi()
+  const h = await mount()
+  const port = createPluginClientHostPort(h.store)
+  const references = [{ provider: 'test:source', id: '2', label: 'Two' }]
+  act(() => h.api().setDraftState('Local changes'))
+  await act(async () => port.openTarget('conversation:1', { draft: { text: '', references } }))
+  assert.equal(h.api().text, 'Local changes')
+  assert.deepEqual(h.api().recoverableDraft?.groups, [])
+  act(() => h.api().restoreRecoverableDraft())
+  assert.equal(h.api().text, '')
+  assert.deepEqual(h.api().references, references)
+  act(() => h.api().restoreRecoverableDraft())
+  assert.equal(h.api().text, 'Local changes')
+  assert.throws(() => port.openTarget('conversation:1', { draft: { text: ' ' } }))
+  assert.equal(api.submits.length, 0)
+})
+
 test.each(['upload', 'submit'] as const)('%s 在途切换会话再返回，旧请求不能锁住或修改新编辑器', async step => {
   const { h, finish } = await startPending(step)
   const controller = h.api().composer

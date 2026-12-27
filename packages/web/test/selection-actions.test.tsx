@@ -13,7 +13,7 @@ import { Composer } from '../src/conversation/Composer.js'
 import { ConversationSelection, ConversationSelectionBar } from '../src/conversation/ConversationSelection.js'
 import { TimelineFixture } from './helpers/timeline-fixture.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { createViewport } from './helpers/shell-viewport.js'
 import { deferred, makeAssistantEntry, makeConversation, makePlugin, makeUserEntry } from './helpers/fixtures.js'
@@ -52,7 +52,7 @@ function fixture(canCompare = true) {
       await state.delay
       if (state.fail) throw new Error('offline')
       if (actionId === 'ask') return { btwConversationId: 53 }
-      if (actionId === 'dispatch') return { sourceConversationId: 1, targetConversationId: 42, dispatchId: 'a'.repeat(32), scope: input.expectedScope ?? undefined }
+      if (actionId === 'dispatch') return { sourceConversationId: 1, targetConversationId: input.targetConversationId ?? 42, dispatchId: 'a'.repeat(32), scope: input.targetScope ? undefined : input.expectedScope ?? undefined }
       assert.equal(actionId, 'discussion_source')
       const entry = state.wrongEntry ? 71 : input.sourceEntryId
       return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, ...(input.targetScope !== undefined && { label: '#1' }), target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
@@ -71,8 +71,9 @@ function fixture(canCompare = true) {
       return <PluginClientContext.Provider value={createPluginClientContext(h.port, pluginId, conversationId)}><Component {...slotProps} /></PluginClientContext.Provider>
     },
   }
+  h.publishDoc('scope-directory', { pluginId: team, doc: 'directory' })
   const move = (id?: string) => act(() => h.publishDoc('directory', {
-    revision: 1, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: id ? { 1: id } : {},
+    revision: 1, groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }, { id: 'b', label: 'Beta', profileId: 'author' }], byConversation: id ? { 1: id } : {},
   }, team))
   move()
   return { ...h, state, move }
@@ -319,6 +320,8 @@ test('a long selection opens the real editor once and retries a failed first sen
     standbyState.submitFailures = 1
     await actClick(mustQuery(window, '.btn-send'))
     assert.match(window.textContent!, /submit failed/)
+    assert.ok(mustQuery<HTMLButtonElement>(window, '[aria-label="会话"]').disabled)
+    assert.ok(mustQuery<HTMLButtonElement>(window, '[aria-label="位置"]').disabled)
     assert.equal(textarea().value, edited)
     await actClick(mustQuery(window, '.btn-send'))
     assert.ok(dialog() === window)
@@ -473,28 +476,167 @@ for (const [label, submit, actionId] of [['交给 AI', '确认委托', 'dispatch
   })
 }
 
-test('the assistant draft menu edits only selected text, locks project membership and leaves the source draft intact', async () => {
+async function choose(label: string, option: string) {
+  await actClick(mustQuery(dialog(), `[role="combobox"][aria-label="${label}"]`))
+  await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes(option)))
+}
+
+test('draft actions preserve successive edits across projects and prefill only the selected existing conversation', async () => {
   const h = fixture(false)
-  h.publishDoc('scope-directory', { pluginId: team, doc: 'directory' })
   await h.updateConversation(makeConversation(2, { title: 'Existing topic' }))
-  h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta', archived: true }], byConversation: { 2: 'a' } }, team)
+  h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }, { id: 'b', label: 'Beta', archived: true }], byConversation: { 2: 'a' } }, team)
   const input = 'My unsent background'
+  const drafts: unknown[] = []
+  const navigate = h.port.openTarget
+  h.port.openTarget = (target, options) => { drafts.push(options?.draft); navigate(target, options) }
   await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text={input} draftGroups={[]} />, async ({ container }) => {
-    const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '到项目中继续讨论')
+    const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
     await open()
     assert.equal(textarea().value, input)
+    await actType(textarea(), 'Edited once')
+    const inputMeta = { 'test:planner': { mode: 'planning' } }
+    act(() => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { inputMeta }) })
+    await choose('位置', 'Alpha')
+    assert.equal(textarea().value, 'Edited once')
+    assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).inputMeta, inputMeta)
+    await choose('会话', 'Existing topic')
+    assert.ok(buttonByText(dialog(), '打开会话').disabled)
+    await choose('会话', '新建会话')
+    act(() => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { inputMeta: undefined }) })
     await actType(textarea(), 'Edited project background')
-    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
-    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Existing topic')))
-    assert.equal(h.logs.actions.length, 0)
+    await choose('会话', 'Existing topic')
+    assert.match(dialog().textContent!, /Edited project background/)
+    assert.ok(!dialog().querySelector('.btn-send'))
     await click('打开会话')
     assert.deepEqual(h.logs.screens, ['conversation:2'])
-    assert.deepEqual(h.logs.actions.map(a => a.input), [{ conversationId: 1, expectedScope: null, targetScope: alpha, targetConversationId: 2 }])
+    assert.deepEqual(drafts, [{ text: 'Edited project background', references: [{ ...reference, label: '#1', target: 'conversation:1' }] }])
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 1, expectedScope: null, targetScope: alpha, targetConversationId: 2 })
     await open()
     assert.equal(textarea().value, input)
     h.move('b')
     assert.match(dialog().textContent!, /归属已从/)
-    assert.ok(buttonByText(dialog(), '打开草稿').disabled)
+    assert.ok(textarea().closest('[inert]'))
     assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test.each(['单独讨论', '交给 AI'])('%s targets another independent conversation with no project provider', async label => {
+  const h = fixture(false)
+  h.publishDoc('scope-directory', null)
+  await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
+  await h.updateConversation(makeConversation(3, { title: 'Hidden member', hasGroupMembership: true }))
+  await h.updateConversation(makeConversation(4, { title: 'Child', parentConversationId: 2 }))
+  await h.updateConversation(makeConversation(5, { title: 'Consultation', ownedBy: 'helmx', tags: ['consult'] }))
+  await h.withMount(<ConversationSelectionBar conversationId={1} entryId={7} text="Background" isSplit={false}
+    placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click(label)
+    assert.equal(dialog().querySelectorAll('[role="combobox"]').length, 1)
+    await actClick(mustQuery(dialog(), '[aria-label="会话"]'))
+    const options = [...document.querySelectorAll('[role="option"]')]
+    assert.deepEqual(options.map(o => o.textContent), ['新建会话', 'Existing topic #2'])
+    await actClick(options[1])
+    assert.deepEqual(h.logs.screens, [])
+    assert.ok(h.logs.actions.every(a => a.actionId === 'discussion_source'))
+    if (label === '交给 AI') {
+      assert.equal(textarea().value, 'Background')
+      assert.ok(!dialog().querySelector('.agent-standby-intro, .composer-model-button'))
+      await actKey(textarea(), 'Enter')
+      assert.ok(!h.logs.actions.some(a => a.actionId === 'dispatch'))
+      await actType(textarea(), 'Updated task')
+      await click('确认委托')
+      const input = h.logs.actions.at(-1)!.input
+      assert.deepEqual(input, { sourceConversationId: 1, sourceEntryId: 7, placement: 'inline', expectedScope: null,
+        targetConversationId: 2, text: 'Updated task', requestId: input.requestId })
+      assert.ok(dialog().querySelector('[data-peer="2"]'))
+    } else {
+      await click('打开会话')
+      assert.deepEqual(h.logs.screens, ['conversation:2'])
+      assert.deepEqual(h.logs.actions.at(-1)!.input, { conversationId: 1, expectedScope: null, sourceEntryId: 7, targetConversationId: 2 })
+    }
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('switching delegation scopes preserves local files and edits, pins receipt and retry to the chosen project and conversation', async () => {
+  const h = fixture()
+  await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
+  const publish = (id: string) => act(() => h.publishDoc('directory', { revision: 2,
+    groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }], byConversation: { 2: id } }, team))
+  publish('a')
+  await h.withMount(<ConversationSelectionBar conversationId={1} text="Task" isSplit={false} placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click('交给 AI')
+    const file = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+    const ref = { ...reference, target: 'conversation:1' }
+    const invoke = h.port.invokePluginAction
+    const submitted: (readonly File[] | undefined)[] = []
+    h.port.invokePluginAction = (...args) => { if (args[1] === 'dispatch') submitted.push(args[4]?.files); return invoke(...args) }
+    act(() => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, {
+      references: [ref], localFiles: [{ key: 'one', file, name: file.name, size: file.size, mimeType: file.type }],
+    }) })
+    await actType(textarea(), 'Revised task')
+    await choose('位置', 'Alpha')
+    assert.equal(textarea().value, 'Revised task')
+    h.state.fail = true
+    await click('确认委托')
+    const first = h.logs.actions.at(-1)!.input
+    assert.deepEqual(first.targetScope, alpha)
+    assert.equal(first.profileId, 'author')
+    assert.equal(first.nodeId, 'local')
+    h.state.fail = false
+    await choose('会话', 'Existing topic')
+    assert.match(dialog().textContent!, /notes.txt/)
+    assert.equal(standbyDirtyDraftKeys().length, 1)
+    publish('b')
+    assert.ok(textarea().closest('[inert]'))
+    assert.match(dialog().textContent!, /目标会话已变更/)
+    publish('a')
+    await click('确认委托')
+    const second = h.logs.actions.at(-1)!.input
+    assert.notEqual(first.requestId, second.requestId)
+    assert.deepEqual(second, { sourceConversationId: 1, expectedScope: null, placement: 'inline', targetScope: alpha,
+      targetConversationId: 2, text: 'Revised task', references: [ref], requestId: second.requestId })
+    assert.ok(submitted.length === 2 && submitted.every(files => files?.length === 1 && files[0] === file))
+    assert.ok(dialog().querySelector('[data-peer="2"]'))
+  })
+})
+
+test('an existing discussion never drops local files or opens a stale project after disable', async () => {
+  const h = fixture()
+  await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
+  h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }], byConversation: { 2: 'a' } }, team)
+  await h.withMount(<ConversationSelectionBar conversationId={1} text="Excerpt" isSplit={false} placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click('单独讨论')
+    const file = new File(['notes'], 'notes.txt')
+    act(() => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { localFiles: [{ key: 'one', file, name: file.name, size: file.size, mimeType: file.type }] }) })
+    await choose('位置', 'Alpha')
+    await choose('会话', 'Existing topic')
+    assert.ok(buttonByText(dialog(), '打开会话').disabled)
+    assert.match(dialog().textContent!, /移除附件/)
+    await choose('会话', '新建会话')
+    assert.equal(getStandbyDraft(standbyDirtyDraftKeys()[0]!).localFiles[0]?.file, file)
+    await actType(textarea(), 'Revised')
+    act(() => h.publishDoc('scope-directory', null))
+    assert.match(dialog().textContent!, /目标项目不可用/)
+    assert.ok(textarea().closest('[inert]'))
+    assert.equal(textarea().value, 'Revised')
+    assert.deepEqual([h.logs.screens, h.logs.splitScreens, h.logs.submissions], [[], [], []])
+  })
+})
+
+test('a delayed dispatch receipt cannot open a moved recipient', async () => {
+  const h = fixture()
+  await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
+  await h.withMount(<ConversationSelectionBar conversationId={1} text="Task" isSplit={false} placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click('交给 AI')
+    await choose('会话', 'Existing topic')
+    const gate = deferred<void>()
+    h.state.delay = gate.promise
+    await click('确认委托')
+    assert.ok(mustQuery<HTMLButtonElement>(dialog(), '[aria-label="会话"]').disabled)
+    act(() => h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha' }], byConversation: { 2: 'a' } }, team))
+    await act(async () => gate.resolve())
+    assert.match(dialog().textContent!, /委托已受理.*归属已变更/)
+    assert.ok(!dialog().querySelector('[data-peer]'))
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'dispatch').length, 1)
   })
 })

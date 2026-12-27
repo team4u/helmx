@@ -85,9 +85,9 @@ export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref:
   const anchor = readAnchor(base, ref.id)
   if (ref.target !== discussionTarget(id, anchor)) throw invalid()
   const destination = anchor.targetScope ?? scope
+  if (anchor.recipientId && receiver !== anchor.recipientId) throw invalid()
   if (anchor.targetScope) {
     project(ctx, anchor.targetScope)
-    if (anchor.recipientId && receiver !== anchor.recipientId) throw invalid()
     if (ref.label !== `#${id}` || ref.hint !== undefined) throw invalid()
   }
   const existing = sourceScope(ctx, receiver).scope
@@ -113,7 +113,7 @@ async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expe
   const workspace = selected?.workspaces.find(w => w.id === selected.defaultWorkspaceId)
   if (!targetConversationId && selected?.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable.', 409)
   const profileId = selected?.defaultProfileId ?? (targetScope ? undefined : source.profileId)
-  const route = targetScope ? { targetScope, ...(targetConversationId && { recipientId: targetConversationId }) } : {}
+  const route = { targetScope, recipientId: targetConversationId }
   return {
     conversationId: id, scope, ...(targetScope && { targetScope }), ...(targetConversationId && { targetConversationId }),
     ...(profileId && { profileId }), ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),

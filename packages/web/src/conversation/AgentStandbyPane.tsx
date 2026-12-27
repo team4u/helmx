@@ -175,8 +175,8 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     : 'ready'
   const baselineModel = resolveStandbyEffectiveModel(undefined, profile?.model, modelDefaults.defaultModel)
   const modelPreflight = useMemo(
-    () => ({ known: assetsLoaded && hostModels !== undefined, ...(baselineModel !== undefined ? { baselineModel } : {}) }),
-    [assetsLoaded, hostModels, baselineModel],
+    () => ({ known: !action?.fixedConfiguration && assetsLoaded && hostModels !== undefined, ...(baselineModel !== undefined ? { baselineModel } : {}) }),
+    [action?.fixedConfiguration, assetsLoaded, hostModels, baselineModel],
   )
 
   useEffect(() => {
@@ -274,7 +274,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
             <HelmxIcon name="lock" size={20} />
             <span>{t('composer.standby.notHumanSelectable')}</span>
           </div>
-        ) : (
+        ) : !action?.fixedConfiguration && (
           <>
             {!embedded && (
               <div className="agent-standby-hero">
