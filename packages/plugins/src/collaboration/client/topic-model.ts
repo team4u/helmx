@@ -12,8 +12,8 @@ export type Requests = DispatchList
 export type Relation = DiscussionTopic | Request
 export type Directory = ProjectDirectory
 export type Membership = { pluginId: string; directory: Directory }
-type MapRelation = Relation | WorkView
-export type Branch<T extends MapRelation = MapRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string }
+type BranchRelation = Relation | WorkView
+export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string }
 export type Inbound = Branch<DiscussionTopic>
 
 function destination(scope: DiscussionTopic['targetScope'], target: number, members?: Membership) {
@@ -35,9 +35,10 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
     const project = destination(relation.targetScope, target, members)
     if (relation.targetScope && !project) continue
     if (scope && !destination(scope, source, members)) continue
+    if (isConversationArchived(peer)) continue
     if (!request) {
       const self = get(id)
-      if (!self || isConversationArchived(peer) || isConversationArchived(self)) continue
+      if (!self || isConversationArchived(self)) continue
     }
     if (scope || !request || relation.independent) {
       const groups = members?.directory.byConversation
@@ -68,10 +69,12 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     }
     const incoming = !work.local && current.id === target
     const peerId = incoming ? source : target
+    const worker = get(target)
+    if (worker && isConversationArchived(worker)) continue
     const inScope = !scope || members?.directory.byConversation[peerId] === scope.id
     const peer = inScope ? get(peerId) : undefined
     result.push({ relation: work, work, incoming, project: project?.label,
-      peer: peer?.id === peerId && peer.parentConversationId === undefined ? peer : current })
+      peer: peer?.id === peerId && peer.parentConversationId === undefined && !isConversationArchived(peer) ? peer : current })
   }
   return result
 }

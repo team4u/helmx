@@ -33,6 +33,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   takeover?: { conversationId: number; scope?: DraftScope; version: number }
   stopping?: { revision: number; cancel: boolean; error?: string }
   creation?: { bindingPending?: true; projectDefaults?: string; workspaceId?: string }
+  completion?: { revision: number; seq: number }
   progressDue?: number
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'

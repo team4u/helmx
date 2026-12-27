@@ -46,7 +46,7 @@ const dispatchOutput = s.object({
   ...identity, worktreeId: s.optional(s.string()), revision: cid, next,
 })
 const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
-  ...identity, ...workDetail, ...placement, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)),
+  ...identity, ...workDetail, ...placement, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), completionSeq: s.optional(cid), turnEnded: s.optional(s.literal(true)),
   createdAt: s.number(), text: s.string(), worktreeId: s.optional(s.string()),
   status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
   reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),

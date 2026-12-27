@@ -59,6 +59,8 @@ export const workView = s.object({
   sourceScope: s.optional(scopeSchema),
   targetScope: s.optional(scopeSchema),
   ask: workAsk,
+  submissionId: s.optional(cid),
+  completionSeq: s.optional(cid),
   runIds: s.optional(s.array(s.string())),
   reportId: s.optional(workId),
   delivery: s.optional(s.enum(['pending', 'delivered', 'stored'])),

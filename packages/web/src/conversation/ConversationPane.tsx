@@ -192,7 +192,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
     <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversationId}
       className={props.mode === 'header' ? 'conversation-header-slot' : undefined}
       slotProps={{ conversation, isSplit: !!isSplit, mobile, ...props,
-        ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors }),
+        ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors, registerRelated: threads.registerRelated }),
       } satisfies ConversationThreadsSlotProps} />
   )
   const header = (
@@ -207,7 +207,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
         onOpenForkSource={() => { if (forkedFrom !== undefined && forkSourceSummary !== undefined) openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId }, isSplit ? { split: true } : undefined) }}
       />
       {threads.enabled && threadSlot({ mode: 'header' })}
-      <ConversationPaneActions
+      <ConversationPaneActions related={threads.related}
         conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
         archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}

@@ -1,9 +1,14 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
+import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, SegmentedControl, HelmxIcon, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
-import { ActivityEntry } from './ActivityEntry.js'
+import { ConversationPreview, PluginSlot } from '@helmx/plugin-client'
+import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { useConversationSummary, useHelmxExternalStore } from '../lib/store-context.js'
+import { conversationRootFilter } from '../overview/conversation-groups.js'
+import { ChangesList } from './ChangesList.js'
+import { useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
@@ -44,30 +49,45 @@ function usePendingRows(items: ActivityItem[]) {
   return rows
 }
 
-function ActivityList({ items, title, assistantId, onLeave, previews, expanded, onExpand, pinned }: {
-  items: ActivityItem[]; title: string; assistantId?: number; onLeave: () => void; previews?: ReadonlySet<number>
-  expanded?: string | null; pinned?: string; onExpand: (key: string | null) => void
-}) {
-  return (
-    <List className="assistant-list" label={title}>
-      <VirtualRows count={items.length} pinnedIndices={pinned ? [items.findIndex(item => item.key === pinned)] : undefined} getKey={i => items[i]!.key} estimateSize={() => 66} anchorKey={title}
-        renderRow={i => {
-          const item = items[i]!
-          return <ActivityEntry item={item} assistantId={assistantId} preview={!!previews?.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
-            onToggle={() => onExpand(expanded === item.key ? null : item.key)} />
-        }} />
-    </List>
-  )
-}
-
-function ChangesDialog({ activity, label, close }: { activity: Activity; label: string; close: () => void }) {
+function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: ConversationActivity; close: () => void }) {
+  const { scope } = sources
+  const conversation = scope?.conversation
+  const { relations, outlets, registerChanges, attach } = useRelationOutlets()
+  const [range, setRange] = useState<'related' | 'wide'>('related')
+  const selectable = !!conversation && (sources.global || !!scope.project)
+  const wide = !conversation || (selectable && range === 'wide')
+  const relatedIds = useMemo(() => {
+    const include = conversationRootFilter(scope?.project, sources.directories)
+    return new Set(relations.filter(row => !row.work && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
+  }, [relations, scope?.project, sources.directories])
+  const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq ? [[row.conversationId, row.completionSeq] as const] : [])), [relations])
+  const local = useActivity(sources, relatedIds, completed)
+  const activity = wide ? broad : local
+  const store = useHelmxExternalStore()
+  const right = store?.getNavSlice().rightTarget
+  const primary = store?.getNavSlice().primaryTarget
+  const [previewId, setPreviewId] = useState<number>()
+  const preview = useConversationSummary(previewId)
+  const show = (id: number) => {
+    const visible = primary?.kind === 'conversation' && primary.conversationId === id || right?.kind === 'conversation' && right.conversationId === id
+    if (visible || id === conversation?.id || store?.getConversationDraftPanel(id)) {
+      close()
+      if (id !== conversation?.id) store?.actions.openTarget(`conversation:${id}`, { split: visible || store.getConversationDraftPanel(id) === 'split' })
+    } else setPreviewId(id)
+  }
+  const include = useMemo(() => {
+    if (!wide || !conversation || sources.directoryIssue) return
+    const project = scope?.project
+    return sources.trees.flatMap(({ root }) => root.ownedBy === 'human' && (sources.global || project && project.directory.byConversation.get(root.id) === project.group) ? [root] : [])
+  }, [sources, wide, conversation, scope])
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const { t } = useWebLocale()
   const copy = useActivityCopy()
-  const { scope, items, unavailable, directoryIssue } = activity
+  const { items, unavailable, directoryIssue } = activity
   const read = useMarkRead(activity)
-  const scopeName = scope && (scope.project?.group?.label || scope.conversation?.title || `#${scope.id}`)
-  const title = scopeName ? `${label} · ${scopeName}` : label
+  const title = wide && scope?.project?.group ? `${copy.changes} · ${scope.project.group.label}` : copy.changes
+  const tabs = selectable && <SegmentedControl<'related' | 'wide'> size="sm" aria-label={copy.changes} value={wide ? 'wide' : 'related'} onValueChange={setRange}
+    items={[{ value: 'related', label: `${copy.here} ${local.count}` }, { value: 'wide', label: `${sources.global ? copy.all : copy.projectScope} ${broad.count}` }]} />
   const pending = usePendingRows(items)
   // Until a row is chosen, follow the first live request. An explicit collapse opts out.
   const [selected, setSelected] = useState<string | null>()
@@ -91,35 +111,23 @@ function ChangesDialog({ activity, label, close }: { activity: Activity; label: 
     const next = sameAction || body.querySelector<HTMLElement>('[aria-pressed="true"]') || dialog
     next?.focus({ preventScroll: true })
   }, [items, pinned])
-  const groups = useMemo(() => {
-    const sections = new Map<string, ActivityItem[]>()
-    if (pending.length) sections.set(copy.decide, pending)
-    const titles = { question: copy.attention, blocked: copy.attention, error: copy.attention, done: copy.completed, following: copy.following }
-    for (const item of items) {
-      if (isPending(item)) continue
-      const name = item.work?.phase === 'review' ? copy.phases.review!
-        : item.kind === 'running' ? (item.seen ? copy.ongoing : copy.progress) : titles[item.kind]
-      const section = sections.get(name)
-      if (section) section.push(item)
-      else sections.set(name, [item])
-    }
-    const order = [copy.decide, copy.phases.review!, copy.attention, copy.completed, copy.progress, copy.following, copy.ongoing]
-    return order.flatMap(label => sections.has(label) ? [[label, sections.get(label)!] as const] : [])
-  }, [items, pending, copy])
+  const ordered = useMemo(() => pending.concat(items.filter(item => !isPending(item))), [items, pending])
   const previews = usePreviewIds(items.filter(item => item.kind === 'done').slice(0, 4))
   const action = (read.available || read.pending) && <Button size="sm" icon="check" pending={read.pending} onClick={read.mark}>{copy.read}</Button>
   const body = <div className="assistant-changes" ref={bodyRef} onFocusCapture={event => {
     focused.current = event.target
     setPinned(event.target.closest<HTMLElement>('[data-request-key]')?.dataset.requestKey)
   }}>
+    {tabs}
+    {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
+      slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
+        registerChanges, outlets, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
-    {!directoryIssue && !items.length && !unavailable.length && <EmptyState compact title={copy.quiet} />}
-    {groups.map(([label, rows]) => <section key={label}>
-      <h3>{label} <span>{rows.length}</span></h3>
-      <ActivityList title={label} assistantId={activity.assistantId} items={rows} onLeave={close} previews={previews} expanded={expanded} pinned={rows === pending ? pinned : undefined} onExpand={setSelected} />
-    </section>)}
+    {!directoryIssue && !items.length && !unavailable.length && (wide || !relations.length) && !include?.length && <EmptyState compact title={copy.quiet} />}
+    <ChangesList key={wide ? 'wide' : 'related'} items={ordered} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
+      actions={{ assistantId: activity.assistantId, onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setSelected, attach }} />
     {!!unavailable.length && <section>
       <h3>{copy.unavailable} <span>{unavailable.length}</span></h3>
       <List label={copy.unavailable} density="compact">
@@ -132,21 +140,27 @@ function ChangesDialog({ activity, label, close }: { activity: Activity; label: 
       </List>
     </section>}
   </div>
-  return <ModalDialog open sheet={mobile} onClose={close} title={title} headerActions={mobile && action} footer={!mobile && action}>{body}</ModalDialog>
+  return <>
+    <ModalDialog open sheet={mobile} onClose={close} title={title} headerActions={mobile && action} footer={!mobile && action}>{body}</ModalDialog>
+    {preview && <ConversationPreview conversationId={preview.id} title={preview.title || `#${preview.id}`} mobile={mobile} view="chat"
+      onClose={navigating => { setPreviewId(undefined); if (navigating) close() }} />}
+  </>
 }
 
-export function ChangesButton({ conversationId }: { conversationId?: number }) {
+type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number> }
+export function ChangesButton({ conversationId, related }: { conversationId?: number; related?: Related }) {
   const shared = useContext(ConversationActivityContext)
-  return shared && shared.scope?.id === conversationId ? <Changes sources={shared} /> : <StandaloneChanges conversationId={conversationId} />
+  return shared && shared.scope?.id === conversationId ? <Changes sources={shared} related={related} /> : <StandaloneChanges conversationId={conversationId} />
 }
 
 function StandaloneChanges({ conversationId }: { conversationId?: number }) {
   return <Changes sources={useConversationActivity(conversationId)} />
 }
 
-function Changes({ sources }: { sources: ConversationActivity }) {
+function Changes({ sources, related }: { sources: ConversationActivity; related?: Related }) {
   const conversationId = sources.scope?.id
-  const activity = useActivity(sources)
+  const local = sources.global || sources.scope?.project ? undefined : related
+  const activity = useActivity(sources, local?.ids, local?.completed)
   const [open, setOpen] = useState(false)
   const copy = useActivityCopy()
   const { count, items } = activity
@@ -154,11 +168,11 @@ function Changes({ sources }: { sources: ConversationActivity }) {
   const label = sources.global ? copy.global : sources.scope?.project ? copy.project : copy.related
   const summary = `${label} · ${copy.changesSummary(pending, count)}`
   return <>
-    <Button variant="ghost" size="sm" icon="history" title={summary} aria-description={summary}
+    <Button className="conversation-changes-trigger" size="sm" icon={<HelmxIcon name="history" size={12} />} title={summary} aria-description={summary}
       aria-label={count ? `${label} ${count}` : label} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
-      <span className="pane-action-label">{label}</span>
+      <span className="pane-action-label">{copy.changes}</span>
       {count > 0 && <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>}
     </Button>
-    {open && <ChangesDialog key={conversationId} activity={activity} label={label} close={() => setOpen(false)} />}
+    {open && <ChangesDialog key={conversationId} broad={activity} sources={sources} close={() => setOpen(false)} />}
   </>
 }

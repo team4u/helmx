@@ -11,6 +11,7 @@ function isWork(row: unknown): row is Work {
     && (row.ownerConversationId === undefined || positive(row.ownerConversationId))
     && (row.submissionId === undefined || positive(row.submissionId))
     && (row.resultEntryId === undefined || positive(row.resultEntryId))
+    && (row.summary === undefined || text(row.summary))
     && text(row.title) && text(row.phase) && Number.isSafeInteger(row.updatedAt) && Number(row.updatedAt) >= 0
     && (ask === undefined || isPlainObject(ask) && positive(ask.conversationId) && text(ask.askId))
     && [row.scope, row.sourceScope, row.targetScope, row.ownerScope].every(scope =>

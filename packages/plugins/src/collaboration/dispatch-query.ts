@@ -70,6 +70,7 @@ export function createDispatchQueries(
       return {
         ...identity(task), revision: task.revision, text: preview ? compactOneLine(task.text, 100) ?? '' : task.text, createdAt: task.createdAt,
         ...pickDefinedFields(task, 'local', 'parentWorkId', 'decision', 'sourceScope', 'targetScope', 'placement', 'sourceEntryId', 'independent', 'submissionId', 'turnEnded', 'error'),
+        ...(task.completion?.revision === task.revision && { completionSeq: task.completion.seq }),
         ownerVersion: owner.ownerVersion, ...pickDefinedFields(owner, 'ownerConversationId', 'ownerScope'),
         ...(details && { changes: ledger.changes(task), ...pickDefinedFields(details, 'phase', 'operations', 'ask') }),
         status: ledger.visibleStatus(task), reports,
@@ -93,8 +94,8 @@ export function createDispatchQueries(
         const result = phase === 'review' ? latestReport(t) : undefined
         return {
           workId, title, sourceConversationId, targetConversationId, phase, updatedAt,
-          ...pickDefinedFields(rest, 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope'),
-          ...(active(t) && !t.turnEnded && !t.wake && !t.waiting && t.submissionId && { submissionId: t.submissionId }),
+          ...(phase === 'blocked' || phase === 'uncertain' ? { summary: rest.summary } : {}),
+          ...pickDefinedFields(rest, 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope', 'submissionId'),
           ...(result?.kind === 'result' && result.entryId && { resultEntryId: result.entryId }),
         }
       })

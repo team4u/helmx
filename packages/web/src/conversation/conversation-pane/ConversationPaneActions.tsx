@@ -1,5 +1,5 @@
 /** Action cluster of the conversation top bar: changes, outline, workbench toggle, more menu (new topic leads). */
-import { useRef } from 'react'
+import { useRef, type ComponentProps } from 'react'
 import type { ConversationMenuItem, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
@@ -34,6 +34,7 @@ function CompareConversationItem({ conversationId, onSelect }: { conversationId:
 }
 
 export interface ConversationPaneActionsProps {
+  related?: ComponentProps<typeof ChangesButton>['related']
   conversation: ConversationSummary; isSplit?: boolean; isCompacting: boolean; compactPending: boolean
   actionPending: string | null; archived: boolean; canManageArchive: boolean
   outline: ConversationPaneOutline; timelineHasItems: boolean
@@ -46,7 +47,7 @@ export interface ConversationPaneActionsProps {
 }
 
 export function ConversationPaneActions({
-  conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
+  conversation, related, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
   outline, timelineHasItems, workbench, menuGroups, moreOpen, onMoreOpenChange,
   runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
@@ -71,7 +72,7 @@ export function ConversationPaneActions({
 
   return (
     <div className="pane-actions">
-      {conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
+      {conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} related={related} />}
       {showOutlineEntry ? (
         <ConversationOutlinePopover
           open={outline.open} onOpenChange={outline.onOpenChange} hasItems={showOutlineEntry}

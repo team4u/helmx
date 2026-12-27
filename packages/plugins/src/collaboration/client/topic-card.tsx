@@ -1,7 +1,9 @@
 import { useCallback, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { RowSignal } from './topic-order.ts'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { ConversationPreview, PluginQueryState, truncateText, useConversationAttention, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
-import { ActionCard, Badge, Button, EmptyState, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
+import { ConversationPreview, PluginQueryState, PluginScope, truncateText, useConversationAttention, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
+import { ActionCard, Badge, Button, EmptyState, HelmxIcon, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
@@ -17,9 +19,9 @@ import { conversationStatus, previewConversation, requestStatus, type Branch, ty
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type WorkProps = { workReady: boolean; refreshWork: () => void }
-type Props = Branch & WorkProps & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
+type Props = Branch & WorkProps & { conversation: ConversationSummary; change?: { outlet?: HTMLElement; signal?: RowSignal; onNavigate?: () => void }; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
 
-export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, map, onBack, revision, mobile, ready, monitorRequests, refresh }: Props) {
+export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, change, revision, mobile, ready, monitorRequests, refresh }: Props) {
   const t = useText()
   const open = useConversationLink()
   const [editing, setEditing] = useState(false)
@@ -42,8 +44,8 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const exact = workReady && execution.id === target && item?.phase === 'waiting' ? item.ask : undefined
   const phase = item?.phase
   // A direct request can point outside the visible scope. Never attach that tree's activity to it.
-  const trackCompletion = phase === 'completed' && !incoming && !item?.local && (task?.scope || task?.independent)
-  const facts = useConversationAttention(live && (topic || trackCompletion) ? peer.id : null)
+  const trackCompletion = phase === 'completed' && !incoming && !item?.local && !!item?.completionSeq && item.completionSeq === peer.completionSeq
+  const facts = useConversationAttention(live && topic ? peer.id : null)
   const attention = useAttentionTarget(live || exact ? execution : undefined, task, exact)
   const action = attention?.action
   const worker = incoming ? conversation : live && attention !== null ? peer : undefined
@@ -57,7 +59,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const icon = local ? 'check-square' : item ? incoming ? 'arrow-left' : 'arrow-right' : incoming ? 'corner-up-left' : 'message-square'
   const jump = (route: string) => {
     close()
-    if (map && route.startsWith(`conversation:${conversation.id}?`)) onBack()
+    change?.onNavigate?.()
     open(route)
   }
   const detailsLabel = item ? t('Work details', '工作详情') : t('Discussion details', '讨论详情')
@@ -66,14 +68,14 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const handleAttention = () => {
     if (!action?.askId) return show(action?.conversationId)
     close()
-    if (map && action.conversationId === conversation.id) onBack()
+    change?.onNavigate?.()
     open(action.route, { askId: action.askId })
   }
   const progress = !crossProject && (!work || (phase === 'active' && task)) && progressStatus.progress?.trim()
   const showConclusion = conclusion && !attention && !progress
   const recorded = report && !report.automaticAsk ? report.summary
     : conclusion?.text ?? task?.changes?.findLast(c => c.operation === 'amend')?.text ?? task?.text
-  const excerpt = attention ? attention.text : progress || work?.summary || task?.error || recorded
+  const excerpt = attention?.text || progress || task?.error || work?.summary || recorded
   const handoff = item && item.ownerConversationId !== source
   const owner = handoff && (item.ownerConversationId ? t(`Owner #${item.ownerConversationId}`, `负责人 #${item.ownerConversationId}`) : t('No owner', '暂无负责人'))
   const provenance = [source !== conversation.id && !incoming && t(`From #${source}`, `来源 #${source}`), owner,
@@ -98,21 +100,35 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   }
   const { label, run } = primaryAction()
   const tone = attention ? attention.failed ? 'err' : 'warn' : status.tone
-  const unread = (topic || trackCompletion) && (peer.unread || facts?.hasUnread)
+  const unread = topic ? peer.unread || facts?.hasUnread : trackCompletion && peer.unread
   const light = tone === 'err' ? 'failed' : tone === 'warn' ? 'blocked' : tone === 'accent' ? 'working' : unread ? 'done' : undefined
   const childUnread = topic && light === 'done' && !peer.unread && facts?.hasUnread
   const state = childUnread ? t('Unread child result', '子会话未读') : attention?.label ?? status.label
   const unreadLabel = light === 'done' ? t('Unread completion', '未读完成') : undefined
+  const warning = delivery && (delivery !== 'delivered' || report?.error)
+    ? report?.error ? t('Report not delivered', '回报未送达') : deliveryLabel({ delivery }, t) : undefined
+  const returned = showConclusion && (conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回'))
+  const hint = [warning, handoff && relationLabel, provenance, returned, (change?.signal !== 'working' || !progress) && summary].filter(Boolean).join(' · ')
+  const shortcut = change?.signal === 'blocked' || change?.signal === 'failed' || phase === 'completed' || showConclusion
   return <>
-    <article className="collab-node" data-tone={tone} aria-label={name}>
+    {change ? change.outlet && createPortal(<PluginScope>
+      <div className="collab-change" role="article" aria-label={name} data-signal={change.signal}>
+        <Button variant="inline" className="collab-change-open" title={relationLabel} aria-label={`${relationLabel} · ${name}`} aria-haspopup="dialog" onClick={previewChat}>
+          <HelmxIcon name={icon} size={14} /><span>{name === peer.title ? kind : name}</span>
+        </Button>
+        <span className="collab-state">{state}{change.signal === 'done' && <StatusLight tone="done" aria-label={unreadLabel} title={unreadLabel} />}</span>
+        {shortcut && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
+        {hint && <span className="collab-change-summary" title={hint}>{hint}</span>}
+      </div>
+    </PluginScope>, change.outlet) : <article className="collab-node" data-tone={tone} aria-label={name}>
       <ActionCard compact title={name} icon={icon} detail={{ label: `${previewLabel} · ${relationLabel}`, onOpen: previewChat }}
         description={<>
           <span className={summary && !incoming && !handoff ? 'helmx-sr-only' : 'collab-meta'}>{relationLabel}</span>
           {summary && <span className="truncate">{summary}</span>}
-          {delivery && (delivery !== 'delivered' || report?.error) && <span className={report?.error || delivery === 'pending' ? 'collab-delivery' : 'collab-meta'}>
-            {report?.error ? t('Report not delivered', '回报未送达') : deliveryLabel({ delivery }, t)}
+          {warning && <span className={report?.error || delivery === 'pending' ? 'collab-delivery' : 'collab-meta'}>
+            {warning}
           </span>}
-          {showConclusion && <span className="collab-meta">{conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}</span>}
+          {returned && <span className="collab-meta">{returned}</span>}
           {provenance && <span className="collab-meta tabular-nums">{provenance}</span>}
         </>}
         actions={<Button size="sm" variant="ghost" className="collab-action" aria-haspopup={action?.askId ? undefined : 'dialog'}
@@ -120,18 +136,19 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
           <span className="collab-state">{state}{light && <StatusLight tone={light} decorative />}</span>
           <span>{label}</span>
         </Button>} />
-    </article>
+    </article>}
     {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile}
       ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
     {preview && current && <BranchPreview current={current} work={work} conversationId={conversation.id} workReady={workReady} refreshWork={refreshWork} peer={peer} relation={relation} incoming={incoming} mobile={mobile} revision={revision}
-      revise={editable ? () => { close(); setEditing(true) } : undefined} ready={ready} preview={preview} setPreview={setPreview} close={close} jump={jump} attention={attention} topicStatus={progressStatus} />}
+      revise={editable ? () => { close(); setEditing(true) } : undefined} ready={ready} preview={preview} setPreview={setPreview} close={close} onNavigate={change?.onNavigate} jump={jump} attention={attention} topicStatus={progressStatus} />}
   </>
 }
 
-function BranchPreview({ revise, ready, work, workReady, refreshWork, conversationId, preview, current, peer, relation, mobile, revision, close, jump, setPreview, attention, topicStatus }: Branch & WorkProps & {
+function BranchPreview({ revise, ready, work, workReady, refreshWork, conversationId, preview, current, peer, relation, mobile, revision, close, onNavigate, jump, setPreview, attention, topicStatus }: Branch & WorkProps & {
   topicStatus: ReturnType<typeof conversationStatus>
   conversationId: number; revise?: () => void; ready: boolean
   current: ConversationSummary; preview: Preview; mobile: boolean; revision: CollaborationRevision; close: () => void
+  onNavigate?: () => void
   jump: (route: string) => void; setPreview: (value: Preview) => void; attention: ReturnType<typeof useAttentionTarget>
 }) {
   const t = useText()
@@ -162,7 +179,7 @@ function BranchPreview({ revise, ready, work, workReady, refreshWork, conversati
   </ModalDialog>
   return <ConversationPreview conversationId={id} entryId={entryId} mobile={mobile} title={current.title || `#${id}`}
     status={(!item || view === 'chat') && <Badge tone={pending ? pending.failed ? 'err' : 'warn' : status.tone}>{pending?.label ?? status.label}</Badge>}
-    openLabel={label} actions={view === 'chat' && item && <WorkActions item={item} conversationId={conversationId} ready={workReady} refresh={refreshWork} />} onClose={close}
+    openLabel={label} actions={view === 'chat' && item && <WorkActions item={item} conversationId={conversationId} ready={workReady} refresh={refreshWork} />} onClose={navigating => { close(); if (navigating) onNavigate?.() }}
     view={view} onViewChange={view => setPreview({ ...preview, view })}
     artifacts={<Stack gap="md">
       <span className="text-muted">{current.title} · <span className="mono">#{source} → #{target}</span></span>

@@ -45,6 +45,12 @@
   .assistant-request.is-selected .helmx-list-row-leading { color: var(--accent); }
   .assistant-request .assistant-detail { padding-inline-start: 16px; }
   .assistant-changes { min-width: 0; }
+  .assistant-changes .overview-card { padding: 9px 12px; margin-block-end: 8px; }
+  .assistant-changes .overview-card:has(.assistant-list) { gap: 2px; }
+  .assistant-changes .assistant-list .helmx-list-row-trigger { min-height: 48px; }
+  .assistant-changes .assistant-symbol { width: 20px; height: 20px; background: transparent; }
+  .assistant-changes > section { margin-top: 12px; }
+  .assistant-relations { min-width: 0; }
   .assistant-changes h3 { margin: 0 4px 4px; color: var(--fg-muted); font-size: 13px; font-weight: 500; }
   .assistant-changes h3 span { margin-left: 4px; }
   .assistant-changes section + section { margin-top: 16px; }

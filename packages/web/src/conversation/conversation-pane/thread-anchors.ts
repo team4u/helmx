@@ -10,6 +10,16 @@ const noAnchors: readonly ConversationThreadAnchors[] = []
 export function useThreadAnchors(conversation: ConversationSummary | undefined, staged: boolean) {
   const enabled = useHelmxSelector(s => !!conversation && staged && s.groupedUi.pluginSlots.some(({ spec }) =>
     spec.target === CONVERSATION_THREADS_SLOT && matchesUiScope(conversation, spec.scope)))
+  type Related = { ids: readonly number[]; completions: readonly (readonly [number, number])[] }
+  const [peers, setPeers] = useState<Related[]>([])
+  const registerRelated = useCallback((ids: Related['ids'], completions: Related['completions']) => {
+    const source = { ids, completions }
+    setPeers(list => [...list, source])
+    return () => setPeers(list => list.filter(item => item !== source))
+  }, [])
+  const related = useMemo(() => ({
+    ids: new Set(peers.flatMap(row => row.ids)), completed: new Map(peers.flatMap(row => row.completions)),
+  }), [peers])
   const [sources, setSources] = useState(noAnchors)
   const registerAnchors = useCallback((anchors: ConversationThreadAnchors) => {
     setSources(list => [...list, anchors])
@@ -30,5 +40,5 @@ export function useThreadAnchors(conversation: ConversationSummary | undefined, 
       if (callIds.length || item.entryIds.some(entry => entries.has(entry))) return { entryIds: item.entryIds, callIds }
     }
   }, [sources])
-  return { enabled, registerAnchors, match }
+  return { enabled, registerAnchors, match, registerRelated, related }
 }

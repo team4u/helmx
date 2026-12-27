@@ -11,6 +11,7 @@ const progressDue = () => Date.now() + 30_000
 // A fast worker can finish before the sender reads the admission receipt.
 export function recordSubmission(task: Dispatch, receipt: ConversationSubmissionInfo) {
   task.submissionId = receipt.id
+  if (receipt.status !== 'done') delete task.completion
   delete task.progressDue
   delete task.turnEnded
   if (receipt.status === 'done') {
@@ -87,14 +88,37 @@ export function createDispatchProgress(ctx: HelmxPluginContext, ledger: Dispatch
     await work.schedule(task, 'nudge', 'Check the current evidence. Report the outcome or record a concrete blocker or wait. Do not repeat the work.')
   }
 
-  // A completed turn can be just a progress update. Only the assignee can declare a result.
-  async function settle({ conversation, inputs, outcome }: TurnSettledPayload) {
+  // An unread flag belongs to a conversation. Only attribute it to the exact work input that settled.
+  async function settle({ conversation, inputs, outcome, quiet }: TurnSettledPayload) {
+    const { id, completionSeq: seq } = conversation
+    if (quiet) {
+      // Internal receipts advance the sequence without replacing the user's unread answer.
+      for (const task of ledger.byTarget.get(id) ?? []) {
+        if (conversation.unread && task.completion?.seq === seq - 1 && task.completion.revision === task.revision) {
+          task.completion.seq = seq
+          await ledger.save(task)
+          changed(task.dispatchId)
+        }
+      }
+    }
+    const assigned = new Set<Dispatch>()
     for (const input of inputs) {
       if (input.origin !== 'agent' || !workInput(input)) continue
-      const id = input.meta?.['dispatchId'] ?? input.meta?.['workId']
-      const task = typeof id === 'string' && ledger.records.get(id)
-      if (!task || !active(task) || task.targetConversationId !== conversation.id || input.id !== submissionKey(task)) continue
-      if (task.waiting || task.wake || (latestReport(task) && visibleStatus(task) !== 'pending')) continue
+      const key = input.meta?.['dispatchId'] ?? input.meta?.['workId']
+      const task = typeof key === 'string' && ledger.records.get(key)
+      if (task && task.targetConversationId === id && input.id === submissionKey(task)) assigned.add(task)
+    }
+    for (const task of assigned) {
+      const completed = !quiet && outcome === 'completed' && inputs.length === 1 && seq > 0
+      if (completed) task.completion = { revision: task.revision, seq }
+      if (!active(task) || task.turnEnded || task.waiting || task.wake || (latestReport(task) && visibleStatus(task) !== 'pending')) {
+        // An explicit report can arrive before its turn settles.
+        if (completed) {
+          await ledger.save(task)
+          changed(task.dispatchId)
+        }
+        continue
+      }
       if (outcome === 'completed') {
         await markTurnEnded(task)
         schedule(task)
@@ -126,7 +150,7 @@ export function createDispatchProgress(ctx: HelmxPluginContext, ledger: Dispatch
   }
 
   ctx.hook.onTurnSettled(payload => {
-    if (payload.inputs.some(workInput)) return background(() => settle(payload))
+    if (payload.inputs.some(workInput) || (payload.quiet && payload.conversation.unread && ledger.byTarget.has(payload.conversation.id))) return background(() => settle(payload))
   })
   return { schedule, onSubmission, checkBlocker, clear, stop() { for (const id of timers.keys()) clear(id) } }
 }
