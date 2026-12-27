@@ -2,13 +2,15 @@
 .artifact-markdown-preview [data-heading-index] { scroll-margin-top: 12px; }
 .conversation-outline-trigger.is-open { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
 .conversation-outline-popover[data-state='closed'] { display: none; }
-.conversation-outline-popover:not(.helmx-outline-popover-compact) { width: min(410px, calc(100vw - 20px)); }
+.conversation-outline-popover:not(.helmx-outline-popover-compact) { width: min(540px, calc(100vw - 20px)); }
 .conversation-outline-popover { max-height: min(460px, 72dvh); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
 .conversation-outline-header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .conversation-outline-search { flex: 1; min-width: 0; }
 .conversation-outline-mode, .conversation-outline-origin-icon, .conversation-outline-duration, .conversation-outline-time { flex-shrink: 0; }
-.conversation-outline-earlier-bar { display: flex; align-items: center; flex-shrink: 0; padding: 0 2px; }
-.conversation-outline-earlier-btn { width: 100%; justify-content: center; color: var(--fg-secondary); }
+.conversation-outline-popover .helmx-outline-row:has(.conversation-outline-answer, .conversation-outline-match) { display: flex; align-items: center; }
+.conversation-outline-popover .conversation-outline-answer { padding-inline-start: 6px; color: var(--fg-secondary); }
+.conversation-outline-popover .helmx-outline-row:has(.conversation-outline-human.is-current) { background: var(--nav-active-bg); border-radius: var(--radius-xs); }
+.conversation-outline-earlier-btn, .conversation-outline-newer-btn { width: 100%; justify-content: center; color: var(--fg-secondary); }
 .conversation-outline-summary, .conversation-outline-item-label, .conversation-outline-divider-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-outline-summary { padding: 0 8px 2px; font-size: 11px; line-height: 1.35; color: var(--fg-muted); flex-shrink: 0; }
 .conversation-outline-item-label { flex: 1; min-width: 0; }

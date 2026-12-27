@@ -4,6 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { act, useState } from 'react'
 import { conversationHooks } from './helpers/conversation-hooks.js'
 import { actClick, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
@@ -44,8 +45,7 @@ test('useConversationPaneOutline 与 useConversationPaneActions 完整生命周�
   assert.equal(h.api().outline.scrollRequest?.tick, 2)
   act(() => h.api().outline.onActiveAnchorChange({ entryId: '3' }))
   assert.notEqual(h.api().outline.activeNodeKey, undefined)
-  act(() => h.api().outline.loadEarlierHistory())
-  assert.equal(h.api().outline.loadingEarlierHistory, false)
+  assert.equal(h.api().outline.source?.paged, false)
   act(() => h.api().outline.close())
   assert.deepEqual([h.api().outline.open, h.api().outline.scrollRequest, h.api().outline.activeNodeKey], [false, null, undefined])
 
@@ -69,6 +69,31 @@ test('useConversationPaneOutline 与 useConversationPaneActions 完整生命周�
   assert.ok(h.notices().at(-1)!.level === 'error' && /offline/.test(String(h.notices().at(-1)!.body)))
 })
 
+test('未载入的定位等待窗口就绪，后一次选择和切换会话取消前一次定位', async () => {
+  const conversation = conv(1)
+  const first = deferred<'ready'>(), second = deferred<'ready'>()
+  const signals: Array<AbortSignal | undefined> = []
+  const store = makeTestStore({ conversations: [conversation], actionOverrides: {
+    loadConversationAroundEntry: async (_id, entryId, options) => {
+      signals.push(options?.signal)
+      return entryId === 10 ? first.promise : second.promise
+    },
+  } })
+  const items = buildTimelineItems([makeUserEntry('最近一问', { id: 90 })])
+  const h = await mountHook(store, () => useConversationPaneOutline(1, useTimelineView(items, conversation, { tailTrimmed: false }), true, 'idle'))
+  act(() => h.api().onSelectTarget({ entryId: '10' }))
+  assert.equal(h.api().scrollRequest, null)
+  act(() => h.api().onSelectTarget({ entryId: '20', headingIndex: 3 }))
+  assert.ok(signals[0]?.aborted)
+  await act(async () => first.resolve('ready'))
+  assert.equal(h.api().scrollRequest, null)
+  await act(async () => second.resolve('ready'))
+  assert.deepEqual(h.api().scrollRequest, { entryId: '20', headingIndex: 3, tick: 1 })
+  act(() => h.api().close())
+  assert.ok(signals[1]?.aborted)
+  assert.equal(h.api().scrollRequest, null)
+})
+
 test.each(['重命名', '新建话题'])('ConversationPaneActions：%s关闭菜单时不把焦点抢回更多按钮', async action => {
   const store = makeTestStore({ conversations: [conv(1, '原标题')] })
   const noop = () => {}
@@ -83,7 +108,7 @@ test.each(['重命名', '新建话题'])('ConversationPaneActions：%s关闭菜�
           <PaneActionsBar
             conversation={conv(1, '原标题')} isCompacting={false} compactPending={false} actionPending={null}
             archived={false} canManageArchive={false} timelineHasItems={false}
-            outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, scrollRequest: null, onActiveAnchorChange: noop, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: noop, onSelectTarget: noop, close: noop }}
+            outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, scrollRequest: null, onActiveAnchorChange: noop, source: undefined, paged: false, onSelectTarget: noop, close: noop }}
             workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
             onToggleArchive={noop} onRename={() => setRenaming(true)}

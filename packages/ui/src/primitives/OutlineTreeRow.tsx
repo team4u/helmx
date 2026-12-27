@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, CSSProperties, KeyboardEvent } from 'react'
+import type { ComponentPropsWithRef, CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import { joinClass } from '../join-class.js'
 import { resolveLocalizedText, useUiLocale, type HelmxLocale } from '../ui-locale-context.js'
 import { IconButton } from './Button.js'
@@ -11,11 +11,12 @@ export interface OutlineTreeRowProps extends ComponentPropsWithRef<'button'> {
   current?: boolean
   keyboardTarget?: boolean
   onToggleBranch?: (id: string) => void
+  trailing?: ReactNode
   locale?: HelmxLocale
 }
 
 export function OutlineTreeRow({
-  item, label, selected = false, current = false, keyboardTarget = false, onToggleBranch, locale, className, children, onFocus, ...buttonProps
+  item, label, selected = false, current = false, keyboardTarget = false, onToggleBranch, trailing, locale, className, children, onFocus, ...buttonProps
 }: OutlineTreeRowProps) {
   const fallbackLocale = useUiLocale()
   const { node, depth, expanded, parentId, firstChildId } = item
@@ -88,6 +89,7 @@ export function OutlineTreeRow({
       >
         {children}
       </button>
+      {trailing}
     </div>
   )
 }

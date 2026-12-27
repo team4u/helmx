@@ -23,10 +23,19 @@ export interface OutlineTreeItem<T extends OutlineTreeNode = OutlineTreeNode> {
 /** Keep order supplied by the caller, including siblings interleaved with descendants. */
 export function useOutlineTree<T extends OutlineTreeNode>(
   nodes: readonly T[],
-  { matches, open, activeId, listRef }: { matches?: ReadonlySet<string>; open: boolean; activeId?: string; listRef: RefObject<HTMLElement | null> },
+  { matches, open, activeId, listRef, page }: {
+    matches?: ReadonlySet<string>; open: boolean; activeId?: string; listRef: RefObject<HTMLElement | null>
+    /** A replacement page discards disclosure state for nodes that are no longer retained. */
+    page?: object
+  },
 ) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [openedPath, setOpenedPath] = useState<ReadonlySet<string> | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (page === undefined) return
+    setCollapsed(previous => previous.size ? new Set() : previous)
+    setOpenedPath(undefined)
+  }, [page])
   const openingSettled = useRef(false)
   const cancelOpeningScroll = useCallback(() => { openingSettled.current = true }, [])
   const { rows, byId, visibleById } = useMemo(() => {

@@ -1,14 +1,16 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
-import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import { deferred } from '@helmx/test-kit'
+import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   buildConversationOutline, buildMarkdownOutline, countOutlineTurns,
   filterOutlineNodes, stripInlineMarkdown, summarizeOutlineText,
 } from '../src/conversation/outline-model.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { conversationsApi } from '../src/lib/api.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { actClick, actKey, actType, flushMacrotask, mockMatchMedia, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
@@ -34,6 +36,7 @@ const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
 
 const seededFetch: typeof fetch = async () => new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
 const outlineItems = (scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
+const expandTurn = async () => actClick(document.querySelector<HTMLButtonElement>('.helmx-outline-row[aria-level="1"] [data-outline-toggle]')!)
 const exampleToolView = {
   pluginId: 'builtin:workflow', surface: 'tool.view',
   spec: { id: 'example-card', toolNames: ['example'], placement: 'record' as const, line: [{ source: 'input' as const, summary: 'prompt' }], client: { module: 'index.tsx', export: 'ExampleToolView' } },
@@ -59,7 +62,7 @@ async function withPane(
 }
 
 describe('conversation-outline', () => {
-  afterEach(() => resetServerClock())
+  afterEach(() => { resetServerClock(); vi.restoreAllMocks() })
 
   test('outline-model 纯函数：行内清理、Markdown/Setext/嵌套围栏标题、树构建、过滤、compacting 与激活条目推导', () => {
     assert.equal(stripInlineMarkdown('**加粗** 与 `code` 及 [链接](https://example.com)'), '加粗 与 code 及 链接')
@@ -112,7 +115,10 @@ describe('conversation-outline', () => {
       const trigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
       assert.equal(trigger.textContent, 'Outline')
       await actClick(trigger)
-      assert.equal(outlineItems().length, 5)
+      assert.equal(outlineItems().length, 2)
+      assert.deepEqual([...document.querySelectorAll('.conversation-outline-answer .conversation-outline-item-label')].map(el => el.textContent), ['隧道配置指南', '排查步骤如下。'])
+      await expandTurn()
+      assert.equal(outlineItems().length, 4)
       assert.deepEqual(outlineItems().filter((row) => row.classList.contains('conversation-outline-heading'))
         .map((row) => [row.textContent, row.closest('[role=treeitem]')?.getAttribute('aria-level')]), [['隧道配置指南', '2'], ['端口转发命令', '3']])
       const turn = outlineItems()[0]!
@@ -120,20 +126,20 @@ describe('conversation-outline', () => {
       const turnToggle = turnBranch.querySelector<HTMLButtonElement>('[data-outline-toggle]')!
       await actClick(turnToggle)
       assert.equal(turnBranch.getAttribute('aria-expanded'), 'false')
-      assert.equal(outlineItems().length, 3)
+      assert.equal(outlineItems().length, 2)
       const search = document.querySelector<HTMLInputElement>('.conversation-outline-popover input')!
       await actType(search, '端口转发')
       assert.deepEqual(outlineItems().map((row) => row.querySelector('.conversation-outline-item-label')?.textContent), [
         '第一个问题：如何配置节点隧道？', '隧道配置指南', '端口转发命令',
       ])
       await actType(search, '')
-      assert.equal(outlineItems().length, 3)
+      assert.equal(outlineItems().length, 2)
       await actKey(turn, 'ArrowRight')
       assert.equal(turnBranch.getAttribute('aria-expanded'), 'true')
       await actKey(turn, 'ArrowRight')
       assert.ok(document.activeElement === outlineItems()[1])
       await actKey(outlineItems()[1], 'ArrowLeft')
-      assert.equal(outlineItems().length, 4)
+      assert.equal(outlineItems().length, 3)
       await actKey(outlineItems()[1], 'ArrowRight')
       await withScrollSpy(async (scrolled) => {
         await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('端口转发命令'))!)
@@ -163,12 +169,14 @@ describe('conversation-outline', () => {
         const kindOf = (b: HTMLElement) => b.className.match(/conversation-outline-(human|assistant|heading|card|divider)/)?.[1]
         assert.deepEqual(outlineItems().map(kindOf), ['human'])
         await actClick(modeBtns[2]!)
+        await expandTurn()
         assert.deepEqual(outlineItems().map(kindOf), ['human', 'card', 'card'])
 
         await withScrollSpy(async (scrolled) => {
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('example：调研Outline现状'))!)
           assert.ok(scrolled.at(-1)!.getAttribute('data-outline-card-id') === 'tool:call-1' && host.querySelector('[data-entry-id="202"]')?.className.includes('entry-highlighted'))
           await actClick(document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+          await expandTurn()
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('后台子代理任务已结算'))!)
           assert.ok(scrolled.at(-1)!.getAttribute('data-entry-id') === '204' && scrolled.at(-1)!.querySelector('.stub-report-card'))
         })
@@ -194,6 +202,114 @@ describe('conversation-outline', () => {
     })
   })
 
+  test('问答共享一级行，首句和问题分别直跳，重开不加载标题或历史', async () => {
+    const api = vi.spyOn(conversationsApi, 'getDetail')
+    await withPane(makeConv(27), [
+      qEntry(1, '发布准备'), aEntry(2, [{ type: 'text', text: '**可以发布。** 下一句不在摘要里。\n## 验收\n版本 1.2' }]),
+    ], {}, async host => {
+      const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+      await withScrollSpy(async scrolled => {
+        await actClick(trigger)
+        const row = document.querySelector('[role=treeitem]')!
+        const answer = row.querySelector<HTMLButtonElement>('.conversation-outline-answer')!
+        assert.equal(answer.querySelector('.conversation-outline-item-label')?.textContent, '可以发布。')
+        assert.equal(row.getAttribute('aria-expanded'), 'false')
+        await actClick(answer)
+        assert.equal(scrolled.at(-1)?.dataset.entryId, '2')
+        await actClick(trigger)
+        await expandTurn()
+        assert.equal(outlineItems()[1]?.textContent, '验收')
+        await actClick(outlineItems()[0]!)
+        assert.equal(scrolled.at(-1)?.dataset.entryId, '1')
+        await actClick(trigger)
+        assert.equal(outlineItems().length, 1)
+        await actType(document.querySelector<HTMLInputElement>('.conversation-outline-popover input'), '版本 1.2')
+        assert.equal(outlineItems()[1]?.textContent, '验收')
+        assert.equal(api.mock.calls.length, 0)
+      })
+    })
+  })
+
+  test('大纲独立双向翻页，按轮获取未缓存标题树，搜索命中过程时使用真实 entryId', async () => {
+    const conv = makeConv(28)
+    const row = (entryId: number) => ({
+      entryId, question: `问题 ${entryId}`, answerEntryId: entryId + 5, answer: `回答 ${entryId}。`,
+      origin: 'human' as const, turnIndex: entryId / 10, hasChildren: true,
+    })
+    const api = vi.spyOn(conversationsApi, 'getDetail').mockImplementation(async (_id, opts) => {
+      if (opts?.view === 'dialogue') return { ...conv, entries: [qEntry(10, '问题 10'), aEntry(15, [{ type: 'text', text: '回答 10。\n## 早期标题' }])] }
+      if (opts?.q) return { ...conv, entries: [], outline: [{ ...row(10), matchEntryId: 12 }] }
+      if (opts?.cursor === 'older') return { ...conv, entries: [], outline: [row(10)], newerCursor: 'newer' }
+      return { ...conv, entries: [], outline: [row(90)], nextCursor: 'older' }
+    })
+    const jumps: number[] = []
+    await withPane(conv, [qEntry(90, '最近一问'), aEntry(95, [{ type: 'text', text: '## 本地标题' }])], {
+      detailExtra: { nextCursor: 'timeline:older' },
+      storeOpts: { actionOverrides: { loadConversationAroundEntry: async (_, id) => { jumps.push(id); return 'ready' } } },
+    }, async host => {
+      const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+      const earlier = () => document.querySelector<HTMLButtonElement>('.conversation-outline-earlier-btn')
+      const answer = () => document.querySelector<HTMLButtonElement>('.conversation-outline-answer')!
+      await actClick(trigger)
+      await waitForCondition(() => !!earlier())
+      assert.equal(api.mock.calls[0]![1]?.view, 'outline')
+      assert.equal(outlineItems().length, 1)
+      await expandTurn()
+      assert.equal(outlineItems()[1]?.textContent, '本地标题')
+      assert.equal(api.mock.calls.length, 1)
+      await actClick(earlier()!)
+      assert.equal(outlineItems().length, 1)
+      assert.equal(answer().textContent, '回答 10。')
+      assert.equal(api.mock.calls.at(-1)?.[1]?.cursor, 'older')
+      await expandTurn()
+      const opts = api.mock.calls.at(-1)?.[1]
+      assert.deepEqual([opts?.view, opts?.turns, opts?.aroundEntryId], ['dialogue', 1, 10])
+      assert.equal(outlineItems()[1]?.textContent, '早期标题')
+      await expandTurn()
+      await expandTurn()
+      assert.equal(outlineItems()[1]?.textContent, '早期标题')
+      await actClick(document.querySelector('.conversation-outline-newer-btn'))
+      assert.equal(api.mock.calls.at(-1)?.[1]?.cursor, 'newer')
+      assert.equal(outlineItems().length, 1)
+      assert.ok(host.querySelector('[data-entry-id="90"]') && !host.querySelector('[data-entry-id="10"]'))
+      await actClick(earlier()!)
+      await actClick(answer())
+      assert.deepEqual(jumps, [15])
+      await actClick(trigger)
+      await waitForCondition(() => !!earlier())
+      await actType(document.querySelector<HTMLInputElement>('.conversation-outline-popover input'), '配置说明')
+      await waitForCondition(() => !!document.querySelector('.conversation-outline-match'))
+      const search = api.mock.calls.at(-1)?.[1]
+      assert.deepEqual([search?.view, search?.q, search?.cursor, search?.aroundEntryId], ['outline', '配置说明', undefined, undefined])
+      await actClick(document.querySelector('.conversation-outline-match'))
+      assert.deepEqual(jumps, [15, 12])
+      assert.equal(api.mock.calls.filter(([, opts]) => opts?.view !== 'outline').length, 1)
+    })
+  })
+
+  test('只有过程摘要的完整窗口按需远端搜索，清空后迟到结果不会替换本地行', async () => {
+    const conv = makeConv(29)
+    const request = deferred<ConversationDetail>()
+    const api = vi.spyOn(conversationsApi, 'getDetail').mockReturnValue(request.promise)
+    const entries = [qEntry(1, '本地问题'), {
+      id: 2, kind: 'helmx.process', data: { throughEntryId: 8, toolCount: 2, thinkingCount: 0 },
+    }, aEntry(9, [{ type: 'text', text: '结论。' }])].map(entry => ({ ...entry, readingTurnId: 1 }))
+    await withPane(conv, entries, {}, async host => {
+      await actClick(host.querySelector('.conversation-outline-trigger'))
+      assert.equal(api.mock.calls.length, 0)
+      const input = document.querySelector<HTMLInputElement>('.conversation-outline-popover input')!
+      await actType(input, '已取消')
+      await waitForCondition(() => api.mock.calls.length > 0)
+      const opts = api.mock.calls[0]![1]
+      assert.deepEqual([opts?.view, opts?.q], ['outline', '已取消'])
+      await actType(input, '')
+      assert.ok(opts?.signal?.aborted)
+      await act(async () => request.resolve({ ...conv, entries: [], outline: [] }))
+      assert.ok(outlineItems()[0]?.textContent?.includes('本地问题'))
+      assert.equal(api.mock.calls.length, 1)
+    })
+  })
+
   test('过程折叠时按阅读线激活并跳到回答同名标题，只有选中过程结果才展开过程', async () => {
     await withPane(makeConv(26), [
       qEntry(1, '分析文件'),
@@ -215,6 +331,8 @@ describe('conversation-outline', () => {
       ])
       geometry.setTopSilent(500)
       await actClick(trigger)
+      assert.equal(outlineItems().length, 1)
+      await expandTurn()
       assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), ['检查', '结论'])
       assert.equal(document.querySelector('.conversation-outline-item.is-current')?.textContent, '检查')
       await geometry.scrollTo(960, 30)
@@ -223,7 +341,8 @@ describe('conversation-outline', () => {
         await actClick(outlineItems()[1]!)
         assert.ok(process.hidden && scrolled.at(-1) === first)
         await actClick(trigger)
-        assert.ok(outlineItems()[1]?.classList.contains('is-current'))
+        assert.equal(outlineItems().length, 1)
+        assert.ok(outlineItems()[0]?.classList.contains('is-current'))
         await actType(document.querySelector<HTMLInputElement>('.conversation-outline-popover input'), '正在分析配置')
         assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), ['检查'])
         await actClick(outlineItems()[1]!)
@@ -231,6 +350,7 @@ describe('conversation-outline', () => {
         assert.ok(!process.hidden)
         await actClick(trigger)
         await actClick(document.querySelectorAll<HTMLButtonElement>('.conversation-outline-mode .segmented-control-btn')[2]!)
+        await expandTurn()
         const note = outlineItems().find(row => row.textContent?.includes('核对修改记录'))!
         await actClick(note)
         assert.ok(scrolled.at(-1) === process.querySelectorAll('.msg-ai-body')[1])
@@ -253,11 +373,15 @@ describe('conversation-outline', () => {
       geometry.setTopSilent(810)
       await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
       const cur = () => [...document.querySelectorAll<HTMLElement>('.conversation-outline-item.is-current')]
+      assert.ok(cur()[0]?.textContent?.includes('内核架构'))
+      assert.equal(outlineItems().length, 2)
+      await expandTurn()
+      await act(async () => { document.querySelector<HTMLInputElement>('.conversation-outline-popover input')?.focus() })
       assert.deepEqual(cur().map((row) => [row.textContent, row.getAttribute('aria-current')]), [['插件宿主', 'location']])
       const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
       assert.equal(pop.querySelectorAll('[data-keyboard-target]').length, 0)
       await actKey(pop.querySelector('input'), 'ArrowDown')
-      assert.equal(pop.querySelector('[data-keyboard-target]')?.textContent, '编排引擎')
+      assert.equal(pop.querySelector('[data-keyboard-target]')?.textContent, '微内核')
       assert.equal(cur()[0]?.textContent, '插件宿主')
       await geometry.scrollTo(1210, 30); assert.ok(cur().length === 1 && /编排引擎/.test(cur()[0]!.textContent ?? ''))
       await geometry.scrollTo(0, 30); assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '内核架构')
@@ -265,7 +389,7 @@ describe('conversation-outline', () => {
       await actKey(pop.querySelector('input'), 'Escape')
       geometry.setTopSilent(11200)
       await actClick(trigger)
-      assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '后续回答')
+      assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '深入')
     })
 
 
@@ -301,6 +425,7 @@ describe('conversation-outline', () => {
           assert.ok(host.querySelector('.stub-nested-md-card h1'))
           const titles = [...host.querySelectorAll('.msg-ai-block > .msg-ai-body :is(h1,h2,h3)')]
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+          await expandTurn()
           assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), titles.map(h => h.textContent))
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('回合子标题'))!)
           assert.ok(scrolled.at(-1) === titles[1])
@@ -327,6 +452,10 @@ describe('conversation-outline', () => {
       { id: 503, kind: 'pi.compaction', model: [{ role: 'user', content: '精简摘要' }] },
       qEntry(504, '第二问：性能分析', 2000),
     ]
+    vi.spyOn(conversationsApi, 'getDetail').mockResolvedValue({ ...makeConv(23), entries: [], nextCursor: 'outline:older', outline: [
+      { entryId: 501, question: '第一问', hasChildren: true, origin: 'human', turnIndex: 1 },
+      { entryId: 504, question: '第二问', hasChildren: false, origin: 'human', turnIndex: 2 },
+    ] })
     let loadEarlierCalls = 0
     await withPane(makeConv(23), entries, { detailExtra: { nextCursor: 'older' }, panel: 'primary', storeOpts: { actionOverrides: { loadEarlierEntries: async () => { loadEarlierCalls += 1 } } } }, async (host) => {
       assert.deepEqual([host.querySelector<HTMLElement>('.msg-md-table-scroll')?.tabIndex, host.querySelector<HTMLElement>('.code-block-pre')?.tabIndex], [0, 0])
@@ -347,6 +476,7 @@ describe('conversation-outline', () => {
         await fire('split'); assert.ok(!document.querySelector('.conversation-outline-popover'))
         await fire('primary')
         const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
+        await waitForCondition(() => !!pop.querySelector('.conversation-outline-earlier-btn'))
         const input = pop.querySelector<HTMLInputElement>('input')!, opts = () => outlineItems(pop)
 
         await actKey(input, 'Home'); assert.equal(opts()[0]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')

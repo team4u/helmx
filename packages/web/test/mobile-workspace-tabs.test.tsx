@@ -180,7 +180,7 @@ describe('mobile-workspace-tabs', () => {
           <ConversationPaneActions
             conversation={conv} isCompacting={false} compactPending={false} actionPending={null}
             archived={false} canManageArchive showOutline={false} timelineHasItems={false}
-            outline={{ open: false, onOpenChange: () => {}, nodes: [], activeNodeKey: undefined, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: () => {}, onSelectTarget: () => {}, scrollRequest: null, onActiveAnchorChange: () => {}, close: () => {} }}
+            outline={{ open: false, onOpenChange: () => {}, nodes: [], activeNodeKey: undefined, source: undefined, paged: false, onSelectTarget: () => {}, scrollRequest: null, onActiveAnchorChange: () => {}, close: () => {} }}
             workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen}
             runAction={async () => {}} onToggleArchive={() => {}} onRename={() => {}}
