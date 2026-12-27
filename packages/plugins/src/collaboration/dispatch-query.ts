@@ -90,7 +90,13 @@ export function createDispatchQueries(
       const runs = workExecutions(ctx, new Set(items.map(t => t.targetConversationId)))
       return items.map(t => {
         const { workId, title, sourceConversationId, targetConversationId, phase, updatedAt, ...rest } = index.view(t, runs.get(t.dispatchId) ?? [])
-        return { workId, title, sourceConversationId, targetConversationId, phase, updatedAt, ...pickDefinedFields(rest, 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope') }
+        const result = phase === 'review' ? latestReport(t) : undefined
+        return {
+          workId, title, sourceConversationId, targetConversationId, phase, updatedAt,
+          ...pickDefinedFields(rest, 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope'),
+          ...(active(t) && !t.turnEnded && !t.wake && !t.waiting && t.submissionId && { submissionId: t.submissionId }),
+          ...(result?.kind === 'result' && result.entryId && { resultEntryId: result.entryId }),
+        }
       })
     },
     pending(id) {

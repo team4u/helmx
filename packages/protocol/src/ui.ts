@@ -218,6 +218,10 @@ export interface ConversationTrackingDoc {
     title: string
     phase: string
     updatedAt: number
+    /** Input assigned to this work. Only matches the target's unique current runSubmissionId. */
+    submissionId?: number
+    /** Entry explicitly cited by the current result in the target conversation. */
+    resultEntryId?: number
     ask?: { conversationId: number; askId: string }
     scope?: DraftScope
     sourceScope?: DraftScope

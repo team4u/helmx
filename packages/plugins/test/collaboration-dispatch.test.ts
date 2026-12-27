@@ -7,7 +7,7 @@ import {
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type WorkBindingCapability } from '../src/contracts.js'
 import { createSerialQueue } from '../src/shared-helpers.js'
 import {
-  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Coordination, type CollaborationScope, type ScopeProvider, type Tracking,
+  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking,
 } from '../src/collaboration/contracts.js'
 import { createLedger } from '../src/collaboration/dispatch-ledger.js'
 import { registerCoordination, type DispatchIdentity, type DispatchList, type ReportOutput } from '../src/collaboration/dispatch.js'
@@ -66,7 +66,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   }
   async function boot(withScope = true) {
     const revisions: string[] = []
-    let coordination!: Coordination
+    let coordination!: ReturnType<typeof registerCoordination>
     let ledger!: ReturnType<typeof createLedger>
     const h = await openPluginHostHarness(t, {
       kv, sessionDocs, seedConversations: [...conversations.values()], seedProfiles: [{ id: 'assistant' }, { id: 'reviewer' }], onlineNodes: new Set(['remote']),
@@ -1188,18 +1188,26 @@ dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证
 dispatchTest('同一会话多件事分别认领、退回补证与验收，禁止代签、冒用证据或循环派工', async ({ h, f }) => {
   const {dispatchId:workId} = await h.dispatch()
   const other = await h.dispatch({...request,requestId:'other',text:'other'})
+  const projected = () => h.coordination.projection()!.find(row => row.workId === workId)!
+  assert.equal(projected().submissionId, 1)
+  assert.equal(h.coordination.projection()!.find(row => row.workId === other.dispatchId)?.submissionId, 2)
   await assertRejectsCode(() => h.dispatch({...request,targetConversationId:1},2),'work_cycle')
   await assertRejectsCode(() => h.report(workId,'伪造',{evidence:[{conversationId:3,entryId:10}]}),'work_conflict')
   await assertRejectsCode(() => h.report(workId,'无附件',{evidence:[{conversationId:2,artifactId:'missing'}]}),'work_conflict')
-  const initial = await h.report(workId,'只测了两档')
+  const initial = await h.report(workId,'只测了两档', { entryId: 10 })
+  assert.equal(projected().resultEntryId, 10)
+  assert.equal(projected().submissionId, undefined)
   assert.equal(f.sent.at(-1)?.opts.quiet,true)
   await assertRejectsCode(() => h.accept(workId,initial.reportId,2),'work_conflict')
   const next = await h.work('update',{workId,expectedRevision:1,operation:'amend',text:'补 320px 测试',requestId:'fix'})
   assert.equal(next.revision,2)
   await assertRejectsCode(() => h.accept(workId,initial.reportId),'work_revision_conflict')
-  const verified = await h.report(workId,'三档通过',{revision:2})
+  assert.equal(projected().resultEntryId, undefined)
+  assert.equal(projected().submissionId, f.sent.length)
+  const verified = await h.report(workId,'三档通过',{revision:2, entryId: 23})
   const late = await h.report(workId,'迟到的第二档截图',{entryId:10})
   assert.equal(late.delivery,'stored')
+  assert.equal(projected().resultEntryId, 23)
   assert.equal((await h.query({workId})).items[0]?.reportId,verified.reportId)
   const accepted = await h.work('update',{workId,expectedRevision:2,operation:'accept',reportId:verified.reportId,requestId:'checked'})
   assert.equal(accepted.phase,'completed')

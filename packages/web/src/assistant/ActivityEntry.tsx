@@ -54,16 +54,18 @@ function previewFields(ask: AskSpec, locale: HelmxLocale, title: string): Previe
 }
 
 function ResultEntry(props: EntryProps) {
-  const { source } = props.item
-  const entries = useTaskPreviewTail(source.id)
+  const { source, work } = props.item
+  const tail = useTaskPreviewTail(source.id)
   const result = useMemo(() => {
+    // Never substitute another reply from the tail for a cited result.
+    const entries = work ? tail.filter(entry => entry.id === work.resultEntryId) : tail
     const target = resolveUnreadFinalResultTarget(source, { entries })
     if (!target.hasAssistantResult || !target.highlightEntryId || !entries.length) return
     const turn = buildTimelineItems(entries).findLast(item => item.kind === 'assistant')
     if (turn?.kind !== 'assistant' || turn.endedWithFailure || !turn.entryIds.includes(target.highlightEntryId)) return
     const text = presentAssistantTurn(turn).copyText.trim()
     if (text) return { text, entryId: target.highlightEntryId }
-  }, [entries, source])
+  }, [tail, source, work])
   return <Entry {...props} detail={result?.text} entryId={result?.entryId} />
 }
 
@@ -115,7 +117,8 @@ function Entry({ item, assistantId, expanded, onToggle, onLeave, detail, entryId
   const phase = !ask && kind !== 'running' && work?.phase
   const label = phase && Object.hasOwn(copy.phases, phase) ? copy.phases[phase]! : copy.labels[kind]
   const stamp = formatMessageTime(at)
-  const targetEntry = entryId ?? (kind === 'done' && !isQuiet(source) || kind === 'error' ? source.lastEntryId : undefined)
+  const targetEntry = work ? (kind === 'done' ? work.resultEntryId : undefined)
+    : entryId ?? (kind === 'done' && !isQuiet(source) || kind === 'error' ? source.lastEntryId : undefined)
   const jump = () => {
     if (inline && !inline.isCurrent()) return
     onLeave()
