@@ -108,6 +108,10 @@ const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttenti
   running: { labelKey: 'shell.activity.bucketRunning', omniboxGroup: 'activity-running' },
 }
 
+export function higherActivityTone(current: StatusLightTone | null, next?: StatusLightTone): StatusLightTone | null {
+  return next && (!current || STATUS_LIGHT_PRIORITY[next] > STATUS_LIGHT_PRIORITY[current]) ? next : current
+}
+
 export function resolveActivityBucket(tone: StatusLightTone | null | undefined): GlobalActivityBucket | null {
   if (tone === 'failed' || tone === 'blocked') return 'needs_attention'
   if (tone === 'done') return 'unread_done'
@@ -152,7 +156,8 @@ export function buildGlobalActivitySummary(
   const enabledScreens = screens.filter((s) => enabledIds.has(s.pluginId))
   const screenByCoord = new Map(enabledScreens.map((s) => [`${s.pluginId}/${s.spec.id}`, s] as const))
   const existingConvIds = conversationIndex(conversations)
-  const items: GlobalActivityItem[] = []
+  // Preserve the shared tree index's creation order within each bucket.
+  const byBucket: Record<GlobalActivityBucket, GlobalActivityItem[]> = { needs_attention: [], unread_done: [], running: [] }
 
   for (const agg of attentionTrees) {
     const bucket = resolveViewedAttentionBucket(agg, viewedConvs)
@@ -171,7 +176,7 @@ export function buildGlobalActivitySummary(
     const target: ResolvedTarget = { kind: 'conversation', conversationId: agg.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
     const erroredIds = agg.hasError ? members.filter((m) => m.status === 'error').map((m) => m.id) : []
-    items.push({
+    byBucket[bucket].push({
       id: `conv:${root.id}`,
       sourceKind: 'conversation',
       bucket,
@@ -195,6 +200,7 @@ export function buildGlobalActivitySummary(
     })
   }
 
+  const pluginItems: GlobalActivityItem[] = []
   const excludedByCoord = new Map<string, { wholeScreenViewed: boolean; excludedItemIds: Set<string> }>()
   for (const pi of resolveScreenActivityItems({ screens: enabledScreens, pluginDocs, locale })) {
     if (pi.conversationId !== undefined && existingConvIds.has(pi.conversationId)) continue
@@ -211,7 +217,7 @@ export function buildGlobalActivitySummary(
     const screenEntry = screenByCoord.get(coord)
     const tabKey = targetToWorkspaceTabKey(pi.target, enabledScreens)
     const markRead = screenMarkReadAction(pi.source.markRead, pi.statusTone)
-    items.push({
+    pluginItems.push({
       id: `plugin:${coord}:${pi.itemId}`,
       sourceKind: 'plugin',
       bucket,
@@ -232,23 +238,28 @@ export function buildGlobalActivitySummary(
     })
   }
 
-  items.sort((a, b) => (STATUS_LIGHT_PRIORITY[b.statusTone] ?? 0) - (STATUS_LIGHT_PRIORITY[a.statusTone] ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id))
-
-  const byBucket: Record<GlobalActivityBucket, GlobalActivityItem[]> = { needs_attention: [], unread_done: [], running: [] }
-  const unviewed = { needs_attention: 0, unread_done: 0, running: 0 }
-  for (const item of items) {
-    byBucket[item.bucket].push(item)
-    if (!item.isViewed) unviewed[item.bucket]++
-  }
+  pluginItems.sort((a, b) => STATUS_LIGHT_PRIORITY[b.statusTone] - STATUS_LIGHT_PRIORITY[a.statusTone] || a.id.localeCompare(b.id))
+  for (const item of pluginItems) byBucket[item.bucket].push(item)
   const groups: GlobalActivityGroup[] = BUCKET_ORDER.filter((b) => byBucket[b].length > 0).map((b) => ({ bucket: b, label: t(BUCKET_META[b].labelKey), items: byBucket[b] }))
+  const items = groups.flatMap(group => group.items)
+  const unviewed = { needs_attention: 0, unread_done: 0, running: 0 }
+  let highestTone: StatusLightTone | null = null
+  let unviewedTone: StatusLightTone | null = null
+  for (const item of items) {
+    highestTone = higherActivityTone(highestTone, item.statusTone)
+    if (!item.isViewed) {
+      unviewed[item.bucket]++
+      unviewedTone = higherActivityTone(unviewedTone, item.statusTone)
+    }
+  }
   const counts: GlobalActivityCounts = { total: items.length, needsAttention: byBucket.needs_attention.length, unreadDone: byBucket.unread_done.length, running: byBucket.running.length }
   return {
     items,
     groups,
     counts,
-    highestTone: items[0]?.statusTone ?? null,
+    highestTone,
     summaryText: composeSignalCounts(t, counts.needsAttention, counts.unreadDone, counts.running),
-    unviewedTone: items.find(item => !item.isViewed)?.statusTone ?? null,
+    unviewedTone,
     unviewedSummaryText: composeSignalCounts(t, unviewed.needs_attention, unviewed.unread_done, unviewed.running),
   }
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { recentAssistantId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
-import { copyToClipboard, useModelDisplay } from '@helmx/ui'
+import { copyToClipboard, useModelDisplay, type StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems } from '../conversation/omnibox-contributor.js'
 import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -27,6 +27,7 @@ import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+import { higherActivityTone } from '../shell/activity-model.js'
 import { useActivityItems } from '../shell/use-activity-items.js'
 import { useWorkspaceTabClose, useWorkspaceTabHistory } from '../shell/use-group-tab-items.js'
 import { useGlobalActivity } from '../shell/use-global-activity.js'
@@ -220,7 +221,7 @@ export function useOmniboxCatalog({
   ])
 
   const { activityItems, dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox } = useActivityItems(globalActivity, showFeedback)
-  const activityHighestTone = activityItems[0]?.activity?.statusTone ?? null
+  const activityHighestTone = activityItems.reduce<StatusLightTone | null>((tone, item) => higherActivityTone(tone, item.activity?.statusTone), null)
 
   const asyncMessageItems = useMemo(() => buildAsyncMessageItems(messages, conversations, t, activeConversation?.id), [messages, conversations, t, activeConversation?.id])
   const asyncPluginItems = useMemo(() => buildAsyncPluginResourceItems(pluginItems, conversations, plugins, locale, groupedUi.screens), [pluginItems, conversations, plugins, locale, groupedUi.screens])

@@ -77,7 +77,7 @@ describe('global-activity-ui', () => {
       return makeTestStore({
         localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, profiles: DEFAULT_PROFILES,
         conversations: [makeConversation(1), ...Array.from({ length: 130 }, (_, i) => makeConversation(i + 2, {
-          title: `Report ${i + 2}`, updatedAt: 1000 - i,
+          title: `Report ${i + 2}`, createdAt: 1000 - i, updatedAt: 2000 + i,
           ...(i < 4 ? { status: 'blocked' as const, pendingAskCount: 1 } : { status: 'done' as const, unread: true }),
         }))],
       })
@@ -284,8 +284,8 @@ describe('global-activity-ui', () => {
           makeConversation(1, { title: 'Main chat', updatedAt: 100 }),
           makeConversation(3, { title: 'Tree with errored child', updatedAt: 300, stateChangeSeq: 5 }),
           makeConversation(30, { title: 'Failing worker', parentConversationId: 3, status: 'error', lastError: 'Build failed', updatedAt: 350, stateChangeSeq: 9 }),
-          makeConversation(4, { title: 'Finished report', status: 'done', unread: true, updatedAt: 260, stateChangeSeq: 7 }),
-          makeConversation(5, { title: 'Second finished report', status: 'done', unread: true, updatedAt: 240, stateChangeSeq: 8 }),
+          makeConversation(4, { title: 'Finished report', status: 'done', unread: true, createdAt: 220, updatedAt: 230, stateChangeSeq: 7 }),
+          makeConversation(5, { title: 'Second finished report', status: 'done', unread: true, createdAt: 210, updatedAt: 240, stateChangeSeq: 8 }),
         ],
         profiles: DEFAULT_PROFILES,
         plugins: [makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' }), makePlugin({ id: 'builtin:port-forward', enabled: true, status: 'active' })],
