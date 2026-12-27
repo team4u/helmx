@@ -352,6 +352,7 @@ export function assembleRuntimeServices(
   const conversations = late.conversations.bind(
     new ConversationService({
       harness,
+      listUi: () => runtime.plugins.listUi(),
       storage: init.database.storage,
       store,
       tracker,

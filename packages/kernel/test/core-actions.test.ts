@@ -757,6 +757,15 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     for (const bad of [{ conversationId: 1, limit: 10, turns: 2 }, { conversationId: 1, view: 'raw' }]) {
       assert.throws(() => validateOrThrow(getSchema, bad, 'core:conversations.get'), isHelmxError('validation_error', 400))
     }
+    for (const bad of [
+      { view: 'dialogue', limit: 1 }, { view: 'outline', q: ' ' }, { view: 'full', q: 'body' },
+      { view: 'process' }, { view: 'process', fromEntryId: 3, throughEntryId: 1 }, { fromEntryId: 1 },
+      { view: 'process', fromEntryId: 1, throughEntryId: 2, turns: 1 }, { view: 'summary', q: 'q' },
+    ]) {
+      await postErr(k, 'conversations', 'get', { conversationId: 1, ...bad }, 400, 'validation_error')
+      const query = new URLSearchParams(Object.entries(bad).map(([key, value]) => [key, String(value)]))
+      await apiErr(k, 'GET', `/api/conversations/1?${query}`, 400, 'validation_error')
+    }
     await postOk(k, 'conversations', 'get', { conversationId: 1, turns: 2 })
     await postOk(k, 'conversations', 'get', { conversationId: 1, limit: 10, view: 'compact' })
     await expectApi(k, 'GET', '/api/conversations/1?limit=10&view=compact')
@@ -952,6 +961,18 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(hit.entryId, earlier.entryId)
     const ref = { conversationId: hit.conversationId, entryId: hit.entryId }
     assert.equal((await postOk(k, 'conversations', 'entry', ref)).data.origin, 'human')
+    for (const params of [{ view: 'dialogue', turns: 1 }, { view: 'outline', q: 'needle_multi' },
+      { view: 'process', fromEntryId: hit.entryId, throughEntryId: hit.entryId }]) {
+      const page = await postOk(k, 'conversations', 'get', { conversationId: fork.id, ...params })
+      const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]))
+      const viaHttp = await expectApi(k, 'GET', `/api/conversations/${fork.id}?${query}`)
+      assert.deepEqual(viaHttp.entries, page.entries)
+      if (params.view === 'outline') {
+        assert.deepEqual(page.entries, [])
+        assert.deepEqual(page.outline, viaHttp.outline)
+        assert.equal(page.outline.at(-1).matchEntryId, hit.entryId)
+      } else assert.ok(page.entries.some((row: { id: number }) => row.id === hit.entryId))
+    }
     assert.equal((await postOk(k, 'conversations', 'get', { conversationId: fork.id, aroundEntryId: hit.entryId, limit: 1 })).entries[0].id, hit.entryId)
 
     const gp1 = await grep({ pattern: 'needle_multi', limit: 1 })

@@ -61,7 +61,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.get', {
     description:
-      'Read a conversation summary or its timeline. summary returns metadata only. compact (default) returns up to 30 recent entries by default and omits thinking and provider metadata. full returns the timeline display projection. Use aroundEntryId to open history near a visible entry. Use limit or turns and pass nextCursor for older pages or newerCursor for newer pages.',
+      'Read a conversation summary or its timeline. summary returns metadata only. compact (default) returns up to 30 recent entries by default and omits thinking and provider metadata. full returns the timeline display projection. dialogue pages by question with complete replies, cards and process summaries. outline pages by question with first sentences and optional history search q. process reads an inclusive summary range with limit. Use fromEntryId = entry.id and throughEntryId from helmx.process data or entry.process on mixed records. Use aroundEntryId to open history near a visible entry. Use limit or turns and pass nextCursor for older pages or newerCursor for newer pages.',
     inputSchema: s.object(
       {
         conversationId: POS_INT,
@@ -69,11 +69,21 @@ export const CONVERSATION_CORE_OPERATIONS = [
         turns: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_DETAIL_TURNS })),
         cursor: s.optional(s.string({ minLength: 1, maxLength: MAX_CONVERSATION_DETAIL_CURSOR_LENGTH })),
         aroundEntryId: s.optional(POS_INT),
+        q: s.optional(s.string({ pattern: /\S/.source, maxLength: 256 })),
+        fromEntryId: s.optional(POS_INT),
+        throughEntryId: s.optional(POS_INT),
         view: s.optional(s.enum(CONVERSATION_DETAIL_VIEWS)),
       },
       { not: { anyOf: [
         { required: ['limit', 'turns'] },
         { required: ['aroundEntryId', 'cursor'] },
+        { required: ['q'], not: { required: ['view'], properties: { view: { const: 'outline' } } } },
+        { required: ['view', 'limit'], properties: { view: { enum: ['dialogue', 'outline'] } } },
+        { required: ['view'], properties: { view: { const: 'process' } }, anyOf: [
+          { required: ['turns'] }, { not: { required: ['fromEntryId', 'throughEntryId'] } },
+        ] },
+        { anyOf: [{ required: ['fromEntryId'] }, { required: ['throughEntryId'] }],
+          not: { required: ['view'], properties: { view: { const: 'process' } } } },
         { required: ['view'], properties: { view: { const: 'summary' } }, anyOf: [
           { required: ['limit'] }, { required: ['turns'] }, { required: ['cursor'] }, { required: ['aroundEntryId'] },
         ] },

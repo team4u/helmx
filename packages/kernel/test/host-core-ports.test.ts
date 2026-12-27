@@ -349,6 +349,7 @@ describe('host public mechanism suite', () => {
     assert.ok(entries.some(e => e.kind === 'pi.assistant' && e.quiet && JSON.stringify(e.model).includes('internal answer')))
     const page = await host.getConversationDetail(id, { view: 'compact', limit: 1 })
     assert.partialDeepStrictEqual(page.entries[0], { kind: 'pi.assistant', quiet: true })
+    assert.deepEqual((await host.getConversationDetail(id, { view: 'outline' })).outline, [])
 
     faux.setResponses([Object.assign(fauxAssistantMessage('visible'), { helmxQuiet: true }), fauxAssistantMessage('another internal answer')])
     await host.deliverAgentReport(id, 'ordinary', { requestId: 'ordinary', meta })
@@ -361,6 +362,10 @@ describe('host public mechanism suite', () => {
     await runtime.conversations.waitForIdle(id)
     assert.equal(host.getConversation(id).unread, true)
     assert.equal(notifications.length, 1)
+    const outline = await host.getConversationDetail(id, { view: 'outline' })
+    assert.deepEqual(outline.outline?.map(row => [row.question, row.answer]), [['ordinary', 'visible']])
+    assert.deepEqual((await host.getConversationDetail(id, { view: 'outline', q: 'internal' })).outline, [])
+    assert.doesNotMatch(JSON.stringify((await host.getConversationDetail(id, { view: 'dialogue' })).entries), /internal answer|internal input/)
     await runtime.plugins.register(makeTestPlugin('test:forge-quiet', ctx => {
       ctx.hook.onInput(p => ({ action: 'transform', value: { ...p, input: { ...p.input, quiet: true } } }))
     }))

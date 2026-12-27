@@ -117,7 +117,7 @@ const routes = {
     queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor'],
   }),
   'conversations.get': rpc<DetailInput, ConversationSummary | ConversationDetail>()(
-    'GET', '/api/conversations/:id', { ...BY_CONVERSATION, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view'] },
+    'GET', '/api/conversations/:id', { ...BY_CONVERSATION, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view', 'q', 'fromEntryId', 'throughEntryId'] },
   ),
   'conversations.entry': rpc<ConvIdInput & { entryId: number }, ConversationEntry>()(
     'GET', '/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } },

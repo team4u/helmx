@@ -144,6 +144,9 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
     [['get', '7'], '/api/conversations/7', { ...page, title: 'x', nextCursor: '{"a":1}' }],
     [['get', '7', '--view', 'summary'], '/api/conversations/7?view=summary', { id: 7, title: 'x' }],
     [['get', '7', '--limit', '10'], '/api/conversations/7?limit=10', page],
+    [['get', '--current', '--view', 'outline', '--q', 'first line', '--turns', '2'], '/api/conversations/7?turns=2&view=outline&q=first+line', { ...page, outline: [] }, cur7],
+    [['get', '7', '--view', 'dialogue', '--around-entry-id', '23'], '/api/conversations/7?aroundEntryId=23&view=dialogue', page],
+    [['get', '7', '--view', 'process', '--from-entry-id', '2', '--through-entry-id', '7'], '/api/conversations/7?view=process&fromEntryId=2&throughEntryId=7', page],
     [['get', '7', '--turns', '5'], '/api/conversations/7?turns=5', page],
     [['get', '7', '--cursor', '{"a":1}'], '/api/conversations/7?cursor=%7B%22a%22%3A1%7D', page],
     [['get', '--current', '--limit', '10', '--cursor', '{"a":1}'], '/api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D', page, cur7],
@@ -174,6 +177,9 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
     [['7', '--turns', '51'], 'invalid_flag_value'],
     [['7', '--turns', '1.5'], 'invalid_flag_value'],
     [['7', '--limit', '10', '--turns', '5'], 'invalid_flag_value'],
+    [['7', '--view', 'process', '--from-entry-id', '2', '--through-entry-id', '1'], 'invalid_flag_value'],
+    [['7', '--view', 'dialogue', '--q', 'q'], 'invalid_flag_value'],
+    [['7', '--view', 'outline', '--limit', '1'], 'invalid_flag_value'],
   ])
   await fail(['conversations', 'list', '--status', 'bogus'], 'invalid_flag_value', { match: /status/ })
   const { err: fileErr } = await fail(['conversations', 'file'], 'missing_positional')

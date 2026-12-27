@@ -3,8 +3,8 @@ import type { Conversation, Harness } from '@earendil-works/pi-durable'
 import {
   DEFAULT_CONVERSATION_DETAIL_LIMIT,
   MAX_CONVERSATION_DETAIL_CURSOR_LENGTH,
-  MAX_CONVERSATION_DETAIL_LIMIT,
-  MAX_CONVERSATION_DETAIL_TURNS,
+  validateConversationPaginationInput,
+  type PluginUiContribution,
   HelmxError,
   isJsonObject, isPlainObject,
   redactJsonValue,
@@ -24,6 +24,9 @@ import {
   pageNewerEntries, pageVisibleEntries, pageVisibleTurns, TURN_HARD_ENTRY_CAP, type DetailCursor, type RewindInterval,
 } from './conversation-pagination.js'
 import { getSdkConversation, requireSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
+import { ReadingCache, type Submissions } from './reading-index.js'
+import { ReadingTools } from './reading-tools.js'
+import { readConversationPage } from './conversation-reading.js'
 import type { HelmxStore } from './store.js'
 
 export const COMPACT_DETAIL_MAX_BYTES = 256 * 1024
@@ -34,6 +37,8 @@ const FTS_SKIP_KINDS: ReadonlySet<string> = new Set(['pi.system', 'pi.tool-resul
 interface HistoryBoundaries { cuts: RewindInterval[]; latestResetEntryId?: number }
 interface RewindCacheEntry extends HistoryBoundaries { readonly stateChangeSeq: number; readonly lastEntryId: number }
 interface ConversationDetailHost {
+  readonly storage: Submissions
+  readonly listUi: () => PluginUiContribution[]
   readonly harness: Pick<Harness, 'conversation'>
   readonly store: Pick<HelmxStore, 'rebuildFts'>
   readonly stash: Pick<SecretStash, 'redact'>
@@ -48,9 +53,14 @@ export function helmxInputText(entry: { data?: unknown; model?: ReadonlyArray<un
 }
 
 export class ConversationDetailService {
+  private readonly readingCache = new ReadingCache()
   private readonly rewindCache = new Map<number, RewindCacheEntry>()
 
   constructor(private readonly host: ConversationDetailHost) {}
+
+  private redacted<T>(value: T): T {
+    return redactJsonValue(value, text => this.host.stash.redact(text), { stripUndefined: 'plain' }) as T
+  }
 
   private putRewindCache(id: number, stateChangeSeq: number, lastEntryId: number, boundaries: HistoryBoundaries): void {
     if (lastEntryId <= 0) return
@@ -75,28 +85,29 @@ export class ConversationDetailService {
   async getConversationDetail(
     id: number, options?: ConversationDetailOptions,
   ): Promise<ConversationDetail> {
-    if (options?.view !== undefined && options.view !== 'full' && options.view !== 'compact') {
-      throw new HelmxError('validation_error', `view must be 'full' or 'compact' (received ${String(options.view)})`, 400, { view: options.view })
-    }
-    if (options?.limit !== undefined && options?.turns !== undefined) {
-      throw new HelmxError('validation_error', 'limit and turns are mutually exclusive', 400)
-    }
-    const view = options?.view ?? 'full', turns = options?.turns
-    if (turns !== undefined && (!Number.isInteger(turns) || turns < 1 || turns > MAX_CONVERSATION_DETAIL_TURNS)) {
-      throw new HelmxError('validation_error', `turns must be an integer between 1 and ${MAX_CONVERSATION_DETAIL_TURNS} (received ${turns})`, 400, { turns })
-    }
+    const { view = 'full', turns } = validateConversationPaginationInput(options ?? {}, message => {
+      throw new HelmxError('validation_error', message, 400)
+    })
+    if (view === 'summary') throw new HelmxError('validation_error', 'summary is not a timeline view', 400)
     const summary = this.host.getConversation(id)
-    const limit = turns === undefined ? (options?.limit ?? (view === 'compact' ? DEFAULT_CONVERSATION_DETAIL_LIMIT : 100)) : undefined
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_CONVERSATION_DETAIL_LIMIT)) {
-      throw new HelmxError('validation_error', `limit must be an integer between 1 and ${MAX_CONVERSATION_DETAIL_LIMIT} (received ${limit})`, 400, { limit })
-    }
     const conversation = await requireSdkConversation(this.host.harness, id)
-
     const anchorId = options?.aroundEntryId
-    if (anchorId !== undefined && (!Number.isSafeInteger(anchorId) || anchorId < 1 || options?.cursor !== undefined)) {
-      throw new HelmxError('validation_error', 'aroundEntryId must be a positive safe integer and cannot be combined with cursor', 400)
-    }
     const sdkCursor = options?.cursor !== undefined ? this.decodeDetailCursor(id, options.cursor) : undefined
+    if (view === 'dialogue' || view === 'outline' || view === 'process') {
+      const tools = new ReadingTools(this.host.listUi())
+      const detail = await this.readingCache.read(id, tools, async index => {
+        await index.update(conversation, this.host.storage)
+        await index.extend(conversation, this.host.storage, options?.fromEntryId ?? anchorId ?? sdkCursor?.after ?? Infinity,
+          view === 'outline' ? Infinity : view === 'process' ? 0 : options?.turns ?? 5)
+        const page = await readConversationPage(index, conversation, this.redacted(this.host.getConversation(id)), options!, sdkCursor,
+          cursor => this.encodeDetailCursor(id, cursor), text => this.host.stash.redact(text), FULL_DETAIL_MAX_BYTES)
+        await index.checkVisibility(conversation, this.host.getConversation(id).lastEntryId)
+        return page
+      })
+      this.refreshUsage(id)
+      return detail
+    }
+    const limit = turns === undefined ? (options?.limit ?? (view === 'compact' ? DEFAULT_CONVERSATION_DETAIL_LIMIT : 100)) : undefined
     const collectInline = sdkCursor === undefined && anchorId === undefined
     const boundaries: HistoryBoundaries = collectInline ? { cuts: [] } : await this.resolveHistoryBoundaries(id, summary, conversation)
     const older = (cursor: DetailCursor | undefined, entryLimit = limit, turnLimit = turns) => turnLimit !== undefined
@@ -108,7 +119,7 @@ export class ConversationDetailService {
     if (anchorId !== undefined) {
       const anchor = (await readSdkEntryPage(conversation, anchorId, BACKGROUND_CONTEXT)).items[0]
       if (anchor?.id === anchorId && classifyDescendingEntry(anchor, boundaries.cuts, false) !== 'hidden') {
-        anchorEntry = projectPublicEntry(toConversationEntry(anchor), view)
+        anchorEntry = projectPublicEntry(this.redacted(toConversationEntry(anchor)), view)
       }
       if (!anchorEntry) {
         throw new HelmxError('not_found', `entry ${anchorId} is not visible in conversation ${id}`, 404, { conversationId: id, entryId: anchorId })
@@ -127,16 +138,10 @@ export class ConversationDetailService {
       this.putRewindCache(id, summary.stateChangeSeq, summary.lastEntryId!, { cuts: boundaries.cuts, latestResetEntryId })
     }
 
-    if (this.host.scheduleContextUsage) this.host.scheduleContextUsage(id)
-    else if (this.host.ensureContextUsage) {
-      try { void Promise.resolve(this.host.ensureContextUsage(id)).catch(() => {}) } catch { /* non-fatal */ }
-    }
-
-    const latestSummary = this.host.getConversation(id)
+    this.refreshUsage(id)
+    const latestSummary = this.redacted(this.host.getConversation(id))
     const maxBytes = view === 'compact' ? COMPACT_DETAIL_MAX_BYTES : FULL_DETAIL_MAX_BYTES
-    const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(
-      redactJsonValue(value, (text) => this.host.stash.redact(text), { stripUndefined: 'plain' }),
-    ))
+    const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
     const oldestCursor = (after: number) => this.encodeDetailCursor(id, { after, order: 'descending' })
     const newestCursor = (after: number) => this.encodeDetailCursor(id, { after, order: 'ascending' })
     const latestResetEntryId = anchorEntry !== undefined ? boundaries.latestResetEntryId : undefined
@@ -148,7 +153,7 @@ export class ConversationDetailService {
     const fitPage = (page: typeof olderPage, edge?: number, reserved = 0) => {
       const entries: ConversationEntry[] = []
       for (const raw of page?.collected ?? []) {
-        const entry = projectPublicEntry(toConversationEntry(raw), view)
+        const entry = projectPublicEntry(this.redacted(toConversationEntry(raw)), view)
         if (entry === undefined) continue
         const size = bytesOf(entry) + 1
         if (budget - reserved < size) {
@@ -171,6 +176,13 @@ export class ConversationDetailService {
     }
   }
 
+  private refreshUsage(id: number) {
+    if (this.host.scheduleContextUsage) this.host.scheduleContextUsage(id)
+    else if (this.host.ensureContextUsage) {
+      try { void Promise.resolve(this.host.ensureContextUsage(id)).catch(() => {}) } catch { /* non-fatal */ }
+    }
+  }
+
   async getConversationEntry(id: number, entryId: number): Promise<ConversationEntry> {
     if (!Number.isSafeInteger(entryId) || entryId <= 0) {
       throw new HelmxError('validation_error', `entryId must be a positive safe integer (received ${String(entryId)})`, 400, { conversationId: id, entryId })
@@ -188,7 +200,7 @@ export class ConversationDetailService {
     if (classifyDescendingEntry(raw, rewindCuts, false) === 'hidden') {
       throw new HelmxError('not_found', `entry ${entryId} was hidden by in-place overwrite & resend`, 404, { conversationId: id, entryId })
     }
-    return stripEntrySignatures(toConversationEntry(raw))
+    return stripEntrySignatures(this.redacted(toConversationEntry(raw)))
   }
 
   grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> {
@@ -203,7 +215,7 @@ export class ConversationDetailService {
   }
 
   decodeDetailCursor(conversationId: number, encoded: string): DetailCursor {
-    if (encoded.length > MAX_CONVERSATION_DETAIL_CURSOR_LENGTH || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+    if (typeof encoded !== 'string' || encoded.length > MAX_CONVERSATION_DETAIL_CURSOR_LENGTH || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
       throw new HelmxError('validation_error', 'cursor must be a bounded base64url string', 400)
     }
     let decoded: unknown

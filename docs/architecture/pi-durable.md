@@ -156,6 +156,18 @@ Web 在失败发生的位置显示错误。当前待处理失败显示重试和�
 - **紧凑视图（`view=compact`）**：
   - `GET /api/conversations/:id?view=compact` 与 CLI `helmx conversations get <id> --view compact` 专门用于轻量回看长会话：完整保留每条消息的角色、`entryId`、时间戳、持续时长、调用工具名与 Artifact 引用标记，同时对大段正文与冗长工具输出做紧凑摘要裁剪。
 
+### 6.1 按问答读取历史
+
+HTTP `GET /api/conversations/:id`、`core:conversations.get` 和 CLI `helmx conversations get` 共用以下视图。首次请求从最新一页开始，页内按原条目顺序返回。用 `aroundEntryId` 打开可见锚点所在页，或将 `nextCursor`、`newerCursor` 作为 `cursor` 读取更早、更新的记录。继续翻页时保留视图、搜索词和区间。
+
+| 查询 | 返回内容 |
+| --- | --- |
+| `?view=dialogue&turns=5` | 默认 5 组，最多 50 组。`entries[].readingTurnId` 指向组首输入。常显输入、正式回答、卡片、失败和文件变更摘要。普通工具、思考和中间说明合并为 `helmx.process`，`id` 是首条真实记录，`data` 有 `throughEntryId`、`toolCount`、`thinkingCount` 和可用的起止时间 `startedAt`、`endedAt`。若首条同时含常显内容，摘要放在该条目的 `process` 字段，保留唯一 ID。 |
+| `?view=outline&turns=30&q=部署` | 默认 30 组，最多 50 组。`entries` 为空，`outline` 按组给出 `entryId`、`question`、`origin`、从 1 开始的 `turnIndex`、`hasChildren`，以及可用的 `createdAt`、最近正式回答的 `answerEntryId` 和首句 `answer`。可选 `q` 按不区分大小写的字面文本搜索问题、回复和过程说明，命中条目为 `matchEntryId`。用 `view=dialogue&turns=1&aroundEntryId=…` 展开整组。 |
+| `?view=process&fromEntryId=42&throughEntryId=98&limit=50` | 两端都是可见条目 ID，范围含两端。返回该区间的 `full` 展示记录。默认 50 条，单个调用批次可跨过目标条数以保留调用和结果，最多 500 条。`aroundEntryId` 必须落在区间内。需要未截断内容时使用 `conversations.entry`。 |
+
+读取通过 SDK 的分叉历史与输入提交关系归组。同一执行接纳的插话共享回答，压缩和后台汇报保留在组内。重置分隔上下文，覆盖重发隐藏旧条目。时间线从尾部按需建立有界内存索引，大纲首次读取补齐全局序号。索引保留位置、计数和展示标记，正文按需读取并在摘要裁剪前脱敏。单页上限 2 MiB，问答优先按完整组分页，单组超限会收到 `413 conversation_detail_too_large`。
+
 ---
 
 ## 7. `SecretStash` 凭据防泄露边界

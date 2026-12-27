@@ -116,7 +116,7 @@ export interface ToolResultTruncation {
 
 export interface ConversationEntry extends ConversationDto<'entry'> {}
 
-export const CONVERSATION_DETAIL_VIEWS = ['summary', 'compact', 'full'] as const
+export const CONVERSATION_DETAIL_VIEWS = ['summary', 'compact', 'full', 'dialogue', 'outline', 'process'] as const
 export const DEFAULT_CONVERSATION_DETAIL_LIMIT = 30
 export const MAX_CONVERSATION_DETAIL_LIMIT = 500
 export const MAX_CONVERSATION_DETAIL_TURNS = 50
@@ -127,10 +127,17 @@ export interface ConversationDetailOptions {
   turns?: number
   cursor?: string
   aroundEntryId?: number
-  view?: 'full' | 'compact'
+  view?: Exclude<(typeof CONVERSATION_DETAIL_VIEWS)[number], 'summary'>
+  q?: string
+  fromEntryId?: number
+  throughEntryId?: number
 }
 
 export interface ConversationDetail extends Extract<ConversationRead<'get'>, { entries: ConversationEntry[] }> {}
+
+export type ConversationOutlineItem = NonNullable<ConversationDetail['outline']>[number]
+
+export type ConversationProcessData = NonNullable<ConversationEntry['process']>
 
 export interface ConversationSubmissionAccepted {
   status: 'accepted'

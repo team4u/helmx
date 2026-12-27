@@ -21,6 +21,12 @@ const contextReference = s.object({
 const entry = s.object({
   id: field.safePosInt,
   kind: field.str,
+  readingTurnId: field.optPosInt,
+  /** An answer or card and hidden process blocks may share the same durable entry ID. */
+  process: s.optional(s.object({
+    throughEntryId: field.safePosInt, toolCount: field.safeNonNegInt, thinkingCount: field.safeNonNegInt,
+    startedAt: field.optNonNegInt, endedAt: field.optNonNegInt,
+  })),
   /** Internal agent input or assistant reply, retained for history. */
   quiet: s.optional(s.literal(true)),
   data: s.optional(field.unk),
@@ -103,7 +109,15 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
 })
 
 const summary = s.object(CONVERSATION_DTO_SCHEMAS.summary.properties)
-const detail = s.object({ ...CONVERSATION_DTO_SCHEMAS.summary.properties, entries: s.array(entry), nextCursor: field.optNonEmpty, newerCursor: field.optNonEmpty, latestResetEntryId: field.optPosInt })
+const detail = s.object({
+  ...CONVERSATION_DTO_SCHEMAS.summary.properties,
+  entries: s.array(entry), nextCursor: field.optNonEmpty, newerCursor: field.optNonEmpty, latestResetEntryId: field.optPosInt,
+  outline: s.optional(s.array(s.object({
+    entryId: field.safePosInt, question: field.str, answerEntryId: field.optPosInt, answer: field.optStr,
+    hasChildren: field.bool, origin: CONVERSATION_DTO_SCHEMAS.input.properties.origin, turnIndex: field.safePosInt,
+    createdAt: field.optNonNegInt, matchEntryId: field.optPosInt,
+  }))),
+})
 const listPage = s.object({ conversations: s.array(summary), nextCursor: field.optNonEmpty })
 
 const queuedInput = s.object({

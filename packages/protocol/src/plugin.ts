@@ -18,6 +18,7 @@ import type {
 } from './assets.js'
 import type {
   ConversationDetail,
+  ConversationDetailOptions,
   ConversationForkOptions,
   ConversationInit,
   ConversationInput,
@@ -545,7 +546,7 @@ export interface HelmxHostConversationApi {
   isConversationBusy(id: number): boolean
   getConversationDetail(
     id: number,
-    options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' },
+    options?: ConversationDetailOptions,
   ): Promise<ConversationDetail>
   getConversationSubmission(id: number, requestId: string): Promise<ConversationSubmissionInfo | undefined>
   updateConversation(id: number, patch: ConversationPatch): Promise<ConversationSummary>
