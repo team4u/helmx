@@ -2,12 +2,10 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test, vi } from 'vitest'
-import { actClick, actEvent, actKey, actType, buttonByText, makeRect, stubResizeObserver, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeAsk } from './helpers/fixtures.js'
-import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
-import { getComposerDirtySummary } from '../src/conversation/composer-dirty.js'
+import { actClick, actEvent, actKey, buttonByText, makeRect, stubResizeObserver, waitForCondition } from './helpers/dom-harness.js'
+import { makeAsk } from './helpers/fixtures.js'
 import { clickMenuItem, getByRole } from './helpers/dom-interactions.js'
-import { conv, disposeOverviewTestEnv, groupDirectoryFixture, installConversationMutationStub, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { conv, disposeOverviewTestEnv, installConversationMutationStub, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -157,122 +155,18 @@ test('总览以整排实际高度定位下一排，卡片增高和收起后重�
   })
 })
 
-const wizard = makeAsk({ id: 'wizard', conversationId: 2, kind: 'question', inputSchema: {
-  type: 'object', additionalProperties: false, properties: { first: { type: 'string' }, second: { type: 'string' } },
-} })
-const waiting = (id: number) => conv({ id, status: 'blocked', pendingAskCount: 1 })
-
-test('总览切换范围重置选择，但回到同一审批保留未提交的回答', async () => {
-  const store = overviewStore({ ...groupDirectoryFixture(), conversations: [1, 2, 3].map(waiting), pendingAsks: [wizard], primaryTarget: { kind: 'overview' } })
-  await withOverview(store, async ({ container }) => {
-    const step = () => container.querySelector<HTMLInputElement>('.ask-dock--question .ask-dock-step-panel:not([hidden]) input')
-    const switchScope = (scope: string) => act(async () => { store.actions.openTarget({ kind: 'overview', params: { scope, fixed: '1' } }) })
-    await actType(step()!, 'draft')
-    await switchScope('independent')
-    assert.ok(!step())
-    await switchScope('groups:demo:teams/roster/b')
-    assert.equal(step()?.value, 'draft')
-  })
-  assert.equal(getComposerDirtySummary().anyDirty, false)
-})
-
-test('总览审批跨行和排序保留分步答案、未完成的 JSON 和 SchemaForm，关闭后重开恢复待处理草稿，结算释放草稿', async () => {
-  const json = makeAsk({ id: 'json', conversationId: 3, inputSchema: { type: 'object' } })
-  const schema = makeAsk({ id: 'schema', conversationId: 1, inputSchema: {
-    type: 'object', additionalProperties: false, properties: { count: { type: 'integer', title: 'Count' } },
-  } })
-  const note = makeAsk({ id: 'note', conversationId: 3, createdAt: 2 })
-  const pendingAsks = [json, note, wizard, schema]
-  const store = overviewStore({ conversations: [1, 2, 3, 4].map(waiting), pendingAsks, primaryTarget: { kind: 'overview' } })
+test('虚拟总览变列和请求结算后仍定位到剩下的请求', async () => {
+  const asks = [makeAsk({ id: 'first', createdAt: 1 }), makeAsk({ id: 'next', createdAt: 2 })]
+  const store = overviewStore({ conversations: [conv({ id: 1, status: 'blocked', pendingAskCount: 2 }),
+    ...Array.from({ length: 300 }, (_, i) => conv({ id: i + 2 }))], pendingAsks: asks, primaryTarget: { kind: 'overview' } })
   await withGrid(store, async (container, resize) => {
-    const raw = () => container.querySelector<HTMLTextAreaElement>('.ask-dock textarea')!
-    const count = () => container.querySelector<HTMLInputElement>('.ask-dock input[aria-label="Count"]')!
-    const step = () => container.querySelector<HTMLInputElement>('.ask-dock--question .ask-dock-step-panel:not([hidden]) input')!
-    const feedback = () => container.querySelector<HTMLInputElement>('.ask-dock--approval .ask-dock-step-panel input')!
-    const toggle = () => actClick(container.querySelector('.overview-card-asks-toggle'))
-    await toggle()
-    await actType(feedback(), 'review')
-    await actType(raw(), '{"draft":')
-    await actType(count(), '42')
-    await actType(step(), 'alpha')
-    await actClick(container.querySelector('.ask-dock-step-nav-btn[aria-label="Next"]'))
-    await actType(step(), 'beta')
-    const check = () => {
-      assert.equal(raw().value, '{"draft":')
-      assert.equal(feedback().value, 'review')
-      assert.equal(count().value, '42')
-      assert.equal(step().value, 'beta')
-      assert.equal(container.querySelector<HTMLInputElement>('.ask-dock-step-panel[hidden] input')!.value, 'alpha')
-    }
-    check()
-    await resize(800)
-    check()
-    await resize(1200)
-    check()
-    const row = count().closest('[data-grid-row]')
-    await act(async () => store.updateLive(prev => ({ ...prev, conversations: prev.conversations.map(c => c.id === 1 ? { ...c, pinned: true } : c) })))
-    assert.ok(count().closest('[data-grid-row]') !== row)
-    check()
-    await toggle()
-    assert.ok(!feedback())
-    await toggle()
-    check()
-    await act(async () => store.updateLive(prev => ({ ...prev, pendingAsks: [wizard, schema] })))
-    assert.deepEqual(getComposerDirtySummary().conversationIds, [1, 2])
-    await act(async () => store.updateLive(prev => ({ ...prev, pendingAsks })))
-    assert.equal(raw().value, '{}')
-    assert.ok(!feedback())
-    assert.equal(step().value, 'beta')
-  })
-  assert.equal(getComposerDirtySummary().anyDirty, false)
-  await withOverview(store, ({ container }) => {
-    assert.equal(container.querySelector('.ask-dock-step-counter')!.textContent, '1 / 2')
-    assert.equal(container.querySelector<HTMLInputElement>('.ask-dock input[aria-label="Count"]')!.value, '42')
-    assert.equal(container.querySelector<HTMLInputElement>('.ask-dock--question .ask-dock-step-panel:not([hidden]) input')!.value, 'alpha')
-  })
-})
-
-test('总览审批只切换步骤后滚出虚拟窗口，重新挂载时保留进度', async () => {
-  const store = overviewStore({
-    conversations: [waiting(3), waiting(2), ...Array.from({ length: 200 }, (_, i) => conv({ id: i + 4 }))],
-    pendingAsks: [wizard], primaryTarget: { kind: 'overview' },
-  })
-  await withGrid(store, async container => {
-    const scroller = container.querySelector<HTMLElement>('.screen-host-body')!
-    await actClick(container.querySelector('.ask-dock-step-nav-btn[aria-label="Next"]'))
-    await act(async () => buttons(container)[0]!.focus())
-    scroller.scrollTop = 9000
-    await actEvent(scroller, new Event('scroll'))
-    assert.ok(!container.querySelector('.ask-dock'))
-    scroller.scrollTop = 0
-    await actEvent(scroller, new Event('scroll'))
-    assert.equal(container.querySelector('.ask-dock-step-counter')!.textContent, '2 / 2')
-  })
-})
-
-test('总览重新分行时保留在途审批和返回的冲突锁', async () => {
-  const reply = deferred<void>()
-  const store = overviewStore({
-    conversations: [waiting(1), waiting(2)], primaryTarget: { kind: 'overview' },
-    pendingAsks: [makeAsk({ id: 'review', expectedStateSeq: 7 })],
-  })
-  await withFetchJson({ 'POST /api/asks/review/answer': async () => {
-    await reply.promise
-    return jsonOk({ error: { code: 'ask_state_conflict', message: 'Stale approval' } }, 409)
-  } }, async stub => {
-    await withGrid(store, async (container, resize) => {
-      const submit = () => container.querySelector<HTMLButtonElement>('.ask-dock-submit-btn')!
-      await actType(container.querySelector<HTMLInputElement>('.ask-dock input'), 'yes')
-      await resize(800)
-      await actClick(submit())
-      assert.deepEqual(stub.calls[0]?.json, { answers: { confirm: 'yes' }, expectedStateSeq: 7 })
-      await resize(360)
-      assert.ok(submit().disabled)
-      await act(async () => reply.resolve())
-      await waitForCondition(() => !!container.querySelector('.ask-dock .callout-error'))
-      await resize(800)
-      assert.ok(submit().disabled && container.querySelector('.ask-dock')?.textContent?.includes('Stale approval'))
-    })
+    await resize(400)
+    assert.ok(buttonByText(container, /Ask first/))
+    await act(async () => store.updateLive(prev => ({ ...prev, pendingAsks: [asks[1]!] })))
+    await resize(900)
+    assert.doesNotMatch(container.textContent!, /Ask first/)
+    await actClick(buttonByText(container, /Ask next/))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 1, id: 'next' })
   })
 })
 

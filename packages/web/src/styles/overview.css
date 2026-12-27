@@ -29,8 +29,6 @@
 .overview-card-sub-sep { flex-shrink: 0; color: var(--fg-subtle); }
 .overview-card-pin { display: inline-flex; align-items: center; justify-content: center; color: var(--fg-muted); flex-shrink: 0; }
 .overview-card-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.overview-card-asks { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; cursor: default; }
-.overview-card-asks-toggle { align-self: flex-start; }
 .overview-card-meta-slot, .overview-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .overview-card-meta-slot:empty, .overview-card-meta-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
 .overview-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg-secondary); font-size: 11px; line-height: 1.5; cursor: pointer; }

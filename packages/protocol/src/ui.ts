@@ -435,6 +435,8 @@ export interface ConversationThreadsSlotProps {
   /** The host owns grouping. The slot retains editors and previews while card outlets move or disappear. */
   registerChanges?: (items: readonly ConversationRelation[]) => () => void
   outlets?: ReadonlyMap<number, HTMLElement>
+  /** Request ID to source conversation for reminders already shown by the host. */
+  representedAsks?: ReadonlyMap<string, number>
   onNavigate?: () => void
   registerRelated?: (ids: readonly number[], completions: readonly (readonly [number, number])[]) => () => void
   registerAnchors?: (anchors: ConversationThreadAnchors) => () => void

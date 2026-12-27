@@ -15,7 +15,7 @@ import { changeGroups, type ChangeCard, type useRelationOutlets } from './relate
 import type { ActivityItem } from './activity-model.js'
 
 interface Actions {
-  assistantId?: number; expanded?: string | null; pinned?: string; previews: ReadonlySet<number>
+  expanded?: string | null; pinned?: string; previews: ReadonlySet<number>
   onExpand: (key: string | null) => void; onLeave: () => void; onPreview: (id: number) => void
   attach: ReturnType<typeof useRelationOutlets>['attach']
 }
@@ -25,7 +25,7 @@ function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) 
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const host = usePluginClientHost()
-  const { attach, assistantId, onLeave, onPreview, previews, expanded, onExpand, pinned } = actions
+  const { attach, onLeave, onPreview, previews, expanded, onExpand, pinned } = actions
   const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node), [attach, root.id])
   const status = signal === 'failed' ? 'error' : signal
   const active = live && isVisibleRun(live)
@@ -46,7 +46,7 @@ function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) 
       <VirtualRows count={items.length} pinnedIndices={pinned ? [items.findIndex(item => item.key === pinned)] : undefined}
         getKey={i => items[i]!.key} estimateSize={() => 54} anchorKey={String(root.id)} renderRow={i => {
           const item = items[i]!
-          return <ActivityEntry item={item} assistantId={assistantId} preview={previews.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
+          return <ActivityEntry item={item} preview={previews.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
             onToggle={() => onExpand(expanded === item.key ? null : item.key)} />
         }} />
     </List>}

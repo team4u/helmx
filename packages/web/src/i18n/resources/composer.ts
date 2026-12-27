@@ -254,6 +254,8 @@ export const composerMessages = defineMessages({
   'composer.ask.reject': ['Reject', '拒绝'],
   'composer.ask.confirmYes': ['Yes', '是'],
   'composer.ask.confirmNo': ['No', '否'],
+  'composer.ask.goToApproval': ['Review', '前往审批'],
+  'composer.ask.goToQuestion': ['Answer', '前往回答'],
   'composer.ask.openAnswerForm': ['Open form', '打开表单'],
   'composer.ask.jsonAnswers': ['Answers (JSON)', '答案（JSON）'],
   'composer.ask.invalidJsonObject': ['Enter a valid JSON object', '请输入有效的 JSON 对象'],

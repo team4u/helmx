@@ -89,26 +89,24 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const tabs = selectable && <SegmentedControl<'related' | 'wide'> size="sm" aria-label={copy.changes} value={wide ? 'wide' : 'related'} onValueChange={setRange}
     items={[{ value: 'related', label: `${copy.here} ${local.count}` }, { value: 'wide', label: `${sources.global ? copy.all : copy.projectScope} ${broad.count}` }]} />
   const pending = usePendingRows(items)
-  // Until a row is chosen, follow the first live request. An explicit collapse opts out.
-  const [selected, setSelected] = useState<string | null>()
-  if (selected && !items.some(item => item.key === selected)) setSelected(undefined)
-  const expanded = selected === undefined ? pending[0]?.key : selected
+  const representedAsks = useMemo(() => new Map(pending.map(({ ask }) => [ask!.id, ask!.conversationId])), [pending])
+  const [expanded, setExpanded] = useState<string | null>(null)
+  if (expanded && !items.some(item => item.key === expanded)) setExpanded(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const focused = useRef<HTMLElement>(null)
   const [pinned, setPinned] = useState<string>()
   useIsomorphicLayoutEffect(() => {
     const body = bodyRef.current
     if (!body || !focused.current || focused.current.isConnected) return
-    const trigger = focused.current.hasAttribute('aria-pressed')
     focused.current = null
     // A live update can remove a focused row. Leave focus alone if it moved elsewhere.
     const dialog = body.closest<HTMLElement>('[role="dialog"]')
     const { activeElement } = body.ownerDocument
     if (activeElement !== body.ownerDocument.body && activeElement !== dialog) return
     // Switching between static and virtual rows remounts even requests that are still pending.
-    const row = pinned && Array.from(body.querySelectorAll<HTMLElement>('[data-request-key]')).find(el => el.dataset.requestKey === pinned)
-    const sameAction = row && row.querySelector<HTMLElement>(trigger ? 'button[aria-pressed]' : 'button:not([aria-pressed])')
-    const next = sameAction || body.querySelector<HTMLElement>('[aria-pressed="true"]') || dialog
+    const rows = Array.from(body.querySelectorAll<HTMLElement>('[data-request-key]'))
+    const row = rows.find(el => el.dataset.requestKey === pinned) ?? rows[0]
+    const next = row?.querySelector('button') ?? dialog
     next?.focus({ preventScroll: true })
   }, [items, pinned])
   const ordered = useMemo(() => pending.concat(items.filter(item => !isPending(item))), [items, pending])
@@ -121,13 +119,13 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {tabs}
     {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
       slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
-        registerChanges, outlets, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
+        registerChanges, outlets, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
     {!directoryIssue && !items.length && !unavailable.length && (wide || !relations.length) && !include?.length && <EmptyState compact title={copy.quiet} />}
     <ChangesList key={wide ? 'wide' : 'related'} items={ordered} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
-      actions={{ assistantId: activity.assistantId, onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setSelected, attach }} />
+      actions={{ onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setExpanded, attach }} />
     {!!unavailable.length && <section>
       <h3>{copy.unavailable} <span>{unavailable.length}</span></h3>
       <List label={copy.unavailable} density="compact">

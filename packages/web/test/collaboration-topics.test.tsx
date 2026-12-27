@@ -14,8 +14,7 @@ import { deferred, makeAsk, makeConversation, makeConversationDetail } from './h
 
 ensureHappyDom()
 type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
-type AskRows = { representedAsks?: ReadonlyMap<string, number> }
-let View: ComponentType<ConversationThreadsSlotProps & AskRows>
+let View: ComponentType<ConversationThreadsSlotProps>
 beforeAll(async () => { View = (await loadCollaborationClient('topics.tsx')).TopicView as typeof View })
 beforeEach(() => resetHappyDom())
 const root = makeConversation(1, { title: 'First question' })
@@ -381,7 +380,7 @@ test('changing unrelated directory entries preserves the open editor, while logo
 
 const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false }
 const question: ConversationAttention = { ...quiet, hasWaiting: true, targets: [{ reason: 'question', since: 110, conversationId: 22, askId: 'ask' }] }
-function Related({ mobile = false, onNavigate, representedAsks }: AskRows & { mobile?: boolean; onNavigate?: () => void }) {
+function Related({ mobile = false, onNavigate, representedAsks }: Pick<ConversationThreadsSlotProps, 'representedAsks'> & { mobile?: boolean; onNavigate?: () => void }) {
   const { relations, outlets, registerChanges, attach } = useRelationOutlets()
   return <>
     <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} />

@@ -366,7 +366,6 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
 
 test('搜索命中的子会话可单独处理错误与审批，批选不能作用于未命中的根', async () => {
   await withFetchJson([
-    { match: '/api/asks/deploy/answer', method: 'POST', respond: () => jsonOk({ ok: true }) },
     { match: '/api/conversations/2', method: 'PATCH', respond: () => ({ id: 2, status: 'idle' }) },
   ], async stub => {
     const store = overviewStore({ primaryTarget: { kind: 'overview', params: { q: 'HTTP' } }, conversations: [
@@ -377,7 +376,7 @@ test('搜索命中的子会话可单独处理错误与审批，批选不能作�
     ], pendingAsks: [makeAsk({ id: 'deploy', conversationId: 3, kind: 'approval', title: 'Approve deployment?', inputSchema: { type: 'object', additionalProperties: false, properties: { approve: { type: 'boolean', title: 'Decision' } }, required: ['approve'] }, initialValues: {}, expectedStateSeq: 12 })] })
     await withOverview(store, async ({ container }) => {
       assert.equal(container.querySelectorAll('.overview-card').length, 1)
-      assert.ok(!container.querySelector('.overview-card-asks'))
+      assert.ok(!container.querySelector('.ask-reminder'))
       assert.match(cardById(container, 2)!.textContent!, /HTTP 502/)
       await setOverviewBatchMode(container, true)
       assert.ok(!container.querySelector('.overview-card-batch-check, .overview-error-clear-btn'))
@@ -390,32 +389,36 @@ test('搜索命中的子会话可单独处理错误与审批，批选不能作�
       await actClick(container.querySelector('.overview-error-jump-btn'))
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2, entryId: 57 })
       await runAct(() => store.actions.openTarget({ kind: 'overview', params: { q: 'Review' } }))
-      assert.equal(container.querySelectorAll('.overview-card-asks').length, 1)
+      assert.equal(container.querySelectorAll('.ask-reminder').length, 1)
       assert.ok(!container.querySelector('.overview-error-clear-btn'))
-      const ask = cardById(container, 3)!.querySelector('.ask-dock-confirm-actions')!
-      await actClick(buttonByText(ask, 'Approve'))
-      await overviewSettle()
-      assert.deepEqual(stub.calls.at(-1)?.json, { answers: { approve: true }, expectedStateSeq: 12 })
+      await actClick(buttonByText(cardById(container, 3)!, /Approve deployment/))
+      assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 3, id: 'deploy' })
+      assert.ok(!stub.calls.some(c => c.method === 'POST'))
     })
   }, { fallback: [] })
 })
 
-test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量已读、CAS 冲突保护与文本选区守卫', async () => {
-  await withFetchJson([{ match: '/api/asks/ask-ov-1/answer', method: 'POST', respond: () => jsonOk({ ok: true }) }], async (stub) => {
-    const store = overviewStore({
-      conversations: [conv({ id: 1, title: '主任务', createdAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '待批子任务', status: 'blocked', pendingAskCount: 1, createdAt: 9100 })],
-      pendingAsks: [makeAsk({ id: 'ask-ov-1', conversationId: 11, kind: 'approval', title: 'Approve deployment?', inputSchema: { type: 'object', additionalProperties: false, properties: { approve: { type: 'boolean', title: 'Decision' } }, required: ['approve'] }, initialValues: {}, expectedStateSeq: 12, createdAt: 100 })],
-      primaryTarget: { kind: 'overview' },
-    })
-    await withOverview(store, async ({ container }) => {
-      const askForm = cardById(container, 1)!.querySelector<HTMLFormElement>('form.ask-dock.ask-dock--compact')!
-      assert.ok((document.activeElement === null || document.activeElement === document.body) && askForm.querySelector('.ask-dock-source-btn')?.textContent === 'From #11')
-      await actClick(buttonByText(askForm.querySelector('.ask-dock-confirm-actions')!, 'Approve')!); await overviewSettle()
-      assert.deepEqual(stub.calls[0]?.json, { answers: { approve: true }, expectedStateSeq: 12 })
-      assert.equal(store.getPrimaryTarget().kind, 'overview')
-    })
-  }, { fallback: [] })
+test('总览只展示请求摘要，展开后的第二项定位到对应子会话的具体请求', async () => {
+  const store = overviewStore({
+    conversations: [conv({ id: 1, title: '主任务' }), conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 2 })],
+    pendingAsks: [makeAsk({ id: 'first', conversationId: 11, title: 'Approve deployment?', createdAt: 100 }),
+      makeAsk({ id: 'second', conversationId: 11, kind: 'question', title: 'Which site?', inputSchema: { type: 'object', properties: { site: { type: 'string' } } }, createdAt: 200 })],
+    primaryTarget: { kind: 'overview' },
+  })
+  await withOverview(store, async ({ container }) => {
+    const card = cardById(container, 1)!
+    assert.match(card.textContent!, /Approve deployment.*#11/)
+    assert.doesNotMatch(card.textContent!, /Which site|Waiting for you/)
+    assert.ok(!card.querySelector('form, input, textarea'))
+    await actClick(buttonByText(card, /more pending/))
+    await actClick(buttonByText(card, /Which site/))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 11 })
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 11, id: 'second' })
+    assert.equal(store.getState().live.pendingAsks.length, 2)
+  })
+})
 
+test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护与文本选区守卫', async () => {
   const patches: Array<{ id: number; body: Record<string, unknown> }> = []
   await withFetchJson([{
     match: /^\/api\/conversations\/(\d+)$/, method: 'PATCH',

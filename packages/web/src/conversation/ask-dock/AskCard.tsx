@@ -42,10 +42,9 @@ export interface AskCardCollapseProps {
 
 interface AskCardProps {
   ask: AskSpec; source?: AskSourceInfo; hostConversationId: number; isPrimaryCard: boolean; hasNextPendingAsk: boolean
-  shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; compact?: boolean
-  onOpenSource?: (conversationId: number) => void; onFocusReturn?: () => void
-  collapse?: AskCardCollapseProps
-  isCurrent?: () => boolean
+  shortcutPanel: 'primary' | 'split'; shortcutActive: boolean
+  onFocusReturn?: () => void
+  collapse: AskCardCollapseProps
   autoFocus?: boolean
   /** Monotonic counter: each increment moves focus into this card (see `useAskCardFocusRequest`). */
   focusRequest?: number
@@ -56,7 +55,7 @@ export function AskCard(props: AskCardProps) {
 }
 
 function AskCardForm({
-  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, isCurrent, autoFocus = true, focusRequest = 0,
+  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, onFocusReturn, collapse, autoFocus = true, focusRequest = 0,
 }: AskCardProps) {
   const { openRightConversation, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -65,7 +64,7 @@ function AskCardForm({
   const formRef = useRef<HTMLFormElement | null>(null)
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
   const collapseBtnRef = useRef<HTMLButtonElement | null>(null)
-  const collapsed = collapse?.collapsed === true
+  const collapsed = collapse.collapsed
 
   const layout = useMemo(() => askInputLayout(ask, locale), [ask, locale])
   const isMobile = useIsMobileViewport()
@@ -74,7 +73,7 @@ function AskCardForm({
   const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
   const drafts = useHelmxExternalStore()!.askDrafts
   const { draft: draftStore, state, cancel, submitAnswers } = useAskCardSubmission({
-    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, isCurrent,
+    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn,
     onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
   })
   const { form, json: jsonDraft, answers, submitting, locked: submitLocked, error, fieldErrors } = state
@@ -184,9 +183,7 @@ function AskCardForm({
 
   const goToPrevStep = (): void => setActiveStep((s) => Math.max(0, s - 1))
   const goToNextStep = (): void => setActiveStep((s) => Math.min(lastStepIndex, s + 1))
-  const openSource = onOpenSource ?? openRightConversation
   const toggleCollapsed = (): void => {
-    if (collapse === undefined) return
     const next = !collapsed
     // Focus must not stay inside the region that is about to be hidden.
     if (next && formRef.current !== null && formRef.current.contains(document.activeElement)) collapseBtnRef.current?.focus({ preventScroll: true })
@@ -317,7 +314,7 @@ function AskCardForm({
   const card = (
     <form
       ref={formRef}
-      className={`ask-dock ask-dock--${askKind}${compact ? ' ask-dock--compact' : ''}`}
+      className={`ask-dock ask-dock--${askKind}`}
       data-ask-kind={askKind}
       data-collapsed={collapsed ? 'true' : undefined}
       tabIndex={-1}
@@ -345,23 +342,21 @@ function AskCardForm({
             variant="ghost" size="sm" icon={<HelmxIcon name="corner-down-right" size={11} />} className="ask-dock-source-btn"
             title={source.title !== '' ? t('composer.ask.openChildTitle', { id: source.conversationId, title: source.title }) : t('composer.ask.openChildDrawer', { id: source.conversationId })}
             aria-label={t('composer.ask.openChildDrawer', { id: source.conversationId })}
-            onClick={() => openSource(source.conversationId)}
+            onClick={() => openRightConversation(source.conversationId)}
           >
             {t('composer.ask.fromSource', { id: source.conversationId })}
           </Button>
         ) : null}
-        {collapse !== undefined ? (
-          <IconButton
-            ref={collapseBtnRef}
-            variant="ghost" size="sm"
-            icon={<HelmxIcon name={collapsed ? 'chevron-down' : 'chevron-up'} size={13} />}
-            className="ask-dock-collapse-btn"
-            label={t(collapsed ? 'composer.ask.expand' : 'composer.ask.collapse')}
-            title={t(collapsed ? 'composer.ask.expandTitle' : 'composer.ask.collapseTitle')}
-            aria-expanded={!collapsed}
-            onClick={toggleCollapsed}
-          />
-        ) : null}
+        <IconButton
+          ref={collapseBtnRef}
+          variant="ghost" size="sm"
+          icon={<HelmxIcon name={collapsed ? 'chevron-down' : 'chevron-up'} size={13} />}
+          className="ask-dock-collapse-btn"
+          label={t(collapsed ? 'composer.ask.expand' : 'composer.ask.collapse')}
+          title={t(collapsed ? 'composer.ask.expandTitle' : 'composer.ask.collapseTitle')}
+          aria-expanded={!collapsed}
+          onClick={toggleCollapsed}
+        />
       </div>
 
       {collapsed ? (
@@ -378,7 +373,7 @@ function AskCardForm({
   )
   if (!useSheet) return card
   return (
-    <Dialog open={sheetOpen && (isPrimaryCard || compact) && !collapsed} onOpenChange={setSheetOpen}>
+    <Dialog open={sheetOpen && isPrimaryCard && !collapsed} onOpenChange={setSheetOpen}>
       {card}
       <MobileSheet heading={<DialogTitle>{headerTitle}</DialogTitle>}>
         <form noValidate onSubmit={(event) => { event.preventDefault(); void submitForm() }}>

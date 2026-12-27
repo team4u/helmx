@@ -752,7 +752,7 @@ test('总览同树命中可独立打开，标题路径、工作台、菜单和�
     const hit = cardById(container, 3)!
     assert.equal(hit.querySelector('.overview-card-title')?.textContent, '确认上线日期')
     assert.equal(hit.querySelector('.overview-card-sub')?.textContent, '版本排期 / 整理需求')
-    assert.ok(!container.querySelector('.overview-chips, .overview-card-asks'))
+    assert.ok(!container.querySelector('.overview-chips, .ask-reminder'))
     await actKey(hit.querySelector('.overview-card-open'), 'Enter', { ctrlKey: true })
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 3 })
     const other = cardById(container, 4)!

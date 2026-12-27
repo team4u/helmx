@@ -38,7 +38,7 @@ export function useActivity(activity: ConversationActivity, related?: ReadonlySe
   }, [items, conversationId, viewed, seen, setKeys])
   const missing = related ? unavailable.filter(direct) : unavailable
   const count = items.reduce((n, item) => item.seen ? n : n + 1, missing.length)
-  return { items, unavailable: missing, count, scope, assistantId: global ? conversationId : undefined, directoryIssue, setKeys }
+  return { items, unavailable: missing, count, scope, directoryIssue, setKeys }
 }
 
 export type Activity = ReturnType<typeof useActivity>
