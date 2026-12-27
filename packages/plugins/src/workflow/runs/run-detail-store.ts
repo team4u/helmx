@@ -27,7 +27,9 @@ export class RunDetailStore {
   private readonly writes = createKeyedMutex()
   private readonly removing = new Set<string>()
 
-  constructor(private readonly dir: string) {}
+  constructor(private readonly dataDir: string) {}
+
+  get dir(): string { return join(this.dataDir, 'runs') }
 
   pathFor(runId: string): string {
     return join(this.dir, `${runId}.detail.json`)

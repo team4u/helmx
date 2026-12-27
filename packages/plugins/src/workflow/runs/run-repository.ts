@@ -499,7 +499,6 @@ export interface RunRepositoryOptions {
 }
 
 export class RunRepository {
-  private readonly dataDir: string
   private readonly kv: AnyWorkflowKvStore
   private readonly redact: (text: string) => string
   private readonly onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
@@ -511,15 +510,14 @@ export class RunRepository {
   private readonly details: RunDetailStore
 
   constructor(options: RunRepositoryOptions) {
-    this.dataDir = options.dataDir
-    this.details = new RunDetailStore(this.runsDir())
+    this.details = new RunDetailStore(options.dataDir)
     this.kv = options.kv
     this.redact = options.redact
     this.onTakeoverUpdated = options.onTakeoverUpdated
   }
 
   runsDir(): string {
-    return join(this.dataDir, 'runs')
+    return this.details.dir
   }
 
   journalPathFor(runId: string): string {
