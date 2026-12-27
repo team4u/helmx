@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationPreview, PluginQueryState, truncateText, useConversationAttention, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
-import { ActionCard, Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, ModalDialog, ScreenSection, Stack, ToolDetailText } from '@helmx/ui'
+import { ActionCard, Badge, Button, EmptyState, IconButton, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
@@ -11,9 +11,9 @@ import { canAcceptWork, canReviewWork, currentReport, phaseStatus } from './work
 import { WorkDetail, WorkLookup } from './work-detail.tsx'
 import { WorkActions } from './work-actions.tsx'
 import { DispatchPager } from './history.tsx'
-import { deliveryLabel, reportSummary, sameScope, useConversationLink, useText } from './model.ts'
+import { deliveryLabel, sameScope, useConversationLink, useText } from './model.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
-import { conversationStatus, previewConversation, requestStatus, topicState, type Branch, type DiscussionTopic } from './topic-model.ts'
+import { conversationStatus, previewConversation, requestStatus, type Branch, type DiscussionTopic } from './topic-model.ts'
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type WorkProps = { workReady: boolean; refreshWork: () => void }
@@ -39,8 +39,11 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const crossProject = topic?.targetScope && !sameScope(topic.scope, topic.targetScope)
   const live = !incoming && (task ? monitorRequests : !!topic && ready && !crossProject)
   const execution = incoming ? conversation : peer
-  const exact = workReady && execution.id === target && work?.phase === 'waiting' ? work.ask : undefined
-  const facts = useConversationAttention(live && topic ? peer.id : null)
+  const exact = workReady && execution.id === target && item?.phase === 'waiting' ? item.ask : undefined
+  const phase = item?.phase
+  // A direct request can point outside the visible scope. Never attach that tree's activity to it.
+  const trackCompletion = phase === 'completed' && !incoming && !item?.local && (task?.scope || task?.independent)
+  const facts = useConversationAttention(live && (topic || trackCompletion) ? peer.id : null)
   const attention = useAttentionTarget(live || exact ? execution : undefined, task, exact)
   const action = attention?.action
   const worker = incoming ? conversation : live && attention !== null ? peer : undefined
@@ -48,10 +51,10 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const status = !work || (task && work.phase === 'active' && !work.runIds?.length) ? progressStatus : phaseStatus(work, t)
   const name = work?.title || peer.title || `#${peer.id}`
   const delegated = task && !['preparing', 'sending', 'failed'].includes(task.status)
-  const local = work?.local || task?.local
-  const kind = local ? t('Local work', '本地工作') : task || work ? incoming ? t('Received request', '收到委托') : delegated ? t('Delegated', '已委托') : t('Request', '工作委托')
+  const local = item?.local
+  const kind = local ? t('Local work', '本地工作') : item ? incoming ? t('Received request', '收到委托') : delegated ? t('Delegated', '已委托') : t('Request', '工作委托')
     : incoming ? t('Discussion source', '讨论来源') : t('Discussion', '独立讨论')
-  const icon = local ? 'check-square' : task || work ? 'arrow-right' : incoming || conclusion ? 'corner-up-left' : 'message-square'
+  const icon = local ? 'check-square' : item ? incoming ? 'arrow-left' : 'arrow-right' : incoming ? 'corner-up-left' : 'message-square'
   const jump = (route: string) => {
     close()
     if (map && route.startsWith(`conversation:${conversation.id}?`)) onBack()
@@ -66,26 +69,18 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
     if (map && action.conversationId === conversation.id) onBack()
     open(action.route, { askId: action.askId })
   }
-  const phase = item?.phase
   const progress = !crossProject && (!work || (phase === 'active' && task)) && progressStatus.progress?.trim()
   const showConclusion = conclusion && !attention && !progress
-  const recorded = report ? reportSummary(report, t) : conclusion?.text ?? task?.changes?.findLast(c => c.operation === 'amend')?.text ?? task?.text
+  const recorded = report && !report.automaticAsk ? report.summary
+    : conclusion?.text ?? task?.changes?.findLast(c => c.operation === 'amend')?.text ?? task?.text
   const excerpt = attention ? attention.text : progress || work?.summary || task?.error || recorded
-  const route = local && target === conversation.id ? '' : item ? t(`From #${source} → Worker #${target}`, `来源 #${source} → 执行 #${target}`)
-    : t(`From #${source} → Discussion #${target}`, `来源 #${source} → 讨论 #${target}`)
-  const owner = item && (item.ownerConversationId ? t(`Owner #${item.ownerConversationId}`, `负责人 #${item.ownerConversationId}`) : t('No owner', '暂无负责人'))
-  const provenance = [map && route, map && owner, project && t(`Project · ${project}`, `项目 · ${project}`)].filter(Boolean).join(' · ')
-  const summary = <>
-    {excerpt && excerpt.trim() !== name.trim() && <span className="line-clamp-2">{truncateText(excerpt, 320)}</span>}
-    {!report && work?.delivery && <span className="collab-delivery">{deliveryLabel({ delivery: work.delivery }, t)}</span>}
-    {report && !report.automaticAsk && (!attention || report.delivery !== 'delivered') && <span className="collab-delivery" data-error={report.error ? true : undefined}>
-      {report.error ? t('Report not delivered', '回报未送达') : deliveryLabel(report, t)}
-    </span>}
-    {showConclusion && <span className="collab-returned"><HelmxIcon name="check" size={13} />
-      {conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}
-    </span>}
-    {provenance && <span className="collab-work-meta tabular-nums">{provenance}</span>}
-  </>
+  const handoff = item && item.ownerConversationId !== source
+  const owner = handoff && (item.ownerConversationId ? t(`Owner #${item.ownerConversationId}`, `负责人 #${item.ownerConversationId}`) : t('No owner', '暂无负责人'))
+  const provenance = [source !== conversation.id && !incoming && t(`From #${source}`, `来源 #${source}`), owner,
+    project && t(`Project · ${project}`, `项目 · ${project}`)].filter(Boolean).join(' · ')
+  const delivery = report?.automaticAsk && !report.error ? undefined : report?.delivery ?? work?.delivery
+  const summary = excerpt && excerpt.trim() !== name.trim() ? truncateText(excerpt, 320) : undefined
+  const relationLabel = local ? kind : `${kind} #${incoming ? source : target}`
   const previewChat = () => show()
   const primaryAction = () => {
     if (action?.askId) return { label: action.label, run: handleAttention }
@@ -99,29 +94,33 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
       const review = workReady && (task ? canAcceptWork(work ?? task, conversation.id, report) : work && canReviewWork(work, conversation.id))
       return { label: review ? t('Review result', '查看结果并验收') : t('View result', '查看结果'), run: details }
     }
-    if (phase === 'paused' || phase === 'cancelled' || task?.status === 'closed') return { label: detailsLabel, run: details }
-    if (item || topicState(peer, facts) === 'working') return { label: t('View progress', '查看进展'), run: (item && incoming) || peer.id === conversation.id ? details : previewChat }
-    return { label: t('View conversation', '查看会话'), run: previewChat }
+    return { label: detailsLabel, run: details }
   }
   const { label, run } = primaryAction()
-  const actions = <>
-    {run !== details && <Button size="sm" variant="ghost" aria-haspopup="dialog" onClick={details}>{detailsLabel}</Button>}
-    {action?.askId ? <Button size="sm" variant="primary" onClick={run}>{label}</Button>
-      : <Button size="sm" className="collab-open" variant="inline" aria-haspopup="dialog" onClick={run}>{label}</Button>}
-  </>
   const tone = attention ? attention.failed ? 'err' : 'warn' : status.tone
-  const badge = <Badge tone={tone}>{attention?.label ?? status.label}</Badge>
+  const unread = (topic || trackCompletion) && (peer.unread || facts?.hasUnread)
+  const light = tone === 'err' ? 'failed' : tone === 'warn' ? 'blocked' : tone === 'accent' ? 'working' : unread ? 'done' : undefined
+  const childUnread = topic && light === 'done' && !peer.unread && facts?.hasUnread
+  const state = childUnread ? t('Unread child result', '子会话未读') : attention?.label ?? status.label
+  const unreadLabel = light === 'done' ? t('Unread completion', '未读完成') : undefined
   return <>
-    {map ? <article className="collab-node" data-tone={tone}>
-      <button type="button" className="collab-node-main" aria-haspopup="dialog" title={previewLabel} onClick={previewChat}>
-        <span className="collab-node-head"><span><HelmxIcon name={icon} size={16} />{kind}</span>{badge}</span>
-        <strong>{name}</strong>
-        {summary}
-      </button>
-      <div className="collab-node-links">{actions}</div>
-    </article> : <ActionCard className="collab-work" title={name} icon={icon} detail={{ label: previewLabel, onOpen: previewChat }}
-      description={<><span className="collab-work-meta">{kind}{badge}</span>{summary}</>}
-      actions={actions} />}
+    <article className="collab-node" data-tone={tone} aria-label={name}>
+      <ActionCard compact title={name} icon={icon} detail={{ label: `${previewLabel} · ${relationLabel}`, onOpen: previewChat }}
+        description={<>
+          <span className={summary && !incoming && !handoff ? 'helmx-sr-only' : 'collab-meta'}>{relationLabel}</span>
+          {summary && <span className="truncate">{summary}</span>}
+          {delivery && (delivery !== 'delivered' || report?.error) && <span className={report?.error || delivery === 'pending' ? 'collab-delivery' : 'collab-meta'}>
+            {report?.error ? t('Report not delivered', '回报未送达') : deliveryLabel({ delivery }, t)}
+          </span>}
+          {showConclusion && <span className="collab-meta">{conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}</span>}
+          {provenance && <span className="collab-meta tabular-nums">{provenance}</span>}
+        </>}
+        actions={<Button size="sm" variant="ghost" className="collab-action" aria-haspopup={action?.askId ? undefined : 'dialog'}
+          aria-label={[state, unreadLabel, label, name].filter(Boolean).join(' · ')} title={unreadLabel} onClick={run}>
+          <span className="collab-state">{state}{light && <StatusLight tone={light} decorative />}</span>
+          <span>{label}</span>
+        </Button>} />
+    </article>
     {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile}
       ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
     {preview && current && <BranchPreview current={current} work={work} conversationId={conversation.id} workReady={workReady} refreshWork={refreshWork} peer={peer} relation={relation} incoming={incoming} mobile={mobile} revision={revision}

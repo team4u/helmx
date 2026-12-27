@@ -333,8 +333,13 @@ for (const local of [false, true]) test(`${local ? '已交接的本地工作' : 
     await waitFor(() => asks.listPendingByConversation(worker).length === 1)
     await assertRejectsCode(() => transfer(source, other), 'work_conflict')
     const { id: askId, expectedStateSeq } = asks.listPendingByConversation(worker)[0]!
+    const readDispatch = async () => (await plugins.invokeAction(owner, 'dispatches', { dispatchId }) as { dispatches: Pick<WorkView, 'phase' | 'ask'>[] }).dispatches[0]!
+    const waiting = await readDispatch()
+    assert.equal(waiting.phase, 'waiting')
+    assert.deepEqual(waiting.ask, { conversationId: worker, askId })
     await asks.answerAsk(askId, { decision: 'approve', answers: {}, expectedStateSeq })
     assert.equal((await pending).status, 'uncertain')
+    assert.equal((await readDispatch()).ask, undefined)
     await assertRejectsCode(() => transfer(source, other), 'work_conflict')
     if (disabled) await plugins.disable(owner)
     await conversations.deleteConversation(worker)

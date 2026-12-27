@@ -117,7 +117,7 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['dispatches', 'topics'])
     assert.match(container.querySelector('#entry')!.textContent!, /Testing on iPad/)
     assert.doesNotMatch(container.querySelector('#entry')!.textContent!, /Tablet approved|已记为项目约定/)
-    assert.match(container.querySelector('#call')!.textContent!, /Phone.*讨论详情.*查看会话/)
+    assert.match(container.querySelector('#call')!.textContent!, /Phone.*独立讨论.*讨论详情/)
     assert.equal(container.querySelector('#other')!.textContent, '')
     const tail = container.querySelector('#tail')!
     assert.match(container.querySelector('#manual')!.textContent!, /已委托.*Testing on iPad/)
@@ -150,12 +150,11 @@ test('map follows direct edges only, shows delivery separately from status and o
   h.setConversationSummary(makeConversation(2, { title: 'Tablet', status: 'done' }))
   const previews: unknown[] = []
   h.port.openArtifactPreview = (...args) => previews.push(args)
-  let back = 0
-  await h.withMount(<View {...props} mode="map" onBack={() => { back++ }} />, async ({ container }) => {
+  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
     assert.equal(container.querySelectorAll('article').length, 4)
     assert.match(container.textContent!, /First question.*Upstream.*Phone/)
     assert.match(container.textContent!, /Tablet approved.*Saved as a project decision/)
-    assert.match(container.textContent!, /Awaiting review.*Ready to ship.*Report saved/)
+    assert.match(container.textContent!, /Ready to ship.*Report saved.*Awaiting review/)
     assert.doesNotMatch(container.textContent!, /Desktop/)
     assert.equal(h.logs.actions.length, 3)
     await actClick(buttonByText(container, /Upstream/))
@@ -168,8 +167,6 @@ test('map follows direct edges only, shows delivery separately from status and o
     await actClick(buttonByText(document.body, /Preview.html/))
     assert.deepEqual(previews, [['file1', 2, undefined]])
     assert.deepEqual(h.logs.splitScreens, ['conversation:3'])
-    await actClick(buttonByText(container, 'Back to conversation'))
-    assert.equal(back, 1)
   })
 })
 
@@ -374,7 +371,35 @@ function result(n: number, targetConversationId = 4, delivery = 'delivered') {
     reports: [{ scope, revision: 1, sourceConversationId: 1, dispatchId, targetConversationId, reportId: `report-${n}`, kind: 'result', summary: `Ready [${n}]`, delivery, createdAt: n }] }
 }
 const cards = (container: Element) => Array.from(container.querySelectorAll('article'),
-  el => el.textContent!.match(/\[(\w+)\]/)?.[1] ?? el.querySelector('strong')!.textContent)
+  el => el.textContent!.match(/\[(\w+)\]/)?.[1] ?? el.getAttribute('aria-label'))
+
+test('inline and map cards distinguish unread and read completions and keep delivery details off the card', async () => {
+  const completed = result(1)
+  const h = fixture([], [{ ...completed, reports: [{ ...completed.reports[0], recipientConversationId: 1 }] }])
+  const peer = makeConversation(4, { title: 'Phone', status: 'done', unread: true })
+  h.setConversationSummary(peer)
+  await h.withMount(<>{mapView(new Map([[4, quiet]]))}<View {...props} mode="inline" /></>, async ({ container }) => {
+    const rows = Array.from(container.querySelectorAll('article'))
+    assert.equal(rows.length, 2)
+    for (const row of rows) {
+      assert.equal(row.querySelectorAll('button').length, 2)
+      assert.match(row.textContent!, /Ready .*已完成/)
+      assert.doesNotMatch(row.textContent!, /已送达|来源 #1|负责人 #1/)
+      assert.ok(row.querySelector('[data-tone="done"]'))
+      assert.match(buttonByText(row, '查看结果').getAttribute('aria-label')!, /未读完成/)
+    }
+    const action = buttonByText(rows[0]!, '查看结果')
+    await actClick(action)
+    assert.match(dialog().textContent!, /负责人 #1.*已送达 #1.*Ready/)
+    await h.updateConversation({ ...peer, status: 'idle', unread: false })
+    assert.ok(action.isConnected && dialog())
+    for (const row of rows) {
+      assert.match(row.textContent!, /已完成/)
+      assert.ok(!row.querySelector('[data-tone="done"]'))
+      assert.doesNotMatch(buttonByText(row, '查看结果').getAttribute('aria-label')!, /未读完成/)
+    }
+  })
+})
 
 test('a quiet discussion stays out of live work until the tree reports a visible run', async () => {
   const h = fixture([{ ...topic, targetConversationId: 3 }, topic, { ...topic, targetConversationId: 4 }], [], 'en')
@@ -384,18 +409,28 @@ test('a quiet discussion stays out of live work until the tree reports a visible
   await h.withMount(view(quiet), async ({ container, rerender }) => {
     const tablet = () => buttonByText(container, /Tablet/).closest('article')!.textContent!
     assert.deepEqual(cards(container), ['Phone', 'Upstream', 'Tablet'])
-    assert.match(tablet(), /Idle.*View conversation/)
+    const light = () => buttonByText(container, /Tablet/).closest('article')!.querySelector('.helmx-status-light')?.getAttribute('data-tone')
+    assert.match(tablet(), /Idle.*Discussion details/)
+    assert.equal(light(), undefined)
     assert.doesNotMatch(tablet(), /Working|View progress|Internal review/)
+    await rerender(view({ ...quiet, hasUnread: true }))
+    assert.match(tablet(), /Unread child result/)
+    assert.doesNotMatch(tablet(), /Idle|Internal review/)
+    assert.equal(light(), 'done')
     await rerender(view({ ...quiet, hasRunning: true }))
-    assert.match(tablet(), /Working.*View progress/)
+    assert.match(tablet(), /Working.*Discussion details/)
+    assert.equal(light(), 'working')
     assert.doesNotMatch(tablet(), /Internal review/)
     await rerender(view(quiet))
     await h.updateConversation({ ...wake, unread: true })
     assert.match(tablet(), /Turn complete/)
+    assert.equal(light(), 'done')
     await h.updateConversation({ ...wake, pendingAskCount: 1 })
     assert.match(tablet(), /Waiting for input/)
+    assert.equal(light(), 'blocked')
     await h.updateConversation({ ...wake, status: 'error', lastError: 'Failed to load' })
-    assert.match(tablet(), /Error.*Failed to load/)
+    assert.match(tablet(), /Failed to load.*Error/)
+    assert.equal(light(), 'failed')
     assert.doesNotMatch(tablet(), /Internal review/)
   })
 })
@@ -570,10 +605,10 @@ test('only current outgoing records link a verified descendant ask and release i
   await h.withMount(mapView(facts), async ({ container }) => {
     const discussion = buttonByText(container, /话题待答/).closest('article')!
     const request = buttonByText(container, /执行会话待答/).closest('article')!
-    assert.match(discussion.textContent!, /话题待答.*Previous question/)
+    assert.match(discussion.textContent!, /Previous question.*话题待答/)
     assert.doesNotMatch(discussion.textContent!, /Tablet approved|Testing on iPad/)
     assert.doesNotMatch(request.textContent!, /Testing on iPad|Test the layout|Previous question/)
-    assert.match(request.textContent!, /执行会话待答.*Which release/)
+    assert.match(request.textContent!, /Which release.*执行会话待答/)
     assert.doesNotMatch(buttonByText(container, /Older/).closest('article')!.textContent!, /Which release|前往回答/)
     await actClick(buttonByText(discussion, '前往回答'))
     await actClick(buttonByText(request, '前往回答'))
@@ -776,7 +811,7 @@ test('a blocker replaces the request text while a delivery failure and the full 
   const report = { ...blocked.reports[0], kind: 'blocked', summary: 'No build slot', error: 'Recipient offline' }
   const h = fixture([], [{ ...blocked, reports: [report] }])
   await h.withMount(mapView(new Map([[2, quiet]])), async ({ container }) => {
-    assert.match(container.textContent!, /遇到阻塞.*No build slot.*回报未送达/)
+    assert.match(container.textContent!, /No build slot.*回报未送达.*遇到阻塞/)
     assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad/)
     await actClick(buttonByText(container, '查看原因'))
     assert.match(dialog().textContent!, /No build slot.*Recipient offline.*Original task/)
@@ -790,8 +825,8 @@ test('map merges local and delegated work by ID, keeping pending review visible 
   await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
     assert.equal(container.querySelectorAll('article').length, 5)
     assert.match(container.textContent!, /5 项工作/)
-    assert.match(container.textContent!, /本地工作.*已暂停.*核对账单.*负责人 #1/)
-    assert.match(container.textContent!, /待验收.*待复核的交付/)
+    assert.match(container.textContent!, /核对账单.*本地工作.*已暂停/)
+    assert.match(container.textContent!, /待复核的交付.*待验收/)
     assert.doesNotMatch(container.textContent!, /展开较早的结果/)
     await actClick(buttonByText(container, /核对账单/))
     assert.match(dialog().textContent!, /保留跨月退款/)
@@ -812,7 +847,7 @@ test('a standalone owner sees the original project request and follows only the 
   const jumps: unknown[] = []
   h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
   await h.withMount(mapView(), async ({ container }) => {
-    assert.match(container.textContent!, /执行会话待答.*接手测试.*Use the simulator/)
+    assert.match(container.textContent!, /接手测试.*Use the simulator.*来源 #3 · 负责人 #1.*执行会话待答/)
     assert.doesNotMatch(container.textContent!, /Other question/)
     await actClick(buttonByText(container, '前往回答'))
     assert.deepEqual(jumps, [['conversation:22', 'current']])
@@ -831,6 +866,32 @@ test('a standalone owner sees the original project request and follows only the 
     await actClick(buttonByText(container, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Check tablet/)
     assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 2)
+  })
+})
+
+test('inline and map cards use the exact cross-project approval and omit stored automatic notices after resolution', async () => {
+  const targetScope = { ...scope, id: 'delivery' }
+  const approval = makeAsk({ id: 'current', kind: 'approval', conversationId: 2, title: 'Allow quote?' })
+  const automatic = { ...result(1).reports[0], revision: 1, kind: 'blocked', automaticAsk: true, delivery: 'stored' }
+  const request = { ...task, scope: undefined, targetScope, phase: 'waiting', status: 'blocked',
+    ask: { conversationId: 2, askId: approval.id }, reports: [automatic] }
+  const h = fixture([], [request])
+  h.publishDoc('groups', { ...directory, groups: [...directory.groups, { id: targetScope.id, label: 'Delivery' }],
+    byConversation: { 1: 'alpha', 2: targetScope.id } }, scope.pluginId)
+  h.store.updateLive(s => ({ ...s, pendingAsks: [makeAsk({ conversationId: 2, title: 'Unrelated' }), approval] }))
+  const jumps: unknown[] = []
+  h.port.openTarget = (route, options) => jumps.push([route, options?.askId])
+  await h.withMount(<>{mapView()}<View {...props} mode="inline" /></>, async ({ container }) => {
+    assert.equal(container.querySelectorAll('article').length, 2)
+    for (const row of container.querySelectorAll('article')) {
+      assert.match(row.textContent!, /Allow quote.*待审批/)
+      assert.doesNotMatch(row.textContent!, /Unrelated|回报已保存|Testing on iPad/)
+      await actClick(buttonByText(row, '前往审批'))
+    }
+    assert.deepEqual(jumps, [['conversation:2', 'current'], ['conversation:2', 'current']])
+    h.state.tasks = [{ ...request, ask: undefined, phase: 'active', status: 'pending' }]
+    await h.revise()
+    assert.doesNotMatch(container.textContent!, /前往审批|Allow quote|回报已保存|发起了答复请求/)
   })
 })
 
@@ -874,9 +935,9 @@ test('progress opens the worker, while review opens the current evidence and kee
   let back = 0
   await h.withMount(mapView(new Map([[2, quiet]]), true, () => { back++ }), async ({ container }) => {
     const card = container.querySelector('article')!
-    assert.match(card.textContent!, /Testing on iPad.*来源 #1 → 执行 #2 · 负责人 #1/)
-    assert.doesNotMatch(card.textContent!, /产物|原问题|查看原文|预览/)
-    await actClick(buttonByText(card, '查看进展'))
+    assert.match(card.textContent!, /已委托 #2.*Testing on iPad.*进行中/)
+    assert.doesNotMatch(card.textContent!, /产物|原问题|查看原文|预览|来源 #1|负责人 #1/)
+    await actClick(buttonByText(card, 'Testing on iPad'))
     assert.ok(dialog().querySelector('[data-reader="2"][data-active="true"]'))
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const report = { ...task, reportId: 'report', kind: 'result', entryId: 83, delivery: 'delivered', summary: 'Tablet OK',
@@ -884,7 +945,7 @@ test('progress opens the worker, while review opens the current evidence and kee
     const review = { ...task, sourceEntryId: 12, phase: 'review', status: 'result', operations: ['amend', 'accept'], reports: [report] }
     h.state.tasks = [review]
     await h.revise()
-    assert.match(card.textContent!, /待验收.*Tablet OK/)
+    assert.match(card.textContent!, /Tablet OK.*待验收/)
     assert.doesNotMatch(card.textContent!, /查看进展|原问题|验收通过|查看原文/)
     await actClick(buttonByText(card, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Tablet OK.*查看原文.*证据 #2 · 消息 71.*原问题/)
@@ -915,7 +976,7 @@ test('an exact approval takes priority over progress on received work without re
   const jumps: unknown[] = []
   h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
   await h.withMount(mapView(), async ({ container }) => {
-    assert.match(container.textContent!, /待审批.*Allow this action.*来源 #3 → 执行 #1/)
+    assert.match(container.textContent!, /收到委托 #3.*Allow this action.*待审批/)
     assert.doesNotMatch(container.textContent!, /查看进展|Test the layout/)
     await actClick(buttonByText(container, /收到委托/))
     assert.ok(dialog().querySelector('[data-reader="3"]'))
@@ -936,7 +997,7 @@ test('the map distinguishes open work from a matching execution and hides quiet 
     act(() => h.setConversationSummary({ ...run, quiet: true }))
     assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
     act(() => h.setConversationSummary(run))
-    assert.match(card(), /Working.*Checking layout/)
+    assert.match(card(), /Checking layout.*Working/)
     h.state.tasks = [{ ...task, phase: 'waiting' }]
     await h.revise()
     assert.match(card(), /Waiting/)

@@ -19,7 +19,9 @@ export const workChange = s.object({
 const operation = s.enum(['amend', 'pause', 'resume', 'cancel', 'accept', 'takeover'])
 const ownerVersion = s.integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 const ownership = { ownerConversationId: conversationId, ownerVersion, ownerScope: s.optional(scopeSchema) }
+const workAsk = s.optional(s.object({ conversationId: cid, askId: s.string() }))
 export const workDetail = {
+  ask: workAsk,
   ...workIdentity,
   ...ownership,
   phase: s.optional(phase),
@@ -56,7 +58,7 @@ export const workView = s.object({
   scope: s.optional(scopeSchema),
   sourceScope: s.optional(scopeSchema),
   targetScope: s.optional(scopeSchema),
-  ask: s.optional(s.object({ conversationId: cid, askId: s.string() })),
+  ask: workAsk,
   runIds: s.optional(s.array(s.string())),
   reportId: s.optional(workId),
   delivery: s.optional(s.enum(['pending', 'delivered', 'stored'])),

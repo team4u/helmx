@@ -71,7 +71,7 @@ export function createDispatchQueries(
         ...identity(task), revision: task.revision, text: preview ? compactOneLine(task.text, 100) ?? '' : task.text, createdAt: task.createdAt,
         ...pickDefinedFields(task, 'local', 'parentWorkId', 'decision', 'sourceScope', 'targetScope', 'placement', 'sourceEntryId', 'independent', 'submissionId', 'turnEnded', 'error'),
         ownerVersion: owner.ownerVersion, ...pickDefinedFields(owner, 'ownerConversationId', 'ownerScope'),
-        ...(details && { changes: ledger.changes(task), phase: details.phase, operations: details.operations }),
+        ...(details && { changes: ledger.changes(task), ...pickDefinedFields(details, 'phase', 'operations', 'ask') }),
         status: ledger.visibleStatus(task), reports,
       }
     })

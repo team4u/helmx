@@ -17,12 +17,10 @@ import './topics.css'
 
 type Context = Props & { revision: QueryRevision; members?: Membership }
 
-function MapSurface({ mobile, onBack, children }: Props & { children: ReactNode }) {
+function MapSurface({ mobile, children }: { mobile: boolean; children: ReactNode }) {
   const t = useText()
   return <div className="collab-map" data-mobile={mobile || undefined} tabIndex={0} role="region" aria-label={t('Topic map', '工作脉络')}>
-    <div className="collab-map-content">{children}
-      <Button size="sm" icon="arrow-left" onClick={onBack}>{t('Back to conversation', '返回对话')}</Button>
-    </div>
+    <div className="collab-map-content">{children}</div>
   </div>
 }
 
@@ -45,7 +43,7 @@ export function TopicView(props: Props) {
     const context = { ...props, conversation: current, revision: changes.data }
     body = binding.data ? <Scoped key={current.id} {...context} binding={binding.data} /> : <Topics key={current.id} {...context} />
   }
-  return mode === 'map' ? <MapSurface {...props}>{body}</MapSurface> : body
+  return mode === 'map' ? <MapSurface mobile={props.mobile}>{body}</MapSurface> : body
 }
 
 function Scoped({ binding, ...props }: Context & { binding: ScopeDirectory }) {
@@ -132,8 +130,9 @@ function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
   const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); props.editor.refreshWork() } }
   return <>
     <div className="collab-root">
-      <span><HelmxIcon name="git-branch" size={15} /> {t('Current conversation', '当前会话')} · <span className="mono">#{conversation.id}</span></span>
-      <h2>{conversation.title || `#${conversation.id}`}</h2>
+      <HelmxIcon name="git-branch" size={15} />
+      <h2>{conversation.title || t('Current conversation', '当前会话')}</h2>
+      <span className="mono">#{conversation.id}</span>
       {complete && !unavailable && items.length > 0 && <div className="tabular-nums">{[
         topics.length && t(`Related topics: ${topics.length}`, `${topics.length} 个关联话题`),
         returned && t(`Conclusions: ${returned}`, `已带回 ${returned} 条结论`),
@@ -157,12 +156,11 @@ function Cards({ items, mode, conversation, onBack, revision, editor, mobile }: 
   const map = mode === 'map'
   const columns = Math.min(items.length, 3)
   return <div className={map ? 'collab-tree' : 'collab-inline'} data-columns={columns}>
-    {map && <svg className="collab-links" viewBox="0 0 900 82" preserveAspectRatio="none" aria-hidden="true">
+    {map && <svg className="collab-links" viewBox="0 0 900 28" preserveAspectRatio="none" aria-hidden="true">
       {Array.from({ length: columns }, (_, i) => {
         const x = (i + 0.5) * 900 / columns
-        return <path key={i} d={`M450 10C450 53 ${x} 25 ${x} 82`} vectorEffect="non-scaling-stroke" />
+        return <path key={i} d={`M450 0C450 18 ${x} 6 ${x} 28`} vectorEffect="non-scaling-stroke" />
       })}
-      <circle cx="450" cy="9" r="5" />
     </svg>}
     {items.map(branch => <BranchCard key={branchKey(branch)}
       {...branch} {...editor} mobile={mobile} map={map} conversation={conversation} onBack={onBack} revision={revision} />)}
