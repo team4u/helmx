@@ -1,6 +1,7 @@
-import { setBlockType } from '@milkdown/prose/commands'
+import { setBlockType, wrapIn } from '@milkdown/prose/commands'
 import { closeHistory } from '@milkdown/prose/history'
-import { Fragment } from '@milkdown/prose/model'
+import { Fragment, type ResolvedPos } from '@milkdown/prose/model'
+import { liftListItem } from '@milkdown/prose/schema-list'
 import { type EditorState, NodeSelection, Selection, TextSelection } from '@milkdown/prose/state'
 import { isInTable, selectedRect } from '@milkdown/prose/tables'
 import type { EditorView } from '@milkdown/prose/view'
@@ -46,6 +47,59 @@ export function findEnclosingNodeDepth(state: EditorState, nodeName: string): nu
   const { $from } = state.selection
   for (let d = $from.depth; d >= 1; d -= 1) if ($from.node(d).type.name === nodeName) return d
   return -1
+}
+
+export function enclosingList($from: ResolvedPos) {
+  for (let depth = $from.depth; depth > 1; depth--) {
+    const item = $from.node(depth)
+    const parent = $from.node(depth - 1)
+    if (item.type.name === 'list_item' && LIST_NODE_NAMES.has(parent.type.name)) {
+      return {
+        itemPos: $from.before(depth), listPos: $from.before(depth - 1),
+        ordered: parent.type.name === 'ordered_list', task: item.attrs.checked != null,
+      }
+    }
+  }
+  return null
+}
+
+export function toggleList(view: EditorView, target: 'bullet' | 'ordered' | 'task') {
+  const { state, dispatch } = view
+  const { bullet_list, ordered_list, list_item } = state.schema.nodes
+  if (!bullet_list || !ordered_list || !list_item) return
+  const list = enclosingList(state.selection.$from)
+  const ordered = target === 'ordered', task = target === 'task'
+  const type = ordered ? ordered_list : bullet_list
+  if (!list) {
+    // Mark the wrapped item before dispatch so observers and undo see one edit.
+    wrapIn(type)(state, tr => {
+      const wrapped = task && enclosingList(tr.selection.$from)
+      if (wrapped) tr.setNodeAttribute(wrapped.itemPos, 'checked', false)
+      dispatch(tr)
+    })
+    return
+  }
+  const active = ordered ? list.ordered : task ? list.task : !list.ordered && !list.task
+  if (active) {
+    if (!liftListItem(list_item)(state, dispatch) && task) dispatch(state.tr.setNodeAttribute(list.itemPos, 'checked', null))
+    return
+  }
+  if (task || (!ordered && list.task)) {
+    // A checkbox belongs to the current item, including inside a numbered list.
+    dispatch(state.tr.setNodeAttribute(list.itemPos, 'checked', task ? false : null))
+    return
+  }
+
+  const tr = state.tr.setNodeMarkup(list.listPos, type)
+  // Milkdown infers the list type from the first item. Update direct siblings together,
+  // leaving nested lists and their checkboxes intact.
+  tr.doc.nodeAt(list.listPos)?.forEach((child, offset) => {
+    if (child.type !== list_item) return
+    const pos = list.listPos + 1 + offset
+    if (!ordered) tr.setNodeMarkup(pos, undefined, { ...child.attrs, listType: 'bullet', label: list_item.spec.attrs?.label?.default })
+    else if (child.attrs.checked != null) tr.setNodeAttribute(pos, 'checked', null)
+  })
+  dispatch(tr)
 }
 
 export function toggleTaskItem(view: EditorView, $from = view.state.selection.$from): boolean {
