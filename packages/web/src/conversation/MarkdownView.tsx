@@ -252,6 +252,15 @@ function AnswerParagraph({ node, conversationId, ...props }: ComponentPropsWitho
   return <HtmlArtifactCard key={`${conversationId}/${items.map(item => item.id).join('/')}`} conversationId={conversationId} items={items} />
 }
 
+// Use the current block’s offsets so streamed and whole-document links follow the same rules.
+function InlineChipSpacing({ node, children }: ExtraProps & { children: ReactNode }) {
+  const source = useContext(MarkdownSourceContext)
+  const start = node?.position?.start.offset, end = node?.position?.end.offset
+  const before = start !== undefined && start > 0 && !/[\s\p{Ps}\p{Pi}，。！？、：；…]/u.test(source[start - 1]!)
+  const after = end !== undefined && end < source.length && !/[\s\p{Pe}\p{Pf}，。！？、：；…,.!?:;]/u.test(source[end]!)
+  return <span className="msg-md-chip-wrap" data-space-before={before || undefined} data-space-after={after || undefined}>{children}</span>
+}
+
 function AttachmentChipSpan({ icon = 'file-text', label }: { icon?: HelmxIconName; label: ReactNode }): ReactNode {
   return <span className="attachment-chip"><HelmxIcon name={icon} size={11} /><span>{label}</span></span>
 }
@@ -719,32 +728,27 @@ export const MarkdownView = memo(function MarkdownView({
         const table = <MarkdownTableWrap node={node} conversationId={conversationId}>{children}</MarkdownTableWrap>
         return sourcePositions ? <div {...markdownSourceLineProps(rest)}>{table}</div> : table
       },
-      a: ({ href, children, id, className: cls, ...rest }) => {
+      a: ({ node, href, children, id, className: cls, ...rest }) => {
         const extra = rest as Record<string, unknown>
         const desc = resolveInlineLinkDescriptor(href, wsCtx)
+        const renderLink = (content: ReactNode, inline = false) => (
+          <InsideMarkdownLinkContext.Provider value={true}>
+            {inline ? content : <InlineChipSpacing node={node}>{content}</InlineChipSpacing>}
+          </InsideMarkdownLinkContext.Provider>
+        )
         if (desc.kind === 'artifact') {
-          return (
-            <InsideMarkdownLinkContext.Provider value={true}>
-              <button type="button" className="attachment-chip" data-preview-artifact={desc.artifactId} title={t('conv.attachment.clickToPreviewArtifact')} onClick={(event) => openArtifact(desc.artifactId, event)}>
-                <HelmxIcon name="file-text" size={11} /><span>{children}</span>
-              </button>
-            </InsideMarkdownLinkContext.Provider>
+          return renderLink(
+            <button type="button" className="attachment-chip" data-preview-artifact={desc.artifactId} title={t('conv.attachment.clickToPreviewArtifact')} onClick={(event) => openArtifact(desc.artifactId, event)}>
+              <HelmxIcon name="file-text" size={11} /><span>{children}</span>
+            </button>
           )
         }
         if (desc.kind === 'navTarget') {
-          return (
-            <InsideMarkdownLinkContext.Provider value={true}>
-              <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} inline={isInlineNavigationLink?.(desc.rawHref) === true} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
-            </InsideMarkdownLinkContext.Provider>
-          )
+          const inline = isInlineNavigationLink?.(desc.rawHref) === true
+          const link = <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} inline={inline} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
+          return renderLink(link, inline)
         }
-        if (desc.kind === 'workspaceFile') {
-          return (
-            <InsideMarkdownLinkContext.Provider value={true}>
-              <WorkspaceMarkdownLink fileRef={desc.fileRef}>{children}</WorkspaceMarkdownLink>
-            </InsideMarkdownLinkContext.Provider>
-          )
-        }
+        if (desc.kind === 'workspaceFile') return renderLink(<WorkspaceMarkdownLink fileRef={desc.fileRef}>{children}</WorkspaceMarkdownLink>)
         if (desc.kind === 'disallowed') return <span className="msg-md-disallowed-file">{children}</span>
         if (desc.kind === 'empty') return <span>{children}</span>
 
@@ -796,11 +800,12 @@ export const MarkdownView = memo(function MarkdownView({
           </InsideMarkdownLinkContext.Provider>
         )
       },
-      img: ({ src, alt, title }) => {
+      img: ({ node, src, alt, title }) => {
+        const media = (content: ReactNode) => <InlineChipSpacing node={node}>{content}</InlineChipSpacing>
         const artifactId = parseArtifactUrl(src)
         if (artifactId !== null) {
           const label = alt || title || t('conv.workbench.artifactsTab')
-          return (
+          return media(
             <LazyMount inline scrollRootSelector=".timeline-scroll" fallback={<AttachmentChipSpan label={label} />}>
               <KeepAliveInlineMedia cacheKey={artifactId} fetchBlob={(s) => artifactsApi.fetchBlob(artifactId, true, s)} label={label} onOpenPreview={(event) => openArtifact(artifactId, event)} />
             </LazyMount>
@@ -808,14 +813,14 @@ export const MarkdownView = memo(function MarkdownView({
         }
         if (wsCtx !== undefined) {
           const fileRef = resolveWorkspaceFileRef(src, { ...wsCtx, scope: 'workspace' })
-          if (fileRef !== null) return <WorkspaceMediaGate conversationId={fileRef.conversationId} fileRef={fileRef} alt={alt} title={title} />
+          if (fileRef !== null) return media(<WorkspaceMediaGate conversationId={fileRef.conversationId} fileRef={fileRef} alt={alt} title={title} />)
         }
         if (hasResolveImage && isCustomResolvableImageSrc(src)) {
-          return <ResolvedMarkdownImage src={src.trim()} alt={alt} title={title} resolveImageRef={resolveImageRef} />
+          return media(<ResolvedMarkdownImage src={src.trim()} alt={alt} title={title} resolveImageRef={resolveImageRef} />)
         }
         const trimmedSrc = typeof src === 'string' ? src.trim() : ''
         const safeSrc = isDisallowedFileUrl(src) || trimmedSrc === '' ? '' : defaultUrlTransform(trimmedSrc)
-        if (safeSrc === '') return <AttachmentChipSpan label={alt || title || t('conv.attachment.disallowedFileLabel')} />
+        if (safeSrc === '') return media(<AttachmentChipSpan label={alt || title || t('conv.attachment.disallowedFileLabel')} />)
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
