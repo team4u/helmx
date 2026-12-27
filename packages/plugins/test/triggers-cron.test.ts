@@ -19,6 +19,7 @@ import {
   type CronDoc,
   type CronJob,
 } from '../src/triggers/cron.js'
+import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from '../src/workflow-automation.js'
 import type { TriggerDeliveryTarget, TriggerDispatchResult, TriggerPayload } from '../src/triggers/delivery.js'
 import { FakeClock, MemoryDocStore, assertRejectsCode, createTempDir, deferred, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
 
@@ -40,7 +41,7 @@ function makeHarness(
   t: TestContext,
   startMs: number,
   docSeed?: CronDoc,
-  options?: { profileIds?: Iterable<string>; redact?: (text: string) => string },
+  options?: { profileIds?: Iterable<string>; redact?: (text: string) => string; workflow?: WorkflowAutomation },
 ) {
   const docs = new MemoryDocStore()
   if (docSeed !== undefined) docs.set('builtin:triggers:crons', docSeed)
@@ -81,7 +82,11 @@ function makeHarness(
     },
   })
   h.host = host
-  h.registration = host.register({
+  const provider = options?.workflow
+  const ready = provider === undefined ? Promise.resolve() : host.register({
+    id: 'builtin:workflow', definePlugin: ctx => { ctx.provide(AUTOMATION_CAPABILITY_ID, provider) },
+  })
+  h.registration = ready.then(() => host.register({
     id: 'builtin:triggers',
     definePlugin: (ctx) => {
       h.runtime = createCronScheduler(
@@ -94,7 +99,7 @@ function makeHarness(
         clock.api,
       )
     },
-  } as PluginDefinition)
+  } as PluginDefinition))
   t.onTestFinished(() => host.dispose().catch(() => {}))
   return h
 }
@@ -540,4 +545,45 @@ test('cron_update / cron_delete：字段更新、启停重排、写锁串行、�
   ] as const) {
     await expectErr(() => cron(hRed, actId, inp), 'validation_error', 400)
   }
+})
+
+
+test('绑定预设的 Cron 定时独立运行，跳过未结束的工作流，重新授权后继续', async (t) => {
+  let definition = 'initial-version'
+  let active: string | undefined
+  const launched: Array<Parameters<WorkflowAutomation['run']>[0]> = []
+  const h = makeHarness(t, T0, undefined, { workflow: {
+    bind: () => definition,
+    run: async input => {
+      if (input.fingerprint !== definition) throw new HelmxError('workflow_binding_changed', 'Rebind the workflow', 409)
+      launched.push(input)
+      active = `run-${launched.length}`
+      return { id: active }
+    },
+    activeCron: () => active,
+    findDelivery: () => undefined,
+  } })
+  await h.registration
+  const created = await cron<{ job: CronJob }>(h, 'cron_create', {
+    id: 'preset-cron', schedule: '*/5 * * * *', workflowPresetId: 'nightly', notify: 'never',
+  })
+  assert.equal(created.job.text, undefined)
+  assert.equal(created.job.mode, undefined)
+  await expectErr(cron(h, 'cron_update', { id: 'preset-cron', text: 'invalid' }), 'validation_error')
+  await advance(h, 5 * MIN)
+  assert.equal(launched[0]?.trigger.deliveryId, `cron:preset-cron:${T0_5}`)
+  await expectErr(cron(h, 'cron_trigger', { id: 'preset-cron' }), 'cron_workflow_active', 409)
+  await advance(h, 5 * MIN)
+  assert.equal(h.runtime.getJob('preset-cron')?.lastSkippedAt, T10)
+  assert.match(h.runtime.getJob('preset-cron')?.lastSkipReason ?? '', /run-1/)
+  active = undefined
+  definition = 'updated-version'
+  await advance(h, 5 * MIN)
+  assert.match(h.runtime.getJob('preset-cron')?.lastError ?? '', /Rebind/)
+  assert.equal(h.events.some(e => e.type === 'notification'), false)
+  assert.equal(launched.length, 1)
+  await cron(h, 'cron_update', { id: 'preset-cron', workflowPresetId: 'nightly' })
+  await advance(h, 5 * MIN)
+  assert.equal(launched[1]?.fingerprint, definition)
+  assert.equal(h.dispatched.length, 0)
 })

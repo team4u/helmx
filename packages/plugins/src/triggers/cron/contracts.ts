@@ -18,7 +18,7 @@ export interface CronJob extends TriggerTargetState {
   description?: string
   schedule: string
   timezone: string
-  text: string
+  text?: string
   enabled: boolean
   catchUp: boolean
   lastRunAt?: number

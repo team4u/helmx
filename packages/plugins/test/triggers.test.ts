@@ -17,6 +17,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
+import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../src/contracts.js'
 import {
   assertRejectsCode,
   deferred,
@@ -311,4 +312,75 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
   await dFlight(ev('e4'), t2)
   await dFlight(ev('e5'), t2)
   assert.deepEqual({ creations, last: targets.at(-1) }, { creations: 3, last: 43 })
+})
+
+
+test('工作流触发器跨重启跟踪运行和 Webhook 去重，仅接收声明的载荷参数', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-trigger-workflow-')
+  const open = () => createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir })
+  const definition = `export const meta = { name: 'automated-check', description: 'Read trigger inputs', inputSchema: { type: 'object', additionalProperties: false, properties: { scope: { type: 'string' }, webhook: { type: 'object', additionalProperties: false, required: ['count'], properties: { count: { type: 'integer' } } } } } }
+return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhook?.count === 7 }`
+  const secret = 'workflow-webhook-test-secret'
+  const body = '{"count":7}'
+  const headers = signedHeaders(secret, body)
+  let app = await open()
+  let previousRunId = ''
+  const workflow = <T = unknown>(action: string, input: object) => app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, action, input) as Promise<T>
+  const trigger = <T = unknown>(action: string, input: object) => app.kernel.plugins.invokeAction(TRIGGERS, action, input) as Promise<T>
+  const send = async (text: string, auth = signedHeaders(secret, text)) => {
+    const handle = createHubHandler(app.kernel)
+    return handle(new Request(`http://127.0.0.1:3202${WEBHOOK_BASE}/preset-hook`, { method: 'POST', headers: auth, body: text }))
+  }
+  const runs = (kind: 'cron' | 'webhook', id: string) => workflow<{ runs: WorkflowRunSummary[] }>('runs', { triggerKind: kind, triggerId: id })
+  const settled = async (id: string) => {
+    let run: WorkflowRunSummary | undefined
+    await waitFor(async () => {
+      run = (await workflow<{ run: WorkflowRunSummary }>('inspect', { runId: id })).run
+      return run.status !== 'running'
+    })
+    assert.ok(run)
+    return run
+  }
+  try {
+    await disableMemoryDreamSchedule(app.kernel)
+    const conversationsBefore = app.kernel.conversations.listConversations().length
+    const notices: unknown[] = []
+    app.kernel.events.subscribe(frame => { if (frame.event.type === 'notification') notices.push(frame.event) })
+    await workflow('save', { script: definition })
+    await workflow('preset_save', { workflowName: 'automated-check', id: 'check', name: 'Check', nodeId: 'local', cwd: dataDir, args: { scope: 'preset-only' } })
+    await trigger('cron_create', { id: 'preset-cron', schedule: '0 0 * * *', enabled: false, workflowPresetId: 'check' })
+    const cronRun = await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })
+    assert.deepEqual((await settled(cronRun.runId)).result, { scope: 'preset-only', count: 0, notify: false })
+    assert.equal((await runs('cron', 'preset-cron')).runs[0]?.id, cronRun.runId)
+
+    await trigger('webhook_create', { id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true })
+    for (const invalid of ['broken', '{"count":"invalid"}', '{"count":1,"scope":"override"}']) assert.equal((await send(invalid)).status, 400)
+    const replies = await Promise.all([send(body, headers), send(body, headers)])
+    const accepted = await Promise.all(replies.map(async r => {
+      assert.equal(r.status, 202)
+      return await r.json() as { accepted: boolean; runId: string }
+    }))
+    assert.ok(accepted[0]?.accepted && accepted[0].runId)
+    assert.equal(accepted[0].runId, accepted[1]?.runId)
+    previousRunId = accepted[0].runId
+    assert.deepEqual((await settled(previousRunId)).result, { scope: 'preset-only', count: 7, notify: true })
+    await waitFor(() => JSON.stringify(notices).includes(previousRunId))
+    assert.equal(JSON.stringify(notices).includes(cronRun.runId), false)
+    assert.equal((await runs('webhook', 'preset-hook')).runs.length, 1)
+    assert.equal((await runs('webhook', 'other')).runs.length, 0)
+    assert.equal(app.kernel.conversations.listConversations().length, conversationsBefore)
+    await workflow('save', { script: definition.replace('Read trigger inputs', 'Updated definition'), overwrite: true })
+    await assert.rejects(() => trigger('cron_trigger', { id: 'preset-cron' }), { status: 409 })
+    assert.equal((await send(body)).status, 409)
+    await trigger('cron_update', { id: 'preset-cron', workflowPresetId: 'check' })
+    assert.ok((await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })).runId)
+  } finally { await app.close() }
+
+  app = await open()
+  try {
+    const response = await send(body, headers)
+    assert.equal(response.status, 202)
+    assert.deepEqual(await response.json(), { accepted: true, runId: previousRunId })
+    assert.equal((await runs('webhook', 'preset-hook')).runs.length, 1)
+  } finally { await app.close() }
 })

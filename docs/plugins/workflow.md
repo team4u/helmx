@@ -110,7 +110,11 @@ sequenceDiagram
   - 启动三阶段恢复中，`builtin:worktree` 声明 `reconcileAfter: ['builtin:workflow']`，等工作流引擎放行 `runtimeReadyGate` 并确认待清理遗留子会话收敛至空闲后，才执行 `reconcileStoppedNativeLeases()`（同时跳过内存 `liveLeaseTokens` 保护的在途挂起与重挂租约）；
   - 对于绑定了隔离工作树的运行，[`builtin:worktree`](worktree.md) 在 `resumeWithWorktree`、`reattachWithWorktree` 与 `cleanupWorktree` 三条路径上共享同一把按 `worktreeId` 加锁的 `withWorktreeLock`（固定顺序：先 `worktreeLock` 后 `repoLock`）。因此恢复验证或重挂持有锁期间，`cleanup_worktree` 会阻塞等待，不会一边恢复一边删除目录。
 
-### 4. 受管技能与前端界面
+### 4. 触发器启动预设
+
+Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参数并独立启动。打开触发器详情可追溯对应的工作流运行。CLI 可用 `helmx workflows runs --trigger-kind cron --trigger-id <id>` 查询同一来源。通知策略与重新绑定方式见[触发器](triggers.md#3-直接运行工作流预设)。
+
+### 5. 受管技能与前端界面
 
 - **受管技能 `lead`** 与 `workflow` 一同注册和停用，分别受 Profile 技能白名单控制。`lead` 定义单执行者的协作分工，工具用法见 `workflow`。
 - **技能中心**通过 `SKILL_CATALOG_SLOT` 和 `SKILL_BADGE_SLOT` 显示 `workflows/` 中的脚本数量和文件分组。停用工作流插件后，这些脚本仍可作为普通参考文件阅读。

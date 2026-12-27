@@ -1,10 +1,9 @@
 /**
  * cron action declarations (`cron_list`, `cron_create`, `cron_update`, `cron_delete`, `cron_trigger`).
  */
-import { randomUUID } from 'node:crypto'
 import { SCHEMA_PRIMITIVES, type HelmxPluginContext } from '@helmx/protocol'
 import { triggerActions } from '../contracts.js'
-import { assertTriggerProfileExists, type TriggerDeliveryTarget } from '../delivery.js'
+import { assertTriggerProfileExists, type TriggerDispatchResult } from '../delivery.js'
 import type { CronClock, CronDeps, CronJob } from './contracts.js'
 import {
   CRON_CREATE_INPUT_SCHEMA, CRON_DELETE_OUTPUT_SCHEMA, CRON_ID_INPUT_SCHEMA,
@@ -13,18 +12,17 @@ import {
 } from './inputs.js'
 import { normalizeCronInput } from './parse.js'
 import type { CronStore } from './store.js'
-import { buildCronEnvelope } from './tick.js'
 
 export interface CronActionRuntime {
   store: CronStore
   deps: CronDeps
   clock: CronClock
-  targetForJob: (job: CronJob) => TriggerDeliveryTarget
+  dispatch: (job: CronJob, at: number, manual?: boolean) => Promise<TriggerDispatchResult | { runId: string }>
   scheduleJob: (id: string) => void
 }
 
 export function registerCronActions(ctx: HelmxPluginContext, runtime: CronActionRuntime): void {
-  const { store, deps, clock, targetForJob, scheduleJob } = runtime
+  const { store, deps, clock, dispatch, scheduleJob } = runtime
 
   const action = triggerActions(ctx, 'cron')
   action<Record<string, never>, { jobs: object[] }>('list', SCHEMA_PRIMITIVES.emptyObject, CRON_LIST_OUTPUT_SCHEMA, {
@@ -34,7 +32,7 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
   })
 
   action<CronCreateInput, { job: object }>('create', CRON_CREATE_INPUT_SCHEMA, CRON_JOB_OUTPUT_SCHEMA, {
-    description: 'Create a periodic cron job (5-field schedule, IANA timezone defaulting to UTC; defaults to isolated automated sessions with keepLast=10, or dedicated / explicit targetConversationId)',
+    description: 'Create a periodic cron job (5-field schedule, IANA timezone defaulting to UTC; defaults to isolated automated sessions with keepLast=10, or dedicated / explicit targetConversationId). To start a workflow directly, pass workflowPresetId and omit text and conversation settings.',
     handler: async (input) => {
       const job = normalizeCronInput(input)
       await assertTriggerProfileExists(deps.profiles, job.profileId, 'refusing to schedule against the wrong role')
@@ -68,11 +66,8 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     description: 'Manually trigger a cron job once now (a real delivery; failures throw without affecting later scheduled runs)',
     handler: async (input) => {
       const job = store.requireJob(input.id)
-      const res = await deps.dispatchTrigger(
-        { ...buildCronEnvelope(job, clock.now()), id: `cron:${job.id}:manual:${randomUUID()}` },
-        targetForJob(job),
-      )
-      return { triggered: true, conversationId: res.conversationId }
+      const result = await dispatch(job, clock.now(), true)
+      return { triggered: true, ...result }
     },
   })
 }

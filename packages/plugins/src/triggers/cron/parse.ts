@@ -59,13 +59,20 @@ export function advanceAfterFire(schedule: string, timezone: string, fireAt: num
   try { return advanceCronAfterFire(schedule, timezone, fireAt, now) } catch (err) { assertNextTimeAvailable(schedule, timezone, fireAt, err) }
 }
 
+export function resolveCronText(raw: string | undefined, workflow: boolean, redact: (text: string) => string): string | undefined {
+  if (workflow) {
+    if (raw !== undefined) failValidation('Cron text is only valid when delivering to a conversation', 'text')
+    return undefined
+  }
+  const redacted = typeof raw === 'string' ? redact(raw) : ''
+  if (redacted.trim().length === 0) failValidation('cron text must not be empty (the payload text delivered at trigger time)', 'text')
+  return redacted
+}
+
 /** Normalize creation input into a CronJob (pure; no doc writes or time computation). */
 export function normalizeCronInput(input: CronCreateInput): CronJob {
   if (typeof input.id !== 'string' || !ID_PATTERN.test(input.id)) {
     failValidation(`invalid cron id (1..64 chars, alphanumeric _ - allowed, dots forbidden): ${String(input.id)}`, 'id')
-  }
-  if (typeof input.text !== 'string' || input.text.trim().length === 0) {
-    failValidation('cron text must not be empty (the payload text delivered at trigger time)', 'text')
   }
   if (input.description !== undefined && (typeof input.description !== 'string' || input.description.length > MAX_DESCRIPTION)) {
     failValidation(`cron description must be a string of at most ${MAX_DESCRIPTION} chars`, 'description')
@@ -73,6 +80,7 @@ export function normalizeCronInput(input: CronCreateInput): CronJob {
   const timezone = input.timezone ?? 'UTC'
   assertValidSchedule(input.schedule, timezone)
   const target = normalizeTriggerTargetInput(input)
+  const text = resolveCronText(input.text, target.workflowPresetId !== undefined, t => t)
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') failValidation('enabled must be a boolean', 'enabled')
   if (input.catchUp !== undefined && typeof input.catchUp !== 'boolean') failValidation('catchUp must be a boolean', 'catchUp')
 
@@ -82,7 +90,7 @@ export function normalizeCronInput(input: CronCreateInput): CronJob {
     ...(input.description !== undefined ? { description: input.description } : {}),
     schedule: input.schedule.trim(),
     timezone,
-    text: input.text,
+    ...(text !== undefined ? { text } : {}),
     enabled: input.enabled ?? true,
     catchUp: input.catchUp ?? false,
     ...pickTriggerTarget(target),
@@ -107,7 +115,7 @@ function parseCronJob(rawJob: unknown, index: number, seen: Set<string>): CronJo
   if (seen.has(id)) failCorrupt(`duplicate ${where}.id: ${id}`, { index, id })
   seen.add(id)
 
-  if (typeof rawJob.schedule !== 'string' || typeof rawJob.text !== 'string') failCorrupt(`${where} (${id}) is missing schedule/text`, { index, id })
+  if (typeof rawJob.schedule !== 'string') failCorrupt(`${where} (${id}) is missing schedule`, { index, id })
   if (typeof rawJob.timezone !== 'string' || rawJob.timezone.length === 0) failCorrupt(`${where} (${id}) has an invalid timezone`, { index, id })
   if (typeof rawJob.enabled !== 'boolean' || typeof rawJob.catchUp !== 'boolean') failCorrupt(`${where} (${id}) enabled/catchUp must be booleans`, { index, id })
 
@@ -121,13 +129,16 @@ function parseCronJob(rawJob: unknown, index: number, seen: Set<string>): CronJo
   }
   assertStoredTriggerTarget(rawJob, (detail) => failCorrupt(`${where} (${id}) ${detail}`, { index, id }))
 
+  if (rawJob.workflowPresetId === undefined ? typeof rawJob.text !== 'string' : rawJob.text !== undefined || rawJob.passPayload !== undefined) {
+    failCorrupt(`${where} (${id}) has invalid text or webhook payload settings for its target`, { index, id })
+  }
   return {
     id,
     rev: rawJob.rev,
     ...(rawJob.description !== undefined ? { description: rawJob.description as string } : {}),
     schedule: rawJob.schedule,
     timezone: rawJob.timezone,
-    text: rawJob.text,
+    ...(typeof rawJob.text === 'string' ? { text: rawJob.text } : {}),
     enabled: rawJob.enabled,
     catchUp: rawJob.catchUp,
     ...pickTriggerTarget(rawJob as unknown as CronJob),

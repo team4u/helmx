@@ -26,8 +26,8 @@ export function createTriggersPlugin(): PluginDefinition {
     id: TRIGGERS_PLUGIN_ID,
     name: { en: 'Triggers (cron + webhook)', 'zh-CN': '触发器（cron + webhook）' },
     description: {
-      en: 'Inbound connector: cron timers and webhook inbound triggers, running in isolated or dedicated automated sessions (or explicit conversations) via escape-proof envelopes.',
-      'zh-CN': '入站连接器：cron 定时与 webhook 入站触发，默认在隔离或专用自动化会话中运行（或显式投递到指定会话），经防逃逸信封投递。',
+      en: 'Inbound connector: cron timers and webhook inbound triggers, starting standalone workflows or delivering signed and scheduled events to conversations.',
+      'zh-CN': '入站连接器：cron 定时与 webhook 入站触发，可启动独立工作流，或将事件投递到会话。',
     },
     icon: 'webhook',
     version: '0.1.0',
@@ -119,8 +119,8 @@ export function createTriggersPlugin(): PluginDefinition {
             query: input.query, limit: input.limit, signal, items,
             fields: (e) =>
               e.kind === 'cron'
-                ? { primary: [e.job.id], secondary: [e.description, e.job.schedule, e.job.timezone, e.job.profileId, e.text], keywords: ['cron', 'schedule', 'timer', 'trigger', '定时', '触发器'] }
-                : { primary: [e.hook.id], secondary: [e.description, e.endpointPath, e.hook.profileId, e.hook.mode], keywords: ['webhook', 'webhooks', 'hook', 'trigger', 'inbound', '触发器', '端点'] },
+                ? { primary: [e.job.id], secondary: [e.description, e.job.schedule, e.job.timezone, e.job.profileId, e.job.workflowPresetId, e.text], keywords: ['cron', 'schedule', 'timer', 'trigger', '定时', '触发器'] }
+                : { primary: [e.hook.id], secondary: [e.description, e.endpointPath, e.hook.profileId, e.hook.workflowPresetId, e.hook.mode], keywords: ['webhook', 'webhooks', 'hook', 'trigger', 'inbound', '触发器', '端点'] },
             tieBreaker: keyOf,
             toResult: toSearchItem,
           })

@@ -80,7 +80,7 @@ Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only
 | Coordinate peers with back-and-forth review & handoffs | Swarm (`/skill:swarm`) |
 | Use external ACP coding CLIs (`claude-agent-acp`, `codex-acp`, `agy`, `grok`, custom) in chat, worktrees, or Swarm | `model: "acp/<id>/<modelId>"` ([External ACP Agents](docs/plugins/acp.md)) |
 | Run a repeatable pipeline with test gates & resume | `@` workflow in chat or `helmx workflows run` ([Workflow manual](docs/plugins/workflow.md)) |
-| Trigger work on a schedule or inbound HTTP event | Cron & Webhooks ([Triggers](docs/plugins/triggers.md)) |
+| Run a workflow preset or notify a conversation on a schedule or inbound HTTP event | Cron & Webhooks ([Triggers](docs/plugins/triggers.md)) |
 
 ## Cross-machine execution without inbound SSH
 

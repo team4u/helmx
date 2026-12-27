@@ -4,12 +4,12 @@
 import { randomUUID } from 'node:crypto'
 import { pickDefinedFields, HelmxError, s, type Infer } from '@helmx/protocol'
 import {
-  replyAddress, TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
+  replyAddress, WORKFLOW_TARGET_INPUT, TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
   DEFAULT_TRIGGER_KEEP_LAST, MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST,
   assertTriggerTargetPatchSyntax, mergeTriggerTargetPatch, pickTriggerTarget,
 } from '../contracts.js'
 import { failValidation, type CronJob } from './contracts.js'
-import { assertValidSchedule, nextFireTime } from './parse.js'
+import { assertValidSchedule, nextFireTime, resolveCronText } from './parse.js'
 
 export const CRON_ID_PROP = TRIGGER_ID_SCHEMA
 export const CRON_ID_INPUT_SCHEMA = TRIGGER_ID_INPUT
@@ -17,7 +17,10 @@ const job = s.anyObject()
 export const CRON_LIST_OUTPUT_SCHEMA = s.object({ jobs: s.array(job) })
 export const CRON_JOB_OUTPUT_SCHEMA = s.object({ job })
 export const CRON_DELETE_OUTPUT_SCHEMA = TRIGGER_DELETE_OUTPUT
-export const CRON_TRIGGER_OUTPUT_SCHEMA = s.object({ triggered: s.boolean(), conversationId: s.integer() })
+export const CRON_TRIGGER_OUTPUT_SCHEMA = s.union([
+  s.object({ triggered: s.boolean(), conversationId: s.integer() }),
+  s.object({ triggered: s.boolean(), runId: s.string() }),
+])
 
 const CRON_BASE_INPUT_SCHEMA = s.object({
   id: CRON_ID_PROP,
@@ -25,6 +28,7 @@ const CRON_BASE_INPUT_SCHEMA = s.object({
   catchUp: s.optional(s.boolean()),
   description: s.optional(s.string({ maxLength: MAX_DESCRIPTION, description: 'Job description (empty string clears description on update)' })),
   timezone: s.optional(s.string({ description: 'IANA timezone name (e.g. Asia/Shanghai; defaults to UTC)' })),
+  ...WORKFLOW_TARGET_INPUT,
   replyToConversationId: replyAddress,
   targetConversationId: s.optional(s.integer({
     minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
@@ -44,13 +48,13 @@ const CRON_BASE_INPUT_SCHEMA = s.object({
 })
 
 const schedule = s.string({ description: 'Standard 5-field cron expression (min hour day month weekday, e.g. "*/30 * * * *")' })
-const text = s.string({ minLength: 1, description: 'Self-contained task text delivered when triggered' })
+const text = s.optional(s.string({ minLength: 1, description: 'Required for conversation delivery. Omit for workflow targets.' }))
 export const CRON_CREATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, { schedule, text })
 export type CronCreateInput = Infer<typeof CRON_CREATE_INPUT_SCHEMA>
 
 export const CRON_UPDATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, {
   schedule: s.optional(schedule),
-  text: s.optional(text),
+  text,
 })
 export type CronUpdateInput = Infer<typeof CRON_UPDATE_INPUT_SCHEMA>
 
@@ -64,12 +68,6 @@ export function parseCronUpdateInput(input: CronUpdateInput): CronUpdateInput {
   if (input.text !== undefined && input.text.trim().length === 0) failValidation('cron text must not be empty (the payload text delivered at trigger time)', 'text')
   assertTriggerTargetPatchSyntax(input)
   return input
-}
-
-export function sanitizeCronText(raw: string, redact: (text: string) => string): string {
-  const redacted = redact(raw)
-  if (redacted.trim().length === 0) failValidation('cron text must not be empty (the payload text delivered at trigger time)', 'text')
-  return redacted
 }
 
 export function sanitizeCronDescription(raw: string, redact: (text: string) => string): string {
@@ -95,6 +93,7 @@ export function buildUpdatedCronJob(
       : input.description === ''
         ? undefined
         : sanitizeCronDescription(input.description, redact) || undefined
+  const text = resolveCronText(input.text ?? (nextTarget.workflowPresetId === undefined ? prevJob.text : undefined), nextTarget.workflowPresetId !== undefined, redact)
   const nextEnabled = input.enabled ?? prevJob.enabled
   const nextRunAt = nextFireTime(nextSchedule, nextTimezone, now)
   if (nextRunAt === undefined && nextEnabled) {
@@ -108,7 +107,7 @@ export function buildUpdatedCronJob(
     ...(nextDescription !== undefined ? { description: nextDescription } : {}),
     schedule: nextSchedule,
     timezone: nextTimezone,
-    text: sanitizeCronText(input.text ?? prevJob.text, redact),
+    ...(text !== undefined ? { text } : {}),
     enabled: nextEnabled,
     catchUp: input.catchUp ?? prevJob.catchUp,
     ...pickTriggerTarget(nextTarget),

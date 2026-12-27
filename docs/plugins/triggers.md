@@ -1,9 +1,10 @@
 # 触发器（`builtin:triggers`）
 
-`builtin:triggers` 提供 Cron 定时任务与防重放签名校验的入站 Webhook 端点，把外部定时或 HTTP 事件统一路由到隔离的自动化会话（或指定已有会话），实现定时巡检、CI/CD 回调与无打扰后台执行。
+`builtin:triggers` 提供 Cron 定时任务与防重放签名校验的入站 Webhook 端点，将事件投递到会话，或直接运行已保存的工作流预设。适用于定时巡检、CI/CD 回调和按结果提醒的后台任务。
 
 ## 为什么好用 / 适用场景
 
+- **直接运行工作流**。纯脚本或 Action 工作流可以在没有会话和模型调用的情况下运行，包含 Agent 步骤的工作流按其定义调用模型。
 - **自动化任务不污染日常聊天**：默认每次触发都运行在独立标有 `ownedBy: 'helmx'` 的隔离会话中，主侧栏保持清爽，且会按保留上限自动清理旧记录。
 - **支持"单次隔离"与"长期专用"两种工作方式**：一次性巡检（`mode: 'isolated'`）每次干净起步、互不干扰；持续监控（`mode: 'dedicated'`）固定复用同一条后台会话，让助理记住历次检查上下文。
 - **Webhook 密钥永不进对话历史，防重放抗伪造**：要求 HMAC-SHA256 签名配合 5 分钟时间戳窗口与投递 ID 去重；密钥独立落盘于 `credentials.json` 并受全局脱敏保护，对话内的 `run_action` 无法触碰明文密钥。
@@ -13,7 +14,7 @@
 ### 1. Web 界面管理（触发器管理）
 
 1. 点击左侧栏「**触发器管理**」（路由 `#/views/builtin:triggers/manager`），或通过 `Mod+K` 搜索单个 Cron 任务 / Webhook 端点及「打开 Webhook 端点管理」。
-2. 在「Cron 定时任务」或「Webhook 端点」标签页新建或点击任一行打开详情弹窗，查看投递目标、运行历史、最近跳过/错误原因，或一键点击「立即触发」。
+2. 在「Cron 定时任务」或「Webhook 端点」标签页选择工作流预设创建触发器。点击任一行可查看目标、运行记录与最近的跳过或失败原因。Cron 支持「立即触发」。
 
 ### 2. CLI 创建定时任务与 Webhook
 
@@ -40,7 +41,24 @@ helmx webhook create \
   --secret "replace-with-strong-random-secret"
 ```
 
-### 3. 发送防重放签名的 Webhook 请求
+### 3. 直接运行工作流预设
+
+先在工作流库保存工作流和快捷预设。预设配置运行节点、目录、角色和参数，可使用相对日期。选择可独立运行且无需启动确认的预设。
+
+```bash
+helmx cron create --id daily-ci --schedule '0 9 * * *' --timezone Asia/Shanghai \
+  --workflow-preset-id ci-check --notify auto
+helmx webhook create --id ci-finished --secret "$CI_WEBHOOK_SECRET" \
+  --workflow-preset-id ci-check --notify auto
+helmx workflows runs --trigger-kind cron --trigger-id daily-ci --json
+```
+
+- **绑定与更新**。保存 `workflowPresetId` 会绑定当前预设的执行配置和工作流源码。影响执行的内容变更后，触发器会提示重新绑定。核对改动后在管理页重新保存绑定，或通过 `cron update` / `webhook update` 再次提交 `--workflow-preset-id`。仅修改通知设置无需重新绑定。
+- **Webhook 载荷**。默认使用预设参数，签名请求正文只用来触发。设置 `--pass-payload` 后，正文必须是有效 JSON，并按工作流显式声明的 `meta.inputSchema.properties.webhook` 校验后作为 `args.webhook` 传入。预设自身应省略 `webhook` 参数，并提供其余运行所需参数。外部请求无需携带节点、目录和其他预设参数。
+- **通知**。`auto`（默认）只提醒失败、中止和主动提醒。工作流成功时返回 `{ notify: true, message: '检测到异常' }` 可主动提醒。`always` 提醒所有结算，`never` 静默。等待审批会照常提醒。通知可打开对应工作流运行详情。
+- **运行追踪**。工作流 Webhook 返回 `202` 和 `{ accepted: true, runId }`，表示已启动或已接收过该投递。到工作流运行记录查看最终结果。有效窗口内，同一端点版本、同一投递 ID 返回原运行 ID，Hub 重启后也可查回。不同投递 ID 可以并发。Cron 上一次工作流在途时跳过计划触发并记录原因，「立即触发」会返回在途错误。
+
+### 4. 发送防重放签名的 Webhook 请求
 
 端点地址：`POST /api/plugins/builtin%3Atriggers/routes/webhook/<id>`（其中 `builtin%3Atriggers` 为 `builtin:triggers` 的 URL 编码，路径无需登录 Token，由插件自行验签）。签名原像为 `"<timestamp>.<delivery-id>.<raw-body>"`：
 
@@ -60,9 +78,9 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 
 ## 核心能力与工作机制
 
-### 1. 两种隔离模式与显式投递目标
+### 1. 会话投递方式
 
-Cron 与 Webhook 共用插件投递层（`delivery.ts`）。插件先根据投递方式确定一个具体会话，再调用 `ctx.host.dispatchTrigger`。宿主要求 `ExternalTriggerEnvelope.targetConversationId` 为正安全整数。缺失或格式非法时返回 `400 validation_error`，目标不存在或在提交时已删除则返回 `404 not_found`。宿主只尝试向指定 ID 投递一次，统一脱敏、转义并包裹一层 `<external_event>` 信封。
+选择会话目标时，Cron 与 Webhook 共用插件投递层（`delivery.ts`）。插件先根据投递方式确定一个具体会话，再调用 `ctx.host.dispatchTrigger`。宿主要求 `ExternalTriggerEnvelope.targetConversationId` 为正安全整数。缺失或格式非法时返回 `400 validation_error`，目标不存在或在提交时已删除则返回 `404 not_found`。宿主只尝试向指定 ID 投递一次，统一脱敏、转义并包裹一层 `<external_event>` 信封。
 
 要把事件投递到已有会话，请明确指定该会话的 ID。宿主不会按角色或最近活动推断收件人。以下三种投递方式互斥。
 
@@ -111,12 +129,12 @@ Cron 与 Webhook 共用插件投递层（`delivery.ts`）。插件先根据投�
 | 动作 | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
 | `cron_list` | `helmx cron list` | 列出所有 Cron 任务及 `mode`、`nextRunAt`、`lastRunAt`、`lastError`、`lastSkippedAt`（`idempotent: true`） |
-| `cron_create` | `helmx cron create` | 必填 `--id`（`1..64` 位 `[A-Za-z0-9_-]`）、`--schedule`、`--text`；可选 `--timezone`、`--description`、`--enabled`、`--catch-up`、`--mode isolated\|dedicated`、`--profile-id`、`--keep-last`（`1..100`）或互斥的 `--target-conversation-id` |
+| `cron_create` | `helmx cron create` | 必填 `--id`（`1..64` 位 `[A-Za-z0-9_-]`）、`--schedule`，会话目标另需 `--text`，工作流目标用 `--workflow-preset-id`；可选 `--timezone`、`--description`、`--enabled`、`--catch-up`、`--mode isolated\|dedicated`、`--profile-id`、`--keep-last`（`1..100`）或互斥的 `--target-conversation-id` |
 | `cron_update` | `helmx cron update` | 必填 `--id` 与至少一项可更新字段（`--description ""` 可清空）；换代 `rev`、重算 `nextRunAt` 并重排定时器，完整保留运行诊断历史 |
 | `cron_delete` | `helmx cron delete --id <id>` | 删除定时任务；已发起的在途投递自然结束，不会复活 |
 | `cron_trigger` | `helmx cron trigger --id <id>` | 手动立即触发一次投递并返回 `{ triggered, conversationId }`（失败抛错，不影响后续调度） |
 | `webhook_list` | `helmx webhook list` | 列出所有 Webhook 端点元数据（不含密钥，`idempotent: true`） |
-| `webhook_create` | `helmx webhook create` | 必填 `--id`、`--secret`；可选 `--description` 与投递目标参数。**严禁在会话上下文调用**（`run_action` / Workflow 调用报 `403 webhook_secret_context_forbidden`） |
+| `webhook_create` | `helmx webhook create` | 必填 `--id`、`--secret`；可选 `--description` 与投递目标参数。工作流目标可传 `--workflow-preset-id`、`--notify` 和 `--pass-payload`。**严禁在会话上下文调用**（`run_action` / Workflow 调用报 `403 webhook_secret_context_forbidden`） |
 | `webhook_update` | `helmx webhook update` | 必填 `--id` 与至少一项可更新字段（支持 `--description ""` 清空及切换投递模式/目标）；换代 `rev` 且不触碰已存密钥（禁止传入 `secret`），可在会话内 via `run_action` 安全调用 |
 | `webhook_delete` | `helmx webhook delete --id <id>` | 先落盘移除端点元数据下线入口，再清理 `credentials.json` 中对应密钥 |
 

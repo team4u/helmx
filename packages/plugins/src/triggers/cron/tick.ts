@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf } from '../../shared-helpers.js'
 import { triggerRequestPrefix } from '../contracts.js'
-import type { TriggerDeliveryTarget, TriggerPayload } from '../delivery.js'
+import type { TriggerPayload } from '../delivery.js'
 import { DECISION_RETRY_FLOOR_MS, type CronClock, type CronDeps, type CronJob } from './contracts.js'
 import { advanceAfterFire, nextFireTime, prevFireTime } from './parse.js'
 import type { CronStore } from './store.js'
@@ -41,7 +41,7 @@ export const buildCronEnvelope = (job: CronJob, fireAt: number): TriggerPayload 
   id: `cron:${job.id}:${fireAt}`,
   source: `cron:${job.id}`,
   requestId: `${triggerRequestPrefix('cron', job.id)}${randomUUID()}`,
-  text: job.text,
+  text: job.text ?? '',
   whenBusy: 'followUp',
   createdAt: fireAt,
 })
@@ -54,9 +54,10 @@ export interface CronTickRuntime {
   deps: CronDeps
   clock: CronClock
   isStopping: () => boolean
-  targetForJob: (job: CronJob) => TriggerDeliveryTarget
+  dispatch: (job: CronJob, at: number) => Promise<unknown>
+  activeWorkflow: (id: string) => string | undefined
   scheduleJob: (id: string, notBefore?: number) => void
-  emitError: (title: string, detail: unknown) => void
+  emitError: (title: string, detail: unknown, notify?: boolean) => void
   log: (message: string) => void
 }
 
@@ -80,18 +81,21 @@ export function createJobTick(rt: CronTickRuntime) {
       }
 
       failure = 'active-run check failed'
-      const active = job.targetConversationId === undefined ? deps.findActiveRun?.(id) : undefined
+      const previous = job.workflowPresetId === undefined && job.targetConversationId === undefined ? deps.findActiveRun?.(id) : undefined
+      const running = job.workflowPresetId !== undefined ? rt.activeWorkflow(id) : undefined
+      const overlap = running !== undefined ? `previous workflow ${running} is still active`
+        : previous !== undefined ? `previous run #${previous.id} is still ${previous.status}` : undefined
       const fireAt = decision.at
-      failure = active ? 'overlap skip persistence failed' : 'claim persistence failed; not delivering this time'
+      failure = overlap ? 'overlap skip persistence failed' : 'claim persistence failed; not delivering this time'
       const written = await store.tryUpdateJob(id, rev, current => {
         const nextRunAt = advanceAfterFire(current.schedule, current.timezone, fireAt, clock.now())
-        if (!active) return clearRunDiagnostics({ ...current, lastRunAt: fireAt, nextRunAt })
+        if (!overlap) return clearRunDiagnostics({ ...current, lastRunAt: fireAt, nextRunAt })
         return {
           ...current, nextRunAt, lastSkippedAt: fireAt,
-          lastSkipReason: `previous run #${active.id} is still ${active.status}`,
+          lastSkipReason: overlap,
         }
       })
-      if (!written || active || rt.isStopping()) return
+      if (!written || overlap || rt.isStopping()) return
       // A writer queued during flush may have disabled, deleted or replaced this generation.
       failure = undefined
       const current = store.findJob(id)
@@ -116,10 +120,14 @@ export function createJobTick(rt: CronTickRuntime) {
 }
 
 async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number): Promise<void> {
-  const { ctx, deps, store, targetForJob, emitError, log } = rt
+  const { ctx, dispatch, store, emitError, log } = rt
   try {
-    await deps.dispatchTrigger(buildCronEnvelope(job, fireAt), targetForJob(job))
+    await dispatch(job, fireAt)
   } catch (err) {
+    if (err instanceof HelmxError && err.code === 'cron_workflow_active') {
+      await store.tryUpdateJob(job.id, job.rev, j => ({ ...j, lastSkippedAt: fireAt, lastSkipReason: err.message }))
+      return
+    }
     const safeMessage = ctx.host.redact(errorMessageOf(err))
     try {
       const written = await store.tryUpdateJob(job.id, job.rev, (j) => ({
@@ -130,6 +138,6 @@ async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number
     } catch (writeErr) {
       log(`cron job ${job.id} lastError flush also failed: ${errorMessageOf(writeErr)}`)
     }
-    emitError(`cron job ${job.id} delivery failed`, err)
+    emitError(`cron job ${job.id} delivery failed`, err, job.notify !== 'never')
   }
 }

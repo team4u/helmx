@@ -119,6 +119,7 @@ export async function assertTriggerProfileExists(
 }
 
 export function buildTriggerDeliveryTarget(source: TriggerDeliverySource): TriggerDeliveryTarget {
+  if (source.workflowPresetId !== undefined) throw new HelmxError('validation_error', 'Workflow targets cannot receive conversation events', 400)
   if (source.targetConversationId !== undefined) return { kind: 'conversation', conversationId: source.targetConversationId, ...pickDefinedFields(source, 'replyToConversationId') }
   if (source.mode === 'dedicated') {
     return {

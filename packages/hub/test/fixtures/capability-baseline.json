@@ -2902,12 +2902,14 @@
         "id",
         "keepLast",
         "mode",
+        "notify",
         "profileId",
         "replyToConversationId",
         "schedule",
         "targetConversationId",
         "text",
-        "timezone"
+        "timezone",
+        "workflowPresetId"
       ]
     },
     {
@@ -2939,12 +2941,14 @@
         "id",
         "keepLast",
         "mode",
+        "notify",
         "profileId",
         "replyToConversationId",
         "schedule",
         "targetConversationId",
         "text",
-        "timezone"
+        "timezone",
+        "workflowPresetId"
       ]
     },
     {
@@ -2955,10 +2959,13 @@
         "id",
         "keepLast",
         "mode",
+        "notify",
+        "passPayload",
         "profileId",
         "replyToConversationId",
         "secret",
-        "targetConversationId"
+        "targetConversationId",
+        "workflowPresetId"
       ]
     },
     {
@@ -2981,9 +2988,12 @@
         "id",
         "keepLast",
         "mode",
+        "notify",
+        "passPayload",
         "profileId",
         "replyToConversationId",
-        "targetConversationId"
+        "targetConversationId",
+        "workflowPresetId"
       ]
     },
     {
@@ -3145,6 +3155,8 @@
         "savedName",
         "standalone",
         "status",
+        "triggerId",
+        "triggerKind",
         "workId"
       ]
     },

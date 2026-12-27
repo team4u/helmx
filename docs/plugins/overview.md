@@ -56,7 +56,7 @@ flowchart LR
 | 界面渲染与过程 | `builtin:visual` | 视觉卡片 | `visual` 和 `svg` 围栏在隔离环境内排版绘图，支持 `validate`、`present` 和 `visual-cards` 技能 | [visual](visual.md) |
 | 界面渲染与过程 | `builtin:openui` | 交互卡片 | `ui` 围栏用 OpenUI Lang 驱动原生控件、表格、图表和宿主动作，配套工作台、`generative-ui` 技能、`validate_spec` 和 `present` | [openui](openui.md) |
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
-| 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
+| 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，独立启动工作流预设或向会话投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
 | 自动化与运维 | `builtin:terminal` | 跨节点持久终端 | 基于 EnvFabric `openPipeProcess`（`/ws/node-pipe`）、传输中立 `ctx.channel` 与按 Hub 隔离复用器的交互式 Web 终端（POSIX 节点 `tmux -C`，原生 Windows 节点 `psmux`，按节点平台路由），内置 `shell`/`agy`/`claude`/`codex` 预设、三轴状态角标、工作台/顶层分屏、`@` 引用与 `terminal` 受管技能 | [terminal](terminal.md) |
 | 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `status` 对比 `helmx/kit.json` 与本机资产，`record` 记录同步基线，`export` 经两级密钥检查后返回脱敏文件树。三者均为公开插件动作 | [skill-kits](skill-kits.md) |

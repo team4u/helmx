@@ -4,8 +4,9 @@
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { CRON_DOC_NAME, failCorrupt, type CronClock, type CronDoc, type CronJob } from './contracts.js'
-import { buildUpdatedCronJob, sanitizeCronDescription, sanitizeCronText, type CronUpdateInput } from './inputs.js'
-import { assertValidSchedule, nextFireTime, parseCronDoc } from './parse.js'
+import { buildUpdatedCronJob, sanitizeCronDescription, type CronUpdateInput } from './inputs.js'
+import { bindWorkflow } from '../workflow.js'
+import { assertValidSchedule, nextFireTime, parseCronDoc, resolveCronText } from './parse.js'
 
 export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timers: {
   clearJobTimer(id: string): void
@@ -88,7 +89,7 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timer
 
     async createJob(jobInput: Omit<CronJob, 'nextRunAt'> & { nextRunAt?: number }): Promise<CronJob> {
       const redact = (text: string): string => ctx.host.redact(text)
-      const redactedText = sanitizeCronText(jobInput.text, redact)
+      const redactedText = resolveCronText(jobInput.text, jobInput.workflowPresetId !== undefined, redact)
       const redactedDescription =
         jobInput.description === undefined ? undefined : sanitizeCronDescription(jobInput.description, redact)
       const nextRunAt = nextFireTime(jobInput.schedule, jobInput.timezone, clock.now())
@@ -107,17 +108,21 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timer
         }
         const created: CronJob = {
           ...jobInput,
-          text: redactedText,
+          ...(redactedText !== undefined ? { text: redactedText } : {}),
           ...(redactedDescription !== undefined ? { description: redactedDescription } : {}),
           nextRunAt,
         }
+        bindWorkflow(ctx, created)
         await commitJobs(current, [...current.jobs, created])
         return created
       })
     },
 
-    updateJob: (input: CronUpdateInput) => editJob(input.id, job =>
-      buildUpdatedCronJob(job, input, clock.now(), text => ctx.host.redact(text))),
+    updateJob: (input: CronUpdateInput) => editJob(input.id, job => {
+      const updated = buildUpdatedCronJob(job, input, clock.now(), text => ctx.host.redact(text))
+      bindWorkflow(ctx, updated)
+      return updated
+    }),
     deleteJob: (id: string) => editJob(id, () => undefined),
 
     async reconcileOnStart(): Promise<void> {

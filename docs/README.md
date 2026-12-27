@@ -73,7 +73,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:visual` | [视觉卡片](plugins/visual.md) | 展示静态图文、SVG 和按需运行的 HTML 演示，支持导出和固定 |
 | `builtin:openui` | [交互卡片](plugins/openui.md) | 预检后展示可交互的表格、图表和表单，在工作台重开并调整参数 |
 | `builtin:mermaid` | [Mermaid 图表](plugins/mermaid.md) | 对话内流程图、时序图等矢量渲染与全屏缩放灯箱预览 |
-| `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持隔离与专属会话 |
+| `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持会话投递或独立执行工作流预设 |
 | `builtin:port-forward` | [端口映射](plugins/port-forward.md) | Hub 到计算节点的持久化 TCP 端口转发规则与 `port-forward` 受管技能 |
 | `builtin:terminal` | [跨节点持久终端](plugins/terminal.md) | 零原生依赖的跨节点持久化交互 Web 终端（隔离 `tmux -C`）、`shell`/`agy`/`claude`/`codex` 预设、三轴状态角标与 `terminal` 受管技能 |
 | `builtin:skill-kits` | [伴生技能套件](plugins/skill-kits.md) | `helmx/kit.json` 伴生套件五态对账、`kits-state.json` 基线账本、两级密钥门禁脱敏导出与 `skill-kits` 受管技能，通过 `builtin:skill-kits.status`、`record`、`export` 及动态 CLI 调用 |

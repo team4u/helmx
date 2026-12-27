@@ -2,21 +2,22 @@
  * triggers/webhook.ts: HMAC-SHA256 verified inbound webhook connector (`POST /webhook/:id`)
  * with replay window, persistent KV delivery dedup, and secret isolation in `credentials.json`.
  */
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
-  BodyError, HelmxError, SCHEMA_PRIMITIVES, readBody, s,
+  BodyError, HelmxError, SCHEMA_PRIMITIVES, assertJsonSafe, readBody, s,
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginKvHandle, type Schema,
 } from '@helmx/protocol'
-import { createSerialQueue, errorMessageOf, listAllKvEntries } from '../shared-helpers.js'
+import { createSerialQueue, errorMessageOf, listAllKvEntries, reportPluginError } from '../shared-helpers.js'
 import {
   TRIGGER_ID_SCHEMA, TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, hasTargetPatch, triggerActions,
   MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGER_ID_RE,
   assertDescription, assertTriggerId, assertTriggerTargetPatchSyntax, assertWebhookSecret,
-  replyAddress, assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
+  replyAddress, WORKFLOW_TARGET_INPUT, assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
   triggerRequestPrefix, webhookPublicMeta, webhookSecretKey,
   type WebhookMeta, type WebhooksDoc,
 } from './contracts.js'
 import { assertTriggerProfileExists, buildTriggerDeliveryTarget, runOnce, type DispatchTriggerHelper } from './delivery.js'
+import { bindWorkflow, launchWorkflow, workflowProvider } from './workflow.js'
 
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 export const STOP_REQUEST_WAIT_MS = 10_000
@@ -42,6 +43,8 @@ const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   keepLast: s.optional(s.integer({ minimum: 1, maximum: MAX_TRIGGER_KEEP_LAST })),
   targetConversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+  ...WORKFLOW_TARGET_INPUT,
+  passPayload: s.optional(s.boolean({ description: 'Pass signed JSON as args.webhook. Requires a workflow with a declared webhook input. Default: false.' })),
   replyToConversationId: replyAddress,
 })
 const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_UPDATE_INPUT_SCHEMA, { secret: s.string({ minLength: 1, maxLength: 512 }) })
@@ -137,7 +140,7 @@ class WebhookDeliveryDedupCache {
 const jsonResp = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
 const webhookError = (status: number, code: string, message: string): Response => jsonResp(status, { error: { code, message } })
-const acceptedResponse = (): Response => jsonResp(202, { accepted: true })
+const acceptedResponse = (runId?: string): Response => jsonResp(202, { accepted: true, ...(runId !== undefined ? { runId } : {}) })
 const unauthorizedWebhookResponse = (): Response =>
   webhookError(
     401,
@@ -285,6 +288,18 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       })
     },
 
+    async updateLaunchError(meta: WebhookMeta, lastError: string | undefined): Promise<boolean> {
+      return mutationQueue.enqueue(async () => {
+        const current = readDoc()
+        const previous = getWebhook(meta.id, current)
+        if (!active || previous?.rev !== meta.rev || previous.lastError === lastError) return false
+        const { lastError: _oldError, ...updated } = previous
+        await commitDoc(current, { webhooks: current.webhooks.map(w => w === previous
+          ? { ...updated, ...(lastError !== undefined ? { lastError } : {}) } : w) })
+        return true
+      })
+    },
+
     async createWebhook(input: CreateWebhookInput, context: PluginActionContext): Promise<{ webhook: WebhookMeta }> {
       if (context.conversationId !== undefined) {
         throw new HelmxError(
@@ -308,6 +323,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       }
       return mutationQueue.enqueue(async () => {
         if (getWebhook(id)) throw new HelmxError('webhook_exists', `webhook '${id}' already exists`, 409, { id })
+        bindWorkflow(ctx, meta)
         try {
           writeDoc({ webhooks: [...readDoc().webhooks, meta] })
           await doc.flush()
@@ -347,10 +363,13 @@ function createWebhookStore(ctx: HelmxPluginContext) {
         const current = readDoc()
         const prev = requireWebhook(id, current)
         const nextDesc = description === undefined ? prev.description : description === '' ? undefined : description
+        const target = mergeTriggerTargetPatch(prev, input)
+        bindWorkflow(ctx, target)
         const updated: WebhookMeta = {
           id: prev.id, rev: randomUUID(), hasSecret: prev.hasSecret,
           ...(nextDesc !== undefined ? { description: nextDesc } : {}),
-          ...pickTriggerTarget(mergeTriggerTargetPatch(prev, input)),
+          ...pickTriggerTarget(target),
+          ...(prev.lastError !== undefined && !hasTargetPatch(input) ? { lastError: prev.lastError } : {}),
           createdAt: prev.createdAt,
         }
         await commitDoc(current, { webhooks: current.webhooks.map(w => w === prev ? updated : w) })
@@ -400,6 +419,7 @@ function createWebhookRequestHandler(
   dispatch: DispatchTriggerHelper,
 ): (request: Request) => Promise<Response> {
   const { host } = ctx
+  const workflowStarts = new Map<string, Promise<string>>()
   const disabledResp = () => webhookError(409, 'plugin_disabled', 'the builtin:triggers webhook service is disabled; refusing delivery')
 
   return async (request: Request): Promise<Response> => {
@@ -443,6 +463,44 @@ function createWebhookRequestHandler(
     if (!metaAtDispatch) return webhookError(404, 'not_found', `webhook does not exist: ${id}`)
     if (secretAtDispatch !== secret || metaAtDispatch.rev !== meta.rev || metaAtDispatch.createdAt !== meta.createdAt) {
       return webhookError(409, 'webhook_changed', 'the webhook configuration changed; please resend with the current secret')
+    }
+
+    if (metaAtDispatch.workflowPresetId !== undefined) {
+      const deliveryId = createHash('sha256').update(auth.deliveryId).digest('hex')
+      const key = `${id}:${metaAtDispatch.rev}:${deliveryId}`
+      try {
+        const runId = await runOnce(workflowStarts, key, async () => {
+          const previous = workflowProvider(ctx)?.findDelivery(id, metaAtDispatch.rev, deliveryId, Date.now() - WEBHOOK_DEDUP_TTL_MS)
+          if (previous !== undefined) return previous
+          let payload: unknown
+          if (metaAtDispatch.passPayload) {
+            let parsed: unknown
+            try { parsed = JSON.parse(text) } catch { throw new HelmxError('invalid_webhook_payload', 'Expected a JSON request body', 400) }
+            payload = assertJsonSafe(parsed, { path: 'webhook', redact: (value) => host.redact(value), maxDepth: 64, maxNodes: 20_000 })
+          }
+          const run = await launchWorkflow(ctx, 'webhook', metaAtDispatch, deliveryId, payload)
+          return run.id
+        })
+        // The run is already durable. A diagnostic write must not change the acknowledgement.
+        try { await store.updateLaunchError(metaAtDispatch, undefined) } catch (err) {
+          console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, err)}`)
+        }
+        return acceptedResponse(runId)
+      } catch (err) {
+        const code = err instanceof HelmxError ? err.code : 'webhook_dispatch_failed'
+        const status = err instanceof HelmxError ? err.status : 500
+        const message = safeRedactError(host, err).slice(0, 500)
+        if (status !== 400) {
+          try {
+            if (await store.updateLaunchError(metaAtDispatch, message)) {
+              reportPluginError(host, { logTag: 'triggers', title: `Webhook ${id} could not start its workflow`, detail: message, notify: metaAtDispatch.notify !== 'never' })
+            }
+          } catch (writeErr) {
+            console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, writeErr)}`)
+          }
+        }
+        return webhookError(status, code, status === 400 ? message : 'The workflow could not be started. Check Trigger Manager for details.')
+      }
     }
 
     const dedupKey = `${id}:${metaAtDispatch.rev}:${auth.deliveryId}`
@@ -499,12 +557,12 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
 
   const action = triggerActions(ctx, 'webhook')
   action('create', WEBHOOK_CREATE_INPUT_SCHEMA, WEBHOOK_RECORD_OUTPUT_SCHEMA, {
-    description: 'Create a webhook inbound endpoint (HMAC-SHA256 verified); defaults to isolated automated sessions with keepLast=10, or dedicated / explicit targetConversationId; secret is CLI/HTTP-only',
+    description: 'Create a webhook inbound endpoint (HMAC-SHA256 verified); defaults to isolated automated sessions with keepLast=10, dedicated, explicit targetConversationId, or standalone workflowPresetId; configure the secret outside a conversation',
     scope: { conversationIds: [] },
     handler: store.createWebhook,
   })
   action('update', WEBHOOK_UPDATE_INPUT_SCHEMA, WEBHOOK_RECORD_OUTPUT_SCHEMA, {
-    description: 'Update webhook endpoint metadata or delivery target (description, mode, profileId, keepLast, targetConversationId); secret is untouched and cannot be passed here',
+    description: 'Update webhook endpoint metadata or delivery target (including workflowPresetId, passPayload and notify); secret is untouched and cannot be passed here',
     handler: store.updateWebhook,
   })
   action('list', SCHEMA_PRIMITIVES.emptyObject, WEBHOOK_LIST_OUTPUT_SCHEMA, {

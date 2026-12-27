@@ -25,6 +25,11 @@ export const TRIGGER_ID_SCHEMA = s.string({ pattern: TRIGGER_ID_RE.source })
 export const TRIGGER_ID_INPUT = s.object({ id: TRIGGER_ID_SCHEMA })
 export const replyAddress = s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
   description: 'Optional return address paired with targetConversationId. Resubmit the target alone to remove the address.' }))
+const NOTIFY_OPTIONS = ['auto', 'always', 'never'] as const
+export const WORKFLOW_TARGET_INPUT = {
+  workflowPresetId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Bind the current workflow preset and definition for standalone execution. Mutually exclusive with conversation settings and cron text. Resubmit to reauthorize after changes.' })),
+  notify: s.optional(s.enum(NOTIFY_OPTIONS, { description: 'Workflow settlement notifications: auto (failure, abort or result.notify=true), always or never. Approvals remain visible.' })),
+}
 export const TRIGGER_DELETE_OUTPUT = s.object({ deleted: s.boolean() })
 
 export function triggerActions(ctx: HelmxPluginContext, kind: TriggerKind) {
@@ -104,6 +109,9 @@ export function assertTriggerKeepLast(keepLast: unknown): number {
 }
 
 export interface NormalizedTriggerTarget {
+  workflowPresetId?: string
+  notify?: typeof NOTIFY_OPTIONS[number]
+  passPayload?: boolean
   targetConversationId?: number
   replyToConversationId?: number
   mode?: TriggerSessionMode
@@ -112,20 +120,29 @@ export interface NormalizedTriggerTarget {
 }
 
 export interface TriggerTargetState extends NormalizedTriggerTarget {
+  workflowFingerprint?: string
   dedicatedConversationId?: number
 }
 
 export type TriggerTargetPatch = NormalizedTriggerTarget
 
 export const pickTriggerTarget = (src: TriggerTargetState): TriggerTargetState =>
-  pickDefinedFields(src, 'targetConversationId', 'replyToConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId')
+  pickDefinedFields(src, 'workflowPresetId', 'workflowFingerprint', 'notify', 'passPayload', 'targetConversationId', 'replyToConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId')
 
 export const hasTargetPatch = (patch: TriggerTargetPatch): boolean =>
+  patch.workflowPresetId !== undefined || patch.notify !== undefined || patch.passPayload !== undefined ||
   patch.targetConversationId !== undefined || patch.replyToConversationId !== undefined || patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
 
 export function assertTriggerTargetPatchSyntax(patch: TriggerTargetPatch): void {
   const hasConv = patch.targetConversationId !== undefined
   const hasAutomated = patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
+  if (patch.workflowPresetId !== undefined || patch.notify !== undefined || patch.passPayload !== undefined) {
+    if (hasConv || hasAutomated || patch.replyToConversationId !== undefined) {
+      throw new HelmxError('validation_error', 'Workflow and conversation targets are mutually exclusive', 400)
+    }
+    if (patch.workflowPresetId !== undefined && !patch.workflowPresetId.trim()) throw new HelmxError('validation_error', 'Empty workflowPresetId', 400)
+    return
+  }
   if (patch.replyToConversationId !== undefined && (!hasConv || !isPosInt(patch.replyToConversationId) || patch.replyToConversationId === patch.targetConversationId)) {
     throw new HelmxError('validation_error', 'Specify both a target conversation and a distinct reply address', 400, { field: 'replyToConversationId' })
   }
@@ -155,6 +172,21 @@ export function mergeTriggerTargetPatch(existing: TriggerTargetState, patch: Tri
 }
 
 function resolveTriggerTarget(existing: TriggerTargetState, patch: TriggerTargetPatch): TriggerTargetState {
+  if (patch.workflowPresetId !== undefined || patch.notify !== undefined || patch.passPayload !== undefined) {
+    const workflowPresetId = patch.workflowPresetId ?? existing.workflowPresetId
+    if (!workflowPresetId) throw new HelmxError('validation_error', 'Specify workflowPresetId to configure workflow delivery', 400)
+    const same = workflowPresetId === existing.workflowPresetId
+    if (patch.workflowPresetId === undefined && patch.passPayload !== undefined && patch.passPayload !== !!existing.passPayload) {
+      throw new HelmxError('validation_error', 'Resubmit workflowPresetId to change passPayload', 400)
+    }
+    const passPayload = patch.passPayload ?? (same && existing.passPayload)
+    return {
+      workflowPresetId,
+      notify: patch.notify ?? (same ? existing.notify : undefined) ?? 'auto',
+      ...(passPayload ? { passPayload } : {}),
+      ...(patch.workflowPresetId === undefined ? pickDefinedFields(existing, 'workflowFingerprint') : {}),
+    }
+  }
   if (patch.targetConversationId !== undefined) return { targetConversationId: patch.targetConversationId, ...pickDefinedFields(patch, 'replyToConversationId') }
   const previousMode = existing.mode ?? 'isolated'
   const mode = patch.mode ?? previousMode
@@ -177,6 +209,16 @@ export function assertStoredTriggerTarget(
   fail: (detail: string) => never,
 ): void {
   if ('targetProfileId' in raw) fail('uses removed targetProfileId field (use mode + profileId)')
+  if (raw.workflowPresetId !== undefined) {
+    if (typeof raw.workflowPresetId !== 'string' || !raw.workflowPresetId.trim() || raw.workflowPresetId.length > 64 ||
+        typeof raw.workflowFingerprint !== 'string' || !raw.workflowFingerprint || !NOTIFY_OPTIONS.some(n => raw.notify === n) ||
+        (raw.passPayload !== undefined && typeof raw.passPayload !== 'boolean')) fail('has an invalid workflow binding')
+    if (['mode', 'profileId', 'keepLast', 'dedicatedConversationId', 'targetConversationId', 'replyToConversationId'].some(k => raw[k] !== undefined)) {
+      fail('cannot combine workflow and conversation targets')
+    }
+    return
+  }
+  if (raw.notify !== undefined || raw.workflowFingerprint !== undefined || raw.passPayload !== undefined) fail('workflow settings require a preset')
   const hasConv = raw.targetConversationId !== undefined
   if (raw.replyToConversationId !== undefined && (!hasConv || !isPosInt(raw.replyToConversationId) || raw.replyToConversationId === raw.targetConversationId))
     fail('has an invalid replyToConversationId')
@@ -208,6 +250,7 @@ export interface WebhookMeta extends TriggerTargetState {
   id: string
   rev: string
   hasSecret: boolean
+  lastError?: string
   description?: string
   createdAt: number
 }
@@ -226,6 +269,7 @@ function assertWebhookMeta(raw: unknown): void {
   if (raw.description !== undefined && (typeof raw.description !== 'string' || raw.description.length > MAX_DESCRIPTION)) {
     throw docCorrupt(`entry ${id} description is not a string or exceeds ${MAX_DESCRIPTION} chars`)
   }
+  if (raw.lastError !== undefined && typeof raw.lastError !== 'string') throw docCorrupt(`entry ${id} has an invalid lastError`)
   assertStoredTriggerTarget(raw, (detail) => { throw docCorrupt(`entry ${id} ${detail}`) })
   if (!isFiniteTime(raw.createdAt)) throw docCorrupt(`entry ${id} createdAt is invalid`)
   if ('secret' in raw) throw docCorrupt(`entry ${id} contains a secret field (the doc stores metadata only; secrets live in credentials.json)`)
@@ -249,6 +293,7 @@ export const webhookPublicMeta = (meta: WebhookMeta): WebhookMeta => ({
   hasSecret: meta.hasSecret,
   ...(meta.description !== undefined ? { description: meta.description } : {}),
   ...pickTriggerTarget(meta),
+  ...pickDefinedFields(meta, 'lastError'),
   createdAt: meta.createdAt,
 })
 
