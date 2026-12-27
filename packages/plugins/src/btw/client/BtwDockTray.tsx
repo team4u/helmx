@@ -29,9 +29,11 @@ function useBtwAction(verb: BtwActionVerb) {
   })
 }
 
-function useBtwCommand(conversationId: number, resumeId?: number) {
+function useBtwCommand(conversationId: number, resumeId?: number, replacing = false) {
   const ctx = usePluginContext()
-  const ask = useBtwAction('ask')
+  const zh = usePluginLocale() === 'zh-CN'
+  const active = useRef(false)
+  useEffect(() => { active.current = true; return () => { active.current = false } }, [conversationId])
   useComposerCommand(BTW_COMMAND_ID, meta => {
     const args = meta?.args?.trim()
     if (!args) {
@@ -39,13 +41,14 @@ function useBtwCommand(conversationId: number, resumeId?: number) {
       ctx.openConversationInSplit(resumeId)
       return
     }
-    if (ask.pending) return
-    void ask.run(BTW_ACTION_ASK, { ...parseBtwSlashArgs(args), conversationId, keepOpen: true, wait: false }, {
-      conversationId,
-      onSuccess: result => {
-        const nextId = extractBtwConversationId(result)
-        if (nextId !== undefined) ctx.openConversationInSplit(nextId)
-      },
+    // Only an explicit slash command interprets a leading @profile as a role change.
+    const { profileId, ...context } = meta?.draft ?? {}
+    const query = meta?.source === 'menu' ? { question: args, profileId } : parseBtwSlashArgs(args)
+    return ctx.callAction(BTW_ACTION_ASK, { ...context, ...query, conversationId, keepOpen: true, wait: false }, { conversationId }).then(result => {
+      const nextId = extractBtwConversationId(result)
+      if (!nextId || nextId === conversationId) throw new Error(zh ? '未收到临时会话编号。' : 'Missing side conversation ID.')
+      // Replacing a temporary conversation deletes this very pane before the response can arrive.
+      if (active.current || replacing) ctx.openConversationInSplit(nextId)
     })
   })
 }
@@ -137,7 +140,7 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
   const canJoin = pointer !== null && summary && summary.status !== 'working' && summary.status !== 'blocked' &&
     summary.completionSeq > (interruption || summary.status === 'error' ? 1 : 0)
 
-  useBtwCommand(conversationId)
+  useBtwCommand(conversationId, undefined, true)
   const keepCtl = useBtwAction('keep')
   const dismissCtl = useBtwAction('dismiss')
   const busy = keepCtl.pending || dismissCtl.pending

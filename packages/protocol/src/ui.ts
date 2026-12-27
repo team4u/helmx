@@ -188,6 +188,7 @@ export interface WorkbenchPanelSpec extends UiSpecBase, SurfaceFields<'workbench
 /**
  * create offers a global screen command in the mobile New sheet. requiresClient forbids
  * actionId fallback when the client handler is missing, loading or broken.
+ * composerDraft opts a client command into the + menu and consumes a submitted draft on success.
  */
 export interface CommandSpec extends UiSpecBase, SurfaceFields<'commandPalette'> {
   title: LocalizedText
@@ -445,6 +446,9 @@ export interface ConversationThreadsSlotProps {
 }
 
 export interface ConversationSelectionSlotProps {
+  surface: 'selection' | 'draft'
+  /** Source-only draft options that cannot follow a selection into another conversation. */
+  retained?: { attachments: boolean; references: boolean; model: boolean }
   /** Frozen selections from the action or the current draft, separate from the editable body. */
   quotes: readonly ContextReference[]
   conversationId: number

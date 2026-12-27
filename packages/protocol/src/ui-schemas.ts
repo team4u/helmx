@@ -164,6 +164,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     screenIds: s.optional(s.array(field.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), { minItems: 1 })),
     create: s.optional(s.literal(true)),
     requiresClient: s.optional(s.literal(true)),
+    composerDraft: s.optional(s.literal(true)),
   }),
   'settings.panel': openObject({ keywords: s.optional(Keywords) }),
   'plugin.slot': openObject({ target: s.string({ minLength: 1, maxLength: 512 }), trackingDoc: s.optional(CompleterDocName) }),

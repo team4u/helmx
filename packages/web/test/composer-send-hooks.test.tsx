@@ -701,3 +701,53 @@ test.each([true, false])('a targeted prefill isolates the saved draft, current a
   assert.equal(getRecoverableDraft(1)?.attachments[0]?.artifactId, 'new')
   assert.equal(getRecoverableDraft(1)?.text, typing ? 'new message' : '')
 })
+
+test('an explicit draft command owns its model overrides and cannot fall through to a main send on unload', async () => {
+  const api = stubApi()
+  const commandRegistry = createComposerCommandRegistry()
+  const command = { ...pingCommand, spec: { ...pingCommand.spec, acceptsArgs: true, argField: 'question', requiresClient: true, composerDraft: true } } as const
+  const h = await mount({ commandRegistry, slashPluginCommands: [command] })
+  const handle = vi.fn(async () => {})
+  const remove = commandRegistry.register(command.pluginId, 'ping', handle)
+  for (const modelScope of ['session', 'nextTurn'] as const) {
+    act(() => {
+      h.api().setDraftState('/ping Question')
+      h.api().setModelOverride({ model: 'test/other', thinkingLevel: 'high', modelScope })
+    })
+    await actSend(h)
+    assert.ok(handle.mock.calls.length > 0)
+    assert.deepEqual(handle.mock.calls.at(-1), [{ args: 'Question', source: 'slash', draft: {
+      expectedScope: null, profileId: conv(1).profileId, ...(modelScope === 'session' ? { model: 'test/other', thinkingLevel: 'high' }
+        : { nextTurnModel: 'test/other', nextTurnThinkingLevel: 'high' }),
+    } }])
+    assert.equal(h.api().modelOverride, undefined)
+  }
+  remove()
+  act(() => h.api().setDraftState('/ping private'))
+  await actSend(h)
+  assert.equal(h.api().text, '/ping private')
+  await h.rerender({ slashPluginCommands: [] })
+  await actSend(h)
+  assert.equal(h.api().text, '/ping private')
+  await h.rerender({ conversation: conv(2) })
+  await h.rerender({ conversation: conv(1) })
+  act(() => h.api().restoreSavedSessionDraft())
+  await actSend(h)
+  assert.equal(h.api().text, '/ping private')
+  assert.deepEqual([api.submits, api.actions], [[], []])
+})
+
+test('draft command settles only submitted content when references change in flight', async () => {
+  const commandRegistry = createComposerCommandRegistry()
+  const cmd = { ...pingCommand, spec: { ...pingCommand.spec, acceptsArgs: true, composerDraft: true } } as const
+  const h = await mount({ commandRegistry, slashPluginCommands: [cmd] })
+  const gate = deferred<void>()
+  commandRegistry.register(cmd.pluginId, 'ping', () => gate.promise)
+  const ref = { id: 'one', label: 'File', provider: 'test:files' }
+  const next = { ...ref, id: 'two' }
+  act(() => { h.api().setDraftState('Question'); h.api().stageReference(ref) })
+  act(() => h.api().runDraftCommand(cmd))
+  act(() => h.api().stageReference(next))
+  await act(async () => { gate.resolve() })
+  assert.deepEqual([h.api().text, h.api().references], ['', [next]])
+})

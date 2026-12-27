@@ -520,6 +520,10 @@ function PanelBody(): ReactNode {
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface, onFeedback? }`)。挂载在产物与工作区文件预览工具栏，仅放 `sm (28px)` 动作按钮。弹窗提供 `onFeedback(message, tone, body?)`，调用它可就地显示操作结果或错误。内联预览可使用 `ctx.notify` |
 | `REFERENCE_PREVIEW_SLOT` | `builtin:preview/reference` | `optional` | `ReferencePreviewSlotProps` (`{ reference, onClose, onOpenInWorkbench? }`)。由引用的 `provider` 挂载内容，宿主管理弹窗。用 `onClose(navigate?)` 交接导航和焦点。回调 `onOpenInWorkbench` 可用时，调用它关闭预览并打开 `reference.target`。 |
 
+输入框「＋」只放常用操作。`ctx.ui.command` 声明 `slash` 即可通过「全部命令」搜索，普通命令不会自动出现在「＋」。需要单独显示开关时使用 `COMPOSER_MENU_SLOT`。需要弹窗编辑已有正文或划词内容时，使用 `CONVERSATION_SELECTION_SLOT` 并按 `surface` 区分 `draft` 与 `selection`。会话管理动作使用 `CONVERSATION_HEADER_SLOT` 的 `registerMenuItems`。
+
+需要在「＋」直接提交当前问题的命令可声明 `composerDraft: true`，同时声明 `requiresClient: true`、`slash`、`acceptsArgs: true` 和 `argField`。通过 `useComposerCommand` 处理，返回真实请求的 Promise。`meta.args` 是正文或显式命令的参数。`meta.draft` 提供角色、原始归属、附件 ID、引用和模型参数。只有显式输入命令时才解释参数中的角色语法。处理器应在请求被接受后才完成，失败时抛错。宿主在等待期间阻止重复提交，成功后清理已提交内容。空参数仍按恢复或预填规则处理。
+
 同一技能中心的三个挂点共享 `scope` 对象，主屏、分屏和不同节点各自隔离。插件在目录挂点用 `scope.target` 发起一次批量查询，`revision` 变化时刷新。切换筛选条件或打开详情复用本次结果。插件停用时，挂点卸载并撤销文件分组。
 
 ### `settingsPanel` 只放真正的设置，不重复导航

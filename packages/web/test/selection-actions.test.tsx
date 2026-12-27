@@ -1,20 +1,21 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { act, type ComponentType } from 'react'
+import { act, type ComponentProps, type ComponentType } from 'react'
 import { afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { selectionReference } from '@helmx/protocol/browser'
-import { MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
 import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import {
   getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/agent-standby/standby-drafts.js'
+import { useConversationMenuItems } from '../src/ui/use-conversation-menu-items.js'
 import { Composer } from '../src/conversation/Composer.js'
 import { ConversationSelection, ConversationSelectionBar } from '../src/conversation/ConversationSelection.js'
 import { TimelineFixture } from './helpers/timeline-fixture.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { createViewport } from './helpers/shell-viewport.js'
 import { deferred, makeAssistantEntry, makeConversation, makePlugin, makeUserEntry } from './helpers/fixtures.js'
@@ -25,8 +26,10 @@ const collaboration = 'builtin:collaboration'
 const team = 'test:team'
 const alpha = { pluginId: team, id: 'a' }
 const btw = 'builtin:btw'
+let Dock: ComponentType<Record<string, unknown>>
 const clients = new Map<string, ComponentType<Record<string, unknown>>>()
 beforeAll(async () => {
+  Dock = (await importBuiltinClientModule(btw)).BtwDockTray as ComponentType
   clients.set(collaboration, (await importBuiltinClientModule(collaboration, 'selection.tsx')).SelectionActions as ComponentType)
   clients.set(btw, (await importBuiltinClientModule(btw, 'selection.tsx')).BtwSelectionActions as ComponentType)
 })
@@ -39,13 +42,24 @@ const textarea = () => mustQuery<HTMLTextAreaElement>(dialog(), 'textarea')
 const close = () => actClick(mustQuery(dialog(), '[aria-label="关闭"],[aria-label="Close"]'))
 const click = (label: string) => actClick(buttonByText(document.body, label))
 
+function DraftMenu(props: ComponentProps<typeof ConversationSelection>) {
+  const { registerMenuItems, menuGroups } = useConversationMenuItems()
+  return <>
+    <ConversationSelection {...props} registerMenuItems={registerMenuItems} />
+    {!!menuGroups.length && <DropdownMenu><DropdownMenuTrigger className="composer-plus-trigger">+</DropdownMenuTrigger>
+      <DropdownMenuContent portalled>{menuGroups.flat().map(item => <DropdownMenuItem key={item.id} onSelect={item.onSelect}>{item.label}</DropdownMenuItem>)}</DropdownMenuContent>
+    </DropdownMenu>}
+  </>
+}
+
 function fixture(canCompare = true) {
   const state = { fail: false, delay: undefined as Promise<void> | undefined, wrongEntry: false }
   const h = createBuiltinHostHarness({ pluginId: collaboration, conversationId: 1, locale: 'zh-CN', conversations: [conversation],
     profiles: [{ id: 'author', name: 'Author' }],
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }], modelDefaults: { defaultModel: 'test/model' },
     plugins: [collaboration, btw, team].map(id => makePlugin({ id, enabled: true })),
-    uiContributions: [{ pluginId: team, surface: 'sidebar.item', spec: {
+    uiContributions: [{ pluginId: btw, surface: 'commandPalette', spec: { id: 'btw', title: '临时问', slash: 'btw',
+      acceptsArgs: true, requiresClient: true, composerDraft: true, argField: 'question', actionId: 'ask', scope: {} } }, { pluginId: team, surface: 'sidebar.item', spec: {
       id: 'teams', label: 'Teams', target: 'screen:test:team/teams',
       conversationGroups: { doc: 'directory', label: 'Team', groupParam: 'team' },
     } }],
@@ -63,11 +77,11 @@ function fixture(canCompare = true) {
   h.port.workbenchNavigation = () => ({ getSnapshot: () => navigation, subscribe: () => () => {} })
   h.port.openAgentStandby = () => assert.fail('The source page must stay open')
   h.port.slots = {
-    collectItems: target => target !== 'builtin:conversation/selection' ? [] : h.port.getPluginsSnapshot().plugins.filter(p => clients.has(p.id)).map(({ id }) => ({
+    collectItems: target => target === 'builtin:composer/dock' ? [{ pluginId: btw, contributionId: 'dock', spec: { id: 'dock', target, client: { module: 'index.tsx', export: 'BtwDockTray' } } }] : target !== 'builtin:conversation/selection' ? [] : h.port.getPluginsSnapshot().plugins.filter(p => clients.has(p.id)).map(({ id }) => ({
       pluginId: id, contributionId: 'selection', spec: { id: 'selection', target, client: { module: 'selection.tsx', export: 'SelectionActions' } },
     })),
-    renderItem: ({ pluginId }, { slotProps, conversationId }) => {
-      const Component = clients.get(pluginId)!
+    renderItem: ({ pluginId, contributionId }, { slotProps, conversationId }) => {
+      const Component = contributionId === 'dock' ? Dock : clients.get(pluginId)!
       return <PluginClientContext.Provider value={createPluginClientContext(h.port, pluginId, conversationId)}><Component {...slotProps} /></PluginClientContext.Provider>
     },
   }
@@ -162,7 +176,7 @@ test('preview retains Ask AI, opens native BTW, and removes disabled actions and
     assert.ok(!document.querySelector('[role="dialog"]'))
     assert.ok(!container.querySelector('[data-selection-action]'))
     assert.ok(buttonByText(container, '问 AI'))
-    await rerender(<ConversationSelection conversationId={1} isSplit={false} text="Draft" />)
+    await rerender(<DraftMenu conversationId={1} isSplit={false} text="Draft" />)
     assert.ok(!container.querySelector('button'))
   })
 })
@@ -172,9 +186,9 @@ test('mobile discussion keeps existing drafts, omits entry for composer text and
   t.onTestFinished(viewport.restore)
   viewport.set(320)
   const h = fixture()
-  const draft = (id: number) => <ConversationSelection conversationId={id} isSplit={false} text="Plan" />
+  const draft = (id: number) => <DraftMenu conversationId={id} isSplit={false} text="Plan" />
   await h.withMount(draft(1), async ({ container, rerender }) => {
-    const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+    const open = () => openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     await open()
     assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
     assert.equal(textarea().value, 'Plan')
@@ -195,14 +209,11 @@ const actions = [['单独讨论', null], ['临时问', '提问']] as const
 test('draft actions keep the original composer membership even when opened after a move', async () => {
   const h = fixture()
   h.move('b')
-  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text="Alpha draft" draftGroups={[alpha]} />, async ({ container }) => {
-    for (const [label, submit] of actions) {
-      await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), label)
-      assert.match(dialog().textContent!, /归属.*Alpha.*Beta/)
-      if (submit === '提问') assert.ok(textarea().closest('[inert]'))
-      else assert.ok(!dialog().querySelector('textarea'))
-      await close()
-    }
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="Alpha draft" draftGroups={[alpha]} />, async ({ container }) => {
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
+    assert.match(dialog().textContent!, /归属.*Alpha.*Beta/)
+    assert.ok(!dialog().querySelector('textarea'))
+    await close()
     assert.deepEqual(h.logs.actions, [])
   })
 })
@@ -236,8 +247,8 @@ test('a discussion response cannot navigate after an independent source joins a 
   const h = fixture()
   const gate = deferred<void>()
   h.state.delay = gate.promise
-  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text="Plan" draftGroups={[]} />, async ({ container }) => {
-    await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="Plan" draftGroups={[]} />, async ({ container }) => {
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     h.move('a')
     await act(async () => { gate.resolve() })
     assert.match(dialog().textContent!, /归属.*Alpha/)
@@ -297,7 +308,7 @@ test('a suspended discussion survives switching the source composer to a slash c
   </MobilePreviewProvider>, async ({ container }) => {
     const source = mustQuery<HTMLTextAreaElement>(container, 'textarea.composer-textarea')
     await actType(source, 'Plan')
-    await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     await actType(textarea(), 'Independent edits')
     await actClick(mustQuery(dialog(), '[aria-label="挂起预览"],[aria-label="Suspend preview"]'))
     await actType(source, '/new')
@@ -313,18 +324,17 @@ test('a discussion keeps an independent source when another selection opens and 
   viewport.set(420)
   const h = fixture()
   const draft = (text: string) => <MobilePreviewProvider>
-    <ConversationSelection conversationId={1} isSplit={false} text={text} />
+    <DraftMenu conversationId={1} isSplit={false} text={text} />
     <MobilePreviewBar />
   </MobilePreviewProvider>
   await h.withMount(draft('First'), async ({ container, rerender }) => {
-    const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+    const open = () => openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     await open()
     await actType(textarea(), 'Edited')
     await actClick(mustQuery(dialog(), '[aria-label="挂起预览"],[aria-label="Suspend preview"]'))
     await rerender(draft('Second'))
     await open()
     await rerender(draft(''))
-    assert.ok(!container.querySelector('[aria-label="草稿操作"]'))
     assert.deepEqual(standbyDirtyDraftKeys().map(key => getStandbyDraft(key).text).sort(), ['Edited', 'Second'])
     const second = [...document.querySelectorAll<HTMLTextAreaElement>('[role="dialog"] textarea')].find(input => input.value === 'Second')
     assert.ok(second)
@@ -342,8 +352,8 @@ test('unmount during creation lets the first send finish without navigating or l
   const h = fixture()
   const gate = deferred<void>()
   standbyState.createGate = gate
-  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text="Opening" />, async ({ container, rerender }) => {
-    await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="Opening" />, async ({ container, rerender }) => {
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     await actClick(mustQuery(dialog(), '.btn-send'))
     assert.equal(standbyState.createCalls.length, 1)
     await rerender(<div />)
@@ -360,11 +370,11 @@ test('only the discussion composer accepts files dropped inside its portal', asy
   function OuterComposer() {
     const files = useComposerAttachments({ onFiles: incoming => source.push(...incoming) })
     return <div onDrop={files.onDrop} onDragEnter={files.onDragEnter} data-dragging={files.dragging}>
-      <ConversationSelection conversationId={1} isSplit={false} text="Opening" />
+      <DraftMenu conversationId={1} isSplit={false} text="Opening" />
     </div>
   }
   await h.withMount(<OuterComposer />, async ({ container }) => {
-    await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     const file = new File(['hello'], 'discussion.txt')
     for (const type of ['dragenter', 'drop']) {
       const event = new Event(type, { bubbles: true, cancelable: true })
@@ -438,8 +448,8 @@ test('draft actions preserve successive edits across projects and prefill only t
   const drafts: unknown[] = []
   const navigate = h.port.openTarget
   h.port.openTarget = (target, options) => { drafts.push(options?.draft); navigate(target, options) }
-  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text={input} draftGroups={[]} />, async ({ container }) => {
-    const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text={input} draftGroups={[]} />, async ({ container }) => {
+    const open = () => openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     await open()
     assert.equal(textarea().value, input)
     await actType(textarea(), 'Edited once')
@@ -569,15 +579,13 @@ test('a removed selection stays removed across destination changes and is absent
 test('draft actions keep the question and file excerpt separate, with independent removals', async () => {
   const h = fixture()
   const ref = selectionReference('  /clear @reader  ', { provider: 'core:workspace', id: 'src/a.ts#L1', label: 'a.ts:1' }, 1)
-  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text="My question" references={[ref]} />, async ({ container }) => {
-    for (const action of ['临时问', '单独讨论']) {
-      await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), action)
-      assert.equal(textarea().value, 'My question')
-      assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, ref.quote!.text)
-      await actClick(mustQuery(dialog(), '[aria-label="移除原文引用"]'))
-      assert.ok(!dialog().querySelector('.selection-quote'))
-      await close()
-    }
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="My question" references={[ref]} />, async ({ container }) => {
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
+    assert.equal(textarea().value, 'My question')
+    assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, ref.quote!.text)
+    await actClick(mustQuery(dialog(), '[aria-label="移除原文引用"]'))
+    assert.ok(!dialog().querySelector('.selection-quote'))
+    await close()
     assert.deepEqual(h.logs.submissions, [])
   })
 })
@@ -589,5 +597,76 @@ test('oversized selections report the limit in the bar without opening a partial
     assert.match(mustQuery(container, '[role="alert"]').textContent!, /24 KiB/)
     assert.ok(!container.querySelector('[data-selection-action]'))
     assert.deepEqual(h.logs.actions, [])
+  })
+})
+
+test('composer asks directly, retries with the same context and treats a plain @prefix literally', async () => {
+  const h = fixture()
+  const refs = [reference, selectionReference('Quoted', { id: 'one', label: 'Original' })]
+  const text = '@reader please explain'
+  const attachments = [{ id: 'doc1', name: 'sample', size: 1, mimeType: 'text/plain' }]
+  await h.withMount(<Composer conversation={conversation} prefill={{ tick: 1, text, references: refs, attachments }} />, async ({ container }) => {
+    const source = mustQuery<HTMLTextAreaElement>(container, '.composer-textarea')
+    const ask = () => openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), /临时问/)
+    h.state.fail = true
+    await ask()
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.equal(source.value, text)
+    assert.match(h.store.getNotices().at(-1)?.body ?? '', /offline/)
+    h.state.fail = false
+    const gate = deferred<void>()
+    h.state.delay = gate.promise
+    await ask()
+    await actKey(source, 'Enter')
+    await actType(source, 'A new draft')
+    await act(async () => { gate.resolve() })
+    assert.deepEqual(h.logs.actions.map(a => a.input), Array(2).fill({
+      expectedScope: null, profileId: 'author', question: text, conversationId: 1, references: refs, attachments: ['doc1'], keepOpen: true, wait: false,
+    }))
+    assert.equal(source.value, 'A new draft')
+    assert.ok(!container.querySelector('.composer-attachments'))
+    await actType(source, '')
+    await ask()
+    assert.equal(source.value, '/btw ')
+    assert.equal(h.logs.actions.length, 2)
+    await actType(source, '/btw @reader explain')
+    await actKey(source, 'Enter')
+    assert.equal(h.logs.actions[2]?.input.profileId, 'reader')
+    assert.equal(h.logs.actions[2]?.input.question, 'explain')
+    assert.deepEqual(h.logs.splitScreens, ['conversation:53', 'conversation:53'])
+    assert.equal(source.value, '')
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('commands search and pins never replace a path or append a private command to prose', async () => {
+  const h = fixture()
+  await h.withMount(<Composer conversation={conversation} prefill={null} />, async ({ container }) => {
+    const source = mustQuery<HTMLTextAreaElement>(container, '.composer-textarea')
+    await actType(source, '/etc')
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), /全部命令/)
+    const input = mustQuery<HTMLInputElement>(document.body, '.composer-popover input')
+    await actType(input, 'btw')
+    await actClick(mustQuery(document.body, '.composer-command-pin-btn'))
+    await actKey(input, 'Enter')
+    assert.equal(source.value, '/etc')
+    const pin = mustQuery(container, '.composer-pinned-trigger')
+    await actType(source, 'draft')
+    await actClick(pin)
+    assert.equal(source.value, 'draft')
+    await actType(source, '')
+    await actClick(pin)
+    assert.equal(source.value, '/btw ')
+    assert.deepEqual(h.logs.actions, [])
+  })
+})
+
+test('an empty composer captures the current project when starting a discussion', async () => {
+  const h = fixture()
+  await h.withMount(<Composer conversation={conversation} prefill={null} />, async ({ container }) => {
+    h.move('a')
+    await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
+    assert.equal(textarea().value, '')
+    assert.deepEqual(h.logs.actions[0]?.input.expectedScope, alpha)
   })
 })

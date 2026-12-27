@@ -45,7 +45,7 @@ import {
 import {
   composerGroupLabels, readComposerGroups, sameComposerGroups,
 } from './composer-groups.js'
-import { mergeContextReferences, quoteMergeIssue } from './context-references.js'
+import { contextReferenceKey, mergeContextReferences, quoteMergeIssue } from './context-references.js'
 import { useComposerPrompts, useComposerTemplateControls } from './composer-shell-props.js'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
@@ -150,7 +150,7 @@ const busy = (state: EditorState) => !!state.sending || state.command !== null |
 // editor, even when the user switches back to the same conversation before it settles.
 function createEditor(
   id: number, host: ReturnType<typeof useHelmxExternalStore>, sink: ComposerSendInput['dirtySink'],
-  epoch: number, independent: () => boolean,
+  epoch: number, independent: () => boolean, commands: () => readonly QualifiedCommand[],
 ) {
   const store = createStore<EditorState>(() => ({
     draft: EMPTY_DRAFT, savedSessionDraft: null, sending: false, uploadTasks: [], command: null, envBlocker: ENV_BLOCKER_CLEAR,
@@ -179,6 +179,13 @@ function createEditor(
     patch(change: Partial<ComposerDraft>, mode: 'merge' | 'edit' | 'replace' = 'merge') {
       const current = read()
       const draft = mode === 'replace' ? { ...EMPTY_DRAFT, ...change } : patchComposerContent(current.draft, change)
+      // Bind the draft to its original handler even across plugin unloads and page reloads.
+      const token = /^\s*(\/\S+)/.exec(draft.text)?.[1]
+      if (draft.commandOwner && token !== `/${draft.commandOwner.slash}`) draft.commandOwner = undefined
+      if (!draft.commandOwner && draft.editingEntryId === null && token) {
+        const command = commands().find(({ spec }) => spec.composerDraft && token === `/${spec.slash}`)
+        if (command) draft.commandOwner = { slash: token.slice(1), pluginId: command.pluginId, id: command.spec.id }
+      }
       // A personal conversation may join a project while this draft is still open.
       if (!hasDraft(draft) && !uploadsInFlight(current)) {
         draft.groups = undefined
@@ -216,8 +223,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   const account = getAuthTokenEpoch()
   const independent = useStableCallback(() => input.independent === true)
-  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account, independent),
-    [conversationId, externalStore, dirtySink, account, independent])
+  const commands = useStableCallback(() => slashPluginCommands)
+  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account, independent, commands),
+    [conversationId, externalStore, dirtySink, account, independent, commands])
   const validAssistant = () => externalStore && canUseAssistant(externalStore.zustand.getState(), conversationId, conversation)
   const { read, update, patch: patchDraft, replace: replaceFullDraft, isBusy } = editor
   const state = useStore(editor.store)
@@ -544,6 +552,53 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }, [editor, uploadFiles])
 
   // ---- Slash & Plugin Commands ----
+  const submitCommandDraft = async (cmd: QualifiedCommand, args: string, source: 'menu' | 'slash', strict: boolean) => {
+    const before = read().draft
+    const revision = textRevision(before)
+    const sentRefs = new Set(before.references.map(contextReferenceKey))
+    const current = readComposerGroups(externalStore, conversationId).groups
+    const original = before.groups ?? current
+    const { model, thinkingLevel, modelScope, attachments, references } = composerInput(before, before.attachments, before.modelOverride)
+    const title = t('composer.command.failed', { command: `/${cmd.spec.slash}` })
+    update({ command: cmd })
+    try {
+      if (read().uploadTasks.length) throw new Error(t('composer.command.checkUploads'))
+      if (read().envBlocker.blocked) throw new Error(t('composer.env.saveOrCancelFirst'))
+      if (original.length > 1 || !sameComposerGroups(original, current)) throw new Error(t('composer.command.checkGroup'))
+      if ((input.independent || before.independent) && !validAssistant()) throw new Error(t('shell.assistant.unavailable'))
+      const invoked = commandRegistry?.invoke(cmd.pluginId, cmd.spec.id, {
+        args, source, draft: {
+          expectedScope: original[0] ?? null, profileId: conversation.profileId,
+          ...(attachments && { attachments }), ...(references && { references }),
+          ...(model && (modelScope === 'session' ? { model } : { nextTurnModel: model })),
+          ...(thinkingLevel && (modelScope === 'session' ? { thinkingLevel } : { nextTurnThinkingLevel: thinkingLevel })),
+        },
+      })
+      if (!invoked?.handled) throw new Error(t('composer.command.clientUnavailableHint'))
+      await invoked.result
+      if (editor.stale()) return
+      const live = read().draft
+      const settled = patchDraft({
+        ...(textRevision(live) === revision && { text: '', templateSession: undefined }),
+        ...(live.modelOverride === before.modelOverride && { modelOverride: undefined }),
+        attachments: live.attachments.filter(file => !before.attachments.includes(file)),
+        references: live.references.filter(ref => !sentRefs.has(contextReferenceKey(ref))),
+      })
+      if (!editor.mounted && !hasDraft(settled) && !read().savedSessionDraft) {
+        const saved = draftPersistence.readSavedDraft(sessionScopeKey)
+        if (saved && sameDraftVersion(versionOf(before), draftVersionOf(saved.text, null, saved.attachments ?? [], saved.references, saved.modelOverride))) {
+          draftPersistence.clearSavedDraft(sessionScopeKey)
+        }
+      }
+    } catch (error) {
+      if (!editor.stale() && (!editor.mounted || !sameDraftVersion(versionOf(before), versionOf(read().draft)))) {
+        setRecoverableDraft({ ...before, conversationId, kind: 'draft' })
+      }
+      notifyError(title, error)
+      if (strict) throw error
+    } finally { update({ command: null }) }
+  }
+
   const executeCommand = async (
     command: ComposerCommand,
     mode: 'token' | 'clear' | 'none', strict: boolean, invokeMeta?: ComposerCommandInvokeMeta,
@@ -562,6 +617,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return
     }
 
+    if (command.kind === 'plugin' && command.cmd.spec.composerDraft && command.args) {
+      return submitCommandDraft(command.cmd, command.args, invokeMeta?.source === 'menu' ? 'menu' : 'slash', strict)
+    }
     const generation = ++editor.generation
     const isCurrentGeneration = () => generation === editor.generation
     const edit = commandEdit(mode, textareaRef, () => read().draft,
@@ -598,6 +656,18 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }
 
   const menuCommands = useCommandMenu((cmd, mode, meta) => void executeCommand({ kind: 'plugin', cmd }, mode, false, meta))
+
+  const runDraftCommand = useStableCallback((cmd: QualifiedCommand) => {
+    const live = read().draft
+    if (isBusy() || editor.stale() || live.editingEntryId !== null || live.templateSession || !slashPluginCommands.includes(cmd)) return
+    const payload = live.text.trim()
+    const existing = resolveComposerCommand(payload, slashPluginCommands)
+    if (existing) {
+      if (existing.kind === 'plugin' && existing.cmd === cmd) void send()
+      return
+    }
+    void executeCommand({ kind: 'plugin', cmd, args: payload }, 'none', false, { source: 'menu' })
+  })
 
   // ---- Send & Withdraw ----
   const withdrawQueuedInput = useStableCallback(async (queued: QueuedConversationInput) => {
@@ -638,6 +708,13 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return reject(title)
     }
     const command = !direct && entryId === null && resolveComposerCommand(message.text, slashPluginCommands)
+    const owner = before.commandOwner
+    if (owner && (!command || command.kind !== 'plugin' || !command.cmd.spec.composerDraft ||
+        command.cmd.pluginId !== owner.pluginId || command.cmd.spec.id !== owner.id)) {
+      const title = t('composer.command.clientUnavailable', { command: `/${owner.slash}` })
+      pushNotice({ type: 'notification', level: 'error', title, target })
+      return reject(title)
+    }
     if (command) return executeCommand(command, 'clear', strict)
     const modelBlocked = modelSendBlockerKey(modelOverride, hasQueuedInputs(), working, pendingAsk)
     if (modelBlocked) {
@@ -738,7 +815,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     exitTemplateToPlainText, clearTemplateSession, cancelEdit, uploadFiles,
     retryUpload, dismissUpload, stageAttachment, removeAttachment,
     applyHistoryEdit, withdrawQueuedInput, send, sendExplicit,
-    ...menuCommands, handleEnvBlocker, notifyError,
+    ...menuCommands, runDraftCommand, handleEnvBlocker, notifyError,
   }
 }
 

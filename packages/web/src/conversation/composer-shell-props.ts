@@ -7,13 +7,12 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type * as React from 'react'
 import {
   updateTemplateSessionValue, type TemplateSessionState,
-  COMPOSER_MENU_SLOT,
   type ContextReference,
   type Profile,
 } from '@helmx/protocol/browser'
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { buildSlashMenuItems, findComposerShortcutCommand, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
+import { buildSlashMenuItems, findComposerShortcutCommand, insertAtCaret, SKILL_SLASH_PREFIX, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversations,
@@ -195,7 +194,6 @@ export interface ComposerShellWiringInput extends Omit<UseComposerPopoversInput,
   references: ReadonlyArray<ContextReference>
   removeReference: (ref: ContextReference) => void
   referencesDisabled?: boolean
-  commandsDisabled?: boolean
   /** Disables the `+` "Prompt templates" entry while a send is in flight (the resolvers still guard direct `/` picks). */
   startersDisabled?: boolean
   renderMenuSlot: (closeMenu: () => void) => React.ReactNode
@@ -214,7 +212,7 @@ export interface ComposerShellWiringResult {
 
 export function useComposerShellWiring(input: ComposerShellWiringInput): ComposerShellWiringResult {
   const externalStore = useHelmxExternalStore()
-  const { openTarget } = useStoreActions()
+  const { openTarget, pushNotice } = useStoreActions()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
   const skills = useSkills()
@@ -223,11 +221,6 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const { locale, t } = useWebLocale()
   const panel: 'primary' | 'split' = input.isSplit ? 'split' : 'primary'
   const { textareaRef, locked, removeReference } = input
-
-  const plusMenuCommands = useMemo(() => {
-    const slotIds = new Set(groupedUi.pluginSlots.filter((e) => e.spec.target === COMPOSER_MENU_SLOT).map((e) => e.pluginId))
-    return input.slashPluginCommands.filter((cmd) => !slotIds.has(cmd.pluginId))
-  }, [input.slashPluginCommands, groupedUi.pluginSlots])
 
   const profileStarters = input.profile?.starters?.length ? input.profile.starters : undefined
   // One template source for both `/` and the `+` menu "Prompt templates" picker: role starters merged with global templates.
@@ -262,7 +255,35 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
       }),
     [displayModel, availableSkills, input.slashPluginCommands, input.runPluginCommand, locale, t, input.applySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
   )
-  const completions: UseComposerCompletionsResult = { ...popovers, slashMenuItems: staticSlashMenuItems }
+  const preserveDraft = (command: string) => {
+    pushNotice({ type: 'notification', level: 'info', title: t('composer.command.draftPreserved', { command }) })
+    popovers.closeSlashPopover()
+  }
+  const applySlashPick = useStableCallback((apply: string) => {
+    const text = input.readLiveDraft()
+    const command = apply.trim()
+    const consumesDraft = input.slashPluginCommands.some(({ spec }) => spec.composerDraft && `/${spec.slash}` === command)
+    if (consumesDraft && !/^\s*\/[^\s/]*$/.test(text)) return preserveDraft(command)
+    popovers.applySlashPick(apply)
+  })
+  const completions: UseComposerCompletionsResult = { ...popovers, applySlashPick, slashMenuItems: staticSlashMenuItems }
+  // Menu and pin clicks have no typed token to replace. Never splice a command into prose.
+  const onPickCommand = useStableCallback((item: SlashMenuItem) => {
+    if (item.command) return input.runPluginCommandDirect(item.command)
+    if (item.template) return handlePickStarter(item.template)
+    if (!item.apply) return
+    const text = input.readLiveDraft()
+    if (text.trim() && text.trim() !== '/') {
+      if (!item.apply.startsWith(`/${SKILL_SLASH_PREFIX}`)) return preserveDraft(item.apply.trim())
+      const caret = textareaRef.current?.selectionStart ?? text.length
+      const { next, nextCaret } = insertAtCaret(text, caret, (caret && !/\s/.test(text[caret - 1]!) ? ' ' : '') + item.apply)
+      input.setDraftState(next)
+      focusComposerInputWithCaret(textareaRef, nextCaret)
+      return
+    }
+    input.setDraftState(item.apply)
+    focusComposerInputWithCaret(textareaRef, item.apply.length)
+  })
 
   const drop = useComposerArtifactDrop(input)
   const fileHandlers = useComposerAttachments({
@@ -317,9 +338,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         uploadButtonLabel: t('composer.plusMenu.upload'),
         ...(locked !== undefined ? { uploadDisabled: locked, disabled: locked } : {}),
         renderSlot: input.renderMenuSlot,
-        commands: plusMenuCommands,
-        commandsDisabled: input.commandsDisabled,
-        onRunCommand: input.runPluginCommandDirect,
+        onPickCommand,
         templatesDisabled: input.startersDisabled,
         ...(input.applyStarter !== undefined ? { onApplyStarter: handlePickStarter } : {}),
         onManageTemplates: () =>

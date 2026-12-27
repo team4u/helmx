@@ -285,7 +285,7 @@ describe('composer short-screen fold & env telemetry', () => {
     }
   })
 
-  test('transient overflow readings during fold or width changes never stick: empty and short drafts keep the quiet toolbar, `+` / Shift+E still open the editor, a truly overflowing draft surfaces the button', async () => {
+  test('transient overflow readings during fold or width changes never stick: empty and short drafts keep the quiet toolbar, the keyboard shortcut still opens the editor, a truly overflowing draft surfaces the button', async () => {
     await withPendingComposer({ css: true, entries: [] }, async (host, ta, wrap) => {
       const box = q(host, '.composer-box')!
       // happy-dom has no layout: drive the textarea's reported box explicitly. `transientLeft` models the mid-transition
@@ -326,7 +326,7 @@ describe('composer short-screen fold & env telemetry', () => {
       assert.equal(q(host, '.composer-expand-btn'), null)
 
       // 4. An empty draft is never long by overflow: even a persistent overflowing reading keeps the quiet toolbar,
-      //    while the `+` menu and Shift+E still open the editor.
+      //    while the shortcut still opens the editor.
       overflowing = true
       await actType(ta, '')
       await resize()
@@ -334,7 +334,7 @@ describe('composer short-screen fold & env telemetry', () => {
       await act(async () => window.dispatchEvent(new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })))
       await flushMacrotask(20)
       const menu = document.body.querySelector<HTMLElement>('.composer-plus-menu')
-      assert.ok(menu !== null && menu.querySelector('.composer-plus-menu-expand-item') !== null)
+      assert.ok(menu !== null && menu.querySelector('.composer-plus-menu-slash-item') !== null)
       await actKey(menu, 'Escape'); await flushMacrotask(20)
       assert.equal(q(host, '.composer-expand-btn'), null)
       await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })

@@ -15,6 +15,7 @@ import { parseHelmxInputData } from './timeline-input.js'
 export interface ComposerDraftScope {
   groups?: DraftScope[]
   independent?: true
+  commandOwner?: { slash: string; pluginId: string; id: string }
 }
 
 export const COMPOSER_DRAFT_KEY = 'composer-draft' as const
@@ -166,6 +167,11 @@ const CONVERSATION_DRAFT_OPTIONS = {
     const draft = parsePersistedSessionDraft(raw)
     if (!draft || (raw.independent !== undefined && raw.independent !== true)) return
     if (raw.independent) draft.independent = true
+    const owner = raw.commandOwner
+    if (owner !== undefined) {
+      if (!isPlainObject(owner) || typeof owner.slash !== 'string' || typeof owner.pluginId !== 'string' || typeof owner.id !== 'string') return
+      draft.commandOwner = { slash: owner.slash, pluginId: owner.pluginId, id: owner.id }
+    }
     if (Array.isArray(raw.groups) && raw.groups.every(isDraftScope)) {
       draft.groups = raw.groups.map(({ pluginId, id }) => ({ pluginId, id }))
     }

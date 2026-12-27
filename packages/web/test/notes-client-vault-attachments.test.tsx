@@ -295,7 +295,7 @@ describe('notes-client-vault-attachments', () => {
 
   test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, standard conversation:<id> link navigation, Outline popover, Backlinks, History CAS restore, and double-click never enters edit', async () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
-    assert.ok(typeof clientMod['NotesLibraryScreen'] === 'function' && typeof clientMod['ComposerCaptureMenuItem'] === 'function')
+    assert.ok(typeof clientMod['NotesLibraryScreen'] === 'function')
     const noteContent = '## Overview\n\nCore architecture paragraph for reading and editing.\n\n## Details\n\nDetailed design notes.\n\n> 来源：[对话 #42](conversation:42)'
     const slowRevision = createDeferred<{ content: string }>()
     const entries = ['aaaaaaa', 'bbbbbbb'].map((shortRev, i) => ({

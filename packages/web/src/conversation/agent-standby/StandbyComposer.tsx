@@ -183,7 +183,6 @@ export function StandbyComposer({
       if (current.conversationId !== targetId || current.uploaded.some(u => u.artifactId === att.artifactId)) return
       updateStandbyDraft(draftKey, { uploaded: [...current.uploaded, att] })
     },
-    commandsDisabled: inFlight,
     startersDisabled: inFlight,
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...draftSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps} />

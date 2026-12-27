@@ -185,8 +185,7 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 .composer-plus-menu { min-width: 224px; max-width: calc(100vw - 16px); max-height: min(440px, 70dvh, var(--radix-popper-available-height, 70dvh)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .composer-plus-menu > .helmx-dropdown-item, .composer-plus-menu > .helmx-dropdown-separator, .composer-plus-menu-group > * { flex-shrink: 0; }
 .composer-plus-menu-group { display: contents; }
-.composer-plus-menu-group:not(:has([role='menuitem'])) { display: none; }
-.composer-plus-menu-command-hints { display: inline-flex; align-items: center; gap: 6px; }
+.composer-plus-menu-group:not(:has([role^='menuitem'])) > .helmx-dropdown-separator { display: none; }
 .composer-toolbar-slot, .composer-status-row .composer-status-slot { display: contents; }
 .composer-toolbar-slot > *, .composer-toolbar-slot > [data-plugin-id] > * { flex-shrink: 0; }
 .composer-toolbar-slot:empty, .composer-toolbar-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))), .composer-status-row .composer-status-slot:empty, .composer-status-row .composer-status-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }

@@ -2,8 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, onTestFinished, test } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
-import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resolveTargetString } from '../src/lib/types.js'
@@ -389,18 +388,6 @@ function standby(onAction: () => unknown = () => ({ resources: [{ id: 'doc', kin
   const picker = (draftScope?: typeof scope) => <Picker setDraftScope={setDraftScope} draftScope={draftScope}/>
   return { h, changes, picker }
 }
-
-test('standby with only archived projects offers creation in the composer menu', async () => {
-  const { h, picker } = standby()
-  const MenuItem = client.ProjectMenuItem as ComponentType<ComposerMenuSlotProps>
-  const archived = { ...directory, groups: directory.groups.filter(group => group.archived) }
-  h.publishDoc('directory', archived)
-  await h.withMount(<>{picker()}<DropdownMenu defaultOpen><DropdownMenuContent><MenuItem/></DropdownMenuContent></DropdownMenu></>, async ({ container }) => {
-    assert.ok(!container.querySelector('.project-composer-trigger'))
-    await clickMenuItem(menuItem('New project'))
-    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create'])
-  })
-})
 
 test('standby picker shows a text label, searches with the keyboard and creates a project', async () => {
   const { h, changes, picker } = standby()

@@ -125,7 +125,7 @@ describe('btw-client-interactions', () => {
         harness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'working', unread: false }))
         harness.setLiveValue(88, { conversationId: 88, text: 'Inspecting HookBridge now.', tools: [], updatedAt: 2000 })
       })
-      assert.ok(host.querySelector('.dock-tray') && host.textContent?.includes('BTW') && host.textContent?.includes('Inspecting HookBridge now.'))
+      assert.ok(host.querySelector('.dock-tray') && host.textContent?.includes('Quick question') && host.textContent?.includes('Inspecting HookBridge now.'))
       assert.ok(harness.loadDetailCalls.length === 0 && !EMOJI_RE.test(host.textContent ?? ''))
 
       await actClick(mustQuery<HTMLButtonElement>(host, 'button.dock-tray-row-clickable'))
@@ -154,10 +154,10 @@ describe('btw-client-interactions', () => {
   test('#btw self-branch: renders 28px strip with Save as chat & Discard, read-only copy and /btw replace', async () => {
     const ctx = makeSpyCtx({ conversationId: 88, locale: 'zh-CN' }, 99)
     await withTray(ctx, { conversation: makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle' }), composer: makeComposer('') }, async ({ host, harness, commandRegistry }) => {
-      assert.ok(host.querySelector('.btw-session-strip') && host.textContent?.includes('临时旁问 · 不记入主对话') && !EMOJI_RE.test(host.textContent ?? ''))
+      assert.ok(host.querySelector('.btw-session-strip') && host.textContent?.includes('临时问 · 不记入主对话') && !EMOJI_RE.test(host.textContent ?? ''))
 
       await act(async () => harness.setDocValue(88, makeBtwState({ id: 'run-ro', question: 'read only q', readOnly: true })))
-      assert.ok(host.textContent?.includes('只读旁问 · 继承计划模式'))
+      assert.ok(host.textContent?.includes('临时问 · 只读 · 继承计划模式'))
 
       await act(async () => harness.setDocValue(88, makeBtwState({ interruption: 'aborted' })))
       assert.ok(host.textContent?.includes('已停止 · 发消息继续') && !host.textContent.includes('带回'))
@@ -194,7 +194,7 @@ describe('btw-client-interactions', () => {
       await act(async () => {
         harness.setDocValue(88, crossState)
       })
-      assert.ok(host.textContent?.includes('@reviewer') && host.textContent?.includes('跨角色旁问 · 不记入主对话'))
+      assert.ok(host.textContent?.includes('@reviewer') && host.textContent?.includes('临时问 · 跨角色 · 不记入主对话'))
       assert.equal([...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('带回')), false)
 
       await act(async () => harness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG], status: 'idle' })))

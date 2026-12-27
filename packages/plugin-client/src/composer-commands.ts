@@ -2,12 +2,27 @@
  * Panel-local composer command handler registry and hook (`useComposerCommand`).
  * Pure TS module (Fast Refresh compliant).
  */
+import type { ContextReference, DraftScope } from '@helmx/protocol/browser'
 import { createContext, useContext, useEffect } from 'react'
 import { NOOP_UNSUBSCRIBE, useLatest } from './internal/hooks.js'
 import { PluginClientContext } from './plugin-context.js'
 
 export type ComposerCommandInvokeSource = 'slash' | 'menu' | 'shortcut' | 'palette'
-export interface ComposerCommandInvokeMeta { args?: string; source?: ComposerCommandInvokeSource }
+export interface ComposerCommandInvokeMeta {
+  args?: string
+  source?: ComposerCommandInvokeSource
+  /** Only for composerDraft commands, with non-empty arguments. Menu text is literal. */
+  draft?: {
+    expectedScope: DraftScope | null
+    profileId: string
+    attachments?: string[]
+    references?: ContextReference[]
+    model?: string
+    thinkingLevel?: string
+    nextTurnModel?: string
+    nextTurnThinkingLevel?: string
+  }
+}
 export type ComposerCommandHandler = (meta?: ComposerCommandInvokeMeta) => boolean | void | Promise<void>
 export type ComposerCommandInvokeResult = { handled: true; result: void | Promise<void> } | { handled: false }
 
