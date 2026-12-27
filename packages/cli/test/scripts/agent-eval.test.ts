@@ -46,8 +46,8 @@ test('all prototype paths cover every frame and every choice, including nested c
   assert.equal(prototypeCases.flatMap(c => c.steps).length, 115)
   const paths = scenarios.filter(s => !s.id.includes('-'))
   assert.equal(paths.length, 45)
-  assert.equal(new Set(scenarios.map(s => s.id)).size, 52)
-  assert.equal(scenarios.flatMap(s => s.steps).length, 156)
+  assert.equal(new Set(scenarios.map(s => s.id)).size, 56)
+  assert.equal(scenarios.flatMap(s => s.steps).length, 162)
   for (const scene of prototypeCases) {
     const routes = paths.filter(s => s.name === scene.name)
     for (const [index, frame] of scene.steps.entries()) {
