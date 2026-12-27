@@ -9,7 +9,7 @@ import type { ConversationActivity } from '../overview/use-conversation-activity
 import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
-import { resolveUnreadFinalResultTarget } from '../overview/overview-actions-model.js'
+import { resolveUnreadFinalResultTarget, unreadResultTarget, unreadResultTargets } from '../overview/overview-actions-model.js'
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import type { useMarkRead } from './use-activity.js'
@@ -54,9 +54,10 @@ function ChangesCard({ card, actions, viewed }: { card: ChangeCard; actions: Act
   const status = conversationCardStatus(card, viewed)
   const active = bucket === 'running' && live && isVisibleRun(live)
   const title = conversationItemTitle(root, t)
-  const done = card.receipts.find(item => item.kind === 'done')
+  const done = card.result
+  const readTarget = done && unreadResultTarget(card)
   const source = done?.source ?? root
-  const preview = done && !done.work && !card.resultShown ? done : undefined
+  const preview = done && (!done.work || card.hasWork) && !card.resultShown ? done : undefined
   const tail = useTaskPreviewTail(source.id, !!preview && previews.has(source.id))
   const target = done && resolveUnreadFinalResultTarget(source, { entries: tail })
   const summary = useMemo(() => {
@@ -83,9 +84,9 @@ function ChangesCard({ card, actions, viewed }: { card: ChangeCard; actions: Act
       {summary && <span className="overview-card-sub-summary" title={summary}>{summary}</span>}
       <ConversationUpdatedTime updatedAt={card.visible ? source.updatedAt : card.at} />
     </> : undefined}>
-    {!!card.receipts.length && <ConversationReadActions onJump={done ? jump : undefined}
+    {readTarget && <ConversationReadActions onJump={jump}
       hasResult={!!done?.work?.resultEntryId || target?.hasAssistantResult} pending={read.pending === root.id}
-      disabled={read.pending !== undefined} onMark={() => read.mark(root.id, card.receipts)} />}
+      disabled={read.pending !== undefined} onMark={() => read.mark(root.id, [readTarget])} />}
     <ChangeDetails card={card} actions={actions} />
   </ConversationCard>
 }
@@ -104,11 +105,11 @@ export function ChangesList({ items, relations, actions, include, sources, curre
   const { read } = actions
   if (showEmpty && !groups.length && !local) return <EmptyState compact title={copy.quiet} />
   const sections = groups.map(({ key, label, cards, bucket }, index) => {
-    const unread = cards.filter(card => card.receipts.length)
+    const unread = unreadResultTargets(cards.filter(card => card.result))
     return <ConversationSection key={key} data-section={key} bucket={bucket} title={label} count={cards.length}
       className={index ? 'overview-section-next' : undefined} defaultOpen={key !== 'bucket:resolved' || groups.length === 1}
       titleExtra={unread.length > 0 && <MarkAllReadButton count={unread.length} pending={read.pending === key}
-        disabled={read.pending !== undefined} onMark={() => read.mark(key, unread.flatMap(card => card.receipts))} />}>
+        disabled={read.pending !== undefined} onMark={() => read.mark(key, unread)} />}>
       <TriageCardGrid className="overview-grid" keyboardNav={false}>
         <VirtualRows count={cards.length} getKey={i => cards[i]!.root.id} estimateSize={() => 116} anchorKey={key}
           className="overview-windowed-cards" renderRow={i => <ChangesCard card={cards[i]!} actions={actions} viewed={sources.viewed} />} />
@@ -117,9 +118,7 @@ export function ChangesList({ items, relations, actions, include, sources, curre
   })
   return <>
     {sections}
-    {local && <ConversationSection title={copy.localWork} className={groups.length ? 'overview-section-next' : undefined}
-      titleExtra={local.receipts.length > 0 && <ConversationReadActions pending={read.pending === local.root.id}
-        disabled={read.pending !== undefined} onMark={() => read.mark(local.root.id, local.receipts)} />}>
+    {local && <ConversationSection title={copy.localWork} className={groups.length ? 'overview-section-next' : undefined}>
       <ChangeDetails card={local} actions={actions} />
     </ConversationSection>}
   </>

@@ -147,7 +147,7 @@ test.each([
   { verb: '标为已读', failureOnly: true, title: '标为已读失败', level: 'error' },
   { verb: '置顶', failureOnly: false, title: '部分会话置顶状态更新失败', level: 'warning' },
 ])('总览批量$verb 保留失败选择并报告一次实际结果（全部失败 $failureOnly）', async ({ verb, failureOnly, title, level }) => {
-  const store = overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview' }, conversations: [conv({ id: 1, unread: true }), conv({ id: 2, unread: true })] })
+  const store = overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview' }, conversations: [conv({ id: 1, status: 'done', unread: true }), conv({ id: 2, status: 'done', unread: true })] })
   await withFetchJson([{ match: /^\/api\/conversations\/(1|2)$/, method: 'PATCH', respond: ({ pathname }: RecordedFetchCall) =>
     failureOnly || pathname.endsWith('/2') ? jsonOk({ error: { code: 'conflict', message: '会话已更新' } }, 409) : conv({ id: 1 }),
   }], () => withOverview(store, async ({ container }) => {

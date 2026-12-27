@@ -62,7 +62,8 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     const include = conversationRootFilter(scope?.project, sources.directories)
     return new Set(relations.filter(row => !row.restricted && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
   }, [relations, scope?.project, sources.directories])
-  const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq ? [[row.conversationId, row.completionSeq] as const] : [])), [relations])
+  const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq
+    ? [[row.conversationId, row.completionSeq] as const] : [])), [relations, sources.byRoot])
   const local = useActivity(sources, relatedIds, completed)
   const activity = wide ? broad : local
   const store = useHelmxExternalStore()
