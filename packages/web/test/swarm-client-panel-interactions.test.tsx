@@ -36,13 +36,14 @@ const mountPanel = (
 )
 
 describe('swarm-client-panel-interactions', () => {
-  test('SwarmWorkbenchPanel：实时 board-state 编排卡（成员行开抽屉、自然 kind、worktree 事实、按需 board_read），Worker 会话同视图', async () => {
+  test('SwarmWorkbenchPanel：实时 board-state 编排卡（成员行预览会话、自然 kind、worktree 事实、按需 board_read），Worker 会话同视图', async () => {
     h.stubBoard(boardViewFixture({ group: makeBoardGroup({ headSeq: 2 }) }))
-    await mountPanel(async ({ host, spy }) => {
+    await mountPanel(async ({ host, spy, previews }) => {
       expectMatches(host.textContent ?? '', [/协同审改组/, /零回归完成鉴权改造/, /In progress/, /Handoff/, /helmx\/author/, /#2/])
       assert.ok(host.querySelector('.sw-panel-fallback-note') === null && host.querySelector('.sw-panel-members .helmx-exec-card') !== null)
       await clickSel(host, '.sw-panel-member-item .helmx-exec-card-main')
-      assert.deepEqual(spy.openConversationInSplitCalls, [52], '排序后首个成员（verifier 排前）点击打开抽屉')
+      assert.deepEqual(spy.openConversationInSplitCalls, [])
+      assert.deepEqual(previews, [[52]], '排序后首个成员（verifier 排前）点击预览会话')
       assert.deepEqual(actionPairs(spy), [{ actionId: 'board_read', input: { groupId: 'grp-live', limit: 20 } }], '工作台仅按需拉取最近帖子窗口，不经 SSE 重复传输正文')
     })
 
@@ -338,14 +339,15 @@ describe('swarm-client-panel-interactions', () => {
       activeWorkingMembers: ['blocker-w', 'first-turn', 'multi-turn'],
     }))
 
-    await h.withMount(e(h.components.SwarmActiveTray, { conversation: coordConv() }), async ({ host, spy }) => {
+    await h.withMount(e(h.components.SwarmActiveTray, { conversation: coordConv() }), async ({ host, spy, previews }) => {
       const toggleBtn = host.querySelector<HTMLButtonElement>('.sw-tray-bar-toggle')!
       assert.equal(toggleBtn.querySelector('.sw-tray-elapsed')?.textContent, '3m05s')
       assert.match(toggleBtn.getAttribute('title') ?? '', /端到端总耗时：3m05s/)
       await actClick(toggleBtn)
       assert.deepEqual([...host.querySelectorAll<HTMLElement>('.sw-tray-row-elapsed')].map((el) => [el.textContent, el.classList.contains('sw-tray-row-elapsed-warn')]), [['等待审批 25s', true], ['12s', false], ['12s', false]])
       await clickSel(host, '.sw-tray-row-main')
-      assert.deepEqual(spy.openConversationInSplitCalls, [61])
+      assert.deepEqual(spy.openConversationInSplitCalls, [])
+      assert.deepEqual(previews, [[61]])
     }, { ctx: { locale: 'zh-CN' }, conversations: DEFAULT_SWARM_CONVERSATIONS, serverNowMs: NOW })
 
     await mountPanel(({ host }) => {

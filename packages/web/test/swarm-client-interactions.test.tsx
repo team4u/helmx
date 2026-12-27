@@ -153,7 +153,7 @@ describe('swarm-client-interactions', () => {
     await mountTray(({ host }) => { assert.equal(host.textContent ?? '', '') })
 
     h.stubBoard(boardViewFixture())
-    await mountTray(async ({ host, spy }) => {
+    await mountTray(async ({ host, spy, previews }) => {
       expectMatches(host.textContent ?? '', [/1 working/, /1\/2 delivered/, /Generating/])
       const toggle = host.querySelector<HTMLButtonElement>('.sw-tray-bar-toggle')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false')
@@ -163,7 +163,8 @@ describe('swarm-client-interactions', () => {
       assert.ok(host.querySelector('.dock-tray-row-id, .sw-tray-row-actions .dock-tray-row-abort') === null)
       assert.doesNotMatch(row.textContent ?? '', /#52/)
       await actClick(row)
-      assert.deepEqual(spy.openConversationInSplitCalls, [52])
+      assert.deepEqual(spy.openConversationInSplitCalls, [])
+      assert.deepEqual(previews, [[52]])
     })
 
     await mountTray(({ host, subscribedSessionKeys }) => {
@@ -174,12 +175,13 @@ describe('swarm-client-interactions', () => {
     const blockedFixture = boardViewFixture()
     ;(blockedFixture['members'] as Array<{ liveState: string }>)[1]!.liveState = 'blocked'
     h.stubBoard(blockedFixture)
-    await mountTray(async ({ host, spy }) => {
+    await mountTray(async ({ host, spy, previews }) => {
       assert.match(host.textContent ?? '', /1 blocked/)
       await clickSel(host, '.sw-tray-bar-toggle')
       assert.ok(host.querySelector('.sw-tray-row-actions .dock-tray-row-abort') === null)
       await clickSel(host, '.sw-tray-row-main')
-      assert.deepEqual(spy.openConversationInSplitCalls, [52])
+      assert.deepEqual(spy.openConversationInSplitCalls, [])
+      assert.deepEqual(previews, [[52]])
     })
 
     const allIdle = boardViewFixture()
@@ -210,7 +212,7 @@ describe('swarm-client-interactions', () => {
       group: makeBoardGroup({ title: '12 并发协同组', activeWorkerCount: 12, headSeq: 1, createdAt: T0, updatedAt: NOW }),
       members: [...members].reverse(), posts: [], activeWorkingMembers: members.map((m) => m['name']),
     }))
-    await mountTray(async ({ host, spy }) => {
+    await mountTray(async ({ host, spy, previews }) => {
       assert.match(host.querySelector('.sw-tray-frontline')?.textContent ?? '', /Waiting for approval/)
       await clickSel(host, '.sw-tray-bar-toggle')
       const rows = [...host.querySelectorAll<HTMLElement>('.sw-tray-row')]
@@ -225,7 +227,8 @@ describe('swarm-client-interactions', () => {
       assert.ok(rows[4]!.querySelector('.sw-tray-row-elapsed-warn') !== null && rows[0]!.querySelector('.sw-tray-row-elapsed-warn') === null)
       assert.match(rows[11]!.textContent ?? '', /@worker-12/)
       await clickSel(rows[11]!, '.sw-tray-row-main')
-      assert.deepEqual(spy.openConversationInSplitCalls, [112])
+      assert.deepEqual(spy.openConversationInSplitCalls, [])
+      assert.deepEqual(previews, [[112]])
     }, { conversations, serverNowMs: NOW })
   })
 
@@ -344,7 +347,7 @@ describe('swarm-client-interactions', () => {
       fromSeq: 3, toSeq: 3, postCount: 1,
       posts: [makeBoardPost(3, { to: ['coordinator'], kind: 'done', refs: [2], body: 'Followup complete.', createdAt: T0 + 3_000 })],
     })
-    await mountReport(entry1, async ({ host, spy }) => {
+    await mountReport(entry1, async ({ host, spy, previews }) => {
       assert.match(host.querySelector('.helmx-timeline-row-summary')?.textContent ?? '', /Delivered ×2, Review · @author, @verifier/)
       assert.doesNotMatch(host.textContent ?? '', /Implementation done|Looks clean|Followup complete/)
       assert.match(host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? '', /#1–#3/)
@@ -353,7 +356,8 @@ describe('swarm-client-interactions', () => {
       const memberBtns = [...receiptDialog()!.querySelectorAll<HTMLButtonElement>('.sw-receipt-member-btn')]
       assert.equal(memberBtns.length, 3)
       await actClick(memberBtns[1]!)
-      assert.deepEqual(spy.openConversationInSplitCalls, [52])
+      assert.deepEqual(spy.openConversationInSplitCalls, [])
+      assert.deepEqual(previews, [[52]])
     }, { entries: [entry1, entry2] })
 
     const blockerEntry = makeReceiptEntry(108, {

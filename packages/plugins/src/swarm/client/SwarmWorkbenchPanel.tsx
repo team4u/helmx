@@ -1,6 +1,7 @@
 /**
  * builtin:swarm right workbench panel (single sequential board orchestration card, Fast Refresh compliant).
  */
+import { useConversationPreview } from '@helmx/plugin-client'
 import type { ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
@@ -13,6 +14,7 @@ import { useSwarmPanelController } from './useSwarmPanelController.ts'
 import { SwarmBoardPostsSection, SwarmCloseGroupDialog, SwarmMembersSection, SwarmRetainedWorktreesSection } from './SwarmPanelSections.tsx'
 
 export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactNode {
+  const preview = useConversationPreview()
   const s = useSwarmPanelController(props)
   const t = (text: LocalizedText): string => resolveLocalizedText(text, s.locale)
 
@@ -85,7 +87,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       </div>
       {headlineText ? <p className={`sw-panel-headline sw-panel-headline-${model.headlineTone} break-word`}>{headlineText}</p> : null}
       {model.objective !== undefined ? <div className="sw-panel-objective flex-col"><span className="sw-panel-kv-key text-xs">{t(C.PANEL_OBJECTIVE)}</span><p className="sw-panel-objective-text break-word">{model.objective}</p></div> : null}
-      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationInSplit} />
+      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={preview} />
       {effectiveBoard.nextArchivedBefore !== undefined || s.archivedBefore !== undefined ? (
         <Stack direction="horizontal" gap="xs">
           {effectiveBoard.nextArchivedBefore !== undefined ? <Button size="xs" variant="ghost" pending={s.archivePage.loading} onClick={() => s.showArchive(effectiveBoard.nextArchivedBefore)}>{t(C.PANEL_OLDER_MEMBERS)}</Button> : null}

@@ -877,7 +877,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
-  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationComparison', 'isConversationArchived',
+  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationPreview', 'useConversationComparison', 'isConversationArchived',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ConversationPreview', 'GroupActivity', 'GroupComposer', 'ToolCallDetails', 'PresentedCard', 'CardLayoutPreview',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
   'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',

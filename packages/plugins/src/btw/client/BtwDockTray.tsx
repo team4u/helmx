@@ -8,7 +8,7 @@ import {
   Badge, Button, Callout, Checkbox, DockTrayRow, HelmxIcon, IconButton, Input, ModalDialog, Stack, formatStopwatchMs,
 } from '@helmx/ui'
 import {
-  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
+  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversations, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
 } from '@helmx/plugin-client'
 import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
@@ -167,7 +167,7 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
 
 function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId?: string; pointer: BtwSessionState; summary: ConversationSummary }): ReactNode {
   const { parentConversationId, parentProfileId, pointer, summary } = props
-  const ctx = usePluginContext()
+  const preview = useConversationPreview()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
 
@@ -207,7 +207,7 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
         live={isRunning ? (
           <ConversationActivityLine conversationId={pointer.btwConversationId} status={isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live" />
         ) : <span className="dock-tray-row-live" title={snippet}>{snippet}</span>}
-        onOpen={() => ctx.openConversationInSplit(pointer.btwConversationId)}
+        onOpen={() => preview(pointer.btwConversationId)}
         openAriaLabel={btwTrayOpenAria(interruption ? `${t(interruption)} · ${pointer.question}` : pointer.question, locale)}
         actions={
           <IconButton

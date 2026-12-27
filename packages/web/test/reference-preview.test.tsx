@@ -211,3 +211,27 @@ test('ordinary conversation references open the full conversation composer and p
     assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 2, entryId: 9 })
   })
 })
+
+test('opening a referenced conversation from the composer keeps a historical edit available on transfer', async () => {
+  const peer = makeConversation(2, { title: 'Peer', profileId: 'coder' })
+  const ref = { provider: CORE_CONVERSATION_REF_PROVIDER, id: '2', label: 'Conversation to inspect' }
+  const store = makeTestStore({ ...primary, conversations: [source, peer], conversationDetails: {
+    2: { ...peer, entries: [makeUserEntry('Original question', { id: 8 })] },
+  } })
+  await withComposerEditor(store, source, async ({ host, initialEditor, show }) => {
+    await typeComposerText(initialEditor, 'Keep the source')
+    await act(async () => { dispatchComposerInsert({ conversationId: source.id, references: [ref], focus: false }) })
+    await actClick(getByRole(host, 'button', { name: ref.label }))
+    const preview = dialog()
+    const editor = await waitForComposerEditor(preview)
+    await actClick(getByRole(preview, 'button', { name: 'Edit and resend' }))
+    assert.equal(editor.value, 'Original question')
+    await typeComposerText(editor, 'Edit in progress')
+    await actClick(getByRole(preview, 'button', { name: 'Open conversation' }))
+    assert.equal(initialEditor.value, 'Keep the source')
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: peer.id })
+    await show(peer)
+    assert.equal((await waitForComposerEditor(host)).value, 'Edit in progress')
+    assert.ok(getByRole(host, 'button', { name: 'Update and regenerate' }))
+  })
+})

@@ -23,6 +23,7 @@ import {
 import { LazyMount } from '../ui/LazyMount.js'
 import { CodeBlockRenderer } from './CodeBlockRenderer.js'
 import { resolveScreenTargetMeta } from './context-references.js'
+import { useConversationReference } from './use-conversation-reference.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { HtmlArtifactCard, type HtmlArtifactItem } from './HtmlArtifactCard.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
@@ -587,6 +588,7 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
   target: NonArtifactNavTarget; rawHref: string; inline: boolean; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
   const { openTarget, setActiveModal } = useStoreActions()
+  const conversation = useConversationReference()
   const groupedUi = useOptionalGroupedUi()
   const plugins = useOptionalPlugins()
   const pluginCatalogReady = usePluginCatalogReady()
@@ -610,10 +612,13 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
   }
   const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
   const dispatchOpen = (event: MouseEvent<HTMLElement>) => {
+    const direct = event.metaKey || event.ctrlKey
+    if (!direct && conversation.inspect(rawHref, event.currentTarget)) return
+    conversation.dismiss?.()
     if (event.currentTarget.closest('.preview-key-scope, .preview-modal')) {
       setActiveModal(null)
     }
-    openTarget(rawHref, event.metaKey || event.ctrlKey ? { tabMode: 'pinned', history: 'push' } : { split: true })
+    openTarget(rawHref, direct ? { tabMode: 'pinned', history: 'push' } : { split: true })
   }
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
   const hashHref = formatNavigationTargetHash(target)

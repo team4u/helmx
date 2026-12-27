@@ -4,7 +4,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Badge, Button, DockTray, DockTrayRow, Tooltip, resolveLocalizedText } from '@helmx/ui'
-import { ConversationActivityLine, useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
+import { ConversationActivityLine, useConversations, useConversationPreview, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
 import { buildSwarmTraySummary, type SwarmTrayItem } from './model-tray.ts'
 import { resolveGroupTimingView, resolveTrayMemberTimingView } from './model-timing.ts'
@@ -13,14 +13,14 @@ import { useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
 
 function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | undefined }): ReactNode {
-  const ctx = usePluginContext(), locale = usePluginLocale(), rowTiming = resolveTrayMemberTimingView(item, nowMs, locale)
+  const preview = useConversationPreview(), locale = usePluginLocale(), rowTiming = resolveTrayMemberTimingView(item, nowMs, locale)
   return (
     <DockTrayRow
       classPrefix="sw-tray" status={item.isBlocked ? 'blocked' : 'running'}
       statusLabel={C.memberLiveStateLabel(item.isBlocked ? 'blocked' : 'working', locale)} title={`@${item.name}`}
       elapsed={rowTiming ? <Tooltip content={rowTiming.tooltip} className="sw-timing-tooltip"><span className={`dock-tray-elapsed sw-tray-row-elapsed shrink-0 nowrap tabular-nums${rowTiming.isWarn ? ' sw-tray-row-elapsed-warn' : ''}`}>{rowTiming.label}</span></Tooltip> : undefined}
       live={<ConversationActivityLine conversationId={item.conversationId} status={item.isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live sw-tray-row-live" />}
-      onOpen={() => ctx.openConversationInSplit(item.conversationId)} openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
+      onOpen={() => preview(item.conversationId)} openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
     />
   )
 }

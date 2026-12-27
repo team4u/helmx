@@ -3,7 +3,7 @@
  * restoration, env-blocker gating, uploads, slash/plugin commands, optimistic
  * send with rollback, queued withdrawal, and dirty reporting.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo } from 'react'
 import {
   CORE_CONVERSATION_GROUPS, DEFAULT_HELMX_LOCALE,
   type ComposerController,
@@ -15,7 +15,8 @@ import {
   type QueuedConversationInput,
   type WhenBusy,
 } from '@helmx/protocol/browser'
-import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
+import { useKeepAliveCleanup } from '@helmx/ui'
+import { ConversationPreviewContext, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assertAssistantTarget, canUseAssistant } from '../assistant/personal.js'
@@ -254,6 +255,14 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     readSession: () => read().draft.templateSession,
     onPatch: patchDraft,
     onClear: () => patchDraft({ text: '', templateSession: undefined, ...(read().draft.modelOverride?.fromTemplate && { modelOverride: undefined }) }),
+  })
+  const inPreview = !!useContext(ConversationPreviewContext).dismiss
+  // History edits and template fields never go to session storage. Keep them on true preview teardown only.
+  useKeepAliveCleanup(() => {
+    if (!inPreview || editor.stale() || uploadsInFlight(read())) return
+    const current = read().draft
+    if (current.editingEntryId === null && !current.templateSession) return
+    setRecoverableDraft({ ...current, conversationId, entryId: current.editingEntryId ?? undefined, kind: 'draft' })
   })
   const recoverableDraft = useRecoverableDraft(conversationId)
   const draftPersistence = useComposerDraftPersistence()

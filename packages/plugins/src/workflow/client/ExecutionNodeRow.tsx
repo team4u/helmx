@@ -5,7 +5,7 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Callout, ExecutionCard, HelmxIcon, IconButton, KvGrid, LoadingState, ModelBadge, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
-import { ConversationActivityLine, MarkdownView, useConversation, usePluginContext } from '@helmx/plugin-client'
+import { useConversationPreview, ConversationActivityLine, MarkdownView, useConversation, usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, abortRequestedNotice, attemptBadge, nonResumableReasonLabel, resumeInitiatedNotice, selfVsSubtreeAriaLabel, statusLabel, traceOpenChildLabel, worktreeBadgeTitle } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
@@ -39,6 +39,7 @@ function formatNodeOutputDisplay(value: unknown): string | undefined {
 }
 
 export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
+  const preview = useConversationPreview()
   const ctx = usePluginContext(), { locale, t } = useT()
   const { node, run, parentConversationId, childrenNodes = [], standalone = false, depth = 0, inspectedNode, inspectLoading, inspectError, onRequestInspect, onRetryInspect, open, onToggleOpen, onActionFeedback } = props
 
@@ -117,7 +118,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
       tone={status === 'error' ? 'error' : status === 'blocked' ? 'warn' : 'default'}
       nested={!standalone || depth > 0}
       disclosure={isControlled || hasExpandable ? { open: bodyOpen, controls: bodyId, label: t(bodyOpen ? COPY.collapseDetails : COPY.expandDetails), onToggle: handleToggle } : undefined}
-      navigation={convId !== undefined ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationInSplit(convId) } : undefined}
+      navigation={convId !== undefined ? { label: traceOpenChildLabel(convId, locale), onClick: () => preview(convId) } : undefined}
       status={<StatusDot status={status} label={statusDiffers ? selfVsSubtreeAriaLabel(selfStatus, status, locale) : undefined} />}
       title={resolvedTitle.text}
       idTag={convId !== undefined ? (!resolvedTitle.isFallback ? `#${convId}` : undefined) : node.executionId}

@@ -230,13 +230,16 @@ describe('conversation entry anchor: provider refresh restoration and MarkdownVi
     }, { fallback: [] })
   })
 
-  test('[text](conversation:<id>?entry=<id>) renders a shareable hash link: click opens the split frame with the anchor, Mod+click pins the primary', async () => {
-    const store = makeTestStore({ conversations: [makeConversation(42), makeConversation(7)], primaryTarget: plain(7) })
+  test('[text](conversation:<id>?entry=<id>) renders a shareable hash link: click previews and explicit split retains the anchor, Mod+click pins the primary', async () => {
+    const store = makeTestStore({ locale: 'en', conversations: [makeConversation(42), makeConversation(7)], primaryTarget: plain(7),
+      conversationDetails: { 42: makeConversationDetail(42, { entries: [makeUserEntry('Source', { id: 7 })] }) } })
     await withStoreRoot(store, e(MarkdownView, { text: '[来源消息](conversation:42?entry=7)', conversationId: 7 }), async ({ host }) => {
       const link = host.querySelector<HTMLAnchorElement>('a.helmx-target-link')!
       assert.equal(link.textContent, '来源消息')
       assert.equal(link.getAttribute('href'), '#/c/42?entry=7')
       await actClick(link, { button: 0 })
+      assert.equal(formatLocationHash(store.getLocationState()), '#/c/7')
+      await actClick(document.querySelector('.conversation-preview [aria-label="Open in workbench"]'))
       let snap = store.getSnapshot()
       assert.deepEqual(snap.rightStage.tabs, [anchored(42, 7)])
       assert.deepEqual(snap.highlightedEntry, { conversationId: 42, entryId: 7 })

@@ -1004,7 +1004,13 @@ export class NotesWorkspaceStore {
 
   handleMarkdownLinkClick = (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement> | globalThis.MouseEvent): void | Promise<void> => {
     this.linkOpenSeq += 1
-    if (parseNavigationTarget(href)?.kind === 'conversation') { event.preventDefault(); this.host.ctx.openSplitScreen(href); return }
+    const target = parseNavigationTarget(href)
+    if (target?.kind === 'conversation') {
+      event.preventDefault()
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) this.host.ctx.openSplitScreen(href)
+      else this.host.previewConversation(target.conversationId, target.entryId)
+      return
+    }
     const cur = parseNoteTabKey(tabKey)
     const noteLink = resolveNoteLink(cur, href)
     if (noteLink && !(href.startsWith('#') && event.currentTarget instanceof Element && (event.currentTarget.hasAttribute('data-footnote-ref') || event.currentTarget.hasAttribute('data-footnote-backref')))) {

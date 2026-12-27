@@ -230,6 +230,7 @@ export const actSetValue = (input: HTMLInputElement | HTMLTextAreaElement, value
 
 export interface WorkflowHostLog {
   actions: Array<{ pluginId: string; actionId: string; input: unknown }>
+  previews: number[]
   drawers: number[]
   workbenchTabs: string[]
   workbenchOpens: boolean[]
@@ -264,7 +265,7 @@ export function createWorkflowHostHarness(init: {
 }) {
   const timelineToolCallsStore = SDK.createTimelineToolCallsStore(init.timelineToolCalls)
   const log: WorkflowHostLog = {
-    actions: [], drawers: [], workbenchTabs: [], workbenchOpens: [], workbenchParams: [],
+    actions: [], previews: [], drawers: [], workbenchTabs: [], workbenchOpens: [], workbenchParams: [],
     screens: [], splitScreens: [], notices: [], loadDetailCalls: [], liveSubscriptions: [], standbyOpens: [],
   }
   let currentConversations = init.conversations ?? [makeConvSummary(init.conversationId, { ownedBy: 'human' })]
@@ -420,7 +421,8 @@ export function createWorkflowHostHarness(init: {
         SDK.PluginClientHostContext.Provider, { value: basePort },
         React.createElement(
           SDK.PluginClientContext.Provider, { value: ctx },
-          React.createElement(SDK.TimelineToolCallsContext.Provider, { value: timelineToolCallsStore }, node),
+          React.createElement(SDK.ConversationPreviewContext.Provider, { value: { open: id => { log.previews.push(id) } } },
+            React.createElement(SDK.TimelineToolCallsContext.Provider, { value: timelineToolCallsStore }, node)),
         ),
       ),
     )

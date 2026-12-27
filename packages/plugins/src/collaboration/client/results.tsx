@@ -168,7 +168,7 @@ function ResultDetail({ task, jump, close }: { task: Request; jump: Props['jump'
         worktreeId: task.worktreeId, targetConversationId: id, reportedAt: report.createdAt, jump,
       }} />}
     </Stack>
-    <Evidence report={report} jump={jump} close={close} />
+    <Evidence report={report} close={close} />
     <Changes task={task} />
     <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>
   </>

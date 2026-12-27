@@ -201,6 +201,7 @@ interface BuiltinHostHarnessLogs {
   actions: Array<{ pluginId: string; actionId: string; input: Record<string, unknown> }>
   submissions: Array<{ conversationId: number; text: string; whenBusy?: string }>
   screens: string[]
+  previews: number[][]
   splitScreens: string[]
   workbenchOpens: Array<{ panelId?: string; conversationId?: number; params?: Record<string, unknown> }>
   workspaceFileOpens: OpenWorkspaceFileOptions[]
@@ -228,6 +229,7 @@ export function createBuiltinHostHarness(options: BuiltinData & {
     actions: [],
     submissions: [],
     screens: [],
+    previews: [],
     splitScreens: [],
     workbenchOpens: [],
     workspaceFileOpens: [],
@@ -257,7 +259,7 @@ export function createBuiltinHostHarness(options: BuiltinData & {
     },
     openTarget: (target, opts) => { (opts?.split ? logs.splitScreens : logs.screens).push(target) },
     openAgentStandby: () => true,
-    openConversationInSplit: () => {},
+    openConversationInSplit: (id, entry) => { logs.splitScreens.push(`conversation:${id}${entry ? `?entry=${entry}` : ''}`) },
     openArtifactPreview: () => {},
     openWorkspaceFile: async (opts) => {
       logs.workspaceFileOpens.push(opts)
@@ -281,6 +283,7 @@ export function createBuiltinHostHarness(options: BuiltinData & {
     },
   }
 
+  const preview = { open(id: number, entry?: number) { logs.previews.push(entry ? [id, entry] : [id]) } }
   const ctx = HelmxPluginClient.createPluginClientContext(port, pluginId, conversationId)
 
   function setConversationSummary(next: ConversationSummary | undefined, id = next?.id) {
@@ -310,7 +313,8 @@ export function createBuiltinHostHarness(options: BuiltinData & {
       })
       return e(HelmxPluginClient.ScreenParamsContext.Provider, { value: scope }, child)
     }
-    const wrap = (child: React.ReactElement) => pluginTree(store, port, ctx, e(Wrapper, { child }))
+    const wrap = (child: React.ReactElement) => pluginTree(store, port, ctx,
+      e(HelmxPluginClient.ConversationPreviewContext.Provider, { value: preview }, e(Wrapper, { child })))
     const { container, rerender, unmount } = await mountDomRoot(wrap(element))
     await act(async () => { await flushMacrotask(0) })
     return {
@@ -337,5 +341,5 @@ export function createBuiltinHostHarness(options: BuiltinData & {
     }
   }
 
-  return { store, port, ctx, logs, publishDoc, setConversationSummary, updateConversation, mount, withMount }
+  return { store, port, ctx, logs, preview, publishDoc, setConversationSummary, updateConversation, mount, withMount }
 }

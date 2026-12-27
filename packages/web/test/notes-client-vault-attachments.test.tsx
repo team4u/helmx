@@ -321,7 +321,8 @@ describe('notes-client-vault-attachments', () => {
     }, { path: 'topics/overview.md' }, async ({ stageHost, harness }) => {
       await settle()
       await actClick([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === 'conversation:42'))
-      assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
+      assert.deepEqual(harness.logs.previews, [[42]])
+      assert.deepEqual(harness.logs.splitScreens, [])
       assert.ok(stageHost.querySelector('.notes-doc-header-controls') === null && stageHost.querySelector('.notes-reader-body [data-notes-outline-trigger="true"]') === null)
       assert.equal(stageHost.querySelector('.screen-header [data-notes-outline-trigger="true"]')?.textContent, 'Outline')
 

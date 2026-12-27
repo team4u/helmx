@@ -11,7 +11,7 @@ import {
   type MarkdownEditorLoader,
 } from '@helmx/ui'
 import {
-  useConversations,
+  useConversations, useConversationPreview,
   useHostNodes,
   usePluginContext,
   usePluginDoc,
@@ -69,6 +69,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   const screenScope = useScreenParams()
   const { active: hostTabActive, pinTab: pinHostTab, closeTab: closeHostTab } = useScreenTabHost()
   const conversations = useConversations()
+  const previewConversation = useConversationPreview()
   const hostNodes = useHostNodes()
   const metaRev = readMetaRev(usePluginDoc(NOTES_META_DOC))
   const rawSourcesDoc = usePluginDoc(NOTES_SOURCES_DOC)
@@ -152,7 +153,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   )
   const allNotes = useMemo(() => index?.notes ?? [], [index])
   return {
-    ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, conversations,
+    ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, conversations, previewConversation,
     activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,
     clearPersistedVaultId, setQueryPersisted, clearQueryPersisted, updateParams,

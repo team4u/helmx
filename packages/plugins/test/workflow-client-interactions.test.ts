@@ -200,8 +200,8 @@ test('工作台导航：主按钮打开子会话，工作树动作按钮不冒�
     const mainBtn = ui.container.querySelector<HTMLButtonElement>('[data-run-id="wf_bg"] button.helmx-exec-card-main')!
     assert.equal(mainBtn.querySelectorAll('button').length, 0)
     act(() => mainBtn.click())
-    assert.deepEqual(h.log.drawers, [11])
-    h.log.drawers.length = 0
+    assert.deepEqual(h.log.previews, [11])
+    assert.deepEqual(h.log.drawers, [])
     assert.ok(ui.container.querySelector('[data-run-id="wf_bg"] .helmx-exec-card-actions .btn-danger') === null)
     const inspectBtn = buttonByText(ui.container.querySelector('[data-run-id="wf_bg"]')!, 'View changes')
     assert.ok(inspectBtn.classList.contains('chg-compact-slot-btn'))

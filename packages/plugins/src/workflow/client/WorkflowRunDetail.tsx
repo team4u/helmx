@@ -10,7 +10,7 @@ import {
   PopoverContent, PopoverRoot, PopoverTrigger, formatCompactTimestamp, formatDurationMs, formatOffsetMs,
   isImeComposingEvent, resolveLocalizedText, type HelmxLocale,
 } from '@helmx/ui'
-import { usePluginContext } from '@helmx/plugin-client'
+import { useConversationPreview, usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, WORKFLOW_NOTIFY_COPY, libRunsConvBadge, nonResumableReasonLabel, replayMetaText, runDrawerPendingAskItem, runStatusLabel } from './copy.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
@@ -87,6 +87,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     resultOpen = true, onToggleResult, showModeRow = false, showPhasesHeading = false, drawerMode = false,
     onOpenWorkflow, onOpenPreset, onSelectRun, onAbort, abortPending = false, abortDisabled = false, selfStatusDiffers = false,
   } = props
+  const preview = useConversationPreview()
   const ctx = usePluginContext(), { locale, t } = useT()
   const [argsOpen, setArgsOpen] = useState(false)
   useEffect(() => { setArgsOpen(false) }, [run.id])
@@ -107,7 +108,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     const push = (key: ReactNode, value: ReactNode) => items.push({ key, value })
     const link = (label: string, onClick: () => void) => <Button variant="inline" size="xs" onClick={onClick}>{label}</Button>
     const runLink = (id: string) => (onSelectRun ? link(id, () => onSelectRun(id)) : <MonoId value={id} />)
-    const modeVal = run.conversationId !== undefined ? link(`#${run.conversationId}`, () => ctx.openScreen(`conversation:${run.conversationId}`)) : t(COPY.libRunsStandaloneBadge)
+    const modeVal = run.conversationId !== undefined ? link(`#${run.conversationId}`, () => preview(run.conversationId!)) : t(COPY.libRunsStandaloneBadge)
     if (!drawerMode) {
       push(t(COPY.kvRunId), <MonoId value={run.id} />)
       // 卡头状态灯已表达运行状态，常态不重复；仅当子树有效状态（运行中/异常）与运行自身状态不同时保留自身事实。
@@ -131,12 +132,12 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     if (run.nodeId !== undefined) push(t(COPY.nodeKvNode), <span className="mono">{run.nodeId}</span>)
     if (run.cwd !== undefined) push(t(COPY.nodeKvCwd), <span className="mono">{run.cwd}</span>)
     if (run.profileId !== undefined) push(t(COPY.runDrawerProfile), <span className="mono">{run.profileId}</span>)
-    if (run.carrierConversationId !== undefined) push(t(COPY.runDrawerCarrier), link(`#${run.carrierConversationId}`, () => ctx.openConversationInSplit(run.carrierConversationId!)))
+    if (run.carrierConversationId !== undefined) push(t(COPY.runDrawerCarrier), link(`#${run.carrierConversationId}`, () => preview(run.carrierConversationId!)))
     if (run.replayedFrom !== undefined) push(t(COPY.runKvSourceRun), runLink(run.replayedFrom))
     if (run.resumedByRunId !== undefined) push(t(COPY.runKvResumedBy), runLink(run.resumedByRunId))
     else if (run.resumable === false && run.nonResumableCode !== undefined) push(t(COPY.runKvResumability), nonResumableReasonLabel(run.nonResumableCode, locale))
     return items
-  }, [run, runModelSpecs, showModeRow, drawerMode, selfStatusDiffers, locale, onOpenWorkflow, onOpenPreset, onSelectRun, ctx])
+  }, [run, runModelSpecs, showModeRow, drawerMode, selfStatusDiffers, locale, onOpenWorkflow, onOpenPreset, onSelectRun, preview])
 
   const resultSection = run.status === 'completed' && hasResult ? (
     <div className="wf-result-box flex-col gap-1">

@@ -114,7 +114,7 @@ export async function selectSwarmGroupOption(host: HTMLElement, predicate: (el: 
 
 export type SwarmStubOptions = { docs?: Record<string, unknown>; sessionDocs?: Record<string, unknown>; conversationLives?: Record<number, ConversationLive> }
 export type SwarmMountOptions = { spy?: SpyPluginClientContext; ctx?: SpyHostOverrides; conversations?: ConversationSummary[]; serverNowMs?: number }
-export type SwarmMountHandle = { host: HTMLElement; spy: SpyPluginClientContext; subscribedSessionKeys: PluginSessionDocKey[] }
+export type SwarmMountHandle = { previews: number[][]; host: HTMLElement; spy: SpyPluginClientContext; subscribedSessionKeys: PluginSessionDocKey[] }
 
 export async function createSwarmDomHarness() {
   const rawModule = await importBuiltinClientModule('builtin:swarm', 'index.tsx')
@@ -183,7 +183,7 @@ export async function createSwarmDomHarness() {
     try {
       return await session.withRoot(spy, element, async ({ host }) => {
         await act(async () => {})
-        return fn({ host, spy, subscribedSessionKeys: session.subscribedKeys })
+        return fn({ host, spy, previews: session.previews, subscribedSessionKeys: session.subscribedKeys })
       })
     } finally {
       sessions.delete(session)

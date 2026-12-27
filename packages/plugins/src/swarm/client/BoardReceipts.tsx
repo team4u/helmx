@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, IconButton, KvGrid, TimelineDetailRow, resolveLocalizedText } from '@helmx/ui'
-import { MarkdownView, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
+import { MarkdownView, useConversationPreview, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import {
   parseBoardReportMeta, parseBoardWakeupMeta, parseSilentExitNudgeMeta,
   postKindBadgeTone, selectReceiptLeadPost, summarizeBoardReportHeader, type BoardReceiptPost,
@@ -27,7 +27,7 @@ function OpenBoard({ groupId, seq, onClose }: { groupId?: string; seq?: number; 
 }
 
 function BoardReceiptExpandedBody(props: BoardReceiptCardProps & { focusSeq?: number; onClose: () => void }): ReactNode {
-  const ctx = usePluginContext(), locale = usePluginLocale()
+  const preview = useConversationPreview(), locale = usePluginLocale()
   const { audience, conversationId, groupId, posts, truncatedPostsCount, activeWorkingMembers } = props
   const index = usePluginDoc<SwarmIndexDoc>('index')
   const memberConvByName = useMemo(() => {
@@ -56,7 +56,7 @@ function BoardReceiptExpandedBody(props: BoardReceiptCardProps & { focusSeq?: nu
                 <span className="sw-receipt-post-meta shrink-0">
                   {post.refs.length > 0 ? <span className="sw-receipt-post-refs mono tabular-nums">{post.refs.map((refSeq) => <span key={refSeq} className="sw-receipt-post-ref">{`#${refSeq}`}</span>)}</span> : null}
                   <CopyButton text={post.body} className="btn btn-ghost btn-icon-xs" />
-                  {memberConvId !== undefined ? <IconButton variant="ghost" size="xs" icon="message-square" className="sw-receipt-member-btn shrink-0" label={C.panelRowOpenLabel(post.from, locale)} onClick={() => { props.onClose(); ctx.openConversationInSplit(memberConvId) }} /> : null}
+                  {memberConvId !== undefined ? <IconButton variant="ghost" size="xs" icon="message-square" className="sw-receipt-member-btn shrink-0" label={C.panelRowOpenLabel(post.from, locale)} onClick={() => { props.onClose(); preview(memberConvId) }} /> : null}
                   <span className="sw-receipt-post-seq mono tabular-nums">{`#${post.seq}`}</span>
                 </span>
               </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationPreview, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
 import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useText } from './model.ts'
@@ -86,10 +86,11 @@ type Request = DispatchList['dispatches'][number]
 const canClose = (task: Request) => !!task.ownerConversationId && !task.local && (!task.phase || task.phase === 'active' || task.phase === 'blocked')
   && (task.status === 'pending' || task.status === 'blocked')
 
-function RequestRow({ task, jump, close, pending, inScope, show }: {
-  task: Request; jump: HistoryProps['jump']; close: () => void; pending: boolean; inScope: boolean; show: () => void
+function RequestRow({ task, close, pending, inScope, show }: {
+  task: Request; close: () => void; pending: boolean; inScope: boolean; show: () => void
 }) {
   const t = useText()
+  const preview = useConversationPreview()
   const peer = task.sourceConversationId
   const summary = usePeerSummary(peer)
   const available = !task.local && inScope && summary?.id === peer && summary.parentConversationId === undefined
@@ -98,7 +99,7 @@ function RequestRow({ task, jump, close, pending, inScope, show }: {
   const meta = [requestStatus(task, undefined, t).label, workMeta(task, t), delivery, !available && !task.local && t('Conversation unavailable', '会话不可用')].filter(Boolean).join(' · ')
   return <ListRow title={task.text} meta={meta} description={task.error ?? report?.error ?? (report && reportSummary(report, t))}
     leading={task.local ? t('Local work', '本地工作') : <span className="mono">#{peer}</span>}
-    onSelect={available ? () => jump(`conversation:${peer}`) : undefined}
+    onSelect={available ? () => preview(peer) : undefined}
     trailing={<Stack direction="horizontal" gap="xs">
       <Button size="xs" disabled={pending} onClick={show}>{t('Work details', '工作详情')}</Button>
       {canClose(task) && <Button size="xs" disabled={pending} onClick={close}>{t('Close request', '结束委托')}</Button>}
@@ -135,7 +136,7 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
   return <ScreenSection title={title} count={total} rule>
     {action.error && <Callout tone="err">{action.error}</Callout>}
     <List density="compact" label={title}>
-      {history.data.dispatches.map(task => <RequestRow key={task.dispatchId} task={task} jump={jump} show={() => select(task.dispatchId)}
+      {history.data.dispatches.map(task => <RequestRow key={task.dispatchId} task={task} show={() => select(task.dispatchId)}
         inScope={members?.[task.sourceConversationId] === scope.id} pending={action.pending || !history.ready} close={() => setClosing(task)} />)}
     </List>
     <DispatchPager page={offset / limit} more={more} previous={() => setOffset(offset - limit)} next={() => setOffset(offset + limit)} />

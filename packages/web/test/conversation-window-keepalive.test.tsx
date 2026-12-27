@@ -120,6 +120,25 @@ describe('conversation-window-keepalive', () => {
     resetHappyDom()
   })
 
+  test('a mobile workbench conversation can suspend and resume a linked preview above the overlay', async () => {
+    mediaHandle = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 390 })
+    detailEntriesOverride[4] = [makeUserEntry('Question'), makeAssistantEntry('[Follow progress](conversation:2)', { id: 2 })]
+    await mountRealApp('#/c/1?right=c/4')
+    const overlay = '.right-stage-overlay-dialog'
+    const reader = '.conversation-preview'
+    const hash = window.location.hash
+    await actClick(document.querySelector(`${overlay} a.helmx-target-link`))
+    const input = await waitForComposerEditor(document.querySelector(reader)!)
+    await act(async () => setComposerText(input, 'Still editing'))
+    await actClick(document.querySelector(`${reader} [aria-label="Suspend preview"], ${reader} [aria-label="挂起预览"]`))
+    const resume = document.querySelector(`${overlay} [data-resume-preview]`)
+    assert.ok(resume)
+    await actClick(resume)
+    assert.ok(await waitForComposerEditor(document.querySelector(reader)!) === input)
+    assert.equal(input.value, 'Still editing')
+    assert.equal(window.location.hash, hash)
+  })
+
   test('embedded conversation sends through the real composer without navigating or replacing the source draft', async () => {
     const messages: unknown[] = []
     function Source() {

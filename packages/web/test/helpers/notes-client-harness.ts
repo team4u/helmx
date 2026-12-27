@@ -13,7 +13,7 @@ import {
   type MarkdownWysiwygEditorOptions, type ScreenBeforeTabCloseHandler, type ScreenHostState, type ScreenTabMetaUpdate,
   type ScreenTopbarNavigationState,
 } from '@helmx/ui'
-import { PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
+import { ConversationPreviewContext, PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
 import { createBuiltinHostHarness, importBuiltinClientModule, useTestScreenParams, pluginTree, type BuiltinData } from './builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, flushAct, flushMacrotask, makeRect, mockMatchMedia, mountDomRoot, settle, waitForCondition, withMockClipboard } from './dom-harness.js'
 import { deferred as createDeferred, makeConversation, makePlugin } from './fixtures.js'
@@ -500,7 +500,7 @@ export function createNotesClient(options: NotesHarnessOptions, workspace?: Buil
             options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode)))
     }
     const tree = pluginTree(base.store, port, ctx, e(UiStateProvider, { store: uiStateStore },
-      e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true }, e(Wrapper))))
+      e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true }, e(ConversationPreviewContext.Provider, { value: base.preview }, e(Wrapper)))))
     const mounted = await mountDomRoot(options.strictMode ? e(React.StrictMode, null, tree) : tree, { container: host, className: 'test-stage-host' })
     return {
       host, stageHost: mounted.host, sidebarSlot, topbarActionsSlot: topbarActionsSlot!, headerTitleSlot,

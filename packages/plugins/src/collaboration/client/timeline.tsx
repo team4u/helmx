@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { DraftScope, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
-import { asRecord, isPosInt as isConversationId, truncateText, usePluginClientHost, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { asRecord, isPosInt as isConversationId, truncateText, usePluginClientHost, useConversationPreview, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, CopyButton, LoadingState, resolveLocalizedText, ScreenSection, Stack, TimelineDetailRow, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
@@ -180,6 +180,7 @@ function RecordView({ row, query, directory }: LookupProps & { directory?: Direc
 
 function IncomingMessage({ row, verified, issue }: { row: RecordProps & { incoming: true }; verified?: Verified; issue?: Issue }) {
   const t = useText()
+  const preview = useConversationPreview()
   const jump = useConversationLink()
   const { task, receipt, members } = verified ?? {}
   const peer = receipt ? task?.targetConversationId : task?.sourceConversationId
@@ -203,13 +204,13 @@ function IncomingMessage({ row, verified, issue }: { row: RecordProps & { incomi
         {text === undefined ? <UnavailableDetail title={title} issue={issue} /> : (
           <ToolDetailSection title={destination ? `${destination} · ${route}` : route} actions={<>
             {destination !== undefined && <Button size="sm" onClick={() => open(`conversation:${peer}`)}>{t(`Open conversation #${peer}`, `打开会话 #${peer}`)}</Button>}
-            {destination !== undefined && entry !== undefined && <Button size="sm" variant="inline" onClick={() => open(`conversation:${peer}?entry=${entry}`)}>{t('View source', '查看原文')}</Button>}
+            {destination !== undefined && entry !== undefined && <Button size="sm" variant="inline" onClick={() => { close(); preview(peer!, entry) }}>{t('View source', '查看原文')}</Button>}
             <CopyButton text={text} ariaLabel={receipt ? t('Copy report', '复制回报') : t('Copy request', '复制委托')} />
           </>}><ToolDetailText text={text} /></ToolDetailSection>
         )}
         {available && verified && <>
           <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} ready refresh={verified.refresh} />
-          {receipt && <Evidence report={receipt} jump={open} close={close} />}
+          {receipt && <Evidence report={receipt} close={close} />}
           <Changes task={task} />
         </>}
         {text !== undefined && receipt && task && <ScreenSection title={t('Request', '委托内容')} collapsible defaultOpen={false}
@@ -229,6 +230,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   const { task, report, members, receipt } = row
   const { sourceConversationId: source, targetConversationId: target } = task
   const t = useText()
+  const preview = useConversationPreview()
   const jump = useConversationLink()
   const worker = useRootTitle(target)
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
@@ -246,7 +248,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   } : undefined
   const text = receipt ? reportSummary(receipt, t) : task.text
   const sourceAction = (entry?: number) => entry !== undefined && <Button size="sm" variant="inline"
-    onClick={() => open(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button>
+    onClick={() => { row.onClose(); preview(target, entry) }}>{t('View source', '查看原文')}</Button>
 
   const latest = task.status === 'result' || task.status === 'blocked' ? currentReport(task) : undefined
   // A direct request can cross projects. Only independent peers or verified members share questions.
@@ -267,7 +269,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
     {response && <ToolDetailSection title={[
       response.kind === 'blocked' ? t('Blocked', '遇到阻塞') : t('Result', '工作结果'), deliveryLabel(response, t),
     ].join(' · ')}><ToolDetailText text={reportSummary(response, t)} /></ToolDetailSection>}
-    {evidence && <Evidence report={evidence} jump={open} close={row.onClose} />}
+    {evidence && <Evidence report={evidence} close={row.onClose} />}
     {!report && task.status === 'closed' && !task.phase && <ToolDetailText text={t('Request closed', '委托已结束')} />}
     {!report && task.status === 'pending' && task.turnEnded && (!task.phase || task.phase === 'active') && <ToolDetailText text={t('Turn ended · Awaiting report', '本轮结束 · 等待回报')} />}
     {monitor && <RequestProgress task={task} open={open} />}

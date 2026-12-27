@@ -37,7 +37,8 @@ test('scoped history distinguishes the original sender from the actual recipient
   await h.withMount(<History {...props} revision="1" />, async ({ container, rerender }) => {
     assert.match(container.textContent!, /Blocked.*Delivered to #3.*Waiting for input/)
     await actClick(buttonByText(container, /Review design/))
-    assert.deepEqual(jumps, ['conversation:1'])
+    assert.deepEqual(jumps, [])
+    assert.deepEqual(h.logs.previews, [[1]])
     await actClick(buttonByText(container, 'Close request'))
     await actClick(buttonByText(confirm(), 'Cancel'))
     assert.equal(h.logs.actions.length, 1)
@@ -143,7 +144,7 @@ test('history pages all work, loads one record, keeps old evidence and accepts o
     assert.doesNotMatch(dialog().textContent!, /Hand off|Assign owner/)
     assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
     await actClick(buttonByText(dialog(), /Evidence #3/))
-    assert.deepEqual(h.logs.screens, ['conversation:3?entry=25'])
+    assert.deepEqual(h.logs.previews, [[3, 25]])
     assert.ok(h.state.closed)
   })
 })

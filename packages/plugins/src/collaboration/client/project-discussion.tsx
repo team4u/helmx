@@ -4,7 +4,7 @@ import {
   ConversationPreview, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useConversations,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery, type ConversationDraftAction,
 } from '@helmx/plugin-client'
-import { Badge, Button, Callout, CopyButton, IconButton, Select, Stack, ToolDetailText } from '@helmx/ui'
+import { Badge, Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { DiscussionSource, ScopeDirectory } from '../discussion.ts'
 import type { DispatchIdentity, DispatchInput } from '../dispatch-actions.ts'
@@ -127,7 +127,7 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
         : draft.hasTemplate ? t('Return to New conversation to finish the template and convert it to text.', '请切回「新建会话」填写模板并转成文本。')
         : draft.text.trimStart().startsWith('/') ? t('Enter plain text without a slash command.', '请勿以斜杠命令开头。') : undefined
       return <ConversationPreview mobile={mobile} title={peer?.title || title} conversationId={target}
-        closeDisabled={sending || open.pending} onClose={() => close()} view={view} onViewChange={setView}
+        closeDisabled={sending || open.pending} onClose={close} view={view} onViewChange={setView}
         draft={<Stack gap="sm">
           {ready && <Stack direction="horizontal" gap="sm" wrap>
             {(locations.length > 0 || choice.scope) && <Select className="flex-1" searchable aria-label={t('Location', '位置')}
@@ -156,7 +156,6 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
           </> : <div inert={!!problem || !ready}>{editor}</div>)}
         </Stack>}
         status={status && <Badge tone={status.tone}>{status.label}</Badge>}
-        actions={target && <IconButton size="sm" icon="arrow-up-right" label={go} onClick={() => { close(true); jump(`conversation:${target}`) }} />}
         artifacts={target && <DiscussionFiles conversationId={target} close={close} />} />
     }}
   </Draft>

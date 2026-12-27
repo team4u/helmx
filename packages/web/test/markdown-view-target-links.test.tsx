@@ -6,8 +6,8 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act, createElement as e } from 'react'
 import type { PluginSummary, PluginUiContribution } from '@helmx/protocol/browser'
-import { actClick } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { actClick, actKey, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
+import { makeAssistantEntry, makeConversation, makePlugin, makeUserEntry } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { disposeTestStores, makeTestStore } from './helpers/store.js'
 
@@ -24,9 +24,9 @@ const notesCatalog = (): { plugins: PluginSummary[]; uiContributions: PluginUiCo
   ],
 })
 
-describe('MarkdownView declarative navigation target links', () => {
-  afterEach(() => disposeTestStores())
+afterEach(() => disposeTestStores())
 
+describe('MarkdownView declarative navigation target links', () => {
   test('cross-node screen deep link routing (left-click split, Mod+Click primary), onLinkClick override & streaming stability', async () => {
     const store = makeTestStore({ ...notesCatalog(), primaryTarget: { kind: 'conversation', conversationId: 7 } })
     const noteTarget = 'screen:builtin:notes/library?vault=archive&path=inbox%2F2026-12%2F%E9%80%9F%E8%AE%B0.md'
@@ -118,6 +118,7 @@ describe('MarkdownView declarative navigation target links', () => {
     })
 
     const navStore = makeTestStore({
+      loadErrors: { 'conversation:99': '404 not found' }, actionOverrides: { loadConversationDetail: async () => undefined },
       conversations: [makeConversation(42, { profileId: 'notes', title: 'Notes Resident', cwd: '/data/notes', model: 'openai/gpt-4o', completionSeq: 1 })],
       primaryTarget: { kind: 'conversation', conversationId: 1 },
     })
@@ -129,9 +130,13 @@ describe('MarkdownView declarative navigation target links', () => {
       const btn = host.querySelector<HTMLButtonElement>('button.helmx-target-link')!
       assert.equal(btn.textContent, 'Notes Resident')
       await actClick(anchors[0]!, { button: 0 })
-      assert.deepEqual(navStore.getSnapshot().rightTarget, { kind: 'conversation', conversationId: 99 })
+      assert.ok(document.querySelector('.conversation-preview [role=alert]')?.textContent?.includes('404'))
+      assert.ok(!document.querySelector('.conversation-preview .helmx-modal-header-tools'))
+      assert.equal(navStore.getSnapshot().rightOpen, false)
+      await actKey(document.querySelector('.conversation-preview')!, 'Escape')
       await actClick(btn)
-      assert.deepEqual(navStore.getSnapshot().rightTarget, { kind: 'conversation', conversationId: 42 })
+      assert.ok(document.querySelector('.conversation-preview')?.textContent?.includes('Notes Resident'))
+      assert.equal(navStore.getSnapshot().rightOpen, false)
     })
 
     await withStoreRoot(makeTestStore(), e(MarkdownView, {
@@ -140,5 +145,77 @@ describe('MarkdownView declarative navigation target links', () => {
       assert.ok(host.querySelectorAll('a').length === 0 && host.querySelectorAll('.helmx-target-link').length === 0)
       for (const re of [/XSS/, /Proto/, /BadPct/, /LocalFile/]) assert.match(host.textContent ?? '', re)
     })
+  })
+})
+
+test('mobile conversation links retain the workbench and source, and reuse one reader for nested links and anchors', async () => {
+  const media = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 390 })
+  const [source, peer, next, comparison] = [1, 2, 3, 4].map(id => makeConversation(id, { title: `Topic ${id}` }))
+  const primary = { kind: 'conversation', conversationId: 1 } as const
+  const store = makeTestStore({ locale: 'en', conversations: [source!, peer!, next!, comparison!], primaryTarget: primary,
+    conversationDetails: {
+      2: { ...peer!, entries: [makeUserEntry('Original', { id: 7 }), makeAssistantEntry('[Another](conversation:3?entry=9)', { id: 8 })] },
+      3: { ...next!, entries: [makeUserEntry('Newest', { id: 9 })] },
+    },
+  })
+  const release = [2, 3].map(id => store.retainConversationDetail(id))
+  store.actions.openRightConversation(4)
+  const right = store.getNavSlice().rightStage
+  const reader = () => document.querySelector<HTMLElement>('.conversation-preview[role="dialog"]')
+  try {
+    await withStoreRoot(store, e(MarkdownView, { text: '[Inspect](conversation:2?entry=7)' }), async ({ host }) => {
+      const link = host.querySelector<HTMLAnchorElement>('a.helmx-target-link')!
+      assert.equal(link.getAttribute('href'), '#/c/2?entry=7')
+      link.focus()
+      await actClick(link)
+      assert.ok(reader()?.classList.contains('helmx-mobile-sheet'))
+      await waitForCondition(() => !!reader()?.querySelector('[data-entry-id="7"].entry-highlighted'))
+      await actKey(reader()!, 'Escape')
+      await waitForCondition(() => !reader() && document.activeElement === link)
+      await actClick(link)
+      assert.ok(reader()?.querySelector('a.helmx-target-link'), reader()?.textContent ?? 'missing dialog')
+      await actClick(reader()!.querySelector('a.helmx-target-link')!)
+      await waitForCondition(() => !!reader()?.querySelector('[data-entry-id="9"].entry-highlighted'))
+      assert.equal(document.querySelectorAll('.conversation-preview').length, 1)
+      assert.deepEqual(store.getNavSlice().primaryTarget, primary)
+      assert.deepEqual(store.getNavSlice().rightStage, right)
+      await actClick(reader()!.querySelector('[aria-label="Open conversation"]')!)
+      assert.ok(!reader())
+      assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 3, entryId: 9 })
+    })
+  } finally { release.forEach(fn => fn()); media.restore() }
+})
+
+test('conversation links locate the current pane, honor consumer interception and keep modifier navigation', async () => {
+  const store = makeTestStore({ primaryTarget: { kind: 'conversation', conversationId: 1 } })
+  const text = '[Local](conversation:1?entry=5) [Peer](conversation:2?entry=7)'
+  await withStoreRoot(store, e(MarkdownView, { text }), async ({ host, rerender }) => {
+    const links = () => host.querySelectorAll('a.helmx-target-link')
+    await actClick(links()[0]!)
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 1, entryId: 5 })
+    assert.equal(store.getNavSlice().rightOpen, false)
+    await actClick(links()[1]!, { ctrlKey: true })
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 2, entryId: 7 })
+    await rerender(e(MarkdownView, { text, onLinkClick: (_, ev) => ev.preventDefault() }))
+    await actClick(links()[0]!)
+    assert.equal(store.getNavSlice().rightOpen, false)
+    assert.ok(!document.querySelector('.conversation-preview'))
+  })
+})
+
+test('conversation inspection over a file returns to it on close and dismisses it on explicit navigation', async () => {
+  const file = { kind: 'workspace-file', conversationId: 1, path: 'report.md' } as const
+  const peer = makeConversation(2)
+  const store = makeTestStore({ locale: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, activeModal: file,
+    conversations: [peer], conversationDetails: { 2: { ...peer, entries: [] } }, actionOverrides: { loadConversationDetail: async () => undefined } })
+  await withStoreRoot(store, e(MarkdownView, { text: '[Inspect](conversation:2)' }), async ({ host }) => {
+    const link = host.querySelector('a')!
+    await actClick(link)
+    await actKey(document.querySelector('.conversation-preview')!, 'Escape')
+    assert.deepEqual(store.getActiveModal(), file)
+    await actClick(link)
+    await actClick(document.querySelector('.conversation-preview [aria-label="Open in workbench"]')!)
+    assert.equal(store.getActiveModal(), null)
+    assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 2 })
   })
 })

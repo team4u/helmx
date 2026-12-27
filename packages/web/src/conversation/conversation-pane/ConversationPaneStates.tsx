@@ -1,5 +1,6 @@
 /** Non-content states of ConversationPane: load error with retry/escape and initial loading. */
-import { useEffect, useRef, useState } from 'react'
+import { ConversationPreviewContext } from '@helmx/plugin-client'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Button, Callout, LoadingState } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useHelmxExternalStore } from '../../lib/store-context.js'
@@ -9,6 +10,7 @@ export interface ConversationPaneErrorProps { conversationId: number; detailErro
 export function ConversationPaneError({ conversationId, detailError, onRetry }: ConversationPaneErrorProps) {
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
+  const preview = useContext(ConversationPreviewContext)
   const [retrying, setRetrying] = useState(false)
   const retryingRef = useRef(false)
   const mountedRef = useRef(true)
@@ -34,7 +36,7 @@ export function ConversationPaneError({ conversationId, detailError, onRetry }: 
               <Button size="sm" variant="secondary" icon="rotate-cw" pending={retrying} disabled={retrying} onClick={handleRetry}>
                 {retrying ? t('conv.pane.retrying') : t('common.retry')}
               </Button>
-              {store !== null ? (
+              {store && !preview.dismiss ? (
                 <Button size="sm" variant="ghost" icon="arrow-left" disabled={retrying} onClick={() => store.actions.openTarget({ kind: 'overview' })}>
                   {t('conv.pane.backToOverview')}
                 </Button>

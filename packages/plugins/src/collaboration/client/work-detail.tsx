@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { isConversationArchived, PluginQueryState, PluginSlot, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
+import { isConversationArchived, PluginQueryState, PluginSlot, useConversationPreview, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, Callout, EmptyState, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
 import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
@@ -20,18 +20,19 @@ export function WorkWarning({ unavailable }: { unavailable: string[] }) {
   </Callout>
 }
 
-export function Evidence({ report, jump, close }: Navigation & { report: Report }) {
+export function Evidence({ report, close }: { report: Report; close: () => void }) {
   const t = useText()
   const ctx = usePluginContext()
+  const preview = useConversationPreview()
   if (!report.evidence?.length) return null
   return <Stack gap="xs">
     {report.evidence.map(({ conversationId: id, entryId, artifactId, runId }, i) => <Stack key={i} direction="horizontal" align="center" wrap gap="sm">
-      {entryId && <Button size="sm" variant="inline" onClick={() => jump(`conversation:${id}?entry=${entryId}`)}>
+      {entryId && <Button size="sm" variant="inline" onClick={() => { close(); preview(id, entryId) }}>
         {t(`Evidence #${id} · Entry ${entryId}`, `证据 #${id} · 消息 ${entryId}`)}</Button>}
       {artifactId && <Button size="sm" variant="inline" icon="file" title={artifactId} onClick={() => {
         close(); ctx.openArtifact(artifactId, { conversationId: id, mode: 'modal' })
       }}>{t(`Artifact #${id} · ${i + 1}`, `产物 #${id} · ${i + 1}`)}</Button>}
-      {runId && <><Button size="sm" variant="inline" onClick={() => jump(`conversation:${id}`)}>{t(`Run in #${id}`, `运行会话 #${id}`)}</Button>
+      {runId && <><Button size="sm" variant="inline" onClick={() => { close(); preview(id) }}>{t(`Run in #${id}`, `运行会话 #${id}`)}</Button>
         <MonoId value={runId} /></>}
     </Stack>)}
   </Stack>
@@ -100,7 +101,7 @@ export function WorkDetail({ task, work, showEntry, showQuestion, jump, close, .
     <ToolDetailText text={reportSummary(r, t)} />
     {r.error && <Callout tone="warn">{r.error}</Callout>}
     {r.entryId && <Button size="sm" variant="inline" onClick={() => showEntry ? showEntry(r.entryId!) : jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
-    <Evidence report={r} jump={jump} close={close} />
+    <Evidence report={r} close={close} />
   </ScreenSection>
   return <WorkInfo {...props} task={task} work={work}>
     {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error &&

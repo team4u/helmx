@@ -23,7 +23,7 @@ export const panelStatusLabel = (status: PanelStatusKey, locale: HelmxLocale = D
 export const MEMBER_ACCESS_LABELS = { readwrite: L('Read-write', '可写'), readonly: L('Read-only review', '只读审阅') } as const
 export const memberAccessLabel = (access: 'readwrite' | 'readonly', locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => resolveLocalizedText(MEMBER_ACCESS_LABELS[access], locale)
 
-const openMemberLabel = (name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Open @${name} conversation drawer`, `打开 @${name} 会话抽屉`)
+const openMemberLabel = (name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Preview @${name} conversation`, `预览 @${name} 会话`)
 
 // Composer activity tray
 export const TRAY_REGION_ARIA = L('Swarm collaboration in flight', '协同任务进行中')

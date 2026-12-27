@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Button, DockTray, DockTrayRow, formatStopwatchMs } from '@helmx/ui'
-import { ConversationActivityLine, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
+import { useConversationPreview, ConversationActivityLine, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
 import { COPY, STATUS_COPY, statusLabel, traceOpenChildLabel, traceOpenWorkbenchRunLabel, trayAwaitingElapsed, trayCountLabel } from './copy.js'
 import { ProgressBadge } from './ExecutionPrimitives.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
@@ -24,6 +24,7 @@ function ActiveTrayLiveLine({ item, inline = false }: { item: ActiveTrayItem; in
 }
 
 function ActiveTrayInner({ conversationId, summary }: { conversationId: number; summary: ActiveTraySummary }): ReactNode {
+  const preview = useConversationPreview()
   const ctx = usePluginContext(), { locale, t } = useT()
   const [expanded, setExpanded] = useState(false)
   const prevConvId = useRef(conversationId)
@@ -53,7 +54,7 @@ function ActiveTrayInner({ conversationId, summary }: { conversationId: number; 
         badge={item.progress ? <ProgressBadge done={item.progress.done} total={item.progress.total} className="dock-tray-badge tabular-nums" /> : undefined}
         elapsed={waiting && itemElapsed ? <span className="dock-tray-elapsed dock-tray-elapsed-warn tabular-nums">{itemElapsed}</span> : itemElapsed}
         live={<ActiveTrayLiveLine item={item} />}
-        onOpen={item.conversationId !== undefined ? () => ctx.openConversationInSplit(item.conversationId!) : item.runId !== undefined ? () => ctx.openWorkbench('tasks', { runId: item.runId }) : undefined}
+        onOpen={item.conversationId !== undefined ? () => preview(item.conversationId!) : item.runId !== undefined ? () => ctx.openWorkbench('tasks', { runId: item.runId }) : undefined}
         openAriaLabel={
           item.conversationId !== undefined ? `${item.title} — ${traceOpenChildLabel(item.conversationId, locale)}`
             : item.runId !== undefined ? `${item.title} — ${traceOpenWorkbenchRunLabel(item.runId, locale)}` : item.title

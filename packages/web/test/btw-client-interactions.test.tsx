@@ -129,7 +129,7 @@ describe('btw-client-interactions', () => {
       assert.ok(harness.loadDetailCalls.length === 0 && !EMOJI_RE.test(host.textContent ?? ''))
 
       await actClick(mustQuery<HTMLButtonElement>(host, 'button.dock-tray-row-clickable'))
-      assert.deepEqual(ctx.openConversationInSplitCalls, [88])
+      assert.deepEqual(harness.previews, [[88]])
 
       await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-label="Stop side thread"]'))
       assert.deepEqual(ctx.actionCalls[0], { actionId: 'stop', input: { conversationId: 10 }, options: { conversationId: 10 } })

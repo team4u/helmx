@@ -9,6 +9,7 @@
 import * as React from 'react'
 import { PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
 import { TooltipProvider, UiStateProvider } from '@helmx/ui'
+import { ConversationPreviews } from '../../src/conversation/ConversationPreviews.js'
 import { PluginClientHostBridge } from '../../src/lib/plugin-host-bridge.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { mountDomRoot, type MountedDomRoot } from './dom-harness.js'
@@ -19,7 +20,7 @@ export function HostStoreProviders({ value: store, children }: { value: HelmxExt
   return (
     <HelmxExternalStoreContext.Provider value={store}>
       <UiStateProvider store={store.uiState}>
-        <PluginClientHostBridge store={store}>{children ?? null}</PluginClientHostBridge>
+        <PluginClientHostBridge store={store}><ConversationPreviews>{children}</ConversationPreviews></PluginClientHostBridge>
       </UiStateProvider>
     </HelmxExternalStoreContext.Provider>
   )

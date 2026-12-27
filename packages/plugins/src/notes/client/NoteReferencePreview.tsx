@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import type { ContextReference, ReferencePreviewSlotProps } from '@helmx/protocol/browser'
-import { parseNavigationTarget, usePluginContext, usePluginQuery, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { parseNavigationTarget, useConversationPreview, usePluginContext, usePluginQuery, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, LoadingState, PaneToolbar, Stack } from '@helmx/ui'
 import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, NOTES_SCREEN_ID, noteLineAnchor, validateNoteRevision } from '../navigation.js'
 import { MARKDOWN_EXT_RE } from '../text-primitives.js'
@@ -31,7 +31,8 @@ function readReferenceLocation(reference: ContextReference) {
 }
 
 export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: ReferencePreviewSlotProps): ReactNode {
-  const { fetchRoute, locale, notify, openScreen, openSplitScreen } = usePluginContext()
+  const preview = useConversationPreview()
+  const { fetchRoute, locale, notify, openScreen } = usePluginContext()
   const t = usePluginTranslator()
   const location = readReferenceLocation(reference)
   const range = location?.range
@@ -57,11 +58,12 @@ export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: 
   const assetPath = (href: string) => resolveRelativeAssetPath(relPath, href, { allowAnyVaultFolder: vaultId !== NOTES_DEFAULT_VAULT_ID })
   const onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']> = async (href, event) => {
     if (event.currentTarget.matches('[data-footnote-ref], [data-footnote-backref]')) return
-    if (parseNavigationTarget(href)?.kind === 'conversation') {
+    const target = parseNavigationTarget(href)
+    if (target?.kind === 'conversation') {
       event.preventDefault()
       onClose(() => {
         if (event.metaKey || event.ctrlKey) openScreen(href, { tabMode: 'pinned', history: 'push' })
-        else openSplitScreen(href)
+        else preview(target.conversationId, target.entryId)
       })
       return
     }

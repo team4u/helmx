@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createKeyedReactivePort } from '@helmx/test-kit'
-import { ComposerCommandContext, MarkdownText, type PluginSessionDocKey, type PluginSessionDocState } from '@helmx/plugin-client'
+import { ComposerCommandContext, ConversationPreviewContext, MarkdownText, type PluginSessionDocKey, type PluginSessionDocState } from '@helmx/plugin-client'
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import { createBuiltinHostHarness, pluginTree, type BuiltinData } from './builtin-clients.js'
 import { withMountedRoot, type MountedDomRoot } from './dom-harness.js'
@@ -13,7 +13,7 @@ export function createSessionDocHost(pluginId: string, docName: string, initial:
   const states = createKeyedReactivePort<string, PluginSessionDocState>(Object.entries(initial))
   const subscribedKeys: PluginSessionDocKey[] = []
   const retriedKeys: PluginSessionDocKey[] = []
-  const { port: hostPort, store, setConversationSummary } = createBuiltinHostHarness({ pluginId, ...data })
+  const { port: hostPort, store, setConversationSummary, preview, logs } = createBuiltinHostHarness({ pluginId, ...data })
   hostPort.subscribeSessionDoc = (key, listener) => {
     subscribedKeys.push(key)
     return states.subscribe(keyOf(key), listener)
@@ -32,13 +32,14 @@ export function createSessionDocHost(pluginId: string, docName: string, initial:
     registry?: React.ContextType<typeof ComposerCommandContext>, strictMode = false,
   ) {
     function wrap(child: React.ReactElement) {
-      const tree = pluginTree(store, hostPort, ctx, registry ? e(ComposerCommandContext.Provider, { value: registry }, child) : child)
+      const tree = pluginTree(store, hostPort, ctx, e(ConversationPreviewContext.Provider, { value: preview },
+        registry ? e(ComposerCommandContext.Provider, { value: registry }, child) : child))
       return strictMode ? e(React.StrictMode, null, tree) : tree
     }
     return withMountedRoot(wrap(element), root => run({ ...root, rerender: next => root.rerender(wrap(next)) }))
   }
   return {
-    hostPort, store, withRoot, setConversationSummary, subscribedKeys, retriedKeys, setSessionState: states.set,
+    hostPort, store, withRoot, previews: logs.previews, setConversationSummary, subscribedKeys, retriedKeys, setSessionState: states.set,
     setDocValue: (id: number, value: unknown) => publish(id, { value, hasValue: true, deleted: false, connected: true }),
     setDocError: (id: number, error: string) => publish(id, { ...empty, error }),
   }

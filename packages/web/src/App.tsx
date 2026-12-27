@@ -35,6 +35,7 @@ import { RightStageShell, type RightStageShellProps, type RightStageTargetRender
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { standbyDraftKey } from './conversation/agent-standby/standby-drafts.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
+import { ConversationPreviews } from './conversation/ConversationPreviews.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import { activeRightStageFrame } from './lib/right-stage-model.js'
 import {
@@ -504,7 +505,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   if (!authenticated) return <AuthGate />
 
   return (
-    <MobilePreviewProvider>
+    <MobilePreviewProvider><ConversationPreviews>
       <div
         ref={assignShellRef}
         className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
@@ -595,7 +596,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
               )}
             </div>
           </WorkspaceEditors>
-          {!focusMode && <MobilePreviewBar />}
+          {!focusMode && (rightStageOverlay ? createPortal(<MobilePreviewBar />, rightStageOverlay) : <MobilePreviewBar />)}
           {showMobileBottomNav && (
             <MobileBottomNav
               tabSwitcherOpen={mobileTabSwitcherOpen}
@@ -621,7 +622,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         )}
         {toastPortalHost ? createPortal(toast, toastPortalHost) : toast}
       </div>
-    </MobilePreviewProvider>
+    </ConversationPreviews></MobilePreviewProvider>
   )
 }
 

@@ -31,7 +31,7 @@ test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray、导航�
     act(() => ui.container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
     assert.equal(ui.container.textContent?.includes('人类分叉分支'), false)
     act(() => [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('执行测试子会话') && b.getAttribute('aria-expanded') === null)!.click())
-    assert.equal(h.log.drawers.at(-1), 11)
+    assert.equal(h.log.previews.at(-1), 11)
 
     h.setConversations([rootConv, { ...child11, status: 'idle' }, humanFork])
     h.setRuns(1, [])

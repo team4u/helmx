@@ -135,7 +135,7 @@ export interface PluginClientNavigationPort {
   closeTarget?(target: string, options?: CloseScreenOptions): void
   /** Returns false when the requested prefill was refused. With onlyIfEmpty, refusal leaves navigation unchanged. */
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): boolean
-  openConversationInSplit(conversationId: number): void
+  openConversationInSplit(conversationId: number, entryId?: number): void
   openArtifactPreview(artifactId: string, conversationId?: number, mode?: 'preview' | 'pinned'): void
   openWorkspaceFile?(options: { mode?: 'preview' | 'pinned'; conversationId: number; path: string; startLine?: number; endLine?: number }): Promise<boolean>
   openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
@@ -251,4 +251,15 @@ export function usePluginClientHost(): PluginClientHostPort {
     )
   }
   return port
+}
+
+export type PreviewConversation = (conversationId: number, entryId?: number, origin?: HTMLElement) => void
+
+export const ConversationPreviewContext = createContext<{ open: PreviewConversation; dismiss?: () => void }>({
+  open() { throw new Error('Conversation preview requires a host') },
+})
+
+/** Inspect a related conversation without requesting a workspace tab or a split. */
+export function useConversationPreview(): PreviewConversation {
+  return useContext(ConversationPreviewContext).open
 }

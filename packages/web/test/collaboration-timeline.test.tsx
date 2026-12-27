@@ -73,7 +73,7 @@ test('dispatch details separate verified progress and delivery from the initial 
   await h.group(scope)
   h.state.task = { ...dispatch, scope }
   const closedAt: number[] = []
-  const close = () => { closedAt.push(h.logs.splitScreens.length) }
+  const close = () => { closedAt.push(h.logs.splitScreens.length + h.logs.previews.length) }
   await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} onClose={close} />, async ({ container }) => {
     await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, title: 'Tablet', doing: 'Running device tests' }))
     assert.match(container.textContent!, /Tablet.*Check release/)
@@ -96,7 +96,8 @@ test('dispatch details separate verified progress and delivery from the initial 
       assert.ok(container.textContent!.includes(report.summary))
       await actClick(buttonByText(container, '查看原文'))
     }
-    assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:2?entry=17', 'conversation:2?entry=26'])
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
+    assert.deepEqual(h.logs.previews, [[2, 17], [2, 26]])
     assert.deepEqual(closedAt, [0, 1, 2])
     await h.remove(2)
     assert.doesNotMatch(container.textContent!, /查看原文|Tablet|Check release/)
@@ -168,7 +169,8 @@ test('incoming rows open details, keep each routed receipt and close before jump
     assert.ok(!document.querySelector('[role="dialog"]'))
     await actClick(buttonByText(await openMessage(container), '查看原文'))
     assert.ok(!document.querySelector('[role="dialog"]'))
-    assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:1?entry=9', 'conversation:2', 'conversation:2?entry=17'])
+    assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:2'])
+    assert.deepEqual(h.logs.previews, [[1, 9], [2, 17]])
     await rerender(<Message entry={entry({ ...routed, recipientConversationId: 2, renderer: 'collaboration:report' })} conversationId={2} />)
     assert.doesNotMatch((await openMessage(container)).textContent!, /查看原文|打开会话|Missing test device/)
   })
@@ -227,7 +229,7 @@ test('received report verification drops stale links, retries in the open detail
     assert.doesNotMatch(dialog().textContent!, /查看原文|打开会话|First line/)
     await h.group(scope)
     await actClick(buttonByText(dialog(), '查看原文'))
-    assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=26'])
+    assert.deepEqual(h.logs.previews, [[2, 26]])
     assert.ok(!document.querySelector('[role="dialog"]'))
     await h.group(null)
     assert.doesNotMatch((await openMessage(container)).textContent!, /查看原文|打开会话|First line/)
@@ -245,7 +247,8 @@ test('native, run_action and ACP reports verify the ledger before linking and ne
       assert.match(container.textContent!, /Planning.*已送达 #1.*Passed on tablet/)
       await actClick(buttonByText(container, '打开会话 #1'))
       await actClick(buttonByText(container, '查看原文'))
-      assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:2?entry=26'])
+      assert.deepEqual(h.logs.screens, ['conversation:1'])
+      assert.deepEqual(h.logs.previews, [[2, 26]])
       assert.deepEqual(closedAt, [0, 1])
       await rerender(<Detail {...row} input={{ actionId: 'builtin:collaboration.report', input: { dispatchId: second.dispatchId } }} />)
       assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
@@ -654,7 +657,7 @@ test('work commands and wake messages resolve local work by ID, ignoring untrust
     const detail = await openMessage(container)
     assert.match(detail.textContent!, /本地核对.*验收通过/)
     await actClick(buttonByText(detail, /证据 #3/))
-    assert.deepEqual(h.logs.splitScreens, ['conversation:3?entry=78'])
+    assert.deepEqual(h.logs.previews, [[3, 78]])
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 0)
     assert.deepEqual(h.logs.submissions, [])
   })

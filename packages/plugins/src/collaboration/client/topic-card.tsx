@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationPreview, PluginQueryState, truncateText, useConversationAttention, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
-import { ActionCard, Badge, Button, EmptyState, IconButton, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
+import { ActionCard, Badge, Button, EmptyState, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
@@ -146,7 +146,6 @@ function BranchPreview({ revise, ready, work, workReady, refreshWork, conversati
   const item = work ?? task
   const pending = id === peer.id && (!item || id === target) ? attention : undefined
   const label = id === source ? t('Open source', '打开原会话') : t('Open conversation', '打开会话')
-  const open = () => jump(`conversation:${id}${entryId ? `?entry=${entryId}` : ''}`)
   const viewEntry = (id: number, entryId: number) => {
     if (id === conversationId) jump(`conversation:${id}?entry=${entryId}`)
     else setPreview({ id, entryId, view: 'chat' })
@@ -163,10 +162,7 @@ function BranchPreview({ revise, ready, work, workReady, refreshWork, conversati
   </ModalDialog>
   return <ConversationPreview conversationId={id} entryId={entryId} mobile={mobile} title={current.title || `#${id}`}
     status={(!item || view === 'chat') && <Badge tone={pending ? pending.failed ? 'err' : 'warn' : status.tone}>{pending?.label ?? status.label}</Badge>}
-    actions={<>
-      {view === 'chat' && item && <WorkActions item={item} conversationId={conversationId} ready={workReady} refresh={refreshWork} />}
-      <IconButton size="sm" icon="arrow-up-right" label={label} onClick={open} />
-    </>} onClose={close}
+    openLabel={label} actions={view === 'chat' && item && <WorkActions item={item} conversationId={conversationId} ready={workReady} refresh={refreshWork} />} onClose={close}
     view={view} onViewChange={view => setPreview({ ...preview, view })}
     artifacts={<Stack gap="md">
       <span className="text-muted">{current.title} · <span className="mono">#{source} → #{target}</span></span>
