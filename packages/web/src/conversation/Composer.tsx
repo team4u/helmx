@@ -23,6 +23,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,
@@ -117,6 +118,7 @@ export const Composer = memo(function Composer({
 
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
+  const queueOnly = working && isQuiet(conversation)
   const hideKeyboardHints = useHideKeyboardHints()
   // Env configuration and "edit last input" need the live end; a trimmed window (either side) cannot answer for it.
   const tailTrimmed = isConversationTailTrimmed(detail)
@@ -226,7 +228,7 @@ export const Composer = memo(function Composer({
     ariaLabel: t('conv.composer.inputAria'),
     placeholder: (mobile) => modelSendBlocker !== undefined
       ? t('composer.placeholder.draft')
-      : getComposerPlaceholder(working, mobile || hideKeyboardHints, t),
+      : queueOnly ? t('composer.sendControls.queueHint') : getComposerPlaceholder(working, mobile || hideKeyboardHints, t),
     isSplit,
     shortcutActive: staged,
     conversation,
@@ -472,6 +474,7 @@ export const Composer = memo(function Composer({
             <span className="composer-send-controls" onMouseDown={(e) => { if (composerCollapsed) e.preventDefault() }}>
               <ComposerSendControls
                 working={working}
+                queueOnly={queueOnly}
                 modelSendBlocker={modelSendBlocker}
                 editingEntryId={sendState.editingEntryId}
                 sending={sendState.sending}

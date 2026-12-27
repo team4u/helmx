@@ -1,7 +1,7 @@
 /**
  * HelmxStore durability tests over real SQLite: flush/close drain & fail-closed latch,
  * plugin doc/session-doc purges, Ask terminal restart consistency, atomic delete tombstones,
- * FTS trigram/short/mixed/phrase/ranking/filtering/rebuild-races/v3->v4 upgrade, timing fields,
+ * FTS trigram/short/mixed/phrase/ranking/filtering/rebuild-races/derived index recreation, timing fields,
  * clone isolation, corruption shape guards, and SqliteMirrorQueue.
  */
 import { isHelmxError } from './helpers/errors.js'
@@ -365,8 +365,8 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     }
   })
 
-  it('FTS DDL recreate, v3->v4 upgrade, rebuildFts concurrency/serialization, v4 point ops, seq coalescing, timing, and mirror queue/ask-repo', async (t) => {
-    // 1. Missing table recreate + crash-safe pending flag + v3->v4 upgrade + tamper string rejection
+  it('FTS DDL recreate, derived index recreation, rebuildFts concurrency/serialization, point ops, seq coalescing, timing, and mirror queue/ask-repo', async (t) => {
+    // 1. Missing table recreate + crash-safe pending flag + derived index recreation + tamper string rejection
     {
       const { dir, store, close, reopen } = await openTestStore(t, 'helmx-store-fts-ddl-')
       assert.equal(store.needsFtsRebuild, false)
@@ -385,7 +385,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.equal((await retry.database.db.get<{ value: number }>('SELECT value FROM helmx_seq WHERE key = ?', FTS_SCHEMA_VERSION_KEY))?.value, FTS_SCHEMA_VERSION)
       await retry.close()
 
-      // Simulate v3 legacy schema -> v4 INTEGER upgrade + tamper string detection
+      // Simulate v3 legacy schema -> INTEGER upgrade + tamper string detection
       withRawDb(dbPath, (db) => db.exec(`
         DROP TABLE helmx_fts_map; DROP TABLE helmx_conversation_fts;
         CREATE TABLE helmx_fts_map (conversation_id INTEGER NOT NULL, entry_id TEXT NOT NULL, fts_rowid INTEGER NOT NULL UNIQUE, PRIMARY KEY (conversation_id, entry_id));
@@ -437,10 +437,10 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.equal((await store.search('secondpass')).hits.length, 1); assert.equal((await store.search('firstpass')).hits.length, 0)
     }
 
-    // 3. FTS v4 point ops, bad entryId validation, setEventSeq coalescing, timing + earliestPendingAskCreatedAt
+    // 3. FTS point ops, bad entryId validation, setEventSeq coalescing, timing + earliestPendingAskCreatedAt
     {
-      assert.equal(FTS_SCHEMA_VERSION, 4)
-      const { store, database, close, reopen } = await openTestStore(t, 'helmx-store-v4-')
+      assert.equal(FTS_SCHEMA_VERSION, 5)
+      const { store, database, close, reopen } = await openTestStore(t, 'helmx-store-fts-')
       store.upsertConv(conv(77, { title: 'Alpha Project', runDurationMs: 12_345, runStartedAt: 9_876_543 }))
       store.upsertConv(conv(78, { runDurationMs: 0 }))
       store.indexFts(77, 1, 'Alpha Project', 'first bravo needle'); store.indexFts(77, 42, 'Alpha Project', 'second delta')

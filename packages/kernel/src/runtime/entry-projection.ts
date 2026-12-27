@@ -238,7 +238,7 @@ export function projectPublicEntry(entry: ConversationEntry, view: 'full' | 'com
     ? { fromEntryId: source['fromEntryId'], throughEntryId: source['throughEntryId'] }
     : {}
   const { id, kind, model } = compact
-  const identity = { id, kind, ...pickDefinedFields(compact, 'quiet', 'taskId', 'createdAt') }
+  const identity = { id, kind, ...pickDefinedFields(compact, 'quiet', 'taskId', 'createdAt', 'readingTurnId', 'replySource') }
   const data = { ...paginationFields, ...truncation }
   const preview = { ...identity, ...(model !== undefined ? { model } : {}), data }
   return entryBytes(preview) <= MAX_PUBLIC_ENTRY_BYTES ? preview : { ...identity, data }

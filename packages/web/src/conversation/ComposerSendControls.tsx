@@ -1,19 +1,19 @@
 import type { WhenBusy } from '@helmx/protocol/browser'
-import { DropdownMenuItem, HelmxIcon, IconButton, Kbd, SplitButton, Tooltip } from '@helmx/ui'
+import { Button, DropdownMenuItem, HelmxIcon, IconButton, Kbd, SplitButton, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import type { SessionEnvBlocker } from './composer-model.js'
 
 export interface ComposerSendControlsProps {
-  working: boolean; editingEntryId: number | null; sending: boolean; uploading: number; commandRunning?: boolean
+  working: boolean; queueOnly?: boolean; editingEntryId: number | null; sending: boolean; uploading: number; commandRunning?: boolean
   modelSendBlocker?: string
   envBlocker: SessionEnvBlocker; text: string; hasAttachments?: boolean; hasReferences?: boolean
   send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>; abortTurn: () => Promise<void>
 }
 
 export function ComposerSendControls({
-  working, editingEntryId, sending, uploading, commandRunning = false, envBlocker, text,
+  working, queueOnly, editingEntryId, sending, uploading, commandRunning = false, envBlocker, text,
   hasAttachments = false, hasReferences = false, modelSendBlocker, send, abortTurn,
 }: ComposerSendControlsProps) {
   const { t } = useWebLocale()
@@ -49,6 +49,11 @@ export function ComposerSendControls({
               variant="primary" size="md" pill className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />}
               disabled title={modelSendBlocker} aria-label={modelSendBlocker}
             />
+          ) : queueOnly ? (
+            <Button variant="primary" size="md" pill icon="clock" pending={inFlight} disabled={envBlocker.blocked}
+              title={t('composer.sendControls.queueHint')} onClick={() => void send('followUp')}>
+              {t('composer.sendControls.queueSend')}
+            </Button>
           ) : <SplitButton
             variant="contrast" size="md" pill icon="corner-down-right"
             label={<span className="composer-action-label">{t('composer.sendControls.steer')}</span>}

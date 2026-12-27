@@ -4,7 +4,7 @@
  */
 import type { ConversationRuntimeModelTarget } from '../../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { AgentChange, Conversation } from '@earendil-works/pi-durable'
+import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
   errorMessageOf,
@@ -23,6 +23,7 @@ import { resolveCleanForkAnchor } from '../spawn-fork.js'
 import { initialConversationState, type ConvMeta } from '../store/conversation-repo.js'
 import { normalizeSessionCwd } from '../target-cwd.js'
 import type { ConversationCtx } from './ctx.js'
+import { isQuietRun, QuietInbox } from './turn-admission.js'
 import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
 export interface ResolvedEffectiveModelDetails extends ResolvedModelRef { readonly rawRef: string }
@@ -505,6 +506,7 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
     await ctx.artifactsSvc.deleteConversation(id)
     assertGuarded?.()
   }
+  ctx.quietPending.delete(id)
   ctx.tracker.deleteConversation(id)
   ctx.runtimeModelOverrides.delete(id)
   ctx.setEffectiveModelRef(id, undefined)
@@ -613,6 +615,16 @@ export async function compactConversation(
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<{ taskId: number; conversation: ConversationSummary }> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'instructions')
+  ctx.checkGuards(id, guard, assertBeforeCommit)
+  // A manual summary is an SDK write and drains the inbox when idle, bypassing retry.
+  await conversation.commit(async tx => {
+    const live = await tx.doc(LiveDoc, conversation.id)
+    const failure = live.runFailure
+    const pending = failure && failure.taskId !== ctx.store.getConv(id)?.failureAckTaskId && failure.reason !== 'aborted' && failure.reason !== 'reset'
+    if (await isQuietRun(tx, live.run ?? (pending ? failure : undefined))) {
+      throw new HelmxError('conversation_busy', 'Finish or retry the internal turn before compacting.', 409, { conversationId: id })
+    }
+  }, BACKGROUND_CONTEXT)
   ctx.checkGuards(id, guard, assertBeforeCommit)
   const taskId = await conversation.compact(safeText, BACKGROUND_CONTEXT)
   return { taskId: Number(taskId), conversation: settleContextOp(ctx, id) }
@@ -723,6 +735,7 @@ export async function recoverConversations(
         deferredTierAlignment = true
       }
       await ctx.tracker.observe(id)
+      if ((await ctx.harness.snapshot(QuietInbox, record.id, BACKGROUND_CONTEXT))?.items.length) ctx.quietPending.add(id)
     }
     if (!page.next) break
     cursor = page.next

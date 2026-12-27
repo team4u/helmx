@@ -11,8 +11,7 @@ import {
   type CompiledSchemaValidator,
 } from '@helmx/protocol'
 
-const SUMMARY_SCHEMA = CONVERSATION_DTO_SCHEMAS.summary
-const HOOK_SUMMARY = compileValidator({ ...SUMMARY_SCHEMA, properties: { ...SUMMARY_SCHEMA.properties, title: s.string({ minLength: 1 }) } })
+const HOOK_SUMMARY = compileValidator(CONVERSATION_DTO_SCHEMAS.summary)
 const INPUT_CHECKER = compileValidator(CONVERSATION_DTO_SCHEMAS.input)
 const REF_CHECKER = compileValidator(CONVERSATION_DTO_SCHEMAS.contextReference)
 const REFS_CHECKER = compileValidator(s.array(CONVERSATION_DTO_SCHEMAS.contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT }))

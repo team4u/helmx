@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { LiveDoc, type Cursor, type EntryRecord, type Harness } from '@earendil-works/pi-durable'
 import { TURN_FAILURE_ENTRY_KIND, type TurnFailureEntryData } from '@helmx/protocol'
+import { isQuietRun } from './conversation-service/turn-admission.js'
 import type { LiveStateShape } from './conversation-mirror.js'
 import { asConversationId, asEntryId } from './sdk-ids.js'
 
@@ -24,7 +25,8 @@ export async function persistTurnFailureEntry(
   await harness.commit(async (tx) => {
     if (!isCurrent() || !(await tx.conversation(convId))) return
     const live = await tx.doc(LiveDoc, convId)
-    if (live.runFailure?.taskId !== failure.taskId) return
+    // The summary carries the retry action. An internal failure has no public timeline entry.
+    if (live.runFailure?.taskId !== failure.taskId || await isQuietRun(tx, live.runFailure)) return
     // Task and entry IDs share a sequence. The failure cannot precede the task that recorded it.
     const query = { conversationId: convId, minEntryId: asEntryId(failure.taskId), order: 'descending' as const }
     for (let cursor: Cursor | undefined; ;) {

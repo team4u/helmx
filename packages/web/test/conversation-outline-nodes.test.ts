@@ -13,6 +13,8 @@ import {
   filterOutlineNodes,
   indexOutlineTurns,
   outlineNodeAnchor,
+  outlineBranch,
+  outlinePageNode,
   resolveOutlineNodeKey,
   sameOutlineAnchor,
   summarizePluginCardEntry,
@@ -20,6 +22,7 @@ import {
   type OutlineCardNode,
   type OutlineHeadingNode,
 } from '../src/conversation/outline-model.js'
+import { publishedReplyEntries } from './helpers/timeline-entries.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
@@ -290,4 +293,42 @@ test('resolveOutlineNodeKey 与 sameOutlineAnchor：标题/卡片/状态/分割�
 
   assert.ok(sameOutlineAnchor(undefined, undefined) && sameOutlineAnchor({ entryId: '2' }, { entryId: '2' }) && sameOutlineAnchor({ entryId: '2', headingIndex: 1 }, { entryId: '2', headingIndex: 1 }))
   assert.ok(!sameOutlineAnchor({ entryId: '2' }, undefined) && !sameOutlineAnchor({ entryId: '2', headingIndex: 1 }, { entryId: '2' }) && !sameOutlineAnchor({ entryId: '2', headingIndex: 1 }, { entryId: '2', headingIndex: 0 }) && !sameOutlineAnchor({ entryId: '2', cardId: 'tool:c1' }, { entryId: '2', cardId: 'tool:c2' }))
+})
+
+test('公开结果的来源与回答共用条目，摘要、搜索、标题与同条过程锚点独立于前一轮', () => {
+  const entries = publishedReplyEntries()
+  const report = entries.at(-1)!
+  report.process = { throughEntryId: report.id, thinkingCount: 1, toolCount: 0 }
+  const items = buildTimelineItems(entries)
+  const { roots, turns, owner } = indexOutlineTurns(items, entries, {}, enT)
+  const [first, root] = roots
+  assert.ok(roots.length === 2 && first?.kind === 'human' && root?.kind === 'human')
+  assert.deepEqual([first.answer?.entryId, first.answer?.label, first.answer?.durationMs, owner.get('305741')], ['305741', '已检查。', 39874, '305706'])
+  assert.deepEqual([root.entryId, root.turnIndex, root.origin, root.label, root.hasChildren, owner.get('306023')],
+    ['306023', 2, 'agent', '工作完成 · #297141', true, '306023'])
+  assert.deepEqual([root.answer?.entryId, root.answer?.label, root.answer?.durationMs], ['306023', '验收通过。', 13631])
+  assert.deepEqual(turns.get('306023'), [items.at(-1)])
+  const full = buildConversationOutline(items, {}, enT)
+  const search = (query: string) => filterOutlineNodes(full, { mode: 'dialogue', query })
+  assert.deepEqual(search('#297141').map(n => n.key), [root.key])
+  assert.deepEqual(search('构建成功').map(n => [n.kind, n.entryId]), [['human', '306023'], ['heading', '306023']])
+  assert.deepEqual(filterOutlineNodes(full, { mode: 'questions' }).map(n => n.entryId), ['305706'])
+  const remote = outlinePageNode({ turnIndex: 2, origin: 'agent', entryId: report.id, answerEntryId: report.id,
+    replySource: report.replySource, question: report.replySource!.label, answer: '验收通过。', hasChildren: true, matchEntryId: report.id }, enT)
+  assert.deepEqual([remote.key, remote.label, remote.answer?.entryId, remote.matchEntryId], [root.key, root.label, '306023', '306023'])
+  const children = outlineBranch(buildConversationOutline(turns.get('306023')!, {}, enT), remote)
+  assert.deepEqual(children.map(n => n.kind), ['assistant', 'heading'])
+  const branch = [remote, ...children]
+  for (const node of branch) assert.equal(resolveOutlineNodeKey(branch, outlineNodeAnchor(node)), node.key)
+})
+
+test('跨任务的普通工具和正文保持原轮，后台卡片和插话沿用阅读分组', () => {
+  const entries = [hEntry(1, '检查'), tCall(2, 'read', 'read', {}), tRes(3, 'read', 'read'), aText(4, '阶段结论。'),
+    { ...bgReport, id: 5 }, hEntry(6, '补充条件'), aText(7, '完整结论。'), aText(8, '附注。')]
+    .map(entry => ({ ...entry, taskId: entry.id, readingTurnId: 1 }))
+  const items = buildTimelineItems(entries, { timelineRenderers: RENDERERS })
+  assert.deepEqual(items.map(item => item.kind === 'assistant' ? item.entryIds : item.kind), ['human', [2, 3, 4], 'plugin-card', 'human', [7, 8]])
+  const { roots } = indexOutlineTurns(items, entries, {}, enT)
+  assert.ok(roots.length === 1 && roots[0]?.kind === 'human')
+  assert.deepEqual([roots[0].entryId, roots[0].answer?.entryId, roots[0].answer?.fullText], ['1', '8', '完整结论。\n\n附注。'])
 })

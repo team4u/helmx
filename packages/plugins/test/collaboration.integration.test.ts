@@ -621,23 +621,81 @@ test('临时阻塞不打扰，确认无法完成后仅公开原因和下一步',
   assert.equal(conversations.getConversation(source).unread, true)
 })
 
-test('审核过程中用户插话，保留公开回答并避免另发自动结论', async t => {
-  const { source, conversations, faux, review, deliver, replies } = await delegatedReview(t)
-  const started = deferred(), release = deferred()
-  faux.setResponses([review, async () => {
-    started.resolve()
-    await release.promise
-    return fauxToolMsg('run_action', { discover: true })
-  }, fauxAssistantMessage('构建检查通过，配置无需修改。')])
-  try {
-    await deliver()
-    await started.promise
-    await conversations.submitInput(source, '还要改配置吗？', { whenBusy: 'steer' })
-  } finally { release.resolve() }
-  await conversations.waitForIdle(source)
-  assert.deepEqual((await replies()).filter(Boolean), ['构建检查通过，配置无需修改。'])
-  assert.equal(conversations.getConversation(source).unread, true)
-})
+for (const stage of ['beforePublish', 'afterPublish', 'automatic', 'retry', 'rework']) {
+  test(`审核与用户输入独立调度，公开结果、排队、撤回和续跑不串轮 (${stage})`, async t => {
+    const { source, target, conversations, faux, review, deliver, replies, dispatchId, kernel } = await delegatedReview(t)
+    const started = deferred(), release = deferred()
+    const publicEvents: unknown[] = []
+    const live: Array<{ id: number; readingTurnId?: number; replySource?: { label: string } }> = []
+    t.onTestFinished(kernel.events.subscribe(({ event }) => {
+      if (event.type === 'conversation.entry' && 'entry' in event && event.conversationId === source) live.push(event.entry)
+      if (event.type === 'turn.settled') publicEvents.push(event)
+    }))
+    const explicit = stage === 'beforePublish' || stage === 'afterPublish'
+    const pause = async () => {
+      started.resolve()
+      await release.promise
+      return stage === 'retry' ? fauxAssistantMessage('内部失败片段', { stopReason: 'error', errorMessage: 'boom' })
+        : stage === 'afterPublish' ? fauxAssistantMessage('已核对构建。') : fauxToolMsg('run_action', { discover: true })
+    }
+    faux.setResponses([
+      ...(stage === 'rework' ? [] : [review]), ...(stage === 'afterPublish' ? [publishReview(dispatchId)] : []), pause,
+      ...(stage === 'beforePublish' ? [publishReview(dispatchId)] : []),
+      ...(stage === 'afterPublish' ? [] : [fauxAssistantMessage(explicit ? '已核对构建。' : '内部过程')]),
+      fauxAssistantMessage('无需修改。'),
+    ])
+    try {
+      await deliver()
+      await started.promise
+      const submit = () => conversations.submitInput(source, '还要改配置吗？', { whenBusy: 'steer', requestId: 'question' })
+      const human = await submit()
+      assert.equal(human.status, 'accepted')
+      assert.deepEqual(await submit(), human)
+      assert.equal((await conversations.readQueuedInput(source, human.submissionId))?.mode, 'followUp')
+      await assertRejectsCode(() => conversations.promoteQueuedInput(source, human), 'conversation_busy', 409)
+      const other = await conversations.submitInput(source, '可撤回', { whenBusy: 'followUp' })
+      assert.equal(other.status, 'accepted')
+      assert.equal((await conversations.withdrawQueuedInput(source, other)).status, 'withdrawn')
+      assert.equal(conversations.getConversation(source).quiet, true)
+      assert.equal(conversations.getConversation(source).unread, false)
+    } finally { release.resolve() }
+    await conversations.waitForIdle(source)
+    if (stage === 'retry') {
+      assert.equal(conversations.getConversation(source).status, 'error')
+      const sub = await conversations.getConversationSubmission(source, 'question')
+      await assertRejectsCode(() => conversations.promoteQueuedInput(source, { submissionId: sub!.id }), 'conversation_busy', 409)
+      await assertRejectsCode(() => conversations.compactConversation(source), 'conversation_busy', 409)
+      const later = await conversations.submitInput(source, '补充条件', { requestId: 'extra' })
+      assert.equal(later.status, 'accepted')
+      assert.equal((await conversations.readQueuedInput(source, later.submissionId))?.mode, 'followUp')
+      assert.equal((await conversations.withdrawQueuedInput(source, later)).status, 'withdrawn')
+      await conversations.continueConversation(source)
+      await conversations.waitForIdle(source)
+    }
+    const conclusion = explicit ? '已核对构建。' : `「核对构建设置」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`
+    const published = stage !== 'rework'
+    assert.deepEqual(await replies(), published ? [conclusion, '无需修改。'] : ['无需修改。'])
+    const page = await conversations.getConversationDetail(source, { view: 'dialogue', turns: published ? 2 : 1 })
+    const projection = (row: typeof live[number]) => [row.id, row.readingTurnId, row.replySource]
+    assert.deepEqual(live.map(projection), page.entries.map(projection))
+    assert.doesNotMatch(JSON.stringify(page), /内部|可撤回/)
+    assert.doesNotMatch(JSON.stringify(publicEvents), /内部回报原文|内部失败片段|Quiet review|内部过程/)
+    assert.match(JSON.stringify(publicEvents), /无需修改/)
+    if (published) assert.match(JSON.stringify(publicEvents), /已核对构建|已完成并通过验收/)
+    const [question, answer] = page.entries.slice(-2)
+    assert.equal(question?.kind, 'helmx.input')
+    assert.equal(answer?.readingTurnId, question?.id)
+    if (published) {
+      const entry = page.entries[0]!
+      assert.equal(entry.readingTurnId, entry.id)
+      assert.equal(entry.replySource?.label, `工作回报 · #${target}`)
+      const outline = await conversations.getConversationDetail(source, { view: 'outline', q: entry.replySource!.label })
+      assert.deepEqual(outline.outline?.map(row => [row.entryId, row.answerEntryId, row.origin]), [[entry.id, entry.id, 'agent']])
+      assert.deepEqual(projection(await conversations.getConversationEntry(source, entry.id)), projection(entry))
+    }
+    assert.equal(conversations.getConversation(source).unread, true)
+  })
+}
 
 test('交接后只向新负责人发布，跨项目不带原始委托文本或报告', async t => {
   const { source, target, project, plugins, conversations, faux, dispatchId, deliver, review, replies } = await delegatedReview(t)
@@ -655,6 +713,32 @@ test('交接后只向新负责人发布，跨项目不带原始委托文本或�
   assert.equal(conversations.getConversation(source).unread, false)
   assert.equal(conversations.getConversation(id).unread, true)
   assert.equal(await conversations.getLastAssistantText(id), `「委托工作」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`)
+})
+
+test('决策请求发出后生成失败，重启续跑保留用户消息和发布权限且不影响新报告', async t => {
+  const { source, target, kernel, conversations, faux, dispatchId, call } = await delegatedReview(t)
+  faux.setResponses([fauxToolMsg('run_action', { actionId: `${work}.work_publish`, input: { workIds: [dispatchId], needsUser: true } }),
+    fauxAssistantMessage('内部文字', { stopReason: 'error', errorMessage: 'boom' })])
+  await call('report', { dispatchId, revision: 1, kind: 'blocked', summary: '需要用户选择环境' }, target)
+  await conversations.waitForIdle(source)
+  assert.equal(conversations.getConversation(source).status, 'error')
+  const human = await conversations.submitInput(source, '下一问')
+  assert.equal(human.status, 'accepted')
+  await kernel.close()
+  const restarted = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { dataDir: kernel.dataDir, t })
+  const next = restarted.kernel.conversations
+  assert.equal((await next.readQueuedInput(source, human.submissionId))?.mode, 'followUp')
+  restarted.faux.setResponses([fauxAssistantMessage('请选择环境。', { stopReason: 'toolUse' }), fauxAssistantMessage('下一答'), fauxAssistantMessage('新回报的内部过程')])
+  await next.continueConversation(source)
+  await next.waitForIdle(source)
+  const page = await next.getConversationDetail(source, { view: 'dialogue', turns: 2 })
+  assert.deepEqual(page.entries.map(row => row.kind), ['pi.assistant', 'helmx.input', 'pi.assistant'])
+  assert.equal(page.entries[0]?.replySource?.label, `工作回报 · #${target}`)
+  assert.match(JSON.stringify(page.entries[0]), /请选择环境/)
+  assert.equal((await next.waitForInput(source, human.submissionId)).text, '下一答')
+  await restarted.kernel.plugins.invokeAction(work, 'report', { dispatchId, revision: 1, kind: 'blocked', summary: '另一次临时阻塞' }, { conversationId: target })
+  await next.waitForIdle(source)
+  assert.deepEqual((await next.getConversationDetail(source, { view: 'dialogue', turns: 2 })).entries, page.entries)
 })
 
 test('请求发布后发生交接，原负责人的待决说明不再公开', async t => {
@@ -762,4 +846,39 @@ test('执行方已有审批时，沿用原请求且负责人不重复提醒', as
     await ask
   }
   await conversations.waitForIdle(target)
+})
+
+test('批量审核前用户插话，两个验收和显式发布仍属于同一个静默回合', async t => {
+  const { plugins, source, target, call, conversations, faux, dispatchId, replies, deliver } = await delegatedReview(t)
+  faux.setResponses([fauxAssistantMessage('收到')])
+  const { dispatchId: second } = await plugins.invokeAction(work, 'dispatch', { targetConversationId: target, text: '核对测试', requestId: 'tests' },
+    { conversationId: source }, { surface: 'http', authKind: 'user' }) as DispatchIdentity
+  await conversations.waitForIdle(target)
+  const started = deferred(), release = deferred(), reviewing = deferred(), proceed = deferred()
+  t.onTestFinished(() => { release.resolve(); proceed.resolve() })
+  faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('上一条答复') }])
+  await conversations.submitInput(source, '前一个问题')
+  await started.promise
+  const a = await deliver()
+  const b = await call<ReportOutput>('report', { dispatchId: second, revision: 1, kind: 'result', summary: '内部报告' }, target)
+  faux.appendResponses([
+    async () => { reviewing.resolve(); await proceed.promise; return fauxToolMsg('run_action', { discover: true }) },
+    reviewChange(dispatchId, 'accept', { reportId: a.reportId }), reviewChange(second, 'accept', { reportId: b.reportId }),
+    publishReview(dispatchId, second), fauxAssistantMessage('两项检查通过。'), fauxAssistantMessage('另一个问题的答复。'),
+  ])
+  release.resolve()
+  await reviewing.promise
+  const human = await conversations.submitInput(source, '另一个问题', { whenBusy: 'steer', requestId: 'independent' })
+  proceed.resolve()
+  await conversations.waitForIdle(source)
+  const full = (await conversations.getConversationDetail(source)).entries
+  const result = full.filter(e => e.kind === 'pi.tool-result').at(-1)!
+  assert.doesNotMatch(JSON.stringify(result), /No current model turn to publish/)
+  assert.match(JSON.stringify(result), /published/)
+  assert.deepEqual(await replies(), ['上一条答复', '两项检查通过。', '另一个问题的答复。'])
+  const { entries } = await conversations.getConversationDetail(source, { view: 'dialogue', turns: 2 })
+  assert.deepEqual(entries.map(e => [e.kind, e.readingTurnId]), [['pi.assistant', entries[0]!.id], ['helmx.input', entries[1]!.id], ['pi.assistant', entries[1]!.id]])
+  assert.equal(entries[0]!.replySource?.label, '工作回报')
+  assert.equal(entries[2]!.replySource, undefined)
+  assert.equal((await conversations.getConversationSubmission(source, 'independent'))?.id, human.status === 'accepted' ? human.submissionId : undefined)
 })

@@ -3,7 +3,7 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, Cursor, EntryRecord, Page } from '@earendil-works/pi-durable'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, isPlainObject } from '@helmx/protocol'
 import { scanSdkEntries } from './sdk-ids.js'
 
 export interface RewindInterval { from: number; through: number; marker: number }
@@ -36,14 +36,16 @@ export async function* historyPages(read: (cursor?: Cursor) => Promise<Page<Entr
 
 export async function collectHistoryBoundaries(conversation: DetailConversationHandle) {
   const cuts: RewindInterval[] = []
+  let hasQuiet = false
   const resets: number[] = []
   for await (const entries of historyPages(cursor => scanSdkEntries(conversation, 'ascending', 100, cursor))) {
     for (const raw of entries) {
+      if (raw.kind === 'helmx.input' && isPlainObject(raw.data) && raw.data.quiet) hasQuiet = true
       if (raw.kind === 'pi.reset') resets.push(raw.id)
       else collectRewind(raw, cuts)
     }
   }
-  return { cuts, latestResetEntryId: resets.findLast(id => !coveredByRewind(id, cuts)) }
+  return { cuts, hasQuiet, latestResetEntryId: resets.findLast(id => !coveredByRewind(id, cuts)) }
 }
 
 export function collectRewind(raw: RawDetailEntry, cuts: RewindInterval[]): void {

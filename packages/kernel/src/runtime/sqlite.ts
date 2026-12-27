@@ -14,7 +14,8 @@ export interface HelmxDatabase {
   close(): Promise<void>
 }
 
-export const FTS_SCHEMA_VERSION = 4
+// Internal reports and interrupted quiet responses are excluded from the derived index.
+export const FTS_SCHEMA_VERSION = 5
 export const FTS_SCHEMA_VERSION_KEY = 'fts_schema_version'
 
 const HELMX_SCHEMA = `

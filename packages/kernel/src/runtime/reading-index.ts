@@ -7,6 +7,7 @@ import { isBackgroundInput, publicInputOrigin } from './conversation-mirror.js'
 import { classifyDescendingEntry, historyPages, type RewindInterval } from './conversation-pagination.js'
 import { textContentOf } from './entries.js'
 import { asEntryId, scanSdkEntriesSince } from './sdk-ids.js'
+import { QuietReading, stampedSource } from './quiet-reading.js'
 import type { ReadingTools } from './reading-tools.js'
 
 const SCAN_BATCH = 48
@@ -23,6 +24,9 @@ export interface ReadingRow {
   origin?: InputOrigin
   background?: boolean
   quiet?: boolean
+  published?: boolean
+  publishedBy?: number
+  hidden?: boolean
   toolRound?: boolean
   answer?: number
   steeredInto?: number
@@ -40,7 +44,7 @@ export interface ReadingRow {
 
 export interface ReadingTurn { start: number; head: number; end: number }
 
-async function describe(raw: EntryRecord, storage: Submissions, tools: ReadingTools): Promise<ReadingRow> {
+export async function describeReadingRow(raw: EntryRecord, storage: Submissions, tools: ReadingTools): Promise<ReadingRow> {
   const row: ReadingRow = { id: raw.id, kind: raw.kind }
   const data = isPlainObject(raw.data) ? raw.data : undefined
   if (raw.kind === 'helmx.input' || raw.kind === 'pi.user') {
@@ -58,6 +62,7 @@ async function describe(raw: EntryRecord, storage: Submissions, tools: ReadingTo
     }
   }
   if (raw.kind !== 'pi.assistant' && raw.kind !== 'pi.tool-result') return row
+  if (raw.kind === 'pi.assistant' && stampedSource(raw.model)) row.published = true
   for (const msg of (raw.model ?? []) as readonly unknown[]) {
     if (!isPlainObject(msg)) continue
     const at = msg.timestamp
@@ -96,30 +101,40 @@ function sameExecution(a: ReadingRow, b: ReadingRow) {
 }
 
 function group(rows: ReadingRow[], turns: ReadingTurn[], start: number) {
+  const quiet = new QuietReading()
+  let quietStart = start
   let boundary = start
   for (let i = start; i < rows.length; i++) {
     const row = rows[i]!
-    if (row.kind === 'pi.reset') {
-      const head = turns.at(-1)?.head
-      // Tool handoffs reset model context inside a run. A later answer still belongs to its input.
-      if (head === undefined || (rows[head]!.answer ?? 0) < row.id) boundary = i
-    }
-    if (!row.origin || row.quiet) continue
     const previous = turns.at(-1)
     const head = previous && rows[previous.head]!
-    if (previous && head && previous.head >= boundary) {
+    if (row.origin && row.quiet) quietStart = i
+    const result = quiet.visit(row, !!head && !!row.origin && sameExecution(head, row))
+    row.hidden = result.hidden
+    row.publishedBy = result.publishedBy
+    if (row.hidden) continue
+    if (row.kind === 'pi.reset') {
+      // Tool handoffs reset model context inside a run. A later answer still belongs to its input.
+      if (!head || (head.answer ?? 0) < row.id) boundary = i
+    }
+    if (!row.origin && !row.publishedBy) continue
+    if (!row.publishedBy && previous && head && previous.head >= boundary && !head.publishedBy) {
       if (row.background) continue
       if (sameExecution(head, row)) {
         if (head.background) previous.head = i
         continue
       }
     }
-    const first = previous ? (boundary > previous.head ? boundary : i) : 0
+    // Keep the causal input inside the same incremental rescan window as its answer.
+    const first = !previous ? 0 : row.publishedBy && row.publishedBy !== row.id ? quietStart : boundary > previous.head ? boundary : i
     if (previous) previous.end = first
     turns.push({ start: first, head: i, end: rows.length })
   }
   // Passive writes and a reset with no following question are still navigable.
-  if (!turns.length && rows.length) turns.push({ start: 0, head: 0, end: rows.length })
+  if (!turns.length) {
+    const head = rows.findIndex(row => !row.hidden)
+    if (head >= 0) turns.push({ start: 0, head, end: rows.length })
+  }
   if (turns.length) turns.at(-1)!.end = rows.length
 }
 
@@ -168,7 +183,7 @@ export class ReadingIndex {
           return
         }
         if (raw.kind === 'pi.reset') this.latestResetEntryId = raw.id
-        if (raw.kind !== 'pi.system') additions.push(await describe(raw, storage, this.tools))
+        if (raw.kind !== 'pi.system') additions.push(await describeReadingRow(raw, storage, this.tools))
       }
     }
     if (!additions.length) return
@@ -196,9 +211,7 @@ export class ReadingIndex {
   async extend(conversation: Conversation, storage: Submissions, target: number, count: number) {
     if (this.complete) return
     const offset = lowerBound(this.turns, target, turn => this.rows[turn.head]!.id)
-    const range = count === 0
-    if (range && this.before !== undefined && this.before <= target) return
-    let needed = range ? 1 : count + (target === Infinity ? 1 : 2) - offset
+    let needed = count + (target === Infinity ? 1 : 2) - offset
     if (needed <= 0) return
     const earlier: ReadingRow[] = []
     let previous: ReadingRow | undefined
@@ -210,15 +223,14 @@ export class ReadingIndex {
         this.before = raw.id
         if (classifyDescendingEntry(raw, this.cuts, true) === 'hidden') continue
         if (raw.kind === 'pi.reset') this.latestResetEntryId ??= raw.id
-        const row = await describe(raw, storage, this.tools)
-        if (!range && row.origin && !row.background && row.id < target) {
+        const row = await describeReadingRow(raw, storage, this.tools)
+        if ((row.published || (row.origin && !row.background)) && row.id < target) {
           if (!previous || !sameExecution(row, previous)) needed--
           previous = row
         }
         earlier.push(row)
       }
       this.complete = page.next === undefined || this.before === 1
-      if (range && this.before !== undefined && this.before <= target) break
     }
     if (!earlier.length) return
     this.rows = earlier.reverse().concat(this.rows)

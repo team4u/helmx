@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
 import { useModelDisplay } from '@helmx/ui'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { timelineModelLabels } from './timeline-message-meta.js'
 import { canCollapseForkContext, defaultForkContextCollapsed, partitionForkTimelineItems } from './fork-context-model.js'
 import { isQueuedTimelineItem } from './timeline-input.js'
@@ -46,6 +47,7 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
   const canCollapseFork = canCollapseForkContext(forkPartition, { isWorking: status === 'working', sendingPending })
   const isForkFolded = canCollapseFork && fold.collapsed
   const visibleItems = isForkFolded ? forkPartition.branchItems : items
+  const quiet = isQuiet(conversation)
   const blocked = status === 'blocked' || (!tailTrimmed && (conversation?.pendingAskCount ?? 0) > 0)
   const failureId = status === 'error' ? conversation?.failureTaskId : undefined
 
@@ -56,7 +58,7 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
   const [history] = useState(() => new WeakMap<AssistantTurn, AssistantTurnPresentation>())
   const view = useMemo(() => {
     const tail = tailTrimmed ? undefined : items.findLast(item => !isQueuedTimelineItem(item))
-    const trailing = tail?.kind === 'assistant' ? tail : undefined
+    const trailing = !quiet && tail?.kind === 'assistant' && !tail.replySource ? tail : undefined
     const failureTurn = failureId === undefined ? undefined : visibleItems.findLast(item => item.kind === 'assistant' &&
       item.segments.some(s => s.kind === 'failure' && s.attempts.at(-1)?.taskId === failureId))
     const activeFailure = failureTurn?.kind === 'assistant' ? failureTurn.segments.findLast((s): s is TurnFailureSegment =>
@@ -82,6 +84,6 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
       hasLiveTurn: items.some(item => item.kind === 'assistant' && item.live),
       queuedCount: items.reduce((count, item) => isQueuedTimelineItem(item) ? count + 1 : count, 0),
     }
-  }, [items, visibleItems, history, status, blocked, failureId, tailTrimmed])
+  }, [items, visibleItems, history, status, quiet, blocked, failureId, tailTrimmed])
   return { ...view, items, modelLabels, initialLiveTurn, visibleItems, forkPartition, canCollapseFork, isForkFolded, setForkCollapsed, tailTrimmed }
 }

@@ -84,6 +84,15 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
       const n1 = view2.store.getNotices()[0]!
       assert.ok(n1.level === 'error' && n1.title === 'Retry failed' && n1.body?.includes('503 service unavailable'))
 
+      const background = timelineEl({ ...errorConv, failureTaskId: 50 }, [
+        { id: 21, kind: 'helmx.input', data: { text: 'Previous question', origin: 'human' } },
+        assistantEntry(22, 'faux', 'm1', [{ type: 'text', text: 'Previous answer' }]),
+      ])
+      await rerender(background.element)
+      assert.ok(host.querySelector('button[aria-label="Continue retrying from the current progress"]'))
+      assert.ok(!host.querySelector('button[aria-label="Edit and resend the latest message"]'))
+      assert.ok(!host.querySelector('button[aria-label="Regenerate response"]'))
+
       const view3 = timelineEl(makeConv({ status: 'done' }), [
         { id: 30, kind: 'helmx.input', data: { text: 'Summarize', origin: 'human' } },
         assistantEntry(31, 'faux', 'm1', [{ type: 'text', text: 'Done reply' }], 'stop'),

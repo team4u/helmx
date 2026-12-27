@@ -78,6 +78,7 @@ export interface AssistantTurn {
   kind: 'assistant'
   key: string
   turnKey?: string
+  replySource?: ConversationEntry['replySource']
   entryIds: number[]
   segments: AssistantSegment[]
   live: boolean
@@ -208,7 +209,7 @@ export function buildSettledTimelinePrefix(
       turn.process(range)
       continue
     }
-    const renderer = matchSortedTimelineRenderer(entry, sortedRenderers)
+    const renderer = entry.replySource ? undefined : matchSortedTimelineRenderer(entry, sortedRenderers)
     if (!renderer && entry.kind === 'pi.user') {
       const text = extractUserMessageText(entry)
       if (!text || lastHumanText === text) continue
@@ -237,10 +238,16 @@ export function buildSettledTimelinePrefix(
       else items.push(item)
     } else if (entry.kind === 'pi.assistant') {
       const modelId = parseAssistantModelIdentity(entry)
-      if (turn?.prepareAssistant(modelId)) closeTurn()
-      turn ??= new HistoryTurn(lookupToolView)
+      // A published result is a complete reading turn, even when the quiet inputs were omitted.
+      if (entry.replySource) {
+        closeTurn()
+        flushDeferred()
+        lastHumanText = undefined
+      } else if (turn?.prepareAssistant(modelId)) closeTurn()
+      turn ??= new HistoryTurn(lookupToolView, entry.replySource)
       if (entry.process) turn.process(parseProcessRange(entry, options.toolViews), true)
       turn.assistant(entry, modelId, matches, deferredSteered, steerTimes)
+      if (entry.replySource) closeTurn()
     } else if (entry.kind === 'pi.tool-result') {
       turn ??= new HistoryTurn(lookupToolView)
       turn.results(entry)

@@ -144,10 +144,11 @@ describe('shared ConversationSummary and ConversationInput DTO parity', () => {
     assert.doesNotThrow(() => upsert({ ...BASE_SUMMARY, model: '', extra: 1 }))
     assert.doesNotThrow(() => beforeTurn({ ...BASE_SUMMARY, model: '', extra: 1 }))
 
-    // Blank title allowed on upsert, rejected on hooks
+    // Internal inputs must not name a conversation before its first public message.
+    rejectsBoth({ ...BASE_SUMMARY, title: 1 }, 'non-string title')
     assert.equal((assembleHelmxEvent('conversation.upsert', { ...BASE_SUMMARY, title: '' }, identity) as { conversation: { title: string } }).conversation.title, '')
     for (const hook of [beforeTurn, turnSettled]) {
-      assert.throws(() => hook({ ...BASE_SUMMARY, title: '' }), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_hook_result' && /title/.test(e.message))
+      assert.doesNotThrow(() => hook({ ...BASE_SUMMARY, title: '' }))
     }
 
     // Shared ConversationInput base

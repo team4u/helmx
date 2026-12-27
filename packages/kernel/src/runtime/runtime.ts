@@ -481,6 +481,7 @@ export class KernelRuntime {
         this.bootAlignProfileEpoch = this.svc.profilesSvc.mutationEpoch
       }
       this.harness.resume()
+      await this.conversations.dispatchQueuedReports()
       if (this.pendingTombstoneAborts.length > 0) {
         const toAbort = this.pendingTombstoneAborts
         this.pendingTombstoneAborts = []
@@ -560,9 +561,18 @@ export class KernelRuntime {
     try {
       const outcome = await this.svc.hookBridge.runHookChain('turn_settled', turnEvent)
       if (outcome?.action === 'handled' || payload.quiet) return
-      this.events.publish('turn.settled', outcome?.action === 'transform' ? outcome.value : turnEvent)
+      const event = outcome?.action === 'transform' ? outcome.value : turnEvent
+      // Trusted hooks and channels need provenance. Public subscribers only receive visible inputs.
+      const hidden = new Set(consumed.filter(input => input.quiet).map(input => input.id))
+      if (!hidden.size) this.events.publish('turn.settled', event)
+      else {
+        const inputs = event.inputs.filter(input => !input.quiet && !hidden.has(input.id))
+        this.events.publish('turn.settled', { ...event, inputs }, { internalPayload: event })
+      }
     } catch (error) {
       this.emitDiagnostic({ level: 'error', source: 'runtime.turn_settled', message: 'turn_settled dispatch failed', error, conversationId: convId })
+    } finally {
+      if (payload.outcome === 'completed') await this.conversations.dispatchQueuedReports(convId)
     }
   }
 

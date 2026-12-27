@@ -138,9 +138,11 @@ export function ConversationTimeline({
     releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine: scroll.charsPerLine, presentationFor: view.presentationFor,
   }
 
+  // A failed internal run has no public failure segment. Retrying it must never rewrite the prior question.
+  const unanchoredFailure = conversation.status === 'error' && conversation.failureTaskId !== undefined && !activeFailureSegment
   const latestRetryTarget = useMemo(
-    () => (tailTrimmed ? undefined : lastEditableHumanInput(detailEntries, forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined)),
-    [tailTrimmed, detailEntries, forkPartition.anchorEntryId],
+    () => (tailTrimmed || unanchoredFailure ? undefined : lastEditableHumanInput(detailEntries, forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined)),
+    [tailTrimmed, unanchoredFailure, detailEntries, forkPartition.anchorEntryId],
   )
   const regenerateLatestTurn = useCallback(() => (latestRetryTarget ? entryActions.regenerateTurn(latestRetryTarget) : Promise.resolve()), [entryActions.regenerateTurn, latestRetryTarget])
 

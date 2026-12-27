@@ -34,3 +34,16 @@ export function collectToolTraces(items: readonly TimelineItem[]): ToolTrace[] {
   }
   return traces
 }
+
+/** A compacted dialogue followed much later by a published result from a quiet turn. */
+export function publishedReplyEntries(): ConversationEntry[] {
+  const reply = (id: number, timestamp: number, durationMs: number, text: string): ConversationEntry => ({
+    id, kind: 'pi.assistant', model: [{ role: 'assistant', provider: 'test', model: 'same', timestamp, durationMs, stopReason: 'stop', content: [{ type: 'text', text }] }],
+  })
+  return [
+    { ...humanEntry(305706, '检查变更'), readingTurnId: 305706 },
+    { id: 305711, kind: 'helmx.process', readingTurnId: 305706, data: { throughEntryId: 305740, toolCount: 1, thinkingCount: 0, startedAt: 1798389904639 } },
+    { ...reply(305741, 1798389933565, 10948, '已检查。'), readingTurnId: 305706, taskId: 7 },
+    { ...reply(306023, 1798390117176, 13631, '验收通过。\n## 验收记录\n构建成功。'), readingTurnId: 306023, taskId: 8, replySource: { label: '工作完成 · #297141' } },
+  ]
+}

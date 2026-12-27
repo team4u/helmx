@@ -273,6 +273,7 @@ test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warnin
     }) as never,
     prepareToolResult: (cid, res, opts) => prepareToolResultWith({ spill: async (_c, _i, text) => ({ text }) }, (x) => x, cid, res, opts),
     safeSummary: (id) => makeConv(id, { cwd: ws }),
+    replySource: () => 'background',
     quietReply: () => undefined,
     currentRunInputs: () => [], redact: (x) => x, artifacts: { spill: async (_c, _i, text) => ({ text }) }, turnContext: env.assembler,
   }).install()

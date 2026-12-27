@@ -11,6 +11,8 @@ import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { jsonOk, withFetchJson, withFetchStub, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
+import { publishedReplyEntries, assistantEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
+import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
@@ -59,6 +61,44 @@ describe('conversation-entry-window', () => {
     const count = summaries.reduce((n, e) => n + (e.data as { toolCount: number }).toolCount, 0)
     assert.equal(count + history.entries.filter(e => e.kind === 'pi.tool-result').length, 10_000)
     assert.equal(history.entries.at(-1)?.id, 20_001)
+  })
+
+  test('公开结果在 SSE、迟到的历史页与重连后保持同一条，未读状态跟随服务端摘要', () => {
+    const entries = publishedReplyEntries()
+    const result = entries.at(-1)!
+    const initial = { ...conv(), entries: entries.slice(0, -1), unread: false }
+    const start = mergeConversationDetail({ ...emptyLiveState(), seq: 0 }, initial)
+    const published = applyEventFrame(start, { seq: 1, event: { type: 'conversation.entry', conversationId: 1, entry: result } })
+    assert.equal(published.conversationDetails[1]!.unread, false)
+    const summary = conv(1, { status: 'done', unread: true })
+    const settled = applyEventFrame(published, { seq: 2, event: { type: 'conversation.upsert', conversation: summary } })
+    const late = mergeConversationDetail(settled, initial, { requestTailId: 305741 })
+    const refresh = mergeConversationDetail(late, { ...summary, entries })
+    const replay = applyConversationEntry(refresh, 1, { ...result })
+    for (const state of [settled, late, refresh, replay]) {
+      const detail = state.conversationDetails[1]!
+      assert.ok(detail.unread)
+      const turns = buildTimelineItems(detail.entries).filter(item => item.kind === 'assistant')
+      assert.deepEqual(turns.map(turn => [turn.entryIds, turn.durationMs]), [[[305711, 305741], 39874], [[306023], 13631]])
+    }
+  })
+
+  test('实时过程仅压缩独立结果后的工具轮，阅读窗口按结果自身的 readingTurnId 计数', () => {
+    const report = makeAssistantEntry('done', { id: 3, readingTurnId: 3, replySource: { label: '检查完成' } })
+    const before = [assistantEntry(1, [toolCall('a', 'read', {})]), toolRes(2, 'a', 'read'), report]
+    let state = mergeConversationDetail(emptyLiveState(), { ...conv(), entries: before })
+    for (let id = 4; id < 100; id += 2) {
+      state = applyConversationEntry(state, 1, assistantEntry(id, [toolCall(String(id), 'read', {})]))
+      state = applyConversationEntry(state, 1, toolRes(id + 1, String(id), 'read'))
+    }
+    const { entries } = state.conversationDetails[1]!
+    assert.deepEqual(entries.slice(0, 3), before)
+    assert.equal(entries[3]?.kind, 'helmx.process')
+    const results = Array.from({ length: 30 }, (_, i) => ({ ...report, id: i + 1, readingTurnId: i + 1 }))
+    const full = mergeConversationDetail(emptyLiveState(), { ...conv(), entries: results })
+    const next = applyConversationEntry(full, 1, { ...report, id: 31, readingTurnId: 31 }, { reading: true })
+    assert.ok(readEntryWindow(next.conversationDetails[1]).newerTrimmed)
+    assert.deepEqual(next.conversationDetails[1]!.entries, results)
   })
 
   test('dialogue refresh replaces compacted ranges atomically without replaying individual SSE events', () => {

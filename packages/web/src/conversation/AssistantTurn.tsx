@@ -129,6 +129,12 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...menu.triggerProps}>
+        {turn.replySource && (
+          <span className="msg-origin-tag" data-msg-menu-surface="true" title={turn.replySource.label}>
+            <HelmxIcon name="bot" size={11} />
+            <span className="truncate">{turn.replySource.label}</span>
+          </span>
+        )}
         <TurnDetails processEntryId={processEntryId} conversationId={conversation.id} presentation={presentation} renderNote={renderText}>
           {(openDetail, pages) => <>
             <TurnProcess pages={pages} presentation={presentation} elapsed={isBlocked ? undefined : turn.live ? <TurnElapsed conversation={conversation} /> : durationText}
@@ -168,7 +174,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
             ) : null}
             {showHoverBar ? (
               <TimelineMessageActions kind="reply" menu={menu} copyText={copyText}
-                trailing={isLatestTurn && onRegenerate ? {
+                trailing={isLatestTurn && !turn.replySource && onRegenerate ? {
                   icon: 'rotate-cw', label: t('conv.turn.regenerate'), pending: regenerating,
                   run: () => {
                     if (regenerating) return
