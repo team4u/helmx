@@ -184,6 +184,7 @@ async function sendToPeer(
       model: input.nextTurnModel, thinkingLevel: input.nextTurnThinkingLevel,
     }),
     requestId: submissionKey(task), meta: dispatchMeta(task), whenBusy: input.whenBusy,
+    ...(input.targetConversationId && { preserveTitle: true }),
     assertBeforeCommit: (): undefined => {
       assertSource()
       checkDestination(current.id)

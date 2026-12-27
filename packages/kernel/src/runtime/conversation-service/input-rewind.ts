@@ -42,6 +42,7 @@ export interface SubmitInputOptions {
   whenBusy?: WhenBusy
   whenPendingAsk?: WhenPendingAsk
   preserveRejectPolicies?: boolean
+  preserveTitle?: boolean
   whenIdle?: 'reject'
   meta?: Record<string, unknown>
   attachments?: string[]
@@ -695,7 +696,7 @@ async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOp
     await rollback?.().catch(() => {})
     throw error
   }
-  applyFirstInputTitle(ctx, id, input)
+  if (!opts.preserveTitle) applyFirstInputTitle(ctx, id, input)
   if (plan.supersede) await ctx.supersedePendingAsks(id)
   return result
 }

@@ -61,6 +61,19 @@ test('同一用户输入中重复登记只保留一项，原请求号可重试�
   assert.equal((await records()).total, 2)
 })
 
+test('复用未命名会话时，派工标题和首条投递正文都不改变会话名', async t => {
+  const { source, faux, conversations, call } = await fixture(t)
+  const { id, title } = await conversations.createConversation({})
+  assert.equal(title, '')
+  faux.setResponses([fauxAssistantMessage('已收到')])
+  const { dispatchId } = await call<DispatchIdentity>('dispatch', { targetConversationId: id, title: '检查构建', text: '核对最新的构建日志' }, source)
+  await conversations.waitForIdle(id)
+  assert.equal(conversations.getConversation(id).title, '')
+  const [record] = (await call<DispatchList>('dispatches', { dispatchId }, source)).dispatches
+  assert.equal(record?.title, '检查构建')
+  assert.equal(record?.text, '核对最新的构建日志')
+})
+
 test('同一输入换请求号重复派给忙碌的会话，只排队一次且不等待对方完成', async t => {
   const { source, target, faux, conversations, call } = await fixture(t)
   const entered = deferred(), release = deferred()
