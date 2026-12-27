@@ -1,5 +1,5 @@
 import { isQuiet } from '../lib/quiet-turn.js'
-import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
 import { needsWorkAttention } from '../overview/tracking-doc.js'
 import type { TrackedWork } from '../overview/tracked-work.js'
@@ -55,18 +55,16 @@ export function collectChanges({ trees, directories, scope, pending, background,
   for (const tree of trees) {
     const { root } = tree
     let members = tree.members
-    let base = root
+    const downstream = scope && !scope.project && root.id === scope.rootId
     const receiptOnly = scope && root.id !== scope.rootId && !related?.has(root.id) && completed?.get(root.id) === root.completionSeq
     if (scope?.project) {
       if (scope.project.directory.byConversation.get(root.id) !== scope.project.group) continue
-    } else if (scope && !receiptOnly && !related?.has(root.id)) {
-      if (!scope.conversation || root.id !== scope.rootId) continue
-      base = scope.conversation
-      if (scope.id !== root.id) {
-        const ids = conversationSubtreeIds(members, [scope.id], true)
-        members = members.filter(c => ids.has(c.id))
-      }
-    }
+    } else if (downstream) {
+      // Select descendants before choosing active runs. A running parent must not hide them.
+      const ids = scope.id === root.id ? undefined : conversationSubtreeIds(members, [scope.id], true)
+      members = members.filter(c => c.id !== scope.id && (!ids || ids.has(c.id)) && !isConversationArchived(c))
+      if (!members.length) continue
+    } else if (scope && !receiptOnly && !related?.has(root.id)) continue
     const rows = byTarget.get(root.id)
     const add = (source: ConversationSummary, kind: ActivityKind, detail?: string, ask?: AskSpec) => {
       const row = !ask && source.id === root.id ? matchingWork(rows, kind, source) : undefined
@@ -75,7 +73,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
       const runKey = kind === 'running' ? `${source.id}:${source.runStartedAt ?? 0}:${source.completionSeq}` : undefined
       const item: ActivityItem = {
         key: ask ? `ask:${ask.id}` : row ? `work:${row.key}` : `${kind}:${source.id}`,
-        root, source, kind, ask, work: row, detail: row && kind === 'running' ? source.doing : detail || row?.summary,
+        root: downstream ? source : root, source, kind, ask, work: row, detail: row && kind === 'running' ? source.doing : detail || row?.summary,
         project: (scope?.project ?? projectOf(directories, root.id))?.group?.label,
         at: ask?.createdAt ?? (kind === 'running' ? source.runStartedAt : undefined) ?? source.updatedAt,
         progressKey: kind === 'done' && row ? workProgressKey(row) : runKey,
@@ -95,19 +93,27 @@ export function collectChanges({ trees, directories, scope, pending, background,
       hasRequest = true
       add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' && !isQuiet(source) ? source.doing : undefined, ask)
     }
+    const active = (c: ConversationSummary) => !c.pendingAskCount && (isVisibleRun(c) || background.get(c.id)?.active)
+    const progress = (c: ConversationSummary) => add(c, 'running', (!isQuiet(c) && c.doing) || background.get(c.id)?.summary)
+    if (downstream) {
+      for (const child of members) {
+        if (active(child)) progress(child)
+        if (child.status === 'done' && child.unread && !viewed.has(child.id)) add(child, 'done')
+      }
+      continue
+    }
     if (root.ownedBy === 'helmx' && root.id !== scope?.id) continue
     if (tree.hasMachineActive) {
-      const active = (c: ConversationSummary) => !c.pendingAskCount && (isVisibleRun(c) || background.get(c.id)?.active)
       // Keep the representative stable while unrelated tool calls update sibling timestamps.
-      const source = active(base) ? base : members.reduce<ConversationSummary | undefined>((best, member) =>
+      const source = active(root) ? root : members.reduce<ConversationSummary | undefined>((best, member) =>
         active(member) && (!best || member.id > best.id) ? member : best, undefined)
       if (source) {
-        add(source, 'running', (!isQuiet(source) && source.doing) || background.get(source.id)?.summary)
+        progress(source)
         hasRequest = true
       }
     }
-    if (base.status === 'done' && base.unread && !viewed.has(base.id)) add(base, 'done')
-    else if (!hasRequest && base === root && !rows && tracking.get(root.id) === 'open') add(root, 'following')
+    if (root.status === 'done' && root.unread && !viewed.has(root.id)) add(root, 'done')
+    else if (!hasRequest && !rows && tracking.get(root.id) === 'open') add(root, 'following')
   }
   for (const entry of work) {
     if (linked.has(entry)) continue

@@ -7,6 +7,7 @@ import { ConversationPreview, PluginSlot } from '@helmx/plugin-client'
 import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationSummary, useHelmxExternalStore } from '../lib/store-context.js'
 import { conversationRootFilter } from '../overview/conversation-groups.js'
+import { ConversationSection } from '../overview/ConversationCard.js'
 import { ChangesList } from './ChangesList.js'
 import { useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
@@ -111,7 +112,6 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   }, [items, pinned])
   const ordered = useMemo(() => pending.concat(items.filter(item => !isPending(item))), [items, pending])
   const previews = usePreviewIds(items.filter(item => item.kind === 'done').slice(0, 4))
-  const action = (read.available || read.pending) && <Button size="sm" icon="check" pending={read.pending} onClick={read.mark}>{copy.read}</Button>
   const body = <div className="assistant-changes" ref={bodyRef} onFocusCapture={event => {
     focused.current = event.target
     setPinned(event.target.closest<HTMLElement>('[data-request-key]')?.dataset.requestKey)
@@ -123,11 +123,10 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
-    {!directoryIssue && !items.length && !unavailable.length && (wide || !relations.length) && !include?.length && <EmptyState compact title={copy.quiet} />}
-    <ChangesList key={wide ? 'wide' : 'related'} items={ordered} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
-      actions={{ onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setExpanded, attach }} />
-    {!!unavailable.length && <section>
-      <h3>{copy.unavailable} <span>{unavailable.length}</span></h3>
+    <ChangesList key={wide ? 'wide' : 'related'} items={ordered} currentId={wide ? undefined : conversation?.id}
+      showEmpty={!directoryIssue && !unavailable.length} relations={wide ? [] : relations} tracking={sources.tracking} include={include}
+      actions={{ read, onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setExpanded, attach }} />
+    {!!unavailable.length && <ConversationSection title={copy.unavailable} count={unavailable.length} className="overview-section-next">
       <List label={copy.unavailable} density="compact">
         <VirtualRows count={unavailable.length} getKey={i => unavailable[i]!.key} estimateSize={() => 60} anchorKey={copy.unavailable}
           renderRow={i => {
@@ -136,10 +135,10 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
               trailing={<Badge tone="warn">{row.phase === 'blocked' ? copy.interrupted : copy.phases[row.phase]}</Badge>} />
           }} />
       </List>
-    </section>}
+    </ConversationSection>}
   </div>
   return <>
-    <ModalDialog open sheet={mobile} onClose={close} title={title} headerActions={mobile && action} footer={!mobile && action}>{body}</ModalDialog>
+    <ModalDialog open sheet={mobile} onClose={close} title={title}>{body}</ModalDialog>
     {preview && <ConversationPreview conversationId={preview.id} title={preview.title || `#${preview.id}`} mobile={mobile} view="chat"
       onClose={navigating => { setPreviewId(undefined); if (navigating) close() }} />}
   </>

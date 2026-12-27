@@ -1,16 +1,15 @@
-import { ConversationCard, ConversationLiveSummary } from './ConversationCard.js'
+import { ConversationCard, ConversationLiveSummary, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
-  EmptyState, HelmxIcon, IconButton, List, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
+  EmptyState, HelmxIcon, IconButton, List, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar,
   isImeComposingEvent,
-  SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip, ToggleChip,
+  SearchBox, SegmentedControl, Select, TabCount, Tooltip, ToggleChip,
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
   VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger,
-  type StatusLightTone,
 } from '@helmx/ui'
 import { AskReminder } from '../conversation/ask-dock/AskReminder.js'
 import { conversationScopeKey } from './conversation-groups.js'
@@ -47,17 +46,13 @@ import {
   overviewProjectKey, overviewProjectLabel, overviewRowId,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
-  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket, type OverviewCardGroup,
+  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardGroup,
   type OverviewDescendant, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps { isSplit?: boolean }
 
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
-const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
-  needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
-}
-
 interface OverviewSection extends VirtualGridSection<OverviewCard> {
   group?: Omit<OverviewCardGroup, 'cards'>
   /** Includes matches on pages that have not been fetched yet. */
@@ -299,23 +294,9 @@ const OverviewCardView = memo(function OverviewCardView({
       {...contextMenu.triggerProps}
     >
       {needsAttention && card.hasError && !batchMode && <OverviewErrorActions errors={card.errorMembers} conversationId={card.root.id} ctx={ctx} />}
-      {isUnreadDone && !batchMode && (
-        <div className="overview-card-inline-actions overview-card-unread-actions" onClick={(e) => e.stopPropagation()}>
-          <Button variant="secondary" size="xs" icon="arrow-up-right" className="overview-unread-jump-btn" onClick={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))}>
-            {t(unreadResultTarget?.hasAssistantResult === false ? 'shell.overview.openLatestUpdate' : 'shell.overview.viewFinalResult')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="xs"
-            icon="check"
-            pending={markingRead}
-            className="overview-unread-mark-btn"
-            onClick={markRead}
-          >
-            {t('shell.overview.markRead')}
-          </Button>
-        </div>
-      )}
+      {isUnreadDone && !batchMode && <ConversationReadActions pending={markingRead} onMark={markRead}
+        hasResult={unreadResultTarget?.hasAssistantResult}
+        onJump={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))} />}
       {card.bucket !== 'archived' && cardPendingAsks.length > 0 && !batchMode && (
         <OverviewAskList asks={cardPendingAsks} split={ctx.isSplit} />
       )}
@@ -666,9 +647,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
-    <Button variant="secondary" size="xs" icon="check" pending={markingAllRead} className="overview-mark-all-read-btn" onClick={() => void handleMarkAllRead()}>
-      {t('shell.overview.markAllRead', { count: unreadVisibleCards.length })}
-    </Button>
+    <MarkAllReadButton count={unreadVisibleCards.length} pending={markingAllRead} onMark={handleMarkAllRead} />
   ) : null
 
   const renderRow = ({ section, first, items }: VirtualGridRow<OverviewCard, OverviewSection>, tabStop: OverviewCard | undefined, index: number) => {
@@ -696,20 +675,15 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
         aria-pressed={allSelected} onClick={() => batch.setRangeSelected(groupIds, !allSelected)}
       />
     )
-    const className = automation ? 'overview-automation-partition' : `overview-section-${group.kind}${group.bucket ? ` overview-section-${group.bucket}` : ''}`
+    const className = automation ? 'overview-automation-partition' : group.kind === 'bucket' ? '' : `overview-section-${group.kind}`
     return (
-      <ScreenSection
-        className={`overview-section ${className}${index > 0 ? ' overview-section-next' : ''}`}
+      <ConversationSection bucket={group?.bucket} className={`${className}${index > 0 ? ' overview-section-next' : ''}`}
         data-group-key={key}
         headingId={`${sectionIdPrefix}-${key}`}
-        collapsible
         open={!section.collapsed}
         onOpenChange={() => toggleGroupCollapsed(key)}
-        rule
         leading={
           automation ? <HelmxIcon name="cpu" size={12} className="overview-section-icon" />
-          : group.kind === 'bucket' && group.bucket && group.bucket !== 'archived'
-            ? <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
           : group.kind === 'date' ? <HelmxIcon name="clock" size={12} className="overview-section-icon" />
           : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
           : group.kind === 'linked' ? <HelmxIcon name={groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />
@@ -730,7 +704,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
         ) : group.bucket === 'unread_done' ? markAllReadButton : undefined}
       >
         {grid}
-      </ScreenSection>
+      </ConversationSection>
     )
   }
 

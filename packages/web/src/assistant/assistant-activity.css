@@ -8,7 +8,7 @@
   .assistant-list .helmx-list-row-trigger { min-height: 48px; padding-inline: 4px; }
   .assistant-list .helmx-list-row-primary { gap: 12px; }
   .assistant-list .helmx-list-row-trailing { padding-right: 4px; color: var(--fg-muted); }
-  .assistant-list time, .assistant-source time, .assistant-changes h3 span { font-size: 12px; font-variant-numeric: tabular-nums; }
+  .assistant-list time, .assistant-source time { font-size: 12px; font-variant-numeric: tabular-nums; }
   .assistant-line { display: grid; gap: 2px; font-size: 14px; font-weight: 550; line-height: 1.55; }
   .assistant-line small { font-size: 12px; font-weight: 400; color: var(--fg-muted); }
   .assistant-detail {
@@ -22,13 +22,8 @@
   }
   .assistant-detail .assistant-source { max-width: 100%; }
   .assistant-changes { min-width: 0; }
-  .assistant-changes .overview-card { padding: 9px 12px; margin-block-end: 8px; }
-  .assistant-changes .overview-card:has(.assistant-list) { gap: 2px; }
-  .assistant-changes > section { margin-top: 12px; }
+  .assistant-changes > .helmx-tabs-segmented { margin-bottom: 12px; }
   .assistant-relations { min-width: 0; }
-  .assistant-changes h3 { margin: 0 4px 4px; color: var(--fg-muted); font-size: 13px; font-weight: 500; }
-  .assistant-changes h3 span { margin-left: 4px; }
-  .assistant-changes section + section { margin-top: 16px; }
   .assistant-changes [role='alert'] { color: var(--err); font-size: 13px; overflow-wrap: anywhere; }
   @media (max-width: 860px) {
     .assistant-changes { padding: 8px 4px; }

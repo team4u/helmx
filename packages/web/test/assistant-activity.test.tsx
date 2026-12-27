@@ -1,8 +1,9 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
-import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
+import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -210,12 +211,14 @@ test('project from descendant, global and independent counts follow directory me
     assert.deepEqual(buttons(), ['关联 · 全局 6', '关联 · 整个项目 3', '关联 · 本会话 1'])
     await actClick(mustQuery(host, '[aria-label="关联 · 本会话 1"]'))
     const sheet = mustQuery(document, '.helmx-mobile-sheet')
-    assert.match(sheet.textContent!, /Standalone.*Lint.*Missing types/)
+    assert.match(sheet.textContent!, /Lint.*Missing types/)
+    assert.ok(sheet.querySelector('[data-conversation-id="6"]'))
+    assert.ok(!sheet.querySelector('[data-conversation-id="5"]'))
     assert.doesNotMatch(sheet.textContent!, /Another|Alpine|Cross-team|Check back/)
     await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'team/groups': { ...directory, revision: 2, byConversation: { 1: 'two', 3: 'one', 4: 'two' } } } })))
     assert.deepEqual(buttons(), ['关联 · 全局 6', '关联 · 整个项目 3', '关联 · 本会话 1'])
     await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
-    assert.deepEqual(buttons(), ['关联 · 全局 5', '关联 · 本会话 2', '关联 · 本会话 1'])
+    assert.deepEqual(buttons(), ['关联 · 全局 5', '关联 · 本会话', '关联 · 本会话 1'])
   })
 })
 
@@ -236,7 +239,8 @@ test('mobile changes keep the total and name, signal only real requests and jump
     assert.equal(mustQuery(sheet, '.helmx-modal-title').textContent, '关联')
     await actClick(buttonByText(sheet, /整个项目 3/))
     assert.equal(mustQuery(sheet, '.helmx-modal-title').textContent, '关联 · Alpine')
-    assert.equal(mustQuery(sheet, 'h3').textContent, '需处理 1')
+    assert.equal(mustQuery(sheet, '.screen-section-toggle').textContent, '需处理1')
+    assert.ok(sheet.querySelector('[data-conversation-id="1"] [data-request-key="ask:a"]'))
     assert.equal(sheet.textContent!.split('现在发布吗？').length, 2)
     const [first, second] = sheet.querySelectorAll('[role="listitem"]')
     assert.match(first!.textContent!, /Alpine.*Review.*#2/)
@@ -251,6 +255,71 @@ test('mobile changes keep the total and name, signal only real requests and jump
   })
 })
 
+test('only the current related scope excludes the viewer across status changes, even with tracking and a pending request', async () => {
+  const store = setup()
+  const mine = makeConversation(1, { title: 'Current', profileId: 'coder', status: 'working' })
+  const ask = makeAsk({ id: 'self', conversationId: 1 })
+  store.updateLive(s => ({ ...s, conversations: [mine], pendingAsks: [], pluginDocs: { ...s.pluginDocs,
+    'team/follow': { byConversation: { 1: 'open' }, attentionScopes: { 1: [null] } },
+  } }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    for (const status of ['working', 'idle', 'done', 'error', 'blocked'] as const) {
+      act(() => store.updateLive(s => ({ ...s, conversations: [{ ...mine, status, pendingAskCount: Number(status === 'blocked') }],
+        pendingAsks: status === 'blocked' ? [ask] : [] })))
+      assert.match(dialog.textContent!, /暂无关联会话/)
+      assert.ok(buttonByText(dialog, '本会话关联 0'))
+      assert.ok(!dialog.querySelector('article, .overview-mark-all-read-btn'))
+    }
+    await actClick(buttonByText(dialog, '整个项目 1'))
+    assert.ok(mustQuery(dialog, '[data-conversation-id="1"] [data-request-key="ask:self"]'))
+    assert.equal(store.getState().live.pendingAsks.length, 1)
+  })
+})
+
+test('the personal assistant stays in Global and never appears in its own related list', async () => {
+  const store = makeTestStore({ conversations: [makeConversation(1, { status: 'working' })] })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.match(dialog.textContent!, /No related conversations/)
+    await actClick(buttonByText(dialog, /Global/))
+    assert.ok(dialog.querySelector('[data-conversation-id="1"]'))
+    await actClick(buttonByText(dialog, /This conversation/))
+    assert.ok(!dialog.querySelector('article'))
+  })
+})
+
+test('concurrent descendants retain their own cards, exact read receipts and approval target while the owner runs', async () => {
+  viewport.set(390)
+  const store = makeTestStore({ conversations: [
+    makeConversation(1, { status: 'working', profileId: 'coder' }),
+    makeConversation(2, { parentConversationId: 1, status: 'working', ownedBy: 'helmx', doing: 'Exporting' }),
+    makeConversation(3, { parentConversationId: 2, status: 'blocked', pendingAskCount: 2 }),
+    makeConversation(4, { parentConversationId: 1, status: 'error', lastError: 'Invalid file' }),
+    makeConversation(5, { parentConversationId: 2, status: 'done', unread: true, stateChangeSeq: 72 }),
+    makeConversation(6, { parentConversationId: 1, status: 'working', ownedBy: 'helmx', tags: [ARCHIVED_TAG] }),
+  ], pendingAsks: [makeAsk({ conversationId: 3, id: 'first' }), makeAsk({ conversationId: 3, id: 'second' })] })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(makeConversation(5))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Related · This conversation 5"]'))
+    const sheet = mustQuery(document, '.helmx-mobile-sheet')
+    const ids = () => Array.from(sheet.querySelectorAll('article[data-conversation-id]'), el => el.getAttribute('data-conversation-id')).sort()
+    assert.deepEqual(ids(), ['2', '3', '4', '5'])
+    assert.match(mustQuery(sheet, '[data-conversation-id="4"]').textContent!, /Invalid file/)
+    assert.equal(mustQuery(sheet, '[data-section="bucket:needs_attention"] .screen-section-count').textContent, '2')
+    await actClick(mustQuery(sheet, '[data-conversation-id="5"] .overview-unread-mark-btn'))
+    assert.deepEqual(patch.mock.calls, [[5, { unread: false, expectedStateSeq: 72 }]])
+    await actClick(mustQuery(sheet, '[data-conversation-id="2"] .overview-unread-mark-btn'))
+    assert.deepEqual(ids(), ['2', '3', '4', '5'])
+    assert.ok(!sheet.querySelector('[data-conversation-id="2"] .overview-unread-mark-btn'))
+    await actClick(mustQuery(sheet, '[data-conversation-id="3"] [data-request-key="ask:second"] button'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 3, id: 'second' })
+  })
+})
+
 test('one question links to the complete original form from its first prompt', async () => {
   const ask = makeAsk({ id: 'release', kind: 'question', title: 'Questions', conversationId: 2, inputSchema: {
     type: 'object', additionalProperties: false, properties: {
@@ -261,12 +330,12 @@ test('one question links to the complete original form from its first prompt', a
       ] },
     },
   } })
-  const store = makeTestStore({ conversations: [makeConversation(2, { title: 'Deploy', profileId: 'coder' })], pendingAsks: [ask] })
+  const store = makeTestStore({ conversations: [makeConversation(1, { profileId: 'coder' }), makeConversation(2, { title: 'Deploy', parentConversationId: 1 })], pendingAsks: [ask] })
   const call = vi.spyOn(coreRpc, 'call')
-  await withStoreRoot(store, <ChangesButton conversationId={2} />, async ({ host }) => {
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="Related · This conversation 1"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
-    assert.equal(mustQuery(dialog, 'h3').textContent, 'Needs attention 1')
+    assert.equal(mustQuery(dialog, '.screen-section-toggle').textContent, 'Needs attention1')
     assert.doesNotMatch(dialog.textContent!, /Which channel|Stable|Fully tested/)
     await actClick(buttonByText(dialog, /Which branch/))
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'release' })
@@ -337,7 +406,7 @@ test('the changes list keeps the full request count while mounting only a window
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="Related · Global 90"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
-    assert.equal(mustQuery(dialog, 'h3').textContent, 'Needs attention 1')
+    assert.equal(mustQuery(dialog, '.screen-section-toggle').textContent, 'Needs attention1')
     assert.ok(dialog.querySelectorAll('[role="listitem"]').length < 90)
     assert.doesNotMatch(dialog.textContent!, /Option/)
     await actClick(buttonByText(dialog, /request-88/))
@@ -362,8 +431,7 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     await waitForCondition(() => dialog.textContent!.includes('Found three cases'))
     assert.match(dialog.textContent!, /Alpine.*需处理.*未读完成.*Found three cases/)
     assert.doesNotMatch(dialog.textContent!, /Canyon|Missing types|Another/)
-    await actClick(buttonByText(dialog, /Found three cases/))
-    assert.ok(buttonByText(dialog, '回到原文'))
+    assert.ok(buttonByText(dialog, '直达结果'))
     assert.equal(patch.mock.calls.length, 0)
     await actClick(buttonByText(dialog, '标为已读'))
     assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
@@ -377,6 +445,71 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
   })
 })
 
+test('a plugin-rendered completion keeps the host read actions without a second summary or extra lookup', async () => {
+  const done = makeConversation(2, { status: 'done', unread: true, completionSeq: 9, lastEntryId: 13, stateChangeSeq: 18 })
+  const store = makeTestStore({ conversations: [makeConversation(1, { profileId: 'coder' }), done],
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
+    uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
+      client: { module: 'threads.tsx', export: 'Threads' } } }],
+  })
+  function Threads({ registerChanges, outlets }: ConversationThreadsSlotProps) {
+    useLayoutEffect(() => registerChanges?.([{ conversationId: 2, updatedAt: 1, signal: 'done', completionSeq: 9,
+      work: { pluginId, trackingDoc: 'tasks', workId: 'build' } }]), [registerChanges])
+    const outlet = outlets?.get(2)
+    return outlet ? createPortal(<span>Build verified</span>, outlet) : null
+  }
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  const call = vi.spyOn(coreRpc, 'call')
+  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue({ ...done, unread: false })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    await waitForCondition(() => !!document.querySelector('.assistant-relations span'))
+    const card = mustQuery(document, '[data-conversation-id="2"]')
+    assert.match(card.textContent!, /Build verified/)
+    assert.ok(!card.querySelector('.overview-card-sub-summary'))
+    assert.equal(call.mock.calls.length, 0)
+    assert.ok(buttonByText(card, 'View result'))
+    await actClick(buttonByText(card, 'Mark read'))
+    assert.deepEqual(patch.mock.calls, [[2, { unread: false, expectedStateSeq: 18 }]])
+  })
+})
+
+test('related read actions apply to one card or only the eligible cards in the chosen group, even when collapsed', async () => {
+  viewport.set(390)
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [
+    ...[1, 2, 3].map(id => makeConversation(id, { status: 'done', unread: true, stateChangeSeq: id + 20 })),
+    makeConversation(4, { status: 'working', runStartedAt: 42 }),
+    makeConversation(5, { status: 'blocked', pendingAskCount: 1 }),
+  ], pendingAsks: [makeAsk({ id: 'confirm', conversationId: 5 })] })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
+    const next = { ...store.getConversationSummary(id)!, unread: id === 3, stateChangeSeq: 30, completionSeq: 2 }
+    store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === id ? next : c) }))
+    if (id === 3) throw new Error('New completion')
+    return next
+  })
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const sheet = mustQuery(document, '.helmx-mobile-sheet')
+    const group = mustQuery(sheet, '[data-section="bucket:unread_done"]')
+    assert.equal(group.querySelectorAll('.overview-unread-mark-btn').length, 3)
+    assert.ok(buttonByText(group, 'Mark all read (3)'))
+    assert.ok(!mustQuery(sheet, '[data-section="bucket:needs_attention"]').querySelector('.overview-mark-all-read-btn'))
+    await actClick(buttonByText(mustQuery(group, '[data-conversation-id="1"]'), 'Mark read'))
+    assert.deepEqual(patch.mock.calls, [[1, { unread: false, expectedStateSeq: 21 }]])
+    await actClick(mustQuery(group, '.screen-section-toggle'))
+    assert.ok(!group.querySelector('article'))
+    await actClick(buttonByText(group, 'Mark all read (2)'))
+    assert.deepEqual(patch.mock.calls.slice(1).sort(([a], [b]) => a - b), [
+      [2, { unread: false, expectedStateSeq: 22 }], [3, { unread: false, expectedStateSeq: 23 }],
+    ])
+    assert.match(mustQuery(sheet, '[role="alert"]').textContent!, /New completion/)
+    assert.ok(buttonByText(group, 'Mark all read (1)'))
+    assert.ok(mustQuery(sheet, '[data-conversation-id="4"] .overview-unread-mark-btn'))
+    assert.ok(mustQuery(sheet, '[data-request-key="ask:confirm"]'))
+    assert.ok(host.querySelector('[aria-label="Related · Global 3"]'))
+  })
+})
+
 test('run receipts are shared across scopes and ignore tool traffic, while a new run counts again', async () => {
   const run = makeConversation(2, { status: 'working', runStartedAt: 12, doing: 'Checking types', lastEntryId: 4 })
   const store = makeTestStore({ conversations: [run] })
@@ -385,11 +518,11 @@ test('run receipts are shared across scopes and ignore tool traffic, while a new
     await actClick(mustQuery(host, 'button'))
     const dialog = mustQuery(document, '[role="dialog"]')
     assert.match(dialog.textContent!, /Checking types/)
-    await actClick(buttonByText(dialog, 'Mark as read'))
+    await actClick(buttonByText(dialog, 'Mark read'))
     await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...run, lastEntryId: 5, updatedAt: 24, stateChangeSeq: 9 }] })))
     assert.equal(host.querySelectorAll('[aria-label="Related · Global"]').length, 2)
-    assert.match(dialog.textContent!, /Running 1/)
-    assert.ok(!dialog.textContent!.includes('Mark as read'))
+    assert.match(dialog.textContent!, /Running1/)
+    assert.ok(!dialog.textContent!.includes('Mark read'))
     await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...run, runStartedAt: 25 }] })))
     assert.equal(host.querySelectorAll('[aria-label="Related · Global 1"]').length, 2)
     assert.equal(call.mock.calls.length, 0)
@@ -408,11 +541,10 @@ test('only a few compact replies are fetched, never stale tool text, and a resul
     assert.deepEqual(call.mock.calls[0]?.[1], { conversationId: 2, view: 'compact', limit: 8 })
     assert.equal(store.getConversationDetail(2), undefined)
     assert.equal(store.getConversationSummary(2)?.unread, true)
-    assert.match(mustQuery(dialog, '[role="listitem"]').textContent!, /Finished audit/)
+    assert.match(mustQuery(dialog, '.overview-card').textContent!, /Finished audit/)
     await act(async () => store.updateLive(s => ({ ...s, conversationDetails: { 2: makeConversationDetail({ ...conversations[0], entries: [makeAssistantEntry('Previous result', { id: 29 }), makeUserEntry('New input', { id: 30 })] }) } })))
-    assert.doesNotMatch(mustQuery(dialog, '[role="listitem"]').textContent!, /Previous result|Finished audit/)
-    await actClick(mustQuery(dialog, '[aria-pressed]'))
-    await actClick(buttonByText(dialog, 'View original'))
+    assert.doesNotMatch(mustQuery(dialog, '.overview-card').textContent!, /Previous result|Finished audit/)
+    await actClick(buttonByText(mustQuery(dialog, '.overview-card'), 'Open latest update'))
     assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 30 })
   })
 })

@@ -22,13 +22,13 @@ async function fetchTail(id: number, signal: AbortSignal) {
   return detail.entries
 }
 
-export function useTaskPreviewTail(id: number) {
+export function useTaskPreviewTail(id: number, fetchMissing = true) {
   const store = useHelmxExternalStore()
   const summary = useConversationSummary(id)
   const cached = useHelmxSelector((state) => state.live.conversationDetails[id])
   const current = cached && !isConversationTailTrimmed(cached) && cached.lastEntryId === summary?.lastEntryId && cached.completionSeq === summary?.completionSeq
   const tail = useMemo(() => current ? cached.entries.slice(-ENTRY_LIMIT) : undefined, [current, cached])
-  const key = summary?.lastEntryId && !current ? `${id}:${summary.lastEntryId}:${summary.completionSeq}` : undefined
+  const key = fetchMissing && summary?.lastEntryId && !current ? `${id}:${summary.lastEntryId}:${summary.completionSeq}` : undefined
   const [snapshot, setSnapshot] = useState<{ key: string; entries: ConversationEntry[] }>()
   useEffect(() => {
     if (!store || !key) return
