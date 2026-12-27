@@ -6,14 +6,16 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import type { NodeDirectoryListing } from '@helmx/protocol/browser'
-import { actClick, actType, ensureHappyDom, mockMatchMedia, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mockMatchMedia, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { deferred, makeConversation } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 import { getStandbyDraft, resetStandbyDrafts, useStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 
 ensureHappyDom()
 
 const { withStoreRoot } = await import('./helpers/host-store.js')
+const { SessionEnvBar } = await import('../src/conversation/SessionEnvBar.js')
 const { StandbyEnvBar } = await import('../src/conversation/StandbyControls.js')
 const { useEnvNodeHome } = await import('../src/conversation/use-env-node-home.js')
 
@@ -85,4 +87,66 @@ describe('env node home', () => {
       })
     } finally { restore() }
   })
+})
+
+test('session directory changes wait for Save and cancel restores the existing conversation coordinates', async () => {
+  const saved: unknown[] = []
+  const conversation = makeConversation(77, { nodeId: 'local', cwd: '/existing' })
+  const restore = stubFetch(async (input, init) => {
+    assert.ok(String(input).endsWith('/api/conversations/77') && init?.method === 'PATCH')
+    saved.push(JSON.parse(String(init.body)))
+    return jsonOk({ ...conversation, nodeId: 'gpu-1', cwd: '/remote/build' })
+  })
+  try {
+    const store = makeTestStore({ nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: true }] })
+    let blocked = false
+    await withStoreRoot(store, e(SessionEnvBar, {
+      conversation, sendBlocked: false, onBlockerChange: b => { blocked = b.blocked },
+      resources: [{ id: 'build', name: 'Build', kind: 'workspace', nodeId: 'gpu-1', cwd: '/remote/build' }],
+    }), async ({ host }) => {
+      const cwd = host.querySelector<HTMLInputElement>('input.composer-env-cwd-input')!
+      const choose = async () => {
+        await actClick(host.querySelector('button[aria-label="Profile directory"]'))
+        await actClick(document.querySelector('[role="option"]'))
+      }
+      assert.equal(cwd.value, '/existing')
+      await choose()
+      assert.ok(blocked)
+      assert.equal(cwd.value, '/remote/build')
+      await actClick(buttonByText(host, 'Cancel'))
+      assert.equal(cwd.value, '/existing')
+      assert.ok(!blocked && !saved.length)
+      await choose()
+      await actClick(buttonByText(host, 'Save'))
+      await waitForCondition(() => !blocked)
+      assert.deepEqual(saved, [{ nodeId: 'gpu-1', cwd: '/remote/build' }])
+    })
+  } finally { restore() }
+})
+
+test('a saved directory can replace a pending home suggestion and ignores its late result', async () => {
+  const pending = deferred<Response>()
+  const restore = stubFetch(() => pending.promise)
+  try {
+    mockMatchMedia(() => false)
+    const store = makeTestStore({ nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'win', kind: 'byom', online: true }] })
+    const key = 'primary:coder'
+    const cwd = String.raw`\\files\share\src`
+    const Harness = () => e(StandbyEnvBar, {
+      draftKey: key, draft: useStandbyDraft(key), defaultEnv: { nodeId: 'local' },
+      resources: [{ kind: 'workspace', id: 'src', name: 'Source', nodeId: 'win', cwd }],
+      disabled: false, onResetToDefault: () => {},
+    })
+    await withStoreRoot(store, e(Harness), async ({ host }) => {
+      await actClick(host.querySelector('.agent-standby-env-bar'))
+      const field = document.querySelector<HTMLInputElement>('input.composer-env-cwd-input')!
+      assert.ok(field.disabled)
+      await actClick(document.querySelector('button[aria-label="Profile directory"]'))
+      await actClick(document.querySelector('[role="option"]'))
+      await React.act(async () => { pending.resolve(jsonOk(makeListing('local', '/root', '/root'))) })
+      assert.ok(!field.disabled && field.getAttribute('aria-invalid') !== 'true')
+      assert.equal(field.value, cwd)
+      assert.equal(getStandbyDraft(key).envNodeId, 'win')
+    })
+  } finally { restore() }
 })

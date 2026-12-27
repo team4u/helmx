@@ -79,3 +79,24 @@ test('nodeId tri-state round-trip (undefined / local / remote) and buildProfileN
   assert.deepEqual(populated.map((o) => o.value), ['', 'local', 'gpu-1', 'ghost-node'])
   assert.equal(populated[0]!.label, '继承调用方节点（默认本机）')
 })
+
+test('profile resources hydrate, preserve edits and clear explicitly without changing the default environment', () => {
+  const resources: NonNullable<Profile['resources']> = [
+    { kind: 'workspace', id: 'src', name: 'Source', nodeId: 'build', cwd: '/build/src' },
+    { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/work/plan.md' },
+    { kind: 'reference', id: 'doc', name: 'Doc', reference: { provider: 'builtin:notes', id: 'doc.md', label: 'Document', hint: 'doc.md' } },
+  ]
+  const empty = createInitialForm(null, true)
+  const base = createInitialForm(makeProfile(), false)
+  const detail = createInitialForm(makeProfile({ resources, restrictToCwd: true }), false)
+  const hydrated = mergeHydratedDetailPreservingEdits({ ...base, name: 'Edited' }, base, detail)
+  assert.deepEqual(hydrated.resources, resources)
+  assert.ok(isProfileFormDirty({ ...empty, resources }, empty, true))
+  assert.ok(!isProfileFormDirty({ ...detail, resources: structuredClone(resources) }, detail, false))
+  const cleared = { ...detail, resources: [] }
+  assert.ok(isProfileFormDirty(cleared, detail, false))
+  assert.deepEqual(mergeHydratedDetailPreservingEdits(cleared, detail, detail).resources, [])
+  const saved = buildProfileSavePayload({ ...detail, isNew: true })
+  assert.deepEqual([saved.resources, saved.nodeId, saved.cwd, saved.restrictToCwd], [resources, 'local', '/w', true])
+  assert.deepEqual(buildProfileSavePayload({ ...cleared, isNew: false }).resources, [])
+})

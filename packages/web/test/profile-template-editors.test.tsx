@@ -122,6 +122,55 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     )
   })
 
+  test('profile resource edits are staged until profile save, even without Projects or Notes', async () => {
+    const profile: Profile = { id: 'builder', nodeId: 'local', cwd: '/default', restrictToCwd: true, resources: [
+      { kind: 'workspace', id: 'docs', name: 'Docs', nodeId: 'local', cwd: '/docs' },
+      { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide', icon: 'book' } },
+    ] }
+    const saved: Profile[] = []
+    const store = makeTestStore({ profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }] })
+    const dialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
+    await withFetchStub(async (_input, init) => {
+      if (init?.method === 'PUT') saved.push(JSON.parse(String(init.body)))
+      return jsonResponse(saved.at(-1) ?? profile)
+    }, () => withMountedRoot(
+      <HostStoreProviders value={store}><ProfileDetailDialog profile={profile} open inline onClose={() => {}} /></HostStoreProviders>,
+      async ({ host }) => {
+        await flushMicrotasks()
+        for (const kind of ['workspace', 'file']) {
+          await actClick(buttonByText(host, 'Add resource'))
+          if (kind === 'file') await actClick(buttonByText(dialog(), 'File'))
+          await actClick(dialog().querySelector('[role="combobox"]'))
+          await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'build'))
+          const [path, name] = dialog().querySelectorAll('input')
+          await actType(path!, kind === 'file' ? '/src/readme.md' : '/src')
+          await actType(name!, 'doCS')
+          assert.ok(buttonByText(dialog(), 'Apply').disabled)
+          await actType(name!, '')
+          await actKey(name!, 'Enter', { ctrlKey: true })
+          await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
+        }
+        await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
+        assert.match(dialog().textContent!, /Notes is unavailable/)
+        await actType(dialog().querySelector('input'), 'Handbook')
+        await actClick(buttonByText(dialog(), 'Apply'))
+        await actClick(host.querySelector('button[aria-label="Edit Docs"]'))
+        await actClick(buttonByText(dialog(), 'Remove resource'))
+        await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
+        assert.equal(saved.length, 0)
+        await actClick(buttonByText(host, 'Save profile'))
+        await waitForCondition(() => saved.length === 1)
+        const body = saved[0]!
+        assert.deepEqual([body.nodeId, body.cwd, body.restrictToCwd], ['local', '/default', true])
+        assert.deepEqual(body.resources?.[0], { ...profile.resources![1], name: 'Handbook' })
+        assert.deepEqual(body.resources?.slice(1).map(({ id, ...rest }) => rest), [
+          { kind: 'workspace', nodeId: 'build', cwd: '/src', name: 'src' },
+          { kind: 'file', nodeId: 'build', path: '/src/readme.md', name: 'readme.md' },
+        ])
+      },
+    ))
+  })
+
   test('ProfileStartersCard: slot pills, {{ quick-pick, slot builder, disabled state, and autoSend slot gating', async () => {
     const initialStarters = [
       { key: 's-invalid', label: '', prompt: '请生成今日工作日报' },

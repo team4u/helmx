@@ -2,14 +2,15 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
-import { ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
+import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
-import type { ContextReference, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ContextReference, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
+import { ProfileResourcesCard } from '../src/profiles/profile-detail/ProfileResourcesCard.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore } from './helpers/store.js'
@@ -756,6 +757,27 @@ test('editing a stored vault can narrow it to one note without replacing its ide
   const edited = all[0]!
   assert.ok(edited.kind === 'reference' && edited.name === saved.name && edited.id === saved.id)
   assert.equal(edited.reference.id, 'work:plan 2.md')
+})
+
+test('profile editor reuses the Notes picker for individual references without project context or note scopes', async () => {
+  const h = setup()
+  let saved: ProfileResource[] = []
+  await h.withMount(<PluginClientContext.Provider value={null}>
+    <ProfileResourcesCard disabled={false} resources={[]} onChange={next => { saved = next }} />
+  </PluginClientContext.Provider>, async ({ container }) => {
+    await click('Add resource', container)
+    await click('Note', dialog())
+    await click('Research', dialog())
+    assert.ok(!dialog().querySelector('[aria-label="Select Work"]'))
+    await actClick(labeled(folder))
+    await click('Work', dialog())
+    await actClick(labeled(workGuide))
+    await click('Apply', dialog())
+    assert.deepEqual(saved.map(r => r.kind === 'reference' && [r.name, r.reference.id]), [
+      ['Guide', 'Research/Interviews/one & two.md'], ['guide (2)', 'Research/draft.md'], ['Guide (3)', 'work:plan 2.md'],
+    ])
+    assert.ok(h.logs.actions.every(a => a.pluginId === note.provider))
+  })
 })
 
 test('project note tree selects across vaults and folders, filters by body, and writes one guarded batch of whole notes', async () => {

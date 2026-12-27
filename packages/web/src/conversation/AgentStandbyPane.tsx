@@ -298,7 +298,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
                 onFallbackFocusComposer={focus}
                 editorFocused={topicSlot ? editorFocused : undefined}
               />
-              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
+              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} resources={profile.resources} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
             </div>
             {envError && <div className="agent-standby-env-error" role="alert">{envError}</div>}
             {modelReadiness !== 'ready' ? (

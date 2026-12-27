@@ -21,6 +21,7 @@ import {
   newStarterItem, saveProfileForm, settleProfileForm, validateProfileFieldHints,
   validateProfileForm, type ProfileFormState,
 } from './profile-detail/profile-form-model.js'
+import { ProfileResourcesCard } from './profile-detail/ProfileResourcesCard.js'
 import { ProfileStartersCard } from './profile-detail/ProfileStartersCard.js'
 import { ProfileSystemPromptCard } from './profile-detail/ProfileSystemPromptCard.js'
 
@@ -134,6 +135,9 @@ export function ProfileDetailDialog({
             </Stack>
           </Card>
         )}
+
+        {matchedSections.resources && <ProfileResourcesCard key={profile?.id ?? ''} resources={form.resources} disabled={editor.busy}
+          onChange={resources => patch({ resources })} />}
 
         {matchedSections.guardrail && (
           <CollapsibleSettingsGroup title={t('profiles.drawer.advancedTitle')} summary={<Badge tone={form.restrictToCwd ? 'accent' : 'neutral'}>{t(form.restrictToCwd ? 'profiles.drawer.guardrailOn' : 'profiles.drawer.guardrailOff')}</Badge>}

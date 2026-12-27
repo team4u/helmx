@@ -1,5 +1,6 @@
-import { isAbsoluteTargetPath, type ConversationSummary, type HostModelsSlice, type ModelDisplayResolver, type NodeInfo } from '@helmx/protocol/browser'
+import { isAbsoluteTargetPath, type ConversationSummary, type HostModelsSlice, type ModelDisplayResolver, type NodeInfo, type ProfileResource } from '@helmx/protocol/browser'
 import type { SelectOption } from '@helmx/ui'
+import { shallow } from 'zustand/vanilla/shallow'
 import type { OverrideChainLayer } from '../../centers/CenterPrimitives.js'
 import { countConversationModelOverrides, resolveTierModelTarget } from '../../centers/center-utils.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
@@ -17,10 +18,10 @@ export interface StarterFormItem extends StarterDraft { key: string }
 export interface ProfileFormState {
   id: string; name: string; model: string; thinkingLevel: string; nodeId: string; cwd: string
   restrictToCwd: boolean; system: string; systemEdited: boolean; useAllSkills: boolean
-  selectedSkillIds: string[]; starters: StarterFormItem[]; source: Profile | null
+  resources: ProfileResource[]; selectedSkillIds: string[]; starters: StarterFormItem[]; source: Profile | null
 }
 export interface ProfileFieldValidation { idError?: string; cwdWarning?: string; nodeWarning?: string }
-export type ProfileDialogSectionId = 'identity' | 'guardrail' | 'system' | 'starters' | 'skills'
+export type ProfileDialogSectionId = 'identity' | 'resources' | 'guardrail' | 'system' | 'starters' | 'skills'
 export interface ProfileOverrideSummary { effectiveDisplay: string; sourceLabel: string; resolvedTierTarget?: string; layers: OverrideChainLayer[] }
 
 let nextStarterKey = 1
@@ -30,18 +31,25 @@ export const newStarterItem = (): StarterFormItem => nextStarterFormItem({ label
 
 export function createInitialForm(profile: Profile | null, isNew: boolean): ProfileFormState {
   if (isNew || !profile) {
-    return { id: '', name: '', model: '', thinkingLevel: '', nodeId: '', cwd: '', restrictToCwd: false, system: '', systemEdited: false, useAllSkills: true, selectedSkillIds: [], starters: [], source: null }
+    return { id: '', name: '', model: '', thinkingLevel: '', nodeId: '', cwd: '', restrictToCwd: false, system: '', systemEdited: false, useAllSkills: true, resources: [], selectedSkillIds: [], starters: [], source: null }
   }
   return {
     id: profile.id, name: profile.name ?? '', model: resolveProfileModel(profile) ?? '',
     thinkingLevel: profile.thinkingLevel ?? '', nodeId: profile.nodeId ?? '', cwd: profile.cwd ?? '',
     restrictToCwd: profile.restrictToCwd === true, system: profile.system ?? '', systemEdited: false,
     useAllSkills: profile.skills === undefined, selectedSkillIds: Array.isArray(profile.skills) ? [...profile.skills] : [],
-    starters: toStarterFormItems(profile.starters), source: profile,
+    resources: profile.resources ?? [], starters: toStarterFormItems(profile.starters), source: profile,
   }
 }
 
 const sortedSkillsKey = (ids: string[]): string => [...ids].sort().join(',')
+const sameResources = (a: ProfileResource[], b: ProfileResource[]) => a === b || (a.length === b.length && a.every((item, i) => {
+  const other = b[i]
+  if (item.kind === 'reference' && other?.kind === 'reference') {
+    return item.id === other.id && item.name === other.name && shallow(item.reference, other.reference)
+  }
+  return shallow(item, other)
+}))
 const sameStartersDraft = (a: StarterDraft[], b: StarterDraft[]): boolean =>
   a.length === b.length && a.every((item, i) =>
     item.label === b[i]?.label && item.prompt === b[i]?.prompt &&
@@ -56,6 +64,7 @@ export function mergeHydratedDetailPreservingEdits(prev: ProfileFormState, initi
     system: !prev.systemEdited && prev.system === initial.system ? hydrated.system : prev.system,
     systemEdited: prev.systemEdited,
     selectedSkillIds: sortedSkillsKey(prev.selectedSkillIds) === sortedSkillsKey(initial.selectedSkillIds) ? hydrated.selectedSkillIds : prev.selectedSkillIds,
+    resources: sameResources(prev.resources, initial.resources) ? hydrated.resources : prev.resources,
     starters: sameStartersDraft(prev.starters, initial.starters) ? hydrated.starters : prev.starters,
     source: hydrated.source,
   }
@@ -64,10 +73,11 @@ export function mergeHydratedDetailPreservingEdits(prev: ProfileFormState, initi
 export function isProfileFormDirty(form: ProfileFormState, baseline: ProfileFormState, isNew: boolean): boolean {
   if (isNew) {
     return Boolean(form.id.trim() || form.name.trim() || form.model.trim() || form.thinkingLevel || form.nodeId.trim() ||
-      form.cwd.trim() || form.restrictToCwd || form.system.trim() || !form.useAllSkills || form.selectedSkillIds.length || form.starters.length)
+      form.cwd.trim() || form.resources.length || form.restrictToCwd || form.system.trim() || !form.useAllSkills || form.selectedSkillIds.length || form.starters.length)
   }
   return SCALAR_KEYS.some((k) => form[k] !== baseline[k]) || form.systemEdited || form.system !== baseline.system ||
-    !sameStartersDraft(form.starters, baseline.starters) || sortedSkillsKey(form.selectedSkillIds) !== sortedSkillsKey(baseline.selectedSkillIds)
+    !sameResources(form.resources, baseline.resources) || !sameStartersDraft(form.starters, baseline.starters) ||
+    sortedSkillsKey(form.selectedSkillIds) !== sortedSkillsKey(baseline.selectedSkillIds)
 }
 
 export function validateProfileForm(form: ProfileFormState, isNew: boolean, t: WebMessageTranslator): string | null {
@@ -81,7 +91,7 @@ export function validateProfileForm(form: ProfileFormState, isNew: boolean, t: W
 export function saveProfileForm(form: ProfileFormState, isNew: boolean): Promise<Profile> {
   const payload = buildProfileSavePayload({
     id: form.id.trim(), name: form.name, model: form.model, thinkingLevel: form.thinkingLevel,
-    nodeId: form.nodeId, cwd: form.cwd, restrictToCwd: form.restrictToCwd, system: form.system,
+    nodeId: form.nodeId, cwd: form.cwd, resources: form.resources, restrictToCwd: form.restrictToCwd, system: form.system,
     skills: form.useAllSkills ? undefined : form.selectedSkillIds, starters: form.starters,
     source: form.source, isNew, includeSystem: form.systemEdited,
   })
@@ -119,10 +129,11 @@ export function validateProfileFieldHints(input: {
 
 export function matchProfileDialogSections(query: string, t: WebMessageTranslator): Record<ProfileDialogSectionId, boolean> {
   const needle = query.trim()
-  if (!needle) return { identity: true, guardrail: true, system: true, starters: true, skills: true }
+  if (!needle) return { identity: true, resources: true, guardrail: true, system: true, starters: true, skills: true }
   const m = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)
   return {
     identity: m([t('profiles.drawer.field.id'), t('profiles.drawer.field.name'), t('profiles.drawer.field.defaultModel'), t('profiles.drawer.field.defaultNode'), t('common.workingDirectory'), 'id', 'name', 'model', 'node', 'cwd', '模型', '节点', '目录']),
+    resources: m([t('profiles.drawer.resources.title'), 'workspace', 'directory', 'cwd', 'file', 'reference', 'note', '工作目录', '文件', '引用', '笔记']),
     guardrail: m([t('profiles.drawer.field.restrictToCwd'), t('profiles.drawer.advancedTitle'), 'restrict', 'cwd', 'guardrail', '高级', '限定', '工作目录']),
     system: m([t('profiles.drawer.system.title'), 'system', 'prompt', 'SYSTEM.md', '提示词', '指令']),
     starters: m([t('profiles.drawer.starters.title'), 'starter', 'template', '引导词', '模板']),
