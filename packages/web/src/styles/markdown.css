@@ -12,6 +12,9 @@
 .msg-ai-body h5 { margin: 12px 0 4px; font-size: 0.94em; color: var(--fg-secondary); }
 .msg-ai-body h6 { margin: 12px 0 4px; font-size: 0.88em; color: var(--fg-muted); letter-spacing: 0.01em; }
 .msg-ai-body hr { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
+/* Generated spaces collapse at line edges and between chips, without changing selected text. */
+.msg-md-chip-wrap[data-space-before]:has(.attachment-chip)::before,
+.msg-md-chip-wrap[data-space-after]:has(.attachment-chip)::after { content: ' '; }
 .msg-ai-body strong { color: var(--prose-strong); }
 .msg-ai-body del { color: var(--prose-muted); text-decoration-color: color-mix(in srgb, var(--prose-muted) 65%, transparent); }
 @media (hover: hover) {

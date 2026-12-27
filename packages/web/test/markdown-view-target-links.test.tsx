@@ -27,6 +27,41 @@ const notesCatalog = (): { plugins: PluginSummary[]; uiContributions: PluginUiCo
 afterEach(() => disposeTestStores())
 
 describe('MarkdownView declarative navigation target links', () => {
+  test('inline chips fill missing spaces visually without editing the text or ordinary links', async () => {
+    const link = '[会话](conversation:42)'
+    const gaps = [['', ''], ['', ' '], [' ', ''], [' ', ' ']] as const
+    const text = [
+      ...gaps.map(([left, right]) => `给${left}${link}${right}处理`),
+      `（${link}），[产物](artifact:report)。`,
+      `${link}[文件](./readme.md)`,
+      '看[外链](https://example.com)和[内链](agent:notes)结束',
+    ].join('\n\n')
+    const view = (streaming: boolean) => e(MarkdownView, { text, conversationId: 7, streaming, isInlineNavigationLink: href => href === 'agent:notes' })
+    await withStoreRoot(makeTestStore(), view(false), async ({ host, rerender }) => {
+      const check = () => {
+        const rows = [...host.querySelectorAll('p')]
+        for (const [i, [left, right]] of gaps.entries()) {
+          const row = rows[i]!
+          assert.equal(row.textContent, `给${left}会话${right}处理`)
+          assert.equal(!!row.querySelector('[data-space-before]'), left === '')
+          assert.equal(!!row.querySelector('[data-space-after]'), right === '')
+        }
+        assert.equal(rows[4]!.querySelectorAll('.attachment-chip').length, 2)
+        assert.ok(!rows[4]!.querySelector('[data-space-before], [data-space-after]'))
+        assert.equal(rows[5]!.textContent, '会话文件')
+        assert.ok(rows[5]!.querySelector('[data-space-after]:not([data-space-before]) a.attachment-chip'))
+        assert.ok(rows[5]!.querySelector('[data-space-before]:not([data-space-after]) button.attachment-chip'))
+        assert.equal(rows[6]!.querySelectorAll('a.helmx-prose-link').length, 2)
+        assert.ok(!rows[6]!.querySelector('[data-space-before], [data-space-after]'))
+      }
+      check()
+      await rerender(view(true))
+      check()
+      await rerender(view(false))
+      check()
+    })
+  })
+
   test('cross-node screen deep link routing (left-click split, Mod+Click primary), onLinkClick override & streaming stability', async () => {
     const store = makeTestStore({ ...notesCatalog(), primaryTarget: { kind: 'conversation', conversationId: 7 } })
     const noteTarget = 'screen:builtin:notes/library?vault=archive&path=inbox%2F2026-12%2F%E9%80%9F%E8%AE%B0.md'
