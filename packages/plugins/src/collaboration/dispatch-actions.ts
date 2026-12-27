@@ -3,7 +3,7 @@ import { roleDispatchTools } from '../contracts.js'
 import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
-import { changeId, evidence, workDetail, workId as id, workText, workTitle as title } from './work-contracts.js'
+import { changeId, evidence, nextActor, workDetail, workId as id, workText, workTitle as title } from './work-contracts.js'
 
 const scope = s.optional(scopeSchema)
 const requestId = s.optional(changeId)
@@ -39,7 +39,7 @@ const reportFields = {
   ...identity, ...reportKeys, revision: cid, evidence: s.optional(evidence), delivery: s.enum(['pending', 'delivered', 'stored']),
   recipientConversationId, error: s.optional(s.string()),
 }
-const next = s.enum(['worker', 'owner', 'user', 'event', 'none'])
+const next = nextActor
 const reportOutput = s.object({ ...reportFields, next })
 const dispatchOutput = s.object({
   ...identity, worktreeId: s.optional(s.string()), revision: cid, next,

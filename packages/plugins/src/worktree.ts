@@ -11,7 +11,10 @@ import {
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { ensureCompanionSkill } from './companion-skill.js'
-import { IDLE_PATH_RELEASE_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID, type IdlePathReleaseCapability } from './contracts.js'
+import {
+  IDLE_PATH_RELEASE_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_ATTACHMENT_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
+  type IdlePathReleaseCapability, type WorktreeAttachmentCapability,
+} from './contracts.js'
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
 import { registerWorktreeActions } from './worktree/actions.js'
@@ -96,6 +99,9 @@ export function createWorktreePlugin(): PluginDefinition {
             .map((r) => ({ kind: 'worktree_hold', id: r.id, label: `worktree "${ctx.host.redact(r.path)}" held by ${r.hold!.pluginId} (${ctx.host.redact(r.hold!.label)})` })),
       })
 
+      ctx.provide<WorktreeAttachmentCapability>(WORKTREE_ATTACHMENT_CAPABILITY_ID, {
+        resolve: (conversationId, nodeId, cwd) => isolation.resolveAttachment(conversationId, nodeId, cwd),
+      })
       ctx.provide<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID, {
         resolveForkCwd: ({ nodeId, cwd }) => isolation.store.findByLocation(nodeId, cwd)?.repoRoot?.trim() || undefined,
       })

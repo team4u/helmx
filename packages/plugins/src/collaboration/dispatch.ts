@@ -45,11 +45,11 @@ export function registerCoordination(
   const work = registerWorkActions(ctx, ledger, index, {
     exclusive, allowed, ownerBinding, changed, onSubmission, verifyReports: outbox.verifyReports,
     handoffEffects: effects.handoff, cancelEffect: effects.cancelPending, uncertain: effects.uncertain,
-    track: task => lifecycle.track(task), drain: task => lifecycle.drain(task),
+    closeTask: task => lifecycle.closeTask(task), track: task => lifecycle.track(task), drain: task => lifecycle.drain(task),
   })
   const clearProgress = (id: string) => progress.clear(id)
   const lifecycle = createDispatchLifecycle(ctx, ledger, { followUps, directory, work, effects, outbox, background, onSubmission, clearProgress, changed })
-  const { report, block } = createDispatchReports(ctx, ledger, { directory, index, effects, lifecycle, clearProgress, changed })
+  const { report, block } = createDispatchReports(ctx, ledger, { directory, index, effects, lifecycle, confirmWake: work.confirmWake, clearProgress, changed })
   const progress = createDispatchProgress(ctx, ledger, {
     work, block, allowed, uncertain: effects.uncertain, running, background, closeTask: lifecycle.closeTask, changed,
   })

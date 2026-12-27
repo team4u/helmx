@@ -1,6 +1,6 @@
-import { s, type ConversationTrackingDoc, type DraftScope, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { s, type ConversationTrackingDoc, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
-import { cid, sameScope, trackingSchema, type Tracking } from './contracts.js'
+import { cid, trackingSchema, type Tracking } from './contracts.js'
 import { topLevel } from './member.js'
 
 export const TRACKING_DOC = 'tracking-index'
@@ -12,20 +12,16 @@ const list = s.object({
 })
 const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, idempotent: true } as const
 
-export function registerTracking(ctx: HelmxPluginContext, changed: () => void, blockedScopes: (id: number) => (DraftScope | null)[]) {
+export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   const doc = ctx.sessionDoc<Tracking | null>('tracking', null, { public: true, durable: true })
   const get = (id: number) => ignoreConversationNotFound(() => doc.get(id)) ?? undefined
   const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {} }, { public: true, durable: false })
   let index: ConversationTrackingDoc = { byConversation: {} }
   let unsubscribe: () => void
   function update(id: number, tracking: Tracking | null) {
-    const scopes = tracking === 'open' ? blockedScopes(id) : []
-    const previous = index.attentionScopes?.[id] ?? []
-    if ((index.byConversation[id] ?? null) === tracking && scopes.length === previous.length && scopes.every((s, i) => sameScope(s, previous[i]))) return false
+    if ((index.byConversation[id] ?? null) === tracking) return false
     if (tracking === null) delete index.byConversation[id]
     else index.byConversation[id] = tracking
-    if (scopes.length) (index.attentionScopes ??= {})[id] = scopes
-    else delete index.attentionScopes?.[id]
     return true
   }
   function publish(id: number, tracking: Tracking | null) {
@@ -90,7 +86,7 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void, b
     },
   })
   return {
-    get, set, refresh: (id: number) => publish(id, index.byConversation[id] ?? null),
+    get, set,
     publishWork(work: ConversationTrackingDoc['work']) {
       if (!work?.length && !index.work) return
       if (work?.length) index.work = work

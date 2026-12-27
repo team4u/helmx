@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, type ContextReference, type ConversationInit, type ConversationSummary, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import type { WorktreeOrigin } from '../contracts.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
-import type { WorkChange } from './work-contracts.js'
+import type { DeliveryIssue, WorkChange } from './work-contracts.js'
 import type { WorkWait } from './work-wait.js'
 import { dispatchRoute, type DispatchList, type ReportOutput } from './dispatch-actions.js'
 import { sameScope, type ConversationReport } from './contracts.js'
@@ -10,11 +11,11 @@ export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.
 export type DispatchLedger = ReturnType<typeof createLedger>
 export const askKey = (target: ConversationSummary) => keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq)
 export const submissionKey = (task: Dispatch) => task.inputKey ?? `collaboration:dispatch:${task.dispatchId}`
-export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; error?: string }
+export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; queued?: true; issue?: DeliveryIssue }
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
-export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { batchKey?:string; askKey?: string; attemptedConversationId?: number }
-export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'operations' | 'changes' | 'ownerConversationId' | 'ownerVersion' | 'ownerScope'> & {
+export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { executionFailed?: true; acknowledgedWake?: string; issue?: DeliveryIssue; batchKey?:string; askKey?: string; attemptedConversationId?: number }
+export type Dispatch = Omit<DispatchList['dispatches'][number], 'next' | 'executionFailed' | 'requiresUser' | 'notification' | 'deliveryIssues' | 'summary' | 'reports' | 'status' | 'phase' | 'operations' | 'changes' | 'ownerConversationId' | 'ownerVersion' | 'ownerScope'> & {
   title: string
   updatedAt: number
   parentSources?: number[]
@@ -29,6 +30,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   automaticChanges?: string[]
   waiting?: { wait: WorkWait; since: number }
   wake?: Wake
+  lastIssue?: { key: string; value: DeliveryIssue }
   nudged?: number
   takeover?: { conversationId: number; scope?: DraftScope; version: number }
   stopping?: { revision: number; cancel: boolean; error?: string }
@@ -36,7 +38,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   progressDue?: number
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
-  environment: { profileId: string; nodeId: string; cwd: string; model?: string; thinkingLevel?: string }
+  environment: { profileId: string; nodeId: string; cwd: string; worktreeOrigin?: WorktreeOrigin; model?: string; thinkingLevel?: string }
   attachmentIds?: string[]
   autoTracked?: boolean
   reports: Report[]
@@ -71,7 +73,17 @@ export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : l
 export const unfinished = (task: Dispatch) => !task.decision && task.state !== 'closed'
 
 export const active = (task: Dispatch) => task.state === 'pending' && !task.paused && !task.stopping && status(task) !== 'result'
-export function reportHistory({ batchKey:_batch, askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
+export function deliveryFailure(previous: DeliveryIssue | undefined, revision: number, reason: DeliveryIssue['reason'], error: string): DeliveryIssue {
+  const now = Date.now()
+  return { reason, revision, error, attempts: (previous?.attempts ?? 0) + 1, firstAt: previous?.firstAt ?? now, lastAt: now, outcome: 'pending' }
+}
+
+// Archive with the same head that removes the wake, including cancellation and worker deletion.
+export function clearWake(task: Dispatch, outcome: 'delivered' | 'acknowledged' | 'withdrawn' = 'withdrawn') {
+  if (task.wake?.issue) task.lastIssue = { key: task.wake.key, value: { ...task.wake.issue, outcome, lastAt: Date.now() } }
+  delete task.wake
+}
+export function reportHistory({ executionFailed: _failure, acknowledgedWake: _wake, issue: _issue, batchKey:_batch, askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
 export function reportView(report: Report) {
   const { summary: _summary, createdAt: _createdAt, ...view } = reportHistory(report)
   return view
@@ -91,6 +103,7 @@ export function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
 export function createLedger(ctx: HelmxPluginContext) {
   const tasks = ctx.kv<Row | Creation>('dispatches')
   const reports = ctx.kv<Report>('dispatch-reports')
+  const issues = ctx.kv<DeliveryIssue>('work-delivery-issues')
   const commands = ctx.kv<WorkCommand>('work-commands')
   const open = new Set<Dispatch>()
   const records = new Map<string, Dispatch>()
@@ -126,17 +139,6 @@ export function createLedger(ctx: HelmxPluginContext) {
   function visibleStatus(task: Dispatch): DispatchList['dispatches'][number]['status'] {
     const last = latestReport(task)
     return active(task) && last?.askKey && !currentBlocker(task, last) ? 'pending' : status(task)
-  }
-  function blockedScopes(id: number) {
-    const scopes: (DraftScope | null)[] = []
-    for (const task of byTarget.get(id) ?? []) {
-      const last = latestReport(task)
-      // A generated ask blocker is already represented by pendingAskCount and expires with it.
-      if (!active(task) || last?.kind !== 'blocked' || last.askKey) continue
-      const scope = task.scope ?? task.targetScope
-      if (!scopes.some(s => sameScope(s, scope))) scopes.push(scope ?? null)
-    }
-    return scopes
   }
   const reportKey = (r: Report) => `${r.dispatchId}:${r.reportId}`
   // Creation has no host requestId. A unique tag bridges the crash window before
@@ -182,11 +184,35 @@ export function createLedger(ctx: HelmxPluginContext) {
       rememberReport(task, value)
     }
     for (const task of records.values()) if (task.lastCommand && !commands.get(task.lastCommand.key)) commands.set(task.lastCommand.key, task.lastCommand)
+    for (const task of records.values()) {
+      // A current report commits the acknowledgement even if the host stopped before the head was flushed.
+      if (task.wake && latestReport(task)?.acknowledgedWake === task.wake.key) {
+        clearWake(task, 'acknowledged')
+        const { reports: _, ...row } = task
+        tasks.set(task.dispatchId, row)
+        wakes.delete(task)
+      }
+      archiveIssue(task)
+    }
+    for (const { key } of entries(issues)) if (!records.has(key.slice(0, 32))) issues.delete(key)
     for (const { key } of entries(commands)) if (!records.has(key.slice(0, 32))) commands.delete(key)
   }
   const reportOrder = (a: Report, b: Report) => a.createdAt - b.createdAt
   function history(task: Dispatch) {
     return Array.from(entries(reports, `${task.dispatchId}:`), e => e.value).sort(reportOrder)
+  }
+  function archiveIssue(task: Dispatch) {
+    if (!task.lastIssue) return false
+    const key = `${task.dispatchId}:${task.lastIssue.key}`
+    if (issues.get(key)) return false
+    issues.set(key, task.lastIssue.value)
+    return true
+  }
+  function deliveryIssues(task: Dispatch, history: Report[]) {
+    const rows = Array.from(entries(issues, `${task.dispatchId}:`), e => e.value)
+    if (task.wake?.issue) rows.push(task.wake.queued ? { ...task.wake.issue, outcome: 'queued' } : task.wake.issue)
+    for (const r of history) if (r.issue) rows.push({ ...r.issue, outcome: r.delivery })
+    return rows.sort((a, b) => b.lastAt - a.lastAt)
   }
   function changes(task: Dispatch) {
     return Array.from(entries(commands, `${task.dispatchId}:`), e => e.value.change).sort((a,b) => a.revision - b.revision || a.createdAt - b.createdAt)
@@ -216,6 +242,7 @@ export function createLedger(ctx: HelmxPluginContext) {
     index(prior ?? task)
     await tasks.flush()
     // The head is the commit record. A crash before the journal copy is repaired by prepare().
+    if (archiveIssue(task)) await issues.flush()
     if (task.lastCommand && !commands.get(task.lastCommand.key)) {
       commands.set(task.lastCommand.key, task.lastCommand)
       await commands.flush()
@@ -231,6 +258,7 @@ export function createLedger(ctx: HelmxPluginContext) {
     for (const task of records.values()) {
       if (!predicate(task)) continue
       for (const report of history(task)) reports.delete(reportKey(report))
+      for (const { key } of Array.from(entries(issues, `${task.dispatchId}:`))) issues.delete(key)
       for (const { key } of Array.from(entries(commands, `${task.dispatchId}:`))) commands.delete(key)
       open.delete(task)
       wakes.delete(task)
@@ -244,12 +272,12 @@ export function createLedger(ctx: HelmxPluginContext) {
       peers?.delete(task)
       if (!peers?.size) byTarget.delete(task.targetConversationId)
     }
-    await Promise.all([tasks.flush(), reports.flush(), commands.flush()])
+    await Promise.all([tasks.flush(), reports.flush(), commands.flush(), issues.flush()])
     return removed
   }
   return {
-    prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records,
-    outbox, queued, asking, unwatch, byTarget, outstanding, submissionFor, visibleStatus, currentBlocker, blockedScopes,
+    prepare, open, wakes, history, changes, deliveryIssues, command: (key: string) => commands.get(key), findReport, records,
+    outbox, queued, asking, unwatch, byTarget, outstanding, submissionFor, visibleStatus, currentBlocker,
     save, nextReportAt, saveReport, removeIf, createPeer,
   }
 }

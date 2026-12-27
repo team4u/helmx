@@ -1713,6 +1713,16 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:work_retry_notification",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedRevision",
+        "notificationId",
+        "workId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:work_update",
       "visibility": "public",
       "inputFields": [

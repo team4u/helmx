@@ -28,10 +28,11 @@ type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready' | 'gl
 function matchingWork(rows: TrackedWork[] | undefined, kind: ActivityKind, source: ConversationSummary) {
   if (!rows || isQuiet(source)) return
   const matches = rows.filter(row => {
+    if (needsWorkAttention(row) && kind !== 'blocked') return false
     if (kind === 'done') return row.phase === 'review' && !!row.resultEntryId && row.resultEntryId === source.lastEntryId
     if (!row.submissionId || row.submissionId !== source.runSubmissionId) return false
     if (kind === 'running') return row.phase === 'active' && isVisibleRun(source)
-    return kind === 'blocked' && needsWorkAttention(row.phase) && source.status === 'blocked'
+    return kind === 'blocked' && needsWorkAttention(row) && source.status === 'blocked'
   })
   // Competing claims cannot be resolved by update order.
   return matches.length === 1 ? matches[0] : undefined
@@ -85,7 +86,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
     let hasRequest = false
     for (const { kind, source, ask } of pending(tree, members)) {
       // A synthetic tracking reminder is covered by the concrete blockers. It must not mask unread results.
-      if (kind === 'blocked' && source.status !== 'blocked' && !source.pendingAskCount && rows?.some(row => needsWorkAttention(row.phase))) continue
+      if (kind === 'blocked' && source.status !== 'blocked' && !source.pendingAskCount && rows?.some(row => needsWorkAttention(row))) continue
       hasRequest = true
       add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' && !isQuiet(source) ? source.doing : undefined, ask)
     }
@@ -107,7 +108,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
   for (const entry of work) {
     if (linked.has(entry)) continue
     const row = entry.projectAsk ? { ...entry, ask: entry.projectAsk } : entry
-    const { ask, target: root, source, phase, updatedAt } = row
+    const { ask, target: root, source, updatedAt } = row
     const project = projectOf(directories, root.id)?.group?.label
     if (ask) {
       const existing = requests.get(ask.id)
@@ -121,10 +122,10 @@ export function collectChanges({ trees, directories, scope, pending, background,
       items.push(item)
       continue
     }
-    const kind = needsWorkAttention(phase) ? 'blocked' : 'following'
-    const progressKey = kind === 'blocked' ? undefined : workProgressKey(row)
+    const kind = row.executionFailed ? 'error' : needsWorkAttention(row) ? 'blocked' : 'following'
+    const progressKey = kind === 'following' ? workProgressKey(row) : undefined
     items.push({
-      key: `work:${row.key}`, work: row, kind, root, source, project, at: updatedAt, progressKey,
+      key: `work:${row.key}`, work: row, kind, root, source, project, detail: row.summary, at: updatedAt, progressKey,
       seen: !!progressKey && (viewed.has(source.id) || seen.has(progressKey)),
     })
   }

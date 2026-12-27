@@ -35,7 +35,7 @@
 }
 .collab-state { display: flex; align-items: center; gap: 6px; }
 .collab-state, .collab-meta { color: var(--fg-muted); font-size: var(--control-font-sm); font-weight: 400; }
-.collab-delivery, .collab-node[data-tone="warn"] .collab-state { color: var(--warn); }
+.collab-node[data-tone="warn"] .collab-state { color: var(--warn); }
 .collab-node[data-tone="err"] .collab-state { color: var(--err); }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

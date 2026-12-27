@@ -217,6 +217,10 @@ export interface ConversationTrackingDoc {
     ownerConversationId?: number
     title: string
     phase: string
+    /** Only a concrete human action. Open phases and internal delivery errors do not imply attention. */
+    requiresUser?: true
+    executionFailed?: true
+    summary?: string
     updatedAt: number
     /** Input assigned to this work. Only matches the target's unique current runSubmissionId. */
     submissionId?: number

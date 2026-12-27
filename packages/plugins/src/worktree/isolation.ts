@@ -194,6 +194,26 @@ export class WorktreeIsolation {
     return this.store.findByLocation(nodeId, cwd, { activeOnly: true })
   }
 
+  async resolveAttachment(conversationId: number, nodeId: string, cwd: string) {
+    const tree = this.activeAt(nodeId, cwd)
+    const probe = await probeLinkedWorktree(this.execGit.bind(this), nodeId, cwd)
+    if (tree?.conversationId === conversationId && tree.parentConversationId === conversationId && tree.attachOrigin?.nodeId === nodeId) {
+      // A binding can outlive a replaced directory or a nested repository.
+      const repoRoot = normalizePathValue(tree.repoRoot)
+      if (probe.kind !== 'linked' || probe.root !== normalizePathValue(tree.path) || probe.mainPath !== repoRoot) {
+        throw new HelmxError('worktree_mismatch', '当前目录与会话绑定的受管工作树不匹配', 409)
+      }
+      const source = await probeLinkedWorktree(this.execGit.bind(this), nodeId, tree.attachOrigin.cwd)
+      if (source.kind === 'unknown' || source.mainPath !== repoRoot) throw new HelmxError('worktree_mismatch', '原工作目录所属仓库已变更', 409)
+      return {
+        origin: { cwd: tree.attachOrigin.cwd, repoRoot },
+        isCurrent: () => this.store.findById(tree.id) === tree,
+      }
+    }
+    if (probe.kind === 'unknown') return
+    return { origin: { cwd, repoRoot: probe.mainPath }, isCurrent: () => this.activeAt(nodeId, cwd) === tree }
+  }
+
   async resolveWorktree(conversationId: number, signal?: AbortSignal) {
     const { nodeId = 'local', cwd } = this.deps.host.getConversation(conversationId)
     const location = { conversationId, nodeId, cwd }

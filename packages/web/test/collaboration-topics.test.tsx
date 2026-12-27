@@ -416,7 +416,7 @@ test('a quiet discussion stays out of live work until the tree reports a visible
     assert.equal(light(), 'done')
     await rerender(view({ ...quiet, hasRunning: true }))
     assert.match(tablet(), /Working.*Discussion details/)
-    assert.equal(light(), 'working')
+    assert.equal(light(), 'background')
     assert.doesNotMatch(tablet(), /Internal review/)
     await rerender(view(quiet))
     await h.updateConversation({ ...wake, unread: true })
@@ -808,10 +808,11 @@ test('a blocker replaces the request text while a delivery failure and the full 
   const report = { ...blocked.reports[0], kind: 'blocked', summary: 'No build slot', error: 'Recipient offline' }
   const h = fixture([], [{ ...blocked, reports: [report] }])
   await h.withMount(mapView(new Map([[2, quiet]])), async ({ container }) => {
-    assert.match(container.textContent!, /No build slot.*回报未送达.*遇到阻塞/)
-    assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad/)
+    assert.match(container.textContent!, /No build slot.*待负责人排障/)
+    assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad|回报未送达/)
+    assert.ok(!container.querySelector('.collab-state [data-tone="blocked"]'))
     await actClick(buttonByText(container, '查看原因'))
-    assert.match(dialog().textContent!, /No build slot.*Recipient offline.*Original task/)
+    assert.match(dialog().textContent!, /受阻原因.*No build slot.*负责人 #1.*Recipient offline.*Original task/)
   })
 })
 

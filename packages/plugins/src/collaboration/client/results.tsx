@@ -159,7 +159,7 @@ function ResultDetail({ task, jump, close }: { task: Request; jump: Props['jump'
   const report = task.reports.at(-1)!
   return <>
     <div className="text-muted tabular-nums">{summary.title && `${summary.title} · `}{requestStatus(task, undefined, t).label} · {workMeta(task, t)} · {formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
-    {report.error && <Callout tone="warn">{report.error}</Callout>}
+    {report.error && <Callout tone="info">{report.error}</Callout>}
     <ToolDetailText text={report.summary} />
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" onClick={() => jump(`conversation:${id}`)}>{t('Open conversation', '打开目标会话')}</Button>

@@ -112,7 +112,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
               await options.after(delivery)
             },
           } }, {
-            get: id => tracking.get(id), refresh() {},
+            get: id => tracking.get(id),
             async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
           }, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
         },
@@ -133,7 +133,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
       work: (action: string, input: object, id = 1) => invoke(`work_${action}`,input,id) as Promise<WorkView>,
       query: (input: object = {}, id = 1) => invoke('work',input,id) as Promise<{items:WorkView[]; total:number; unavailable:string[]}>,
       accept: (workId: string, reportId: string, id = 1) => invoke('work_update', {workId, reportId, operation:'accept', requestId:'accept', expectedRevision:1},id) as Promise<WorkView>,
-      blockedScopes: ledger.blockedScopes, revision: () => revisions.length, revisions,
+      revision: () => revisions.length, revisions,
       dispatch: (input: object = request, id = 1) => invoke('dispatch', input, id) as Promise<DispatchIdentity>,
       report: (dispatchId: string, summary: string, extra: object = {}, id = 2) => invoke('report', { revision: 1, dispatchId, kind: 'result', summary, ...extra }, id) as Promise<ReportOutput>,
       list: (extra: object = {}) => invoke('dispatches', extra) as Promise<DispatchList>,
@@ -456,7 +456,7 @@ dispatchTest('direct requests return to their source. Ordinary turns, queued wor
   assert.equal(f.sent[1]?.id, 3)
   assert.equal(h.coordination.latest(2, scope)?.kind, 'blocked')
   await h.upsert(2, { pendingAskCount: 0 })
-  assert.deepEqual(h.blockedScopes(2), [])
+  assert.equal(h.coordination.requiresUser(2), false)
   const fixed = await h.report(dispatchId, 'fixed')
   await h.accept(dispatchId,fixed.reportId,3)
   assert.equal(f.sent.length, 3)
@@ -679,14 +679,15 @@ dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完
   const done = await h.report(second.dispatchId, 'Done')
   await h.accept(second.dispatchId,done.reportId)
   assert.equal(h.coordination.latest(2, scope)?.summary, 'Need help')
-  assert.deepEqual(h.blockedScopes(2), [scope])
+  assert.equal(h.coordination.requiresUser(2, scope), false)
+  assert.equal(h.coordination.projection()?.find(w => w.workId === first.dispatchId)?.summary, 'Need help')
   const close = (conversationId: number, expectedRevision = 1) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'close_dispatch', { dispatchId:first.dispatchId, expectedRevision },{conversationId})
   await assertRejectsCode(() => close(3),'work_conflict')
   await assertRejectsCode(() => close(1,2),'work_revision_conflict')
   await close(1)
   assert.equal(h.coordination.pending(2), false)
   assert.equal(f.tracking.get(2), 'open')
-  assert.deepEqual(h.blockedScopes(2), [])
+  assert.equal(h.coordination.requiresUser(2), false)
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 
@@ -896,6 +897,8 @@ dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关
   const report = (await h.list({ dispatchId })).dispatches[0]!.reports[0]!
   assert.equal(report.kind, 'blocked')
   assert.equal(report.entryId, undefined)
+  assert.equal(h.coordination.projection()?.[0]?.executionFailed, true)
+  assert.equal((await h.query()).items[0]?.executionFailed, true)
   assert.doesNotMatch(report.summary, /private context/)
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
 })
@@ -2106,4 +2109,161 @@ dispatchTest('前台派工在等待项目锁时遇到提供者停用，拒绝原
   assert.equal(f.sent.length, 0)
   assert.equal((await h.dispatch()).scope, undefined)
   assert.equal(f.sent.length, 1)
+})
+
+dispatchTest('修订通知受阻不覆盖工作状态，自动恢复后保留诊断且只发送一次', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  await h.upsert(2, { status: 'working', runSubmissionId: 1, cwd: '/another' })
+  const edit = { workId, expectedRevision: 1, requestId: 'amend', operation: 'amend', text: '检查手机端' }
+  const item = await h.work('update', edit)
+  assert.equal(item.phase, 'active')
+  assert.equal(item.next, 'owner')
+  assert.equal(item.summary, edit.text)
+  assert.match(item.notification?.error ?? '', /dispatch_target_changed/)
+  assert.equal(h.coordination.projection()?.[0]?.submissionId, 1)
+  await assertRejectsCode(() => h.report(workId, 'done', { revision: 2 }), 'dispatch_target_changed')
+  assert.equal(f.sent.length, 1)
+  const next = await f.restart(h)
+  await next.upsert(2, { cwd: '/repo' })
+  await next.upsert(2, { status: 'idle' })
+  assert.equal(f.sent.length, 2)
+  const recovered = await next.work('update', edit)
+  assert.equal(recovered.notification, undefined)
+  assert.equal(recovered.next, 'worker')
+  const detail = (await next.list({ dispatchId: workId })).dispatches[0]!
+  assert.equal(detail.notification, undefined)
+  assert.equal(detail.deliveryIssues?.[0]?.attempts, 2)
+  assert.equal(detail.deliveryIssues?.[0]?.outcome, 'delivered')
+})
+
+dispatchTest('执行方按当前版正式回报可确认失败的修订，旧版或无效证据不能确认，重启不再补发', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.before = async () => { throw new Error('transport unavailable') }
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'amend', operation: 'amend', text: '新要求' })
+  await h.report(workId, '旧版')
+  await assertRejectsCode(() => h.report(workId, '新版', { revision: 2, evidence: [{ conversationId: 3, entryId: 10 }] }), 'work_conflict')
+  assert.equal((await h.query()).items[0]?.notification?.reason, 'amend')
+  f.options.before = async () => {}
+  const r = await h.report(workId, '新版', { revision: 2 })
+  const next = await f.restart(h)
+  const row = (await next.list()).dispatches[0]!
+  assert.equal(row.notification, undefined)
+  assert.equal(row.deliveryIssues?.[0]?.outcome, 'acknowledged')
+  assert.equal(row.phase, 'review')
+  assert.equal((await next.work('update', { workId, operation: 'accept', expectedRevision: 2, requestId: 'accept', reportId: r.reportId })).phase, 'completed')
+  assert.deepEqual(f.sent.map(d => d.id), [2, 1])
+})
+
+dispatchTest('通知重试锁定参与人、版本和通知标识，投递后丢失响应只补认回执', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async () => { throw new Error('lost response') }
+  const updated = await h.work('update', { workId, expectedRevision: 1, requestId: 'amend', operation: 'amend', text: '修订' })
+  const input = { workId, expectedRevision: 2, notificationId: updated.notification!.id }
+  await assertRejectsCode(() => h.work('retry_notification', input, 3), 'work_conflict')
+  await assertRejectsCode(() => h.work('retry_notification', { ...input, expectedRevision: 1 }), 'work_revision_conflict')
+  await assertRejectsCode(() => h.work('retry_notification', { ...input, notificationId: workId }), 'work_conflict')
+  assert.equal((await h.work('retry_notification', input)).notification, undefined)
+  await assertRejectsCode(() => h.work('retry_notification', input), 'work_conflict')
+  assert.equal(f.sent.length, 2)
+  f.options.after = async () => {}
+  f.options.before = async () => { throw new Error('worker offline') }
+  const report = await h.report(workId, '已核实', { revision: 2 })
+  const row = (await h.query()).items[0]!
+  assert.equal(row.phase, 'review')
+  assert.equal(row.notification?.id, report.reportId)
+  assert.ok(!row.operations.includes('accept'))
+  f.options.before = async () => {}
+  const retry = await h.work('retry_notification', { ...input, notificationId: report.reportId }, 2)
+  assert.equal(retry.notification, undefined)
+  assert.ok(retry.operations.includes('accept'))
+  assert.deepEqual(f.sent.map(d => d.id), [2, 2, 1])
+  assert.deepEqual((await h.list()).dispatches[0]!.deliveryIssues?.map(i => i.outcome), ['delivered', 'delivered'])
+})
+
+dispatchTest('待负责人排障、暂停与无人可处理的工作只有最后一项需要用户接管', async ({ h }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  await h.report(workId, '构建失败', { kind: 'blocked' })
+  assert.equal((await h.query()).items[0]?.requiresUser, undefined)
+  await h.upsert(1, { tags: ['helmx:archived'] })
+  assert.equal(h.coordination.requiresUser(2, scope), true)
+  assert.equal(h.coordination.projection()?.[0]?.executionFailed, undefined)
+  assert.equal(h.coordination.projection()?.[0]?.requiresUser, true)
+  await h.upsert(1, { tags: [] })
+  await h.work('update', { workId, operation: 'pause', expectedRevision: 1, requestId: 'pause' })
+  assert.equal(h.coordination.requiresUser(2, scope), false)
+  assert.equal(h.coordination.projection()?.[0]?.requiresUser, undefined)
+})
+
+dispatchTest('修订已入队但响应丢失时先等输入落入会话，再按原回执确认交付', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async () => { throw new Error('response lost') }
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'amend', operation: 'amend', text: '补充要求' })
+  const key = `2/${f.sent[1]!.opts.requestId}`
+  const receipt = f.submissions.get(key)!
+  f.submissions.set(key, { ...receipt, status: 'queued' })
+  const report = () => h.report(workId, '完成', { revision: 2 })
+  await assertRejectsCode(report, 'work_conflict')
+  f.submissions.set(key, receipt)
+  f.options.after = async () => {}
+  assert.equal((await report()).delivery, 'delivered')
+  const task = (await h.list()).dispatches[0]!
+  assert.equal(task.submissionId, receipt.id)
+  assert.equal(task.deliveryIssues?.[0]?.outcome, 'delivered')
+  assert.equal(f.sent.length, 3)
+})
+
+dispatchTest('已确认回报写入后中断，重启以回报为准清除修订异常，不重复投递', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.before = async () => { throw new Error('delivery failed') }
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'edit', operation: 'amend', text: '补充要求' })
+  const head = f.kv.getParsed(COLLABORATION_PLUGIN_ID, 'dispatches', workId)
+  await h.upsert(1, { status: 'working' })
+  await h.report(workId, '确认交付', { revision: 2 })
+  await h.host.dispose()
+  f.kv.setParsed(COLLABORATION_PLUGIN_ID, 'dispatches', workId, head)
+  f.options.before = async () => {}
+  const next = await f.boot()
+  await next.upsert(1, { status: 'idle' })
+  assert.deepEqual(f.sent.map(s => s.id), [2, 1])
+  const row = (await next.list()).dispatches[0]!
+  assert.equal(row.notification, undefined)
+  assert.equal(row.phase, 'review')
+  assert.equal(row.reports[0]?.delivery, 'delivered')
+  assert.equal(row.deliveryIssues?.[0]?.outcome, 'acknowledged')
+})
+
+for (const inspectQueue of [true, false]) dispatchTest(`排队通知撤回后终止投递，重启不再唤醒，先检查队列 ${inspectQueue}`, async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async () => { throw new Error('response lost') }
+  const work = await h.work('update', { workId, expectedRevision: 1, requestId: 'edit', operation: 'amend', text: '修订' })
+  const key = `2/${f.sent[1]!.opts.requestId}`
+  const receipt = f.submissions.get(key)!
+  if (inspectQueue) {
+    f.submissions.set(key, { ...receipt, status: 'queued' })
+    await h.work('retry_notification', { workId, expectedRevision: 2, notificationId: work.notification!.id })
+    assert.equal((await h.list()).dispatches[0]?.deliveryIssues?.[0]?.outcome, 'queued')
+  }
+  f.submissions.set(key, { ...receipt, status: 'unanswered', unplaced: true })
+  await h.upsert(2, { status: 'idle' })
+  const next = await f.restart(h)
+  const row = (await next.list()).dispatches[0]!
+  assert.equal(row.phase, 'cancelled')
+  assert.equal(row.deliveryIssues?.[0]?.outcome, 'withdrawn')
+  assert.equal(row.notification, undefined)
+  assert.equal(f.sent.length, 2)
+})
+
+dispatchTest('另一个会话的排队委托不影响修订随目标恢复自动补投', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async d => {
+    const key = `${d.id}/${d.opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+  }
+  await h.dispatch({ ...request, requestId: 'another', targetConversationId: 3 })
+  f.options.after = async () => {}
+  await h.upsert(2, { cwd: '/other' })
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'edit', operation: 'amend', text: '补充' })
+  await h.upsert(2, { cwd: '/repo' })
+  assert.deepEqual(f.sent.map(s => s.id), [2, 3, 2])
+  assert.equal((await h.query({ workId })).items[0]?.notification, undefined)
 })

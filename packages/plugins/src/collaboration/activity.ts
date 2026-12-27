@@ -86,10 +86,10 @@ export function readActivity<T extends object>(
     for (const c of members) if (c.contextUsage?.compacting) running.add(c.id)
     const visible = members.filter(c => !c.quiet || c.pendingAskCount || c.status !== 'working' || running.has(c.id))
     const tree = summarizeConversationActivity(root, visible, id => running.has(id))
-    const unresolvedBlock = report?.kind === 'blocked' && tracking === 'open' && !tree.hasMachineActive
-    if (roots === 'global' && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !unresolvedBlock) continue
+    const userAction = tracking !== 'resolved' && !tree.hasMachineActive && service?.requiresUser(root.id, scope)
+    if (roots === 'global' && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !userAction) continue
     const unread = roots === 'global' && root.unread && (root.status === 'done' || (root.quiet && root.status === 'working'))
-    const bucket = tree.hasWaiting || tree.hasError || unresolvedBlock ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
+    const bucket = tree.hasWaiting || tree.hasError || userAction ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
       : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
     if (roots === 'global' && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
     const targetConversationId = !tree.hasWaiting && tree.hasError ? members.find((c) => c.status === 'error')!.id : tree.targetConversationId

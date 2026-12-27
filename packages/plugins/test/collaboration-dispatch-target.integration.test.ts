@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
+import type { ConversationInput, ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking } from '../src/collaboration/contracts.js'
+import { createCollaborationPlugin } from '../src/collaboration.js'
+import type { WorkView } from '../src/collaboration/work-contracts.js'
 import { createLedger } from '../src/collaboration/dispatch-ledger.js'
 import { registerCoordination, type DispatchIdentity, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { resolvePeer } from '../src/collaboration/dispatch-target.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
-import { assertRejectsCode, createGitTemplate, openMinimalRuntime, sameRealPath, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, createGitTemplate, openMinimalRuntime, sameRealPath, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 async function setup(t: TestContext) {
   let ctx!: HelmxPluginContext
@@ -39,7 +43,7 @@ test('受管 Profile 在插件停用后不能用于新委托或继续已有目�
 })
 
 test('同 Profile 新目标按默认节点、目录解析，缺省目录时从受管树回到主仓，已有目标保留实际环境', async t => {
-  const root = useTempDir(t, 'helmx-peer-target-')
+  const root = createTempDir(t, 'helmx-peer-target-')
   const git = createGitTemplate()
   t.onTestFinished(() => git.cleanup())
   const repo = git.cloneTo(join(root, 'repo'))
@@ -70,6 +74,168 @@ test('同 Profile 新目标按默认节点、目录解析，缺省目录时从�
   assert.equal(conversations.getConversation(id).cwd, source.cwd)
 })
 
+async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isolated' | 'configured' = 'existing') {
+  const root = createTempDir(t, 'helmx-work-environment-')
+  const git = createGitTemplate()
+  t.onTestFinished(() => git.cleanup())
+  const repo = git.cloneTo(join(root, 'repo'))
+  const cwd = join(repo, 'sub')
+  mkdirSync(cwd)
+  const { kernel: { conversations, plugins, profiles }, faux } = await openMinimalRuntime([createWorktreePlugin(), createCollaborationPlugin()], {
+    t, fauxOptions: { models: [{ id: 'faux-1', reasoning: true }, { id: 'faux-2', reasoning: true }] },
+  })
+  const source = await conversations.createConversation({ cwd })
+  const attach = (conversationId: number) => plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {}, { conversationId })
+  const existing = mode === 'configured' ? undefined : await conversations.createConversation({ cwd })
+  if (existing && mode === 'attached') await attach(existing.id)
+  faux.setResponses([fauxAssistantMessage('Started')])
+  const { dispatchId: workId, targetConversationId: id } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+    text: 'Review the release', requestId: 'review',
+    ...(existing ? { targetConversationId: existing.id } : { cwd, model: 'faux/faux-1', thinkingLevel: 'low' }),
+    ...(mode === 'isolated' && { isolation: 'worktree' }),
+  }, { conversationId: source.id }) as DispatchIdentity
+  await conversations.waitForIdle(id)
+  const current = () => conversations.getConversation(id)
+  const detach = async () => {
+    const result = await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', {
+      cleanup: true, deleteBranch: true, allowUnverifiedUsage: true,
+    }, { conversationId: id }) as { worktreeRetained: boolean }
+    assert.equal(result.worktreeRetained, false)
+    assert.equal(current().cwd, cwd)
+  }
+  const amend = async (expectedRevision = 1) => {
+    faux.setResponses([fauxAssistantMessage('Received')])
+    const view = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
+      workId, expectedRevision, operation: 'amend', text: `Check build ${expectedRevision}`, requestId: `edit-${expectedRevision}`,
+    }, { conversationId: source.id }) as WorkView
+    await conversations.waitForIdle(id)
+    const entries = (await conversations.getConversationDetail(id)).entries
+    const amendments = entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).meta?.reason === 'amend')
+    return { view, amendments }
+  }
+  const assertNotDelivered = async () => {
+    const { view, amendments } = await amend()
+    assert.equal(view.phase, 'active', view.summary)
+    assert.equal(view.notification?.reason, 'amend')
+    assert.ok(view.notification?.error)
+    assert.equal(view.next, 'owner')
+    assert.equal(amendments.length, 0)
+  }
+  return { root, repo, git, conversations, plugins, profiles, source, id, current, attach, detach, amend, assertNotDelivered }
+}
+
+test('派工后进入自己的受管树，未指定的模型与思考等级可变，树内及清理后各收到一次修订', async t => {
+  const { attach, detach, amend, conversations, id } = await workFixture(t)
+  await attach(id)
+  await conversations.updateConversation(id, { model: 'faux/faux-2', thinkingLevel: 'high' })
+  const inside = await amend()
+  assert.equal(inside.view.phase, 'active', inside.view.summary)
+  assert.equal(inside.amendments.length, 1)
+  await detach()
+  assert.equal((await amend(2)).amendments.length, 2)
+})
+
+test('派工时已在自己的受管树，清理并重载协作插件后可在原来的子目录接收修订', async t => {
+  const { plugins, detach, amend, attach, id } = await workFixture(t, 'attached')
+  await detach()
+  await plugins.disable(COLLABORATION_PLUGIN_ID)
+  await plugins.enable(COLLABORATION_PLUGIN_ID)
+  const restored = await amend()
+  assert.equal(restored.view.phase, 'active', restored.view.summary)
+  assert.equal(restored.amendments.length, 1)
+  await attach(id)
+  assert.equal((await amend(2)).amendments.length, 2)
+})
+
+test('受管树内的普通子目录允许修订，嵌套仓库拒绝修订', async t => {
+  const { git, current, id, attach, conversations, amend } = await workFixture(t)
+  await attach(id)
+  const cwd = join(current().cwd, 'pkg')
+  mkdirSync(cwd)
+  await conversations.updateConversation(id, { cwd })
+  assert.equal((await amend()).amendments.length, 1)
+  git.cloneTo(cwd)
+  const nested = await amend(2)
+  assert.equal(nested.view.notification?.reason, 'amend')
+  assert.equal(nested.amendments.length, 1)
+})
+
+test('解绑后手动回到派工时的同一工作树路径不再有绑定凭据', async t => {
+  const { id, current, plugins, conversations, assertNotDelivered } = await workFixture(t, 'attached')
+  const cwd = current().cwd
+  await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', {}, { conversationId: id })
+  await conversations.updateConversation(id, { cwd })
+  await assertNotDelivered()
+})
+
+test('显式隔离的委托不能跟随 detach 回到原目录', async t => {
+  const { detach, assertNotDelivered } = await workFixture(t, 'isolated')
+  await detach()
+  await assertNotDelivered()
+})
+
+test.for(['model', 'thinkingLevel'] as const)('进入受管树后仍核对委托显式指定的 %s', async (field, t) => {
+  const { attach, id, conversations, assertNotDelivered } = await workFixture(t, 'configured')
+  await attach(id)
+  await conversations.updateConversation(id, field === 'model' ? { model: 'faux/faux-2' } : { thinkingLevel: 'high' })
+  await assertNotDelivered()
+})
+
+test('进入其他会话的受管树不投递修订', async t => {
+  const { source, id, conversations, attach, assertNotDelivered } = await workFixture(t)
+  await attach(source.id)
+  await conversations.updateConversation(id, { cwd: conversations.getConversation(source.id).cwd })
+  await assertNotDelivered()
+})
+
+test('同仓手动工作树没有会话绑定，不投递修订', async t => {
+  const { root, repo, conversations, id, assertNotDelivered } = await workFixture(t)
+  const cwd = join(root, 'linked')
+  execFileSync('git', ['worktree', 'add', '--detach', cwd], { cwd: repo, stdio: 'pipe' })
+  await conversations.updateConversation(id, { cwd })
+  await assertNotDelivered()
+})
+
+test('换仓后取得自己的受管树仍拒绝原委托的修订', async t => {
+  const { root, git, conversations, id, attach, assertNotDelivered } = await workFixture(t)
+  await conversations.updateConversation(id, { cwd: git.cloneTo(join(root, 'other')) })
+  await attach(id)
+  await assertNotDelivered()
+})
+
+test('原来的子目录变成独立仓库后，即使从同一路径取得受管树也拒绝修订', async t => {
+  const { git, current, id, attach, assertNotDelivered } = await workFixture(t)
+  git.cloneTo(current().cwd)
+  await attach(id)
+  await assertNotDelivered()
+})
+
+test('绑定与 Git 登记仍在，树目录被另一仓库替换时拒绝修订', async t => {
+  const { root, git, current, id, attach, assertNotDelivered } = await workFixture(t)
+  await attach(id)
+  renameSync(current().cwd, join(root, 'moved'))
+  git.cloneTo(current().cwd)
+  await assertNotDelivered()
+})
+
+test('清理后原来的子目录变成独立仓库时拒绝修订', async t => {
+  const { git, current, detach, assertNotDelivered } = await workFixture(t, 'attached')
+  await detach()
+  git.cloneTo(current().cwd)
+  await assertNotDelivered()
+})
+
+test.for(['角色变更', '节点变更', '插件停用'])('受管树内%s时拒绝修订', async (change, t) => {
+  const { id, conversations, profiles, plugins, current, attach, assertNotDelivered } = await workFixture(t)
+  await attach(id)
+  if (change === '角色变更') {
+    await profiles.save({ id: 'reviewer', name: 'Reviewer' })
+    await conversations.updateConversation(id, { profileId: 'reviewer' })
+  } else if (change === '节点变更') await conversations.updateConversation(id, { nodeId: 'other', cwd: current().cwd })
+  else await plugins.disable(WORKTREE_PLUGIN_ID)
+  await assertNotDelivered()
+})
+
 test('真实内核在范围插件复启后唤醒发件箱，只向发起会话投递一次', async t => {
   const providerId = 'test:scope'
   const group: CollaborationScope = { id: 'team', workspaces: [] }
@@ -84,7 +250,7 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
   }, {
     id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
       registerCoordination(ctx, {
-        get: id => tracking.get(id), refresh() {},
+        get: id => tracking.get(id),
         async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
       }, createLedger(ctx), () => {})
     },
