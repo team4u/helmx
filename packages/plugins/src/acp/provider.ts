@@ -285,6 +285,7 @@ async function collectExternalAgentContext(params: {
   readonly isTopLevel: boolean
   readonly readOnly: boolean
   readonly mcpConnected: boolean
+  readonly profileResources?: string
   readonly allowActions: readonly string[]
   readonly signal?: AbortSignal
 }): Promise<{
@@ -295,7 +296,7 @@ async function collectExternalAgentContext(params: {
   const turnConstraint: ResolvedExternalAgentContextContribution[] = []
   if (typeof params.ctx.consume !== 'function' || !params.conversation) return { sessionOpen, turnConstraint }
   const providers = params.ctx.consume<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)
-  if (providers.length === 0) return { sessionOpen, turnConstraint }
+  if (!params.profileResources && providers.length === 0) return { sessionOpen, turnConstraint }
 
   const { mcpConnected } = params
   const input: ExternalAgentContextInput = {
@@ -316,6 +317,15 @@ async function collectExternalAgentContext(params: {
     }
   }
 
+  if (params.profileResources) {
+    const lines: string[] = []
+    for (const [id, fields] of [['get', 'id'], ['read_resource', 'id, resourceId']] as const) {
+      const tool = input.mcp.resolveActionTool(`core:profiles.${id}`)
+      if (tool) lines.push(`Profile ${id} via ${tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`} with ${fields}.`)
+    }
+    lines.push(params.profileResources)
+    turnConstraint.push({ pluginId: 'core:profiles', id: 'profile.resources', priority: 55, text: lines.join('\n') })
+  }
   for (const provider of providers) {
     checkAborted()
     if (typeof provider.impl?.buildContext !== 'function') continue
@@ -841,6 +851,7 @@ export function createAcpProvider(deps: AcpProviderDeps) {
           isTopLevel,
           readOnly,
           mcpConnected,
+          profileResources: systemSections.get('profile.resources'),
           allowActions: mcpPlan.allowActions,
           signal: options?.signal,
         })

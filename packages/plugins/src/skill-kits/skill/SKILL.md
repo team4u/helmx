@@ -30,7 +30,7 @@ Follow this exact sequence when the user asks to sync or update a skill's compan
    - `deleted_locally`: **skip by default** (respect user deletion so updates never resurrect removed assets; recreate only if the user explicitly asks).
    - `unmanaged_collision`: if `managedByPlugin` is set or the profile ID is `assistant`, **hard block**; otherwise call `ask_user` to confirm skipping vs adopting/merging.
    - `uninstalled`: create via `core:profiles.create` / `core:templates.save`. If `missingTier` is set, omit `model` so it follows the global default model instead of failing with `409 model_disabled`.
-   - `clean_update`: silently fast-forward L1 portable fields via partial `core:profiles.update` / `core:templates.save`. Update L1.5 (`model`, `thinkingLevel`, `modelScope`) ONLY when `modelPresetSyncable === true` and `missingTier` is absent. **NEVER overwrite L2 local fields (`nodeId`, `cwd`, local concrete `provider/model`) or L3 `MEMORY.md`**.
+   - `clean_update`: silently fast-forward L1 portable fields via partial `core:profiles.update` / `core:templates.save`. Update L1.5 (`model`, `thinkingLevel`, `modelScope`) ONLY when `modelPresetSyncable === true` and `missingTier` is absent. **NEVER overwrite L2 local fields (`nodeId`, `cwd`, `resources`, local concrete `provider/model`) or L3 `MEMORY.md`**.
    - `conflict`: inspect the returned `{ base, local, upstream }` triple, compose a three-way semantic merge preserving local user preferences alongside upstream improvements, and call `ask_user` (options: apply merged draft / keep local / adopt upstream) before writing.
    - `up_to_date` / `local_ahead`: no action needed.
 5. **Advance baseline watermark**: call `run_action({ actionId: "builtin:skill-kits.record", input: { id: "<skillId>" } })` so `<dataDir>/kits-state.json` records the synchronized upstream snapshot (pass `remove: true` only when the user asks to untrack a kit).
@@ -39,7 +39,7 @@ Follow this exact sequence when the user asks to sync or update a skill's compan
 
 Follow this sequence when the user asks to package local profiles, prompt templates, and/or external plugins into a shareable Skill directory:
 
-1. **Inventory candidate assets**: inspect local assets via `core:profiles.list`, `core:templates.list`, and `core:plugins.list`. Note that `export` automatically strips L2 host bindings (`nodeId`, `cwd`, concrete `provider/model` -> read-only `modelHint`) and never reads L3 `MEMORY.md`, while preserving `tier/*` semantic model presets.
+1. **Inventory candidate assets**: inspect local assets via `core:profiles.list`, `core:templates.list`, and `core:plugins.list`. Note that `export` automatically strips L2 host bindings (`nodeId`, `cwd`, `resources`, concrete `provider/model` -> read-only `modelHint`) and never reads L3 `MEMORY.md`, while preserving `tier/*` semantic model presets.
 2. **Confirm plugin export mode via `ask_user`**: for each external plugin included, present a default recommendation and ask the user to choose one mode:
    - `bundle`: self-contained dependency-free UTF-8 bundle (`plugin.json` + `index.mjs` + optional plain-text `dist-client/`, verified by 4-stage `doctor`) — recommended for local plugins with npm dependencies or zero-install sharing.
    - `source`: clean source tree excluding `node_modules`, `.git`, `.helmx`, `dist`, and `dist-client` — recommended for lightweight zero-dependency plugins meant to be inspected and modified directly.

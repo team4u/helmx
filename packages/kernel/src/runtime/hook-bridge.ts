@@ -323,7 +323,11 @@ export class HookBridge {
         if (m.exposeAsTool === true || m.exposeToPrompt === false) continue
         entries.push({ manifest: m, cliCommand: actionCliCommand(m) })
       }
-      if (recall.size === 0) activeTools.push({ name: 'run_action', promptSnippet: HISTORY_RECALL_SNIPPET })
+      const hints = recall.size === 0 ? [HISTORY_RECALL_SNIPPET] : []
+      if (postSkillSections.some(s => s.id === 'profile.resources')) {
+        hints.push('Use run_action with core:profiles.get {id} for all resource pointers and core:profiles.read_resource {id, resourceId} for a file or reference. Pass nextOffset as offset to continue.')
+      }
+      if (hints.length) activeTools.push({ name: 'run_action', promptSnippet: hints.join('\n') })
       actionDir = renderAvailableActionsSection(entries)
     }
 

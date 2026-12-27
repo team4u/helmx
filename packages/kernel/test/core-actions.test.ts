@@ -86,7 +86,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     ])
     const idsOf = (pid: string) => coreManifests.filter((m) => m.pluginId === pid).map((m) => m.id)
     assert.deepEqual(idsOf('core:templates'), ['list', 'save', 'delete'])
-    assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'create', 'update', 'delete'])
+    assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'read_resource', 'create', 'update', 'delete'])
     assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'default_get', 'default', 'filter'])
     assert.deepEqual(idsOf('core:plugins'), [
       'list', 'config_catalog', 'manifest', 'doc', 'config_get', 'doctor', 'config_set', 'enable', 'disable', 'reload', 'rescan',
@@ -391,6 +391,78 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       assert.equal(f.ownedBy, owner); assert.equal(f.parentConversationId, undefined)
       assert.equal(f.forkedFrom?.conversationId, fromId); assert.equal(k.ownership.getOwnership(f.id), owner)
     }
+  })
+
+  it('Profile pointers persist independently of execution defaults and are read under the caller scope', async t => {
+    const k = await useCoreRuntime(t)
+    const id = 'resource-owner'
+    const cwd = join(k.dataDir, 'work')
+    mkdirSync(cwd)
+    const path = join(cwd, 'manual.md')
+    const secret = 'private-material-credential'
+    k.stash.addRedaction(secret)
+    writeFileSync(path, `first line\n${secret}\nmanual body`)
+    const outside = join(k.dataDir, 'outside.md')
+    writeFileSync(outside, 'external material')
+    const resources = [
+      { id: 'remote', kind: 'workspace', nodeId: 'offline', cwd: '/repo', name: 'Other <repo>' },
+      { id: 'second', kind: 'workspace', nodeId: 'local', cwd: k.dataDir, name: 'Second' },
+      { id: 'manual', kind: 'file', nodeId: 'local', path, name: 'Manual' },
+      { id: 'outside', kind: 'file', nodeId: 'local', path: outside, name: 'Outside' },
+      { id: 'disconnected', kind: 'file', nodeId: 'offline', path, name: 'Offline' },
+      { id: 'note', kind: 'reference', name: 'Note', reference: { provider: 'absent', id: 'doc', label: 'Doc' } },
+    ]
+    const url = `/api/profiles/${id}`
+    await expectApi(k, 'POST', '/api/profiles', { id, cwd, nodeId: 'local', resources }, 201)
+    assert.deepEqual((await postOk(k, 'profiles', 'update', { id, name: 'Reviewer' })).resources, resources)
+    assert.deepEqual((await expectApi(k, 'GET', url)).resources, resources)
+    const owner = await k.conversations.createConversation({ profileId: id })
+    assert.deepEqual([owner.nodeId, owner.cwd], ['local', cwd])
+    const explicit = await k.conversations.createConversation({ profileId: id, nodeId: 'local', cwd: k.dataDir })
+    assert.equal(explicit.cwd, k.dataDir)
+    await postOk(k, 'profiles', 'create', { id: 'limited', cwd, restrictToCwd: true })
+    const limited = await k.conversations.createConversation({ profileId: 'limited' })
+    const manual = { id, resourceId: 'manual' }
+    const first = await runActionTool(k, { actionId: 'core:profiles.read_resource', input: { ...manual, limit: 1 } }, limited.id)
+    assert.deepEqual(JSON.parse(first.text), { content: 'first line', totalLines: 3, truncated: true, nextOffset: 2 })
+    const rest = await expectApi(k, 'GET', `${url}/resources/manual?offset=2&conversationId=${limited.id}`)
+    assert.equal(rest.truncated, false)
+    assert.ok(!rest.content.includes(secret) && rest.content.endsWith('manual body'))
+    await apiErr(k, 'GET', `${url}/resources/disconnected`, 409, 'node_offline')
+    await apiErr(k, 'GET', `${url}/resources/remote`, 400, 'validation_error')
+    await apiErr(k, 'GET', `${url}/resources/note?conversationId=${owner.id}`, 409, 'reference_provider_unavailable')
+    await apiErr(k, 'GET', `${url}/resources/manual?path=x`, 400, 'validation_error')
+    await apiErr(k, 'GET', `${url}/resources/manual?limit=501`, 400, 'validation_error')
+    await apiErr(k, 'GET', `${url}/resources/outside?conversationId=${limited.id}`, 403, 'path_outside_workspace')
+    for (const resourceId of ['outside', 'disconnected']) {
+      await postErr(k, 'profiles', 'read_resource', { id, resourceId, conversationId: owner.id }, 403, 'path_outside_workspace', limited.id)
+    }
+    await assert.rejects(handleApi(new Request(`http://hub${url}/resources/outside?conversationId=${owner.id}`), k, undefined, {
+      authKind: 'process', processScope: { nodeId: 'local', conversationId: limited.id },
+    }), { code: 'path_outside_workspace' })
+    const prompt = async () => {
+      let text = ''
+      k.__faux.setResponses([ctx => {
+        text = systemSectionsOf(ctx.messages).map(section => section.text).join('\n')
+        return fauxAssistantMessage('ok')
+      }])
+      await submitAndWait(k.conversations, owner.id, 'show available resources')
+      return text
+    }
+    const offered = await prompt()
+    assert.match(offered, /<profile_resources id="resource-owner">/)
+    assert.match(offered, /Other &lt;repo&gt; \(offline\)/)
+    assert.match(offered, /core:profiles\.read_resource/)
+    assert.doesNotMatch(offered, /manual body|manual\.md|external material/)
+    await apiErr(k, 'PUT', url, 400, 'validation_error', { resources: [resources[0], resources[0]] })
+    await postErr(k, 'profiles', 'update', { id, resources: [{ ...resources[2], path: 'relative' }] }, 400, 'validation_error')
+    assert.deepEqual((await postOk(k, 'profiles', 'update', { id, resources: [] })).resources, [])
+    await apiErr(k, 'GET', `${url}/resources/manual`, 404, 'not_found')
+    assert.doesNotMatch(await prompt(), /profile_resources|core:profiles\.read_resource/)
+    assert.deepEqual((await expectApi(k, 'PUT', url, { resources, nodeId: 'offline', cwd: '/repo' })).resources, resources)
+    assert.equal(k.conversations.getConversation(owner.id).cwd, cwd)
+    const override = await k.conversations.createConversation({ profileId: id, nodeId: 'local', cwd })
+    assert.deepEqual([override.nodeId, override.cwd], ['local', cwd])
   })
 
   it('core:profiles, models, nodes, plugins, asks, and skills E2E + secret/managed enforcement', async (t) => {

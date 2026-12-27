@@ -70,3 +70,25 @@ test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge up
   assertMatches((await ok(['profiles', 'create', '--help'])).out, [/--skills <json>/, /--all-skills\[=true\|false\]/, /mutually exclusive/])
   assertMatches((await ok(['profiles', 'update', '--help'])).out, [/--skills <json>/, /--all-skills\[=true\|false\]/])
 })
+
+test('profiles resources: write, preserve and clear pointers, read by ID and conversation', async t => {
+  const resources = [{ id: 'docs', kind: 'file', name: 'Guide', nodeId: 'remote', path: '/docs/guide.md' }]
+  const page = { content: 'line two', totalLines: 2, truncated: false }
+  const { json, rejectJson, requestBody } = await openMockHubCli(t, {
+    'POST /api/profiles': body => ({ body }),
+    'GET /api/profiles/worker': () => ({ body: { id: 'worker', cwd: '/src', resources } }),
+    'PUT /api/profiles/worker': body => ({ body }),
+    'GET /api/profiles/worker/resources/docs?conversationId=7&offset=2&limit=1': () => ({ body: page }),
+  }, { env: { HELMX_CONVERSATION_ID: '7' } })
+  assert.deepEqual(await requestBody(['profiles', 'create', 'worker', '--resources', JSON.stringify(resources)]), { id: 'worker', resources })
+  assert.deepEqual(await requestBody(['profiles', 'update', 'worker', '--name', 'Worker']), { id: 'worker', name: 'Worker', cwd: '/src', resources })
+  assert.deepEqual(await requestBody(['profiles', 'update', 'worker', '--resources', '[]']), { id: 'worker', cwd: '/src', resources: [] })
+  for (const args of [['--current'], ['--conversation', '7']]) {
+    assert.deepEqual(await json(['profiles', 'read-resource', 'worker', 'docs', '--offset', '2', '--limit', '1', ...args]), page)
+  }
+  await rejectJson(['profiles'], [
+    [['update', 'worker', '--resources', '[{}]'], 'invalid_flag_value'],
+    [['read-resource', 'worker', 'docs', '--current', '--conversation', '7'], 'conflicting_flags'],
+    [['read-resource', 'worker', 'docs', '--limit', '501'], 'invalid_flag_value'],
+  ])
+})

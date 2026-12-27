@@ -88,7 +88,7 @@ export interface AssetRoutesTarget extends SkillCommandsDeps {
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
 export type ConversationArtifactUploadTarget = Pick<AssetRoutesTarget, 'conversations'> & { readonly artifacts: Pick<ArtifactService, 'writeUploaded'> }
-export type ProfileRoutesTarget = ProfileCommandsDeps
+export type ProfileRoutesTarget = ProfileCommandsDeps & { readonly plugins: Pick<PluginHost, 'consumeCapability'> }
 export type PreferenceRoutesTarget = PreferenceCommandsDeps
 export type TemplateRoutesTarget = TemplateCommandsDeps
 export interface ModelRoutesTarget {

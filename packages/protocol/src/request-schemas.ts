@@ -1,4 +1,5 @@
 /** HTTP input contracts. Browser DTOs consume the inferred types only. */
+import { profileResourcesSchema } from './resources.js'
 import type { ProfileStarterPrompt, PromptTemplate, ProviderConfig } from './assets.js'
 import type { EnvExecRequest } from './env-rpc.js'
 import type { SkillSaveRequest } from './http.js'
@@ -101,6 +102,7 @@ const PROFILE_COMMON_PROPS = {
   thinkingLevel: s.optional(field.choice(['', ...MODEL_THINKING_LEVELS] as const, { description: 'Default reasoning effort for this Profile (empty string clears override)' })),
   nodeId: s.optional(s.string({ pattern: NODE_ID_PATTERN, description: 'Default compute node ID ("local" or registered remote node ID)' })),
   cwd: s.optional(s.string({ minLength: 1, description: 'Default absolute working directory on nodeId for conversations using this Profile' })),
+  resources: s.optional(profileResourcesSchema),
   tags: s.optional(s.array(field.nonEmpty, { description: 'Optional default tags applied to conversations created with this Profile' })),
   skills: s.optional(s.array(field.pattern(REQUEST_SCHEMA_PATTERNS.skillId), { description: 'Optional skill ID allowlist (omit to allow all visible skills; empty array disables skills)' })),
   starters: s.optional(s.array(ProfileStarterSchema, { description: 'Up to 6 starter prompt buttons shown on empty standby sessions' })),

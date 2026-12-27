@@ -1,6 +1,7 @@
 /** Pure Profile DTO boundary validator shared by ProfileService, HTTP routes, and plugins. */
 import { PROFILE_STARTERS_MAX_ITEMS, type Profile, type ProfileStarterPrompt } from './assets.js'
 import { MODEL_THINKING_LEVELS } from './conversation.js'
+import { validateProfileResources } from './resources.js'
 import { validatePromptItemFields } from './prompt-fields-validation.js'
 import { assertSkillId } from './skill-contract.js'
 import { isJsonObject, isValidProfileId } from './utils.js'
@@ -12,7 +13,7 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
 const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'autoSend', 'model', 'thinkingLevel', 'modelScope'])
 const ALLOWED_PROFILE_KEYS = new Set([
   'id', 'name', 'model', 'thinkingLevel', 'nodeId', 'cwd',
-  'tags', 'skills', 'starters', 'managedByPlugin', 'restrictToCwd', 'system',
+  'tags', 'skills', 'starters', 'resources', 'managedByPlugin', 'restrictToCwd', 'system',
 ])
 
 export interface ProfileValidationOptions {
@@ -80,6 +81,7 @@ export function validateProfileInput(input: unknown): Profile {
   const cwd = optStr('cwd', (v) => v !== '', 'cwd must be a non-empty string when present (target platform absolute path)')
   if (cwd !== undefined) profile.cwd = cwd
 
+  if (input['resources'] !== undefined) profile.resources = validateProfileResources(input['resources'])
   if (input['tags'] !== undefined) {
     if (!Array.isArray(input['tags']) || input['tags'].some((t) => typeof t !== 'string')) {
       throw new Error(`${prefix}tags must be a string array`)

@@ -27,7 +27,7 @@ import { assertModelPresetEnabled, assertStarterModelsEnabled, WriteGuard, type 
 export type { Profile }
 
 const DEFAULT_PROFILE_NAME = 'Personal Assistant'
-const PATCH_DIRECT_KEYS = ['name', 'nodeId', 'cwd', 'tags', 'skills', 'starters', 'restrictToCwd', 'system'] as const
+const PATCH_DIRECT_KEYS = ['name', 'nodeId', 'cwd', 'tags', 'skills', 'starters', 'resources', 'restrictToCwd', 'system'] as const
 const PATCH_CLEARABLE_KEYS = ['model', 'thinkingLevel'] as const
 
 const systemPrompt = (identity: string) => [
