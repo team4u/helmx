@@ -197,6 +197,17 @@ dispatchTest('membership changing during peer preparation leaves no creation int
   assert.equal(h.createdConversations.length, 1)
 })
 
+dispatchTest('a live submission cannot claim an effect approval addressed to a different assignment', async ({ h }) => {
+  const { dispatchId } = await h.dispatch(request)
+  await h.upsert(2, { status: 'working', runSubmissionId: 1, pendingAskCount: 1 })
+  const ask = { id: 'effect', conversationId: 2, status: 'pending', kind: 'approval', title: 'Confirm', ownerPluginId: COLLABORATION_PLUGIN_ID }
+  await h.dispatchEvent('ask.upsert', { type: 'ask.upsert', ask })
+  const read = async () => (await h.query({ workId: dispatchId })).items[0]!
+  assert.equal((await read()).ask, undefined)
+  await h.dispatchEvent('ask.upsert', { type: 'ask.upsert', ask: { ...ask, id: 'native', ownerPluginId: undefined } })
+  assert.deepEqual((await read()).ask, { conversationId: 2, askId: 'native' })
+})
+
 dispatchTest('dispatch links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
   const action = { ...request, targetConversationId: 1, sourceEntryId: 10 }
   const { dispatchId } = await h.dispatch(action, 2)
@@ -217,6 +228,8 @@ dispatchTest('dispatch creates one foreground peer using the scope defaults, tra
   assert.ok(h.coordination.instruction(id)?.includes(first.dispatchId))
   assert.equal(f.sent.length, 1)
   assert.deepEqual(f.sent[0]?.opts.meta, { renderer: 'collaboration:dispatch', scope, dispatchId: first.dispatchId, sourceConversationId: 1, targetConversationId: id })
+  assert.equal((await h.query({ workId: first.dispatchId })).items[0]?.title, input.title)
+  await assertRejectsCode(() => h.dispatch({ ...input, title: 'Other worker' }), 'request_id_conflict', 409)
   await assertRejectsCode(() => h.dispatch({ ...input, text: 'different' }), 'request_id_conflict')
   const next = await h.dispatch({ ...request, targetConversationId: id, isolation: 'worktree' })
   assert.equal(next.worktreeId, first.worktreeId)
@@ -274,9 +287,52 @@ dispatchTest('新建委托分别应用会话和首轮配置，以来源会话复
   for (const key of ['model', 'thinkingLevel', 'references', 'attachments']) assert.ok(!(key in f.sent[1]!.opts))
 })
 
+dispatchTest('复用会话只命名工作，重启重试不改会话名，改标题或省略原标题均冲突', async ({ h, f }) => {
+  await h.upsert(2, { title: '长期维护' })
+  const input = { ...request, title: '统一会话状态', text: '核对状态来源并补充测试' }
+  const result = await h.dispatch(input)
+  assert.equal(h.conversations.get(2)?.title, '长期维护')
+  assert.equal(h.updateCalls.length, 0)
+  const resumed = await f.restart(h)
+  assert.deepEqual(await resumed.dispatch(input), result)
+  await assertRejectsCode(() => resumed.dispatch({ ...input, title: '核对状态' }), 'request_id_conflict', 409)
+  await assertRejectsCode(() => resumed.dispatch({ ...request, text: input.text }), 'request_id_conflict', 409)
+  assert.equal((await resumed.query({ workId: result.dispatchId })).items[0]?.title, input.title)
+  assert.equal(resumed.conversations.get(2)?.title, '长期维护')
+  assert.equal(resumed.updateCalls.length, 0)
+  assert.equal(f.sent.length, 1)
+})
+
+dispatchTest('省略标题时提取简短目标，完整要求保留在记录和投递中，重试仍按原始参数判定', async ({ h, f }) => {
+  const text = `#123 请统一会话状态，核对状态来源。\n${'补充集成测试。'.repeat(20)}`
+  const input = { text, requestId: 'auto' }
+  const result = await h.dispatch(input)
+  const title = '统一会话状态'
+  assert.equal(h.createdConversations[0]?.init.title, title)
+  assert.equal(h.coordination.projection()?.[0]?.title, title)
+  assert.equal((await h.list()).dispatches[0]?.text, text)
+  assert.ok(f.sent[0]?.text.includes(text))
+  assert.deepEqual(await h.dispatch(input), result)
+  await assertRejectsCode(() => h.dispatch({ ...input, title }), 'request_id_conflict', 409)
+  await assertRejectsCode(() => h.dispatch({ ...input, text: `${text}新增要求` }), 'request_id_conflict', 409)
+  assert.equal(f.sent.length, 1)
+})
+
+dispatchTest('复用会话的默认工作标题跳过内部编号、代码和格式标记，长句安全截短', async ({ h }) => {
+  const titleFor = async (text: string) => {
+    const { dispatchId } = await h.dispatch({ ...request, text, requestId: text })
+    return (await h.query({ workId: dispatchId })).items[0]!.title
+  }
+  assert.equal(await titleFor('```txt\nnotes\n```\n## Review `main.ts`. Check results.'), 'Review main.ts')
+  assert.equal(await titleFor('委托 #42 · abcdef\n核对安装步骤。'), '核对安装步骤')
+  assert.equal(await titleFor('a123'.repeat(8)), '委托工作')
+  assert.equal(await titleFor('[Dispatch from #123]\n目标：请帮我核对安装步骤。'), '核对安装步骤')
+  assert.equal(await titleFor('排查' + '𠮷'.repeat(90)), `排查${'𠮷'.repeat(21)}…`)
+})
+
 dispatchTest('已有会话拒绝任何建会话字段，工作区与显式环境互斥，附件不能替代必填文本', async ({ h, f }) => {
   for (const patch of [
-    { title: 'title' }, { profileId: 'assistant' }, { workspaceId: 'repo' }, { nodeId: 'remote' }, { cwd: '/repo' },
+    { title: 'a'.repeat(121) }, { title: 'a\nb' }, { profileId: 'assistant' }, { workspaceId: 'repo' }, { nodeId: 'remote' }, { cwd: '/repo' },
     { model: 'faux/default' }, { thinkingLevel: 'off' }, { nextTurnModel: 'faux/first' }, { nextTurnThinkingLevel: 'high' },
     { attachments: [] }, { references: [] },
   ]) await assertRejectsCode(() => h.dispatch({ ...request, ...patch }), 'validation_error', 400)
@@ -631,7 +687,10 @@ dispatchTest('derived tools project only timeline metadata and do not leak text 
   const report = tools.find(tool => tool.name === 'collaboration_report')!
   assert.ok(dispatch && report)
   assert.ok(!h.host.listTools(h.conversations.get(4)).some(tool => tool.name === dispatch.name || tool.name === report.name))
-  const input = { targetConversationId: 2, text: 'private work', whenBusy: 'reject' }
+  const fields = dispatch.inputSchema.properties as Record<string, { description?: string }>
+  assert.match(fields.title?.description ?? '', /work title.*existing conversation/i)
+  assert.match(dispatch.promptGuidelines?.join(' ') ?? '', /title.*Unify conversation status.*targetConversationId/)
+  const input = { targetConversationId: 2, title: 'Check settings', text: 'private work', whenBusy: 'reject' }
   const act = () => h.host.executeTool(dispatch.name, input, { conversationId: 1, callId: 'a' }) as Promise<DispatchIdentity>
   const output = await act()
   assert.deepEqual(await act(), output)
@@ -1326,7 +1385,7 @@ function otherProject(f: DispatchFixture) {
 
 dispatchTest('按项目锁定已有会话，重试仍命中原委托，回报与修订回到原发起人', async ({ h, f }) => {
   const project = otherProject(f)
-  const pinned = { ...projectRequest, targetConversationId: 5 }
+  const pinned = { ...projectRequest, targetConversationId: 5, title: '核对构建结果' }
   const [first, second] = await Promise.all([h.dispatch(pinned), h.dispatch(pinned)])
   assert.deepEqual(first, second)
   assert.equal(first.targetConversationId, 5)
@@ -1383,7 +1442,7 @@ dispatchTest('项目不可用、归属矛盾、不可执行或参数冲突均拒
   await assertRejectsCode(() => send({ targetConversationId: 2 }), 'dispatch_scope_changed')
   await assertRejectsCode(() => send({ targetScope: scope, targetConversationId: 1 }), 'validation_error')
   for (const patch of [
-    { workspaceId: 'missing' }, { title: 'force', targetConversationId: 5 },
+    { workspaceId: 'missing' }, { workspaceId: 'repo', targetConversationId: 5 },
     { cwd: '/repo' }, { nodeId: 'local' }, { profileId: 'reviewer' },
   ]) await assertRejectsCode(() => send(patch), 'validation_error')
   await assertRejectsCode(() => send({ attachments: ['private'] }), 'conversation_scope_violation')

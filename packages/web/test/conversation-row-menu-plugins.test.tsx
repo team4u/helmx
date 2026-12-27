@@ -57,7 +57,6 @@ function setup(pending?: Promise<void>) {
       openTarget: (target, options) => { targets.push([target, options]) },
       invokePluginAction: async (plugin, action, input, id) => {
         calls.push([plugin, action, input, id])
-        if (action === 'work') return { total: 0, items: [], unavailable: [] }
         await pending
         return input
       },
@@ -80,12 +79,12 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
     assert.equal(h.listeners.size, 0)
     assert.ok(!host.querySelector('[data-plugin-id]'))
     await rightClick(mustQuery(host, '.sidebar-overview-descendant'))
-    assert.ok(!item('Work history') && !item('Link to project'))
+    assert.ok(!item('Discuss separately') && !item('Link to project'))
     assert.equal(h.listeners.size, 0)
     await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' }))
     await actPointerDown(more(2))
     assert.deepEqual([...h.listeners.values()], [2])
-    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Work history', 'Remove from project']) assert.ok(item(label), label)
+    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Discuss separately', 'Remove from project']) assert.ok(item(label), label)
     assert.ok(item('Loading follow-up…')?.hasAttribute('data-disabled'))
     for (const [value, label] of trackingTransitions) {
       await h.update(value)
@@ -96,25 +95,24 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
     }
     assert.deepEqual(h.calls, ['open', 'resolved', 'open', null].map(tracking => [collaboration, 'track', { conversationId: 2, tracking }, 2]))
     await h.disable(projects)
-    assert.ok(!item('Remove from project') && item('Work history'))
+    assert.ok(!item('Remove from project') && item('Discuss separately'))
     await h.disable(collaboration)
-    assert.ok(!item('Work history') && item('Archive conversation'))
+    assert.ok(!item('Discuss separately') && item('Archive conversation'))
     assert.equal(h.titleRenders(), 0)
     assert.equal(h.listeners.size, 0)
   }, { tooltip: true })
 })
 
-test('right-click history returns focus to the row, menu-button project move keeps its confirmation and returns focus to the button', async () => {
+test('right-click project picker returns focus to the row, menu-button project move keeps its confirmation and returns focus to the button', async () => {
   const h = setup()
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     const trigger = mustQuery(row(2), '.nav-open')
     await rightClick(row(2))
-    await choose('Work history')
+    await choose('Move to another project')
     assert.equal(h.listeners.size, 0)
-    const history = mustQuery<HTMLElement>(document.body, '[role="dialog"]')
-    assert.ok(history.contains(document.activeElement))
-    assert.match(history.textContent!, /No work found/)
-    await actKey(history, 'Escape')
+    const first = mustQuery<HTMLElement>(document.body, '[role="dialog"]')
+    assert.ok(first.contains(document.activeElement))
+    await actKey(first, 'Escape')
     await waitForCondition(() => document.activeElement === trigger)
     await actPointerDown(more(2))
     await choose('Move to another project')
@@ -126,7 +124,6 @@ test('right-click history returns focus to the row, menu-button project move kee
     await actClick(buttonByText(confirm, 'Move'))
     await waitForCondition(() => document.activeElement === more(2))
     assert.deepEqual(h.calls, [
-      [collaboration, 'work', { conversationId: 2, includeClosed: true, limit: 10, offset: 0 }, 2],
       [projects, 'attach', { projectId: 'b', fromProjectId: 'a', conversationId: 2 }, 2],
     ])
     assert.deepEqual(h.targets, [])
@@ -263,7 +260,7 @@ test('a failed header module offers diagnostics alongside working actions and re
   seedPluginClientModule(projects, 'composer.tsx', {})
   await withStoreRoot(h.store, h.view, async () => {
     await actPointerDown(more(2))
-    assert.ok(item('Work history') && item('Archive conversation'))
+    assert.ok(item('Discuss separately') && item('Archive conversation'))
     await choose(`Failed to load plugin component (${projects})`)
     assert.match(h.store.getNotices().at(-1)?.body ?? '', /ProjectHeader/)
     seedPluginClientModule(projects, 'composer.tsx', projectClient)

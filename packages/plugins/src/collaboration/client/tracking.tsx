@@ -4,13 +4,11 @@ import { usePluginAction, usePluginSessionDoc, usePluginSessionDocState } from '
 import { Badge, Button, Callout } from '@helmx/ui'
 import { DiscussionDialog } from './project-discussion.tsx'
 import type { Tracking } from '../contracts.ts'
-import { DispatchDialog } from './history.tsx'
 import { useText } from './model.ts'
 
 export function TrackingHeader({ conversation, menuOpen, registerMenuItems, retainMenu, onNavigate }: ConversationHeaderSlotProps) {
   const t = useText()
   const conversationId = conversation.id
-  const [history, setHistory] = useState(false)
   const [discuss, setDiscuss] = useState(false)
   const discussLabel = t('Discuss separately', '单独讨论')
   const { run, pending } = usePluginAction({ notifyError: true })
@@ -19,8 +17,7 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
     : status === 'loading' ? t('Loading follow-up…', '正在加载跟进状态…')
     : data === 'open' ? t('Mark resolved', '标记已解决') : data === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '加入跟进')
   const clear = t('Stop following', '取消跟进')
-  const requests = t('Work history', '工作记录')
-  const active = menuOpen || pending || history || discuss
+  const active = menuOpen || pending || discuss
   useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])
   useLayoutEffect(() => {
     if (!menuOpen) return
@@ -31,12 +28,10 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
     }]
     if (data) items.push({ id: 'untrack', label: clear, icon: 'x', disabled: pending, onSelect: () => track(null) })
     items.push({ id: 'discuss', label: discussLabel, icon: 'git-branch', onSelect: () => setDiscuss(true) })
-    items.push({ id: 'dispatches', label: requests, icon: 'history', onSelect: () => setHistory(true) })
     return registerMenuItems(items)
-  }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, requests, discussLabel])
-  if (discuss) return <DiscussionDialog key={conversationId} conversationId={conversationId}
-    close={navigate => { setDiscuss(false); if (navigate) onNavigate?.() }} />
-  return history ? <DispatchDialog conversationId={conversationId} onNavigate={onNavigate} close={() => setHistory(false)} /> : null
+  }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, discussLabel])
+  return discuss ? <DiscussionDialog key={conversationId} conversationId={conversationId}
+    close={navigate => { setDiscuss(false); if (navigate) onNavigate?.() }} /> : null
 }
 TrackingHeader.supportsMenuOnly = true
 

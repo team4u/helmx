@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, isJsonObject, omitUndefined, pickDefinedFields, type ConversationSummary, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
-import { compactOneLine } from '../search-utils.js'
 import { hiddenMembership, matchesSourceScope, sameScope, scopeProvider } from './contracts.js'
 import { dispatchDiagnostic, dispatchMeta, requestConflict, type DispatchInput } from './dispatch-actions.js'
 import { identity, keyOf, parentLink, status, submissionKey, type Dispatch, type DispatchLedger, type Draft } from './dispatch-ledger.js'
@@ -13,6 +12,27 @@ import { invalidWork, type createWorkIndex } from './work-index.js'
 
 const guidance = 'Report verified outcomes as result with evidence and the current revision. Report only concrete unresolved obstacles as blocked. Never report back on a report.'
 const closed = () => new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+
+const derivedTitleLimit = 24
+function deriveWorkTitle(text: string) {
+  const plain = text.replace(/```[\s\S]*?```/g, ' ').replace(/`/g, '')
+    .replace(/\[Dispatch from #\d+\]/gi, '')
+    .replace(/(?:\b(?:dispatch|work)\s*id\s*[:=]?\s*)?\b[a-f\d]{32}\b/gi, '')
+    .replace(/(?:委托\s*)?#\d+(?:\s*·\s*[a-f\d]{6})?/gi, '')
+  for (const part of plain.split(/[\r\n，。！？；,!?;]|\.(?=\s|$)/)) {
+    const goal = part.replace(/^[\s#>*-]+/, '')
+      .replace(/^(?:任务|目标|要求|task|goal)\s*[:：]\s*/i, '')
+      .replace(/^(?:请(?!求|假)(?:帮我|你)?|帮我|please\s+)/i, '')
+      .replace(/\s+/g, ' ').trim()
+    if (!/\p{L}/u.test(goal)) continue
+    const chars = Array.from(goal)
+    if (chars.length <= derivedTitleLimit) return goal
+    const prefix = chars.slice(0, derivedTitleLimit - 1).join('')
+    const short = /\w/.test(chars[derivedTitleLimit - 1]!) ? prefix.replace(/\s+\w+$/, '') : prefix
+    return `${short.trimEnd()}…`
+  }
+  return '委托工作'
+}
 
 function fingerprintOf(input: DispatchInput, context: PluginActionContext) {
   return keyOf(input.parentWorkId, input.targetScope?.pluginId, input.targetScope?.id, input.targetConversationId,
@@ -74,6 +94,8 @@ function planDispatch(
     throw new HelmxError('conversation_scope_violation', 'Cross-project dispatch requires a self-contained brief. Only a user can share files or references.', 403)
   }
   const independent = !!provider && !origin && !destination
+  const text = host.redact(input.text)
+  const title = input.title?.trim()
   const draft: Draft = {
     ...(!existing && { creation: {
       ...(destination && { bindingPending: true as const }),
@@ -82,9 +104,9 @@ function planDispatch(
     ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
     ...(independent && { independent: true }),
     ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId: source.id,
-    createdAt: Date.now(), updatedAt: Date.now(), text: host.redact(input.text), state: 'preparing', revision: 1,
-    ...(input.title && { named: true }),
-    title: host.redact(input.title?.trim() || compactOneLine(input.text, 80)!), ...provenance(context),
+    createdAt: Date.now(), updatedAt: Date.now(), text, state: 'preparing', revision: 1,
+    ...(title && { named: true }),
+    title: title ? host.redact(title) : deriveWorkTitle(text), ...provenance(context),
     ...(sourceScope && { sourceScope }), ...(targetScope && { targetScope }),
     ...parentLink(parent),
     // Launch approval provenance stays internal. Only explicitly shared draft references go to the peer.
@@ -96,7 +118,7 @@ function planDispatch(
     checkDestination()
     assertCanDispatch(ctx, source.id)
   }
-  const resolve = (target?: ConversationSummary) => resolvePeer(ctx, destination, source, input, target,
+  const resolve = (target?: ConversationSummary) => resolvePeer(ctx, destination, source, { ...input, title: draft.title }, target,
     init => ledger.createPeer(draft, init, checkCreation), context.signal)
   // Check the snapshot before every mutation and again after reading source files.
   function checkTarget(task: Dispatch, target: ConversationSummary) {
@@ -162,6 +184,7 @@ async function sendToPeer(
       model: input.nextTurnModel, thinkingLevel: input.nextTurnThinkingLevel,
     }),
     requestId: submissionKey(task), meta: dispatchMeta(task), whenBusy: input.whenBusy,
+    ...(input.targetConversationId && { preserveTitle: true }),
     assertBeforeCommit: (): undefined => {
       assertSource()
       checkDestination(current.id)

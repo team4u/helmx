@@ -29,6 +29,7 @@ const deliveryIssue = s.object({
 })
 export type DeliveryIssue = Infer<typeof deliveryIssue>
 export const workDetail = {
+  title: s.string(),
   next: s.optional(nextActor),
   notification,
   requiresUser: s.optional(s.literal(true)),

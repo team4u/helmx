@@ -63,7 +63,7 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
     accept: t('Accept this report and complete the work?', '确认这份回报满足当前要求并完成工作？'),
   }
   if (!operations.length && !accept && !handoff && !selected) return children
-  const name = truncateText('title' in item ? item.title : item.text, 96)
+  const name = truncateText(item.title, 96)
   const close = () => setSelected(undefined)
   return <>
     {handoff && <Button size="sm" disabled={!ready || action.pending} aria-expanded={picking}

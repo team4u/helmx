@@ -487,6 +487,8 @@ interface PluginInputContent {
 }
 
 export interface HelmxAgentReportOptions extends PluginInputContent {
+  /** Leave an untitled conversation available for naming by its next ordinary input. */
+  preserveTitle?: boolean
   /** Synchronously recheck a live route after hooks, before admitting a new report. Never serialized. */
   assertBeforeCommit?: () => undefined
   /** Internal wake-up. Only successful turns consisting entirely of quiet agent inputs settle quietly. */

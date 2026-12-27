@@ -15,7 +15,9 @@ const confirm = () => mustQuery(document.body, '[role="alertdialog"]')
 let History: ComponentType<{
   scope: typeof scope; directoryDoc: string; targetConversationId: number; revision: string; saved: () => void; jump: (target: string) => void
 }>
-let Dialog: ComponentType<{ conversationId: number; close: () => void }>
+let Dialog: ComponentType<{ conversationId: number; mobile: boolean; close: () => void
+  related: { data: { items: object[]; total: number; unavailable: string[] }; retry: () => void }
+}>
 beforeAll(async () => {
   const client = await loadCollaborationClient('history.tsx')
   History = client.DispatchHistory as typeof History
@@ -123,7 +125,12 @@ function historyFixture() {
     await actClick(mustQuery(dialog(), '[aria-label="Next page"]'))
     await actClick(buttonByText(dialog(), /Review design/))
   }
-  const view = (conversationId = 1) => <Dialog conversationId={conversationId} close={() => { state.closed = true }} />
+  const view = (conversationId = 1) => {
+    const work = { ...task, title: task.text, workId: task.dispatchId, updatedAt: 40, phase: state.phase, summary: 'Audit' }
+    const items = [...Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })), work]
+    return <Dialog conversationId={conversationId} mobile={false} close={() => { state.closed = true }}
+      related={{ data: { items, total: items.length, unavailable: [] }, retry: () => assert.fail('Unexpected refresh') }} />
+  }
   return { ...h, open, view, state, writes }
 }
 
@@ -132,7 +139,7 @@ test('history pages all work, loads one record, keeps old evidence and accepts o
   h.state.reports.push({ ...current, revision: 1, reportId: 'b'.repeat(32), summary: 'Late result', evidence: [] })
   await h.withMount(h.view(), async () => {
     await h.open()
-    assert.deepEqual(h.logs.actions[1]?.input, { conversationId: 1, includeClosed: true, limit: 10, offset: 10 })
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work').map(a => a.input), [{ conversationId: 1, includeClosed: true, workId: task.dispatchId, limit: 1 }])
     assert.match(dialog().textContent!, /Awaiting review.*Rev 2.*Owner #1.*Rechecked on tablet.*run-42.*Include tablet.*Earlier rev 1.*Late result/)
     await actClick(buttonByText(dialog(), 'Accept delivery'))
     assert.match(confirm().textContent!, /Rechecked on tablet/)

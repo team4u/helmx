@@ -72,7 +72,7 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
   const fixture = groupDirectoryFixture()
   const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', group: 'date', bucket: 'archived' }
   const today = new Date().setHours(0, 0, 0, 0)
-  const roots = archived(52).map(root => ({ ...root, unread: true,
+  const roots = archived(52).map(root => ({ ...root, status: 'done' as const, unread: true,
     updatedAt: root.id === 52 ? today : root.id <= 2 ? today - 1 : root.updatedAt,
   }))
   const store = overviewStore({
@@ -108,7 +108,8 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
     assert.ok(buttonByText(container, 'Restore (1)'))
     await actClick(container.querySelector('[data-group-key="date:earlier"] .overview-card'))
     await selectRange()
-    assert.ok(buttonByText(container, 'Mark selected read (4)'))
+    assert.ok(buttonByText(container, 'Restore (4)'))
+    assert.doesNotMatch(container.querySelector('.overview-batch-bar')!.textContent!, /Mark selected read/)
     await actClick(yesterday.querySelector('.screen-section-toggle'))
     assert.ok(!group() && buttonByText(container, 'Restore (2)'))
     await actClick(buttonByText(container, 'Exit'))
