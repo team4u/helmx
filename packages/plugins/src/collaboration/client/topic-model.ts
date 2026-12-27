@@ -104,7 +104,7 @@ type Status = { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'err
 export function conversationStatus(peer: ConversationSummary, t: Text): Status {
   if (peer.pendingAskCount) return { label: t('Waiting for input', '等待答复'), tone: 'warn' }
   switch (peer.status) {
-    case 'working': return { label: t('Working', '进行中'), tone: 'accent', progress: peer.doing !== 'thinking...' ? peer.doing : undefined }
+    case 'working': return { label: t('Working', '进行中'), tone: 'accent', progress: !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined }
     case 'blocked': return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
     case 'error': return { label: t('Error', '出错'), tone: 'err', progress: peer.lastError }
     case 'done': return { label: t('Turn complete', '本轮完成'), tone: 'ok' }
@@ -139,7 +139,7 @@ export function requestStatus(task: Request, worker: ConversationSummary | undef
       if (!currentReport(task)?.automaticAsk) return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
       break
   }
-  if (worker && monitorsRequest(task, worker) && (worker.pendingAskCount || worker.status === 'working' || worker.status === 'blocked' || worker.status === 'error')) return conversationStatus(worker, t)
+  if (worker && monitorsRequest(task, worker) && (worker.pendingAskCount || (worker.status === 'working' && !worker.quiet) || worker.status === 'blocked' || worker.status === 'error')) return conversationStatus(worker, t)
   if (task.phase && !task.turnEnded) return phaseStatus(task.phase, t)
   return { label: task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'), tone: 'neutral' }
 }

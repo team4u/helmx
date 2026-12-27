@@ -1,6 +1,6 @@
 import { createContext, useMemo } from 'react'
 import { useAuthenticated, useConversationSummary, useHelmxExternalStore, useHelmxSelector, usePlugins, useSseConnected } from '../lib/store-context.js'
-import { useActivityBackground, useAttentionTrees, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
+import { useActivityBackground, selectAttentionTrees, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { projectOf } from './conversation-groups.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
@@ -11,7 +11,7 @@ import { treeAttention } from './tree-attention.js'
 
 export function useConversationActivity(conversationId?: number) {
   const { all: directories, directoryIssue } = useConversationGrouping('status')
-  const trees = useAttentionTrees()
+  const trees = useHelmxSelector(selectAttentionTrees)
   const conversation = useConversationSummary(conversationId)
   const rootId = useHelmxSelector(s => conversationId === undefined ? undefined : resolveNotificationRootId(s.summaryById, conversationId))
   const asks = useHelmxSelector(s => s.pendingAsksByConv)

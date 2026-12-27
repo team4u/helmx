@@ -1,10 +1,11 @@
 import { isQuiet } from '../lib/quiet-turn.js'
 import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
+import { needsWorkAttention } from '../overview/tracking-doc.js'
 import type { TrackedWork } from '../overview/tracked-work.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { attentionPriority } from '../overview/tree-attention.js'
-import { conversationSubtreeIds } from '../shell/conversation-status-model.js'
+import { conversationSubtreeIds, isVisibleRun } from '../shell/conversation-status-model.js'
 
 const priority = { ...attentionPriority, done: 3, running: 4, following: 5 }
 export type ActivityKind = keyof typeof priority
@@ -53,17 +54,17 @@ export function collectChanges({ trees, directories, scope, pending, background,
     }
     const requests = pending(tree, members)
     for (const { kind, source, ask } of requests) {
-      add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' ? source.doing : undefined, ask)
+      add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' && !isQuiet(source) ? source.doing : undefined, ask)
     }
     if (requests.length) continue
     if (root.ownedBy === 'helmx' && root.id !== scope?.id) continue
     if (tree.hasMachineActive) {
-      const active = (c: ConversationSummary) => c.status === 'working' && !isQuiet(c) || background.get(c.id)?.active
+      const active = (c: ConversationSummary) => isVisibleRun(c) || background.get(c.id)?.active
       // Keep the representative stable while unrelated tool calls update sibling timestamps.
       const source = active(base) ? base : members.reduce<ConversationSummary | undefined>((best, member) =>
         active(member) && (!best || member.id > best.id) ? member : best, undefined)
       if (source) {
-        add(source, 'running', source.doing || background.get(source.id)?.summary)
+        add(source, 'running', (!isQuiet(source) && source.doing) || background.get(source.id)?.summary)
         continue
       }
     }
@@ -86,6 +87,7 @@ function mergeWork(items: ActivityItem[], work: TrackedWork[], directories: Acti
     if (item.ask) requests.set(item.ask.id, item)
     else if (item.source === item.root || item.kind === 'running') representatives.set(item.root.id, item)
   }
+  const reviews = new Set(work.filter(row => row.phase === 'review').map(row => row.target.id))
   for (const entry of work) {
     const row = entry.projectAsk ? { ...entry, ask: entry.projectAsk } : entry
     const { ask, target: root, source, phase, updatedAt } = row
@@ -102,9 +104,13 @@ function mergeWork(items: ActivityItem[], work: TrackedWork[], directories: Acti
       continue
     }
     const existing = representatives.get(root.id)
-    const kind = phase === 'blocked' || phase === 'uncertain' ? 'blocked' : phase === 'active' ? 'running' : 'following'
-    const progressKey = kind === 'blocked' ? undefined : `work:${row.workId}:${phase}:${updatedAt}`
-    if (existing && existing.kind !== 'following') {
+    const kind = needsWorkAttention(phase) ? 'blocked' : 'following'
+    const progressKey = kind === 'blocked' ? undefined : `work:${row.key}:${phase}:${updatedAt}`
+    // Open work can outlive a run. A wait or review must never inherit another run's progress.
+    const matches = existing?.kind === 'running' ? phase === 'active'
+      : existing?.kind === 'done' ? phase === 'review' || !reviews.has(root.id) && kind !== 'blocked'
+      : (existing?.kind === 'blocked' || existing?.kind === 'error') && kind === 'blocked'
+    if (existing && matches) {
       // A read receipt may remove the completion immediately, leaving the very same work in the list.
       if (existing.kind === 'done') existing.progressKey = progressKey
       existing.work = row
@@ -115,7 +121,7 @@ function mergeWork(items: ActivityItem[], work: TrackedWork[], directories: Acti
       key: `work:${row.key}`, work: row, kind, root, source, project, at: updatedAt, progressKey,
       seen: !!progressKey && (viewed.has(source.id) || seen.has(progressKey)),
     }
-    if (existing) {
+    if (existing?.kind === 'following') {
       Object.assign(existing, item)
       representatives.delete(root.id)
     } else items.push(item)

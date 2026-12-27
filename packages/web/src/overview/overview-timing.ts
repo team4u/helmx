@@ -1,4 +1,5 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { isVisibleRun } from '../shell/conversation-status-model.js'
 import type { OverviewCard, OverviewDescendant } from './overview-model.js'
 
 export interface OverviewCardTiming {
@@ -42,10 +43,10 @@ export function resolveOverviewCardWaitingSince(card: OverviewCard): number | un
 
 export function resolveOverviewCardRunStartedAt(card: OverviewCard): number | undefined {
   if (card.bucket !== 'running') return undefined
-  if (card.root.status === 'working' && isFiniteTime(card.root.runStartedAt)) return card.root.runStartedAt
+  if (isVisibleRun(card.root) && isFiniteTime(card.root.runStartedAt)) return card.root.runStartedAt
   let earliest: number | undefined
   for (const d of card.descendants) {
-    if (d.conv.status === 'working' && isFiniteTime(d.conv.runStartedAt)) {
+    if (isVisibleRun(d.conv) && isFiniteTime(d.conv.runStartedAt)) {
       earliest = earliest === undefined ? d.conv.runStartedAt : Math.min(earliest, d.conv.runStartedAt)
     }
   }
@@ -57,7 +58,7 @@ export function resolveOverviewDescendantChipAnchor(
 ): { kind: 'waiting' | 'running'; since: number } | undefined {
   const waitingSince = waitingAnchorOf(descendant.conv)
   if (waitingSince !== undefined) return { kind: 'waiting', since: waitingSince }
-  if (descendant.conv.status === 'working' && isFiniteTime(descendant.conv.runStartedAt)) {
+  if (isVisibleRun(descendant.conv) && isFiniteTime(descendant.conv.runStartedAt)) {
     return { kind: 'running', since: descendant.conv.runStartedAt }
   }
   return undefined

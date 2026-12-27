@@ -10,7 +10,7 @@ import { collectChanges } from './activity-model.js'
 
 const MAX_SEEN_RUNS = 512
 const parseSeen = (value: unknown): string[] => Array.isArray(value) ? value.filter((key): key is string =>
-  typeof key === 'string' && /^(?:\d+:\d+|work:[a-zA-Z0-9._-]+:[a-z]+):\d+$/.test(key)).slice(-MAX_SEEN_RUNS) : []
+  typeof key === 'string' && /^(?:\d+:\d+|work:\["[a-zA-Z0-9._:-]+\/[a-zA-Z0-9._-]+","[a-zA-Z0-9._-]+"\]:[a-z]+):\d+$/.test(key)).slice(-MAX_SEEN_RUNS) : []
 
 function rememberRuns(previous: string[], keys: string[]) {
   const latest = new Set(keys)

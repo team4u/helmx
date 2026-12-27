@@ -792,6 +792,9 @@ test('a standalone owner sees the original project request and follows only the 
     assert.doesNotMatch(container.textContent!, /Other question/)
     await actClick(buttonByText(container, '前往回答'))
     assert.deepEqual(jumps, [['conversation:22', 'current']])
+    await h.updateConversation(makeConversation(22, { parentConversationId: 3 }))
+    assert.doesNotMatch(container.textContent!, /前往回答|Use the simulator/)
+    await h.updateConversation(makeConversation(22, { parentConversationId: 2 }))
     await act(async () => h.store.updateLive(s => ({ ...s, pendingAsks: [other] })))
     assert.doesNotMatch(container.textContent!, /前往回答|Other question|Use the simulator/)
     await actClick(buttonByText(container, '工作详情'))
@@ -896,5 +899,23 @@ test('an exact approval takes priority over progress on received work without re
     await actClick(buttonByText(container, '前往审批'))
     assert.deepEqual(jumps, [['conversation:1', 'permission']])
     assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('the map distinguishes open work from a matching execution and hides quiet turn details', async () => {
+  const h = fixture([], [{ ...task, phase: 'active' }], 'en')
+  h.setConversationSummary(makeConversation(2, { title: 'Tablet', status: 'working', runSubmissionId: 16, doing: 'Another dispatch' }))
+  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
+    const card = () => container.querySelector('article')!.textContent!
+    assert.doesNotMatch(card(), /In progress|Working|Another dispatch/)
+    const run = makeConversation(2, { title: 'Tablet', status: 'working', runSubmissionId: 15, doing: 'Checking layout' })
+    act(() => h.setConversationSummary({ ...run, quiet: true }))
+    assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
+    act(() => h.setConversationSummary(run))
+    assert.match(card(), /Working.*Checking layout/)
+    h.state.tasks = [{ ...task, phase: 'waiting' }]
+    await h.revise()
+    assert.match(card(), /Waiting/)
+    assert.doesNotMatch(card(), /Checking layout|Working|In progress/)
   })
 })

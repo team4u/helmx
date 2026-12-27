@@ -71,7 +71,7 @@ function PeerLink({ id, jump }: { id: number; jump: HistoryProps['jump'] }) {
 function WorkRow({ work, select }: { work: WorkView; select: (id: string) => void }) {
   const t = useText()
   const kind = work.local ? t('Local work', '本地工作') : `#${work.sourceConversationId} → #${work.targetConversationId}`
-  return <ListRow title={work.title} meta={`${kind} · ${phaseStatus(work.phase, t).label} · ${workMeta(work, t)}`}
+  return <ListRow title={work.title} meta={`${kind} · ${phaseStatus(work, t).label} · ${workMeta(work, t)}`}
     description={work.summary} trailing={<span className="tabular-nums">{formatTime(work.updatedAt)}</span>} onSelect={() => select(work.workId)} />
 }
 

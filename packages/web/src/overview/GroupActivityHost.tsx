@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import type { GroupActivityProps, GroupAttentionItem } from '@helmx/plugin-client'
 import { useHelmxSelector } from '../lib/store-context.js'
-import { useAttentionTrees } from '../shell/use-attention-indicator.js'
+import { selectAttentionTrees } from '../shell/use-attention-indicator.js'
 import { compareAttention, needsAttention as treeNeedsAttention, treeAttention, type AttentionItem } from './tree-attention.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
@@ -9,7 +9,7 @@ import { useConversationTracking } from './use-conversation-tracking.js'
 export function GroupActivityHost({ pluginId, directoryDoc, groupId, attentionLimit = 0, children }: GroupActivityProps & { pluginId: string }) {
   const { scope, directories, includeRoot } = useConversationGrouping('status', `groups:${pluginId}/${directoryDoc}/${groupId}`)
   const { attention } = useConversationTracking(directories, scope)
-  const trees = useAttentionTrees()
+  const trees = useHelmxSelector(selectAttentionTrees)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const counts = useMemo(() => {
     if (!scope?.group || !includeRoot) return

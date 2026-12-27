@@ -57,7 +57,7 @@ export function Changes({ task }: { task: Request }) {
 export function WorkInfo({ task, work, receiptId, children, ...props }: Pick<DetailProps, 'work' | 'conversationId' | 'ready' | 'refresh'> & { task: Request; receiptId?: string; children?: ReactNode }) {
   const t = useText()
   const report = currentReport(task, work)
-  const status = work ? phaseStatus(work.phase, t) : requestStatus(task, undefined, t)
+  const status = work ? phaseStatus(work, t) : requestStatus(task, undefined, t)
   const ownerId = task.ownerConversationId
   const owner = useRootSummary(ownerId, summary => summary)
   const ownerIssue = !ownerId ? undefined : !owner ? t('Owner unavailable', '负责人会话不可用')

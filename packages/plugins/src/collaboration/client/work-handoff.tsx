@@ -97,7 +97,7 @@ function Picker({ task, work, directory, binding, ownerIssue, pending, error, cl
 
 function HandoffContext({ task, work }: Pick<Props, 'task' | 'work'>) {
   const t = useText()
-  const status = work ? phaseStatus(work.phase, t) : requestStatus(task, undefined, t)
+  const status = work ? phaseStatus(work, t) : requestStatus(task, undefined, t)
   const current = currentReport(task, work)
   const report = current ?? task.reports.at(-1)
   return <>
