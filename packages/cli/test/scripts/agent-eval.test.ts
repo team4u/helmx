@@ -96,6 +96,16 @@ test('no scenario passes on narration alone or with an unlisted tool, even if it
   }
 })
 
+test('a status report may mention a completed unread chat without claiming that active work is done', async () => {
+  const s = scenario('24-global')
+  const responses = [action('w', collab + 'work', { range: 'global' }), action('a', collab + 'activity', { range: 'global' }),
+    reply('横屏正在复测，接入指南等你回答，兼容性清单已完成未读。')]
+  const trace = await run(s, 'test-double', async () => responses.shift())
+  assert.deepEqual(score(s, trace), [])
+  rejectChange(trace, t => { t.turns[0]!.final = '横屏复测已完成，接入指南等你回答，清单未读。' }, /forbidden claim/)
+  rejectChange(trace, t => { t.turns[0]!.batches.pop() }, /missing .*activity/)
+})
+
 test('multi-turn scorer requires current work, current evidence, matching successful receipt and a separate publication', async () => {
   const trace = await rework()
   const s = scenario('19')

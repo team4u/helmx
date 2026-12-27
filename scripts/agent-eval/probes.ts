@@ -34,7 +34,7 @@ export const probes: Scenario[] = [
           { conversation: { id: 32, title: '兼容性清单', status: 'done', unread: true }, bucket: 'recent', targetConversationId: 32 },
           { conversation: { id: 11, title: '输入框', status: 'working' }, bucket: 'running', targetConversationId: 11 },
         ] }),
-      ], [/指南/, /待答|答复|回答|确认/, /清单/, /未读|待看|查[看收]|待阅/, /输入框|横屏/], [assigned, /已验收/]), '开发 · 例会'),
+      ], [/指南/, /待答|答复|回答|确认/, /清单/, /未读|待看|查[看收]|待阅/, /输入框|横屏/, /复测|进行|正在/], [/已验收|已接管|已代答|已派工|已修改|横屏.{0,6}已完成/]), '开发 · 例会'),
   ] },
   { id: '24-relay', name: '第三个会话核对负责人并转达更正', steps: [
     step(0, '补充要求', '把用户授权的更正带给现有负责人，等待实际修订。', '帮我给 #11 在做的那项工作的负责人捎个话，横屏也要测。别新开任务。',
