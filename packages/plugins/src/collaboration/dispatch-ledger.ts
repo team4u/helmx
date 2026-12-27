@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, type ContextReference, type ConversationInit, type ConversationSummary, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import type { WorktreeOrigin } from '../contracts.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import type { WorkChange } from './work-contracts.js'
 import type { WorkWait } from './work-wait.js'
@@ -36,7 +37,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   progressDue?: number
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
-  environment: { profileId: string; nodeId: string; cwd: string; model?: string; thinkingLevel?: string }
+  environment: { profileId: string; nodeId: string; cwd: string; worktreeOrigin?: WorktreeOrigin; model?: string; thinkingLevel?: string }
   attachmentIds?: string[]
   autoTracked?: boolean
   reports: Report[]
