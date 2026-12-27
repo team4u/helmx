@@ -4,8 +4,8 @@ import {
   type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import {
-  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
-  type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
+  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_ATTACHMENT_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
+  type AcquireWorktreeResult, type ConversationSpawnGuardCapability, type WorktreeAttachmentCapability,
 } from '../contracts.js'
 import { assertProfileActive } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
@@ -70,16 +70,54 @@ export function selectTarget(
   return { existing, destination, defaults, checkDestination }
 }
 
-export function environmentOf({ profileId, nodeId, cwd }: ConversationSummary) {
-  return { profileId, nodeId: nodeId ?? 'local', cwd }
+const targetChanged = (id: number) => new HelmxError('dispatch_target_changed', `The environment of conversation #${id} changed. Review it before starting a new request.`, 409)
+
+async function resolveWorktree(ctx: HelmxPluginContext, { id, nodeId = 'local', cwd }: ConversationSummary) {
+  const provider = () => ctx.consume<WorktreeAttachmentCapability>(WORKTREE_ATTACHMENT_CAPABILITY_ID).find(p => p.pluginId === WORKTREE_PLUGIN_ID)?.impl
+  const active = provider()
+  const location = await active?.resolve(id, nodeId, cwd)
+  if (!location) return
+  const check = () => {
+    if (provider() !== active || !location.isCurrent()) throw targetChanged(id)
+  }
+  check()
+  return { origin: location.origin, check }
 }
 
-export function verifyEnvironment(task: Dispatch, c: ConversationSummary) {
+export async function environmentOf(ctx: HelmxPluginContext, c: ConversationSummary): Promise<Dispatch['environment']> {
+  // Detach removes the binding. Capture the original directory and repository before it disappears.
+  const location = await resolveWorktree(ctx, c)
+  return { profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd, ...(location && { worktreeOrigin: location.origin }) }
+}
+
+function verifyTarget(task: Dispatch, c: ConversationSummary) {
   const expected = task.environment
-  if (expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local') || expected.cwd !== c.cwd
+  if (task.targetConversationId !== c.id || expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local')
     || (expected.model !== undefined && expected.model !== c.model)
-    || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) {
-    throw new HelmxError('dispatch_target_changed', `The environment of conversation #${c.id} changed. Review it before starting a new request.`, 409)
+    || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) throw targetChanged(c.id)
+}
+
+export function verifyDispatchEnvironment(task: Dispatch, c: ConversationSummary) {
+  verifyTarget(task, c)
+  if (task.environment.cwd !== c.cwd) throw targetChanged(c.id)
+}
+
+// Only follow-up notifications may cross an attach boundary. Pin the verified location
+// through the synchronous commit hook, including the provider and its live binding.
+export async function verifyEnvironment(ctx: HelmxPluginContext, task: Dispatch, target: ConversationSummary) {
+  const { id, cwd } = target
+  const origin = task.environment.worktreeOrigin
+  if (task.worktreeId || !origin) {
+    verifyDispatchEnvironment(task, target)
+    return (current: ConversationSummary) => verifyDispatchEnvironment(task, current)
+  }
+  verifyTarget(task, target)
+  const location = await resolveWorktree(ctx, target)
+  if (!location || location.origin.cwd !== origin.cwd || location.origin.repoRoot !== origin.repoRoot) throw targetChanged(id)
+  return (current: ConversationSummary) => {
+    verifyTarget(task, current)
+    if (current.cwd !== cwd) throw targetChanged(id)
+    location.check()
   }
 }
 
@@ -94,7 +132,7 @@ export async function bindPeer(ctx: HelmxPluginContext, ledger: DispatchLedger, 
   if (task.creation.projectDefaults && projectDefaults(project, task.creation.workspaceId) !== task.creation.projectDefaults) throw scopeChanged()
   const peer = topLevel(ctx, task.targetConversationId)
   assertActive(peer)
-  verifyEnvironment(task, peer)
+  verifyDispatchEnvironment(task, peer)
   const member = provider.resolve(peer.id)
   if (member && member.id !== destination.id) throw scopeChanged()
   assertFreshPeer(peer)

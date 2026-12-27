@@ -6,7 +6,7 @@ import { hiddenMembership, matchesSourceScope, sameScope, scopeProvider } from '
 import { dispatchDiagnostic, dispatchMeta, requestConflict, type DispatchInput } from './dispatch-actions.js'
 import { identity, keyOf, parentLink, status, submissionKey, type Dispatch, type DispatchLedger, type Draft } from './dispatch-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
-import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, bindPeer, environmentOf, isolatePeer, resolvePeer, scopeChanged, selectTarget, verifyEnvironment } from './dispatch-target.js'
+import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, bindPeer, environmentOf, isolatePeer, resolvePeer, scopeChanged, selectTarget, verifyDispatchEnvironment } from './dispatch-target.js'
 import { caller, topLevel } from './member.js'
 import { provenance, workReferences, type registerWorkActions } from './work-actions.js'
 import { invalidWork, type createWorkIndex } from './work-index.js'
@@ -62,7 +62,7 @@ function planDispatch(
   const bound = index.boundTask(source.id, context.turnInputs?.map(i => i.id), input.parentWorkId)
   if (bound && input.parentWorkId && input.parentWorkId !== bound.dispatchId) throw invalidWork('Parent does not match the assigned input')
   const parent = work.validateParent(input.parentWorkId ?? bound?.dispatchId, source.id, existing?.id)
-  if (existing && previous) verifyEnvironment(previous, existing)
+  if (existing && previous) verifyDispatchEnvironment(previous, existing)
   const shared = destination?.id === origin?.id ? origin : undefined
   const scope = shared && provider ? { pluginId: provider.pluginId, id: shared.id } : undefined
   const sourceScope = !scope && provider && origin ? { pluginId: provider.pluginId, id: origin.id } : undefined
@@ -110,7 +110,7 @@ function planDispatch(
       throw new HelmxError('conversation_state_conflict', 'Conversation changed during dispatch preparation', 409)
     }
     assertCanDispatch(ctx, source.id)
-    verifyEnvironment(task, current)
+    verifyDispatchEnvironment(task, current)
     assertAvailable(current, input.whenBusy === 'reject')
     assertOnline(ctx, current.nodeId ?? 'local')
     return current
@@ -215,7 +215,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
     const plan = planDispatch(ctx, ledger, index, work, request)
     const { draft, existing, resolve } = plan
     const peer = await resolve(existing)
-    const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: environmentOf(peer), reports: [] }
+    const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: await environmentOf(ctx, peer), reports: [] }
     // A tier resolves to a concrete model. Compare the host's snapshot on retries, never the tier name.
     if (input.model !== undefined) task.environment.model ??= peer.model
     if (!draft.independent) delete task.independent

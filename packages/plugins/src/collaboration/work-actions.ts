@@ -164,7 +164,7 @@ export function registerWorkActions(
         if (busy && wake.reason !== 'amend') return
         const steer = busy && !!target.runSubmissionId && target.runSubmissionId === t.submissionId
         assertOnline(ctx, target.nodeId ?? 'local')
-        if (id === t.targetConversationId) verifyEnvironment(t, target)
+        const recheckEnvironment = await verifyEnvironment(ctx, t, target)
         if (!allowed(t)) throw invalidWork('Work scope unavailable')
         const content = wake.text ?? (wake.reason === 'amend' ? t.lastCommand?.change.text : undefined) ?? t.requirement ?? t.text
         await host.deliverAgentReport(
@@ -174,7 +174,7 @@ export function registerWorkActions(
             requestId: wake.key,
             assertBeforeCommit: () => {
               if (!allowed(t)) throw invalidWork('Work scope unavailable')
-              verifyEnvironment(t, topLevel(ctx, id))
+              recheckEnvironment(topLevel(ctx, id))
             },
             ...(wake.reason === 'nudge' && { quiet: true }),
             whenPendingAsk: 'reject',
@@ -543,7 +543,7 @@ export function registerWorkActions(
           updatedAt: now,
           text: host.redact(input.text.trim()),
           title: host.redact(input.title.trim()),
-          environment: environmentOf(actor),
+          environment: await environmentOf(ctx, actor),
           reports: [],
           ...provenance(context),
           ...parentLink(parent), ...pickDefinedFields(input, 'sourceEntryId'),
