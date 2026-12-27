@@ -7,7 +7,7 @@ import {
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
   isCoarseTouchViewport,
 } from '@helmx/ui'
-import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
+import { ComposerCommandContext, PluginClientContext, nodeIssue, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
@@ -19,6 +19,7 @@ import {
   useHelmxSelector,
   useLoadError,
   useModelDefaults,
+  useNodes,
   usePlugins,
   useProfilesSlice,
   useStoreActions,
@@ -163,9 +164,13 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     [groupedUi.commands, anchoredConversation, standbyScopeTarget, commands.commandRegistry, commands.commandRegistryVersion],
   )
 
-  const envError = standbyEnvError(draft, t)
+  const nodes = useNodes()
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
   const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
+  // An embedded draft can switch profiles, models and directories after its source was verified.
+  const checkNode = purpose && !action?.fixedConfiguration && !action?.inheritedEnvironment && !draft.conversationId && defaultEnv.nodeId !== 'local'
+  const offline = checkNode ? nodeIssue(nodes, defaultEnv.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
+  const envError = standbyEnvError(draft, t) ?? offline ?? null
   const hasUsableModel = useMemo(
     () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
     [hostModels],

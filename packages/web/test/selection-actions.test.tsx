@@ -557,6 +557,31 @@ test.each(['单独讨论', '交给 AI'])('%s targets another independent convers
   })
 })
 
+test.each(['交给 AI', '单独讨论'])('%s checks the chosen directory even when the profile default is offline', async label => {
+  const h = fixture()
+  installStandbyFetch()
+  h.store.patchCatalog({ profiles: [{ id: 'author', nodeId: 'away', cwd: '/default', resources: [
+    { kind: 'workspace', id: 'build', name: 'Build', nodeId: 'build', cwd: '/selected' },
+  ] }] })
+  h.store.updateLive(live => ({ ...live, nodesLoaded: true, nodes: [
+    { id: 'away', kind: 'byom', online: false }, { id: 'build', kind: 'byom', online: true },
+  ] }))
+  await h.withMount(<ConversationSelectionBar conversationId={1} text="Task" isSplit={false} placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click(label)
+    const send = () => label === '交给 AI' ? buttonByText(dialog(), '确认委托') : mustQuery<HTMLButtonElement>(dialog(), '.btn-send')
+    assert.ok(send().disabled && !textarea().closest('[inert]'))
+    assert.match(dialog().textContent!, /节点离线.*away/)
+    await actClick(mustQuery(dialog(), '.agent-standby-env-bar'))
+    await actClick(mustQuery(document.body, '[aria-label="角色工作目录"]'))
+    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Build')))
+    await actClick(mustQuery(document.body, '.agent-standby-env-actions button:last-child'))
+    assert.ok(!send().disabled, dialog().textContent ?? "missing text")
+    await actClick(send())
+    const target = label === '交给 AI' ? h.logs.actions.at(-1)!.input : standbyState.createCalls[0]!
+    assert.deepEqual([target.profileId, target.nodeId, target.cwd], ['author', 'build', '/selected'])
+  })
+})
+
 test('switching delegation scopes preserves local files and edits, pins receipt and retry to the chosen project and conversation', async () => {
   const h = fixture()
   await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
@@ -590,12 +615,22 @@ test('switching delegation scopes preserves local files and edits, pins receipt 
     assert.ok(textarea().closest('[inert]'))
     assert.match(dialog().textContent!, /目标会话已变更/)
     publish('a')
+    h.state.fail = true
     await click('确认委托')
     const second = h.logs.actions.at(-1)!.input
     assert.notEqual(first.requestId, second.requestId)
     assert.deepEqual(second, { sourceConversationId: 1, expectedScope: null, placement: 'inline', targetScope: alpha,
       targetConversationId: 2, text: 'Revised task', references: [ref], requestId: second.requestId })
-    assert.ok(submitted.length === 2 && submitted.every(files => files?.length === 1 && files[0] === file))
+    h.state.fail = false
+    await choose('会话', '新建会话')
+    h.state.fail = true
+    await click('确认委托')
+    assert.deepEqual(h.logs.actions.at(-1)!.input, first)
+    h.state.fail = false
+    await choose('会话', 'Existing topic')
+    await click('确认委托')
+    assert.deepEqual(h.logs.actions.at(-1)!.input, second)
+    assert.ok(submitted.length === 4 && submitted.every(files => files?.length === 1 && files[0] === file))
     assert.ok(dialog().querySelector('[data-peer="2"]'))
   })
 })

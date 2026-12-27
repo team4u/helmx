@@ -423,6 +423,31 @@ test('project suggestion uses the full embedded draft once, keeping a busy stand
   })
 })
 
+test.each(['move', 'disable'])('a project proposal keeps unsent edits and local files across a directory %s', async change => {
+  const h = fixture(false, 'standalone')
+  await h.withMount(<Row {...projectProps} />, async ({ container }) => {
+    await actClick(buttonByText(container, projectButton))
+    await actType(dialog().querySelector('textarea')!, 'Edited before membership change')
+    const key = standbyDirtyDraftKeys()[0]!
+    const file = new File(['private'], 'local.txt')
+    act(() => { updateStandbyDraft(key, { localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }) })
+    if (change === 'move') await h.move(1)
+    else {
+      const get = h.port.getPluginDocValue
+      h.port.getPluginDocValue = key => key === `${pluginId}/scope-directory` ? null : get(key)
+      await h.revise({})
+    }
+    const editor = dialog().querySelector('textarea')!
+    assert.equal(editor.value, 'Edited before membership change')
+    assert.ok(editor.closest('[inert]'))
+    assert.equal(getStandbyDraft(key).localFiles[0]?.file, file)
+    assert.ok(dialog().querySelector('[aria-label="复制草稿"]'))
+    assert.deepEqual([h.logs.screens, h.opens, h.logs.submissions], [[], [], []])
+    await actClick(dialog().querySelector('[aria-label="关闭"],[aria-label="Close"]'))
+    assert.equal(standbyDirtyDraftKeys().length, 0)
+  })
+})
+
 test.each(['member', 'source', 'archive', 'deleted'])('a delayed project check cannot follow a changed %s', async change => {
   const h = fixture(false, 'standalone')
   const done = deferred<void>()

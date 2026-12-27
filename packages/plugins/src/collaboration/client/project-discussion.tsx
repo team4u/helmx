@@ -4,11 +4,11 @@ import {
   ConversationPreview, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useConversations,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery, type ConversationDraftAction,
 } from '@helmx/plugin-client'
-import { Badge, Button, Callout, IconButton, Select, Stack, ToolDetailText } from '@helmx/ui'
+import { Badge, Button, Callout, CopyButton, IconButton, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { DiscussionSource, ScopeDirectory } from '../discussion.ts'
 import type { DispatchIdentity, DispatchInput } from '../dispatch-actions.ts'
-import { sameScope, useConversationLink, useEnvironmentCheck, usePeerSummary, useText } from './model.ts'
+import { sameScope, useConversationLink, usePeerSummary, useText } from './model.ts'
 import { Artifacts } from './topic-card.tsx'
 import { conversationStatus, type Directory } from './topic-model.ts'
 
@@ -37,7 +37,6 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
   const ctx = usePluginContext()
   const Draft = usePluginClientHost().conversationDraft
   const jump = useConversationLink()
-  const check = useEnvironmentCheck()
   const conversations = useConversations()
   const directory = usePluginDocState<Directory | null>(binding?.doc ?? 'scope-directory', binding?.pluginId)
   const data = binding ? directory.data : null
@@ -90,8 +89,8 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
   const verified = result && valid(result)
   const defaultsChanged = result && !recipient && (result.profileId !== (project?.profileId ?? (route.targetScope ? undefined : source?.profileId))
     || result.nodeId !== project?.nodeId || result.cwd !== project?.cwd)
-  const problem = issue || (!ready ? undefined : (query.ready || result) && !verified ? mismatch : defaultsChanged ? t('Defaults changed. Reopen the draft.', '默认设置已变更，请重新打开草稿。')
-    : result && !recipient ? check(result.profileId, result.nodeId) : undefined)
+  const problem = issue || (!ready ? undefined : (query.ready || result) && !verified ? mismatch
+    : defaultsChanged ? t('Defaults changed. Reopen the draft.', '默认设置已变更，请重新打开草稿。') : undefined)
   const [error, setError] = useState<string>()
   const handoff = useRef<{ text: string; references: readonly ContextReference[] } | undefined>(undefined)
   const open = usePluginAction<DiscussionSource>({ onSuccess: next => {
@@ -141,6 +140,7 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
               onChange={e => change({ scope: choice.scope, recipient: e.target.value === 'new' ? undefined : Number(e.target.value) })} />
           </Stack>}
           {problem ? <Callout tone="err">{problem}</Callout> : loading && <PluginQueryState query={loading} />}
+          {(!ready || problem) && draft.text && <CopyButton text={draft.text} label={t('Copy draft', '复制草稿')} />}
           {verified && (recipient && !delegate ? <>
             {draft.text && <ToolDetailText text={draft.text} />}
             {!!draft.references.length && <span className="text-muted truncate">{t('References', '引用')} · {draft.references.map(r => r.label).join(' · ')}</span>}
@@ -164,6 +164,15 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
 
 type Placement = Pick<DispatchInput, 'sourceEntryId' | 'expectedScope' | 'targetScope' | 'targetConversationId'> & { sourceConversationId: number }
 
+function retryKey<K>(keys: { get(k: K): string | undefined; set(k: K, id: string): void }, value: K) {
+  let key = keys.get(value)
+  if (!key) {
+    key = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    keys.set(value, key)
+  }
+  return key
+}
+
 function useDelegation(input: Placement, problem?: string): ConversationDraftAction {
   const ctx = usePluginContext()
   const t = useText()
@@ -172,19 +181,17 @@ function useDelegation(input: Placement, problem?: string): ConversationDraftAct
   const currentProblem = useRef(problem)
   useLayoutEffect(() => { currentProblem.current = problem }, [problem])
   // A lost response must retry the same destination, complete payload and local file selection.
-  const request = useRef<{ fingerprint: string; files: readonly File[]; requestId: string } | undefined>(undefined)
+  const requests = useRef(new Map<string, string>())
+  const fileKeys = useRef(new WeakMap<File, string>())
   return {
     sourceConversationId: conversationId, label: t('Confirm delegation', '确认委托'), confirm: true, fixedConfiguration: !!recipient,
     async submit(draft, files) {
       if (currentProblem.current) throw new Error(currentProblem.current)
       const payload = recipient ? { text: draft.text, ...(draft.references && { references: draft.references }) } : draft
       const params = { ...input, placement: 'inline', ...payload }
-      const fingerprint = JSON.stringify(params)
-      if (request.current?.fingerprint !== fingerprint || request.current.files.length !== files.length || files.some((file, i) => file !== request.current?.files[i])) {
-        const nonce = crypto.getRandomValues(new Uint32Array(4)).join('-')
-        request.current = { fingerprint, files, requestId: `selection-${nonce}` }
-      }
-      const receipt = await ctx.callAction('dispatch', { ...params, requestId: request.current.requestId }, { files }) as DispatchIdentity
+      const fingerprint = JSON.stringify([params, files.map(file => retryKey(fileKeys.current, file))])
+      const requestId = `selection-${retryKey(requests.current, fingerprint)}`
+      const receipt = await ctx.callAction('dispatch', { ...params, requestId }, { files }) as DispatchIdentity
       if (!sameScope(receipt.scope, shared) || receipt.sourceConversationId !== conversationId
         || !isPosInt(receipt.targetConversationId) || receipt.targetConversationId === conversationId || (recipient && receipt.targetConversationId !== recipient)) {
         throw new Error(t('The result does not match this request.', '返回结果与本次请求不符。'))
