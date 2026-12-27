@@ -9,7 +9,7 @@ import { useTimelineView } from '../src/conversation/use-timeline-view.js'
 import { useTimelineScroll } from '../src/conversation/use-timeline-scroll.js'
 import { withEntryWindow } from '../src/conversation/entry-window-model.js'
 import { actClick, makeRect, stubScrollIntoView } from './helpers/dom-harness.js'
-import { withFetchJson, withFetchStub, jsonOk, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { withFetchStub, jsonOk } from './helpers/fetch-stub.js'
 import { deferred, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -43,49 +43,6 @@ describe('timeline-scroll', () => {
     }
   }
 
-  test('上一轮按阅读位置跳过插话和后台汇报，连续点击无需等待滚动完成', async () => {
-    const calls = stubScrollIntoView()
-    const entries = [hEntry(1, '设计'), aEntry(2, '建议'), hEntry(3, '执行'),
-      { ...hEntry(5, '汇报'), data: { text: '汇报', origin: 'agent' } }, aEntry(6, '已完成'),
-      hEntry(7, '清理'), hEntry(8, '补充'), aEntry(9, '结果')]
-      .map(entry => ({ ...entry, readingTurnId: entry.id >= 7 ? 7 : entry.id >= 3 ? 3 : 1 }))
-    await renderTimeline({ entries })
-    const button = () => timeline.host.querySelector<HTMLButtonElement>('.timeline-previous-turn')!
-    await actClick(button())
-    await actClick(button())
-    assert.deepEqual(calls.map(el => el.dataset.entryId), ['3', '1'])
-  })
-
-  test('上一轮跨过窗口外的自动汇报，直接取回问题与最终回答', async () => {
-    const scrolls = stubScrollIntoView()
-    const conv = makeConv(10)
-    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: {
-      ...conv, entries: [hEntry(287434, '最新问题'), aEntry(287487, '最新结果')], nextCursor: 'older',
-    } } })
-    function Timeline() {
-      const detail = useConversationDetail(conv.id)!
-      return <ConversationTimeline conversation={conv} detailEntries={detail.entries} onRequestEdit={() => {}} />
-    }
-    const host = await mount(<HostStoreProviders value={store}><Timeline /></HostStoreProviders>)
-    await withFetchJson({ 'GET /api/conversations/10': (call: RecordedFetchCall) => {
-      const query = new URLSearchParams(call.search)
-      if (query.get('view') === 'outline') return { ...conv, entries: [], outline: [
-        { entryId: 285539, origin: 'human', question: '你派子代理实现', answerEntryId: 287388, answer: '已修复。' },
-        { entryId: 287389, origin: 'agent', question: '汇报' },
-        { entryId: 287434, origin: 'human', question: '最新问题' },
-      ] }
-      return { ...conv, entries: [hEntry(285539, '你派子代理实现'), aEntry(287388, '已修复。最终结果。')], newerCursor: 'forward' }
-    } }, async ({ calls }) => {
-      await actClick(host.querySelector<HTMLButtonElement>('.timeline-previous-turn')!)
-      assert.deepEqual(calls.map(call => {
-        const query = new URLSearchParams(call.search)
-        return [query.get('view'), query.get('aroundEntryId')]
-      }), [['outline', '287434'], ['dialogue', '285539']])
-      assert.deepEqual(scrolls.map(el => el.dataset.entryId), ['285539'])
-      assert.ok(host.textContent?.includes('已修复。最终结果。'))
-    })
-  })
-
   test('回到最新时取消向上预取，迟到的旧页不改变窗口', async () => {
     const raf = installManualRaf()
     const conv = makeConv(10)
@@ -103,24 +60,6 @@ describe('timeline-scroll', () => {
       await actClick(host.querySelector('.timeline-scroll-bottom-btn'))
       await act(async () => page.resolve(jsonOk({ ...conv, entries: [hEntry(1, 'old')] })))
       assert.ok(store.getConversationDetail(10)?.entries === entries)
-    })
-  })
-
-  test('从深链跳回首问后，较早历史只有自动汇报时隐藏上一轮', async () => {
-    stubScrollIntoView()
-    const conv = makeConv(10)
-    const entries = [hEntry(10, 'first'), aEntry(11, 'first result'), hEntry(20, 'last')]
-    const store = makeTestStore({ conversations: [conv], highlightedEntry: { conversationId: 10, entryId: 20 },
-      conversationDetails: { 10: { ...conv, entries, nextCursor: 'earlier' } } })
-    const host = await mount(<HostStoreProviders value={store}>
-      <ConversationTimeline conversation={conv} detailEntries={entries} readingActive onRequestEdit={() => {}} />
-    </HostStoreProviders>)
-    const prev = () => host.querySelector('.timeline-previous-turn')
-    await actClick(prev())
-    assert.ok(!store.getNavSlice().highlightedEntry)
-    await withFetchJson({ 'GET /api/conversations/10': { ...conv, entries: [], outline: [{ entryId: 1, origin: 'agent' }] } }, async () => {
-      await actClick(prev())
-      assert.ok(!prev())
     })
   })
 

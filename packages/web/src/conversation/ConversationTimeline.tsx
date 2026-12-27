@@ -267,10 +267,6 @@ export function ConversationTimeline({
         entryId={selection.data?.entryId} isSplit={selection.data?.isSplit ?? false}
         anchorRect={selection.anchorRect} placement={selection.placement} clear={selection.clear} />}
       {restoring ? <LoadingState label={t('conv.timeline.loadingHistory')} iconSize={14} className="timeline-loading-state timeline-restore-indicator" /> : null}
-      {!restoring && scroll.hasPrevious && (
-        <Button variant="secondary" size="sm" icon="arrow-up" className="timeline-previous-turn"
-          pending={scroll.seeking} onClick={scroll.previousTurn}>{t('conv.timeline.previousTurn')}</Button>
-      )}
       {!restoring && scroll.showScrollBottom ? (
         <button
           type="button"

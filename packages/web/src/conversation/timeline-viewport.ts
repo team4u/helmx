@@ -220,10 +220,6 @@ export class TimelineViewport {
     this.publishOutline(true)
   }
 
-  currentEntry() {
-    return this.following ? undefined : (this.locked ?? readingAnchor(this.el, this.inner))?.entryId
-  }
-
   private publishOutline(force = false) {
     if (!this.publish) return
     const anchor = this.locked ?? readingAnchor(this.el, this.inner)

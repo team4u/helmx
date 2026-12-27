@@ -2,11 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DISCLOSURE_SCROLLING_ATTR, useReadingPosition } from '@helmx/ui'
 import { parseCanonicalId, type ConversationEntry, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { dialogueNavigation } from './dialogue-navigation.js'
 import { hasDialogueEntry } from './entry-window-model.js'
 import { isEntryInInheritedForkContext } from './fork-context-model.js'
 import type { OutlineAnchor } from './outline-model.js'
@@ -45,7 +43,6 @@ interface Session {
   locating?: 'link' | 'outline'
   tick?: number
   jump?: OutlineAnchor | number
-  seek?: AbortController
 }
 
 export function useTimelineScroll({
@@ -73,14 +70,7 @@ export function useTimelineScroll({
   const { viewport } = session
   const loading = request?.session === session ? request.page : undefined
 
-  const navigation = useMemo(() => dialogueNavigation(visibleItems, detailEntries), [visibleItems, detailEntries])
-  const [atStart, setAtStart] = useState<number>()
-  const [readingFirst, setReadingFirst] = useState(false)
-  const [seeking, setSeeking] = useState<Session>()
-  const [previousTarget, setPreviousTarget] = useState<{ session: Session; entryId: number }>()
   const cancelJump = useStableCallback(() => {
-    session.seek?.abort()
-    session.seek = undefined
     if (highlightedEntry) store?.navActions.cancelHighlightedEntry(highlightedEntry)
     session.jump = undefined
   })
@@ -94,7 +84,7 @@ export function useTimelineScroll({
   }, [readingActive, store, id, viewport])
 
   const nearStart = useStableCallback(() => {
-    if (readingActive && hasOlder && !loading && !historyError && !session.seek && !session.jump) void fetchPage('older')
+    if (readingActive && hasOlder && !loading && !historyError && !session.jump) void fetchPage('older')
   })
 
   useLayoutEffect(() => {
@@ -106,8 +96,6 @@ export function useTimelineScroll({
       // StrictMode and Activity reconnect effects. Retry only navigation that never settled.
       if (viewport.mode === 'locating' && session.locating === 'link') session.link = undefined
       if (viewport.mode === 'locating' && session.locating === 'outline') session.tick = undefined
-      session.seek?.abort()
-      session.seek = undefined
       disconnect()
     }
   }, [session, viewport, interrupt, nearStart])
@@ -157,7 +145,6 @@ export function useTimelineScroll({
     cancelJump()
     store?.requests.abortRequestKey(`history:${id}`)
     reading.clear()
-    setReadingFirst(false)
     viewport.followLatest()
     if (tailTrimmed) void fetchPage('latest')
   })
@@ -184,68 +171,12 @@ export function useTimelineScroll({
     return () => abort.abort()
   }, [id, viewport, pending, detailsReady, cached, lastReset, isForkFolded, loadConversationAroundEntry, reveal, isPending, resetToLatest])
 
-  // Only cross the window boundary through the lightweight index. In particular,
-  // a long stretch of automated updates must not require paging their bodies.
-  const previousTurn = useStableCallback(async () => {
-    if (session.seek) return
-    const local = navigation.previous(viewport.currentEntry())
-    interrupt()
-    if (local !== undefined) {
-      setPreviousTarget({ session, entryId: local })
-      return
-    }
-    const first = navigation.first ?? detailEntries[0]?.id
-    if (!first || !hasOlder || first === atStart) return
-    const controller = new AbortController()
-    session.seek = controller
-    const { signal } = controller
-    setSeeking(session)
-    try {
-      let cursor: string | undefined
-      do {
-        const page = await conversationsApi.getDetail(id, { view: 'outline', turns: 30, signal, ...(cursor ? { cursor } : { aroundEntryId: first }) })
-        if (signal.aborted) return
-        const target = page.outline?.findLast(row => row.origin === 'human' && row.entryId < first)
-        if (target) {
-          const result = await loadConversationAroundEntry(id, target.entryId, { signal })
-          if (signal.aborted) return
-          if (result === 'ready') setPreviousTarget({ session, entryId: target.entryId })
-          else pushNotice({ type: 'notification', level: 'warning', title: t(result === 'missing' ? 'shell.nav.searchEntryGone' : 'shell.history.entryLoadFailed') })
-          return
-        }
-        cursor = page.nextCursor
-      } while (cursor)
-      setAtStart(first)
-    } catch (err) {
-      if (!signal.aborted) pushNotice({ type: 'notification', level: 'error', title: t('shell.history.entryLoadFailed'), body: errorText(err) })
-    } finally {
-      if (session.seek === controller) session.seek = undefined
-      if (!session.seek) setSeeking(active => active === session ? undefined : active)
-    }
-  })
-  useLayoutEffect(() => {
-    if (previousTarget?.session !== session) return
-    const anchor = { entryId: String(previousTarget.entryId) }
-    const row = viewport.row(anchor.entryId)
-    if (row) {
-      viewport.locate(row, anchor)
-      setHighlight(anchor)
-    }
-    setPreviousTarget(undefined)
-  }, [session, previousTarget, viewport])
-
   const tracking = outlineOpen && onActiveOutlineChange !== undefined
-  const publish = useStableCallback((anchor: OutlineAnchor | undefined) => {
-    if (tracking) onActiveOutlineChange?.(anchor)
-    setReadingFirst(!viewport.following && !!anchor && navigation.previous(anchor.entryId) === undefined)
-  })
-  const canSeek = !!hasOlder && atStart !== (navigation.first ?? detailEntries[0]?.id)
-  const trackPrevious = navigation.previous() !== undefined && !canSeek
-  useLayoutEffect(() => viewport.trackOutline(tracking || trackPrevious ? publish : undefined), [viewport, tracking, trackPrevious, publish])
+  const publish = useStableCallback((anchor: OutlineAnchor | undefined) => onActiveOutlineChange?.(anchor))
+  useLayoutEffect(() => viewport.trackOutline(tracking ? publish : undefined), [viewport, tracking, publish])
 
   useLayoutEffect(() => {
     if (session.link !== highlightId) {
-      if (highlightId) session.seek?.abort()
       session.link = highlightId
       if (highlightId !== undefined || typeof session.jump === 'number') session.jump = highlightId
     }
@@ -315,8 +246,6 @@ export function useTimelineScroll({
     processEntryId: highlight ? (highlight.cardId || highlight.headingIndex !== undefined ? undefined : parseCanonicalId(highlight.entryId)) : highlightId,
     explicitProcessEntryId: highlight?.processEntryId,
     showScrollBottom: bottom.visible,
-    previousTurn, seeking: seeking === session,
-    hasPrevious: (!readingFirst && navigation.previous() !== undefined) || canSeek,
     hasUnreadScrollUpdates: bottom.unread !== null, unreadMessageCount: bottom.unread ?? 0,
     followLatest, pauseFollowingForInspection, pageHistory, toggleForkContext,
     captureBeforeEntriesCommit: (previous: readonly ConversationEntry[]) => viewport.captureBeforeCommit(prependsHistory(previous, detailEntries)),

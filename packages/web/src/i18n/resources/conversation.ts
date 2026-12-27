@@ -92,7 +92,6 @@ export const conversationMessages = defineMessages({
   'conv.turnFailed.compactSubmitted': ['Compaction submitted', '已提交精简上下文'],
   'conv.timeline.loadingHistory': ['Loading history…', '正在加载历史…'],
   'conv.timeline.loadNewer': ['Load newer messages', '加载更新的消息'],
-  'conv.timeline.previousTurn': ['Previous turn', '上一轮'],
   'conv.timeline.loadEarlier': ['Load earlier messages', '加载更早的消息'],
   'conv.timeline.loadingConversation': ['Loading conversation…', '正在加载会话…'],
   'conv.timeline.empty': ['Describe your goal to the assistant, or pick a conversation on the left to start', '向助理描述目标，或从左侧选择会话开始'],
