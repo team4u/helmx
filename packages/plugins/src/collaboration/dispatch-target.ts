@@ -166,7 +166,9 @@ export async function resolvePeer(
   // the same defaults as a fresh top-level conversation, never the sender's checkout.
   const projectNode = input.nodeId ?? profile.nodeId ?? 'local'
   const profileCwd = !profile.nodeId || profile.nodeId === projectNode ? profile.cwd : undefined
-  if (projectCreation && input.cwd === undefined && !workspace && !profileCwd) {
+  // A node-only request in the current scope still uses normal spawn resolution,
+  // including the managed worktree's original checkout. A new project draft must not inherit it.
+  if (projectCreation && (!explicit || input.targetScope) && input.cwd === undefined && !workspace && !profileCwd) {
     assertOnline(ctx, projectNode)
     if (projectNode !== 'local') throw new HelmxError('validation_error', 'Configure a project workspace or profile cwd for the remote node', 400)
     if (parent.restrictToCwd) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)

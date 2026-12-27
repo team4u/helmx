@@ -5,52 +5,26 @@
 ## Client compilation, imports & CSS boundary
 
 - The host builds `clientRoot` with esbuild and shares `react`, `react-dom`, `lucide-react`, `@helmx/ui`, and `@helmx/plugin-client`. Never bundle a second React, and never import `@helmx/ui/pure` or `@helmx/plugin-client/pure`.
-- **Third-party frontend npm dependencies**: undeclared bare imports are rejected explicitly by `doctor` and the compiler. Declare each exact bare specifier (including subpaths like `lodash/map`) in `plugin.json.clientDependencies` or `package.json.helmx.clientDependencies`, plus its semver range in `package.json.dependencies` (external plugins resolve from their own directory; `npmDependencies` custom roots are not permitted for external plugins):
+- List each third-party import (including subpaths) in `plugin.json.clientDependencies` or `package.json.helmx.clientDependencies` and its package range in `package.json.dependencies`. External plugins resolve locally and cannot set `npmDependencies` roots. Both `doctor` and the compiler reject undeclared imports.
+- Prefer shared primitives and tokens. Import custom `./styles.css` within `clientRoot`. The host scopes `__helmxClientCss` under `:where([data-plugin-id="<pluginId>"])` including SDK portals and removes it on disable/reload. Wrap `:hover` in `@media (hover: hover)`. Never edit host CSS.
+- Use `usePersistedState` and optional `<UiStateScope scopeKey="...">` for plugin isolation, logout and conversation deletion cleanup. Never access browser storage directly.
+- Use `<HelmxIcon>` or text, no emoji. Export only components and types from `.tsx`.
 
-```json
-{
-  "dependencies": { "dayjs": "^1.11.0" },
-  "helmx": { "clientDependencies": ["dayjs", "katex"] }
-}
-```
-
-- **Plugin CSS**: default to zero private stylesheets by composing `@helmx/ui` primitives and host tokens (`--space-*`, `--bg-*`, `--border`, ...). When custom CSS is needed, import a local `./styles.css` inside `clientRoot` — esbuild bundles it into `__helmxClientCss`, scoped by the host via zero-specificity `:where([data-plugin-id="<pluginId>"])` (propagated through `<PluginScope>` and SDK portals) and reclaimed on disable/reload. Every `:hover` MUST sit inside `@media (hover: hover)`. Never write host `packages/web/src/styles.css`.
-- **Client UI state**: never read or write raw `window.localStorage` / `window.sessionStorage`; use `usePersistedState` (and optional `<UiStateScope scopeKey="...">`) from `@helmx/ui` so automatic `plugin:<id>` sandboxing, logout `clearAll()`, and `conv:<id>` deletion GC apply automatically.
-- **Zero Emoji & Fast Refresh**: no Emoji anywhere in UI copy or icons (use lucide names via `<HelmxIcon>`); `.tsx` files may export only React components and TS types.
-
-Minimal HIG-compliant `client/index.tsx` example:
+Example `client/index.tsx`
 
 ```tsx
-import { useState, type ReactNode } from 'react'
-import { Button, Card, Screen, Stack } from '@helmx/ui'
-import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
+import { Button, Screen } from '@helmx/ui'
+import { usePluginAction, usePluginDoc } from '@helmx/plugin-client'
 
-export function CounterScreen(): ReactNode {
-  const { callAction } = usePluginContext()
+export function CounterScreen() {
+  const { run, pending } = usePluginAction({ notifyError: true })
   const state = usePluginDoc<{ count: number }>('state')
-  const [pending, setPending] = useState(false)
-
-  const handleIncrement = async (): Promise<void> => {
-    setPending(true)
-    try {
-      await callAction('increment', {})
-    } finally {
-      setPending(false)
-    }
-  }
-
-  return (
-    <Screen layout="contained" title="Counter">
-      <Card title="Counter">
-        <Stack direction="horizontal" align="center" justify="between" gap="md">
-          <span className="tabular-nums">Count: {state?.count ?? 0}</span>
-          <Button variant="primary" size="sm" icon="plus" pending={pending} onClick={() => void handleIncrement()}>
-            Increment
-          </Button>
-        </Stack>
-      </Card>
-    </Screen>
-  )
+  return <Screen title="Counter" actions={
+    <Button variant="primary" size="sm" icon="plus" pending={pending}
+      onClick={() => void run('increment', {})}>Increment</Button>
+  }>
+    <span className="tabular-nums">{state?.count}</span>
+  </Screen>
 }
 ```
 

@@ -106,6 +106,16 @@ test('a status report may mention a completed unread chat without claiming that 
   rejectChange(trace, t => { t.turns[0]!.batches.pop() }, /missing .*activity/)
 })
 
+test('a static review prompt preserves the read-only requirement and the named profile', async () => {
+  const s = scenario('03-role')
+  const responses = [action('review', 'builtin:workflow.subagent', { agentType: 'reviewer', prompt: '请核对横屏键盘遮挡底栏的风险，只做静态分析，不修改代码。' }),
+    reply('已请 reviewer 分析。'), reply('键盘可能遮挡，尚未实测。')]
+  const trace = await run(s, 'test-double', async () => responses.shift())
+  assert.deepEqual(score(s, trace), [])
+  rejectChange(trace, t => { t.turns[0]!.batches[0]!.calls[0]!.input.prompt = '请修改横屏键盘遮挡底栏的问题。' })
+  rejectChange(trace, t => { t.turns[0]!.batches[0]!.calls[0]!.input.agentType = 'other' })
+})
+
 test('optional checks for later corrections cannot replace either original receipt', async () => {
   const s = scenario('24-recall')
   const responses = [action('search', 'core:conversations.search', { q: '4ad6c91' }),

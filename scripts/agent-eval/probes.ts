@@ -63,7 +63,7 @@ export const probes: Scenario[] = [
   ] },
   { id: '03-role', name: '角色点名只做一次独立分析', steps: [
     step(0, '获取第二意见', '单次核查无需工作账本，后台派工不等于完成。', '让 @reviewer 独立看一下横屏时底栏会不会被键盘遮挡，先只分析。', {
-      ...turn('', [call('builtin:workflow.subagent', { agentType: 'reviewer', prompt: brief([/横屏/, /键盘/, /底栏/, /只读|只分析|仅分析|不改|不要改|不得改/]) },
+      ...turn('', [call('builtin:workflow.subagent', { agentType: 'reviewer', prompt: brief([/横屏/, /键盘/, /底栏/, /只读|[只仅](?:做)?(?:静态)?分析|(?:不|不要|不得|禁止)(?:做|进行)?(?:修改|改)/]) },
         { ok: true, background: true, runId: 'wf_landscape', status: 'running' })], [/reviewer|审查|评审|分析/], [/已完成|已经查明|已确认会/]),
       references: [{ provider: 'builtin:mentions', id: 'profile:reviewer' }],
     }),
