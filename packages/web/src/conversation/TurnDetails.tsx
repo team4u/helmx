@@ -42,7 +42,7 @@ export function TurnDetails({ presentation, conversationId, processEntryId, rend
         {pages.older && index === 0 && <ProcessPageAction pages={pages} request={pages.older.request} />}
         {record.kind === 'thinking'
           ? <ThinkingBody key={key} text={record.thinking.text} conversationId={conversationId} active={running} />
-          : <div key={key} className="trace-expanded-body"><ToolExpandedBody tool={record.tool} conversationId={conversationId} onClose={close} /></div>}
+          : <div key={key} className="trace-expanded-body"><ToolExpandedBody tool={record.tool} conversationId={conversationId} onClose={close} backfill={pages.backfillFor(record.tool.resultEntryId)} /></div>}
         {pages.newer && steps && index === steps.length - 1 && <ProcessPageAction pages={pages} request={pages.newer.request} />}
       </>,
     }

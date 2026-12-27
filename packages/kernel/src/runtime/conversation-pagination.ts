@@ -173,4 +173,4 @@ export async function pageNewerEntries(
   }
 }
 
-export type DetailCursor = { after: number; order: 'ascending' | 'descending' }
+export type DetailCursor = { after: number; order: 'ascending' | 'descending'; withinTurn?: true }

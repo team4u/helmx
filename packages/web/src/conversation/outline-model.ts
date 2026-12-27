@@ -358,7 +358,7 @@ export function indexOutlineTurns(
     const anchor = timelineAnchorId(item)
     const ids = timelineEntryIds(item)
     const group = ids.length ? byId.get(ids[0]!)?.readingTurnId : undefined
-    if ((item.kind === 'divider' && (item.divider === 'reset' || !group)) || (group !== undefined && String(group) !== root?.entryId)) root = undefined
+    if ((item.kind === 'divider' && !group) || (group !== undefined && String(group) !== root?.entryId)) root = undefined
     const input = item.kind === 'plugin-card' && group === item.entryId && group !== undefined && item.entry.kind === 'helmx.input'
       ? parseHelmxInputData(item.entry.data) : undefined
     const question = item.kind === 'plugin-card' && input ? inputItem(item.entry, input, undefined) : item

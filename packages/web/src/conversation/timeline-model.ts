@@ -58,6 +58,7 @@ export interface TurnFailureSegment {
 /** Shared by the text fragments of exactly one model message, independent of the turn's lifecycle. */
 export interface AssistantResponse {
   readonly state: 'streaming' | 'settled' | 'tool' | 'failed'
+  readonly truncated?: boolean
   readonly stopReason?: string
   readonly taskId?: number
 }

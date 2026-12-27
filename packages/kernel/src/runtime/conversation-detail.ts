@@ -93,6 +93,7 @@ export class ConversationDetailService {
     const conversation = await requireSdkConversation(this.host.harness, id)
     const anchorId = options?.aroundEntryId
     const sdkCursor = options?.cursor !== undefined ? this.decodeDetailCursor(id, options.cursor) : undefined
+    if (sdkCursor?.withinTurn && view !== 'dialogue') throw new HelmxError('validation_error', 'Expected a dialogue cursor', 400)
     if (view === 'dialogue' || view === 'outline' || view === 'process') {
       const tools = new ReadingTools(this.host.listUi())
       const detail = await this.readingCache.read(id, tools, async index => {
@@ -225,11 +226,11 @@ export class ConversationDetailService {
     if (!isPlainObject(decoded) || decoded['conversationId'] !== conversationId || !isPlainObject(decoded['cursor'])) {
       throw new HelmxError('validation_error', `cursor does not belong to conversation ${conversationId} or has invalid structure`, 400)
     }
-    const { after, order } = decoded['cursor']
-    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 1 || (order !== 'descending' && order !== 'ascending')) {
+    const { after, order, withinTurn } = decoded['cursor']
+    if ((withinTurn !== undefined && withinTurn !== true) || typeof after !== 'number' || !Number.isSafeInteger(after) || after < 1 || (order !== 'descending' && order !== 'ascending')) {
       throw new HelmxError('validation_error', 'cursor does not contain a valid timeline position', 400)
     }
-    return { after, order }
+    return withinTurn ? { after, order, withinTurn } : { after, order }
   }
 
   async rebuildFts(listConversationIds: () => Array<{ id: number; title: string }>): Promise<void> {

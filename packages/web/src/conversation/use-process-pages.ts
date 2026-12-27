@@ -1,3 +1,4 @@
+import type { ConversationEntry } from '@helmx/protocol/browser'
 import { useEffect, useMemo, useState } from 'react'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -66,6 +67,14 @@ export function useProcessPages(conversationId: number, records: readonly Proces
   const view = useMemo(() => projectProcess(records, ranges, pages, expanded), [records, ranges, pages, expanded])
   return {
     ...view, open, request, error, target, hasRanges: ranges.length > 0,
+    // A fetched full receipt belongs to its page. Closing the process releases both together.
+    backfillFor: (entryId?: number) => !pages.some(page => page.entries.some(e => e.id === entryId)) ? undefined
+      : (id: number, entry: ConversationEntry) => setReader(current => {
+        if (current.conversationId !== id || !current.open) return current
+        return { ...current, pages: current.pages.map(page => ({ ...page,
+          entries: page.entries.map(e => e.id === entry.id ? entry : e),
+        })) }
+      }),
     toggle: () => reset(!open),
     load: (next: ProcessRequest) => setReader(current => current.request && !current.error ? current : {
       ...current, error: undefined, request: { ...next }, target: next.direction ? undefined : next.aroundEntryId,

@@ -266,6 +266,8 @@ describe('real PluginHost integration', () => {
     assert.equal(kernel.__faux.state.callCount, callsBefore + 1)
     assert.equal(settled.length, 3)
     assert.equal(settled[2]?.outcome, 'completed')
+    const outline = await kernel.conversations.getConversationDetail(cid, { view: 'outline', q: 'executed on secondModel' })
+    assert.deepEqual(outline.outline?.map(row => [row.question, row.answerEntryId]), [['plan and switch to second model', expectedLastId2]])
     const tail = (await kernel.conversations.getConversationDetail(cid, { limit: 50 })).entries.at(-1)!
     assert.equal(tail.kind, 'pi.reset')
     assert.equal((tail.model?.[0] as { content?: unknown })?.content, 'terminal handoff note')

@@ -166,7 +166,9 @@ HTTP `GET /api/conversations/:id`、`core:conversations.get` 和 CLI `helmx conv
 | `?view=outline&turns=30&q=部署` | 默认 30 组，最多 50 组。`entries` 为空，`outline` 按组给出 `entryId`、`question`、`origin`、从 1 开始的 `turnIndex`、`hasChildren`，以及可用的 `createdAt`、最近正式回答的 `answerEntryId` 和首句 `answer`。可选 `q` 按不区分大小写的字面文本搜索问题、回复和过程说明，命中条目为 `matchEntryId`。用 `view=dialogue&turns=1&aroundEntryId=…` 展开整组。 |
 | `?view=process&fromEntryId=42&throughEntryId=98&limit=50` | 两端都是可见条目 ID，范围含两端。返回该区间的 `full` 展示记录。默认 50 条，单个调用批次可跨过目标条数以保留调用和结果，最多 500 条。`aroundEntryId` 必须落在区间内。需要未截断内容时使用 `conversations.entry`。 |
 
-读取通过 SDK 的分叉历史与输入提交关系归组。同一执行接纳的插话共享回答，压缩和后台汇报保留在组内。重置分隔上下文，覆盖重发隐藏旧条目。时间线从尾部按需建立有界内存索引，大纲首次读取补齐全局序号。索引保留位置、计数和展示标记，正文按需读取并在摘要裁剪前脱敏。单页上限 2 MiB，问答优先按完整组分页，单组超限会收到 `413 conversation_detail_too_large`。
+读取通过 SDK 的分叉历史与输入提交关系归组。同一执行接纳的插话共享回答，压缩和后台汇报保留在组内。重置分隔上下文，覆盖重发隐藏旧条目。时间线从尾部按需建立索引，大纲首次读取补齐全局序号。索引保留位置、计数和展示标记，正文按需读取并在摘要裁剪前脱敏。服务端按最近使用顺序回收索引，保留最近一次读取的会话索引，即使该会话单独超过缓存预算。大纲搜索分批读取原文，定期让出事件循环。
+
+单页上限为 2 MiB。问答优先按完整组分页。单组过大时先改用可展开的消息预览，原文通过 `conversations.entry` 读取。如果预览和卡片仍超过上限，游标会在组内继续分页，`readingTurnId` 保持不变。实时插话被接纳时记录当前执行的首条目 `steeredInto`，即使执行最终失败或中止也能恢复所属问答。
 
 ---
 

@@ -84,6 +84,7 @@ export class SegmentWriter {
     const response: AssistantResponse = {
       state: history?.failed ? 'failed' : callsTool ? 'tool' : history ? 'settled' : 'streaming',
       stopReason, taskId,
+      ...(content.some(block => isJsonObject(block) && block.type === 'text' && block.truncated === true) ? { truncated: true } : {}),
     }
     const overlap = !history ? overlaps(this.last, response) : undefined
     const frameText = overlap && (contentTextOf(content) || live?.text)

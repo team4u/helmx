@@ -1,12 +1,15 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
+import { isJsonObject, type ConversationSummary } from '@helmx/protocol/browser'
 import {
-  HelmxIcon, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
+  Button, HelmxIcon, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
   useModelDisplay, type OpenTimelineDetail,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { turnMetadata } from './timeline-message-meta.js'
-import { useConversationTreeWorkspaces } from '../lib/store-context.js'
+import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
+import { contentTextOf } from './timeline-entries.js'
+import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
@@ -72,7 +75,24 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const [regenerating, setRegenerating] = useState(false)
   const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
 
-  const { process: records, answer, copyText, lastText, busy, processState } = presentation
+  const { process: records, answer, lastText, busy, processState } = presentation
+  const { pushNotice } = useStoreActions()
+  const [expanded, setExpanded] = useState<ReadonlyMap<number, string>>()
+  const [loading, setLoading] = useState<number>()
+  const loadText = async (entryId: number) => {
+    setLoading(entryId)
+    try {
+      const entry = await conversationsApi.getEntry(conversation.id, entryId)
+      const text = entry.model?.filter(isJsonObject).map(message => contentTextOf(message.content)).join('\n')
+      if (!text || entry.kind !== 'pi.assistant' || entry.id !== entryId) throw new Error(`Invalid answer #${entryId}`)
+      setExpanded(previous => new Map(previous).set(entryId, text))
+    } catch (error) {
+      pushNotice({ type: 'notification', level: 'error', title: t('conv.human.loadFullMessageFailed'), body: errorText(error) })
+    } finally { setLoading(undefined) }
+  }
+  const textOf = (block: Extract<TurnBlock, { kind: 'text' }>) =>
+    block.entryId && block.response.truncated ? expanded?.get(block.entryId) ?? block.text : block.text
+  const copyText = expanded ? answer.filter(block => block.kind === 'text').map(textOf).join('\n\n') : presentation.copyText
   const isBlocked = processState === 'blocked'
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const displayModel = useModelDisplay()
@@ -82,9 +102,15 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const showModelTag = !busy && !!modelShort && modelTagVisible
   const menu = useMessageMenu(showHoverBar, turn.entryIds.at(-1) || undefined, onForkFromHere)
 
-  const renderText = (block: Extract<TurnBlock, { kind: 'text' }>, answerKey?: string) => (
-    <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={block.response.state === 'streaming' && block === lastText} interrupted={block.response.state === 'failed' && block === lastText} />
-  )
+  const renderText = (block: Extract<TurnBlock, { kind: 'text' }>, answerKey?: string) => {
+    const { entryId } = block
+    return <Fragment key={block.key}>
+      <MarkdownView answerBlock={answerKey} text={textOf(block)} conversationId={conversation.id} streaming={block.response.state === 'streaming' && block === lastText} interrupted={block.response.state === 'failed' && block === lastText} />
+      {entryId && block.response.truncated && !expanded?.has(entryId) && <Button size="xs" variant="inline" pending={loading === entryId} onClick={() => void loadText(entryId)}>
+        {t('conv.human.expandLongMessage')}
+      </Button>}
+    </Fragment>
+  }
   const renderBlock = (block: TurnBlock, openDetail: OpenTimelineDetail, answerKey?: string): ReactNode => {
     if (block.kind === 'text') return renderText(block, answerKey)
     if (block.kind === 'failure') {

@@ -57,6 +57,18 @@ test('稀疏过程与常显卡片、文件和回答同轮，锚点包含区间�
   assert.throws(() => assemble([summary(3, 2)]), /Invalid process/)
 })
 
+test('正文超限时可直接展开完整回答，原始记录中的思考仍留在过程里', async () => {
+  const { turn } = assemble([assistantEntry(5, [{ type: 'text', text: 'Preview…', truncated: true }])])
+  vi.spyOn(conversationsApi, 'getEntry').mockResolvedValue(assistantEntry(5, [
+    { type: 'thinking', thinking: 'internal note' }, { type: 'text', text: 'Complete answer.' },
+  ]))
+  await withStoreRoot(makeTestStore(), render(undefined, turn), async ({ host }) => {
+    await actClick(button(host, 'Show full message'))
+    assert.match(host.textContent ?? '', /Complete answer/)
+    assert.doesNotMatch(host.textContent ?? '', /Preview|internal note|Show full message/)
+  })
+})
+
 test('同一记录内的思考、变更摘要、卡片和正式回答只展示一次', async () => {
   const raw = [assistantEntry(2, [toolCall('file', 'write', { path: '/repo/demo.md' }), toolCall('c', 'chart', {})]),
     toolRes(3, 'file', 'write'), toolRes(4, 'c', 'chart'),
@@ -75,6 +87,31 @@ test('同一记录内的思考、变更摘要、卡片和正式回答只展示�
     assert.equal(body.querySelectorAll('[data-activity="thinking"]').length, 1)
     assert.ok(!body.textContent?.includes('Done.'))
     assert.equal(host.querySelectorAll('[data-answer-block="tool:c"]').length, 1)
+  })
+})
+
+test('在过程页展开完整输出只回填当前页，收起后释放全文', async () => {
+  const full = toolRes(100, 'call', 'bash', { text: 'the complete output' })
+  const preview = { ...full, model: [{ ...full.model![0] as object, content: 'preview', truncated: true, totalChars: 1000 }] }
+  vi.spyOn(conversationsApi, 'getDetail').mockResolvedValue(page([
+    assistantEntry(99, [toolCall('call', 'bash', { command: 'echo' })]), preview,
+  ]))
+  vi.spyOn(conversationsApi, 'getEntry').mockResolvedValue(full)
+  const store = makeTestStore()
+  await withStoreRoot(store, render(), async ({ host }) => {
+    await actClick(toggle(host))
+    const open = () => actClick(host.querySelector('[data-activity="tool"] button'))
+    await open()
+    const detail = () => document.querySelector('.helmx-timeline-detail')!
+    await actClick(button(detail(), 'Expand full text'))
+    assert.match(detail().textContent ?? '', /the complete output/)
+    await actClick(detail().querySelector('[aria-label="Close"]'))
+    await actClick(toggle(host))
+    await actClick(toggle(host))
+    await open()
+    assert.doesNotMatch(detail().textContent ?? '', /the complete output/)
+    assert.ok(button(detail(), 'Expand full text'))
+    assert.ok(!store.getConversationDetail(45))
   })
 })
 

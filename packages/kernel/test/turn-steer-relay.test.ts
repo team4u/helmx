@@ -219,6 +219,38 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     assert.deepEqual(await turn1Ctx!.consumeQueuedSteers!(), [])
   })
 
+  it('keeps large consumed steers with the original input after a model error', async t => {
+    const started = deferred<void>(), ready = deferred<void>()
+    const { kernel, dir } = await openSteerDriver(t, {
+      pluginId: 'test:failed-steer', providerId: 'failed-steer',
+      async onTurn({ model, stream, turnCtx }) {
+        started.resolve()
+        await ready.promise
+        await turnCtx.consumeQueuedSteers!()
+        const error = { ...steerReply(model.provider, model.id, '', 'error'), errorMessage: 'failed after steer' }
+        stream.push({ type: 'error', reason: 'error', error })
+        stream.end(error)
+      },
+    })
+    const { id } = await kernel.conversations.createConversation({ title: 'failed steer', model: 'failed-steer/m1', cwd: dir })
+    const body = 'x'.repeat(720_000)
+    await kernel.conversations.submitInput(id, 'original ' + body)
+    await started.promise
+    await kernel.conversations.submitInput(id, 'first ' + body, { whenBusy: 'steer' })
+    await kernel.conversations.submitInput(id, 'second ' + body, { whenBusy: 'steer' })
+    ready.resolve()
+    await kernel.conversations.waitForIdle(id)
+    const outline = await kernel.conversations.getConversationDetail(id, { view: 'outline' })
+    assert.equal(outline.outline?.length, 1)
+    const page = await kernel.conversations.getConversationDetail(id, { view: 'dialogue', turns: 1 })
+    const inputs = page.entries.filter(e => e.kind === 'helmx.input')
+    assert.equal(inputs.length, 3)
+    assert.ok(inputs.every(e => e.readingTurnId === inputs[0]!.id && (e.data as { truncated?: boolean }).truncated))
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 2 * 1024 * 1024)
+    const original = await kernel.conversations.getConversationEntry(id, inputs[1]!.id)
+    assert.equal((original.data as { text: string }).text.length, body.length + 6)
+  })
+
   it('supports selective submissionIds filtering, skips withdrawn steers cleanly, and preserves multimodal content', async (t) => {
     const turnStarted = deferred<void>()
     const readyToConsume = deferred<void>()

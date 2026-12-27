@@ -262,7 +262,7 @@ export class ConversationTracker {
     const first = live.run.first !== undefined ? Number(live.run.first) : undefined
     mirror.runTaskId = live.run.taskId
     mirror.consumedInputs = new Set<string>()
-    if (first !== undefined) mirror.runFirstEntry = mirror.readingTurnId = first
+    if (first !== undefined) { mirror.runFirstEntry = first; mirror.readingTurnId = first }
     const loaded = await loadRunInputEntriesFromSdk(this.o.harness, id, live.run.inputs)
     if (this.mirrors.get(id)?.observeGeneration !== generation) return
     if (loaded.hasContinueSubmission && first !== undefined) {
@@ -390,7 +390,7 @@ export class ConversationTracker {
       if (!Number.isFinite(numeric) || numeric <= watermark) continue
       const entry = toConversationEntry(raw)
       if (mirror) {
-        if (endsAssistantHistory(raw)) mirror.readingTurnId = undefined
+        if (entry.kind === 'helmx.rewind' || (entry.kind === 'pi.reset' && !first)) mirror.readingTurnId = undefined
         if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
           // A steer joins the SDK run already in progress. A queued follow-up starts a new one.
           if (!mirror.readingTurnId || (!isBackgroundInput(entry.data) && (!first || numeric === first))) {

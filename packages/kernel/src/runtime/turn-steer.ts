@@ -105,15 +105,14 @@ export async function consumeQueuedTurnSteers(options: ConsumeQueuedTurnSteersOp
         ts,
       )
       const message = { role: 'user' as const, content: contentCopy, timestamp: ts }
-      const entry = item.entry === undefined
+      // An unanswered submission has no answer ID. Record the SDK owner while it is still known.
+      const draft = item.entry as InputEntry | undefined
+      const data = draft?.kind === 'helmx.input' && live.run.first && isPlainObject(draft.data)
+        ? { ...draft.data, steeredInto: live.run.first } : draft?.data
+      const entry = draft === undefined
         ? await tx.appendEntry(UserEntry, convId, { model: [message] })
-        : await tx.appendEntry(convId, {
-            ...(copyJson(
-              (item.entry as InputEntry).data === undefined ? { kind: (item.entry as InputEntry).kind } : { kind: (item.entry as InputEntry).kind, data: (item.entry as InputEntry).data },
-              { omitUndefinedProperties: true },
-            ) as { kind: string; data?: ReturnType<typeof copyJson> }),
-            model: [message],
-          })
+        : await tx.appendEntry(convId, { kind: draft.kind, model: [message],
+            ...(data !== undefined ? { data: copyJson(data, { omitUndefinedProperties: true }) } : {}) })
       tx.placeSubmission(item.id, entry.id)
       live.run.inputs.push(item.id)
       live.run.first ??= entry.id

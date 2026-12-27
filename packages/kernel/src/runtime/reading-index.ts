@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryRecord, Storage, SubmissionId } from '@earendil-works/pi-durable'
 import { createKeyedMutex } from '@helmx/env-io'
@@ -24,6 +25,7 @@ export interface ReadingRow {
   quiet?: boolean
   toolRound?: boolean
   answer?: number
+  steeredInto?: number
   pending?: SubmissionId
   reply?: boolean
   failure?: boolean
@@ -50,6 +52,7 @@ async function describe(raw: EntryRecord, storage: Submissions, tools: ReadingTo
       const sub = await storage.submissionByRequest(raw.conversationId, data.id, BACKGROUND_CONTEXT)
       if (sub?.type === 'input' && sub.entry === raw.id) {
         row.answer = sub.answer
+        if (typeof data.steeredInto === 'number' && data.steeredInto < raw.id) row.steeredInto = data.steeredInto
         if (sub.status === 'placed') row.pending = sub.id
       }
     }
@@ -88,14 +91,19 @@ async function describe(raw: EntryRecord, storage: Submissions, tools: ReadingTo
 }
 
 function sameExecution(a: ReadingRow, b: ReadingRow) {
-  return (a.answer !== undefined && a.answer === b.answer) || (a.pending !== undefined && b.pending !== undefined)
+  return (a.answer !== undefined && a.answer === b.answer) || (a.pending !== undefined && b.pending !== undefined) ||
+    (a.steeredInto ?? a.id) === (b.steeredInto ?? b.id)
 }
 
 function group(rows: ReadingRow[], turns: ReadingTurn[], start: number) {
   let boundary = start
   for (let i = start; i < rows.length; i++) {
     const row = rows[i]!
-    if (row.kind === 'pi.reset') boundary = i
+    if (row.kind === 'pi.reset') {
+      const head = turns.at(-1)?.head
+      // Tool handoffs reset model context inside a run. A later answer still belongs to its input.
+      if (head === undefined || (rows[head]!.answer ?? 0) < row.id) boundary = i
+    }
     if (!row.origin || row.quiet) continue
     const previous = turns.at(-1)
     const head = previous && rows[previous.head]!
@@ -148,7 +156,9 @@ export class ReadingIndex {
     const tail = this.tail
     if (tail === undefined) return
     const additions: ReadingRow[] = []
+    let batches = 0
     for await (const entries of historyPages(cursor => scanSdkEntriesSince(conversation, tail + 1, SCAN_BATCH, cursor))) {
+      if (++batches % 8 === 0) await setImmediate()
       for (const raw of entries) {
         if (raw.kind === 'helmx.rewind') {
           // An overwrite can invalidate an arbitrary prefix of the cached window.
@@ -192,7 +202,9 @@ export class ReadingIndex {
     if (needed <= 0) return
     const earlier: ReadingRow[] = []
     let previous: ReadingRow | undefined
+    let batches = 0
     while (!this.complete && needed > 0) {
+      if (++batches % 8 === 0) await setImmediate()
       const page = await conversation.entries({ order: 'descending', ...(this.before ? { maxEntryId: asEntryId(this.before - 1) } : {}) }, SCAN_BATCH, undefined, BACKGROUND_CONTEXT)
       for (const raw of page.items) {
         this.before = raw.id
@@ -229,7 +241,8 @@ export class ReadingCache {
       let size = 0
       for (const [key, item] of [...this.indexes].reverse()) {
         size += item.rows.length + CACHE_CONVERSATION_WEIGHT
-        if (size > CACHE_ROW_LIMIT) this.indexes.delete(key)
+        // The active conversation is the minimum working set, even for a very long history.
+        if (key !== id && size > CACHE_ROW_LIMIT) this.indexes.delete(key)
       }
       return result
     })

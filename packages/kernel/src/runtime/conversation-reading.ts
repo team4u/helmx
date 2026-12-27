@@ -1,4 +1,6 @@
-import type { Conversation } from '@earendil-works/pi-durable'
+import { setImmediate } from 'node:timers/promises'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import type { Conversation, EntryRecord } from '@earendil-works/pi-durable'
 import {
   HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, isPlainObject, omitUndefined, redactJsonValue,
   type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
@@ -6,8 +8,8 @@ import {
 } from '@helmx/protocol'
 import type { DetailCursor } from './conversation-pagination.js'
 import { textContentOf, toConversationEntry } from './entries.js'
-import { projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
-import { readSdkEntryPage } from './sdk-ids.js'
+import { MAX_PUBLIC_ENTRY_BYTES, projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
+import { asEntryId, readSdkEntryPage } from './sdk-ids.js'
 import { retainTools } from './reading-tools.js'
 import type { ReadingIndex, ReadingRow, ReadingTurn } from './reading-index.js'
 
@@ -24,11 +26,22 @@ function excerpt(text: string, sentence = false) {
   return first.length <= 200 ? first : first.slice(0, 199) + '…'
 }
 
-async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: number, load: Load, query?: string): Promise<ConversationOutlineItem | undefined> {
+async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: number, load: Load, query?: string, backwards = false): Promise<ConversationOutlineItem | undefined> {
   const rows = index.rows
   const head = rows[turn.head]!
   if (!head.origin || head.quiet) return
   let reply: ReadingRow | undefined, matchEntryId: number | undefined
+  if (query) {
+    for (let n = 0; n < turn.end - turn.start; n++) {
+      const row = rows[backwards ? turn.end - n - 1 : turn.start + n]!
+      if (row.quiet || !(row.origin || row.text)) continue
+      if (textOf(await load(row.id)).toLowerCase().includes(query)) {
+        matchEntryId = row.id
+        if (!backwards || row.origin) break
+      }
+    }
+    if (!matchEntryId) return
+  }
   let hasChildren = false
   for (let i = turn.start; i < turn.end; i++) {
     const row = rows[i]!
@@ -38,9 +51,7 @@ async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: numb
       reply = row
     } else if (i !== turn.head && row.kind !== 'helmx.rewind') hasChildren = true
     if (row.heading || row.thoughts) hasChildren = true
-    if (query && !matchEntryId && (row.origin || row.text) && textOf(await load(row.id)).toLowerCase().includes(query)) matchEntryId = row.id
   }
-  if (query && !matchEntryId) return
   const input = await load(head.id)
   const data = isPlainObject(input.data) ? input.data : undefined
   const labels = [data?.references, data?.attachments].flatMap(items => Array.isArray(items)
@@ -66,7 +77,7 @@ function body(entry: ConversationEntry): ConversationEntry {
   return stripEntrySignatures({ ...entry, model })
 }
 
-async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, maxBytes: number) {
+async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, maxBytes: number, seek?: number) {
   const entries: ConversationEntry[] = []
   const { rows } = index
   const readingTurnId = rows[turn.head]!.id
@@ -74,6 +85,7 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
   let kept = new Map<number, ConversationEntry>()
   let size = 0
   let quietTools = false
+  let start = turn.start, end = turn.end
   for (let i = turn.start; i < turn.end; i++) {
     const row = rows[i]!
     if (row.quiet || (quietTools && row.kind === 'pi.tool-result')) {
@@ -93,7 +105,18 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
     const receipt = kept.get(row.id)
     const assistant = row.kind === 'pi.assistant'
     const showBody = assistant ? row.reply || row.failure : row.kind !== 'pi.tool-result'
-    const entry = receipt ?? (showBody ? body(await load(row.id)) : undefined)
+    let entry = receipt ?? (showBody ? body(await load(row.id)) : undefined)
+    // Large steers keep their IDs and use the same expandable preview as the live feed.
+    if (seek !== undefined && entry && !receipt) entry = projectPublicEntry(entry, row.origin ? 'compact' : 'full')
+    // A turn can have more *visible* records than a page can carry, even after previewing
+    // large messages. Keep one slice at a time, without cutting ordinary process runs.
+    if (seek !== undefined && (entry || !process) && size > maxBytes - 2 * MAX_PUBLIC_ENTRY_BYTES - 1024) {
+      if (seek < i) { end = i; break }
+      start = i
+      process = undefined
+      entries.length = 0
+      size = 0
+    }
     const hidden = !entry || row.thoughts || (row.tools ?? 0) > visibleTools || (row.toolRound && row.text)
     if (hidden || (receipt && process)) {
       if (!process) {
@@ -117,7 +140,7 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
     }
     if (size > maxBytes) break
   }
-  return { entries, size }
+  return { entries, size, start, end }
 }
 
 /** Keep a call and its contiguous receipt batch together when the hard wire caps permit it. */
@@ -169,6 +192,7 @@ async function processPage(index: ReadingIndex, options: ConversationDetailOptio
   }
   if (anchor !== undefined) {
     while (left > from && rows[left]!.kind === 'pi.tool-result' && anchor - left < MAX_CONVERSATION_DETAIL_LIMIT - 1) left--
+    if (rows[left]!.kind === 'pi.tool-result') left = anchor
     right = left
     await append(true, Math.ceil(limit / 2))
     await append(false, limit)
@@ -181,8 +205,20 @@ export async function readConversationPage(
   index: ReadingIndex, conversation: Conversation, summary: ConversationSummary, options: ConversationDetailOptions,
   cursor: DetailCursor | undefined, encode: (cursor: DetailCursor) => string, redact: (text: string) => string, maxBytes: number,
 ): Promise<ConversationDetail> {
+  // Search can visit every turn. Keep just one batch of candidate records and yield to live traffic.
+  const batch = new Map<number, EntryRecord>()
+  let batches = 0
   const load: Load = async id => {
-    const raw = (await readSdkEntryPage(conversation, id)).items[0]
+    if (options.q && !batch.has(id)) {
+      if (++batches % 8 === 0) await setImmediate()
+      batch.clear()
+      const ascending = cursor?.order === 'ascending'
+      const page = await conversation.entries(ascending
+        ? { minEntryId: asEntryId(id), order: 'ascending' }
+        : { maxEntryId: asEntryId(id), order: 'descending' }, 48, undefined, BACKGROUND_CONTEXT)
+      for (const item of page.items) batch.set(item.id, item)
+    }
+    const raw = options.q ? batch.get(id) : (await readSdkEntryPage(conversation, id)).items[0]
     if (raw?.id !== id) throw new HelmxError('not_found', `Entry ${id} is not visible`, 404)
     return redactJsonValue(toConversationEntry(raw), redact) as ConversationEntry
   }
@@ -212,12 +248,23 @@ export async function readConversationPage(
   let left = anchor ?? (cursor?.order === 'ascending' ? pivot! + 1 : pivot ?? turns.length)
   let right = left
   const count = () => outline?.length ?? chunks.length
+  const fragment = async (at: number, seek: number) => {
+    const turn = turns[at]!
+    const slice = await dialogueTurn(index, turn, load, budget, seek)
+    const part = page(slice.entries, at ? headId(at) : undefined, at + 1 < turns.length ? headId(at) : undefined)
+    if (slice.start > turn.start) part.nextCursor = encode({ after: rows[slice.start - 1]!.id, order: 'descending', withinTurn: true })
+    if (slice.end < turn.end) part.newerCursor = encode({ after: rows[slice.end]!.id, order: 'ascending', withinTurn: true })
+    return part
+  }
+  if (cursor?.withinTurn) return fragment(pivot!, index.position(cursor.after))
+  let oversized: ConversationDetail | undefined
   const append = async (forward: boolean, target: number) => {
+    if (oversized) return
     while (forward ? right < turns.length : left > 0) {
       const at = forward ? right : left - 1
       const turn = turns[at]!
       if (outline) {
-        const item = await outlineItem(index, turn, at + 1, load, query)
+        const item = await outlineItem(index, turn, at + 1, load, query, cursor?.order !== 'ascending')
         if (item) {
           if (count() >= target) break
           const size = Buffer.byteLength(JSON.stringify(item)) + 1
@@ -232,7 +279,8 @@ export async function readConversationPage(
         if (count() >= target) break
         const chunk = await dialogueTurn(index, turn, load, budget)
         if (chunk.size > budget) {
-          if (!count()) throw tooLarge()
+          if (!count()) oversized = await fragment(at, options.aroundEntryId !== undefined
+            ? index.position(options.aroundEntryId) : forward ? turn.start : turn.end - 1)
           break
         }
         budget -= chunk.size
@@ -246,5 +294,5 @@ export async function readConversationPage(
     await append(false, limit)
     await append(true, limit)
   } else await append(cursor?.order === 'ascending', limit)
-  return page(chunks.flat(), left > 0 ? headId(left) : undefined, right < turns.length ? headId(right - 1) : undefined, outline)
+  return oversized ?? page(chunks.flat(), left > 0 ? headId(left) : undefined, right < turns.length ? headId(right - 1) : undefined, outline)
 }

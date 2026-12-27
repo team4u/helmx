@@ -8,6 +8,8 @@ import type { Conversation } from '@earendil-works/pi-durable'
 import { HelmxError, MAX_CONVERSATION_DETAIL_TURNS, type ConversationSummary, type PluginUiContribution } from '@helmx/protocol'
 import { COMPACT_DETAIL_MAX_BYTES, FULL_DETAIL_MAX_BYTES, ConversationDetailService } from '../src/runtime/conversation-detail.js'
 import { classifyDescendingEntry, TURN_HARD_ENTRY_CAP, TURN_SOFT_ENTRY_BUDGET, TurnBoundaryTracker } from '../src/runtime/conversation-pagination.js'
+import { ReadingCache } from '../src/runtime/reading-index.js'
+import { ReadingTools } from '../src/runtime/reading-tools.js'
 import { assertRejectsCode, deferred, makeConversationSummary } from './helpers.js'
 
 type FauxEntry = { id: number; kind: string; model?: unknown[]; data?: unknown }
@@ -437,6 +439,55 @@ test('byte limits keep the requested process anchor and stop dialogue at complet
     cursor = page.nextCursor
   } while (cursor)
   assert.deepEqual(seen, history.slice(3, -1).map(row => row.id))
+})
+
+test('an oversized visible turn has bidirectional cursors and never blocks older questions', async () => {
+  const history = [inputE(1, 'first'), asstE(2, 'earlier'), inputE(3, 'big'),
+    ...Array.from({ length: 50 }, (_, i) => asstE(4 + i, 'a'.repeat(50_000))), inputE(54, 'latest'), asstE(55, 'ok')]
+  const { service } = makeTurnService(history)
+  const read = (cursor?: string, aroundEntryId?: number) => service.getConversationDetail(15, { view: 'dialogue', turns: 1, cursor, aroundEntryId })
+  const tail = await read()
+  const last = await read(tail.nextCursor)
+  const first = await read(last.nextCursor)
+  assert.deepEqual([...first.entries, ...last.entries].map(row => row.id), history.slice(2, -2).map(row => row.id))
+  assert.equal((await read(first.nextCursor)).entries[0]?.id, 1)
+  assert.deepEqual((await read(first.newerCursor)).entries, last.entries)
+  assert.deepEqual((await read(last.newerCursor)).entries, tail.entries)
+  for (const id of [3, 53]) {
+    const around = await read(undefined, id)
+    assert.ok(around.entries.some(e => e.id === id) && Buffer.byteLength(JSON.stringify(around)) < FULL_DETAIL_MAX_BYTES)
+  }
+})
+
+test('a parallel batch larger than one page can be opened at its last receipt', async () => {
+  const { service } = makeTurnService([inputE(1, 'group'), toolRound(2)[0]!,
+    ...Array.from({ length: 500 }, (_, i) => ({ id: i + 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: 'ok' }] }))])
+  const range = { view: 'process', fromEntryId: 2, throughEntryId: 502 } as const
+  const anchored = await service.getConversationDetail(15, { ...range, aroundEntryId: 502 })
+  assert.equal(anchored.entries.at(-1)?.id, 502)
+  assert.ok(anchored.entries.length <= 500 && anchored.nextCursor)
+})
+
+test('the most recently read index survives its own weight and is evicted on the next conversation', async () => {
+  const cache = new ReadingCache(), tools = new ReadingTools([])
+  const original = await cache.read(1, tools, async index => {
+    index.rows = Array(128_000).fill({ id: 1, kind: 'pi.assistant' })
+    return index
+  })
+  assert.ok(await cache.read(1, tools, async index => index === original))
+  await cache.read(2, tools, async index => { index.rows.push({ id: 2, kind: 'helmx.input' }) })
+  assert.ok(await cache.read(1, tools, async index => index !== original))
+})
+
+test('outline search uses batches and yields while scanning long histories', async () => {
+  const { service, reads } = makeTurnService(Array.from({ length: 1500 }, (_, i) => [inputE(i * 2 + 1, 'question'), asstE(i * 2 + 2, 'reply')]).flat())
+  await service.getConversationDetail(15, { view: 'outline', turns: 1 })
+  const loaded = reads.loaded
+  let yielded = false
+  setImmediate(() => { yielded = true })
+  const search = await service.getConversationDetail(15, { view: 'outline', q: 'absent' })
+  assert.deepEqual(search.outline, [])
+  assert.ok(yielded && reads.loaded === loaded && reads.indexed <= 6000)
 })
 
 test('a concurrent rewind invalidates a page being materialized and the next read rebuilds visibility', async () => {

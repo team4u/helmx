@@ -40,7 +40,7 @@ import {
   writeBodyData,
   type AskUserToolOutcome,
 } from './tool-body-model.js'
-import { useToolResultFullText, type ToolResultFullTextState } from './use-tool-result-full-text.js'
+import { useToolResultFullText, type BackfillEntry, type ToolResultFullTextState } from './use-tool-result-full-text.js'
 import { resolveWorkspaceFileRef } from './workspace-file-url.js'
 
 export interface ToolBodyProps { tool: ToolTrace; conversationId: number; resultFetch: ToolResultFullTextState }
@@ -537,13 +537,14 @@ const TOOL_BODY_MAP: Record<string, (props: ToolBodyProps) => ReactNode> = {
   ask_user: AskUserToolBody,
 }
 
-export function ToolExpandedBody({ tool, conversationId, onClose }: {
+export function ToolExpandedBody({ tool, conversationId, onClose, backfill }: {
+  backfill?: BackfillEntry
   tool: ToolTrace
   conversationId: number
   onClose?: () => void
 }): ReactNode {
   const { t } = useWebLocale()
-  const resultFetch = useToolResultFullText(tool, conversationId)
+  const resultFetch = useToolResultFullText(tool, conversationId, backfill)
   const Body = Object.hasOwn(TOOL_BODY_MAP, tool.toolName) ? TOOL_BODY_MAP[tool.toolName]! : GenericToolBody
   const failed = isToolFailed(tool)
   const view = tool.toolView

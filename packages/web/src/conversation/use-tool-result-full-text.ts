@@ -1,3 +1,4 @@
+import type { ConversationEntry } from '@helmx/protocol/browser'
 import { useCallback, useRef, useState } from 'react'
 import { conversationsApi } from '../lib/api.js'
 import { useStoreActions } from '../lib/store-context.js'
@@ -6,8 +7,11 @@ import type { ToolTrace } from './timeline-model.js'
 export type ToolResultFullTextPhase = 'preview' | 'loading' | 'failed' | 'complete'
 export interface ToolResultFullTextState { phase: ToolResultFullTextPhase; error?: string; load: () => void }
 
-export function useToolResultFullText(tool: ToolTrace, conversationId: number): ToolResultFullTextState {
-  const { backfillConversationEntry } = useStoreActions()
+export type BackfillEntry = (conversationId: number, entry: ConversationEntry) => void
+
+export function useToolResultFullText(tool: ToolTrace, conversationId: number, backfill?: BackfillEntry): ToolResultFullTextState {
+  const actions = useStoreActions()
+  const backfillConversationEntry = backfill ?? actions.backfillConversationEntry
   const [phase, setPhase] = useState<ToolResultFullTextPhase>('preview')
   const [error, setError] = useState<string | undefined>(undefined)
   const inFlight = useRef(false)
