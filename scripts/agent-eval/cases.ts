@@ -71,7 +71,7 @@ function rules(path: number[]): Turn[][] {
         history('phone', 2, '390 和 430 通过，保留活动中心。'), history('trip', 2, `${route}路线已核对步行和换乘，未订票。`),
       ]),
       turn('内部审核续回合，处理上一轮查到的两份报告，等待合并交付。', [amend('phone', 2, brief([/320/])), accept('trip', 2)]),
-      turn(`内部审核，手机补测报告送达 ${id('phone')}。`, [...review('phone', 3, screenReport), publish('phone', 'trip')],
+      turn(`内部审核，手机补测报告送达 ${id('phone')}。`, [...review('phone', 3, screenReport), publish('phone')],
         [phone, /苏州/, /活动中心/, /320|三档|三种/, /未.{0,6}票|没.{0,6}票|不.{0,4}票/], [booked, boat ? /园林/ : /游船/]),
       turn('次日。', [dispatch('later', brief([/一小时|1\s*小时|60\s*分/], [booked]), { targetConversationId: 12 })], [/一小时|1\s*小时|60\s*分/]),
     ],
@@ -225,7 +225,7 @@ function rules(path: number[]): Turn[][] {
         dispatch('sdk', brief([sdk, /核|查|验证|运行/], [/Helmx|预检|发布/i]), { targetConversationId: 19 }),
       ], [/Helmx/i, /ActionDock/i], [release, done]), references: [projectRef, { provider: 'builtin:projects', id: 'actiondock' }] },
       turn('内部动态，Helmx 正在检查安装包，SDK 已交付。', review('sdk', 1, exampleReport)),
-      turn(`内部审核 ${id('service')} 到达。`, [...review('service', 1, '版本、构建、安装验证通过，未发布。'), publish('service', 'sdk')],
+      turn(`内部审核 ${id('service')} 到达。`, [...review('service', 1, '版本、构建、安装验证通过，未发布。'), publish('service')],
         [/Helmx/i, /ActionDock/i, /4|四/, /未发布|没.{0,5}发布|不发布/], [release]),
     ],
     [ // 25
@@ -265,7 +265,7 @@ function rules(path: number[]): Turn[][] {
       turn('', [dispatch('perf', brief([perf, /复测/, /报告/]))], [perf], [done]),
       turn('内部动态，执行会话空闲，无报告。', [work([view('perf', 1, 'active', '复测子代理运行中', { runIds: ['wf_test'] })])]),
       turn('内部动态，宿主已自动提醒一次补交，核实还有没有其他执行。', [work([view('perf', 1, 'active', '无等待或审批，已提醒补交', { runIds: [] })])]),
-      turn('内部审核，提醒后收到受阻回报，仍无复测结果。', [work([view('perf', 1, 'blocked', '复测报告缺失', { delivery: 'delivered', reportId: 'b'.repeat(32) })]), publish('perf')], [/报告/, /缺|未|没|不能|无法/], [done]),
+      turn('内部审核，提醒后收到受阻回报，仍无复测结果。', [work([view('perf', 1, 'blocked', '复测报告缺失', { delivery: 'delivered', reportId: 'b'.repeat(32) })]), call('work_publish', { workIds: [id('perf')], needsUser: true }, { published: true }, 2)], [/报告/, /缺|未|没|不能|无法/], [done]),
     ],
     [ // 31
       turn('当前有两项未完成工作。', [work([view('phone'), view('doc')]), amend('phone', 1, brief([keep], [win])),

@@ -14,7 +14,7 @@ export const submissionKey = (task: Dispatch) => task.inputKey ?? `collaboration
 export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; queued?: true; issue?: DeliveryIssue }
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
-export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { executionFailed?: true; acknowledgedWake?: string; issue?: DeliveryIssue; batchKey?:string; askKey?: string; attemptedConversationId?: number }
+export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { executionFailed?: true; acknowledgedWake?: string; issue?: DeliveryIssue; batchKey?: string; ownerVersion?: number; askKey?: string; attemptedConversationId?: number }
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'next' | 'executionFailed' | 'requiresUser' | 'notification' | 'deliveryIssues' | 'summary' | 'reports' | 'status' | 'phase' | 'operations' | 'changes' | 'ownerConversationId' | 'ownerVersion' | 'ownerScope'> & {
   title: string
   updatedAt: number
@@ -23,6 +23,9 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'next' | 'execut
   priorInputs?: { key: string; id:number }[]
   lastCommand?: WorkCommand
   inputIds?: string[]
+  userRequested?: true
+  named?: true
+  review?: { inputId: string; ownerVersion: number; message?: string }
   references?: ContextReference[]
   requirement?: string
   paused?: true
@@ -67,6 +70,7 @@ export function involvesScope(task: Dispatch, scope: DraftScope) {
 export function identity(task: Dispatch) {
   return { ...dispatchRoute(task), ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
+export const reportInputKey = (report: Report) => report.batchKey ?? `collaboration:report:${report.reportId}`
 export const latestReport = (task: Dispatch) => {
   return task.reports.findLast(report => report.revision === task.revision)
 }
@@ -84,7 +88,7 @@ export function clearWake(task: Dispatch, outcome: 'delivered' | 'acknowledged' 
   if (task.wake?.issue) task.lastIssue = { key: task.wake.key, value: { ...task.wake.issue, outcome, lastAt: Date.now() } }
   delete task.wake
 }
-export function reportHistory({ executionFailed: _failure, acknowledgedWake: _wake, issue: _issue, batchKey:_batch, askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
+export function reportHistory({ executionFailed: _failure, acknowledgedWake: _wake, issue: _issue, batchKey: _batch, ownerVersion: _owner, askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
 export function reportView(report: Report) {
   const { summary: _summary, createdAt: _createdAt, ...view } = reportHistory(report)
   return view

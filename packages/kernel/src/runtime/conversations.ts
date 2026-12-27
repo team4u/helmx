@@ -9,7 +9,7 @@ import type { ConversationView, EntryRecord, Harness, Observer } from '@earendil
 import {
   HelmxError, isHubActivityBusy, type ConversationEntry, type ConversationForkSource, type ConversationInput,
   type ConversationLive, type ConversationStatus, type ConversationSummary, type HubActivityCounts,
-  type QueuedTurnSteer, type TurnOutcome, type TurnSettledPayload,
+  type QuietReplyGuard, type QuietReplyInputs, type QueuedTurnSteer, type TurnOutcome, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { compactingOf } from './context-usage.js'
 import { ContextUsageRefresh } from './context-usage-refresh.js'
@@ -422,20 +422,29 @@ export class ConversationTracker {
     return mirror?.live?.run ? mirror.currentInputs() : []
   }
 
-  currentTurn(conversationId: number): { inputs: ConversationInput[]; publishTurnReply?: () => void } {
+  currentTurn(conversationId: number): { inputs: ConversationInput[]; publishTurnReply?: (guard?: QuietReplyGuard) => void } {
     const inputs = this.currentRunInputs(conversationId)
     const mirror = this.mirrors.get(conversationId)
     // The consumed set survives task handovers and is replaced for each logical run.
     const turn = mirror?.consumedInputs
     if (!mirror || !turn || !isQuietTurn(inputs)) return { inputs }
-    return { inputs, publishTurnReply: () => {
+    return { inputs, publishTurnReply: guard => {
       if (this.mirrors.get(conversationId) !== mirror || !mirror.live?.run || mirror.consumedInputs !== turn) {
         throw new HelmxError('turn_expired', `Turn already ended for conversation ${conversationId}`, 409)
       }
-      if (mirror.replyRequested) return
-      mirror.replyRequested = true
-      this.emitRunSummary(conversationId)
+      mirror.replyGuard = guard ?? (() => true)
     } }
+  }
+
+  // Keep live tools and generation private until the final answer has been selected.
+  resolveQuietReply(id: number, hasText: boolean, fallback: (inputs: QuietReplyInputs) => string | undefined): true | string | undefined {
+    const mirror = this.mirrors.get(id)
+    const inputs = this.currentRunInputs(id)
+    if (!mirror || !isQuietTurn(inputs)) return
+    const requests = inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) }))
+    const reply = (hasText && mirror.replyGuard?.(requests)) || fallback(requests)
+    mirror.replyRequested = Boolean(reply)
+    return reply
   }
 
   stageContinueInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
@@ -582,6 +591,7 @@ export class ConversationTracker {
     let completion: Promise<void> | void
     try {
       const quiet = outcome === 'completed' && !m.replyRequested && isQuietTurn(inputs)
+      m.replyGuard = undefined
       m.replyRequested = false
       m.lastSettlementQuiet = quiet
       flushLiveNow(this.liveHost, conversationId)
@@ -717,7 +727,7 @@ export class ConversationTracker {
     })
     // The active run, unlike the request's busy policy or paged history, includes promoted steers.
     const inputs = mirror?.live?.run?.inputs
-    if (quiet ?? (inputs ? !mirror.replyRequested && isQuietTurn(mirror.currentInputs()) : mirror?.lastSettlementQuiet)) summary.quiet = true
+    if (quiet ?? (inputs ? isQuietTurn(mirror.currentInputs()) : mirror?.lastSettlementQuiet)) summary.quiet = true
     if (doing !== undefined && inputs?.length === 1 && (mirror?.consumedInputs?.size ?? 0) <= 1) summary.runSubmissionId = inputs[0]
     const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }

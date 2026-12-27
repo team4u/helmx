@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { HelmxError, omitUndefined, pickDefinedFields, type ConversationSummary, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
+import { HelmxError, isJsonObject, omitUndefined, pickDefinedFields, type ConversationSummary, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { compactOneLine } from '../search-utils.js'
 import { hiddenMembership, matchesSourceScope, sameScope, scopeProvider } from './contracts.js'
@@ -83,6 +83,7 @@ function planDispatch(
     ...(independent && { independent: true }),
     ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId: source.id,
     createdAt: Date.now(), updatedAt: Date.now(), text: host.redact(input.text), state: 'preparing', revision: 1,
+    ...(input.title && { named: true }),
     title: host.redact(input.title?.trim() || compactOneLine(input.text, 80)!), ...provenance(context),
     ...(sourceScope && { sourceScope }), ...(targetScope && { targetScope }),
     ...parentLink(parent),
@@ -194,8 +195,10 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
     if (previous && (previous.state === 'closed' || !directory.exists(previous.targetConversationId))) {
       throw closed()
     }
+    let humanSource = context.authKind === 'user' && !context.callerPrincipal
     if (input.sourceEntryId !== undefined && !previous) {
-      await host.invokeAction('core:conversations', 'entry', { conversationId: source.id, entryId: input.sourceEntryId })
+      const entry = await host.invokeAction('core:conversations', 'entry', { conversationId: source.id, entryId: input.sourceEntryId })
+      if (isJsonObject(entry) && entry.kind === 'helmx.input' && isJsonObject(entry.data) && entry.data.origin === 'human') humanSource = true
     }
     assertCanDispatch(ctx, source.id)
     if (previous && (previous.state === 'pending' || await confirm(previous))) {
@@ -212,6 +215,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
     if (!previous) work.assertNewRequest(source.id, fingerprint, context)
     const plan = planDispatch(ctx, ledger, index, work, request)
     const { draft, existing, resolve } = plan
+    if (!draft.parentWorkId && (humanSource || draft.inputIds?.length)) draft.userRequested = true
     const peer = await resolve(existing)
     const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: await environmentOf(ctx, peer), reports: [] }
     // A tier resolves to a concrete model. Compare the host's snapshot on retries, never the tier name.

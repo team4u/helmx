@@ -468,3 +468,284 @@ test('静默审核只允许本回合实际收到且已验收的工作发布最�
   assert.equal(conversations.getConversation(source).unread,true)
   assert.equal(await conversations.getLastAssistantText(source),'已核验')
 })
+
+async function delegatedReview(t: TestContext) {
+  const env = await fixture(t)
+  const { conversations, source, call, faux } = env
+  faux.setResponses([
+    fauxToolMsg('collaboration_dispatch', { title: '核对构建设置', text: '内部说明，核对构建设置', requestId: 'build' }),
+    fauxAssistantMessage('收到'), fauxAssistantMessage('收到'),
+  ])
+  await conversations.submitInput(source, '请另开会话核对构建设置')
+  await conversations.waitForIdle(source)
+  const [task] = (await call<DispatchList>('dispatches', {}, source)).dispatches
+  assert.ok(task)
+  const { dispatchId, targetConversationId: target } = task
+  await conversations.waitForIdle(target)
+  await conversations.updateConversation(source, { unread: false })
+  const last = (await conversations.getConversationDetail(source)).entries.at(-1)!.id
+  const replies = async () => (await conversations.getConversationDetail(source, { view: 'dialogue' })).entries
+    .filter(e => e.id > last && e.kind === 'pi.assistant').map(e => (e.model![0] as { content: { text: string }[] }).content.map(b => b.text).join(''))
+  const review = async () => {
+    const { dispatches } = await call<DispatchList>('dispatches', { dispatchId }, source)
+    const reportId = dispatches[0]!.reports.at(-1)!.reportId
+    return fauxToolMsg('run_action', { actionId: `${work}.work_update`, input: {
+      workId: dispatchId, expectedRevision: 1, requestId: 'accept', operation: 'accept', reportId,
+    } })
+  }
+  const deliver = () => call<ReportOutput>('report', { dispatchId, revision: 1, kind: 'result', summary: '内部回报原文', requestId: 'result' }, target)
+  return { ...env, target, dispatchId, review, deliver, replies }
+}
+
+test('用户委托在静默回合验收但未显式发布时，正文仅出现一次可回看的验收结论', async t => {
+  const { source, target, call, conversations, faux, dispatchId, review, deliver, replies } = await delegatedReview(t)
+  faux.setResponses([review, review, fauxAssistantMessage('内部审核过程，不应显示')])
+  const receipt = await deliver()
+  await conversations.waitForIdle(source)
+  const { dispatches } = await call<DispatchList>('dispatches', { dispatchId }, source)
+  assert.equal(dispatches[0]?.decision?.reportId, receipt.reportId)
+  assert.deepEqual(await replies(), [`「核对构建设置」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`])
+  assert.partialDeepStrictEqual(conversations.getConversation(source), { status: 'done', unread: true })
+  await conversations.updateConversation(source, { unread: false })
+  await deliver()
+  await conversations.waitForIdle(source)
+  assert.equal((await replies()).length, 1)
+  assert.equal(conversations.getConversation(source).unread, false)
+})
+
+const publishReview = (...workIds: string[]) => fauxToolMsg('run_action', { actionId: `${work}.work_publish`, input: { workIds } })
+const reviewChange = (workId: string, operation: string, details = {}) => fauxToolMsg('run_action', {
+  actionId: `${work}.work_update`, input: { workId, expectedRevision: 1, requestId: operation, operation, ...details },
+})
+
+test('同批结果只发布已验收项，失败的混合发布不能公开其他审核内容', async t => {
+  const { plugins, source, target, call, conversations, faux, dispatchId, replies, deliver } = await delegatedReview(t)
+  const dispatch = async (text: string) => {
+    faux.setResponses([fauxAssistantMessage('收到')])
+    const result = await plugins.invokeAction(work, 'dispatch', { targetConversationId: target, text, requestId: text },
+      { conversationId: source }, { surface: 'http', authKind: 'user' }) as DispatchIdentity
+    await conversations.waitForIdle(target)
+    return result.dispatchId
+  }
+  const second = await dispatch('核对测试')
+  const third = await dispatch('待补证的工作')
+  const started = deferred(), release = deferred()
+  faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('原回合结束') }])
+  await conversations.submitInput(source, '先处理另一件事')
+  await started.promise
+  try {
+    const a = await deliver()
+    const send = (dispatchId: string) => call<ReportOutput>('report', { dispatchId, revision: 1, kind: 'result', summary: '不公开的报告' }, target)
+    const b = await send(second), c = await send(third)
+    assert.deepEqual([a.delivery, b.delivery, c.delivery], ['pending', 'pending', 'pending'])
+    faux.appendResponses([
+      reviewChange(dispatchId, 'accept', { reportId: a.reportId, userMessage: '构建配置有效。' }),
+      reviewChange(second, 'accept', { reportId: b.reportId, userMessage: '三档测试通过。' }),
+      reviewChange(third, 'accept', { reportId: a.reportId }),
+      publishReview(dispatchId, second, third), publishReview(dispatchId), fauxAssistantMessage('待补证的工作也完成了'),
+    ])
+  } finally { release.resolve() }
+  await waitFor(async () => (await replies()).length >= 2)
+  await conversations.waitForIdle(source)
+  const [original, combined, ...extra] = await replies()
+  assert.equal(original, '原回合结束')
+  assert.equal(extra.length, 0)
+  assert.match(combined!, /核对构建设置.*构建配置有效。/)
+  assert.match(combined!, /三档测试通过。/)
+  assert.doesNotMatch(combined!, /待补证|不公开|内部回报|核对测试/)
+  assert.equal((await call<DispatchList>('dispatches', { dispatchId: third }, source)).dispatches[0]?.phase, 'review')
+})
+
+test('显式合并回复覆盖自动结论，核查及发布后工具消息仍然静默', async t => {
+  const { source, target, conversations, faux, dispatchId, review, deliver, replies } = await delegatedReview(t)
+  const text = `构建检查已通过。[回看](conversation:${target})`
+  faux.setResponses([review, publishReview(dispatchId), publishReview(dispatchId), fauxToolMsg('run_action', { discover: true }), fauxAssistantMessage(text)])
+  await deliver()
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), [text])
+  assert.equal(conversations.getConversation(source).unread, true)
+})
+
+test('只收到报告不公开，普通公开回合验收不追加结论', async t => {
+  const { source, conversations, faux, dispatchId, deliver, replies } = await delegatedReview(t)
+  faux.setResponses([publishReview(dispatchId), fauxAssistantMessage('还在核查')])
+  const { reportId } = await deliver()
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), [])
+  assert.equal(conversations.getConversation(source).unread, false)
+  faux.setResponses([reviewChange(dispatchId, 'accept', { reportId }), fauxAssistantMessage('我核对了设置，配置有效。')])
+  await conversations.submitInput(source, '验收一下')
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), ['我核对了设置，配置有效。'])
+})
+
+test('验收后生成失败，继续时从已提交的决定恢复一条结论', async t => {
+  const { source, target, conversations, faux, review, deliver, replies } = await delegatedReview(t)
+  faux.setResponses([review, fauxAssistantMessage('失败前的内部文字', { stopReason: 'error', errorMessage: 'boom' }), fauxAssistantMessage('内部续跑')])
+  await deliver()
+  await conversations.waitForIdle(source)
+  assert.equal(conversations.getConversation(source).status, 'error')
+  await conversations.continueConversation(source)
+  await conversations.waitForIdle(source)
+  assert.deepEqual((await replies()).filter(Boolean), [`「核对构建设置」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`])
+  assert.equal(conversations.getConversation(source).unread, true)
+})
+
+test('临时阻塞不打扰，确认无法完成后仅公开原因和下一步', async t => {
+  const { call, source, target, conversations, faux, dispatchId, replies } = await delegatedReview(t)
+  const block = (summary: string) => call('report', { dispatchId, revision: 1, kind: 'blocked', summary }, target)
+  faux.setResponses([publishReview(dispatchId), fauxAssistantMessage('稍后重试')])
+  await block('网络波动')
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), [])
+  assert.equal(conversations.getConversation(source).unread, false)
+  const userMessage = '原始配置已删除，请提供新的配置文件。'
+  faux.setResponses([reviewChange(dispatchId, 'cancel', { userMessage }), fauxAssistantMessage('内部讨论')])
+  await block('私密路径')
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), [`「核对构建设置」未完成，已停止。${userMessage}\n\n[查看执行会话 #${target}](conversation:${target})`])
+  assert.equal(conversations.getConversation(source).unread, true)
+})
+
+test('审核过程中用户插话，保留公开回答并避免另发自动结论', async t => {
+  const { source, conversations, faux, review, deliver, replies } = await delegatedReview(t)
+  const started = deferred(), release = deferred()
+  faux.setResponses([review, async () => {
+    started.resolve()
+    await release.promise
+    return fauxToolMsg('run_action', { discover: true })
+  }, fauxAssistantMessage('构建检查通过，配置无需修改。')])
+  try {
+    await deliver()
+    await started.promise
+    await conversations.submitInput(source, '还要改配置吗？', { whenBusy: 'steer' })
+  } finally { release.resolve() }
+  await conversations.waitForIdle(source)
+  assert.deepEqual((await replies()).filter(Boolean), ['构建检查通过，配置无需修改。'])
+  assert.equal(conversations.getConversation(source).unread, true)
+})
+
+test('交接后只向新负责人发布，跨项目不带原始委托文本或报告', async t => {
+  const { source, target, project, plugins, conversations, faux, dispatchId, deliver, review, replies } = await delegatedReview(t)
+  const { id } = await conversations.createConversation({ title: 'New owner' })
+  const group = await project('create', { name: '新项目' })
+  await project('attach', { projectId: group.id, conversationId: id })
+  await plugins.invokeAction(work, 'work_update', {
+    workId: dispatchId, operation: 'takeover', requestId: 'transfer', expectedRevision: 1,
+    expectedOwnerConversationId: source, expectedOwnerVersion: 0, conversationId: id, expectedOwnerScope: { pluginId: projects, id: group.id },
+  }, {}, { surface: 'http', authKind: 'user' })
+  faux.setResponses([review, fauxAssistantMessage('仅供内部查看')])
+  assert.equal((await deliver()).recipientConversationId, id)
+  await conversations.waitForIdle(id)
+  assert.deepEqual(await replies(), [])
+  assert.equal(conversations.getConversation(source).unread, false)
+  assert.equal(conversations.getConversation(id).unread, true)
+  assert.equal(await conversations.getLastAssistantText(id), `「委托 #${target} · ${dispatchId.slice(0, 6)}」已完成并通过验收。[查看执行会话 #${target}](conversation:${target})`)
+})
+
+test('请求发布后发生交接，原负责人的待决说明不再公开', async t => {
+  const { source, target, plugins, conversations, faux, dispatchId, call, replies } = await delegatedReview(t)
+  const { id } = await conversations.createConversation({ title: 'New owner' })
+  faux.setResponses([fauxToolMsg('run_action', { actionId: `${work}.work_publish`, input: { workIds: [dispatchId], needsUser: true } }), async () => {
+    assert.equal(conversations.getConversation(source).quiet, true)
+    await plugins.invokeAction(work, 'work_update', {
+      workId: dispatchId, operation: 'takeover', requestId: 'transfer', expectedRevision: 1,
+      expectedOwnerConversationId: source, expectedOwnerVersion: 0, conversationId: id, expectedOwnerScope: null,
+    }, {}, { surface: 'http', authKind: 'user' })
+    return fauxAssistantMessage('已经失效的问题')
+  }])
+  await call('report', { dispatchId, revision: 1, kind: 'blocked', summary: '需要选择环境' }, target)
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), [])
+  assert.equal(conversations.getConversation(source).unread, false)
+})
+
+test('内部子工作独立验收，显式发布也不能把过程变成用户消息', async t => {
+  const { source, target, call, conversations, faux } = await fixture(t)
+  const parent = await call<{ workId: string }>('work_create', { title: '准备发布', text: '准备发布', requestId: 'prepare' }, source)
+  faux.setResponses([fauxAssistantMessage('收到')])
+  const { dispatchId } = await call<DispatchIdentity>('dispatch', { targetConversationId: target, parentWorkId: parent.workId, text: '内部核查' }, source)
+  await conversations.waitForIdle(target)
+  faux.setResponses([async () => {
+    const { dispatches } = await call<DispatchList>('dispatches', { dispatchId }, source)
+    return reviewChange(dispatchId, 'accept', { reportId: dispatches[0]!.reports[0]!.reportId })
+  }, publishReview(dispatchId), fauxAssistantMessage('只给上游看')])
+  await call('report', { dispatchId, revision: 1, kind: 'result', summary: '内部回执' }, target)
+  await conversations.waitForIdle(source)
+  assert.equal((await call<DispatchList>('dispatches', { dispatchId }, source)).dispatches[0]?.phase, 'completed')
+  assert.deepEqual((await conversations.getConversationDetail(source, { view: 'dialogue' })).entries, [])
+  assert.equal(conversations.getConversation(source).unread, false)
+})
+
+test('审核期间转出又转回不复用旧负责人版本验收', async t => {
+  const { plugins, source, dispatchId, review, deliver, conversations, call, replies, faux } = await delegatedReview(t)
+  const next = (await conversations.createConversation({})).id
+  const transfer = (from: number, to: number, expectedOwnerVersion: number) => plugins.invokeAction(work, 'work_update', {
+    workId: dispatchId, operation: 'takeover', requestId: `move-${expectedOwnerVersion}`, expectedRevision: 1,
+    expectedOwnerConversationId: from, expectedOwnerVersion, conversationId: to, expectedOwnerScope: null,
+  }, {}, { surface: 'http', authKind: 'user' })
+  faux.setResponses([async () => {
+    await transfer(source, next, 0)
+    await transfer(next, source, 1)
+    return review()
+  }, publishReview(dispatchId), fauxAssistantMessage('过期验收')])
+  await deliver()
+  await conversations.waitForIdle(source)
+  const [row] = (await call<DispatchList>('dispatches', { dispatchId }, source)).dispatches
+  assert.equal(row?.ownerVersion, 2)
+  assert.equal(row?.phase, 'review')
+  assert.deepEqual(await replies(), [])
+  assert.equal(conversations.getConversation(source).unread, false)
+})
+
+test('显式发布后没有正文仍保留自动结论', async t => {
+  const { source, conversations, faux, dispatchId, review, deliver, replies } = await delegatedReview(t)
+  faux.setResponses([review, publishReview(dispatchId), fauxAssistantMessage(' ')])
+  await deliver()
+  await conversations.waitForIdle(source)
+  assert.equal((await replies()).length, 1)
+  assert.match((await replies())[0]!, /核对构建设置.*通过验收/)
+  assert.equal(conversations.getConversation(source).unread, true)
+})
+
+test('需要用户决定时发布具体问题，自动返工与迟到回报保持安静', async t => {
+  const { source, target, conversations, faux, dispatchId, call, replies } = await delegatedReview(t)
+  const ask = '缺少目标系统，请确认要检查 Linux 还是 Windows。'
+  faux.setResponses([fauxToolMsg('run_action', { actionId: `${work}.work_publish`, input: { workIds: [dispatchId], needsUser: true } }), fauxAssistantMessage(ask)])
+  await call('report', { dispatchId, revision: 1, kind: 'blocked', summary: '内部环境说明' }, target)
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await replies(), [ask])
+  await conversations.updateConversation(source, { unread: false })
+  faux.setResponses([reviewChange(dispatchId, 'amend', { text: '补齐验证' }), fauxAssistantMessage('继续核对'), fauxAssistantMessage('重查')])
+  await call('report', { dispatchId, revision: 1, kind: 'result', summary: '仍然缺少验证' }, target)
+  await conversations.waitForIdle(source)
+  await conversations.waitForIdle(target)
+  const late = await call<ReportOutput>('report', { dispatchId, revision: 1, kind: 'result', summary: '旧版本的迟到回报' }, target)
+  assert.equal(late.delivery, 'stored')
+  assert.deepEqual(await replies(), [ask])
+  assert.equal(conversations.getConversation(source).unread, false)
+})
+
+test('执行方已有审批时，沿用原请求且负责人不重复提醒', async t => {
+  const { kernel, plugins, conversations, source, target, faux, call } = await fixture(t)
+  const started = deferred(), release = deferred()
+  faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('已处理') }])
+  const { dispatchId } = await plugins.invokeAction(work, 'dispatch', { targetConversationId: target, text: '审批测试' },
+    { conversationId: source }, { surface: 'http', authKind: 'user' }) as DispatchIdentity
+  await started.promise
+  const ask = kernel.asks.createAsk({ id: 'original', conversationId: target, title: '允许执行？', kind: 'approval', inputSchema: { type: 'object' } })
+  try {
+    const read = async () => (await call<DispatchList>('dispatches', { dispatchId }, source)).dispatches[0]!
+    await waitFor(async () => (await read()).reports[0]?.delivery === 'stored')
+    const task = await read()
+    assert.equal(task.reports[0]?.automaticAsk, true)
+    assert.equal(task.ask?.askId, 'original')
+    assert.equal(conversations.getConversation(source).completionSeq, 0)
+    assert.equal(conversations.getConversation(source).unread, false)
+  } finally {
+    release.resolve()
+    await kernel.asks.cancelAsk('original')
+    await ask
+  }
+  await conversations.waitForIdle(target)
+})

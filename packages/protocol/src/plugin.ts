@@ -157,8 +157,8 @@ export interface PluginHookRegistry {
 interface PluginTurnContext {
   /** Host-stamped active inputs for model calls. Excludes queued drafts, message bodies and metadata. */
   readonly turnInputs?: ReadonlyArray<{ id: string; origin: InputOrigin; references?: readonly ContextReference[] }>
-  /** During a quiet turn, opt its final reply into normal delivery. Expires at settlement. */
-  readonly publishTurnReply?: () => void
+  /** Request a public final reply. An optional guard rechecks eligibility immediately before persistence. */
+  readonly publishTurnReply?: (guard?: QuietReplyGuard) => void
   /** Only references from human inputs in the active turn. */
   readonly turnReferences?: ReadonlyArray<ContextReference>
 }
@@ -237,6 +237,14 @@ export interface PluginServiceSpec {
 export interface ProvidedCapability<T = unknown> {
   readonly pluginId: string
   readonly impl: T
+}
+
+/** A public conclusion for a successful quiet turn without an explicit model reply. */
+export const QUIET_REPLY_CAPABILITY_ID = 'helmx.quiet-reply' as const
+export type QuietReplyInputs = readonly Pick<ConversationInput, 'id' | 'meta'>[]
+export type QuietReplyGuard = (inputs: QuietReplyInputs) => boolean
+export interface QuietReplyCapability {
+  resolve(conversationId: number, inputs: QuietReplyInputs): string | undefined
 }
 
 export interface ToolNamesCapability {

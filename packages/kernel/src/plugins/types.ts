@@ -1,5 +1,6 @@
 import type {
   AskResponse,
+  QuietReplyGuard,
   AskSpec,
   AskStatus,
   ConversationInput,
@@ -140,7 +141,7 @@ export type PluginHostOptionalFunctionPortCall<K extends PluginHostOptionalFunct
 
 export interface PluginHostOptions {
   dataDir: string
-  currentTurn?: (conversationId: number) => { inputs: readonly ConversationInput[]; publishTurnReply?: () => void }
+  currentTurn?: (conversationId: number) => { inputs: readonly ConversationInput[]; publishTurnReply?: (guard?: QuietReplyGuard) => void }
   host: PluginHostBackend
   docs: PluginDocStore
   sessionDocs?: PluginSessionDocStore
