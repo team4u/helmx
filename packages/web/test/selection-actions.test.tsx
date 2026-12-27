@@ -127,7 +127,7 @@ test('timeline limits actions to message bodies and anchors the editable draft t
     assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, 'Answer')
     assert.deepEqual(h.logs.actions.at(-1), { pluginId: collaboration, actionId: 'discussion_source',
       input: { conversationId: 1, expectedScope: null, sourceEntryId: 8 } })
-    assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).references, [{ ...reference, target: 'conversation:1?entry=8' },
+    assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).references, [{ ...reference, label: '#1', target: 'conversation:1?entry=8' },
       selectionReference('Answer', { id: 'conversation:1?entry=8', label: 'AI 回答 · #1', target: 'conversation:1?entry=8' })])
     assert.deepEqual(h.logs.submissions, [])
   })
@@ -277,7 +277,7 @@ test('a long selection opens the real editor once and retries a failed first sen
     assert.equal(standbyState.createCalls.length, 1)
     assert.deepEqual(standbyState.submitCalls.map(c => c.id), [9, 9])
     assert.equal(standbyState.submitCalls[1]!.body.text, edited)
-    assert.deepEqual(standbyState.submitCalls[1]!.body.references, [{ ...reference, target: 'conversation:1' },
+    assert.deepEqual(standbyState.submitCalls[1]!.body.references, [{ ...reference, label: '#1', target: 'conversation:1' },
       selectionReference(original, { id: 'conversation:1', label: '会话 · #1', target: 'conversation:1' })])
     await close()
     assert.equal(getStandbyDraft(key), prior)
@@ -561,7 +561,7 @@ test('a removed selection stays removed across destination changes and is absent
     assert.ok(!dialog().querySelector('.selection-quote'))
     await choose('会话', 'Existing topic')
     await click('打开会话')
-    assert.deepEqual(drafts, [{ text: 'Keep my question', references: [{ ...reference, target: 'conversation:1' }] }])
+    assert.deepEqual(drafts, [{ text: 'Keep my question', references: [{ ...reference, label: '#1', target: 'conversation:1' }] }])
     assert.deepEqual(h.logs.submissions, [])
   })
 })

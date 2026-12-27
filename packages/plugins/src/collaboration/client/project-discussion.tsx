@@ -117,7 +117,8 @@ export function DiscussionDialog({ mobile, conversationId, expectedScope, source
   return <Draft onAccepted={setTarget} initial={verified && !defaultsChanged ? {
     destinationKey: JSON.stringify(route), profileId: existing?.profileId ?? result.profileId, draftScope: choice.scope ?? undefined,
     nodeId: recipient ? undefined : result.nodeId, cwd: recipient ? undefined : result.cwd,
-    text, references: [result.reference, ...excerpts],
+    // The source title can be the selected message itself. Keep the link independent of quote removal.
+    text, references: [quotes.length ? { ...result.reference, label: `#${conversationId}` } : result.reference, ...excerpts],
   } : undefined}>
     {(editor, sending, draft) => {
       const locked = sending || draft.anchored || open.pending
