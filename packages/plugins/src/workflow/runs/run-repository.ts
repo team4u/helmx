@@ -3,7 +3,6 @@
  * compact `RunHeader` rows in `ctx.kv('runs')` + lazy `RunDetail` JSON on disk with a byte-bounded LRU.
  */
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -36,11 +35,12 @@ import {
   type WorkflowRunStatus,
   type WorkflowRunSummary,
 } from '../../contracts.js'
-import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
+import { encodeBoundedJson, MAX_DETAIL_BYTES } from '../budgets.js'
 import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
 import { writeRedactedStderr } from './diagnostics.js'
+import { RunDetailStore, validSnapshotCoordinates } from './run-detail-store.js'
 import type { ActiveRun, DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase, SubagentRunHeader } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
@@ -61,7 +61,6 @@ const MAX_HEADER_TEXT_CHARS = 512
 const MAX_HEADER_OUTPUT_PREVIEW_CHARS = 160
 const MAX_DETAIL_TEXT_CHARS = 1024
 const RESULT_PREVIEW_MAX_CHARS = 200
-const DETAIL_LRU_CAP = 128
 const MAX_HEADER_NODES_BYTES = 32 * 1024
 const MAX_HEADER_PHASES = 32
 
@@ -91,6 +90,16 @@ export function containsRedactedMarker(value: unknown): boolean {
     return vals.some(visit)
   }
   return visit(value)
+}
+
+export function hasRedactedArgs(detail: RunDetail): boolean {
+  return detail.argsRedacted === true || containsRedactedMarker(detail.args)
+}
+
+export function redactRunArgs(args: unknown, redact: (text: string) => string, alreadyRedacted = false) {
+  const safe = args === undefined ? undefined : redactJsonValue(args, redact)
+  const changed = alreadyRedacted === true || (args !== undefined && JSON.stringify(safe) !== JSON.stringify(args))
+  return { args: safe, argsRedacted: changed ? true : undefined }
 }
 
 export function formatResultPreview(result: unknown, maxChars = RESULT_PREVIEW_MAX_CHARS): string {
@@ -354,7 +363,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) fail('phase invalid')
   if (!isFiniteNum(r['createdAt'])) fail('createdAt invalid')
   if (!isFiniteNum(r['updatedAt'])) fail('updatedAt invalid')
-  if (!validSnapshot(r)) fail('invalid progress snapshot coordinates')
+  if (!validSnapshotCoordinates(r)) fail('invalid progress snapshot coordinates')
   if (r['settledAt'] !== undefined && (!isFiniteNum(r['settledAt']) || (r['settledAt'] as number) < 0)) fail('settledAt invalid')
   if (r['settledNodeCount'] !== undefined && (!Number.isSafeInteger(r['settledNodeCount']) || (r['settledNodeCount'] as number) < 0)) fail('settledNodeCount invalid')
   const settled = r['settledModel']
@@ -389,17 +398,6 @@ export function childIdsOfHeader(header: RunHeader): number[] {
     if (node.conversationId !== undefined) ids.add(node.conversationId)
   }
   return [...ids]
-}
-
-function validSnapshot(record: Record<string, unknown>): boolean {
-  const coordinates = ['snapshotSeq', 'nodeEpoch', 'progressEpoch', 'progressCount']
-  if (!coordinates.every((key) => record[key] === undefined || (Number.isSafeInteger(record[key]) && (record[key] as number) >= 0))) return false
-  const indexes = record['progressIndexes']
-  if (indexes === undefined) return true
-  const count = record['progressCount']
-  const progress = record['progress']
-  return typeof count === 'number' && Array.isArray(progress) && Array.isArray(indexes) && indexes.length === progress.length &&
-    indexes.every((index, i) => Number.isSafeInteger(index) && index >= 0 && index < count && (i === 0 || index > indexes[i - 1]))
 }
 
 function compareSnapshots(header: RunHeader, detail: RunDetail): number {
@@ -470,6 +468,10 @@ export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSna
   return { nodes, progress, progressIndexes, nodeEpoch: latest.nodeEpoch, progressEpoch: latest.progressEpoch, progressCount: latest.progressCount }
 }
 
+export function subagentModelSpec(spec: PersistedSubagentSpec) {
+  return compactObj({ model: spec.model, effort: spec.effort })
+}
+
 export function subagentExecutionOf(header: SubagentRunHeader, detail: RunDetail): AgentExecutionInfo | undefined {
   const full = detail.subagentMeta?.execution
   const handle = header.execution
@@ -506,12 +508,11 @@ export class RunRepository {
   private snapshotSeq = 0
   private readonly headers = new Map<string, RunHeader>()
   private readonly takenOverBy = new Map<string, string>()
-  private readonly detailLru = new Map<string, { detail: RunDetail; bytes: number }>()
-  private detailCacheBytes = 0
-  private readonly detailWriteChains = new Map<string, Promise<void>>()
+  private readonly details: RunDetailStore
 
   constructor(options: RunRepositoryOptions) {
     this.dataDir = options.dataDir
+    this.details = new RunDetailStore(this.runsDir())
     this.kv = options.kv
     this.redact = options.redact
     this.onTakeoverUpdated = options.onTakeoverUpdated
@@ -526,7 +527,7 @@ export class RunRepository {
   }
 
   detailPathFor(runId: string): string {
-    return join(this.runsDir(), `${runId}.detail.json`)
+    return this.details.pathFor(runId)
   }
 
   invalidate(): void {
@@ -626,16 +627,20 @@ export class RunRepository {
     return this.saveHeader({ ...header, snapshotSeq: this.nextSnapshot(header) })
   }
 
-  checkpointRun(header: RunHeader, detail: RunDetail, headerFirst = false): Promise<RunHeader> {
+  private captureSnapshot(header: RunHeader, detail: RunDetail) {
     const snapshotSeq = this.nextSnapshot(header, detail)
     const captured = { ...header, snapshotSeq }
     if (captured.kind === 'subagent') {
       captured.execution = detail.subagentMeta?.execution ?? captured.execution
-      if (detail.subagentSpec !== undefined) captured.modelSpec = compactObj({ model: detail.subagentSpec.model, effort: detail.subagentSpec.effort })
+      if (detail.subagentSpec !== undefined) captured.modelSpec = subagentModelSpec(detail.subagentSpec)
     }
-    const compact = compactHeader(captured, this.redact)
+    return { compact: compactHeader(captured, this.redact), snapshot: { ...detail, snapshotSeq } }
+  }
+
+  checkpointRun(header: RunHeader, detail: RunDetail, headerFirst = false): Promise<RunHeader> {
+    const { compact, snapshot } = this.captureSnapshot(header, detail)
     if (headerFirst) this.commitHeader(compact)
-    return this.saveDetail({ ...detail, snapshotSeq }).then(() => headerFirst ? this.getHeader(header.id) : this.commitHeader(compact))
+    return this.saveDetail(snapshot).then(() => headerFirst ? this.getHeader(compact.id) : this.commitHeader(compact))
   }
 
   saveHeader(header: RunHeader): RunHeader {
@@ -674,11 +679,7 @@ export class RunRepository {
   }
 
   saveDetail(detail: RunDetail): Promise<void> {
-    const dir = this.runsDir()
-    const target = this.detailPathFor(detail.id)
-    const redactedArgs = detail.args !== undefined ? redactJsonValue(detail.args, this.redact) : undefined
-    const argsRedacted =
-      detail.argsRedacted === true || (detail.args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(detail.args))
+    const args = redactRunArgs(detail.args, this.redact, detail.argsRedacted)
     const sanitized: RunDetail = compactObj({
       id: detail.id,
       snapshotSeq: detail.snapshotSeq,
@@ -688,46 +689,32 @@ export class RunRepository {
       description: detail.description,
       phases: detail.phases,
       script: detail.script !== undefined ? this.redact(detail.script) : undefined,
-      args: redactedArgs,
-      argsRedacted: argsRedacted ? true : undefined,
+      ...args,
       ...this.redactProgress(detail),
       subagentSpec:
         detail.subagentSpec !== undefined ? (redactJsonValue(detail.subagentSpec, this.redact) as RunDetail['subagentSpec']) : undefined,
       subagentMeta:
         detail.subagentMeta !== undefined ? (redactJsonValue(detail.subagentMeta, this.redact) as RunDetail['subagentMeta']) : undefined,
     })
-    const payload = encodeBoundedJson(sanitized, MAX_DETAIL_BYTES, 'workflow detail')!
-    this.cacheDetail(sanitized, Buffer.byteLength(payload))
-
-    const prev = this.detailWriteChains.get(detail.id) ?? Promise.resolve()
-    const runWrite = () => this.writeDetailFileAtomic(dir, target, detail.id, payload, sanitized)
-    const writeTask = prev.then(runWrite, runWrite)
-    const settled = writeTask.then(() => undefined, () => undefined)
-    this.detailWriteChains.set(detail.id, settled)
-    void settled.finally(() => {
-      if (this.detailWriteChains.get(detail.id) === settled) this.detailWriteChains.delete(detail.id)
-    })
-    return writeTask
+    return this.details.write(sanitized)
   }
 
   async acceptAutomationRun(header: RunHeader, detail: RunDetail): Promise<void> {
     const { id } = header
     // Publish the delivery receipt to readers only after both the replay snapshot and the header are durable.
-    const snapshotSeq = this.nextSnapshot(header, detail)
-    const compact = compactHeader({ ...header, snapshotSeq }, this.redact)
+    const { compact, snapshot } = this.captureSnapshot(header, detail)
     let headerQueued = false
     try {
-      await this.saveDetail({ ...detail, snapshotSeq })
+      await this.saveDetail(snapshot)
       this.ensureHydrated()
       this.kv.set(id, compact)
       headerQueued = true
       await this.kv.flush()
       this.headers.set(id, compact)
     } catch (error) {
-      this.evictDetail(id)
       // Even if KV is no longer writable, recovery must never execute an unaccepted snapshot.
       const rollback = await Promise.allSettled([
-        fsPromises.rm(this.detailPathFor(id), { force: true }),
+        this.details.remove(id),
         ...(headerQueued ? [(async () => { this.kv.delete(id); await this.kv.flush() })()] : []),
       ])
       for (const item of rollback) {
@@ -737,103 +724,9 @@ export class RunRepository {
     }
   }
 
-  private async writeDetailFileAtomic(
-    dir: string,
-    target: string,
-    runId: string,
-    payload: string,
-    cachedSnapshot: RunDetail,
-  ): Promise<void> {
-    const tmp = join(dir, `.detail-${runId}-${randomUUID()}.tmp`)
-    try {
-      await fsPromises.mkdir(dir, { recursive: true })
-      const handle = await fsPromises.open(tmp, 'wx', 0o644)
-      try {
-        await handle.writeFile(payload, 'utf8')
-        await handle.sync()
-      } finally {
-        await handle.close()
-      }
-      await fsPromises.rename(tmp, target)
-    } catch (error) {
-      if (this.detailLru.get(runId)?.detail === cachedSnapshot) this.evictDetail(runId)
-      await fsPromises.unlink(tmp).catch(() => {})
-      if (error instanceof HelmxError) throw error
-      const err = error as NodeJS.ErrnoException
-      throw new HelmxError('io_error', `failed to write workflow detail ${target}: ${err.message}`, 500, {
-        path: target,
-        code: err.code,
-      })
-    }
-  }
-
   loadDetail(header: RunHeader): RunDetail {
-    const cached = this.detailLru.get(header.id)
-    if (cached !== undefined) {
-      this.detailLru.delete(header.id)
-      this.detailLru.set(header.id, cached)
-      return detailWithCurrentSubagentFacts(header, cached.detail)
-    }
-    const path = this.detailPathFor(header.id)
-    const fail: (message: string) => never = (message) => {
-      throw new HelmxError('workflow_record_corrupt', message, 500, { runId: header.id, path })
-    }
-    const tooLarge = (): never => {
-      throw new HelmxError('workflow_detail_too_large', `workflow detail ${path} exceeds its read budget (${MAX_DETAIL_BYTES} bytes, depth 64)`, 413, { runId: header.id, path })
-    }
-    let fd: number | undefined
-    let bytes: number
-    let parsed: unknown
-    try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
-      const stat = fstatSync(fd)
-      if (!stat.isFile()) fail(`workflow detail ${path} is not a regular file`)
-      if (stat.size > MAX_DETAIL_BYTES) tooLarge()
-      const buffer = Buffer.allocUnsafe(stat.size + 1)
-      bytes = 0
-      while (bytes < buffer.length) {
-        const count = readSync(fd, buffer, bytes, buffer.length - bytes, null)
-        if (count === 0) break
-        bytes += count
-      }
-      if (bytes > MAX_DETAIL_BYTES) tooLarge()
-      if (bytes !== stat.size) fail(`workflow detail ${path} changed during read`)
-      parsed = JSON.parse(buffer.toString('utf8', 0, bytes))
-      checkJsonBudget(parsed, MAX_DETAIL_BYTES * 2, tooLarge)
-    } catch (error) {
-      if (error instanceof HelmxError) throw error
-      const err = error as NodeJS.ErrnoException
-      if (err.code === 'ENOENT') return { id: header.id }
-      return fail(`failed to read workflow detail ${path}: ${err.message}`)
-    } finally {
-      if (fd !== undefined) closeSync(fd)
-    }
-    if (!isPlainObject(parsed) || parsed['id'] !== header.id) {
-      fail(`workflow detail ${path} has corrupted shape or id mismatch`)
-    }
-    const detail = parsed as unknown as RunDetail
-    if (!validSnapshot(parsed)) fail(`workflow detail ${path} has invalid progress snapshot coordinates`)
-    if (detail.subagentSpec?.nodeId !== undefined && !isValidNodeId(detail.subagentSpec.nodeId)) {
-      fail(`workflow detail ${path} has invalid subagentSpec.nodeId`)
-    }
-    this.cacheDetail(detail, bytes)
-    return detailWithCurrentSubagentFacts(header, detail)
-  }
-
-  private evictDetail(runId: string): void {
-    const previous = this.detailLru.get(runId)
-    if (previous === undefined) return
-    this.detailLru.delete(runId)
-    this.detailCacheBytes -= previous.bytes
-  }
-
-  private cacheDetail(detail: RunDetail, bytes: number): void {
-    this.evictDetail(detail.id)
-    this.detailLru.set(detail.id, { detail, bytes })
-    this.detailCacheBytes += bytes
-    while (this.detailLru.size > DETAIL_LRU_CAP || this.detailCacheBytes > MAX_DETAIL_CACHE_BYTES) {
-      this.evictDetail(this.detailLru.keys().next().value!)
-    }
+    const detail = this.details.read(header.id)
+    return detail === undefined ? { id: header.id } : detailWithCurrentSubagentFacts(header, detail)
   }
 
   private async purgeMatchingTerminalRuns(
@@ -865,30 +758,22 @@ export class RunRepository {
       return []
     }
 
-    const purgedIds: string[] = []
     const unlinkTasks: Promise<void>[] = []
     for (const runId of victims) {
       const header = this.headers.get(runId)!
-      purgedIds.push(runId)
       this.kv.delete(runId)
       this.headers.delete(runId)
-      this.evictDetail(runId)
       this.takenOverBy.delete(runId)
       if (header.replayedFrom !== undefined && this.takenOverBy.get(header.replayedFrom) === runId) {
         this.takenOverBy.delete(header.replayedFrom)
       }
-      const pendingWrite = this.detailWriteChains.get(runId) ?? Promise.resolve()
-      const detailPath = this.detailPathFor(runId)
-      const journalPath = header.kind === 'workflow' ? header.journalPath : undefined
-      unlinkTasks.push(
-        pendingWrite.then(async () => {
-          await fsPromises.unlink(detailPath).catch(() => {})
-          if (journalPath !== undefined) await fsPromises.unlink(journalPath).catch(() => {})
-        }),
-      )
+      const removed = this.details.remove(runId).catch(() => {})
+      unlinkTasks.push(header.kind === 'workflow'
+        ? removed.then(() => fsPromises.unlink(header.journalPath).catch(() => {}))
+        : removed)
     }
     await Promise.all([this.kv.flush(), ...unlinkTasks])
-    return purgedIds
+    return [...victims]
   }
 
   purgeConversationTerminalRuns(conversationId: number, excludeRunIds: ReadonlySet<string>): Promise<string[]> {
@@ -908,20 +793,23 @@ export class RunRepository {
   }
 
   async flush(): Promise<void> {
-    while (this.detailWriteChains.size > 0) await Promise.allSettled([...this.detailWriteChains.values()])
+    while (this.details.hasWrites) await this.details.flushPending()
     await this.kv.flush()
   }
 
-  latestRunByPresetId(): Map<string, WorkflowPresetLastRun> {
+  latestRunByPresetId(active: Iterable<ActiveRun> = []): Map<string, WorkflowPresetLastRun> {
     this.ensureHydrated()
     const latest = new Map<string, WorkflowPresetLastRun>()
-    for (const header of this.headers.values()) {
-      if (header.kind !== 'workflow' || header.presetId === undefined) continue
+    const consider = (header: RunHeader, live: boolean) => {
+      if (header.kind !== 'workflow' || header.presetId === undefined) return
       const existing = latest.get(header.presetId)
-      if (existing === undefined || header.createdAt > existing.createdAt) {
-        latest.set(header.presetId, presetLastRunOfHeader(header))
+      // A live run supersedes its persisted checkpoint even with the same creation time.
+      if (!existing || header.createdAt > existing.createdAt || (live && header.createdAt === existing.createdAt)) {
+        latest.set(header.presetId, presetLastRunOfHeader(header, !live))
       }
     }
+    for (const header of this.headers.values()) consider(header, false)
+    for (const run of active) consider(run.header, true)
     return latest
   }
 
@@ -962,7 +850,7 @@ export class RunRepository {
   fullSummaryOf(header: RunHeader, detail = this.loadDetail(header), includeArgs = true): WorkflowRunSummary {
     const base = this.summaryOfHeader(header)
     const { nodes, progress } = progressOf(header, detail)
-    const argsRedacted = includeArgs && (detail.argsRedacted === true || containsRedactedMarker(detail.args))
+    const argsRedacted = includeArgs && hasRedactedArgs(detail)
     return compactObj({
       ...base,
       error: detail.error !== undefined && (detail.error === base.error || truncateText(detail.error, MAX_HEADER_TEXT_CHARS) === base.error) ? detail.error : base.error,

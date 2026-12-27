@@ -19,7 +19,7 @@ import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../b
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
-import { childIdsOfHeader, compactObj, containsRedactedMarker, progressOf, subagentExecutionOf } from './run-repository.js'
+import { childIdsOfHeader, compactObj, hasRedactedArgs, progressOf, subagentExecutionOf } from './run-repository.js'
 import type { ResolvedWorkflowScriptSource } from './script-source.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
@@ -262,7 +262,7 @@ export function inspectRunResumability(
     if (typeof script !== 'string' || automationSourceHash(script) !== header.automationSourceHash) {
       return notResumable('missing_script_source', `工作流 ${header.id} 缺少完整的自动触发源码快照`)
     }
-    if (detail.argsRedacted === true || containsRedactedMarker(detail.args)) {
+    if (hasRedactedArgs(detail)) {
       return notResumable('validation_error', `工作流 ${header.id} 的参数快照包含脱敏数据，无法按已批准参数恢复`)
     }
   }
@@ -289,9 +289,11 @@ export function applyTerminalResumability(header: RunHeader, detail: RunDetail, 
   else delete header.nonResumableCode
 }
 
+type RecoveryFailure = { kind: 'fail_and_abort'; header: RunHeader; code: string; reason: string; unreadableDetail?: true }
+
 type RecoveryPlanItem =
   | { kind: 'cleanup_only'; header: RunHeader }
-  | { kind: 'fail_and_abort'; header: RunHeader; code: string; reason: string; unreadableDetail?: true }
+  | RecoveryFailure
   | { kind: 'reattach'; header: RunHeader }
 
 type RecoverySource =
@@ -301,7 +303,7 @@ type RecoverySource =
 const isUnreadableDetail = (error: HelmxError): boolean =>
   error.code === 'workflow_detail_too_large' || error.code === 'workflow_record_corrupt'
 
-const isIgnorableAbortError = (error: unknown): boolean =>
+const isIgnorableAbortError = (error: unknown): error is HelmxError =>
   error instanceof HelmxError && (error.code === 'not_found' || error.code === 'ownership_conflict')
 
 export class StartupRecoveryCoordinator {
@@ -413,7 +415,7 @@ export class StartupRecoveryCoordinator {
         await host.abortConversationGuarded(id)
       } catch (error) {
         if (isIgnorableAbortError(error)) {
-          process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${(error as HelmxError).code})\n`)
+          process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${error.code})\n`)
           continue
         }
         throw error
@@ -470,106 +472,113 @@ export class StartupRecoveryCoordinator {
     }
   }
 
+  private reattach(source: RecoverySource): Promise<void> | undefined {
+    const { header } = source
+    if (header.phase !== 'suspended') header.crashRecoveries = (header.crashRecoveries ?? 0) + 1
+    header.phase = 'running'
+    delete header.resumable
+    delete header.nonResumableCode
+    header.updatedAt = Date.now()
+    this.core.repo.saveHeader(header)
+    return source.kind === 'subagent'
+      ? this.subagentDriver.reattachSubagentRun(source.header, source.detail)
+      : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal)
+  }
+
+  private async settleFailure({ header, code, reason, unreadableDetail }: RecoveryFailure): Promise<RunHeader> {
+    const { repo, redact } = this.core
+    const now = Date.now()
+    header.updatedAt = now
+    header.settledAt ??= now
+    if (code === 'crash_recovery_limit') header.crashRecoveries = (header.crashRecoveries ?? 0) + 1
+    const settle = (nodes: RunHeader['nodes']) =>
+      nodes?.length ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error: header.error }) : undefined
+    // Keep the original file for diagnosis when the detail cannot safely be read or rewritten.
+    const saveHeaderOnly = (errorCode: string, message: string) => {
+      header.status = 'failed'
+      header.phase = 'settled'
+      header.resumable = false
+      delete header.nonResumableCode
+      header.errorCode = errorCode
+      header.error = redact(message)
+      return repo.checkpointHeader({ ...header, nodes: settle(header.nodes) })
+    }
+    if (unreadableDetail) return saveHeaderOnly(code, reason)
+    try {
+      const detail = repo.loadDetail(header)
+      this.core.applyOutcome(header, detail, { kind: 'terminated', status: 'failed', errorCode: code, error: reason })
+      const graph = progressOf(header, detail)
+      graph.nodes = settle(graph.nodes)
+      return await repo.checkpointRun({ ...header, ...graph }, { ...detail, ...graph, error: header.error })
+    } catch (error) {
+      if (!(error instanceof HelmxError) || (!isUnreadableDetail(error) && error.code !== 'workflow_budget_exceeded')) throw error
+      return saveHeaderOnly(error.code, error.message)
+    }
+  }
+
+  private queueSettlement(header: RunHeader, settledDuringRecovery = false): void {
+    if (header.notifiedAt !== undefined) return
+    if ((header.kind === 'workflow' && header.notify !== undefined) ||
+      (header.conversationId !== undefined && header.notifyParentOnSettle === true)) {
+      this.pendingOutboxNotifies.push({ header, settledDuringRecovery })
+    }
+  }
+
   async init(): Promise<void> {
     if (this.recovered) return
     if (this.initPromise !== undefined) return this.initPromise
     this.initPromise = (async () => {
-      const { repo, redact } = this.core
-      const maybeQueueOutbox = (header: RunHeader, settledDuringRecovery = false): void => {
-        if (header.notifiedAt !== undefined) return
-        if ((header.kind === 'workflow' && header.notify !== undefined) ||
-          (header.conversationId !== undefined && header.notifyParentOnSettle === true)) {
-          this.pendingOutboxNotifies.push({ header, settledDuringRecovery })
-        }
-      }
+      const { repo } = this.core
       try {
         await this.prepareRecovery()
         this.core.assertNotClosed()
         const reattachHorizons: Promise<void>[] = []
-        let changed = false
 
         for (const header of repo.listHeaders()) {
-          if (header.phase === 'settled') maybeQueueOutbox(header)
+          if (header.phase === 'settled') this.queueSettlement(header)
         }
 
         for (const planned of this.plannedItems) {
           this.core.assertNotClosed()
-          let item = planned
-          let source: RecoverySource | undefined
-          if (planned.kind === 'reattach') {
+          const { header } = planned
+          if (planned.kind === 'cleanup_only') {
+            header.phase = 'settled'
+            header.updatedAt = Date.now()
+            repo.saveHeader(header)
+            this.queueSettlement(header)
+            continue
+          }
+
+          let next: RecoverySource | RecoveryFailure
+          if (planned.kind === 'fail_and_abort') next = planned
+          else {
             try {
-              if (planned.header.conversationId !== undefined) this.core.assertWorkCurrent(planned.header.conversationId, planned.header)
-              source = this.readRecoverySource(planned.header)
+              if (header.conversationId !== undefined) this.core.assertWorkCurrent(header.conversationId, header)
+              next = this.readRecoverySource(header)
             } catch (error) {
               if (!(error instanceof HelmxError)) throw error
-              item = {
-                kind: 'fail_and_abort', header: planned.header, code: error.code, reason: error.message,
+              next = {
+                kind: 'fail_and_abort', header, code: error.code, reason: error.message,
                 unreadableDetail: isUnreadableDetail(error) ? true : undefined,
               }
-              for (const id of childIdsOfHeader(planned.header)) {
+              for (const id of childIdsOfHeader(header)) {
                 this.pendingSettlementChildIds.add(id)
                 try { await this.core.host.abortConversationGuarded(id) }
                 catch (abortError) { if (!isIgnorableAbortError(abortError)) throw abortError }
               }
             }
           }
-          if (item.kind === 'cleanup_only') {
-            item.header.phase = 'settled'
-            item.header.updatedAt = Date.now()
-            repo.saveHeader(item.header)
-            maybeQueueOutbox(item.header)
-            changed = true
-            continue
-          }
-          if (item.kind === 'fail_and_abort') {
-            const now = Date.now()
-            const { header } = item
-            const terminal = { kind: 'terminated' as const, status: 'failed' as const, errorCode: item.code, error: item.reason }
-            const settle = (nodes: RunHeader['nodes'], error: string | undefined) =>
-              nodes?.length ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error }) : undefined
-            header.updatedAt = now
-            header.settledAt ??= now
-            if (item.code === 'crash_recovery_limit') header.crashRecoveries = (header.crashRecoveries ?? 0) + 1
-            let saved: RunHeader
-            try {
-              if (item.unreadableDetail) throw new HelmxError(item.code, item.reason, 413)
-              const detail = repo.loadDetail(header)
-              this.core.applyOutcome(header, detail, terminal)
-              const graph = progressOf(header, detail)
-              graph.nodes = settle(graph.nodes, header.error)
-              saved = await repo.checkpointRun({ ...header, ...graph }, { ...detail, ...graph, error: header.error })
-            } catch (error) {
-              if (!(error instanceof HelmxError) || (!isUnreadableDetail(error) && error.code !== 'workflow_budget_exceeded')) throw error
-              header.status = 'failed'
-              header.phase = 'settled'
-              header.resumable = false
-              delete header.nonResumableCode
-              header.errorCode = error.code
-              header.error = redact(error.message)
-              saved = repo.checkpointHeader({ ...header, nodes: settle(header.nodes, header.error) })
-            }
-            changed = true
-            maybeQueueOutbox(saved, true)
+          if (next.kind === 'fail_and_abort') {
+            const saved = await this.settleFailure(next)
+            this.queueSettlement(saved, true)
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(saved) })
-            continue
+          } else {
+            const horizon = this.reattach(next)
+            if (horizon !== undefined) reattachHorizons.push(horizon)
           }
-
-          if (item.header.phase !== 'suspended') item.header.crashRecoveries = (item.header.crashRecoveries ?? 0) + 1
-          item.header.phase = 'running'
-          delete item.header.resumable
-          delete item.header.nonResumableCode
-          item.header.updatedAt = Date.now()
-          repo.saveHeader(item.header)
-          changed = true
-
-          if (source === undefined) throw new Error('Prepared workflow recovery has no source')
-          const horizon = source.kind === 'subagent'
-            ? this.subagentDriver.reattachSubagentRun(source.header, source.detail)
-            : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal)
-          if (horizon !== undefined) reattachHorizons.push(horizon)
         }
 
-        if (changed) await repo.flush()
+        if (this.plannedItems.length > 0) await repo.flush()
         this.plannedItems = []
         this.recoveryNodeIds.clear()
         if (reattachHorizons.length > 0) await Promise.allSettled(reattachHorizons)

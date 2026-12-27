@@ -35,7 +35,17 @@ export {
   type RunRepositoryOptions,
   type WorkflowKvStore,
 } from './run-repository.js'
-export * from './script-source.js'
+export {
+  deriveScriptPathLabel,
+  isProfileRestrictedToCwd,
+  readNodeScriptFile,
+  readSkillScript,
+  resolveWorkflowScriptSource,
+  validateWorkflowSkillRef,
+  WORKFLOW_SKILL_SOURCE_SCHEMA,
+  type ResolvedWorkflowScriptSource,
+  type WorkflowScriptSourceInput,
+} from './script-source.js'
 export {
   abortChildConversation,
   buildEngineHost,
