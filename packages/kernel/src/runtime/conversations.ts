@@ -287,6 +287,10 @@ export class ConversationTracker {
       }
       this.o.store.upsertConv({ ...currentMeta, runStartedAt: earliestTs ?? Date.now() })
     }
+    if (isQuietTurn(mirror.currentInputs())) {
+      mirror.quietReading.visit({ id: first ?? 0, kind: 'helmx.input', quiet: true })
+      mirror.readingTurnId = undefined
+    }
     if (this.o.store.getConv(id)) mirror.lastSummaryKey = summaryKeyOf(this.summaryOf(id))
     this.syncAndNotifyActivity(mirror)
   }
@@ -322,7 +326,6 @@ export class ConversationTracker {
       if (text === '') continue
       mirror.lastAssistantEntryId = entryId
       assistant = { entryId, text }
-      this.o.events.onAssistantText(id, entryId, text)
     }
     if (prev?.run !== undefined || live?.run !== undefined) {
       const liveFirst = prev?.run === undefined && live?.run?.first !== undefined && Number.isFinite(Number(live.run.first))
@@ -390,14 +393,29 @@ export class ConversationTracker {
       if (!Number.isFinite(numeric) || numeric <= watermark) continue
       const entry = toConversationEntry(raw)
       if (mirror) {
-        if (entry.kind === 'helmx.rewind' || (entry.kind === 'pi.reset' && !first)) mirror.readingTurnId = undefined
-        if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
-          // A steer joins the SDK run already in progress. A queued follow-up starts a new one.
-          if (!mirror.readingTurnId || (!isBackgroundInput(entry.data) && (!first || numeric === first))) {
-            mirror.readingTurnId = first ?? numeric
+        const input = entry.kind === 'helmx.input' || entry.kind === 'pi.user'
+        const mixed = !!first && first < numeric && !!mirror.readingTurnId && input
+        const { hidden } = mirror.quietReading.visit({ ...entry, published: !!entry.replySource }, mixed)
+        if (hidden) entry.quiet = true
+        if (entry.kind === 'helmx.rewind' || (entry.kind === 'pi.reset' && !first) || (input && entry.quiet && !mixed)) {
+          mirror.readingTurnId = undefined
+          mirror.standaloneReply = false
+        }
+        if (entry.replySource) {
+          mirror.readingTurnId = numeric
+          mirror.standaloneReply = true
+        } else if (input && !entry.quiet) {
+          // The first public steer into a hidden run owns the visible question.
+          if (!mirror.readingTurnId || mirror.standaloneReply || (!isBackgroundInput(entry.data) && (!first || numeric === first))) {
+            mirror.readingTurnId = numeric
+            mirror.standaloneReply = false
           }
         }
-        if (mirror.readingTurnId) entry.readingTurnId = mirror.readingTurnId
+        if (!entry.quiet && mirror.readingTurnId) entry.readingTurnId = mirror.readingTurnId
+      }
+      if (!entry.quiet && entry.kind === 'pi.assistant') {
+        const text = assistantTextOfEntry(entry)
+        if (text) this.o.events.onAssistantText(id, numeric, text)
       }
       sink?.(id, entry)
       watermark = numeric
@@ -527,6 +545,7 @@ export class ConversationTracker {
     if (!mirror.settledRuns?.has(prevRun.taskId)) {
       this.noteSettledRun(mirror, prevRun.taskId)
       mirror.lastSettledRun = prevRun.taskId
+      if (!live?.run) mirror.quietReading.reset()
       const failure = live?.runFailure?.taskId === prevRun.taskId ? live.runFailure : undefined
       for (const subId of (failure ?? prevRun).inputs) this.markConsumed(id, subId)
       const consumed = this.mirrors.get(id)?.takeConsumed() ?? []
@@ -571,7 +590,11 @@ export class ConversationTracker {
       if (!runContinued) {
         mirror.consumedInputs = new Set<string>()
         const staged = mirror.stagedContinueInputs
-        if (staged) { mirror.stagedContinueInputs = undefined; mirror.adoptContinued(staged) }
+        if (staged) {
+          mirror.stagedContinueInputs = undefined
+          mirror.adoptContinued(staged)
+          if (isQuietTurn(staged)) mirror.quietReading.visit({ id: run.first ?? 0, kind: 'helmx.input', quiet: true })
+        }
       }
       mirror.settledRuns?.delete(run.taskId)
       const first = run.first !== undefined ? Number(run.first) : undefined

@@ -3,9 +3,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryRecord } from '@earendil-works/pi-durable'
 import {
   HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, isPlainObject, omitUndefined, redactJsonValue,
-  type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
+  type QuietReplyInputs, type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
   type ConversationOutlineItem, type ConversationProcessData, type ConversationSummary,
 } from '@helmx/protocol'
+import { publicSource } from './quiet-reading.js'
 import type { DetailCursor } from './conversation-pagination.js'
 import { textContentOf, toConversationEntry } from './entries.js'
 import { MAX_PUBLIC_ENTRY_BYTES, projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
@@ -29,12 +30,23 @@ function excerpt(text: string, sentence = false) {
 async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: number, load: Load, query?: string, backwards = false): Promise<ConversationOutlineItem | undefined> {
   const rows = index.rows
   const head = rows[turn.head]!
-  if (!head.origin || head.quiet) return
+  if (head.publishedBy) {
+    const entry = await load(head.id)
+    const text = textOf(entry)
+    const question = entry.replySource!.label
+    if (query && !question.toLowerCase().includes(query) && !text.toLowerCase().includes(query)) return
+    return {
+      entryId: head.id, origin: 'agent', turnIndex: ordinal, question, replySource: entry.replySource,
+      answerEntryId: head.id, answer: excerpt(text, true), hasChildren: !!head.heading,
+      ...omitUndefined({ createdAt: head.startedAt, matchEntryId: query ? head.id : undefined }),
+    }
+  }
+  if (!head.origin || head.hidden) return
   let reply: ReadingRow | undefined, matchEntryId: number | undefined
   if (query) {
     for (let n = 0; n < turn.end - turn.start; n++) {
       const row = rows[backwards ? turn.end - n - 1 : turn.start + n]!
-      if (row.quiet || !(row.origin || row.text)) continue
+      if (row.hidden || !(row.origin || row.text)) continue
       if (textOf(await load(row.id)).toLowerCase().includes(query)) {
         matchEntryId = row.id
         if (!backwards || row.origin) break
@@ -45,7 +57,7 @@ async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: numb
   let hasChildren = false
   for (let i = turn.start; i < turn.end; i++) {
     const row = rows[i]!
-    if (row.quiet) continue
+    if (row.hidden) continue
     if (row.reply) {
       if (reply) hasChildren = true
       reply = row
@@ -84,16 +96,13 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
   let process: ConversationProcessData | undefined
   let kept = new Map<number, ConversationEntry>()
   let size = 0
-  let quietTools = false
   let start = turn.start, end = turn.end
   for (let i = turn.start; i < turn.end; i++) {
     const row = rows[i]!
-    if (row.quiet || (quietTools && row.kind === 'pi.tool-result')) {
-      quietTools = row.kind !== 'helmx.input'
+    if (row.hidden) {
       process = undefined
       continue
     }
-    quietTools = false
     let visibleTools = 0
     if (row.candidate) {
       const results: ConversationEntry[] = []
@@ -117,7 +126,7 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
       entries.length = 0
       size = 0
     }
-    const hidden = !entry || row.thoughts || (row.tools ?? 0) > visibleTools || (row.toolRound && row.text)
+    const hidden = !entry || (!row.publishedBy && row.thoughts) || (row.tools ?? 0) > visibleTools || (row.toolRound && row.text)
     if (hidden || (receipt && process)) {
       if (!process) {
         process = { throughEntryId: row.id, toolCount: 0, thinkingCount: 0 }
@@ -204,6 +213,7 @@ async function processPage(index: ReadingIndex, options: ConversationDetailOptio
 export async function readConversationPage(
   index: ReadingIndex, conversation: Conversation, summary: ConversationSummary, options: ConversationDetailOptions,
   cursor: DetailCursor | undefined, encode: (cursor: DetailCursor) => string, redact: (text: string) => string, maxBytes: number,
+  describeSource?: (inputs: QuietReplyInputs) => string,
 ): Promise<ConversationDetail> {
   // Search can visit every turn. Keep just one batch of candidate records and yield to live traffic.
   const batch = new Map<number, EntryRecord>()
@@ -220,7 +230,14 @@ export async function readConversationPage(
     }
     const raw = options.q ? batch.get(id) : (await readSdkEntryPage(conversation, id)).items[0]
     if (raw?.id !== id) throw new HelmxError('not_found', `Entry ${id} is not visible`, 404)
-    return redactJsonValue(toConversationEntry(raw), redact) as ConversationEntry
+    const entry = redactJsonValue(toConversationEntry(raw), redact) as ConversationEntry
+    const row = index.rows[index.position(id)]!
+    if (row.hidden) entry.quiet = true
+    if (row.publishedBy) {
+      entry.readingTurnId = id
+      entry.replySource ??= publicSource(await load(row.publishedBy), describeSource)
+    }
+    return entry
   }
   const result = { ...summary, ...omitUndefined({ latestResetEntryId: index.latestResetEntryId }) }
   const page = (entries: ConversationEntry[], before?: number, after?: number, outline?: ConversationOutlineItem[]): ConversationDetail => ({

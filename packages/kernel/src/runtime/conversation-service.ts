@@ -72,6 +72,7 @@ export class ConversationService {
       harness: options.harness,
       storage: options.storage,
       listUi: options.listUi,
+      replySource: options.replySource,
       store: options.store,
       stash: options.stash,
       getConversation: (id) => this.getConversation(id),

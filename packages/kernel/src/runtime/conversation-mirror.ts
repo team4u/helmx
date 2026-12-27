@@ -10,6 +10,7 @@ import {
   type ContextReference, type ConversationInput, type ConversationInputChannel,
   type ConversationLive, type HubActivityCounts, type InputOrigin, type QueuedConversationInput, type QuietReplyGuard, type WhenBusy,
 } from '@helmx/protocol'
+import { QuietReading } from './quiet-reading.js'
 import { contextReferenceViolation } from '../shared/conversation-shape.js'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
 
@@ -57,7 +58,9 @@ export class ConversationMirror {
   trackedInputs = new Map<string, ConversationInput>()
   readonly submissionIndex = new Map<number, string>()
   runFirstEntry: number | undefined
+  readonly quietReading = new QuietReading()
   readingTurnId: number | undefined
+  standaloneReply = false
   consumedInputs: Set<string> | undefined
   stagedContinueInputs: ConversationInput[] | undefined
   runTaskId: number | undefined

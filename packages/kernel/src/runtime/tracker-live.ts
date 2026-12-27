@@ -63,7 +63,9 @@ function liveSnapshot(
   host: TrackerLiveHost, id: number, mirror: ConversationMirror | undefined, activeObserved?: ObservedLiveGeneration,
 ): ConversationLive {
   const now = Date.now()
-  return deriveConversationLive(id, mirror?.live, now, mirror?.inbox, queuedInputsOf(mirror, now), activeObserved, host.redactError)
+  const queued = queuedInputsOf(mirror, now).filter(input => !input.quiet)
+  const live = mirror?.quietReading.active ? undefined : mirror?.live
+  return deriveConversationLive(id, live, now, mirror?.inbox, queued, activeObserved, host.redactError)
 }
 
 export function clearLiveTimer(host: TrackerLiveHost, id: number): void {

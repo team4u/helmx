@@ -7,10 +7,13 @@ import { field, openObject, patternMap } from './wire.js'
 const BoundedNonWhitespace = s.string({ pattern: /\S/.source, maxLength: 256 })
 const attachmentRef = openObject({ id: field.nonWhitespace, name: field.nonEmpty, mimeType: field.nonEmpty, size: field.safeNonNegInt })
 
+// A published background answer is its own reading anchor, never an editable input.
+const replySource = s.optional(s.object({ label: BoundedNonWhitespace }))
 const entry = s.object({
   id: field.safePosInt,
   kind: field.str,
   readingTurnId: field.optPosInt,
+  replySource,
   /** An answer or card and hidden process blocks may share the same durable entry ID. */
   process: s.optional(s.object({
     throughEntryId: field.safePosInt, toolCount: field.safeNonNegInt, thinkingCount: field.safeNonNegInt,
@@ -102,7 +105,7 @@ const detail = s.object({
   ...CONVERSATION_DTO_SCHEMAS.summary.properties,
   entries: s.array(entry), nextCursor: field.optNonEmpty, newerCursor: field.optNonEmpty, latestResetEntryId: field.optPosInt,
   outline: s.optional(s.array(s.object({
-    entryId: field.safePosInt, question: field.str, answerEntryId: field.optPosInt, answer: field.optStr,
+    replySource, entryId: field.safePosInt, question: field.str, answerEntryId: field.optPosInt, answer: field.optStr,
     hasChildren: field.bool, origin: CONVERSATION_DTO_SCHEMAS.input.properties.origin, turnIndex: field.safePosInt,
     createdAt: field.optNonNegInt, matchEntryId: field.optPosInt,
   }))),

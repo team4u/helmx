@@ -4,7 +4,7 @@
  */
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { copyJson } from '@earendil-works/chord/json'
-import { InboxDoc } from '@earendil-works/pi-durable'
+import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
   HelmxError,
@@ -22,6 +22,7 @@ import {
   type ReadArtifactOptions,
 } from '@helmx/protocol'
 import { BINARY_MIME, isTextMime } from '../../services/file-mime.js'
+import { isQuietRun } from './turn-admission.js'
 import { normalizeContextReferences, publicInputOrigin } from '../conversation-mirror.js'
 import { collectReachableConversationIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
@@ -359,6 +360,9 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
       if (!item) return { status: 'already_placed' }
       if (item.mode === 'write') {
         throw new HelmxError('validation_error', `submission ${submissionId} is an internal write and cannot be promoted`, 400, { conversationId: id, submissionId })
+      }
+      if ((isPlainObject(item.entry?.data) && item.entry.data.quiet === true) || await isQuietRun(tx, (await tx.doc(LiveDoc, asConversationId(id))).run)) {
+        throw new HelmxError('conversation_busy', 'Cannot promote across an internal turn. This message remains queued.', 409)
       }
       if (item.mode === 'steer') return { status: 'already_steer' }
       check()

@@ -24,10 +24,12 @@ import { historyPages, rewindIntervalOf } from '../conversation-pagination.js'
 import { readEntryById } from '../entries.js'
 import { requireConv } from '../conversation-require.js'
 import { assertConversationExpectedStateSeq } from '../guards/conversation-guards.js'
+import { isQuietTurn } from '../conversation-mirror.js'
 import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
 import { asConversationId, asEntryId, requireSdkConversation, getSdkSubmission } from '../sdk-ids.js'
 import type { ConvMeta } from '../store.js'
 import { abortConversation, buildAttachmentContent, type PromptContent, type ResolvedAttachment } from './attachments-submissions.js'
+import { isQuietRun } from './turn-admission.js'
 import type { ConversationCtx } from './ctx.js'
 import { applyRuntimeModelOverride, assertRuntimeModelAvailable, resolveEffectiveModelDetails, updateConversationConfiguration, validateThinkingLevelStr } from './profile-lifecycle.js'
 
@@ -76,7 +78,7 @@ export interface DurableInputSubmitOptions {
   readonly oneTurnModel?: { readonly change: AgentChange; readonly markOverride: () => void }
 }
 
-export interface DurableInputSubmitResult { readonly submissionId: number; readonly submission: Submission }
+export interface DurableInputSubmitResult { readonly isolated?: boolean; readonly submissionId: number; readonly submission: Submission }
 
 function buildInputEntryData(input: PreparedInput) {
   return copyJson(
@@ -140,11 +142,10 @@ function assertQueueCapacity(conversationId: number, items: ReadonlyArray<{ mode
 
 export async function submitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
   const { harness, conversation, conversationId, input, content, whenIdle, onAbort, tracker, assertMutationGuard, requireEmptyInbox, oneTurnModel } = options
-  const { id: requestId, whenBusy } = input
-  const { queued, bytes } = prepareAdmission(conversationId, input, content, onAbort)
+  const { id: requestId } = input
   const convId = asConversationId(conversationId)
   let registered = false
-  let admission: { submissionId: SubmissionId; fresh: boolean }
+  let admission: { submissionId: SubmissionId; fresh: boolean; isolated?: boolean }
   try {
     admission = await conversation.commit(async (tx) => {
       const existing = await tx.submissionByRequest(convId, requestId)
@@ -155,6 +156,13 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const live = await tx.doc(LiveDoc, convId)
       const inbox = await tx.doc(InboxDoc, convId)
       const running = live.run !== undefined
+      // A steer is meaningful only within the same audience. Both the stored input and
+      // its inbox mode must describe the actual delivery, including across restarts.
+      const isolated = running && await isQuietRun(tx, live.run)
+      const admitted = input.whenBusy === 'steer' && (isolated || input.quiet)
+        ? { ...input, whenBusy: 'followUp' as const } : input
+      const { whenBusy } = admitted
+      const { queued, bytes } = prepareAdmission(conversationId, admitted, content, onAbort)
       if (requireEmptyInbox || oneTurnModel !== undefined) {
         if (running || (live.compactions?.length ?? 0) > 0) {
           throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before this submission`, 409, { conversationId })
@@ -169,7 +177,7 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const canQueue = running ? whenBusy !== 'reject' : whenIdle !== 'reject' && (duringCompaction || inbox.items.length > 0)
       if (canQueue) assertQueueCapacity(conversationId, inbox.items, bytes)
       assertMutationGuard?.()
-      tracker?.registerInput(conversationId, input)
+      tracker?.registerInput(conversationId, admitted)
       registered = tracker !== undefined
       if (duringCompaction) {
         const sub = await tx.createSubmission({ conversationId: convId, requestId, type: 'input', status: 'queued' })
@@ -184,7 +192,7 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
         await configure(tx, convId, oneTurnModel.change)
         oneTurnModel.markOverride()
       }
-      return { submissionId, fresh: true }
+      return { submissionId, fresh: true, isolated }
     }, BACKGROUND_CONTEXT)
   } catch (error) {
     if (registered) tracker?.dropInput(conversationId, input.id)
@@ -195,7 +203,7 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
   if (submission === undefined) {
     throw new HelmxError('not_found', `submission ${admission.submissionId} disappeared immediately after admission`, 500, { conversationId, submissionId: admission.submissionId })
   }
-  return { submissionId: admission.submissionId, submission }
+  return { submissionId: admission.submissionId, submission, isolated: admission.isolated }
 }
 
 // ------------------------------------------------------------------
@@ -636,7 +644,7 @@ type Admission = Extract<Awaited<ReturnType<typeof preflight>>, { status: 'ready
 async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOptions, plan: Admission): Promise<ConversationSubmissionAccepted> {
   const { conversation, input, content, change, replaceFromEntryId, check } = plan
   const admit = async (oneTurnModel?: DurableInputSubmitOptions['oneTurnModel']) => {
-    const { submissionId } = await submitDurableInput({
+    const { submissionId, isolated } = await submitDurableInput({
       harness: ctx.harness, conversation, conversationId: id, tracker: ctx.tracker, input, content, oneTurnModel,
       whenIdle: opts.whenIdle, onAbort: opts.onAbort ?? (opts.whenIdle === 'reject' ? 'withdraw' : 'keep'),
       requireEmptyInbox: change?.scope === 'session' || (opts.preserveRejectPolicies && input.whenBusy === 'reject'),
@@ -646,6 +654,7 @@ async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOp
         if (oneTurnModel) assertIdleForOneTurnOverride(ctx, id)
       },
     })
+    if (isolated) plan.supersede = false
     return { status: 'accepted' as const, submissionId }
   }
   if (replaceFromEntryId === undefined) {
@@ -785,7 +794,12 @@ export async function continueConversation(
           if (actualFailureFirst !== undefined && actualFailureFirst !== preFailureFirst) return { retry: true as const, failureFirst: actualFailureFirst }
           if (carriedInputs?.length && actualFailureFirst !== undefined) ctx.tracker.stageContinueInputs(id, carriedInputs)
           assertContinueGuards()
-          return { retry: false as const, submissionId: await conversation.admit(tx, { type: 'continue' }) }
+          // SDK continue drains the inbox into the failed run. Keep the next audience
+          // queued across this boundary, atomically with the new generation.
+          const held = carriedInputs && isQuietTurn(carriedInputs) && hasQueued ? inbox.items.splice(0) : []
+          const submissionId = await conversation.admit(tx, { type: 'continue' })
+          if (held.length) inbox.items.push(...held)
+          return { retry: false as const, submissionId }
         }, BACKGROUND_CONTEXT)
       } catch (error) {
         ctx.tracker.clearStagedContinueInputs(id)

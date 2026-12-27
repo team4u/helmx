@@ -13,7 +13,7 @@ import {
   type ConversationEntry,
   type ConversationGrepOptions,
   type ConversationGrepResponse,
-  type ConversationSummary,
+  type ConversationSummary, type QuietReplyInputs,
 } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 import { grepConversationEntries } from './conversation-grep.js'
@@ -24,7 +24,8 @@ import {
   pageNewerEntries, pageVisibleEntries, pageVisibleTurns, TURN_HARD_ENTRY_CAP, type DetailCursor, type RewindInterval,
 } from './conversation-pagination.js'
 import { getSdkConversation, requireSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
-import { ReadingCache, type Submissions } from './reading-index.js'
+import { describeReadingRow, ReadingCache, type Submissions } from './reading-index.js'
+import { publicSource, QuietReading } from './quiet-reading.js'
 import { ReadingTools } from './reading-tools.js'
 import { readConversationPage } from './conversation-reading.js'
 import type { HelmxStore } from './store.js'
@@ -34,10 +35,11 @@ export const FULL_DETAIL_MAX_BYTES = 2 * 1024 * 1024
 const REWIND_CACHE_MAX_ENTRIES = 256
 const FTS_SKIP_KINDS: ReadonlySet<string> = new Set(['pi.system', 'pi.tool-result', 'pi.compaction', 'pi.reset'])
 
-interface HistoryBoundaries { cuts: RewindInterval[]; latestResetEntryId?: number }
+interface HistoryBoundaries { cuts: RewindInterval[]; hasQuiet?: boolean; latestResetEntryId?: number }
 interface RewindCacheEntry extends HistoryBoundaries { readonly stateChangeSeq: number; readonly lastEntryId: number }
 interface ConversationDetailHost {
   readonly storage: Submissions
+  readonly replySource?: (inputs: QuietReplyInputs) => string
   readonly listUi: () => PluginUiContribution[]
   readonly harness: Pick<Harness, 'conversation'>
   readonly store: Pick<HelmxStore, 'rebuildFts'>
@@ -101,7 +103,7 @@ export class ConversationDetailService {
         await index.extend(conversation, this.host.storage, options?.fromEntryId ?? anchorId ?? sdkCursor?.after ?? Infinity,
           view === 'outline' ? Infinity : view === 'process' ? 0 : options?.turns ?? 5)
         const page = await readConversationPage(index, conversation, this.redacted(this.host.getConversation(id)), options!, sdkCursor,
-          cursor => this.encodeDetailCursor(id, cursor), text => this.host.stash.redact(text), FULL_DETAIL_MAX_BYTES)
+          cursor => this.encodeDetailCursor(id, cursor), text => this.host.stash.redact(text), FULL_DETAIL_MAX_BYTES, this.host.replySource)
         await index.checkVisibility(conversation, this.host.getConversation(id).lastEntryId)
         return page
       })
@@ -134,11 +136,17 @@ export class ConversationDetailService {
       anchorEntry !== undefined ? newer(anchorEntry.id, Math.max(0, (limit ?? TURN_HARD_ENTRY_CAP) - olderCount - 1), turns === undefined ? undefined : Math.ceil(turns / 2))
         : sdkCursor?.order === 'ascending' ? newer(sdkCursor.after) : undefined,
     ])
+    if (collectInline) boundaries.hasQuiet = olderPage?.collected.some(raw => raw.kind === 'helmx.input' && isPlainObject(raw.data) && raw.data.quiet === true)
     if (collectInline && olderPage?.nextCursor === undefined && (summary.lastEntryId ?? 0) > 0) {
       const latestResetEntryId = olderPage?.collected.find((raw) => raw.kind === 'pi.reset')?.id
-      this.putRewindCache(id, summary.stateChangeSeq, summary.lastEntryId!, { cuts: boundaries.cuts, latestResetEntryId })
+      this.putRewindCache(id, summary.stateChangeSeq, summary.lastEntryId!, { ...boundaries, latestResetEntryId })
     }
 
+    const first = olderPage?.collected.at(-1) ?? anchorEntry ?? newerPage?.collected[0]
+    const partial = collectInline && olderPage?.nextCursor && first?.kind !== 'helmx.input' && first?.kind !== 'helmx.rewind'
+    const last = newerPage?.collected.at(-1) ?? anchorEntry ?? olderPage?.collected[0]
+    const facts = first && last && (boundaries.hasQuiet || partial) ? await this.readingFacts(id, conversation, first.id, last.id) : undefined
+    if (anchorEntry) facts?.(anchorEntry)
     this.refreshUsage(id)
     const latestSummary = this.redacted(this.host.getConversation(id))
     const maxBytes = view === 'compact' ? COMPACT_DETAIL_MAX_BYTES : FULL_DETAIL_MAX_BYTES
@@ -154,7 +162,9 @@ export class ConversationDetailService {
     const fitPage = (page: typeof olderPage, edge?: number, reserved = 0) => {
       const entries: ConversationEntry[] = []
       for (const raw of page?.collected ?? []) {
-        const entry = projectPublicEntry(this.redacted(toConversationEntry(raw)), view)
+        const original = this.redacted(toConversationEntry(raw))
+        facts?.(original)
+        const entry = projectPublicEntry(original, view)
         if (entry === undefined) continue
         const size = bytesOf(entry) + 1
         if (budget - reserved < size) {
@@ -177,6 +187,25 @@ export class ConversationDetailService {
     }
   }
 
+  // Raw pages keep all records. Resolve their visibility from the same index as dialogue.
+  private readingFacts(id: number, conversation: Conversation, first: number, last = first) {
+    return this.readingCache.read(id, new ReadingTools(this.host.listUi()), async index => {
+      await index.update(conversation, this.host.storage)
+      await index.extend(conversation, this.host.storage, first, 1)
+      const facts = new Map<number, Pick<ConversationEntry, 'quiet' | 'replySource' | 'readingTurnId'>>()
+      for (let i = index.position(first); i < index.rows.length; i++) {
+        const row = index.rows[i]!
+        if (row.id > last) break
+        if (row.hidden) facts.set(row.id, { quiet: true })
+        if (row.publishedBy && !row.published) {
+          const input = (await readSdkEntryPage(conversation, row.publishedBy)).items[0]
+          if (input) facts.set(row.id, { readingTurnId: row.id, replySource: publicSource(this.redacted(toConversationEntry(input)), this.host.replySource) })
+        }
+      }
+      return (entry: ConversationEntry) => Object.assign(entry, facts.get(entry.id))
+    })
+  }
+
   private refreshUsage(id: number) {
     if (this.host.scheduleContextUsage) this.host.scheduleContextUsage(id)
     else if (this.host.ensureContextUsage) {
@@ -197,11 +226,16 @@ export class ConversationDetailService {
     if (raw.kind === 'pi.system') {
       throw new HelmxError('not_found', `entry ${entryId} is an internal model record (pi.system) and not visible`, 404, { conversationId: id, entryId })
     }
-    const { cuts: rewindCuts } = await this.resolveHistoryBoundaries(id, summary, conversation)
+    const { cuts: rewindCuts, hasQuiet } = await this.resolveHistoryBoundaries(id, summary, conversation)
     if (classifyDescendingEntry(raw, rewindCuts, false) === 'hidden') {
       throw new HelmxError('not_found', `entry ${entryId} was hidden by in-place overwrite & resend`, 404, { conversationId: id, entryId })
     }
-    return stripEntrySignatures(this.redacted(toConversationEntry(raw)))
+    const entry = this.redacted(toConversationEntry(raw))
+    if (!entry.replySource && hasQuiet) {
+      const project = await this.readingFacts(id, conversation, entryId)
+      project(entry)
+    }
+    return stripEntrySignatures(entry)
   }
 
   grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> {
@@ -238,14 +272,20 @@ export class ConversationDetailService {
       for (const conv of listConversationIds()) {
         const conversation = await getSdkConversation(this.host.harness, conv.id, BACKGROUND_CONTEXT)
         if (!conversation) continue
+        const quiet = new QuietReading()
+        const tools = new ReadingTools([])
         const rewindCuts: RewindInterval[] = [], indexed: Array<{ id: number; text: string }> = []
         for await (const entries of historyPages(cursor => scanSdkEntries(conversation, 'ascending', 50, cursor))) {
           for (const r of entries) {
             if (r.kind === 'helmx.rewind') {
+              quiet.reset()
               collectRewind(r, rewindCuts)
               continue
             }
             if (FTS_SKIP_KINDS.has(r.kind)) continue
+            if (quiet.active || (isPlainObject(r.data) && r.data.quiet === true)) {
+              if (quiet.visit(await describeReadingRow(r, this.host.storage, tools)).hidden) continue
+            } else if (r.kind === 'pi.assistant' && r.model?.some(m => 'helmxQuiet' in m && m.helmxQuiet)) continue
             const id = Number(r.id)
             if (!Number.isSafeInteger(id) || id <= 0) continue
             const text = r.kind === 'helmx.input' ? helmxInputText(r)

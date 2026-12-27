@@ -403,6 +403,12 @@ describe('host public mechanism suite', () => {
     assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', unread: true })
     const { entries } = await host.getConversationDetail(id)
     assert.deepEqual(entries.filter(e => e.kind === 'pi.assistant').map(e => e.quiet), [true, true, undefined])
+    const answerId = entries.at(-1)!.id
+    assert.deepEqual((await host.getConversationDetail(id, { view: 'dialogue' })).entries.map(e => [e.id, e.readingTurnId, e.replySource]), [
+      [answerId, answerId, { label: '后台回复' }],
+    ])
+    const outline = (await host.getConversationDetail(id, { view: 'outline' })).outline!
+    assert.deepEqual(outline.map(row => [row.entryId, row.answerEntryId, row.origin, row.answer]), [[answerId, answerId, 'agent', 'requested final']])
     await runtime.conversations.updateConversation(id, { unread: false })
     const next = holdNextTurn(runtime, t)
     await host.deliverAgentReport(id, 'separate turn', { ...opts, requestId: 'later' })

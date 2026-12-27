@@ -62,6 +62,15 @@ export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLed
   }
 
   ctx.provide<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID, {
+    source(inputs) {
+      const peers = new Set<number>()
+      for (const { meta } of inputs) {
+        if (meta?.renderer === 'collaboration:batch') return '工作回报'
+        if (meta?.renderer === 'collaboration:report' && typeof meta.targetConversationId === 'number' &&
+          Number.isSafeInteger(meta.targetConversationId) && meta.targetConversationId > 0) peers.add(meta.targetConversationId)
+      }
+      if (peers.size) return peers.size === 1 ? `工作回报 · #${[...peers][0]}` : '工作回报'
+    },
     resolve(actor, inputs) {
       return [...conclusions(actor, inputs).values()].join('\n\n') || undefined
     },

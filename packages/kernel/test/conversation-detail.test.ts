@@ -504,3 +504,73 @@ test('a concurrent rewind invalidates a page being materialized and the next rea
   const updated = await service.getConversationDetail(15, { view: 'outline' })
   assert.deepEqual(updated.outline?.map(row => [row.entryId, row.answerEntryId]), [[3, 5]])
 })
+
+test('公开的静默结果以答复本身分轮，前后翻页、增量、重试和大纲检索一致', async () => {
+  const review = (id: number): FauxEntry => ({ id, kind: 'helmx.input', data: { id: `r${id}`, origin: 'agent', quiet: true, text: '内部回报', whenBusy: 'reject' } })
+  const reply = (id: number, text: string, timestamp: number, durationMs: number, extra = {}): FauxEntry => ({
+    id, kind: 'pi.assistant', model: [{ role: 'assistant', provider: 'demo', model: 'same', timestamp, durationMs, stopReason: 'stop', content: [{ type: 'text', text }], ...extra }],
+  })
+  const history = [inputE(305706, '独立会话修复吧'), reply(305711, '检查', 1798389904639, 100, { stopReason: 'toolUse' }),
+    reply(305741, '已交给独立会话修复。', 1798389933565, 10948)]
+  const { service, summary } = makeTurnService(history)
+  const read = (aroundEntryId?: number, cursor?: string) => service.getConversationDetail(15, { view: 'dialogue', turns: 1, aroundEntryId, cursor })
+  const first = (await read()).entries
+  history.push(review(305818), reply(305820, '内部核查', 1798390001500, 100, { stopReason: 'toolUse', helmxQuiet: true }),
+    { id: 305821, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: '内部证据' }] },
+    { id: 305822, kind: 'pi.compaction' }, reply(306008, '中断片段', 1798390103145, 0, { stopReason: 'aborted' }))
+  summary.lastEntryId = 306008
+  assert.deepEqual((await read()).entries, first)
+  history.push(reply(306023, '另一项工作已完成。', 1798390117176, 13631))
+  summary.lastEntryId = 306023
+  const page = await read()
+  assert.deepEqual(page.entries.map(e => [e.id, e.readingTurnId]), [[306023, 306023]])
+  assert.ok(page.entries[0]?.replySource?.label)
+  const older = await read(undefined, page.nextCursor)
+  assert.deepEqual(older.entries, first)
+  assert.deepEqual((await read(305706)).entries, first)
+  assert.deepEqual((await read(undefined, older.newerCursor)).entries, page.entries)
+  const outline = async (q?: string) => (await service.getConversationDetail(15, { view: 'outline', q })).outline
+  assert.deepEqual((await outline())?.map(row => [row.entryId, row.answerEntryId, row.origin]), [[305706, 305741, 'human'], [306023, 306023, 'agent']])
+  for (const q of ['内部', '中断片段']) assert.deepEqual(await outline(q), [])
+  for (const q of ['另一项', page.entries[0].replySource.label]) assert.deepEqual((await outline(q))?.map(row => row.matchEntryId), [306023])
+  const cold = makeTurnService(history.filter(e => e.id !== 306008)).service
+  assert.deepEqual((await cold.getConversationDetail(15, { view: 'dialogue', turns: 1 })).entries, page.entries)
+  assert.deepEqual((await cold.getConversationEntry(15, 306023)).replySource, page.entries[0].replySource)
+})
+
+test('静默空回合不占位置，连续公开结果各自定位，普通后台消息仍随原问题展示', async () => {
+  const hidden = (id: number) => ({ id, kind: 'helmx.input', data: { id: `r${id}`, origin: 'agent', quiet: true, text: '内部指令' } })
+  const privateAnswer = (id: number) => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: '静默回复', helmxQuiet: true, stopReason: 'stop' }] })
+  const history: FauxEntry[] = [hidden(1), privateAnswer(2)]
+  const { service, summary } = makeTurnService(history)
+  const read = (cursor?: string) => service.getConversationDetail(15, { view: 'dialogue', turns: 1, cursor })
+  assert.deepEqual((await read()).entries, [])
+  assert.deepEqual((await service.getConversationDetail(15, { view: 'outline' })).outline, [])
+  const ids = []
+  for (let i = 3; i < 300; i += 4) {
+    history.push(hidden(i), asstE(i + 1, `公开答复 ${i}`), hidden(i + 2), privateAnswer(i + 3))
+    ids.push(i + 1)
+  }
+  summary.lastEntryId = history.at(-1)!.id
+  const cold = makeTurnService(history).service
+  let cursor: string | undefined
+  for (const id of ids.toReversed()) {
+    const page = await cold.getConversationDetail(15, { view: 'dialogue', turns: 1, cursor })
+    assert.deepEqual(page.entries.map(e => [e.id, e.readingTurnId]), [[id, id]])
+    cursor = page.nextCursor
+  }
+  assert.equal(cursor, undefined)
+  const outline = (await service.getConversationDetail(15, { view: 'outline', turns: 50 })).outline!
+  assert.deepEqual(outline.map(e => e.answerEntryId), ids.slice(-50))
+  assert.equal(outline.at(-1)?.turnIndex, ids.length)
+  const latest = await read()
+  const [last] = latest.entries
+  for (const view of ['compact', 'full'] as const) {
+    const [hit] = (await cold.getConversationDetail(15, { view, limit: 1, aroundEntryId: last!.id })).entries
+    assert.equal(hit?.readingTurnId, last?.id)
+    assert.deepEqual(hit?.replySource, last?.replySource)
+  }
+  history.push(inputE(401, '下一问'), asstE(402, '第一段'), { id: 403, kind: 'helmx.input', data: { origin: 'agent', text: '后台进展', meta: { renderer: 'test:progress' } } }, asstE(404, '第二段'))
+  summary.lastEntryId = 404
+  assert.deepEqual((await read()).entries.map(e => e.readingTurnId), [401, 401, 401, 401])
+})
