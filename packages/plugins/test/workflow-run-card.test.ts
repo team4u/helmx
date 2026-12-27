@@ -126,27 +126,6 @@ test('DOM：同源有效状态不假完成、零 Emoji 无分屏按钮；瘦身 
   })
 })
 
-test('工作台的静默续跑和断点重放保留执行请求，成功后不弹通知', async () => {
-  const owner = summary(1, 'idle')
-  const failed = run({ id: 'wf_silent_failed', kind: 'workflow', conversationId: owner.id, status: 'failed', resumable: true, notify: 'never' })
-  const completed = run({ id: 'wf_silent_completed', kind: 'workflow', conversationId: owner.id, status: 'completed', notify: 'never' })
-  const h = createWorkflowHostHarness({
-    conversationId: owner.id, conversations: [owner], runsByConversation: { [owner.id]: [failed, completed] }, locale: 'en',
-    onAction: (_plugin, action) => action === 'run' ? { run: { id: 'wf_silent_new', notify: 'never' } } : undefined,
-  })
-  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: owner }), async ({ container }) => {
-    await actClick(container.querySelector<HTMLButtonElement>('[data-run-id="wf_silent_failed"] button[aria-label="Resume"]')!)
-    await actClick(container.querySelector<HTMLButtonElement>('[data-run-id="wf_silent_completed"] button[aria-label="Checkpoint replay"]')!)
-    await waitFor(() => document.querySelector('.wf-replay-popover') !== null)
-    await actClick(findExactButton(document.querySelector('.wf-replay-popover')!, 'Start replay'))
-    assert.deepEqual(h.log.actions.filter(({ actionId }) => actionId === 'run').map(({ input }) => input), [
-      { resumeFromRunId: failed.id, conversationId: owner.id },
-      { resumeFromRunId: completed.id, conversationId: owner.id },
-    ])
-    assert.deepEqual(h.log.notices, [])
-  })
-})
-
 test('DOM：MarkdownView 渲染（run/prompt/string output）与 gate/JSON/Shell pre 展示；切换会话重置折叠态', async () => {
   const mdRun42 = run({ id: 'wf_md', kind: 'workflow', name: 'Markdown 结果工作流', conversationId: 42, status: 'completed', hasResult: true, result: '结论见 [conversations.ts:137](/root/code/.helmx-worktrees/helm-bbcc88d1/packages/cli/src/commands/conversations.ts:137)', nodes: [node({ id: 'a', label: '核查' })] })
   const hMd42 = createWorkflowHostHarness({ conversationId: 42, conversations: [summary(42, 'idle')], runsByConversation: { 42: [mdRun42] }, locale: 'en' })

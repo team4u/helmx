@@ -177,7 +177,7 @@ test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由
     await actSetValue(drawer.querySelector<HTMLInputElement>('input[aria-label="Label"]')!, 'q3')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(runInputs(h), [{ name: 'report', notify: 'always', args: { label: 'q3' }, dateRules: [{ preset: 'lastNDays', timezone: 'Asia/Tokyo', start: '/startDate', end: '/endDate', days: 14 }] }])
+    assert.deepEqual(runInputs(h), [{ name: 'report', args: { label: 'q3' }, dateRules: [{ preset: 'lastNDays', timezone: 'Asia/Tokyo', start: '/startDate', end: '/endDate', days: 14 }] }])
 
     // 未加规则的既有行为保持：参数与载荷不变，不出现 dateRules 键。
     await settle()
@@ -189,7 +189,7 @@ test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由
     await actSetValue(fresh.querySelector<HTMLInputElement>('input[aria-label="End"]')!, '2026-01-02')
     await actClick(submitRunButton(fresh))
     await flushAct()
-    assert.deepEqual(runInputs(h).at(-1), { name: 'report', notify: 'always', args: { label: 'fresh', startDate: '2026-01-01', endDate: '2026-01-02' } })
+    assert.deepEqual(runInputs(h).at(-1), { name: 'report', args: { label: 'fresh', startDate: '2026-01-01', endDate: '2026-01-02' } })
 
     await actClick(buttonByText(rulesEditor(fresh)!, 'Add rule'))
     await actClick(buttonByText(fresh, 'JSON'))
@@ -205,7 +205,7 @@ test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由
     await actClick(submitRunButton(fresh))
     await flushAct()
     assert.deepEqual(runInputs(h).at(-1), {
-      name: 'report', notify: 'always', args: { label: 'q4', startDate: '2026-05-01' }, dateRules: [{ preset: 'lastNDays', timezone: BROWSER_ZONE, start: '/startDate', end: '/endDate', days: 7 }],
+      name: 'report', args: { label: 'q4', startDate: '2026-05-01' }, dateRules: [{ preset: 'lastNDays', timezone: BROWSER_ZONE, start: '/startDate', end: '/endDate', days: 7 }],
     })
 
     // 只有一个日期字段时不展示规则编辑器。
@@ -250,6 +250,7 @@ test('嵌套日期字段：起止改选与多规则互斥占用；运行与存�
     assert.equal(props.params['preset'], '__new__')
     await navigate()
     const presetDrawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
+    assert.equal(presetDrawer.querySelector('[aria-label="Run notifications"] [aria-selected="true"]')?.textContent, 'Default')
     const presetEditor = rulesEditor(presetDrawer)!
     assert.equal(presetEditor.dataset['dateRuleCount'], '2')
     assert.equal(presetDrawer.querySelector<HTMLInputElement>('input[aria-label="Days"]')!.value, '30')
@@ -260,7 +261,7 @@ test('嵌套日期字段：起止改选与多规则互斥占用；运行与存�
     await actClick(exactButton(presetDrawer, 'Save'))
     await flushAct()
     assert.deepEqual(saveInputs(h), [{
-      name: 'Rolling compare', workflowName: 'compare', confirmBeforeRun: false, pinned: false, notify: 'always', args: { period: {}, compare: {} },
+      name: 'Rolling compare', workflowName: 'compare', confirmBeforeRun: false, pinned: false, args: { period: {}, compare: {} },
       dateRules: [{ preset: 'lastNDays', timezone: BROWSER_ZONE, start: '/period/start', end: '/period/end', days: 30 }],
     }])
   })
@@ -273,7 +274,7 @@ test('嵌套日期字段：起止改选与多规则互斥占用；运行与存�
     await actClick(submitRunButton(drawer))
     await flushAct()
     assert.deepEqual(runInputs(h), [{
-      name: 'compare', notify: 'always',
+      name: 'compare',
       dateRules: [
         { preset: 'lastNDays', timezone: BROWSER_ZONE, start: '/period/start', end: '/period/end', days: 7 },
         { preset: 'lastNDays', timezone: BROWSER_ZONE, start: '/compare/start', end: '/compare/end', days: 7 },
@@ -367,7 +368,7 @@ test('改参重跑回填通知策略和物化日期，可手动重新选择日�
     assert.ok(editor.dataset['dateRuleCount'] === '0' && editor.querySelector('.wf-date-rule') === null)
     assert.deepEqual([...drawer.querySelectorAll<HTMLInputElement>('.wf-args-form-fields input[type="date"]')].map((i) => i.value), ['2026-02-01', '2026-02-07'])
     assert.equal(drawer.querySelectorAll('.wf-args-form-fields input[type="date"]').length, 2)
-    assert.equal(drawer.querySelector('[aria-label="Run notifications"] [aria-selected="true"]')?.textContent, 'Notify as needed')
+    assert.equal(drawer.querySelector('[aria-label="Run notifications"] [aria-selected="true"]')?.textContent, 'Auto')
     return drawer
   }
   const mountSeeded = (fn: Parameters<typeof mountLibrary>[2]) => mountLibrary({

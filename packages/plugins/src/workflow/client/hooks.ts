@@ -199,7 +199,7 @@ export function useResumeFailedRuns() {
             resumedCount === 0 && failedCount > 0 ? 'error' : 'warning', { body })
         } else if (resumedCount === 0) {
           ctx.notify(t(COPY.workbenchResumeNone), 'info')
-        } else if (resumed.some((run) => run.notify !== 'never')) {
+        } else if (resumed.some((run) => run.notify === undefined || run.notify === 'always')) {
           ctx.notify(workbenchResumeOutcome(resumedCount, 0, 0, locale), 'info')
         }
         onDone?.()

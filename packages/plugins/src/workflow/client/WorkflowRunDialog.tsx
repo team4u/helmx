@@ -121,7 +121,8 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     const message = format(nextId, locale)
     onMutated?.()
     if (!isCurrentRun()) {
-      if ((nextRun?.notify ?? displayRun?.notify) !== 'never') ctx.notify(message, 'info')
+      // Standalone launch notices come from the server, including after this dialog closes.
+      if ((nextRun?.notify ?? displayRun?.notify) === undefined) ctx.notify(message, 'info')
       return
     }
     if (closeReplay) {

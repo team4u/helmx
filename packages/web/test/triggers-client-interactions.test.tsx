@@ -377,6 +377,15 @@ describe('workflow trigger bindings', () => {
     }, { trigger: 'cron:report' })
   })
 
+  test('triggering a workflow from the list leaves notifications to the run', async () => {
+    const spy = makeSpyCtx('en', async action => action === 'preset_list' ? { presets } : { triggered: true, runId: 'wf_silent' })
+    await withCtx(workflowTriggers, spy, managerEl(), async host => {
+      await actClick(mustQuery(host, '[data-trigger-id="report"] .helmx-list-row-trailing button'))
+      assert.deepEqual(spy.actionCalls.at(-1), { actionId: 'cron_trigger', input: { id: 'report' } })
+      assert.deepEqual(spy.notifyCalls, [])
+    })
+  })
+
   test('queries runs by trigger kind and ID, refreshes from the signal, and opens exact workflow runs', async () => {
     let store: ReturnType<typeof useHelmxExternalStore>
     function ManagerWithStore({ scope }: { scope: Pick<ScreenProps, 'params' | 'setParams' | 'isSplit'> }) {

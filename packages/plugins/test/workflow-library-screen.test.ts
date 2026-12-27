@@ -187,7 +187,7 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     assert.ok(drawer.querySelectorAll('textarea').length === 0 && !submitRunButton(drawer).disabled)
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'get')?.input, { name: 'release' })
-    assert.equal(selectedNotify(drawer), 'Notify always')
+    assert.equal(selectedNotify(drawer), 'Always')
     await actClick(buttonByText(drawer, 'Bind to new conversation'))
     assert.ok(drawer.textContent?.includes('Open a new conversation draft'))
     assert.ok(notifyOptions(drawer) === null)
@@ -283,7 +283,7 @@ test.each([
     },
   }, { wf: 'audit' }, async ({ h, props, ui, rerender }) => {
     const drawer = ui.container.querySelector('.wf-lib-dialog')!
-    if (notify === 'never') await actClick(exactButton(notifyOptions(drawer)!, 'Run silently'))
+    if (notify === 'never') await actClick(exactButton(notifyOptions(drawer)!, 'Silent'))
     await actClick(submitRunButton(drawer))
     assert.ok(h.log.actions.filter((a) => a.actionId === 'run').length === 0 && /branch is required/.test(drawer.textContent!))
     const inputs = [...drawer.querySelectorAll<HTMLInputElement>('input[type="text"]')]
@@ -295,7 +295,7 @@ test.each([
     assert.deepEqual(h.log.notices, [])
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' }, notify })
+    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' }, ...(notify === 'never' ? { notify } : {}) })
     assert.deepEqual([props.params['wf'], props.params['run']], [undefined, undefined])
     assert.deepEqual(h.log.notices, [])
 
@@ -446,7 +446,7 @@ test('工作流启动表单保留 JSON 中显式传入的 false，并显示对�
     await actSetValue(label, '手动执行')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'branch', args: { auto: false, label: '手动执行' }, notify: 'always' })
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'branch', args: { auto: false, label: '手动执行' } })
   })
 })
 
@@ -485,7 +485,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     assert.ok(drawer.querySelector('.wf-lib-args-input') === null)
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'rich-wf', args: { model: 'openai/gpt-5', targetNode: 'gpu-1', targetProfile: 'ops', scopes: ['test', 'build'], paths: ['packages/plugins', 'packages/web'], retries: 3 }, notify: 'always' })
+    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'rich-wf', args: { model: 'openai/gpt-5', targetNode: 'gpu-1', targetProfile: 'ops', scopes: ['test', 'build'], paths: ['packages/plugins', 'packages/web'], retries: 3 } })
   })
 
   const dirCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
@@ -522,7 +522,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     await pick(drawer, drawer.querySelector<HTMLButtonElement>('.wf-args-form-fields button.cwd-picker-trigger')!, '/srv/gpu-repo', 'gpu-1')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'dir-wf', nodeId: 'gpu-1', cwd: '/srv/gpu-repo', args: { repoDir: '/srv/gpu-repo' }, notify: 'always' })
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'dir-wf', nodeId: 'gpu-1', cwd: '/srv/gpu-repo', args: { repoDir: '/srv/gpu-repo' } })
 
     await actClick(exactButton(ui.container, '关闭'))
     await flushAct()
@@ -561,7 +561,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     assert.equal(fileInput.value, '/srv/gpu-repo/config.yaml')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'file-wf', nodeId: 'gpu-1', args: { configFile: '/srv/gpu-repo/config.yaml' }, notify: 'always' })
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'file-wf', nodeId: 'gpu-1', args: { configFile: '/srv/gpu-repo/config.yaml' } })
   })
 })
 
@@ -685,21 +685,21 @@ test('定义页单次选择运行通知，保存为预设时沿用表单策略',
   await mountLibrary({ onAction: actions }, { wf: 'audit' }, async ({ h, props, ui, rerender }) => {
     const dialog = () => ui.container.querySelector('.wf-lib-dialog')!
     assert.deepEqual([...notifyOptions(dialog())!.querySelectorAll('[role="tab"]')].map((option) => option.textContent), [
-      'Notify always', 'Notify as needed', 'Run silently',
+      'Always', 'Auto', 'Silent',
     ])
-    await actClick(exactButton(notifyOptions(dialog())!, 'Run silently'))
+    await actClick(exactButton(notifyOptions(dialog())!, 'Silent'))
     await actClick(submitRunButton(dialog()))
     assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'audit', notify: 'never' })
     assert.deepEqual(h.log.notices, [])
 
     await rerender()
     await rerender({ wf: 'audit' })
-    assert.equal(selectedNotify(dialog()), 'Notify always')
-    await actClick(exactButton(notifyOptions(dialog())!, 'Notify as needed'))
+    assert.equal(selectedNotify(dialog()), 'Always')
+    await actClick(exactButton(notifyOptions(dialog())!, 'Auto'))
     await actClick(exactButton(dialog(), 'Save as preset'))
     assert.equal(props.params['preset'], '__new__')
     await rerender()
-    assert.equal(selectedNotify(dialog()), 'Notify as needed')
+    assert.equal(selectedNotify(dialog()), 'Auto')
     await actClick(exactButton(dialog(), 'Save'))
     assert.deepEqual(h.log.actions.find((action) => action.actionId === 'preset_save')?.input, {
       name: 'audit', workflowName: 'audit', notify: 'auto', confirmBeforeRun: false, pinned: false,
@@ -737,9 +737,9 @@ test('快捷预设区分默认和显式全部通知，编辑保存后能恢复�
     })
     assert.equal(selectedNotify(dialog()), 'Default')
 
-    await actClick(exactButton(notifyOptions(dialog())!, 'Notify always'))
+    await actClick(exactButton(notifyOptions(dialog())!, 'Always'))
     assert.equal((await save() as WorkflowPresetView).notify, 'always')
-    assert.equal(selectedNotify(dialog()), 'Notify always')
+    assert.equal(selectedNotify(dialog()), 'Always')
 
     await actClick(exactButton(notifyOptions(dialog())!, 'Default'))
     assert.equal(Object.hasOwn(await save(), 'notify'), false)
@@ -912,7 +912,7 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     const runDrawer = ui.container.querySelector('.wf-run-dialog')!
     for (const re of [/Node script/, /Output log/, /Pulling image\.\.\./, /Arguments/, /v1\.2\.3/, /Preset/]) assert.match(runDrawer.textContent ?? '', re)
     const notifyRow = [...runDrawer.querySelectorAll('.kv-key')].find((key) => key.textContent === 'Run notifications')
-    assert.equal(notifyRow?.nextElementSibling?.textContent, 'Run silently')
+    assert.equal(notifyRow?.nextElementSibling?.textContent, 'Silent')
     assert.ok(Boolean(runDrawer.querySelector('.wf-result-box')!.compareDocumentPosition(runDrawer.querySelector('.wf-args-disclosure')!) & 4))
     const argsToggle = runDrawer.querySelector<HTMLButtonElement>('.wf-args-disclosure button[aria-expanded]')!
     assert.ok(argsToggle.getAttribute('aria-expanded') === 'false' && runDrawer.querySelector('.wf-args-disclosure .wf-pre') === null)
@@ -938,7 +938,7 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.deepEqual([props.params['preset'], props.params['run']], ['__new__', undefined])
     await rerender()
     const presetDialog = ui.container.querySelector('.wf-lib-dialog')!
-    assert.equal(selectedNotify(presetDialog), 'Run silently')
+    assert.equal(selectedNotify(presetDialog), 'Silent')
     await actClick(exactButton(presetDialog, 'Save'))
     assert.deepEqual(h.log.actions.find((action) => action.actionId === 'preset_save')?.input, {
       name: 'Deploy Staging', workflowName: 'release', nodeId: 'gpu-1', cwd: '/srv/staging', args: { env: 'staging', tag: 'v1.2.3' },
@@ -1035,7 +1035,7 @@ test('已保存工作流：未完成的日期分组可切换为 JSON 并继续�
     assert.equal(drawer.querySelector<HTMLInputElement>('input[aria-label="Start"]')?.value, '2026-03-01')
     await actClick(submitRunButton(drawer))
     assert.deepEqual(h.log.actions.find(({ actionId }) => actionId === 'run')?.input, {
-      name: 'report-period', args: { period: { start: '2026-03-01', end: '2026-03-31' } }, notify: 'always',
+      name: 'report-period', args: { period: { start: '2026-03-01', end: '2026-03-31' } },
     })
   })
 })

@@ -83,7 +83,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
     if (fromDetail) setTriggered(undefined)
     trigger(jobId, (runId) => {
       if (fromDetail && itemIdRef.current === `cron:${jobId}`) setTriggered({ jobId, runId })
-      else ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info')
+      else if (runId === undefined) ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info')
     })
   }
 

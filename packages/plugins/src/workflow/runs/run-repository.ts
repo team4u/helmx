@@ -371,7 +371,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
     validateOrThrow(WORKFLOW_NOTIFY_SCHEMA, r['notify'], `workflow run ${key} notify invalid`, 'workflow_record_corrupt', 500, { runId: key })
   }
   if (r['trigger'] !== undefined) {
-    if (r['kind'] !== 'workflow' || r['conversationId'] !== undefined || typeof r['automationSourceHash'] !== 'string' ||
+    if (r['notify'] === undefined || typeof r['automationSourceHash'] !== 'string' ||
       !/^[a-f0-9]{64}$/.test(r['automationSourceHash'])) fail('automation snapshot invalid')
     validateOrThrow(WORKFLOW_TRIGGER_SCHEMA, r['trigger'], `workflow run ${key} trigger invalid`, 'workflow_record_corrupt', 500, { runId: key })
   }

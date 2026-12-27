@@ -66,9 +66,10 @@ test('restarts reconcile interrupted automation notices and retry failed emissio
   return args.webhook`
   const action = (id: string, input: Record<string, unknown>) => first.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, id, input)
   await action('save', { script })
-  await action('preset_save', { id: presetId, name: 'Notice recovery', workflowName: presetId, cwd: dataDir })
+  const preset = { id: presetId, name: 'Notice recovery', workflowName: presetId, cwd: dataDir }
+  await action('preset_save', { ...preset, notify: 'never' })
   const automation = first.kernel.plugins.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
-  const launch = (deliveryId: string, notify: WorkflowNotifyPolicy, payload: object) => automation.run({
+  const launch = (deliveryId: string, notify: WorkflowNotifyPolicy | undefined, payload: object) => automation.run({
     presetId, fingerprint: automation.bind(presetId, true), payload,
     trigger: { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId }, notify,
   })
@@ -85,16 +86,18 @@ test('restarts reconcile interrupted automation notices and retry failed emissio
   const thirdNotices: NotificationEvent[] = []
   const noticeTag = (id: string) => `helmx-wf-run-${id}`
   first.kernel.onEvent('notification', (event) => { firstNotices.push(event as NotificationEvent) })
-  const [always, failed, proactive, quiet, manual] = await (async () => {
+  const [always, failed, proactive, quiet, silent, manual] = await (async () => {
     try {
       const runs = await Promise.all([
         launch('always', 'always', {}),
         launch('failed', 'auto', { fail: true }),
         launch('proactive', 'auto', { notify: true, message: 'Custom reminder' }),
         launch('quiet', 'auto', {}),
-        action('run', { preset: presetId }).then(result => (result as { run: WorkflowRunSummary }).run),
+        launch('silent', undefined, { notify: true }),
+        action('run', { preset: presetId, notify: 'always' }).then(result => (result as { run: WorkflowRunSummary }).run),
       ] as const)
       await waitFor(() => runs.every(({ id }) => settled.has(id)))
+      await action('preset_save', { ...preset, notify: 'always', overwrite: true })
       const closing = first.close()
       release.resolve()
       await closing
@@ -106,7 +109,7 @@ test('restarts reconcile interrupted automation notices and retry failed emissio
   ])
 
   const second = await openWorkflowRuntime({ t, dataDir })
-  for (const { id } of [always, failed, proactive, quiet, manual]) {
+  for (const { id } of [always, failed, proactive, quiet, silent, manual]) {
     const header = readPersistedHeader(second.kernel, id)
     assert.equal(header.phase, 'settled')
     assert.equal(header.status, id === failed.id ? 'failed' : 'completed')
@@ -130,7 +133,7 @@ test('restarts reconcile interrupted automation notices and retry failed emissio
   assert.deepEqual(new Set(notices.map(event => event.tag)), new Set([noticeTag(always.id), noticeTag(proactive.id)]))
   assert.equal(notices.length, 2)
   assert.match(String(notices.find(event => event.tag === noticeTag(proactive.id))?.body), /^Custom reminder( · .+)?$/)
-  for (const { id } of [always, proactive, quiet]) assert.equal(typeof readPersistedHeader(second.kernel, id).notifiedAt, 'number')
+  for (const { id } of [always, proactive, quiet, silent]) assert.equal(typeof readPersistedHeader(second.kernel, id).notifiedAt, 'number')
   assert.equal(failedEmissions, 1)
   assert.equal(readPersistedHeader(second.kernel, failed.id).notifiedAt, undefined)
   await second.close()

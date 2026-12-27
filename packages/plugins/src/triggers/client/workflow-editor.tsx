@@ -42,6 +42,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
   const presetChanged = presetId !== boundPresetId
   const authorize = creating || presetChanged || reauthorize || payloadChanged
   const preset = presets.data?.find(item => item.id === presetId)
+  const notificationHint = TRIGGER_NOTIFY_COPY[notify === 'inherit' && preset ? preset.notify ?? 'auto' : notify].hint
   const eligiblePreset = preset !== undefined && !preset.confirms && !preset.unavailable && preset.cwd !== undefined
   const needsPayloadCheck = !isCron && passPayload && authorize
   const payload = useWorkflowQuery('list', needsPayloadCheck && eligiblePreset ? {} : undefined, revision, parsePayloadWorkflows)
@@ -123,7 +124,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
           <Checkbox label={t(C.reauthorize)} checked={reauthorize} onChange={setReauthorize} disabled={actions.pending || !eligiblePreset || !catalogReady} />
         )}
         <p className="tg-note">{t(authorize ? C.authorizationHint : C.settingsOnlyHint)}</p>
-        <Field label={t(C.notifyField)} htmlFor={false} hint={t(TRIGGER_NOTIFY_COPY[notify === 'inherit' && preset ? preset.notify ?? 'auto' : notify].hint)}>
+        <Field label={t(C.notifyField)} htmlFor={false} hint={t(notificationHint)}>
           <SegmentedControl<TriggerNotify> aria-label={t(C.notifyField)} value={notify} onValueChange={setNotify} disabled={actions.pending}
             items={NOTIFY_OPTIONS.map(value => ({ value, label: t(TRIGGER_NOTIFY_COPY[value].label) }))} />
         </Field>

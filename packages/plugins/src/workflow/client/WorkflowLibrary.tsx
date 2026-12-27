@@ -66,7 +66,7 @@ const readErrName = (err: unknown): string | undefined => {
 const seedDraft = (seed?: WorkflowRunSeed) => ({
   mode: seed?.mode ?? ('standalone' as RunTargetMode), nodeId: seed?.nodeId ?? 'local',
   cwd: seed?.cwd ?? '', profileId: seed?.profileId ?? '', conversationId: seed?.conversationId !== undefined ? String(seed.conversationId) : '',
-  notify: seed?.notify ?? 'always',
+  notify: seed?.notify,
 })
 
 function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset }: {
@@ -189,7 +189,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
               nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
               profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
               cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
-              notify={draft.notify} onNotifyChange={(notify) => patchDraft({ notify: notify ?? 'always' })}
+              notify={draft.notify} onNotifyChange={(notify) => patchDraft({ notify })}
               resetKey={item.name} selectSize="sm" inline={inline} argsState={argsState} browseNodeId={effectiveBrowseNodeId}
               dateRules={dateRules} onDateRulesChange={setDateRules}
             />

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
-import { asRecord, parseStrictArray, readNonEmptyString, usePluginContext, usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
+import { asRecord, parseStrictArray, readEnumValue, readNonEmptyString, usePluginContext, usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
 import type { WorkflowNotifyPolicy, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { TRIGGERS_COPY as C } from './copy.ts'
 
@@ -52,6 +52,8 @@ export function useWorkflowQuery<T>(
   }
 }
 
+const NOTIFY_POLICIES = new Set<WorkflowNotifyPolicy>(['always', 'auto', 'never'])
+
 export function parseTriggerPresets(raw: unknown) {
   return parseStrictArray(asRecord(raw)?.['presets'], item => {
     const preset = asRecord(item)
@@ -61,7 +63,7 @@ export function parseTriggerPresets(raw: unknown) {
     const workflowName = readNonEmptyString(preset, 'workflowName')
     if (!id || !name || !workflowName) return undefined
     const health = asRecord(preset['health'])?.['status']
-    const notify = (['always', 'auto', 'never'] as const satisfies readonly WorkflowNotifyPolicy[]).find(value => value === preset['notify'])
+    const notify = readEnumValue(preset['notify'], NOTIFY_POLICIES)
     if (preset['notify'] !== undefined && notify === undefined) return undefined
     return {
       id, name, workflowName, notify,

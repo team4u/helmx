@@ -13,16 +13,16 @@ const D = DEFAULT_HELMX_LOCALE
 
 export const WORKFLOW_NOTIFY_COPY = {
   always: {
-    label: L('Notify always', '全部通知'),
-    hint: L('Notify when the run starts and when it finishes.', '在运行启动和结算时通知。'),
+    label: L('Always', '全部通知'),
+    hint: L('Notify on manual starts and whenever a run ends.', '手动启动时通知，所有运行结束时都通知。'),
   },
   auto: {
-    label: L('Notify as needed', '按需通知'),
+    label: L('Auto', '按需通知'),
     hint: L('Notify on failure or abort, or when a successful result includes notify: true.', '仅在失败、中止或成功结果包含 notify: true 时通知。'),
   },
   never: {
-    label: L('Run silently', '静默运行'),
-    hint: L('Skip start and finish notifications and leave no unread completion.', '启动和结算时不通知，完成后不留未读。'),
+    label: L('Silent', '静默运行'),
+    hint: L('No start or result notifications or unread badges. Approval requests still appear.', '启动和结束时不通知，不留未读。等待审批时仍会提醒。'),
   },
 } satisfies Record<WorkflowNotifyPolicy, { label: LocalizedText; hint: LocalizedText }>
 export const WORKFLOW_NOTIFY_CHOICES = Object.keys(WORKFLOW_NOTIFY_COPY) as WorkflowNotifyPolicy[]
