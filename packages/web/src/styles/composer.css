@@ -130,7 +130,7 @@
 .composer-command-banner-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-edit-cancel { flex-shrink: 0; color: var(--fg-muted); }
 .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 11.5px; color: var(--fg-secondary); vertical-align: middle; }
-.attachment-chip > svg, .composer-file-ref-chip > svg, .composer-file-ref-preview > svg, .composer-att-preview-trigger > svg { flex-shrink: 0; }
+.attachment-chip > svg, .composer-file-ref-chip > svg, .composer-file-ref-preview > svg, .composer-file-ref-unavailable > svg, .composer-att-preview-trigger > svg { flex-shrink: 0; }
 .attachment-chip > span:not(.attachment-chip-size):not(.badge), .attachment-chip-name, .composer-file-ref-label, .composer-model-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-chip > .badge, .attachment-chip-size { flex-shrink: 0; white-space: nowrap; }
 button.attachment-chip { cursor: pointer; transition: background 120ms ease, border-color 120ms ease, color 120ms ease; }
@@ -139,6 +139,7 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
 .attachment-chip .btn-icon-xs, .composer-file-ref-chip .btn-icon-xs { flex-shrink: 0; width: 18px; height: 18px; border-radius: var(--radius-xs); }
 .composer-file-ref-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; height: var(--control-h-xs); padding: 0 3px 0 8px; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-elevated); color: var(--fg-secondary); font-size: 12px; font-weight: 500; line-height: normal; vertical-align: middle; transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease; }
 .composer-file-ref-preview, .composer-att-preview-trigger { appearance: none; display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: normal; cursor: pointer; }
+.composer-file-ref-unavailable { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .attachment-chip:has(.composer-att-preview-trigger:focus-visible), .composer-file-ref-chip:has(.composer-file-ref-preview:focus-visible) { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .composer-att-preview-trigger:focus-visible, .composer-file-ref-preview:focus-visible { outline: none; color: var(--fg); box-shadow: none; }

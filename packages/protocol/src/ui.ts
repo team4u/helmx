@@ -249,6 +249,13 @@ export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
 export const CONVERSATION_SELECTION_SLOT = 'builtin:conversation/selection' as const
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
 export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
+export const REFERENCE_PREVIEW_SLOT = 'builtin:preview/reference' as const
+
+export type ReferencePreviewSlotProps = {
+  reference: ContextReference
+  onClose: () => void
+  onOpenInWorkbench?: () => void
+}
 
 export function slotTargetIssue(target: string): 'separator' | 'identifier' | undefined {
   const slash = target.indexOf('/')
@@ -261,7 +268,7 @@ export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
-  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
+  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
 
@@ -277,8 +284,8 @@ export interface HostSlotCatalogEntry {
 
 const hostSlot = <T extends HostSlotTarget>(
   target: T, ownerPluginId: string, slotName: string, propsType: string,
-  conversationContext: 'none' | 'optional' | 'required', description: string,
-) => Object.freeze({ target, ownerPluginId, slotName, mode: 'list' as const, propsType, conversationContext, description })
+  conversationContext: 'none' | 'optional' | 'required', description: string, mode: HostSlotCatalogEntry['mode'] = 'list',
+) => Object.freeze({ target, ownerPluginId, slotName, mode, propsType, conversationContext, description })
 
 export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(PROFILE_DETAIL_SECTION_SLOT, 'builtin:profile', 'detail-section', 'ProfileDetailSlotProps', 'none', 'Profile detail dialog extension section'),
@@ -297,6 +304,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(CONVERSATION_SELECTION_SLOT, 'builtin:conversation', 'selection', 'ConversationSelectionSlotProps', 'required', 'Actions for selected conversation text or the current draft'),
   hostSlot(OVERVIEW_CARD_META_SLOT, 'builtin:overview', 'card-meta', 'OverviewCardMetaSlotProps', 'required', 'Read-only metadata pill area on conversation overview cards'),
   hostSlot(PREVIEW_TOOLBAR_SLOT, 'builtin:preview', 'toolbar', 'PreviewToolbarSlotProps', 'optional', 'Compact toolbar actions inside artifact and workspace-file previews (modal and right-stage surface)'),
+  hostSlot(REFERENCE_PREVIEW_SLOT, 'builtin:preview', 'reference', 'ReferencePreviewSlotProps', 'optional', 'Preview content supplied by the active context reference provider', 'single'),
 ] as const satisfies readonly HostSlotCatalogEntry[])
 
 type _AssertAllHostSlotsCataloged = Exclude<HostSlotTarget, (typeof HOST_SLOT_CATALOG)[number]['target']> extends never ? true : never

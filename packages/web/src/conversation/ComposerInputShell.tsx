@@ -8,6 +8,7 @@
  */
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
+import type { ContextReference, ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -41,6 +42,8 @@ import { CommandPopover, CompletionPopover, ComposerHistoryPopover, ComposerTemp
 import { focusComposerInput, registerComposerFocusRequestListener } from './composer-focus.js'
 import { resolvePinnedQuickActions, useComposerSlashPrefs } from './composer-slash-prefs.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
+import { ContextReferenceChip } from './ContextReferenceChip.js'
+import { contextReferenceKey, contextReferenceTooltip } from './context-references.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import type { ResolvedPromptTemplate } from './prompt-templates-model.js'
 import type { UseComposerCompletionsResult } from './composer-shell-props.js'
@@ -60,11 +63,7 @@ export interface ComposerAttachmentItem {
   onRemove: () => void
 }
 export interface ComposerReferenceItem {
-  key: string
-  label: string
-  icon?: string
-  title?: string
-  onPreview?: (event: React.MouseEvent<HTMLButtonElement>) => void
+  reference: ContextReference
   removeDisabled?: boolean
   onRemove: () => void
 }
@@ -110,6 +109,7 @@ export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
   uploads?: Pick<ComposerSendApi, 'uploadTasks' | 'retryUpload' | 'dismissUpload'>
   references?: ReadonlyArray<ComposerReferenceItem>
+  referenceContext?: { conversationId?: number; scope?: ConversationScopeTarget }
   expandable?: boolean
   draft: ComposerDraftGroupProps
   files: UseComposerAttachmentsResult
@@ -155,6 +155,7 @@ export function ComposerInputShell({
   attachments,
   uploads,
   references,
+  referenceContext,
   expandable = true,
   draft,
   files,
@@ -366,20 +367,15 @@ export function ComposerInputShell({
           {slots.boxBanner}
           {(references?.length || attachments.length > 0 || uploads?.uploadTasks.length) ? (
             <div className="composer-attachments">
-              {references?.map((ref) => {
-                const iconAndLabel = (
-                  <>
-                    <HelmxIcon name={ref.icon ?? 'file-text'} size={11} />
-                    <span className="composer-file-ref-label">{ref.label}</span>
-                  </>
-                )
-                return (
-                  <span key={ref.key} className="composer-file-ref-chip" title={ref.title ?? ref.label}>
-                    {ref.onPreview ? <button type="button" className="composer-file-ref-preview" onClick={ref.onPreview}>{iconAndLabel}</button> : iconAndLabel}
-                    <ChipRemoveButton label={t('composer.fileRef.removeTitle', { name: ref.label })} disabled={ref.removeDisabled} onClick={ref.onRemove} />
-                  </span>
-                )
-              })}
+              {references?.map(({ reference, removeDisabled, onRemove }) => (
+                <span key={contextReferenceKey(reference)} className="composer-file-ref-chip" title={contextReferenceTooltip(reference)}>
+                  <ContextReferenceChip {...referenceContext} surface="composer" reference={reference}>
+                    <HelmxIcon name={reference.icon ?? 'file-text'} size={11} />
+                    <span className="composer-file-ref-label">{reference.label}</span>
+                  </ContextReferenceChip>
+                  <ChipRemoveButton label={t('composer.fileRef.removeTitle', { name: reference.label })} disabled={removeDisabled} onClick={onRemove} />
+                </span>
+              ))}
               {attachments.map((att) => (
                 <span key={att.key} className={att.previewUrl !== undefined ? 'attachment-chip attachment-chip-image' : 'attachment-chip'} title={att.name}>
                   {att.previewUrl !== undefined ? (

@@ -19,6 +19,7 @@ export const conversationMessages = defineMessages({
   'conv.attachment.clickToOpenTarget': ['Click to open ({target})', '点击打开（{target}）'],
   'conv.attachment.targetUnavailable': ['Unavailable: plugin or view is disabled ({target})', '不可用：插件未启用或视图不存在（{target}）'],
   'conv.attachment.targetChecking': ['Checking plugin availability ({target})', '正在检查插件状态（{target}）'],
+  'conv.attachment.referencePreviewUnavailable': ['Reference preview unavailable ({provider})', '引用预览不可用（{provider}）'],
   'conv.attachment.disallowedFileLabel': ['Local file (unavailable)', '本地文件（不可访问）'],
   'conv.origin.agentReport': ['From agent report', '来自智能体汇报'],
   'conv.origin.trigger': ['From trigger', '来自触发器'],
