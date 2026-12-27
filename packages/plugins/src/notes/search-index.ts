@@ -34,8 +34,7 @@ import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
 import type { VaultRegistry } from './vault-registry.js'
 import {
-  FS_CONCURRENT_READS, readScannedNote,
-  runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot, type RawNoteSaveResult,
+  mapVaultFiles, readScannedNote, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot, type RawNoteSaveResult,
 } from './vault.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
 
@@ -87,6 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_note_links_to ON note_links (to_vault, to_path);
 CREATE INDEX IF NOT EXISTS idx_note_links_from ON note_links (from_vault, from_path);`
 
 const REQUIRED_TABLES = ['note_index_meta', 'note_files', 'note_fts', 'note_links'] as const
+const VAULT_FILES = 'SELECT rel_path, mtime_ms, size, sha256 FROM note_files WHERE vault_id = ?'
 const SQL = {
   upsertFile: `INSERT INTO note_files (vault_id, rel_path, mtime_ms, size, sha256, title, excerpt, preview, modified_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -101,7 +101,8 @@ const SQL = {
   deleteVaultFiles: 'DELETE FROM note_files WHERE vault_id = ?',
   deleteVaultFts: 'DELETE FROM note_fts WHERE vault_id = ?',
   deleteVaultLinks: 'DELETE FROM note_links WHERE from_vault = ?',
-  listVaultFiles: 'SELECT rel_path, mtime_ms, size, sha256 FROM note_files WHERE vault_id = ?',
+  listVaultFiles: VAULT_FILES,
+  listChangedFiles: `${VAULT_FILES} AND rel_path IN (SELECT value FROM json_each(?))`,
   listVaultSummaries: 'SELECT rel_path, title, excerpt, preview, modified_at, size FROM note_files WHERE vault_id = ? ORDER BY modified_at DESC, rel_path ASC',
   listDistinctVaults: 'SELECT DISTINCT vault_id FROM note_files',
   backlinks: `SELECT nf.vault_id AS vault, nf.rel_path AS path, nf.title AS title, nl.line AS line, nl.end_line AS end_line, nl.excerpt AS excerpt, nl.heading AS heading, nf.sha256 AS revision
@@ -362,8 +363,10 @@ export class NotesSearchIndex {
     const vaultId = normalizeVaultIdParam(id)
     const snapshot = tree ?? await scanVaultTreeEntriesWithFs(fs, { signal })
     const { onlyPaths } = snapshot
-    const rows = this.stmt(SQL.listVaultFiles).all(vaultId) as Array<{ rel_path: string; mtime_ms: number; size: number; sha256: string }>
-    const existing = new Map(rows.map(r => [r.rel_path, r]))
+    const rows = onlyPaths
+      ? this.stmt(SQL.listChangedFiles).all(vaultId, JSON.stringify([...onlyPaths]))
+      : this.stmt(SQL.listVaultFiles).all(vaultId)
+    const existing = new Map(rows.map(row => [row.rel_path as string, row]))
     const seen = new Set<string>()
     const changed: string[] = []
     for (const file of snapshot.entries) {
@@ -376,22 +379,19 @@ export class NotesSearchIndex {
       changed.push(path)
     }
 
-    let complete = snapshot.complete
-    const updates: PreparedNoteRow[] = []
-    if (changed.length) {
-      await runWithConcurrency(changed, FS_CONCURRENT_READS, undefined, async path => {
-        const read = await readScannedNote(fs, path, signal)
-        if (!read) { complete = false; return }
-        const prior = existing.get(path)
-        const modifiedAt = Math.round(read.mtimeMs)
-        if (prior && prior.sha256 === read.sha256 && prior.mtime_ms === modifiedAt && prior.size === read.size) return
-        updates.push(prepareNoteRow(vaultId, path, { ...read, path, modifiedAt }))
-      })
-    }
-
+    const reads = await mapVaultFiles(changed, signal, async path => {
+      const read = await readScannedNote(fs, path, signal)
+      if (!read) return null
+      const prior = existing.get(path)
+      const modifiedAt = Math.round(read.mtimeMs)
+      if (prior && prior.sha256 === read.sha256 && prior.mtime_ms === modifiedAt && prior.size === read.size) return
+      return prepareNoteRow(vaultId, path, { ...read, path, modifiedAt })
+    })
     signal?.throwIfAborted()
-    // A partial tree can prove deletion only for paths explicitly checked. Incomplete reads prove none.
-    const removedPaths = complete ? [...existing.keys()].filter(p => !seen.has(p) && (!onlyPaths || onlyPaths.has(p))) : []
+    const updates = reads.filter(row => row != null)
+    // The query already limits deletion candidates to the watch hint. Incomplete reads prove no deletions.
+    const complete = snapshot.complete && !reads.includes(null)
+    const removedPaths = complete ? [...existing.keys()].filter(p => !seen.has(p)) : []
     if (updates.length || removedPaths.length) {
       this.runInTransaction(() => {
         for (const row of updates) this.writePreparedRow(row)

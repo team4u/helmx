@@ -17,14 +17,14 @@ import {
 import { extractNoteAssetReferences } from '../src/notes/asset-refs.js'
 import { NOTES_MAX_FILE_BYTES } from '../src/notes/contracts.js'
 import { encodeMarkdownLinkPath, escapeMarkdownLinkLabel, resolveRelativeHrefPath, stripMarkdownDestinationTitle } from '../src/notes/text-primitives.js'
-import { deleteVaultNoteWithFs, scanVaultAssetReferencesWithFs, type DeleteVaultNoteWithFsDeps } from '../src/notes/vault.js'
+import { FS_CONCURRENT_READS, deleteVaultNoteWithFs, scanVaultAssetReferencesWithFs, type DeleteVaultNoteWithFsDeps } from '../src/notes/vault.js'
 import { VaultAssetBlobCache, extractAllNoteAssetPaths, removeAssetReferencesFromMarkdown } from '../src/notes/client/asset-cache.ts'
 import {
   AVIF_BYTES, GIF87_BYTES, GIF89_BYTES, HTML_BYTES, JPEG_BYTES, MP3_FRAME_BYTES, MP3_ID3_BYTES, MP4_BYTES,
   OGG_BYTES, PDF_BYTES, PNG_BYTES, SVG_BYTES, WAV_BYTES, WEBM_BYTES, WEBP_BYTES,
   assertThrowsValidation, openNotesFsHost, openNotesTestDir, streamReadAsset, writeTestFiles,
 } from './helpers/notes-test-harness.js'
-import { assertRejectsCode, sameRealPath } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, sameRealPath } from './helpers/plugin-test-env.js'
 
 const enc = (text: string): Uint8Array => new TextEncoder().encode(text)
 
@@ -361,4 +361,31 @@ test('releasing an evicted image cannot revoke the replacement still displayed u
   assert.deepEqual(revoked, ['blob:1'])
   current.release()
   assert.deepEqual(revoked, ['blob:1', 'blob:2'])
+})
+
+test('note attachment inspection bounds open streams and retains reference order', async t => {
+  const host = await openNotesFsHost(t)
+  const paths = Array.from({ length: FS_CONCURRENT_READS * 3 }, (_, i) => `assets/${i}.png`)
+  const root = await openNotesTestDir(t, 'helmx-asset-batch-', {
+    'a.md': paths.map(path => `![image](${path})`).join('\n'),
+    ...Object.fromEntries(paths.map(path => [path, PNG_BYTES])),
+  })
+  const fs = host.fsFor(root)
+  const open = fs.openBinaryStream.bind(fs)
+  let active = 0, peak = 0
+  const release = deferred<void>()
+  fs.openBinaryStream = async (path, options) => {
+    peak = Math.max(peak, ++active)
+    if (path === paths[0]) await release.promise
+    const stream = await open(path, options)
+    return { ...stream, async close() {
+      await stream.close()
+      active--
+      release.resolve()
+    } }
+  }
+  const { assets } = await queryVaultAssetsWithFs(fs, host.scanNodeTree, { notePath: 'a.md' })
+  assert.deepEqual(assets.map(a => a.path), paths)
+  assert.equal(active, 0)
+  assert.equal(peak, FS_CONCURRENT_READS)
 })

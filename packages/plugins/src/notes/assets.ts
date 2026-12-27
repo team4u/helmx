@@ -24,8 +24,8 @@ import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import { NOTES_ASSET_DIR, MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
 import {
-  type DeleteVaultNoteWithFsDeps, FS_CONCURRENT_READS, mapScopedFsNoteError, readVaultNoteWithFs,
-  runWithConcurrency, scanVaultAssetReferencesWithFs, withVaultCanonicalLock,
+  type DeleteVaultNoteWithFsDeps, mapScopedFsNoteError, readVaultNoteWithFs,
+  mapVaultFiles, scanVaultAssetReferencesWithFs, withVaultCanonicalLock,
 } from './vault.js'
 import { normalizeNoteRelPath, validateVaultRelPathSegments } from './vault-path.js'
 
@@ -405,15 +405,13 @@ export async function listVaultAssetsWithFs(
       try { normalizeAssetRelPath(e.relPath); return true } catch { return false }
     })
 
-  const results: NoteAssetSummary[] = []
-  await runWithConcurrency(candidates, FS_CONCURRENT_READS, signal, async (item) => {
-    try {
-      results.push(await readHeadSummaryWithFs(fs, item.relPath, signal))
-    } catch (err) {
+  const results = await mapVaultFiles(candidates, signal, async item => {
+    try { return await readHeadSummaryWithFs(fs, item.relPath, signal) }
+    catch (err) {
       if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) throw err
     }
   })
-  return signal?.aborted ? [] : results.sort((a, b) => b.modifiedAt - a.modifiedAt || b.path.localeCompare(a.path))
+  return signal?.aborted ? [] : results.filter(item => item !== undefined).sort((a, b) => b.modifiedAt - a.modifiedAt || b.path.localeCompare(a.path))
 }
 
 async function inspectReferencedAssetSummaryWithFs(fs: ScopedNodeFs, assetPath: string, signal?: AbortSignal): Promise<NoteAssetSummary> {
@@ -433,13 +431,15 @@ export async function queryVaultAssetsWithFs(
   options: ListVaultAssetsInput & { signal?: AbortSignal } = {},
 ): Promise<NotesListAssetsResult> {
   const { signal, notePath, includeReferences = false } = options
-  const assets =
-    notePath !== undefined
-      ? await (async () => {
-          const note = await readVaultNoteWithFs(fs, notePath, { signal })
-          return Promise.all(extractNoteAssetReferences(note.path, note.content).map((ref) => inspectReferencedAssetSummaryWithFs(fs, ref.assetPath, signal)))
-        })()
-      : await listVaultAssetsWithFs(fs, scanNodeTree, { signal })
+  let assets: NoteAssetSummary[]
+  if (notePath !== undefined) {
+    const note = await readVaultNoteWithFs(fs, notePath, { signal })
+    const refs = extractNoteAssetReferences(note.path, note.content)
+    assets = await mapVaultFiles(refs, signal, ref => inspectReferencedAssetSummaryWithFs(fs, ref.assetPath, signal))
+    signal?.throwIfAborted()
+  } else {
+    assets = await listVaultAssetsWithFs(fs, scanNodeTree, { signal })
+  }
 
   if (!includeReferences) return { vaultDir: fs.rootPath, assets }
   const scan = await scanVaultAssetReferencesWithFs(fs, { signal })

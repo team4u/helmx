@@ -9,7 +9,7 @@ import { mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
-import type { ScopedNodeFs } from '@helmx/protocol'
+import { HelmxError, type ScopedNodeFs } from '@helmx/protocol'
 import { extractStandardMarkdownNoteLinks, rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
   NOTES_SEARCH_INDEX_FILENAME, NotesSearchIndex, createNotesIndexSync, resolveNotesIndexDbPath, toSectionCompletionItems,
@@ -18,7 +18,7 @@ import { buildMarkdownSections } from '../src/notes/markdown-headings.js'
 import { buildNoteDeepLinkTarget } from '../src/notes/sources.js'
 import { deferred } from './helpers/plugin-test-env.js'
 import { createNotesVaultSync } from '../src/notes/vault-sync.js'
-import { scanVaultTreeEntriesWithFs } from '../src/notes/vault.js'
+import { FS_CONCURRENT_READS, scanVaultTreeEntriesWithFs } from '../src/notes/vault.js'
 import { openNotesFsHost, openNotesTestDir, writeTestFiles } from './helpers/notes-test-harness.js'
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
@@ -446,4 +446,30 @@ test('renaming rewrites prose after inline and fenced code without touching code
   const code = ['```md', link, '```', `\`${link}\``].join('\r\n')
   const result = rewriteRelativeNoteLinksByMap(`${code} ${link}\r\n`, 'default', 'index.md', new Map([['old.md', 'new.md']]))
   assert.deepEqual(result, { markdown: `${code} ${moved}\r\n`, updatedCount: 1 })
+})
+
+test('failed index sync stops admission and drains outstanding reads before releasing the vault', async t => {
+  const host = await openNotesFsHost(t)
+  const root = await openNotesTestDir(t, 'helmx-index-drain-')
+  const fs = host.fsFor(root)
+  const index = new NotesSearchIndex(':memory:')
+  t.onTestFinished(() => index.close())
+  const entries = Array.from({ length: FS_CONCURRENT_READS * 2 }, (_, i) => ({ relPath: `${i}.md`, mtimeMs: 1, size: 1 }))
+  const release = deferred<void>()
+  let reads = 0, settled = false
+  fs.readText = async path => {
+    reads++
+    if (path === '0.md') throw new HelmxError('node_offline', 'offline', 409)
+    await release.promise
+    return { canonicalPath: path, content: 'x', sha256: 'x', size: 1, mtimeMs: 1 }
+  }
+  const sync = index.syncVault({ id: 'default', fs, tree: { entries, dirs: [], vaultDir: root, complete: true } })
+  const rejected = assert.rejects(sync.finally(() => { settled = true }), { code: 'node_offline' })
+  await new Promise(resolve => setImmediate(resolve))
+  const settledEarly = settled
+  release.resolve()
+  await rejected
+  assert.equal(settledEarly, false)
+  assert.equal(reads, FS_CONCURRENT_READS)
+  assert.equal(index.getStats().fileCount, 0)
 })

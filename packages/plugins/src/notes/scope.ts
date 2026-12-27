@@ -5,7 +5,7 @@ import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_VAULT_ID_RE } from '.
 import { deriveFilenameTitle, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
 import type { NotesScope, NotesScopeReader, NotesScopeReadResult } from './scope-contract.js'
 import { resolveVaultPathShape } from './sources.js'
-import { FS_CONCURRENT_READS, mapScopedFsNoteError, runWithConcurrency } from './vault.js'
+import { FS_CONCURRENT_READS, mapScopedFsNoteError, mapVaultFiles } from './vault.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
 import type { VaultRegistry } from './vault-registry.js'
 
@@ -131,7 +131,7 @@ export function createNotesScopeReader(
       const count = Math.min(FS_CONCURRENT_READS, SEARCH_LIMIT + 1 - hits.length)
       const batch = notes.slice(i, i + count)
       i += batch.length
-      const results = await runWithConcurrency(batch, FS_CONCURRENT_READS, signal, async path => {
+      const results = await mapVaultFiles(batch, signal, async path => {
         if (host.redact(path) !== path) return
         try {
           return searchHit(path, await readText(path.slice(prefix.length)), needles)

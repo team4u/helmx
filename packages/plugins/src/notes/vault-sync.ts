@@ -2,7 +2,7 @@ import { HelmxError } from '@helmx/protocol'
 import { NOTES_IGNORED_DIR_NAMES, NOTES_MAX_FILE_BYTES, type NotesIndexResult } from './contracts.js'
 import type { NotesIndexSync } from './search-index.js'
 import { buildVaultDeepLinkTarget } from './sources.js'
-import { FS_CONCURRENT_READS, buildVaultTree, runWithConcurrency, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
+import { buildVaultTree, mapVaultFiles, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
 import { normalizeNoteRelPath } from './vault-path.js'
 import type { ResolvedVaultTarget } from './vault-registry.js'
 
@@ -18,7 +18,7 @@ function isNote(path: string) {
 async function scan(target: Target, paths: ReadonlySet<string> | undefined, signal?: AbortSignal): Promise<ScannedVaultTreeSnapshot> {
   const { fs } = target
   if (!paths) return scanVaultTreeEntriesWithFs(fs, { signal })
-  const files = await runWithConcurrency([...paths], FS_CONCURRENT_READS, signal, async path => {
+  const files = await mapVaultFiles([...paths], signal, async path => {
     try { return await fs.stat(path, signal) } catch (err) {
       if (err instanceof HelmxError && err.code === 'not_found') return null
       throw err

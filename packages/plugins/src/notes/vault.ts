@@ -137,23 +137,21 @@ function assertNoteByteLimit(content: string, relPath?: string): void {
   }
 }
 
-export async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  signal: AbortSignal | undefined,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length)
-  let nextIdx = 0
-  await Promise.all(
-    Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, async () => {
-      while (nextIdx < items.length) {
-        if (signal?.aborted) return
-        const idx = nextIdx++
-        results[idx] = await fn(items[idx]!)
-      }
-    }),
-  )
+/** Keep input order. Cancellation stops admission, leaving the caller to decide whether a partial scan is usable. */
+export async function mapVaultFiles<T, R>(items: readonly T[], signal: AbortSignal | undefined, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  let next = 0
+  let failure: { error: unknown } | undefined
+  async function worker() {
+    while (!failure && !signal?.aborted && next < items.length) {
+      const index = next++
+      try { results[index] = await fn(items[index]!) }
+      catch (error) { failure ??= { error } }
+    }
+  }
+  // A failed batch must not release its vault lock while sibling operations are still running.
+  await Promise.all(Array.from({ length: Math.min(FS_CONCURRENT_READS, items.length) }, worker))
+  if (failure) throw failure.error
   return results
 }
 
@@ -228,8 +226,7 @@ export async function scanVaultAssetReferencesWithFs(
   const candidates = treeResult.entries.filter(
     (e) => (excludeNotePath === undefined || e.relPath !== excludeNotePath) && isValidNoteRelPath(e.relPath),
   )
-  await runWithConcurrency(candidates, FS_CONCURRENT_READS, signal, async (entry) => {
-    if (signal?.aborted) return
+  await mapVaultFiles(candidates, signal, async (entry) => {
     if (entry.size > NOTES_MAX_FILE_BYTES) { skippedNoteCount += 1; return }
     const read = await readScannedNote(fs, entry.relPath, signal)
     if (!read) { skippedNoteCount += 1; return }
@@ -419,8 +416,7 @@ async function rewriteIncomingVaultLinks(fs: ScopedNodeFs, moves: ReadonlyMap<st
   if (!tree || deps.signal?.aborted) return updatedNotes
   const destinations = new Set(moves.values())
   const others = tree.entries.filter(e => !destinations.has(e.relPath) && e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath))
-  await runWithConcurrency(others, FS_CONCURRENT_READS, deps.signal, async ({ relPath }) => {
-    if (deps.signal?.aborted) return
+  await mapVaultFiles(others, deps.signal, async ({ relPath }) => {
     const result = await rewriteNote(fs, relPath, moves, deps)
     if (result?.rewritten) updatedNotes.push(result.doc)
   })
@@ -490,7 +486,7 @@ async function removeAndSweep(
 ): Promise<{ deletedAssets: string[]; retainedAssets: NoteRetainedAsset[] }> {
   const candidates = new Set<string>()
   let incomplete = false
-  await runWithConcurrency(paths, FS_CONCURRENT_READS, deps.signal, async path => {
+  await mapVaultFiles(paths, deps.signal, async path => {
     try {
       const note = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
       for (const ref of extractNoteAssetReferences(path, note.content)) candidates.add(ref.assetPath)
@@ -499,6 +495,7 @@ async function removeAndSweep(
       else if (policy !== 'folder') mapScopedFsNoteError(err, path)
     }
   })
+  deps.signal?.throwIfAborted()
   await remove()
   const deletedAssets: string[] = []
   const retainedAssets: NoteRetainedAsset[] = []
@@ -587,7 +584,7 @@ export async function renameVaultFolderWithFs(
   const movedNoteDocs: NoteDocSnapshot[] = []
   const updatedLinksSet = new Set<string>()
   if (movedNotes.length > 0 && !deps.signal?.aborted) {
-    await runWithConcurrency(movedNotes, FS_CONCURRENT_READS, deps.signal, async (pair) => {
+    await mapVaultFiles(movedNotes, deps.signal, async (pair) => {
       const res = await rewriteNote(fs, pair.path, movedPathMap, deps, pair.oldPath, true)
       if (!res) return
       if (res.rewritten) updatedLinksSet.add(pair.path)
@@ -621,8 +618,9 @@ async function inspectFolderContents(fs: ScopedNodeFs, folder: string, signal?: 
     }
   }
   classify(direct)
-  while (queue.length > 0 && !signal?.aborted) {
-    try { classify(await fs.listDir(queue.shift()!, signal)) } catch { otherFileCount += 1 }
+  for (const path of queue) {
+    if (signal?.aborted) break
+    try { classify(await fs.listDir(path, signal)) } catch { otherFileCount += 1 }
   }
   notePaths.sort((a, b) => a.localeCompare(b))
   return { notePaths, otherFileCount, directEntryCount: direct.length }
