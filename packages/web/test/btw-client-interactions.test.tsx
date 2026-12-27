@@ -160,7 +160,7 @@ describe('btw-client-interactions', () => {
       assert.ok(host.textContent?.includes('只读旁问 · 继承计划模式'))
 
       await act(async () => harness.setDocValue(88, makeBtwState({ interruption: 'aborted' })))
-      assert.ok(host.textContent?.includes('已停止 · 发消息继续') && !host.textContent.includes('回灌主对话'))
+      assert.ok(host.textContent?.includes('已停止 · 发消息继续') && !host.textContent.includes('带回'))
       await actClick(buttonByText(host, '保存为对话'))
       await actClick(buttonByText(host, '销毁'))
       await act(async () => { commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { args: 'fresh side question', source: 'slash' }) })
@@ -173,7 +173,7 @@ describe('btw-client-interactions', () => {
     })
   })
 
-  test('Cross-profile /btw @reviewer ask, parent tray badge, #btw Send to main turn selection, and BtwJoinReportCard', async () => {
+  test('Cross-profile /btw @reviewer ask, parent tray badge, #btw Bring back turn selection, and BtwJoinReportCard', async () => {
     const crossState = makeBtwState({ id: 'run-cross', profileId: 'reviewer', parentProfileId: 'assistant' })
     const parentCtx = makeSpyCtx({ conversationId: 10, locale: 'en' }, 88)
     await withTray(parentCtx, { conversation: makeConv(10, { profileId: 'assistant' }), composer: makeComposer('') }, async ({ host, harness, commandRegistry }) => {
@@ -195,10 +195,10 @@ describe('btw-client-interactions', () => {
         harness.setDocValue(88, crossState)
       })
       assert.ok(host.textContent?.includes('@reviewer') && host.textContent?.includes('跨角色旁问 · 不记入主对话'))
-      assert.equal([...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('回灌主对话')), false)
+      assert.equal([...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('带回')), false)
 
       await act(async () => harness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG], status: 'idle' })))
-      await actClick(buttonByText(host, '回灌主对话'))
+      await actClick(buttonByText(host, '带回'))
 
       const dialog = mustQuery<HTMLElement>(document.body, '[role="dialog"]')
       assert.ok(dialog.textContent?.includes('第 2 轮') && dialog.textContent.includes('Why?') && dialog.textContent.includes('Add unit test'))
@@ -208,11 +208,11 @@ describe('btw-client-interactions', () => {
       const checkboxes = [...dialog.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')]
       assert.deepEqual(checkboxes.map(c => c.getAttribute('aria-checked')), ['true', 'false', 'false'])
       await actClick(checkboxes[0]!)
-      assert.ok(buttonByText(dialog, '发送 0 轮').disabled)
+      assert.ok(buttonByText(dialog, '带回 0 轮').disabled)
       await actClick(checkboxes[0]!)
       await actClick(checkboxes[1]!)
-      await actType(mustQuery<HTMLInputElement>(dialog, 'input[aria-label="回灌主对话的可选附注"]'), '先看这两轮')
-      await actClick(buttonByText(dialog, '发送 2 轮'))
+      await actType(mustQuery<HTMLInputElement>(dialog, 'input[aria-label="带回主对话的可选附注"]'), '先看这两轮')
+      await actClick(buttonByText(dialog, '带回 2 轮'))
       assert.deepEqual(btwCtx.actionCalls, [
         { actionId: 'turns', input: { conversationId: 88 }, options: { conversationId: 88 } },
         { actionId: 'join', input: { conversationId: 88, note: '先看这两轮', turnIds: [18, 12] }, options: { conversationId: 88 } },

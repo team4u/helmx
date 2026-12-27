@@ -93,7 +93,7 @@ export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
   en: 'Open a temporary forked or cross-profile (@profile) side thread without writing into this conversation',
   'zh-CN': '发起不写入当前对话历史的临时分叉或跨角色（@profile）旁问',
 }
-export const BTW_JOIN_RENDERER_TITLE: LocalizedText = { en: 'Peer Assist (/btw)', 'zh-CN': '旁问回灌 (/btw)' }
+export const BTW_JOIN_RENDERER_TITLE: LocalizedText = { en: 'Peer Assist (/btw)', 'zh-CN': '带回的旁问 (/btw)' }
 
 export const BTW_TOOL_CALL_SUMMARY_SCHEMA = s.object({
   callId: s.string({ description: 'Unique identifier of the tool call' }),

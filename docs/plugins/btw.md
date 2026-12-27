@@ -2,13 +2,13 @@
 
 `builtin:btw` 在右舞台打开临时会话，支持多轮追问。旁问不会中断主回合，也不会自动把消息写入主对话历史。同角色旁问从父会话最近的干净锚点分叉，独立装配工具与提示词。指定其他角色时，目标 Profile 在独立会话中读取 `<upstream_context>` 上下文包。
 
-用户可以按回合选择要回灌的问答并附注、将旁问保存为正式对话，或直接销毁。闲置到期的旁问由系统自动回收。
+用户可以按回合选择要带回的问答并附注、将旁问保存为正式对话，或直接销毁。闲置到期的旁问由系统自动回收。
 
 ## 适用场景
 
 - **主任务执行中顺手查证**。在主会话工作时输入 `/btw <问题>`，即可在右舞台发起同角色旁问。旁问保留原始问题文本，主会话继续执行。
 - **跨角色第二意见（`/btw @<profileId> <问题>`）**：无需离开当前主对话，直接点名另一个 Profile（如 `/btw @reviewer 检查这版迁移计划的锁顺序`）在右舞台发起独立审视；目标 Profile 经 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（离线节点显式 `409 node_offline` 失败，绝不静默回落本机），父会话近期记录与当前 `builtin:plan` 计划草稿以纯代码（零额外 LLM 调用）序列化为中性 `<upstream_context>` 放在用户消息中，绝不将父助手回复伪装为目标角色的 `role: 'assistant'`。
-- **回灌主对话**。旁问结束后，点「回灌主对话」可勾选一轮或多轮问答。默认选中最近完成的一轮。列表从新到旧排列，长答复可展开。执行中插话的文字与原问题合并在同一轮。发送时按原对话顺序合成一条报告，可加附注，默认保留旁问。
+- **带回**。旁问结束后，点「带回」可勾选一轮或多轮问答。默认选中最近完成的一轮。列表从新到旧排列，长答复可展开。执行中插话的文字与原问题合并在同一轮。发送时按原对话顺序合成一条报告，可加附注，默认保留旁问。
 - **执行与停止**。Web 旁问默认没有执行时限，可随时停止。超时或中止后，主对话托盘和旁问控制条显示原因。在旁问输入框继续发消息即可开启下一轮。正常完成的旁问在读完后从主对话托盘收起。
 
 ## 使用方式
@@ -19,12 +19,12 @@
 | `/btw <问题>` 回车 | 发起同角色 `ask({ question, keepOpen: true, wait: false })` 并经 `ctx.openConversationInSplit(btwConversationId)` 在右舞台打开原生 `ConversationPane` |
 | `/btw @<profileId> <问题>` 回车 | 解析目标 Profile ID 并发起跨角色 `ask({ question, profileId, keepOpen: true, wait: false })`，在右舞台以独立侧边会话打开 |
 | `Ctrl+Shift+/` · 空参数 `/btw` · `Mod+K` | 若当前会话已有存活的 `#btw`，直接重新唤出右舞台旁问；否则草稿为空时回填 `/btw ` 并聚焦，草稿已有其他内容时温和提示且绝不覆盖草稿 |
-| 右舞台 `#btw` 顶部控制条（28px） | 跨角色时显示 `@<profileId>` 徽标；显示状态提示（同角色 / 跨角色 / 只读计划模式）+ 空闲且已有完成回复时显示 **`[回灌主对话]`**（打开回合选择弹窗）+ **`[保存为对话]`**（原地转正）+ **`[销毁]`** |
+| 右舞台 `#btw` 顶部控制条（28px） | 跨角色时显示 `@<profileId>` 徽标；显示状态提示（同角色 / 跨角色 / 只读计划模式）+ 空闲且已有完成回复时显示 **`[带回]`**（打开回合选择弹窗）+ **`[保存为对话]`**（原地转正）+ **`[销毁]`** |
 | 主对话输入区 `<DockTrayRow>` | 旁问运行、等待处理、出错、停止、超时或有未读答复时显示。点击打开旁问，右侧按钮可停止正在运行的旁问或销毁已结束的旁问。 |
-| 主对话时间线 `btw:join-report` | 「旁问回灌」单行显示来源角色和简短问题，多轮时在行尾显示轮数。点击整行可查看和复制附注及完整问答。来源会话仍存在时，点「打开旁问会话」会关闭详情并打开旁问。 |
+| 主对话时间线 `btw:join-report` | 「带回的旁问」单行显示来源角色和简短问题，多轮时在行尾显示轮数。点击整行可查看和复制附注及完整问答。来源会话仍存在时，点「打开旁问会话」会关闭详情并打开旁问。 |
 | CLI：`helmx btw ask <question> --current` | 默认 `keepOpen: false` 单轮答完即焚，确保命令行零孤儿会话；支持 `--profile-id <id>`（或问题前导 `@<profileId> <question>`）、`--keep-open`、`--model`、`--timeout-ms`、`--wait=false` |
 | `helmx btw turns --current` | 按时间顺序列出已完成回合，每项包含 `id`、`question` 和 `answer`。 |
-| `helmx btw join --current` | 默认发送最近完成的一轮。用 `--turn-ids '[123,156]'` 指定 `turns` 返回的回合 ID，可加 `--note <text>`。传 `--dismiss` 在回灌成功后销毁旁问。 |
+| `helmx btw join --current` | 默认发送最近完成的一轮。用 `--turn-ids '[123,156]'` 指定 `turns` 返回的回合 ID，可加 `--note <text>`。传 `--dismiss` 在带回成功后销毁旁问。 |
 
 ## 核心运行机制
 
@@ -36,11 +36,11 @@
    - **前置强校验（先检后替）**：销毁旧 `#btw` 前先核验目标 Profile 存在（缺失报 `404 not_found`）、其 `managedByPlugin` 所属插件处于激活态（`isProfileOwnerActive`，停用报 `409 profile_owner_inactive`），并经 `ctx.host.resolveSpawnTarget({ parentConversationId, profileId, fork: false })` 解析 `(nodeId, sourceCwd)`（节点离线直接报 `409 node_offline`，绝不回落本机）。
    - **纯代码反谄媚 `<upstream_context>` 包（零额外 LLM 调用）**：不调用 `forkConversation`，而是在目标 Profile 上 `createConversation({ ownedBy: 'helmx', tags: ['btw'], ... })`，将父会话 ID / Profile ID、父会话活跃 `builtin:plan` 草稿/已批计划（经 `ctx.host.invokeAction('builtin:plan', 'get', ...)` 读取，插件停用时优雅跳过）及经 `ctx.host.redact` 脱敏且受长度/轮次上限约束的父会话近期对话序列化为中性 `<transcript>` 文本置于用户消息中，并提示可按需用只读工具查验父会话条目与产物。
 
-### 2. 选择性回灌主对话（`join`）与防误触守卫
+### 2. 选择问答带回主对话（`join`）与防误触守卫
 
 1. `turns` 与 `join` 共用会话历史，接受父会话或旁问 ID。旁问仍在运行或等待处理时返回 `409 btw_in_flight`。只纳入本次旁问及后续追问的文字与最终答复。排除分叉前的主对话、跨角色上下文包、工具调用和中间回复。重置后仅使用重置后的记录。
 2. 选择使用最终答复的条目 ID。提交时重新核对所选回合，失效时返回 `409 btw_turns_changed`。没有已完成回合时返回 `409 btw_no_reply`。同一次最多选 50 轮。整条报告超过 32,000 字符时返回 `413 btw_report_too_large`，不截断发送。
-3. 服务端脱敏并按时间顺序组装 `<peer_assist>`，附注放在问答之前。通过 `deliverAgentReport(..., { whenBusy: 'followUp' })` 一次投递。来源旁问销毁后，已回灌的问答和附注仍可查看。
+3. 服务端脱敏并按时间顺序组装 `<peer_assist>`，附注放在问答之前。通过 `deliverAgentReport(..., { whenBusy: 'followUp' })` 一次投递。来源旁问销毁后，已带回的问答和附注仍可查看。
 
 ### 3. 全生命周期守卫（覆盖同角色与跨角色多轮追问）
 
@@ -59,7 +59,7 @@ BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建
 
 **接入新工具**。用注册工具时的同一名称声明能力。例如交互式审批工具可调用 `ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [approvalTool] })`。动作工具填写实际 `exposeAsTool` 别名。纯查询动作应同时声明 `readOnly: true` 与 `idempotent: true`。未声明只读的动作会被拒绝，含未标注的查询。直接工具依赖提供方如实声明能力。
 
-**验证边界**。受限工具或别名在插件执行入口返回 `403 conversation_scope_violation`，未声明只读的动作返回 `403 action_read_only_violation`。模型工具调用会收到错误结果。授权的人类仍可从 Web 选择回灌、转正和销毁。普通旁问允许文件与记忆写入。Plan Mode 下 `bash` 只用于观察，这一要求依靠提示词。这里的工具与动作检查无法隔离任意 Shell 命令、外部系统或进程内可信插件。
+**验证边界**。受限工具或别名在插件执行入口返回 `403 conversation_scope_violation`，未声明只读的动作返回 `403 action_read_only_violation`。模型工具调用会收到错误结果。授权的人类仍可从 Web 选择带回、转正和销毁。普通旁问允许文件与记忆写入。Plan Mode 下 `bash` 只用于观察，这一要求依靠提示词。这里的工具与动作检查无法隔离任意 Shell 命令、外部系统或进程内可信插件。
 
 ### 4. 锁边界、原地转正、闲置回收、重启生存与停用治理
 
@@ -94,7 +94,7 @@ BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建
 | 动作 `keep` | `POST /api/actions/builtin:btw/keep` | 入参 `{ conversationId? }`（支持 `#parent` 或 `#btw`），0ms 原地转正为正式人类对话（CLI: `helmx btw keep --current`） |
 | 会话文档 `btw` | `ctx.sessionDoc('btw', null, { public: true, durable: false })` | 轻量响应式指针 `{ id, parentConversationId, btwConversationId, question, readOnly, startedAt, profileId?, parentProfileId?, baselineEntryId?, interruption? }` |
 | 斜杠命令 | `/btw` (`commandId: 'btw'`, 快捷键 `Ctrl+Shift+/`) | 声明 `acceptsArgs: true`、`argField: 'question'`、`scope: {}`，支持 `/btw @<profileId> <question>` |
-| UI 插槽 | `COMPOSER_DOCK_SLOT` (`id: 'btw-dock'`, `order: 25`) | 导出 React 组件 `BtwDockTray`（父会话注意力门控 `<DockTrayRow>` + `#btw` 内 28px 控制条与回灌弹窗） |
+| UI 插槽 | `COMPOSER_DOCK_SLOT` (`id: 'btw-dock'`, `order: 25`) | 导出 React 组件 `BtwDockTray`（父会话注意力门控 `<DockTrayRow>` + `#btw` 内 28px 控制条与带回弹窗） |
 | 时间线渲染器 | `timeline.renderer` (`id: 'btw-join-report'`, `kinds: ['helmx.input']`, `matchMeta: { renderer: 'btw:join-report' }`) | 导出 React 组件 `BtwJoinReportCard`（基于 `@helmx/ui` `<TimelineDetailRow>`） |
 
 - **停用语义**：停用后 `/btw` 斜杠命令、`Ctrl+Shift+/` 快捷键、`helmx btw *` CLI 命令、`BtwDockTray` 插槽与 `BtwJoinReportCard` 渲染器即时消失；在途回合期间 `liveTasks()` 以 `409 plugin_has_live_tasks` 硬阻断停用，空闲受管 `#btw` 由 `inUse()` 报 `409 plugin_in_use`（可 `--force` 强制停用并在 `stop()` 内标记 `orphaned: true`，待重新启用或下次启动由 `reconcile()` 安全回收）。
@@ -105,7 +105,7 @@ BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建
 | :--- | :--- |
 | 插件入口（配置 / 钩子 / 动作 / 命令 / 插槽 / 时间线渲染器） | `packages/plugins/src/btw.ts` |
 | 契约、Schema、`@<profileId>` 解析、标题转正与只读工具白名单 | `packages/plugins/src/btw/contracts.ts` |
-| 反谄媚 `<upstream_context>` 包、`<peer_assist>` 回灌格式化与基线后条目抽取 | `packages/plugins/src/btw/prompt.ts` |
-| 分叉/跨角色执行、选择性回灌、多轮守卫、转正/销毁、闲置 TTL 与崩溃恢复 | `packages/plugins/src/btw/runner.ts` |
-| 前端原生托盘、回灌弹窗与 `<TimelineDetailRow>` 消息行 / 模型 / 词条 / 样式 | `packages/plugins/src/btw/client/{BtwDockTray.tsx,BtwJoinReportCard.tsx,models.ts,copy.ts,types.ts,styles.css,index.tsx}` |
+| 反谄媚 `<upstream_context>` 包、`<peer_assist>` 带回格式化与基线后条目抽取 | `packages/plugins/src/btw/prompt.ts` |
+| 分叉/跨角色执行、选择性带回、多轮守卫、转正/销毁、闲置 TTL 与崩溃恢复 | `packages/plugins/src/btw/runner.ts` |
+| 前端原生托盘、带回弹窗与 `<TimelineDetailRow>` 消息行 / 模型 / 词条 / 样式 | `packages/plugins/src/btw/client/{BtwDockTray.tsx,BtwJoinReportCard.tsx,models.ts,copy.ts,types.ts,styles.css,index.tsx}` |
 | 单元测试、Hub 集成测试与前端交互测试 | `packages/plugins/test/btw-plugin.test.ts`、`packages/plugins/test/btw-plugin.integration.test.ts`、`packages/web/test/btw-client-interactions.test.tsx` |
