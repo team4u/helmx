@@ -3,6 +3,8 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { ContextReference, TemplateSessionState } from '@helmx/protocol/browser'
 import { createStore } from 'zustand/vanilla'
 import type { NextTurnModelOverride, PendingAttachment } from './composer-model.js'
+import { getAuthTokenEpoch } from '../lib/api.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import type { ComposerDraftScope } from './composer-persistence.js'
 
 export interface RecoverableComposerDraft extends ComposerDraftScope {
@@ -14,6 +16,12 @@ export interface RecoverableComposerDraft extends ComposerDraftScope {
   references?: ContextReference[]
   kind: 'failed' | 'withdrawn' | 'draft' | 'prefill'
   modelOverride?: NextTurnModelOverride
+}
+
+/** Closing an editor permits recovery. Deleting the conversation or leaving the account invalidates it. */
+export function createDraftInvalidationCheck(store: HelmxExternalStore | null, id: number, epoch = getAuthTokenEpoch()) {
+  const listed = !!store?.getConversationSummary(id)
+  return () => getAuthTokenEpoch() !== epoch || (listed && !store?.getConversationSummary(id))
 }
 
 const recoverableDrafts = createStore<ReadonlyMap<number, readonly RecoverableComposerDraft[]>>(() => new Map())

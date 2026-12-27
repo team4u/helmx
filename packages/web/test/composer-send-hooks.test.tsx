@@ -422,7 +422,9 @@ test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, /clear /compact c
   assert.deepEqual([h.api().recoverableDraft?.text, h.api().recoverableDraft?.entryId, h.api().recoverableDraft?.attachments.length], ['未发送正文', 15, 1])
 
   act(() => h.api().restoreRecoverableDraft())
-  assert.deepEqual([h.api().text, h.api().editingEntryId, h.api().attachments[0]!.name, h.api().recoverableDraft], ['未发送正文', 15, 'report.pdf', null])
+  assert.deepEqual([h.api().text, h.api().editingEntryId, h.api().attachments[0]!.name], ['未发送正文', 15, 'report.pdf'])
+  assert.deepEqual([h.api().recoverableDraft?.text, h.api().recoverableDraft?.attachments], ['新输入内容', []])
+  act(() => h.api().dismissRecoverableDraft())
 
   await failSend('switched fail', () => h.rerender({ conversation: conv(2), prefill: null }))
   assert.ok(h.api().text === '' && getRecoverableDraft(1)?.text === '未发送正文')
@@ -849,4 +851,59 @@ test('recovering a late failure keeps the session draft written by a newer edito
   assert.deepEqual([h.api().text, h.api().recoverableDraft?.text], ['first', 'second'])
   act(() => h.api().restoreRecoverableDraft())
   assert.deepEqual([h.api().text, h.api().recoverableDraft?.text], ['second', 'first'])
+})
+
+test('the next draft persists before the pending send settles and excludes its attachments', async () => {
+  const api = stubApi()
+  const gate = deferred<typeof accepted>()
+  api.submitInput.mockReturnValueOnce(gate.promise)
+  const h = await mount()
+  let pending!: Promise<void>
+  act(() => {
+    h.api().setDraftState('first')
+    h.api().stageAttachment({ artifactId: 'first-file', name: 'test.txt', mimeType: 'text/plain', size: 2 })
+    pending = h.api().send()
+  })
+  assert.equal(h.api().attachments[0]?.artifactId, 'first-file')
+  act(() => h.api().setDraftState('second'))
+  await h.rerender({ conversation: conv(2) })
+  await act(async () => { gate.resolve(accepted); await pending })
+  await h.rerender({ conversation: conv(1) })
+  act(() => h.api().restoreSavedSessionDraft())
+  assert.deepEqual([h.api().text, h.api().attachments], ['second', []])
+})
+
+test.each(['composer', 'timeline'] as const)('withdrawal in %s pins group before awaiting the response', async origin => {
+  const api = stubApi()
+  const h = await mount()
+  const queued = { id: 'q', submissionId: 7, text: 'queued', mode: 'steer' as const, origin: 'human' as const, createdAt: 1 }
+  const gate = deferred<Awaited<ReturnType<typeof conversationsApi.withdraw>>>()
+  conversationsApi.withdraw = () => gate.promise
+  setGroup(h, 'a')
+  act(() => h.api().setDraftState('existing'))
+  const timeline = await mountHook(h.store, () => useTimelineEntryActions(conv(1), () => {}))
+  const pending = origin === 'composer' ? h.api().withdrawQueuedInput(queued) : timeline.api().withdrawQueuedForEdit(7, queued)
+  timeline.unmount()
+  setGroup(h, 'b')
+  await act(async () => { gate.resolve({ status: 'withdrawn' }); await pending })
+  act(() => h.api().restoreRecoverableDraft())
+  await actSend(h)
+  assert.equal(api.submits.length, 0)
+  assert.match(h.confirmation.questions[0]!, /Alpha.*Beta/)
+  assert.equal(h.api().text, 'queued')
+})
+
+test.each(['logout', 'delete'])('a late timeline withdrawal cannot recreate a draft after %s', async reason => {
+  const h = await mount()
+  const gate = deferred<Awaited<ReturnType<typeof conversationsApi.withdraw>>>()
+  conversationsApi.withdraw = () => gate.promise
+  const timeline = await mountHook(h.store, () => useTimelineEntryActions(conv(1), () => {}))
+  const pending = timeline.api().withdrawQueuedForEdit(7, { text: 'old account' })
+  timeline.unmount()
+  h.unmount()
+  if (reason === 'logout') h.store.prepareLogoutHistoryReset()
+  else h.store.updateLive(state => applyEventFrame({ ...state, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 1 } }))
+  gate.resolve({ status: 'withdrawn' })
+  await pending
+  assert.equal(getRecoverableDraft(1), null)
 })

@@ -5,12 +5,15 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { HelmxStoreActions } from '../lib/store/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
+import { canUseAssistant } from '../assistant/personal.js'
+import { readComposerGroups } from './composer-groups.js'
 import { errorText } from '../lib/error-text.js'
-import { useRightStage, useStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useRightStage, useStoreActions } from '../lib/store-context.js'
 import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { attachmentsOfEditTarget } from './composer-model.js'
-import { formatRecoverableDraftSummary, setRecoverableDraft, type RecoverableComposerDraft } from './composer-recovery.js'
+import { withdrawnDraft } from './composer-editor.js'
+import { createDraftInvalidationCheck, formatRecoverableDraftSummary, setRecoverableDraft } from './composer-recovery.js'
 import { loadFullEditTarget } from './history-edit.js'
 import type { EditRequestTarget } from './timeline-input.js'
 
@@ -18,21 +21,32 @@ export type TimelineEntryActions = ReturnType<typeof useTimelineEntryActions>
 
 /** Both ArrowUp and the row action must use the complete server input, including a late placement. */
 export async function withdrawForEdit(
-  conversationId: number, submissionId: number, preview: EditRequestTarget,
-  restore: (target: EditRequestTarget, conversationId: number, placed: boolean) => RecoverableComposerDraft | null,
-  pushNotice: HelmxStoreActions['pushNotice'], t: WebMessageTranslator,
+  { store, conversation, independent, pushNotice, t }: {
+    store: HelmxExternalStore | null; conversation: ConversationSummary; independent?: boolean
+    pushNotice: HelmxStoreActions['pushNotice']; t: WebMessageTranslator
+  },
+  submissionId: number, preview: EditRequestTarget, restore: (target: EditRequestTarget) => boolean,
 ) {
+  const conversationId = conversation.id
+  const stale = createDraftInvalidationCheck(store, conversationId)
+  const personal = independent || (store && canUseAssistant(store.zustand.getState(), conversationId, conversation))
+  const withdrawn: EditRequestTarget['withdrawn'] = {
+    groups: readComposerGroups(store, conversationId).groups, ...(personal && { independent: true }),
+  }
   const target = { kind: 'conversation', conversationId } as const
   try {
     const { status, entryId, input } = await conversationsApi.withdraw(conversationId, submissionId)
+    if (stale()) return
     const placed = (status === 'already_placed' || status === 'settled') && entryId !== undefined
     if (!placed && status !== 'withdrawn') {
       pushNotice({ type: 'notification', level: 'warning', target, title: t('conv.withdraw.cannotTitle'), body: t('conv.withdraw.enteredExecutionBody', { status }) })
       return
     }
-    const edit = { ...preview, ...input, ...(placed ? { entryId } : {}) }
-    const pending = restore(edit, conversationId, placed)
-    if (!pending) return
+    // The server response supersedes the queue preview, including a late placement.
+    const { text, attachments, references } = { ...preview, ...input }
+    const edit = { text, withdrawn, ...(placed && { entryId }), ...(attachments && { attachments }), ...(references && { references }) }
+    if (restore(edit)) return
+    const pending = withdrawnDraft(conversationId, edit)
     setRecoverableDraft(pending)
     pushNotice({
       type: 'notification', level: placed ? 'warning' : 'success', target,
@@ -40,6 +54,7 @@ export async function withdrawForEdit(
       body: formatRecoverableDraftSummary(edit.text, pending.attachments, 'withdrawn', t, pending.references) || edit.text,
     })
   } catch (err) {
+    if (stale()) return
     pushNotice({ type: 'notification', level: 'error', target, title: t('conv.withdraw.failedTitle'), body: errorText(err) })
   }
 }
@@ -48,6 +63,7 @@ export function useTimelineEntryActions(
   conversation: ConversationSummary,
   onRequestEdit: (target: EditRequestTarget) => void,
 ) {
+  const store = useHelmxExternalStore()
   const rightStage = useRightStage()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
@@ -75,17 +91,11 @@ export function useTimelineEntryActions(
   })
 
   const withdrawQueuedForEdit = useStableCallback((subId: number, preview: EditRequestTarget) =>
-    withdrawForEdit(conversation.id, subId, preview, (edit, id, placed) => {
-      const { text, entryId, attachments } = edit
-      const references = edit.references?.length ? { references: [...edit.references] } : {}
-      if (!mountedRef.current || activeConversationIdRef.current !== id) {
-        return { conversationId: id, text, ...(placed ? { entryId } : {}), attachments: attachmentsOfEditTarget(edit), ...references, kind: 'withdrawn' }
-      }
-      // Once placed, edit the real entry. Drop queue-only fields, including its preview truncation flag.
-      const target = placed ? { text, entryId, ...(attachments ? { attachments } : {}), ...references } : edit
-      onRequestEdit({ ...target, withdrawn: true })
-      return null
-    }, pushNotice, t))
+    withdrawForEdit({ store, conversation, pushNotice, t }, subId, preview, edit => {
+      if (!mountedRef.current || activeConversationIdRef.current !== conversation.id) return false
+      onRequestEdit(edit)
+      return true
+    }))
 
   const changeQueue = async (action: 'discard' | 'promote', subId: number) => {
     const cid = conversation.id

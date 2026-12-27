@@ -23,7 +23,8 @@ import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
 import type { ComposerPrefill } from './composer-send.js'
 import { setRecoverableDraft } from './composer-recovery.js'
-import { attachmentsOfEditTarget, referencesOfEditTarget, sendingPendingVisible } from './composer-model.js'
+import { withdrawnDraft } from './composer-editor.js'
+import { sendingPendingVisible } from './composer-model.js'
 import { ConversationConfirmDialogs, type ConversationConfirmAction } from './conversation-pane/ConversationConfirmDialogs.js'
 import { ConversationPaneActions } from './conversation-pane/ConversationPaneActions.js'
 import { ConversationPaneError, ConversationPaneLoading } from './conversation-pane/ConversationPaneStates.js'
@@ -128,10 +129,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
 
   const requestEdit = useCallback((target: EditRequestTarget): void => {
     if (target.withdrawn) {
-      setRecoverableDraft({
-        conversationId, text: target.text, entryId: target.entryId,
-        attachments: attachmentsOfEditTarget(target), references: referencesOfEditTarget(target), kind: 'withdrawn',
-      })
+      setRecoverableDraft(withdrawnDraft(conversationId, target))
       return
     }
     if (target.text.trim() === '' && target.entryId === undefined && !(target.attachments?.length) && !(target.references?.length)) {

@@ -17,7 +17,7 @@ export function useComposerSession(
   editor: ComposerEditor, state: EditorState, staged: boolean | undefined, focusEndNextFrame: () => void, locale: HelmxLocale,
 ) {
   const { id: conversationId, read, update, replace: replaceFullDraft, isBusy } = editor
-  const { draft, savedSessionDraft, sending } = state
+  const { draft, savedSessionDraft } = state
   const { pushNotice } = useStoreActions()
   const inPreview = !!useContext(ConversationPreviewContext).dismiss
   // History edits and template fields never go to session storage. Keep them on true preview teardown only.
@@ -57,13 +57,13 @@ export function useComposerSession(
   }, [editor, draftPersistence, sessionScopeKey])
 
   useEffect(() => {
-    if (editor.stale() || sending || draft.editingEntryId !== null || draft.templateSession !== undefined) return
+    if (editor.stale() || draft.editingEntryId !== null || draft.templateSession !== undefined) return
     if (draft !== read().draft || draft === editor.persisted.draft) return
     const saved = savedSessionDraft && !draft.text && !draft.references.length
       ? mergeSavedDraft(savedSessionDraft, draft)
       : draft
     editor.persisted = { draft, saved: draftPersistence.writeSavedDraft(sessionScopeKey, saved) }
-  }, [draftPersistence, editor, sessionScopeKey, draft, savedSessionDraft, sending])
+  }, [draftPersistence, editor, sessionScopeKey, draft, savedSessionDraft])
 
   useEffect(() => {
     if (staged === false || !editor.idle() || (recoverableDraft?.kind !== 'withdrawn' && recoverableDraft?.kind !== 'prefill')) return
@@ -115,11 +115,10 @@ export function useComposerSession(
     const consumed = consumeRecoverableDraft(recoverableDraft)
     if (!consumed) return
     const current = read().draft
-    if (consumed.kind !== 'failed') {
-      editor.preserveSavedDraft()
-      if (hasDraft(current)) editor.preserve(current)
-    }
-    replaceFullDraft(recoveredDraft(consumed))
+    const restored = recoveredDraft(consumed)
+    editor.preserveSavedDraft()
+    if (hasDraft(current) && !sameComposerDraft(current, restored)) editor.preserve(current)
+    replaceFullDraft(restored)
     if (consumed.templateSession === undefined) focusEndNextFrame()
   }, [editor, focusEndNextFrame, recoverableDraft])
   const dismissRecoverableDraft = useCallback(() => {
@@ -131,7 +130,13 @@ export function useComposerSession(
       recoverableDraft, savedSessionDraft, restoreSavedSessionDraft, dismissSavedSessionDraft,
       restoreRecoverableDraft, dismissRecoverableDraft, cancelEdit,
     },
-    clearSavedDraft: () => draftPersistence.clearSavedDraft(sessionScopeKey),
+    beginDraftSend(before: ComposerDraft) {
+      const cleared = { ...EMPTY_DRAFT }
+      editor.persisted = { draft: cleared }
+      update({ sending: { attachments: before.attachments }, draft: cleared, savedSessionDraft: null })
+      draftPersistence.clearSavedDraft(sessionScopeKey)
+      return cleared
+    },
     recordInputHistory: (text: string, refs: ContextReference[]) => draftPersistence.recordInputHistory(sessionScopeKey, text, refs),
     settleCommand(before: ComposerDraft, revision: symbol) {
       const settled = editor.settleCommand(before, revision)

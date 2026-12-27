@@ -1,6 +1,6 @@
 import {
   isJsonObject, omitUndefined, type ContextReference, type ConversationAttachmentRef, type ConversationEntry,
-  type ConversationInputChannel, type InputOrigin, type QueuedConversationInput, type TimelineRendererProps, type WhenBusy,
+  type ConversationInputChannel, type DraftScope, type InputOrigin, type QueuedConversationInput, type TimelineRendererProps, type WhenBusy,
 } from '@helmx/protocol/browser'
 import { normalizeContextReference } from './context-references.js'
 import { contentTextOf, filterRewoundEntries, isSafePositiveInt, nonEmptyString, readPositiveTs } from './timeline-entries.js'
@@ -20,7 +20,7 @@ export interface HelmxInputData {
 }
 export interface EditRequestTarget {
   text: string
-  withdrawn?: true
+  withdrawn?: { groups: DraftScope[]; independent?: true }
   entryId?: number
   truncated?: true
   attachments?: ConversationAttachmentRef[]

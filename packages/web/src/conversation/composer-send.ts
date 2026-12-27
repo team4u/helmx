@@ -41,10 +41,10 @@ import { useComposerSession } from './use-composer-session.js'
 import { useComposerPrompts, useComposerTemplateControls } from './composer-shell-props.js'
 import { errorText } from '../lib/error-text.js'
 import {
-  editDraft, EMPTY_DRAFT, hasDraft, sameComposerDraft, uploadsInFlight,
+  editDraft, EMPTY_DRAFT, hasDraft, sameComposerDraft, uploadsInFlight, visibleAttachments,
   useComposerEditor, type ComposerDraft, type ComposerPrefill,
 } from './composer-editor.js'
-import { formatRecoverableDraftSummary, type RecoverableComposerDraft } from './composer-recovery.js'
+import { formatRecoverableDraftSummary } from './composer-recovery.js'
 import { focusComposerInput, focusComposerInputWithCaret, takePendingCaret } from './composer-focus.js'
 import { useComposerEdits } from './use-composer-edits.js'
 import { loadFullEditTarget } from './history-edit.js'
@@ -93,7 +93,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const { draft, command, envBlocker, uploadTasks } = state
   const sending = !!state.sending
   const runningCommand = command === 'management' ? null : command
-  const { text, templateSession, attachments, references, editingEntryId, modelOverride } = draft
+  const { text, templateSession, references, editingEntryId, modelOverride } = draft
+  const attachments = visibleAttachments(state)
   const uploading = uploadsInFlight(state)
   // A submitted input lands at the live end; a window trimmed by deep paging must reload the latest page to show it.
   const revealSubmittedInput = useStableCallback((targetId: number): void => {
@@ -155,18 +156,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return true
     },
   })
-
-  const restoreWithdrawnInput = (target: EditRequestTarget, targetId: number): RecoverableComposerDraft | null => {
-    if (editor.stale()) return null
-    const withdrawn = editDraft(target)
-    if (input.independent) withdrawn.independent = true
-    if (!editor.mounted || targetId !== conversationId || read().savedSessionDraft !== null || hasDraft(read().draft) || isBusy()) {
-      return { ...withdrawn, conversationId: targetId, entryId: target.entryId, kind: 'withdrawn' }
-    }
-    replaceFullDraft(withdrawn)
-    focusEndNextFrame()
-    return null
-  }
 
   const applyHistoryEdit = useCallback((target: EditRequestTarget, onApplied?: () => void) => {
     if (isBusy()) return
@@ -349,7 +338,12 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (editor.withdrawing || isBusy()) return
     editor.withdrawing = true
     try {
-      await withdrawForEdit(conversationId, queued.submissionId, queued, restoreWithdrawnInput, pushNotice, t)
+      await withdrawForEdit({ store: externalStore, conversation, independent: input.independent, pushNotice, t }, queued.submissionId, queued, target => {
+        if (!editor.idle() || read().savedSessionDraft || hasDraft(read().draft)) return false
+        replaceFullDraft({ ...editDraft(target), ...target.withdrawn })
+        focusEndNextFrame()
+        return true
+      })
     } finally {
       editor.withdrawing = false
     }
@@ -425,10 +419,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (!context) return
     }
 
-    update({ sending: direct ? 'explicit' : 'draft' })
+    const cleared = direct ? null : session.beginDraftSend(before)
+    if (direct) update({ sending: 'explicit' })
     onSendingChange?.(true)
-    const cleared = direct ? null : replaceFullDraft({ ...EMPTY_DRAFT, attachments, groups: before.groups, independent: before.independent })
-    if (cleared) session.clearSavedDraft()
     try {
       const scope = context.independent ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : current.input
       const payload = { ...message, ...scope }
@@ -440,10 +433,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       }
       if (editor.stale()) return
       revealSubmittedInput(conversationId)
-      if (cleared) {
-        session.recordInputHistory(message.text, references)
-        if (attachments.length) patchDraft({ attachments: read().draft.attachments.filter(item => !attachments.includes(item)) })
-      }
+      if (cleared) session.recordInputHistory(message.text, references)
     } catch (err) {
       if (editor.stale()) {
         if (strict) throw err
@@ -471,7 +461,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     return {
       get draft() { return read().draft.text },
       get attachments() {
-        return read().draft.attachments.map(({ artifactId: id, name, mimeType, size }) => ({ id, name, mimeType, size }))
+        return visibleAttachments(read()).map(({ artifactId: id, name, mimeType, size }) => ({ id, name, mimeType, size }))
       },
       get sending() { return !!read().sending },
       setDraft(value) {

@@ -13,7 +13,7 @@ import {
   sameNextTurnOverride, textRevision, type ComposerContent, type NextTurnModelOverride, type PendingAttachment, type SessionEnvBlocker,
 } from './composer-model.js'
 import type { ComposerDraftScope, PersistedSessionDraft } from './composer-persistence.js'
-import { getRecoverableDraft, setRecoverableDraft, type RecoverableComposerDraft } from './composer-recovery.js'
+import { createDraftInvalidationCheck, getRecoverableDraft, setRecoverableDraft, type RecoverableComposerDraft } from './composer-recovery.js'
 import { contextReferenceKey } from './context-references.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 import type { EditRequestTarget } from './timeline-input.js'
@@ -57,6 +57,13 @@ export function editDraft(target: EditRequestTarget): ComposerDraft {
   }
 }
 
+export function withdrawnDraft(conversationId: number, target: EditRequestTarget): RecoverableComposerDraft {
+  return {
+    ...target.withdrawn, conversationId, kind: 'withdrawn', text: target.text, entryId: target.entryId,
+    attachments: attachmentsOfEditTarget(target), references: referencesOfEditTarget(target),
+  }
+}
+
 /** Compare recovered content, including its destination. In-flight callbacks use snapshot identity instead. */
 export function sameComposerDraft(a: ComposerDraft, b: ComposerDraft): boolean {
   return a === b || (a.text === b.text && a.editingEntryId === b.editingEntryId && a.independent === b.independent &&
@@ -85,11 +92,15 @@ export const hasDraft = (draft: ComposerDraft): boolean =>
 export interface EditorState {
   draft: ComposerDraft
   savedSessionDraft: PersistedSessionDraft | null
-  sending: false | 'draft' | 'explicit' | 'confirming'
+  sending: false | { attachments: PendingAttachment[] } | 'explicit' | 'confirming'
   uploadTasks: (UploadFileTask & { hidden?: boolean })[]
   command: QualifiedCommand | 'management' | null
   envBlocker: SessionEnvBlocker
 }
+
+// Pending chips stay visible, but never become part of the next input or its session snapshot.
+export const visibleAttachments = ({ sending, draft }: EditorState) =>
+  typeof sending === 'object' ? sending.attachments : draft.attachments
 
 export const uploadsInFlight = (state: EditorState) => state.uploadTasks.reduce((n, task) => task.status === 'uploading' ? n + 1 : n, 0)
 const busy = (state: EditorState) => !!state.sending || state.command !== null || uploadsInFlight(state) > 0
@@ -104,8 +115,6 @@ function createEditor(
     draft: EMPTY_DRAFT, savedSessionDraft: null, sending: false, uploadTasks: [], command: null, envBlocker: ENV_BLOCKER_CLEAR,
   }))
   const read = store.getState
-  // A tab may close while sending. Only deletion invalidates the recovery path for its conversation.
-  const listed = host?.getConversationSummary(id) !== undefined
   const edit = {
     pendingCaret: undefined as { revision: symbol; offset: number } | undefined,
     id, store, read, mounted: false, withdrawing: false, generation: 0, historyRequest: 0,
@@ -117,7 +126,7 @@ function createEditor(
     preserve({ editingEntryId, ...draft }: ComposerDraft, kind: 'draft' | 'failed' = 'draft') {
       setRecoverableDraft({ ...draft, conversationId: id, entryId: editingEntryId ?? undefined, kind })
     },
-    stale: () => getAuthTokenEpoch() !== epoch || (listed && host.getConversationSummary(id) === undefined),
+    stale: createDraftInvalidationCheck(host, id, epoch),
     update(change: Partial<EditorState>) {
       store.setState(change)
       if (sink && (edit.mounted || sink.isHidden)) {

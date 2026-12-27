@@ -6,7 +6,7 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import { HELMX_MAX_ATTACHMENT_BYTES } from './composer-drag-drop.js'
-import { hasDraft, uploadsInFlight, type ComposerEditor, type UploadFileTask } from './composer-editor.js'
+import { hasDraft, uploadsInFlight, visibleAttachments, type ComposerEditor, type UploadFileTask } from './composer-editor.js'
 import { readComposerGroups, sameComposerGroups } from './composer-groups.js'
 import { uploadedAttachment, type PendingAttachment } from './composer-model.js'
 
@@ -28,8 +28,11 @@ export function useComposerUploads(
   }, [addAttachment])
 
   const removeAttachment = useCallback((artifactId: string) => {
-    patchDraft({ attachments: read().draft.attachments.filter((item) => item.artifactId !== artifactId) })
-  }, [patchDraft])
+    const state = read()
+    const attachments = visibleAttachments(state).filter(item => item.artifactId !== artifactId)
+    if (typeof state.sending === 'object') update({ sending: { attachments } })
+    else patchDraft({ attachments })
+  }, [editor])
 
   const dismissUpload = useCallback((key: string) => {
     // Dismissing a progress chip does not cancel its upload or release the send lock.
