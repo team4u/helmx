@@ -134,7 +134,7 @@ test('invalid values in declared project fields fail validation and leave the re
   const h = await setup(t)
   const project = await h.create('Existing')
   const target = { projectId: project.id }
-  for (const invalid of [{ description: 42 }, { resources: undefined }, { resources: [{ ...workspace, cwd: 42 }] }]) {
+  for (const invalid of [{ id: 'another-project' }, { description: 42 }, { resources: undefined }, { resources: [{ ...workspace, cwd: 42 }] }]) {
     const value = { ...project, storageMetadata: true, ...invalid }
     h.kv.setParsed(pluginId, 'projects', project.id, value)
     await assertRejectsCode(() => h.act('get', target), 'invalid_project_record', 500, /Invalid project record/)

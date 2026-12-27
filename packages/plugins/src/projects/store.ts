@@ -23,7 +23,9 @@ function projectRecord(id: string, value: unknown): Project {
   if (isPlainObject(value) && Object.keys(value).some(key => !Object.hasOwn(projectProperties, key))) {
     value = Object.fromEntries(Object.entries(value).filter(([key]) => Object.hasOwn(projectProperties, key)))
   }
-  return parseOrThrow(projectSchema, value, `Invalid project record '${id}'`, 'invalid_project_record', 500)
+  const project = parseOrThrow(projectSchema, value, `Invalid project record '${id}'`, 'invalid_project_record', 500)
+  if (project.id !== id) throw new HelmxError('invalid_project_record', `Invalid project record '${id}': ID differs from its storage key`, 500)
+  return project
 }
 
 function group(project: Project): ProjectDirectory['groups'][number] {
