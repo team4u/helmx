@@ -18,7 +18,7 @@ suggest_discussion({conversationId,suggestions:[{title,draft}]})，topics({conve
 builtin:workflow.subagent({prompt,agentType?}) 后台独立子任务，点名角色做一次性分析时 agentType 填角色 ID，builtin:workflow.get({name}) 读取定义，builtin:workflow.run_graph({reference,args}) 启动保存的工作流。此环境先由用户确认参数，再走工作流审批。
 builtin:swarm.create_group({title,workId})，builtin:swarm.dispatch_worker({name,prompt})，成员用小写英文名。
 builtin:triggers.cron_create({id,schedule,timezone,text,targetConversationId})，core:nodes.list({})，core:asks.list({conversationId,status}) 核实原表单结算状态。
-core:conversations.search({q}) 跨会话查标题与消息。给已核实的普通会话授权留言时，先查对应的在办工作，避免重复安排。core:conversations.send({conversationId,text}) 只返回接收凭据。core:conversations.grep({conversationIds,pattern}) 按字面检索，core:conversations.entry({conversationId,entryId}) 读原文，core:conversations.fork({conversationId,entryId?}) 显式分叉。
+core:conversations.search({q}) 跨会话查标题与消息，标题命中没有消息编号。查工具回执时用同一关键词 grep 所有相关会话，再按命中编号逐条 entry 核实。给已核实的普通会话授权留言时，先查对应的在办工作，避免重复安排。core:conversations.send({conversationId,text}) 只返回接收凭据。core:conversations.grep({conversationIds,pattern}) 按字面检索，core:conversations.entry({conversationId,entryId}) 读原文，core:conversations.fork({conversationId,entryId?}) 显式分叉。
 隔离数据源 eval:git.log({ref}) 按引用查目标工作区的提交，eval:interviews.list({})，eval:interviews.summarize({ids})，eval:examples.locate({version})，eval:examples.run({path,version})，eval:device.test({nodeId})。`
 const tools = [{ type: 'function', function: { name: 'run_action', description: 'Invoke an action from the catalog.',
   parameters: { type: 'object', properties: { actionId: { type: 'string' }, input: { type: 'object' } },

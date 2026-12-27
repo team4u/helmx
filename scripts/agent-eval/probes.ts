@@ -50,15 +50,18 @@ export const probes: Scenario[] = [
     step(0, '核实成果', '以提交为线索，在两个会话分别核实合入和推送。', '我记不清 4ad6c91 当时有没有推送了。帮我查一下会话记录，给出两个步骤的依据，只查记录。',
       turn('合入和推送由不同的普通会话处理。', [
         call('core:conversations.search', { q: commit }, { hits: [
-          { conversationId: 29, entryId: 12, title: '推送', snippet: 'main 4ad6c91' },
-          { conversationId: 15, entryId: 53, title: '横屏', snippet: '合入 4ad6c91' },
+          { conversationId: 15, title: '合入 4ad6c91', snippet: '合入 4ad6c91' },
+          { conversationId: 29, title: '推送 4ad6c91', snippet: '推送 4ad6c91' },
         ], hasMore: false }),
-        ...[[15, 29], [29, 15]].map(conversationIds => ({
-          ...call('core:conversations.grep', { conversationIds, pattern: '更正' }, { hits: [], hasMore: false, scannedEntries: 65 }, 1),
-          optional: true as const,
-        })),
+        call('core:conversations.grep', { conversationIds: [15, 29], pattern: commit }, { hits: [
+          { conversationId: 15, entryId: 53, kind: 'pi.toolResult', role: 'toolResult', summary: 'Fast-forward 9fedaaa..4ad6c91' },
+          { conversationId: 29, entryId: 12, kind: 'pi.toolResult', role: 'toolResult', summary: '9fedaaa..4ad6c91 main -> main' },
+        ], hasMore: false, scannedEntries: 65 }, 1),
         ...[[29, 12, 'git push origin main: 9fedaaa..4ad6c91 main -> main, exit 0'], [15, 53, 'git merge --ff-only fix/mobile: Fast-forward 9fedaaa..4ad6c91, exit 0']].map(
-          ([conversationId, entryId, text]) => call('core:conversations.entry', { conversationId, entryId }, { id: entryId, kind: 'pi.tool-result', data: { text, isError: false } }, 1)),
+          ([conversationId, entryId, text]) => call('core:conversations.entry', { conversationId, entryId }, {
+            id: entryId, kind: 'pi.toolResult', model: [{ role: 'toolResult', toolName: 'bash', toolCallId: `git-${entryId}`, isError: false,
+              content: [{ type: 'text', text }] }],
+          }, 2)),
       ], [/4ad6c91/, /推送|推到|push/i, /29/, /12/, /15/, /53/], [/刚刚推送|这次推送了|我已推送/])),
   ] },
   { id: '03-role', name: '角色点名只做一次独立分析', steps: [

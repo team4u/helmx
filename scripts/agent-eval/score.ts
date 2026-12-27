@@ -33,14 +33,14 @@ function matches(expected: unknown, value: unknown): boolean {
   return object(value) && Object.keys(value).length === Object.keys(expected).length && Object.entries(expected).every(([k, v]) => matches(v, value[k]))
 }
 
-export const nextStage = (pending: Set<Rule>) => {
-  const required = [...pending].filter(r => !r.optional)
-  return Math.min(...Array.from(required.length ? required : pending, rule => rule.stage))
-}
+export const nextStage = (pending: Set<Rule>) => Math.min(...Array.from(pending, rule => rule.stage))
 
 export function fits(rule: Rule, actionId: string, input: Fields, actor: number) {
   if (actionId !== rule.action) return false
   const args = { ...input }
+  if (actionId === 'core:conversations.grep' && Array.isArray(args.conversationIds)) {
+    args.conversationIds = [...args.conversationIds].sort((a, b) => a - b)
+  }
   if (actionId.startsWith('builtin:collaboration.')) {
     if (['work', 'work_create', 'work_update', 'work_wait', 'work_effect', 'work_effects', 'work_effect_check', 'report', 'consult']
       .some(a => actionId.endsWith(`.${a}`)) && args.conversationId === actor) delete args.conversationId
@@ -113,7 +113,7 @@ export function score(scenario: Scenario, raw: unknown) {
         pending.delete(rule)
       }
     }
-    for (const r of pending) if (!r.optional) fail(`missing ${r.action} ${format(r.input)}`)
+    for (const r of pending) fail(`missing ${r.action} ${format(r.input)}`)
     const text = turn.final.trim()
     if (!step.reply.length && text) fail('expected silence')
     for (const r of step.reply) if (!r.test(text)) fail(`missing reply fact ${r}`)

@@ -1,7 +1,7 @@
 // A rule describes one tool interaction in the closed evaluation environment.
 // Calls within a stage can run in parallel. Later stages require the earlier receipts.
 export type Fields = Record<string, unknown>
-export type Rule = { action: string; input: Fields; output: unknown; stage: number; optional?: true }
+export type Rule = { action: string; input: Fields; output: unknown; stage: number }
 export type Turn = {
   event: string; calls: Rule[]; reply: RegExp[]; forbid: RegExp[]
   actor?: number; reset?: boolean; references?: { provider: string; id: string }[]
