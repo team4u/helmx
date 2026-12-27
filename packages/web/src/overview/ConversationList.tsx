@@ -64,13 +64,27 @@ export function ConversationRequests({ asks, split, focus, leave }: { asks: read
   const visible = all || leave ? ordered : ordered.slice(0, 1)
   const list = useRef<HTMLDivElement>(null)
   const rows = useRef<VirtualRowsHandle>(null)
+  const focused = useRef<HTMLElement | null>(null)
+  const [active, setActive] = useState<string>()
   const [destination, setDestination] = useState<number>()
   useIsomorphicLayoutEffect(() => {
-    if (destination === undefined) return
-    list.current?.querySelector<HTMLElement>(`[data-virtual-index="${destination}"] .helmx-list-row-trigger`)?.focus()
-    setDestination(undefined)
-  }, [destination])
-  return <List ref={list} density="compact" className="ask-reminders" onKeyDownCapture={event => {
+    if (destination !== undefined) {
+      list.current?.querySelector<HTMLElement>(`[data-virtual-index="${destination}"] .helmx-list-row-trigger`)?.focus()
+      setDestination(undefined)
+      return
+    }
+    const previous = focused.current
+    if (!previous || previous.isConnected || previous.ownerDocument.activeElement !== previous.ownerDocument.body) return
+    focused.current = null
+    const row = Array.from(list.current!.querySelectorAll<HTMLElement>('[data-request-key]')).find(el => el.dataset.requestKey === previous.dataset.requestKey)
+    row?.querySelector('button')?.focus({ preventScroll: true })
+  })
+  return <List ref={list} density="compact" className="ask-reminders" onFocusCapture={event => {
+    focused.current = event.target.closest('[data-request-key]')
+    setActive(focused.current?.dataset.requestKey)
+  }} onBlurCapture={event => {
+    if (event.relatedTarget) focused.current = null
+  }} onKeyDownCapture={event => {
     if (!rows.current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const row = (event.target as HTMLElement).closest<HTMLElement>('[data-virtual-index]')
     if (!row || !list.current?.contains(row)) return
@@ -84,7 +98,7 @@ export function ConversationRequests({ asks, split, focus, leave }: { asks: read
     setDestination(next)
   }}>
     <VirtualRows apiRef={rows} count={visible.length} estimateSize={() => 54} getKey={i => visible[i]!.ask.id}
-      pinnedIndices={[destination ?? -1, focus ? visible.findIndex(row => `ask:${row.ask.id}` === focus) : -1]}
+      pinnedIndices={[destination ?? -1, visible.findIndex(row => `ask:${row.ask.id}` === (active ?? focus))]}
       renderRow={i => <AskReminder {...visible[i]!} split={split} onLeave={leave} />} />
     {!leave && asks.length > 1 && <Button variant="inline" size="xs" onClick={() => setAll(!all)} aria-expanded={all}>
       {all ? t('shell.overview.collapsePendingAsks') : t('shell.overview.morePendingAsks', { count: asks.length - 1 })}
@@ -101,6 +115,7 @@ interface CardContext {
   onOpenTarget: (req: ConversationOpenRequest) => void
   onOpenSplit: (id: number) => void
   onSelectProject?: (projectKey: string) => void
+  checkScope: (ids: readonly number[]) => string | undefined
   onClearErrors: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
   mark: (id: number | string, targets: readonly ConversationSummary[]) => Promise<void>
   pending?: number | string
@@ -193,7 +208,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
       statusSlotClassName="overview-card-status-slot"
       status={status.hasLight ? <ConversationStatusLight conv={conv} background={status.background} showDone={status.showDone} /> : undefined}
       actionsClassName="overview-card-actions"
-      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
+      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={ctx.checkScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
       subtitleClassName="overview-card-sub"
       subtitle={<ConversationAncestorPath id={pathId} conversation={conv} />}
       {...menu.triggerProps}
@@ -301,7 +316,7 @@ const OverviewCardView = memo(function OverviewCardView({
       headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
-      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}</>}
+      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ctx.checkScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
       attention={reason || undefined}
@@ -418,9 +433,9 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const cardCtx = useMemo<CardContext>(() => ({
     batchMode: !!batch?.batchMode, viewedConversationIds: viewed, getDetail: store?.getConversationDetail,
     isSplit, onOpenConversation: onOpen, onOpenTarget: onTarget, onOpenSplit: onSplit,
-    onSelectProject: page?.onSelectProject, onClearErrors: clear, mark, pending, embedded,
+    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, mark, pending, embedded,
     onToggleSelect: batch?.toggleSelect, onToggleExpanded: toggleCardExpanded,
-  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onOpen, onTarget, onSplit, page?.onSelectProject, clear, mark, pending, embedded, toggleCardExpanded])
+  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onOpen, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, mark, pending, embedded, toggleCardExpanded])
   const pendingAsksByConv = page?.pendingAsksByConv
   const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
     const id = overviewRowId(card)

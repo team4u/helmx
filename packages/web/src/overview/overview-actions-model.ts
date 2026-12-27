@@ -1,3 +1,4 @@
+import { hasDialogueEntry } from '../conversation/entry-window-model.js'
 import { unreadCompletion } from '../shell/conversation-status-model.js'
 import type { OverviewCard } from './overview-model.js'
 import { isQuiet } from '../lib/quiet-turn.js'
@@ -62,7 +63,7 @@ export function resolveUnreadFinalResultTarget(
 ): UnreadResultOpenRequest {
   const lastId = isPositiveSafeInt(conv.lastEntryId) ? conv.lastEntryId : undefined
   if (conv.status === 'error') return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
-  if (detail?.entries.length) {
+  if (detail?.entries.length && (!lastId || hasDialogueEntry(detail.entries, lastId))) {
     const tail = findEntryByLastId(detail.entries, conv.lastEntryId)
     if (tail?.kind === 'pi.assistant' && !isQuiet(tail)) return { conversationId: conv.id, highlightEntryId: tail.id, hasAssistantResult: true }
     const latest = findLatestAssistantInActiveRound(detail.entries)

@@ -505,3 +505,8 @@ test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护�
     assert.ok(container.querySelector('.overview-automation-partition') === null && container.querySelector('.overview-empty')?.textContent?.includes('No conversations match'))
   })
 })
+
+test('a historical detail window cannot become the destination of a more recent unread completion', () => {
+  const result = resolveUnreadFinalResultTarget({ id: 7, status: 'done', lastEntryId: 57 }, { entries: [{ id: 12, kind: 'pi.assistant' }] })
+  assert.equal(result.highlightEntryId, 57)
+})

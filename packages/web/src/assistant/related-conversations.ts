@@ -37,7 +37,7 @@ export interface RelatedDetails {
   items: ActivityItem[]
   requests: (ActivityItem & { ask: NonNullable<ActivityItem['ask']> })[]
   result?: ActivityItem
-  hasWork?: boolean
+  resultInWork?: boolean
   resultShown?: boolean
   related: boolean
   visible: boolean
@@ -78,7 +78,6 @@ export function relatedConversations(items: ActivityItem[], relations: readonly 
     if (row.completionSeq && row.completionSeq === root.completionSeq) card.resultShown = true
     if (row.source && root.id !== currentId) sourceIds.add(root.id)
     if (row.work) {
-      card.hasWork = true
       const { pluginId, trackingDoc, workId } = row.work
       work.set(JSON.stringify([`${pluginId}/${trackingDoc}`, workId]), card)
       if (row.restricted && !row.source) workFacts(root.id, row.work)
@@ -86,7 +85,9 @@ export function relatedConversations(items: ActivityItem[], relations: readonly 
   }
   for (const item of items) {
     const childRequest = currentId !== undefined && item.ask && item.work?.target.id === currentId && item.source.id !== currentId
-    const match = item.kind !== 'done' && !childRequest && item.work ? work.get(item.work.key) : undefined
+    const assignment = item.work && work.get(item.work.key)
+    // The work owner may differ from the worker who actually needs a decision.
+    const match = item.kind === 'done' || childRequest || (item.ask && currentId === undefined) ? undefined : assignment
     const target = childRequest ? item.source : item.root
     // A receipt grants no additional access to the worker’s tree.
     const card = match ?? cards.get(target.id) ?? add(target, !item.work?.crossScope)
@@ -98,9 +99,10 @@ export function relatedConversations(items: ActivityItem[], relations: readonly 
     if (item.kind === 'done') {
       // A plugin may show the result, but the completion belongs to its original conversation.
       card.result = item
-      if (!item.work || card.hasWork) continue
+      card.resultInWork = assignment === card
+      if (!item.work || card.resultInWork) continue
     }
-    if (card.related && item.source.id === card.root.id && (item.kind === 'running' || card.hasWork && item.kind === 'following')) continue
+    if (card.related && !item.work && item.source.id === card.root.id && item.kind === 'following') continue
     // The list already renders native execution, failures and requests. Only work and actionable blockers add context.
     if (!match && (item.work || item.kind === 'blocked' || item.kind === 'following')) card.items.push(item)
   }

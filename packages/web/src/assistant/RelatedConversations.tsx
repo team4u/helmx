@@ -92,14 +92,14 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onOpen={open} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ viewerId: currentId, receipt: id => {
+      embedded={{ viewerId: sources.scope?.id, receipt: id => {
         const card = details.get(id)
         return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
       }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
         supplement: ({ root }) => {
           const card = details.get(root.id)!
           const result = card.result
-          const preview = result && card.visible && !card.resultShown && (!result.work || card.hasWork)
+          const preview = result && card.visible && !card.resultShown && (!result.work || card.resultInWork)
           return {
             restricted: !card.visible, work: result?.work, workLabel: card.visible ? sources.workLabels.get(root.id) : undefined,
             previewResult: !!preview && previews.has(root.id),

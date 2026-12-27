@@ -865,6 +865,16 @@ test('a stale relation cannot expose or acknowledge a moved peer, even before th
     await waitForCondition(() => !!dialog.querySelector('.assistant-card-actions button'))
     await actClick(buttonByText(dialog, /整个项目/))
     assert.ok(buttonByText(dialog, 'Work details'))
+    const { openDropdownTrigger } = await import('./helpers/overview-harness.js')
+    await openDropdownTrigger(mustQuery(dialog, '[data-conversation-id="3"] [aria-haspopup="menu"]'))
+    const pin = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.includes('置顶会话'))!
+    assert.ok(pin)
+    await act(async () => {
+      change({ ...directory, byConversation: { ...directory.byConversation, 3: 'two' } })
+      pin.click()
+    })
+    assert.equal(patch.mock.calls.length, 0)
+    act(() => change(directory))
     await actClick(buttonByText(dialog, /本会话关联/))
     const read = buttonByText(dialog, '标为已读')
     await act(async () => {
@@ -898,6 +908,11 @@ test('both lists can reach the first and last approval outside the rendered wind
         await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
         assert.ok(document.activeElement === request(index))
       }
+      await act(async () => { request(0).dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      await act(async () => store.updateLive(s => ({ ...s, pendingAsks: pendingAsks.slice(-60) })))
+      assert.ok(document.activeElement === request(89))
+      await act(async () => store.updateLive(s => ({ ...s, pendingAsks })))
+      assert.ok(document.activeElement === request(89))
     }
   }, { tooltip: true })
 })
@@ -971,5 +986,63 @@ test('a cited result never borrows a previous assistant reply from the same tail
     assert.doesNotMatch(dialog.textContent!, /Previous output/)
     await actClick(buttonByText(dialog, '直达结果'))
     assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 40 })
+  })
+})
+
+test('queued project receipts stop if the viewer leaves the project while earlier requests are in flight', async () => {
+  const store = setup()
+  const done = Array.from({ length: 7 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, stateChangeSeq: 11 }))
+  const group = { ...directory, byConversation: Object.fromEntries([1, ...done.map(c => c.id)].map(id => [id, 'one'])) }
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1, { profileId: 'coder' }), ...done], pendingAsks: [],
+    pluginDocs: { 'team/groups': group, 'team/follow': { byConversation: {} } } }))
+  const release = deferred<void>()
+  const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
+    await release.promise
+    return store.getConversationSummary(id)!
+  })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await actClick(buttonByText(dialog, /整个项目/))
+    await actClick(buttonByText(dialog, /全部标已读/))
+    assert.equal(patch.mock.calls.length, 6)
+    act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
+      'team/groups': { ...group, byConversation: { ...group.byConversation, 1: 'two' } },
+    } })))
+    await act(async () => release.resolve())
+    assert.equal(patch.mock.calls.length, 6)
+  })
+})
+
+test('project approvals stay with the worker and a direct assignment cannot hide work for another owner', async () => {
+  const store = setup()
+  const scope = { pluginId, id: 'one' }
+  const work = { pluginId, trackingDoc: 'follow', workId: 'incoming' }
+  function Threads({ registerChanges }: ConversationThreadsSlotProps) {
+    useLayoutEffect(() => registerChanges?.([{ conversationId: 3, updatedAt: 1, source: true, work }]), [registerChanges])
+    return null
+  }
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  const incoming = { workId: work.workId, sourceConversationId: 3, ownerConversationId: 3, targetConversationId: 1,
+    phase: 'waiting', title: 'Review files', ask: { conversationId: 1, askId: 'files' }, scope, ownerScope: scope, updatedAt: 12 }
+  const other = { ...incoming, workId: 'other', ownerConversationId: 6, sourceConversationId: 6, targetConversationId: 3,
+    title: 'Check third party', phase: 'review', ask: undefined }
+  store.updateLive(s => ({ ...s, conversations: [1, 3, 6].map(id => makeConversation(id, { profileId: 'coder' })),
+    pendingAsks: [makeAsk({ conversationId: 1, id: 'files', title: 'Share files?' })],
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded', 'threads.tsx': 'seeded' } })],
+    uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
+      client: { module: 'threads.tsx', export: 'Threads' } } }],
+    pluginDocs: { 'team/groups': { ...directory, byConversation: { 1: 'one', 3: 'one', 6: 'one' } },
+      'team/follow': { byConversation: { 3: 'resolved' }, work: [incoming, other] } },
+  }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await waitForCondition(() => !!dialog.querySelector('.assistant-relations'))
+    await actClick(buttonByText(dialog, /整个项目/))
+    assert.ok(dialog.querySelector('[data-conversation-id="1"] [data-request-key="ask:files"]'))
+    await actClick(buttonByText(dialog, /已解决/))
+    assert.ok(buttonByText(mustQuery(dialog, '[data-conversation-id="3"]'), /Check third party/))
+    assert.equal(dialog.querySelectorAll('[data-request-key="ask:files"]').length, 1)
   })
 })

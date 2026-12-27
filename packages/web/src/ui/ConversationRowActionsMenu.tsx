@@ -20,8 +20,9 @@ import { RowMenuContext, useConversationMenuItems } from './use-conversation-men
 export interface RowMenuPrependItem { key: string; icon: string; label: string; shortcut?: ReactNode; onSelect: () => void }
 
 export function ConversationRowActionsMenu({
-  conversation, enableDelete = false, prependItems, onRequestRename, triggerTabIndex, contextMenu,
+  conversation, enableDelete = false, prependItems, onRequestRename, triggerTabIndex, contextMenu, checkScope,
 }: {
+  checkScope?: (ids: readonly number[]) => string | undefined
   conversation: ConversationSummary; triggerTabIndex?: number; enableDelete?: boolean
   prependItems?: ReadonlyArray<RowMenuPrependItem>; onRequestRename?: () => void; contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
@@ -36,6 +37,13 @@ export function ConversationRowActionsMenu({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const deletingRef = useRef(false)
   const suppressCloseFocusRestoreRef = useRef(false)
+
+  function inScope() {
+    const error = checkScope?.([conversation.id])
+    if (!error) return true
+    pushNotice({ type: 'notification', level: 'error', title: error })
+    return false
+  }
 
   const contextMenuOpen = contextMenu !== undefined && contextMenu.point !== null
   useEffect(() => { if (contextMenuOpen) setButtonOpen(false) }, [contextMenuOpen])
@@ -52,7 +60,7 @@ export function ConversationRowActionsMenu({
     // The point menu traps focus until it unmounts. Hand the dialog a surviving return target.
     selection.target?.focus({ preventScroll: true })
     setSelection(undefined)
-    selection.item.onSelect()
+    if (inScope()) selection.item.onSelect()
   }, [selection, menuOpen])
 
   const archived = isConversationArchived(conversation)
@@ -74,7 +82,7 @@ export function ConversationRowActionsMenu({
     pushNotice({ type: 'notification', level: 'error', title, body: t('conv.row.errorBody', { id: conversation.id, error: errorText(err) }) })
 
   const runHostPinAction = async (): Promise<void> => {
-    if (pinning || !canPin) return
+    if (pinning || !canPin || !inScope()) return
     const nextPinned = !conversation.pinned
     setPinning(true)
     try {
@@ -89,7 +97,7 @@ export function ConversationRowActionsMenu({
   }
 
   const runHostArchiveAction = async (): Promise<void> => {
-    if (archiving || hostArchiveAction === null) return
+    if (archiving || hostArchiveAction === null || !inScope()) return
     setArchiving(true)
     try {
       await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
@@ -112,7 +120,7 @@ export function ConversationRowActionsMenu({
       {(prependItems?.length ?? 0) > 0 && (
         <>
           {prependItems!.map((item) => (
-            <DropdownMenuItem key={`prepend:${item.key}`} icon={item.icon} shortcut={item.shortcut} title={item.label} onSelect={() => { closeMenus(); item.onSelect() }}>{item.label}</DropdownMenuItem>
+            <DropdownMenuItem key={`prepend:${item.key}`} icon={item.icon} shortcut={item.shortcut} title={item.label} onSelect={() => { closeMenus(); if (inScope()) item.onSelect() }}>{item.label}</DropdownMenuItem>
           ))}
           {hasHostItems && <DropdownMenuSeparator className="popover-separator" />}
         </>
@@ -131,7 +139,7 @@ export function ConversationRowActionsMenu({
       {canDelete && (
         <>
           {(hasHostItems || (prependItems?.length ?? 0) > 0 || menuGroups.length > 0) && <DropdownMenuSeparator />}
-          {rowItem(t('conv.pane.deleteConversation'), 'trash-2', { danger: true, disabled: deleting, title: t('common.irreversibleAction'), onSelect: () => { suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
+          {rowItem(t('conv.pane.deleteConversation'), 'trash-2', { danger: true, disabled: deleting, title: t('common.irreversibleAction'), onSelect: () => { if (!inScope()) return; suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
         </>
       )}
     </>
@@ -156,7 +164,7 @@ export function ConversationRowActionsMenu({
           title={t('conv.pane.deleteConfirmTitle', { id: conversation.id })} description={t('common.irreversibleAction')}
           confirmText={t('conv.pane.deleteConversation')} danger onCancel={() => setDeleteConfirmOpen(false)}
           onConfirm={() => {
-            if (deletingRef.current) return
+            if (deletingRef.current || !inScope()) return
             deletingRef.current = true; setDeleteConfirmOpen(false)
             void (async () => {
               setDeleting(true)
