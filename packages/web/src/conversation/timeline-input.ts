@@ -102,7 +102,7 @@ export function lastEditableHumanInput(
   const afterId = options?.afterEntryId !== undefined && isSafePositiveInt(options.afterEntryId) ? options.afterEntryId : undefined
   for (let i = active.length - 1; i >= 0; i--) {
     const entry = active[i]!
-    if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
+    if (entry.replySource || entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
     const numericId = entry.id
     if (afterId !== undefined && isSafePositiveInt(numericId) && numericId <= afterId) return undefined
     const target = editableInputTarget(entry)

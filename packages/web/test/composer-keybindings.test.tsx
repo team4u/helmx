@@ -217,6 +217,31 @@ describe('composer-keybindings', () => {
     } finally { window.removeEventListener('keydown', spy) }
   })
 
+  test('静默审核时按钮与 Enter 都排队，↑ 只取可见的排队消息', async () => {
+    const submitted: unknown[] = [], withdrawals: number[] = []
+    conversationsApi.submitInput = async (_, input) => { submitted.push(input.whenBusy); return { status: 'accepted', submissionId: 3 } }
+    conversationsApi.withdraw = (async (_, id) => { withdrawals.push(id); return { status: 'withdrawn' } }) as typeof conversationsApi.withdraw
+    const conversation = makeConv({ status: 'working', quiet: true })
+    const store = makeTestStore({ conversations: [conversation], models: makeModels(), conversationLives: { 1: {
+      conversationId: 1, text: '', tools: [], updatedAt: 100, queuedInputs: [
+        { id: 'h', submissionId: 1, text: '用户提问', mode: 'followUp', origin: 'human', createdAt: 1 },
+        { id: 'a', submissionId: 2, text: '内部输入', mode: 'followUp', origin: 'agent', quiet: true, createdAt: 2 },
+      ],
+    } } })
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null })))
+    const editor = findVisibleComposerEditor(host)!
+    assert.doesNotMatch(editor.placeholder, /steer/i)
+    await actKey(editor, 'ArrowUp')
+    assert.deepEqual(withdrawals, [1])
+    assert.equal(readComposerText(editor), '用户提问')
+    const queue = q('button.btn-primary', q('.composer-busy-actions', host)!)!
+    assert.equal(queue.textContent, 'Queue send')
+    await actClick(queue)
+    await typeComposerText(editor, '下一条')
+    await actKey(editor, 'Enter')
+    assert.deepEqual(submitted, ['followUp', 'followUp'])
+  })
+
   test('COMPOSER_DOCK_SLOT order & ComposerSendControls across mobile/desktop and en/zh-CN locales', async () => {
     setMobile(true)
     seedPluginClientModule('builtin:workflow', 'tray.tsx', { DockProbe: (p: ComposerScopeProps) => e('div', { className: 'dock-probe' }, `dock-conv:${p.conversation.id}:ctx:${usePluginContext().composer !== undefined}`) })

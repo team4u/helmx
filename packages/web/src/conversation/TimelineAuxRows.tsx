@@ -10,6 +10,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -34,7 +35,7 @@ export function TimelineQueuedHead({ mode, submissionId, conversation, onPromote
   const [promoting, setPromoting] = useState(false)
   const isPausedQueue =
     conversation.status !== 'working' && conversation.status !== 'blocked' && conversation.contextUsage?.compacting !== true
-  const canPromoteQueued = mode === 'followUp' && !isPausedQueue && onPromoteQueued !== undefined
+  const canPromoteQueued = mode === 'followUp' && !isPausedQueue && !isQuiet(conversation) && onPromoteQueued !== undefined
 
   return (
     <div className="msg-queued-head">

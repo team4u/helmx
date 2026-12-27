@@ -24,6 +24,7 @@ import { HELMX_MAX_ATTACHMENT_BYTES } from './composer-drag-drop.js'
 import { conversationsApi, getAuthTokenEpoch } from '../lib/api.js'
 import { insertAtCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   composerInput, patchComposerContent, textRevision, uploadedAttachment, type ComposerContent,
@@ -748,7 +749,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (entryId !== null) {
         await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: conversation.stateChangeSeq })
       } else {
-        await conversationsApi.submitInput(conversationId, { ...payload, ...(working && { whenBusy: busyMode ?? 'steer' }) })
+        const whenBusy = busyMode ?? (isQuiet(conversation) ? 'followUp' : 'steer')
+        await conversationsApi.submitInput(conversationId, { ...payload, ...(working && { whenBusy }) })
       }
       if (editor.stale()) return
       revealSubmittedInput(conversationId)

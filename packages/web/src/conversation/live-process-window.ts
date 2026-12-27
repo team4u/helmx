@@ -54,6 +54,10 @@ function sealedRound(entries: readonly ConversationEntry[], start: number, end: 
   return omitUndefined({ throughEntryId: entries[end - 1]!.id, toolCount, thinkingCount, startedAt: readPositiveTs(msg.timestamp) ?? first.createdAt, endedAt })
 }
 
+function isLiveStep(entry: ConversationEntry) {
+  return !entry.replySource && (entry.kind === 'pi.assistant' || entry.kind === 'pi.tool-result')
+}
+
 /** Past process pages are recoverable by range. Never retain a second copy of their data in the store. */
 export function compactLiveProcess(entries: ConversationEntry[], contributions: PluginUiContribution[]) {
   const tail = entries.length - RECENT_ENTRIES
@@ -61,7 +65,7 @@ export function compactLiveProcess(entries: ConversationEntry[], contributions: 
   let bytes = 0, count = 0, start = tail
   for (; start > 0; start--) {
     const entry = entries[start - 1]!
-    if (entry.kind !== 'pi.assistant' && entry.kind !== 'pi.tool-result') break
+    if (!isLiveStep(entry)) break
     bytes += estimateEntryBytes(entry)
     count++
     if (count >= MAX_BUFFERED || bytes >= MAX_BYTES) break
@@ -71,7 +75,7 @@ export function compactLiveProcess(entries: ConversationEntry[], contributions: 
   const lookup = buildToolViewIndex(toolViews)
   const kept: ConversationEntry[] = []
   // Only inspect the active suffix. Earlier history was projected by the server.
-  while (start > 0 && ['pi.assistant', 'pi.tool-result'].includes(entries[start - 1]!.kind)) start--
+  while (start > 0 && isLiveStep(entries[start - 1]!)) start--
   const prior = entries[start - 1]
   if (prior?.kind === 'helmx.process') start--
   let changed = false

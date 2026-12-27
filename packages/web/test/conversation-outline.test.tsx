@@ -230,6 +230,51 @@ describe('conversation-outline', () => {
     })
   })
 
+  test('公开结果的本地和分页大纲都按纯文本显示来源，来源、回答和搜索标题定位到同一条消息', async () => {
+    const conv = makeConv(30)
+    const replySource = { label: '检查 *任务* · #83' }
+    const report = { ...aEntry(83, [{ type: 'text', text: '已核验。\n## 证据\n单测通过' }]), readingTurnId: 83, replySource }
+    const row = { entryId: 83, answerEntryId: 83, turnIndex: 2, origin: 'agent' as const, question: replySource.label,
+      answer: '已核验。', replySource, hasChildren: true }
+    const api = vi.spyOn(conversationsApi, 'getDetail').mockImplementation(async (_, opts) => ({ ...conv, entries: [],
+      outline: [opts?.q ? { ...row, matchEntryId: 83 } : row] }))
+    for (const paged of [false, true]) {
+      await withPane(conv, [qEntry(1, '前一问'), aEntry(2, [{ type: 'text', text: '前一答' }]), report], {
+        detailExtra: paged ? { nextCursor: 'previous' } : {},
+      }, async host => {
+        const trigger = host.querySelector('.conversation-outline-trigger')!
+        const target = host.querySelector('[data-entry-id="83"]')!
+        const open = async () => {
+          await actClick(trigger)
+          await waitForCondition(() => outlineItems().length === (paged ? 1 : 2))
+          assert.ok(outlineItems().at(-1)?.textContent?.includes(replySource.label))
+        }
+        await withScrollSpy(async scrolled => {
+          await open()
+          await actClick(outlineItems().at(-1)!)
+          assert.ok(scrolled.at(-1) === target)
+          await open()
+          await actClick([...document.querySelectorAll('.conversation-outline-answer')].at(-1)!)
+          assert.ok(scrolled.at(-1) === target)
+          await open()
+          await expandTurn()
+          assert.equal(outlineItems().at(-1)?.textContent, '证据')
+          await actClick(outlineItems().at(-1)!)
+          assert.ok(scrolled.at(-1) === target.querySelector('h2'))
+          await open()
+          const input = document.querySelector<HTMLInputElement>('.conversation-outline-popover input')!
+          await actType(input, '单测通过')
+          if (paged) await waitForCondition(() => api.mock.calls.at(-1)?.[1]?.q === '单测通过' && outlineItems().length === 1)
+          assert.ok(outlineItems()[0]?.textContent?.includes(replySource.label))
+          assert.ok(!document.querySelector('.conversation-outline-match'))
+          await actKey(input, 'Enter')
+          assert.ok(scrolled.at(-1) === (paged ? target : target.querySelector('h2')))
+        })
+        assert.ok(api.mock.calls.every(([, opts]) => paged && opts?.view === 'outline'))
+      })
+    }
+  })
+
   test('大纲独立双向翻页，按轮获取未缓存标题树，搜索命中过程时使用真实 entryId', async () => {
     const conv = makeConv(28)
     const row = (entryId: number) => ({
