@@ -47,9 +47,8 @@ export function selectTarget(
   const id = previous?.targetConversationId ?? input.targetConversationId
   const existing = id === undefined ? undefined : topLevel(ctx, id)
   const member = existing && directory?.resolve(existing.id)
-  // Omitting the project in an inline draft pins the original scope, including independent peers.
-  const inScope = input.targetConversationId === undefined || (input.placement && input.expectedScope !== undefined)
-  const destination = project ?? (inScope ? origin : member)
+  // An explicit source scope also pins the recipient unless a target project is named.
+  const destination = project ?? (input.targetConversationId === undefined || input.expectedScope !== undefined ? origin : member)
   if (member?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
   if (existing) {
     assertActive(existing)
@@ -166,9 +165,7 @@ export async function resolvePeer(
   // the same defaults as a fresh top-level conversation, never the sender's checkout.
   const projectNode = input.nodeId ?? profile.nodeId ?? 'local'
   const profileCwd = !profile.nodeId || profile.nodeId === projectNode ? profile.cwd : undefined
-  // A node-only request in the current scope still uses normal spawn resolution,
-  // including the managed worktree's original checkout. An inline project draft must not inherit it.
-  if (projectCreation && (!explicit || input.placement === 'inline') && input.cwd === undefined && !workspace && !profileCwd) {
+  if (projectCreation && !explicit && !workspace && !profileCwd) {
     assertOnline(ctx, projectNode)
     if (projectNode !== 'local') throw new HelmxError('validation_error', 'Configure a project workspace or profile cwd for the remote node', 400)
     if (parent.restrictToCwd) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)

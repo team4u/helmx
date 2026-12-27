@@ -7,7 +7,7 @@ import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useText } from './model.ts'
-import { branches, matchesAnchor, workBranches, type Request, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { branches, matchesAnchor, workBranches, type Branch, type Directory, type Membership, type DiscussionTopic, type Requests } from './topic-model.ts'
 import { branchKey, orderBranches, type MapOrder } from './topic-order.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
@@ -57,11 +57,11 @@ function Scoped({ binding, ...props }: Context & { binding: ScopeDirectory }) {
   return <Topics {...props} members={{ pluginId: binding.pluginId, directory: directory.data }} revision={revision} />
 }
 
-function HeaderAnchors({ items, register }: { items: Branch[]; register: Props['registerAnchors'] }) {
+function HeaderAnchors({ items, register }: { items: Branch<DiscussionTopic>[]; register: Props['registerAnchors'] }) {
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
-    if ('sourceCallId' in relation && relation.sourceCallId) callIds.add(relation.sourceCallId)
-    if ('sourceEntryId' in relation && relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
+    if (relation.sourceCallId) callIds.add(relation.sourceCallId)
+    if (relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
   }
   const key = entryIds.size || callIds.size ? JSON.stringify({ entryIds: [...entryIds].sort((a, b) => a - b), callIds: [...callIds].sort() }) : ''
   useEffect(() => {
@@ -76,15 +76,12 @@ function Topics(props: Context) {
   const { id } = conversation
   const host = usePluginClientHost()
   const query = useSharedQuery<TopicList>('topics', { conversationId: id, preview: true }, revision)
-  const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: id, limit }, revision)
   const anchored = mode === 'inline' && (entryIds !== undefined || callIds !== undefined)
-  const include = (row: Relation) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
+  const include = (row: DiscussionTopic) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
   const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
   const topics = branches(related, id, members, host.getConversationSummary)
-  const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === id
-    && (mode === 'map' || (d.placement === 'inline' && include(d)))) ?? [], id, members, host.getConversationSummary)
-  const cards = [...topics.filter(b => !b.incoming), ...outgoing]
-  const editor = { workReady: requests.ready, refreshWork: requests.retry, ready: query.ready, monitorRequests: requests.ready && !!members, refresh: query.retry }
+  const cards = topics.filter(b => !b.incoming)
+  const editor = { ready: query.ready, refresh: query.retry, monitorRequests: false, workReady: false, refreshWork: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   if (mode === 'header') {
     const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
@@ -96,25 +93,26 @@ function Topics(props: Context) {
   }
   return <>
     {query.error && <PluginQueryState query={query} />}
-    {requests.error && <PluginQueryState query={requests} />}
-    {mode === 'map' ? <MapBranches {...props} editor={editor} topics={topics} outgoing={outgoing} reads={[query, requests]} />
+    {mode === 'map' ? <MapBranches {...props} editor={editor} topics={topics} read={query} />
       : <Cards {...props} editor={editor} items={cards} />}
   </>
 }
 
 type WithEditor = Context & { editor: { workReady: boolean; refreshWork: () => void; ready: boolean; monitorRequests: boolean; refresh: () => void } }
 
-type MapProps = WithEditor & { topics: Branch[]; outgoing: Branch<Request>[]; reads: ReturnType<typeof useSharedQuery>[] }
+type MapProps = WithEditor & { topics: Branch<DiscussionTopic>[]; read: ReturnType<typeof useSharedQuery> }
 
-function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
+function MapBranches({ topics, read, ...props }: MapProps) {
   const { conversation, revision, members } = props
   const t = useText()
   const host = usePluginClientHost()
+  const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: conversation.id, limit }, revision)
+  const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === conversation.id) ?? [], conversation.id, members, host.getConversationSummary)
   const query = useSharedQuery<WorkPage>('work', { conversationId: conversation.id, includeClosed: true, limit }, revision)
   const work = workBranches(query.data?.items ?? [], outgoing, conversation, members, host.getConversationSummary)
   const attention = useConversationAttention()
   const [order, setOrder] = useState<MapOrder>()
-  const queries = [...reads, query]
+  const queries = [read, requests, query]
   const ready = queries.every(q => q.ready)
   const complete = queries.every(q => q.data)
   const failed = queries.some(q => q.error)
@@ -124,10 +122,10 @@ function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
   if (complete && view && (order || attention) && view.order !== order) setOrder(view.order)
   const toggle = complete && view?.toggle
   const hidden = view?.order.hidden.size ?? 0
-  const returned = topics.filter(b => 'conclusion' in b.relation && b.relation.conclusion).length
-  const requests = work.length
+  const returned = topics.filter(b => b.relation.conclusion).length
+  const count = work.length
   const unavailable = query.data?.unavailable.length
-  const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); props.editor.refreshWork() } }
+  const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); requests.retry() } }
   return <>
     <div className="collab-root">
       <HelmxIcon name="git-branch" size={15} />
@@ -136,9 +134,10 @@ function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
       {complete && !unavailable && items.length > 0 && <div className="tabular-nums">{[
         topics.length && t(`Related topics: ${topics.length}`, `${topics.length} 个关联话题`),
         returned && t(`Conclusions: ${returned}`, `已带回 ${returned} 条结论`),
-        requests && t(`Work: ${requests}`, `${requests} 项工作`),
+        count && t(`Work: ${count}`, `${count} 项工作`),
       ].filter(Boolean).join(' · ')}</div>}
     </div>
+    {requests.error && <PluginQueryState query={requests} />}
     {query.error && <PluginQueryState query={query} />}
     {!view && !failed && <LoadingState label={t('Loading…', '加载中…')} />}
     {query.data && <WorkWarning unavailable={query.data.unavailable} />}

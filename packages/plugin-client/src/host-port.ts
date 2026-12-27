@@ -202,9 +202,7 @@ export interface ConversationDraftSubmission {
 export interface ConversationDraftAction {
   sourceConversationId: number
   label: string
-  confirm?: boolean
   inheritedEnvironment?: boolean
-  fixedConfiguration?: boolean
   defaults?: (profileId: string) => { model?: string; thinkingLevel?: string }
   submit: (draft: ConversationDraftSubmission, files: readonly File[]) => Promise<number>
 }

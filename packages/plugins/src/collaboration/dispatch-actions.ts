@@ -9,14 +9,13 @@ const scope = s.optional(scopeSchema)
 const requestId = s.optional(changeId)
 const kind = s.enum(['result', 'blocked'])
 const entryId = s.optional(cid)
-const placement = { placement: s.optional(s.literal('inline')), sourceEntryId: s.optional(cid) }
 const creationFields = {
   title: s.optional(title), profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
   nodeId: s.optional(SCHEMA_PRIMITIVES.nodeIdString), cwd: s.optional(s.string({ pattern: /\S/ })),
   ...draftInputFields,
 }
 const dispatchInput = s.object({
-  ...placement, parentWorkId: s.optional(id), targetScope: scope, expectedScope: expectedScopeSchema,
+  sourceEntryId: entryId, parentWorkId: s.optional(id), targetScope: scope, expectedScope: expectedScopeSchema,
   sourceConversationId: s.optional(cid), targetConversationId: s.optional(cid),
   ...creationFields,
   text: workText, requestId,
@@ -46,7 +45,7 @@ const dispatchOutput = s.object({
   ...identity, worktreeId: s.optional(s.string()), revision: cid, next,
 })
 const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
-  ...identity, ...workDetail, ...placement, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)),
+  ...identity, ...workDetail, sourceEntryId: entryId, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)),
   createdAt: s.number(), text: s.string(), worktreeId: s.optional(s.string()),
   status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
   reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),
@@ -64,17 +63,16 @@ export type DispatchIdentity = Infer<typeof dispatchOutput>
 export type ReportOutput = Infer<typeof reportOutput>
 export type DispatchList = Infer<typeof listOutput>
 
-// Inline drafts carry the scope observed when the user opened the editor.
 function assertTargetInput(input: DispatchInput, context: PluginActionContext) {
-  const draft = context.authKind === 'user' && !context.callerPrincipal && input.placement === 'inline' && input.expectedScope !== undefined
   if (input.targetConversationId === undefined) {
-    if (input.targetScope && !draft && (input.nodeId !== undefined || input.cwd !== undefined || input.profileId !== undefined)) {
+    if (input.targetScope && (input.nodeId !== undefined || input.cwd !== undefined || input.profileId !== undefined)) {
       throw new HelmxError('validation_error', 'Project dispatch uses its configured profile and workspace. Select a project workspace with workspaceId.', 400)
     }
     return
   }
-  if (!draft && context.files?.length) throw new HelmxError('validation_error', 'Files require a new conversation', 400)
-  const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k) && !(draft && k === 'references'))
+  const share = context.authKind === 'user' && !context.callerPrincipal && input.expectedScope !== undefined
+  if (!share && context.files?.length) throw new HelmxError('validation_error', 'Sharing files with an existing conversation requires a user and expectedScope', 400)
+  const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k) && !(share && k === 'references'))
   if (key) throw new HelmxError('validation_error', `${key} applies only when creating a conversation`, 400)
 }
 
@@ -103,7 +101,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     collaboration_dispatch: { parameter: 'profileId', purpose: 'new conversation for an authorized independent assignment with review' },
   }))
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first. Amend ongoing work or reuse the relevant conversation for follow-ups. Require clear authorization, never infer it from questions or vague remarks. Summarize necessary context, goal and acceptance criteria in text. Title new conversations by goal. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
       assertTargetInput(input, context)

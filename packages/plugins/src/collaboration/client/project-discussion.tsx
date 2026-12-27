@@ -1,19 +1,17 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ContextReference, DraftScope } from '@helmx/protocol/browser'
 import {
-  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useConversations,
-  usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery, type ConversationDraftAction,
+  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, PluginQueryState, useConversations,
+  usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery,
 } from '@helmx/plugin-client'
 import { Badge, Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { DiscussionSource, ScopeDirectory } from '../discussion.ts'
-import type { DispatchIdentity, DispatchInput } from '../dispatch-actions.ts'
 import { sameScope, useConversationLink, usePeerSummary, useText } from './model.ts'
 import { Artifacts } from './topic-card.tsx'
 import { conversationStatus, type Directory } from './topic-model.ts'
 
 type Props = {
-  delegate?: boolean
   mobile?: boolean
   conversationId: number
   expectedScope?: DraftScope | null
@@ -29,10 +27,10 @@ type Props = {
 
 type Choice = { scope: DraftScope | null; recipient?: number }
 
-export function DiscussionDialog({ delegate, mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', selection: selected,
+export function DiscussionDialog({ mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', selection: selected,
   targetScope, targetConversationId, close }: Props) {
   const t = useText()
-  const title = delegate ? t('Delegate to AI', '交给 AI') : t('Discuss separately', '单独讨论')
+  const title = t('Discuss separately', '单独讨论')
   const registry = usePluginDocState<ScopeDirectory | null>('scope-directory')
   const binding = registry.data
   const ctx = usePluginContext()
@@ -71,8 +69,7 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
     ...(choice.scope && (targetScope || !sameScope(choice.scope, scope)) && { targetScope: choice.scope }),
     ...(recipient && { targetConversationId: recipient }),
   }
-  const placement = { expectedScope: scope, ...route, ...(entryId && { sourceEntryId: entryId }) }
-  const input = { conversationId, ...placement, ...(callId && { sourceCallId: callId }) }
+  const input = { conversationId, expectedScope: scope, ...route, ...(entryId && { sourceEntryId: entryId }), ...(callId && { sourceCallId: callId }) }
   const [result, verify] = useState<DiscussionSource>()
   const query = usePluginQuery<DiscussionSource>('discussion_source', input, {
     enabled: ready && scope !== undefined && !issue && !target && !result,
@@ -104,7 +101,6 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
       close(true)
     } catch (e) { setError(formatErrorMessage(e)) }
   } })
-  const action = useDelegation({ sourceConversationId: conversationId, ...placement }, problem || (!verified || !ready ? stale : undefined))
   function change(next: Choice) {
     verify(undefined)
     select(next)
@@ -118,10 +114,10 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
   const loading = registry.status !== 'ready' ? registry : !ready ? directory : !result ? query : undefined
   const quote = selected?.quote && route.targetScope
     ? selectionReference(selected.quote.text, { id: 'selection', label: t('Selected text', '选中原文') }) : selected
-  return <Draft action={delegate ? action : undefined} onAccepted={setTarget} initial={verified && !defaultsChanged ? {
+  return <Draft onAccepted={setTarget} initial={verified && !defaultsChanged ? {
     destinationKey: JSON.stringify(route), profileId: existing?.profileId ?? result.profileId, draftScope: choice.scope ?? undefined,
     nodeId: recipient ? undefined : result.nodeId, cwd: recipient ? undefined : result.cwd,
-    text: !delegate && quote ? '' : text, references: delegate ? [] : quote ? [result.reference, quote] : [result.reference],
+    text: quote ? '' : text, references: quote ? [result.reference, quote] : [result.reference],
   } : undefined}>
     {(editor, sending, draft) => {
       const locked = sending || draft.anchored || open.pending
@@ -144,7 +140,7 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
           </Stack>}
           {problem ? <Callout tone="err">{problem}</Callout> : loading && <PluginQueryState query={loading} />}
           {(!ready || problem) && draft.text && <CopyButton text={draft.text} label={t('Copy draft', '复制草稿')} />}
-          {verified && (recipient && !delegate ? <>
+          {verified && (recipient ? <>
             {draft.text && <ToolDetailText text={draft.text} />}
             {!!draft.references.length && <span className="text-muted truncate">{t('References', '引用')} · {draft.references.map(r => r.label).join(' · ')}</span>}
             <span className="text-muted">{t('Prefill only. Existing drafts are preserved.', '只预填到目标会话，保留已有草稿。')}</span>
@@ -162,48 +158,6 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
         artifacts={target && <DiscussionFiles conversationId={target} close={close} />} />
     }}
   </Draft>
-}
-
-type Placement = Pick<DispatchInput, 'sourceEntryId' | 'expectedScope' | 'targetScope' | 'targetConversationId'> & { sourceConversationId: number }
-
-function retryKey<K>(keys: { get(k: K): string | undefined; set(k: K, id: string): void }, value: K) {
-  let key = keys.get(value)
-  if (!key) {
-    key = crypto.getRandomValues(new Uint32Array(4)).join('-')
-    keys.set(value, key)
-  }
-  return key
-}
-
-function useDelegation(input: Placement, problem?: string): ConversationDraftAction {
-  const ctx = usePluginContext()
-  const t = useText()
-  const { sourceConversationId: conversationId, expectedScope: scope, targetConversationId: recipient, targetScope } = input
-  const shared = targetScope && !sameScope(targetScope, scope) ? undefined : scope
-  const currentProblem = useRef(problem)
-  useLayoutEffect(() => { currentProblem.current = problem }, [problem])
-  // A lost response must retry the same destination, complete payload and local file selection.
-  const requests = useRef(new Map<string, string>())
-  const fileKeys = useRef(new WeakMap<File, string>())
-  return {
-    sourceConversationId: conversationId, label: t('Confirm delegation', '确认委托'), confirm: true, fixedConfiguration: !!recipient,
-    async submit(draft, files) {
-      if (currentProblem.current) throw new Error(currentProblem.current)
-      const payload = recipient ? { text: draft.text, ...(draft.references && { references: draft.references }) } : draft
-      const params = { ...input, placement: 'inline', ...payload }
-      const fingerprint = JSON.stringify([params, files.map(file => retryKey(fileKeys.current, file))])
-      const requestId = `selection-${retryKey(requests.current, fingerprint)}`
-      const receipt = await ctx.callAction('dispatch', { ...params, requestId }, { files }) as DispatchIdentity
-      if (!sameScope(receipt.scope, shared) || receipt.sourceConversationId !== conversationId
-        || !isPosInt(receipt.targetConversationId) || receipt.targetConversationId === conversationId || (recipient && receipt.targetConversationId !== recipient)) {
-        throw new Error(t('The result does not match this request.', '返回结果与本次请求不符。'))
-      }
-      if (currentProblem.current) {
-        throw new Error(t('Delegation accepted, but the destination changed. Check work history.', '委托已受理，但归属已变更。请在工作记录中核对。'))
-      }
-      return receipt.targetConversationId
-    },
-  }
 }
 
 function DiscussionFiles({ conversationId, close }: { conversationId: number; close: () => void }) {
