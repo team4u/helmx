@@ -182,7 +182,7 @@ test('跨页任务变为在途时重新读取一致窗口，折叠父卡显示�
   })
   await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async ({ container }) => {
     assert.match(container.querySelector('[data-run-id="wf_parent"]')?.textContent ?? '', /Awaiting approval/)
-    assert.equal(container.querySelector('[data-run-id="wf_history_0"]'), null)
+    assert.ok(container.querySelector('[data-run-id="wf_history_0"]') === null)
     await act(async () => findButtonByText(container, 'Load more').click())
     assert.equal(container.querySelectorAll('.wf-workbench-item').length, 22)
     assert.equal(container.querySelectorAll('[data-run-id="wf_history_0"]').length, 1)
