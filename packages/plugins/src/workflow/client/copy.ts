@@ -131,6 +131,7 @@ export const COPY = {
   runKvSettledAt: L('Settled', '结束时间'),
   runKvSavedDef: L('Definition', '定义名'),
   runKvPreset: L('Preset', '快捷预设'),
+  runKvTrigger: L('Trigger', '触发来源'),
   runKvSkillSource: L('Skill script', '技能脚本'),
   runArgsSection: L('Arguments', '运行参数'),
   runArgsRedactedBadge: L('Redacted', '已脱敏'),

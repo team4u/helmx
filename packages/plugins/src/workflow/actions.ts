@@ -255,7 +255,12 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           contextConversationId: context.conversationId,
         })
       }
-      const filter = conversationId ?? context.conversationId
+      // An explicit trigger selects standalone runs even when the query came from a conversation.
+      const byTrigger = triggerKind !== undefined || triggerId !== undefined
+      if (byTrigger && (conversationId !== undefined || input.workId !== undefined || standalone === false)) {
+        throw new HelmxError('validation_error', '触发器运行属于独立工作流，不能同时指定会话、工作或 standalone=false', 400)
+      }
+      const filter = byTrigger ? undefined : conversationId ?? context.conversationId
       if (before !== undefined && (rawOffset !== undefined || limit === undefined)) {
         throw new HelmxError('validation_error', '使用 before 时须指定 limit，且不能指定 offset', 400)
       }

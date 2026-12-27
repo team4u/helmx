@@ -116,6 +116,10 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       push(t(COPY.runKvCreatedAt), <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>)
       if (run.settledAt !== undefined || run.status !== 'running') push(t(COPY.runKvSettledAt), <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>)
     } else if (run.conversationId !== undefined) push(t(COPY.runDrawerMode), modeVal)
+    if (run.trigger) {
+      const { kind, id } = run.trigger
+      push(t(COPY.runKvTrigger), <span className="mono">{kind === 'cron' ? 'Cron' : 'Webhook'} · {id}</span>)
+    }
     if (run.presetId !== undefined || run.presetName !== undefined) {
       const lbl = run.presetName ?? run.presetId!
       push(t(COPY.runKvPreset), run.presetId && onOpenPreset ? link(lbl, () => onOpenPreset(run.presetId!)) : <span>{lbl}</span>)

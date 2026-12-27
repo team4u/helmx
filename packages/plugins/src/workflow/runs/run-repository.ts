@@ -850,17 +850,16 @@ export class RunRepository {
         victims.add(header.id)
       }
     }
-    if (victims.size === 0) {
-      if (detached) await this.kv.flush()
-      return []
-    }
     // A surviving run may read settled results from its predecessors on its next replay.
-    for (const header of this.headers.values()) {
+    if (victims.size > 0) for (const header of this.headers.values()) {
       if (header.kind !== 'workflow' || victims.has(header.id)) continue
       let prior = header.replayedFrom
       while (prior !== undefined && victims.delete(prior)) prior = this.headers.get(prior)?.replayedFrom
     }
-    if (victims.size === 0) return []
+    if (victims.size === 0) {
+      if (detached) await this.kv.flush()
+      return []
+    }
 
     const purgedIds: string[] = []
     const unlinkTasks: Promise<void>[] = []

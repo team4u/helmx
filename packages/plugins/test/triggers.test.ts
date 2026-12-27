@@ -352,6 +352,10 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     const cronRun = await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })
     assert.deepEqual((await settled(cronRun.runId)).result, { scope: 'preset-only', count: 0, notify: false })
     assert.equal((await runs('cron', 'preset-cron')).runs[0]?.id, cronRun.runId)
+    const inConversation = await app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'runs', {
+      triggerKind: 'cron', triggerId: 'preset-cron',
+    }, { conversationId: ROOT_ID }) as { runs: WorkflowRunSummary[] }
+    assert.equal(inConversation.runs[0]?.id, cronRun.runId)
 
     await trigger('webhook_create', { id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true })
     for (const invalid of ['broken', '{"count":"invalid"}', '{"count":1,"scope":"override"}']) assert.equal((await send(invalid)).status, 400)

@@ -66,7 +66,7 @@ export function parseTriggerPresets(raw: unknown) {
       cwd: readNonEmptyString(preset, 'cwd'),
       nodeId: readNonEmptyString(preset, 'nodeId') ?? 'local',
       confirms: preset['confirmBeforeRun'] === true,
-      unavailable: health === 'missing_workflow' || health === 'metadata_error',
+      unavailable: health === 'missing_workflow' || health === 'metadata_error' || health === 'invalid_args',
     }
   })
 }
