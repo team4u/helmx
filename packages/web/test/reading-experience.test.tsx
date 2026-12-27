@@ -454,8 +454,8 @@ describe('reading-experience', () => {
         })
         assert.deepEqual(refStore.getNavSlice().rightStage.tabs.at(-1), { kind: 'file', conversationId: conv.id, path: 'src/main.ts', startLine: 10, endLine: 25 })
         assert.notEqual(refStore.getNavSlice().rightStage.previewKey, refStore.getNavSlice().rightStage.activeKey)
-        await actClick(chipBtns[2]!)
-        assert.deepEqual(refStore.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
+        await actClick(chipBtns[2]!, { ctrlKey: true })
+        assert.deepEqual(refStore.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 11 })
       })
     } finally { mm.restore() }
   })

@@ -72,6 +72,7 @@ export const NOTES_COPY = {
   closePreview: { en: 'Close preview', 'zh-CN': '关闭预览' },
   previewLink: { en: 'Note preview', 'zh-CN': '笔记预览' },
   openPreviewedNote: { en: 'Open note', 'zh-CN': '打开笔记' },
+  invalidReference: { en: 'The note reference is invalid.', 'zh-CN': '这条笔记引用无效。' },
   noAnchor: { en: 'This position is no longer available in the note.', 'zh-CN': '笔记中的这个位置已不可用。' },
   expandSection: { en: 'Expand', 'zh-CN': '展开' },
   collapseSection: { en: 'Collapse', 'zh-CN': '折叠' },

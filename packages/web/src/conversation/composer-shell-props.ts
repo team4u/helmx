@@ -1,5 +1,4 @@
 import { useModelDisplay } from '@helmx/ui'
-import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 /**
  * Shared `ComposerInputShell` editor bindings and hooks for
  * both active `Composer` and `StandbyComposer`. Pure .ts (Fast Refresh safe).
@@ -20,7 +19,6 @@ import {
   useConversations,
   useGroupedUi,
   useHelmxExternalStore,
-  usePluginCatalogReady,
   usePlugins,
   useSkills,
   useStoreActions,
@@ -34,7 +32,6 @@ import type { ComposerInputShellProps, ComposerReferenceItem } from './ComposerI
 import { resolveVerifiedAuthorizedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { resolveStarterApplication, resolveSlashTemplateApplication, type ComposerContent, type TemplateApplyReasonKey, type PendingAttachment } from './composer-model.js'
-import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { focusComposerInput, focusComposerInputWithCaret } from './composer-focus.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import { mergePromptTemplates, presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
@@ -211,17 +208,16 @@ export interface ComposerShellWiringInput extends Omit<UseComposerPopoversInput,
 }
 
 export interface ComposerShellWiringResult {
-  shellProps: Pick<ComposerInputShellProps, 'references' | 'shortcuts' | 'draft' | 'files' | 'plusMenu' | 'completions'>
+  shellProps: Pick<ComposerInputShellProps, 'references' | 'referenceContext' | 'shortcuts' | 'draft' | 'files' | 'plusMenu' | 'completions'>
   onDropArtifacts: (items: ReadonlyArray<DroppedArtifactDescriptor>) => Promise<void>
   returnFocusToTextarea: () => boolean
 }
 
 export function useComposerShellWiring(input: ComposerShellWiringInput): ComposerShellWiringResult {
   const externalStore = useHelmxExternalStore()
-  const { openTarget, openFilePreview, openArtifactPreview, openRightWorkbench } = useStoreActions()
+  const { openTarget } = useStoreActions()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
-  const pluginCatalogReady = usePluginCatalogReady()
   const skills = useSkills()
   const displayModel = useModelDisplay()
   const globalTemplates = useTemplates()
@@ -279,29 +275,8 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const referencesDisabled = input.referencesDisabled ?? locked
   const referenceItems = useMemo<ComposerReferenceItem[]>(
     () =>
-      input.references.map((ref) => {
-        const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
-        const onPreview =
-          action.kind === 'workspace' && conversationId !== undefined
-            ? (event: PreviewModifiers) => openFilePreview({ ...previewIntent(event), conversationId, ...action.file })
-            : action.kind === 'artifact'
-              ? (event: PreviewModifiers) => openArtifactPreview({ ...previewIntent(event), artifactId: action.artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
-              : action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined
-                ? () => openRightWorkbench({ tab: action.target, conversationId })
-                : action.kind === 'target' && action.availability === 'available'
-                  ? () => openTarget(action.target, { split: true })
-                  : undefined
-        return {
-          key: contextReferenceKey(ref),
-          label: ref.label,
-          icon: ref.icon ?? 'file-text',
-          title: contextReferenceTooltip(ref),
-          ...(onPreview !== undefined ? { onPreview } : {}),
-          removeDisabled: referencesDisabled,
-          onRemove: () => removeReference(ref),
-        }
-      }),
-    [input.references, pluginCatalogReady, plugins, groupedUi, conversationId, openFilePreview, openArtifactPreview, openRightWorkbench, openTarget, referencesDisabled, removeReference],
+      input.references.map((reference) => ({ reference, removeDisabled: referencesDisabled, onRemove: () => removeReference(reference) })),
+    [input.references, referencesDisabled, removeReference],
   )
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -318,6 +293,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
     returnFocusToTextarea,
     shellProps: {
       references: referenceItems,
+      referenceContext: { conversationId, scope: input.conversation ?? input.scopeTarget },
       shortcuts: {
         panel,
         ...(input.shortcutActive !== undefined ? { active: input.shortcutActive } : {}),

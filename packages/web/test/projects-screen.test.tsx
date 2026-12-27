@@ -4,7 +4,7 @@ import { act, type ComponentType } from 'react'
 import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
 import { ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
-import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ContextReference, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
@@ -19,6 +19,7 @@ ensureHappyDom()
 const pluginId = 'builtin:projects'
 let Screen: ComponentType<ScreenProps>
 let Panel: ComponentType<WorkbenchPanelProps>
+let ReferencePreview: ComponentType<{ reference: ContextReference; onClose: (navigate?: () => void) => void; onOpenInWorkbench?: () => void }>
 const collaborationId = 'builtin:collaboration'
 const memoryId = 'builtin:memory'
 const slot = (pluginId: string, id: string, target: string, module: string, component: string) => ({
@@ -42,6 +43,7 @@ beforeAll(async () => {
   const client = await importBuiltinClientModule(pluginId)
   Screen = client.ProjectsScreen as typeof Screen
   Panel = client.ProjectsPanel as typeof Panel
+  ReferencePreview = client.ProjectReferencePreview as typeof ReferencePreview
   for (const { pluginId: owner, spec: { client: { module } } } of slots) {
     if (owner !== memoryId) seedPluginClientModule(owner, module, await importBuiltinClientModule(owner, module))
   }
@@ -108,7 +110,7 @@ const initialItems: ProjectActivityItem[] = [
   item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'recent'),
 ]
 const basicItems = initialItems.filter(({ conversation }) => [1, 2, 4].includes(conversation.id))
-function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory?: Record<string, unknown>) {
+function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory?: Record<string, unknown>, conversationId?: number) {
   seedPluginClientModule(memoryId, 'index.tsx', memory ?? {
     ProjectMemorySection: ({ projectId }: { projectId: string }) => <div>Memory for {projectId}</div>,
   })
@@ -116,11 +118,12 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }],
     byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' },
   }
+  const errors: Partial<Record<string, Error>> = {}
   const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[] }
   let libraryVaults = vaults
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
-  const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
+  const h = createBuiltinHostHarness({ pluginId, locale, conversationId, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
     ...registry(true),
     nodes: [...nodes], profiles: [...profiles], pendingAsks: [makeAsk({ conversationId: 9, title: 'Approval required' })],
     docs: { directory }, pluginDocs: { 'builtin:notes/sources': { vaults: vaults.slice(1) }, [`${collaborationId}/revision`]: { revision: 1 } },
@@ -132,6 +135,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         throw new Error(`Unexpected memory action ${action}`)
       }
       if (action === state.failure) throw new Error('project_conflict')
+      if (errors[action]) throw errors[action]
       if (_id === note.provider) {
         if (action === 'vaults') return { vaults: libraryVaults }
         if (action === 'index') return noteIndex[args.vault as keyof typeof noteIndex]
@@ -201,7 +205,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     assert.equal(update.expectedUpdatedAt, project.updatedAt)
     return update.resources as Project['resources']
   }
-  return { ...h, standby, revise, state, last, setVaults, setOnline, enableNotes, saveResources }
+  return { ...h, standby, revise, state, errors, last, setVaults, setOnline, enableNotes, saveResources }
 }
 async function projectAction(label: string, menu = 'Project actions') {
   await openDropdownTrigger(labeled(menu))
@@ -433,7 +437,9 @@ test('pending preview opens approvals, source entries and executions and follows
   const { container } = await mountPage(home, h)
   const rows = () => [...container.querySelectorAll('[data-conversation-id]')].map(el => el.getAttribute('data-conversation-id'))
   assert.deepEqual(rows(), ['2', '1', '3', '4'])
-  assert.match(container.textContent!, /Unavailable · workflow/)
+  assert.match(container.textContent!, /Some project activity is unavailable/)
+  await click('Error details', container)
+  assert.match(container.textContent!, /workflow/)
   await click(/Check tests/)
   await click('Review approval')
   await actClick(labeled('Conversation details #2'))
@@ -630,6 +636,8 @@ test('project resources keep the Memory draft through collapse, view changes and
     await click('Shared resources')
     h.state.failure = 'get'
     await h.revise()
+    assert.match(container.textContent!, /Could not load the project/)
+    await click('Error details', container)
     assert.match(container.textContent!, /project_conflict/)
     h.state.failure = ''
     await click('Retry')
@@ -1178,7 +1186,8 @@ test('empty project uses host defaults without creating a conversation, and fail
   h.state.items = []
   h.state.failure = 'get'
   const { container } = await mountPage(detail, h)
-  assert.match(container.textContent!, /project_conflict/)
+  assert.match(container.textContent!, /Could not load the project/)
+  assert.doesNotMatch(container.textContent!, /project_conflict/)
   h.state.failure = ''
   await click('Retry')
   assert.ok(!container.querySelector('[data-conversation-id]'))
@@ -1349,4 +1358,142 @@ test('project preview ranks actual descendant requests before recent errors and 
     assert.deepEqual(rows(), ['12', '11', '10'])
     assert.match(container.textContent!, /Needs attention\s*3/)
   })
+})
+
+const projectReference: ContextReference = {
+  provider: pluginId, id: project.id, label: 'Earlier Alpha label',
+  target: 'screen:builtin:projects/projects?projectId=alpha&tab=home',
+}
+
+test('project reference preview reads the referenced project and closes before explicit navigation', async () => {
+  const source = { kind: 'conversation', conversationId: 7 } as const
+  const h = setup('en', project, undefined, source.conversationId)
+  h.store.actions.openTarget(source)
+  const comparison = { active: false, canCompare: true, openIfEmpty: () => false, toggle: () => {} }
+  h.port.workbenchNavigation = () => ({ subscribe: () => () => {}, getSnapshot: () => comparison })
+  const navigation: unknown[] = []
+  h.ctx.openSplitScreen = (target, options) => {
+    navigation.push(['split', target, options])
+    h.store.actions.openTarget(target, { ...options, split: true })
+  }
+  h.ctx.openScreen = (target, options) => {
+    navigation.push([target, options])
+    h.store.actions.openTarget(target, options)
+  }
+  const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference}
+    onClose={navigate => { navigation.push('close'); navigate?.() }} onOpenInWorkbench={() => { navigation.push('close', 'workbench') }} />)
+
+  assert.deepEqual(h.last('get'), { projectId: 'alpha' })
+  assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
+  assert.deepEqual(h.last('artifacts'), { projectId: 'alpha', offset: 0, limit: 3 })
+  assert.deepEqual(h.logs.actions.map(action => action.actionId), ['get', 'activity', 'artifacts'])
+  assert.deepEqual(h.store.getPrimaryTarget(), source)
+  for (const content of ['First draft', 'Default profile', 'design', 'Workspace node', 'build', '/code',
+    'Needs attention 1', 'Running 0', '2 conversations', 'Recent topics', 'Design', 'Project memory', 'Recent artifacts']) {
+    assert.ok(container.textContent?.includes(content), content)
+  }
+  assert.ok(container.querySelector('[role="dialog"], input, textarea, [contenteditable], [data-group-composer]') === null)
+  assert.doesNotMatch(container.textContent!, /Earlier Alpha label|Project settings|Manage resources|Link conversation/)
+
+  await click(/Design/, mustQuery(container, '[aria-label="Recent topics"]'))
+  assert.deepEqual(h.store.getRightTarget(), { kind: 'conversation', conversationId: 1 })
+  assert.deepEqual(h.store.getPrimaryTarget(), source)
+  await click('Open in workbench', container)
+  await click('View all conversations', container)
+  await click('Project memory', container)
+  await click('Open project', container)
+  assert.deepEqual(navigation, [
+    'close', ['split', 'conversation:1', { tabMode: 'pinned' }],
+    'close', 'workbench',
+    'close', [allConversations, { tabMode: 'pinned' }],
+    'close', ['screen:builtin:projects/projects?projectId=alpha&tab=resources', { tabMode: 'pinned' }],
+    'close', [projectReference.target, { tabMode: 'pinned' }],
+  ])
+  assert.notDeepEqual(h.store.getPrimaryTarget(), source)
+  assert.ok(Object.values(h.store.getWorkspaceTabs().targetByKey).some(target => target.kind === 'conversation' && target.conversationId === 7))
+  assert.deepEqual(h.standby, [])
+  assert.deepEqual(h.logs.submissions, [])
+})
+
+test('a project reference with no conversations remains useful and hides an unrelated workbench destination', async () => {
+  const h = setup('zh-CN', { ...project, defaultProfileId: undefined, defaultWorkspaceId: undefined, resources: [] })
+  h.state.items = []
+  await h.revise({ byConversation: {} })
+  const open = () => assert.fail('The mismatched workbench destination must be ignored')
+  const { container, rerender } = await mountPage({}, h, <ReferencePreview
+    reference={{ ...projectReference, target: 'screen:builtin:projects/projects?projectId=other&tab=home' }}
+    onClose={() => {}} onOpenInWorkbench={open} />)
+  assert.match(container.textContent!, /自动选择/)
+  assert.match(container.textContent!, /0 个会话/)
+  assert.match(container.textContent!, /暂无近期话题/)
+  assert.match(container.textContent!, /进入项目/)
+  assert.doesNotMatch(container.textContent!, /在工作台打开|新话题/)
+  assert.deepEqual(h.last('get'), { projectId: 'alpha' })
+  await rerender(<ReferencePreview reference={projectReference} onClose={() => {}} />)
+  assert.doesNotMatch(container.textContent!, /在工作台打开/)
+})
+
+test('project detail and reference preview explain malformed records and reveal diagnostics on demand', async () => {
+  const h = setup('zh-CN')
+  const outputError = 'action builtin:projects.get output do not conforms to declaration outputSchema: /mainConversationId schema is false; (root) must not have additional properties'
+  h.errors.get = new Error(outputError)
+  const { container } = await mountPage(detail, h, <><Page /><ReferencePreview reference={projectReference} onClose={() => {}} /></>)
+  assert.equal([...container.querySelectorAll('[role="alert"]')].filter(el => el.textContent === '项目数据格式异常。').length, 2)
+  assert.doesNotMatch(container.textContent!, /mainConversationId/)
+  for (const disclosure of [...container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')].filter(el => el.textContent === '错误详情')) {
+    await actClick(disclosure)
+  }
+  assert.equal(container.textContent!.split(outputError).length - 1, 2)
+
+  const invalidRecord = "Invalid project record 'alpha': /resources is invalid"
+  h.errors.get = new Error(invalidRecord)
+  await h.revise()
+  assert.equal([...container.querySelectorAll('[role="alert"]')].filter(el => el.textContent === '项目数据格式异常。').length, 2)
+  assert.doesNotMatch(container.textContent!, /Invalid project record/)
+  await actClick([...container.querySelectorAll<HTMLButtonElement>('button')].find(el => el.textContent === '错误详情'))
+  assert.match(container.textContent!, /Invalid project record 'alpha'/)
+})
+
+test('project reference distinguishes a deleted project from an archived project', async () => {
+  const h = setup()
+  h.state.items = []
+  h.errors.get = new Error("Project 'alpha' does not exist")
+  const { container, rerender } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={() => {}} />)
+  assert.match(container.textContent!, /This project was deleted or is no longer available/)
+  assert.doesNotMatch(container.textContent!, /Retry|Open project/)
+  await click('Error details', container)
+  assert.match(container.textContent!, /Project 'alpha' does not exist/)
+  delete h.errors.get
+  await rerender(<ReferencePreview reference={{ ...projectReference, id: 'old', label: 'Old project' }} onClose={() => {}} />)
+  assert.deepEqual(h.last('get'), { projectId: 'old' })
+  assert.match(container.textContent!, /This project is archived/)
+  assert.match(container.textContent!, /Open project/)
+  assert.doesNotMatch(container.textContent!, /does not exist|New topic|Project settings/)
+})
+
+test('project reference retries the project read and keeps activity and artifact failures local', async () => {
+  const h = setup()
+  h.errors.get = new TypeError('Failed to fetch')
+  h.errors.activity = new Error('Activity endpoint unavailable')
+  h.errors.artifacts = new Error('Artifacts endpoint unavailable')
+  const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={() => {}} />)
+  assert.match(container.textContent!, /Could not load the project. Please try again/)
+  assert.doesNotMatch(container.textContent!, /Failed to fetch/)
+  assert.equal(h.last('activity'), undefined)
+  delete h.errors.get
+  await click('Retry', container)
+  assert.match(container.textContent!, /First draft/)
+  assert.match(container.textContent!, /Could not load recent activity/)
+  assert.match(container.textContent!, /Could not load project artifacts/)
+  assert.match(container.textContent!, /Open project/)
+
+  const activityWarning = [...container.querySelectorAll('[role="alert"]')].find(el => el.textContent === 'Could not load recent activity.')!
+  const activityCallout = activityWarning.closest('.callout')!
+  delete h.errors.activity
+  h.state.unavailable = ['workflow']
+  await click('Retry', activityCallout)
+  assert.match(container.textContent!, /Some project activity is unavailable/)
+  assert.match(container.textContent!, /Recent topics/)
+  assert.match(container.textContent!, /Could not load project artifacts/)
+  assert.equal(h.logs.actions.filter(action => action.actionId === 'get').length, 2)
 })

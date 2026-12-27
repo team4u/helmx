@@ -518,6 +518,7 @@ function PanelBody(): ReactNode {
 | `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `required` | `ConversationSelectionSlotProps` 提供选中文字和可确定的来源条目。用 `registerActions` 登记选区操作，清理时注销。 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface, onFeedback? }`)。挂载在产物与工作区文件预览工具栏，仅放 `sm (28px)` 动作按钮。弹窗提供 `onFeedback(message, tone, body?)`，调用它可就地显示操作结果或错误。内联预览可使用 `ctx.notify` |
+| `REFERENCE_PREVIEW_SLOT` | `builtin:preview/reference` | `optional` | `ReferencePreviewSlotProps` (`{ reference, onClose, onOpenInWorkbench? }`)。由引用的 `provider` 挂载内容，宿主管理弹窗。用 `onClose(navigate?)` 交接导航和焦点。回调 `onOpenInWorkbench` 可用时，调用它关闭预览并打开 `reference.target`。 |
 
 同一技能中心的三个挂点共享 `scope` 对象，主屏、分屏和不同节点各自隔离。插件在目录挂点用 `scope.target` 发起一次批量查询，`revision` 变化时刷新。切换筛选条件或打开详情复用本次结果。插件停用时，挂点卸载并撤销文件分组。
 

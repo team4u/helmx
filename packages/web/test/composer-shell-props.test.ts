@@ -136,7 +136,9 @@ test('useComposerShellWiring: plusMenu dedupe, IME Enter guard, and active vs st
     await withStoreRoot(store, e(Probe, { props: baseInput() }), async ({ rerender }) => {
       assert.deepEqual(['readOnly' in latest.shellProps.draft, 'disabled' in latest.shellProps.plusMenu, 'uploadDisabled' in latest.shellProps.plusMenu, latest.shellProps.shortcuts?.active], [false, false, false, false])
       assert.deepEqual(latest.shellProps.plusMenu.commands?.map((c) => c.pluginId), ['builtin:no-slot'])
-      assert.deepEqual([latest.shellProps.references?.length, typeof latest.shellProps.references?.[0]?.onPreview, typeof latest.shellProps.references?.[1]?.onPreview, latest.shellProps.references?.[0]?.removeDisabled], [2, 'function', 'function', true])
+      assert.deepEqual(latest.shellProps.references?.map(item => item.reference), refs)
+      assert.equal(latest.shellProps.references?.[0]?.removeDisabled, true)
+      assert.deepEqual(latest.shellProps.referenceContext, { conversationId: 7, scope: conv })
 
       latest.shellProps.draft.onKeyDown(fakeKey({ nativeEvent: { defaultPrevented: false, isComposing: true, keyCode: 229 } }))
       assert.deepEqual(submits, [])
@@ -147,7 +149,9 @@ test('useComposerShellWiring: plusMenu dedupe, IME Enter guard, and active vs st
 
       await rerender(e(Probe, { props: { ...baseInput(), conversation: undefined, locked: true, referencesDisabled: undefined, shortcutActive: undefined, onExtraKeyDown: undefined } }))
       assert.deepEqual([latest.shellProps.draft.readOnly, latest.shellProps.plusMenu.disabled, latest.shellProps.plusMenu.uploadDisabled, 'active' in (latest.shellProps.shortcuts ?? {})], [true, true, true, false])
-      assert.deepEqual([latest.shellProps.references?.[0]?.onPreview, typeof latest.shellProps.references?.[1]?.onPreview, latest.shellProps.references?.[0]?.removeDisabled], [undefined, 'function', true])
+      assert.deepEqual(latest.shellProps.references?.map(item => item.reference), refs)
+      assert.equal(latest.shellProps.references?.[0]?.removeDisabled, true)
+      assert.equal(latest.shellProps.referenceContext?.conversationId, undefined)
     })
   } finally { ta.remove() }
 })

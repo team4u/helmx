@@ -357,6 +357,7 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
     assert.deepEqual(docFlags(projects.id, 'membership'), [true, true])
     assert.deepEqual(uiSpec(projects.id, 'workbench.panel')?.visibleFor, { doc: 'directory', byConversationField: 'byConversation' })
     assert.equal(uiSpec(projects.id, 'screen')?.id, 'projects')
+    assert.equal(uiSpec(projects.id, 'plugin.slot', 'project-reference-preview')?.target, 'builtin:preview/reference')
     assert.ok(projects.actions.every(a => a.visibility === 'public'))
     assert.equal(uiSpec('builtin:memory', 'plugin.slot', 'project-memory-section')?.target, 'builtin:projects/memory')
 
@@ -368,7 +369,10 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
     for (const id of ['vaults', 'complete_notes', 'index', 'search', 'read', 'history', 'revision', 'list_assets']) assert.equal(act('builtin:notes', id)?.idempotent, true)
     for (const id of ['add_vault', 'update_vault', 'remove_vault', 'create', 'save', 'delete', 'capture_conversation', 'init_git', 'import', 'import_asset', 'delete_asset']) assert.equal(act('builtin:notes', id)?.idempotent, false)
     assert.deepEqual([uiSpec('builtin:notes', 'screen')?.id, uiSpec('builtin:notes', 'composer.completer')?.id, notes.ui.filter((u) => u.surface === 'sidebar.item').length], ['library', 'note-references', 2])
-    assert.deepEqual(notes.ui.filter((u) => u.surface === 'plugin.slot').map((u) => [u.spec.id, u.spec.target]), [['notes-capture-menu-item', 'builtin:composer/menu'], ['notes-picker', 'builtin:notes/picker'], ['notes-preview-save-button', 'builtin:preview/toolbar']])
+    assert.deepEqual(notes.ui.filter((u) => u.surface === 'plugin.slot').map((u) => [u.spec.id, u.spec.target]), [
+      ['notes-capture-menu-item', 'builtin:composer/menu'], ['notes-picker', 'builtin:notes/picker'],
+      ['notes-preview-save-button', 'builtin:preview/toolbar'], ['notes-reference-preview', 'builtin:preview/reference'],
+    ])
     assert.deepEqual(notes.ui.filter((u) => u.surface === 'commandPalette').map((u) => u.spec.id), ['ask-ai-note', 'capture-conversation', 'create-note', 'edit-note', 'new-note', 'note-history', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'])
     const capCmd = uiSpec('builtin:notes', 'commandPalette', 'capture-conversation')
     assert.deepEqual([capCmd?.slash, capCmd?.acceptsArgs, capCmd?.argField, capCmd?.actionId, notes.configFields?.map((f) => f.key)], ['capture', true, 'hint', 'capture_conversation', ['vaultDir']])

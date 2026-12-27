@@ -18,7 +18,7 @@ import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
 import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
-test('real first input, durable project and membership, disabled cascade and reactivation repair', async t => {
+test('restart preserves durable project records, memberships and memory', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-store-')
   const plugin: PluginDefinition = {
     id: pluginId,
@@ -30,7 +30,8 @@ test('real first input, durable project and membership, disabled cascade and rea
       createProjectStore(ctx, { busy: () => false })
     },
   }
-  const first = await openMinimalRuntime([plugin], { t, dataDir })
+  const boot = () => openMinimalRuntime([plugin, createMemoryPlugin()], { t, dataDir })
+  const first = await boot()
   const { plugins, conversations } = first.kernel
   const { id } = await conversations.createConversation({})
   const project = await plugins.invokeAction(pluginId, 'create', { name: 'Durable' }) as Project
@@ -41,8 +42,17 @@ test('real first input, durable project and membership, disabled cascade and rea
   await conversations.waitForIdle(id)
   const membership = plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value
   assert.ok(membership)
+  const text = 'Durable project memory'
+  await plugins.invokeAction('builtin:memory', 'set', { projectId: project.id, text })
   await first.close()
-  const { kernel } = await openMinimalRuntime([plugin], { t, dataDir })
+
+  const { kernel } = await boot()
+  const row = kernel.kvStore.get(pluginId, 'projects', project.id)
+  assert.ok(row)
+  assert.deepEqual(JSON.parse(row.valueJson), project)
+  assert.deepEqual(await kernel.plugins.invokeAction(pluginId, 'get', { projectId: project.id }), project)
+  const memory = await kernel.plugins.invokeAction('builtin:memory', 'get', { projectId: project.id }) as { content: string }
+  assert.equal(memory.content, text)
   const directory = () => kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
   assert.deepEqual(directory().byConversation, { [id]: project.id })
   assert.deepEqual(kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value, membership)
@@ -59,6 +69,31 @@ test('real first input, durable project and membership, disabled cascade and rea
   await kernel.conversations.deleteConversation(next.id)
   await waitFor(() => !directory().byConversation[next.id])
   assert.deepEqual(directory().byConversation, {})
+})
+
+test('restart keeps a damaged project and its membership without blocking healthy project reads', async t => {
+  const dataDir = await useTempDir(t, 'helmx-damaged-project-')
+  const boot = () => openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
+  const first = await boot()
+  const { plugins, conversations, kvStore } = first.kernel
+  const { id } = await conversations.createConversation({})
+  const damaged = await plugins.invokeAction(pluginId, 'create', { name: 'Damaged' }) as Project
+  const healthy = await plugins.invokeAction(pluginId, 'create', { name: 'Healthy' }) as Project
+  await plugins.invokeAction(pluginId, 'attach', { projectId: damaged.id, conversationId: id })
+  const row = { ...damaged, description: 42 }
+  kvStore.put(pluginId, 'projects', damaged.id, JSON.stringify(row))
+  await kvStore.flush()
+  await first.close()
+
+  const { kernel } = await boot()
+  const action = (name: string, input: object) => kernel.plugins.invokeAction(pluginId, name, input)
+  const directory = kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
+  assert.deepEqual(directory.byConversation, { [id]: damaged.id })
+  assert.deepEqual(directory.groups.map(group => group.id), [healthy.id])
+  assert.equal(kernel.kvStore.get(pluginId, 'projects', damaged.id)?.valueJson, JSON.stringify(row))
+  assert.deepEqual(await action('get', { projectId: healthy.id }), healthy)
+  await assertRejectsCode(() => action('get', { projectId: damaged.id }), 'invalid_project_record', 500)
+  await assertRejectsCode(() => action('current', { conversationId: id }), 'invalid_project_record', 500)
 })
 
 test('personal input respects durable group membership when Projects is disabled, including across restart', async t => {

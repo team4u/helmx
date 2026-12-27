@@ -5,7 +5,8 @@ import {
 } from '@helmx/protocol/browser'
 import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
 import { isDraftScope } from '../lib/target-path-model.js'
-import { normalizeNextTurnOverride, type NextTurnModelOverride } from './composer-model.js'
+import { normalizeDroppedArtifact } from './composer-drag-drop.js'
+import { normalizeNextTurnOverride, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { filterRewoundEntries } from './timeline-entries.js'
@@ -25,6 +26,7 @@ const MAX_PERSISTED_DRAFT_CHARS = 16_000
 export interface PersistedSessionDraft extends ComposerDraftScope {
   readonly text: string
   readonly references: ContextReference[]
+  readonly attachments?: PendingAttachment[]
   readonly updatedAt: number
   readonly modelOverride?: NextTurnModelOverride
 }
@@ -56,9 +58,13 @@ function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null 
       modelScope: fields['modelScope'] === 'session' ? 'session' : undefined,
     })
   }
-  if (text.trim() === '' && references.length === 0 && modelOverride === undefined) return null
+  const attachments = Array.isArray(raw.attachments) ? raw.attachments.flatMap(item => {
+    const attachment = normalizeDroppedArtifact(item)
+    return attachment ? [attachment] : []
+  }) : []
+  if (text.trim() === '' && references.length === 0 && attachments.length === 0 && modelOverride === undefined) return null
   const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : Date.now()
-  return { text, references, updatedAt, ...(modelOverride === undefined ? {} : { modelOverride }) }
+  return { text, references, updatedAt, ...(attachments.length > 0 && { attachments }), ...(modelOverride === undefined ? {} : { modelOverride }) }
 }
 
 // Validate the entire input before truncation. Compare exactly what the user can recall after reload.
@@ -193,7 +199,7 @@ export function useComposerDraftPersistence() {
     return {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
-      writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride }): void {
+      writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; attachments?: ReadonlyArray<PendingAttachment>; modelOverride?: NextTurnModelOverride }): void {
         if (!store || !scopeKey) return
         const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
         if (saved === undefined) clearSavedDraft(scopeKey)

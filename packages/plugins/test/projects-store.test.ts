@@ -87,6 +87,19 @@ test('projects actions are public, query safe and expose only the three context 
   assert.deepEqual(await h.act('get', { projectId: project.id }), project)
 })
 
+test('invalid project records fail validation and are left intact', async t => {
+  const h = await setup(t)
+  const project = await h.create('Existing')
+  const target = { projectId: project.id }
+  for (const invalid of [{ id: 'another-project' }, { description: 42 }, { resources: undefined }, { resources: [{ ...workspace, cwd: 42 }] }, { extra: true }]) {
+    const value = { ...project, ...invalid }
+    h.kv.setParsed(pluginId, 'projects', project.id, value)
+    await assertRejectsCode(() => h.act('get', target), 'invalid_project_record', 500, /Invalid project record/)
+    await assertRejectsCode(() => h.act('update', { ...target, description: 'New', resources: [] }), 'invalid_project_record', 500)
+    assert.deepEqual(h.kv.getParsed(pluginId, 'projects', project.id), JSON.parse(JSON.stringify(value)))
+  }
+})
+
 test('batch display names respect normalized project uniqueness and leave room for suffixes', async t => {
   const h = await setup(t)
   const long = '长'.repeat(120)

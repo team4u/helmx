@@ -171,6 +171,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `ConversationSelectionSlotProps` (`text`, `entryId`, `registerActions`, `dismiss`) | `required` | 为选中文字及会话草稿登记可卸载的操作 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览通过 `byConversation` 读取跟进状态。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。只对仍在跟进且没有活跃执行的会话生效，项目内按实际归属匹配。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
+| `REFERENCE_PREVIEW_SLOT` | `builtin:preview/reference` | `ReferencePreviewSlotProps` (`reference`, `onClose`, `onOpenInWorkbench?`) | `optional` | 输入框和历史消息中的引用预览。只选择引用提供方的一个启用贡献。 |
 
 ### 6.4 插件快捷键校验与待命态（Standby）功能对等
 

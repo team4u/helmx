@@ -104,6 +104,10 @@ interface ComposerDraft extends ComposerContent, ComposerDraftScope {
 
 const EMPTY_DRAFT: ComposerDraft = { text: '', attachments: [], references: [], editingEntryId: null }
 
+function mergeDraftAttachments(saved: PendingAttachment[] = [], current: PendingAttachment[]): PendingAttachment[] {
+  return [...new Map([...saved, ...current].map(attachment => [attachment.artifactId, attachment])).values()]
+}
+
 function editDraft(target: EditRequestTarget): ComposerDraft {
   return {
     text: target.text,
@@ -166,7 +170,7 @@ function createEditor(
     },
     preserveSavedDraft() {
       const saved = read().savedSessionDraft
-      if (saved) setRecoverableDraft({ ...saved, attachments: [], conversationId: id, kind: 'draft' })
+      if (saved) setRecoverableDraft({ ...saved, attachments: saved.attachments ?? [], conversationId: id, kind: 'draft' })
     },
     // Submit, uploads and editor events must see changes before React commits the next render.
     patch(change: Partial<ComposerDraft>, mode: 'merge' | 'edit' | 'replace' = 'merge') {
@@ -280,7 +284,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (draft !== read().draft || draft === editor.persisted) return
     editor.persisted = draft
     const saved = savedSessionDraft && !text && !references.length
-      ? { ...savedSessionDraft, modelOverride: modelOverride ?? savedSessionDraft.modelOverride }
+      ? { ...savedSessionDraft, attachments: mergeDraftAttachments(savedSessionDraft.attachments, attachments), modelOverride: modelOverride ?? savedSessionDraft.modelOverride }
       : draft
     draftPersistence.writeSavedDraft(sessionScopeKey, saved)
   }, [draftPersistence, editor, sessionScopeKey, draft, savedSessionDraft, sending])
@@ -382,7 +386,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const { draft, savedSessionDraft: candidate } = read()
     if (!editor.mounted || editor.stale() || isBusy() || !candidate || candidate !== savedSessionDraft) return
     replaceFullDraft({ ...candidate, independent: candidate.independent ?? draft.independent,
-      modelOverride: draft.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: draft.attachments })
+      modelOverride: draft.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: mergeDraftAttachments(candidate.attachments, draft.attachments) })
     focusEndNextFrame()
   }, [editor, focusEndNextFrame, savedSessionDraft])
 
@@ -471,6 +475,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     update({ uploadTasks: [...read().uploadTasks, ...created] })
     // Capture a file-only draft when the file is selected, before the upload can race a move.
     if (!read().draft.groups) patchDraft({})
+    let uploadedAny = false
     for (const task of created) {
       if (editor.stale()) return
       try {
@@ -484,6 +489,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         if (editor.stale()) return
         if (privateUpload && !read().draft.independent) patchDraft({ independent: true })
         addAttachment(uploadedAttachment(uploaded, task.file))
+        uploadedAny = true
         update({ uploadTasks: read().uploadTasks.filter(item => item.key !== task.key) })
       } catch (err) {
         if (editor.stale()) return
@@ -494,6 +500,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         if (!uploadsInFlight(read()) && !hasDraft(read().draft)) patchDraft({})
         if (editor.mounted) notifyError(t('composer.attach.uploadFailedTitle', { name: task.name }), err)
       }
+    }
+    if (uploadedAny && !editor.mounted) {
+      const draft = read().draft
+      setRecoverableDraft({ ...draft, conversationId, entryId: draft.editingEntryId ?? undefined, kind: 'draft' })
     }
   }, [input.independent, conversation, externalStore, editor, addAttachment, dismissUpload, notifyError, t, warnBlocked])
 
