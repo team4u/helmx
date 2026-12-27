@@ -712,6 +712,8 @@ export interface ComposerMenuSlotProps extends ComposerToolbarSlotProps {
 
 export interface WorkbenchPanelProps {
   conversation: ConversationSummary
+  /** The conversation in the main pane, absent when the main pane shows another kind of target. */
+  primaryConversationId?: number
   params?: Readonly<Record<string, unknown>>
   onDirtyChange?: (dirty: boolean) => void
 }

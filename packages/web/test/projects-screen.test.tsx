@@ -975,7 +975,7 @@ test('workbench shows shared resources and compares anchored history results onl
     assert.equal(source.tab, undefined)
     return { getSnapshot: () => nav, subscribe: () => () => {} }
   }
-  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+  await h.withMount(<Panel conversation={conversation} primaryConversationId={conversation.id} />, async ({ container }) => {
     assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
     assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 0 })
     assert.match(container.textContent!, /Working directories/)
@@ -1027,11 +1027,22 @@ test('workbench previews the real request, checks comparison availability on cli
   })
 })
 
+test('workbench project navigation preserves the main pane when bound to a different conversation', async () => {
+  const h = setup()
+  await h.withMount(<Panel conversation={conversation} primaryConversationId={2} />, async () => {
+    await click('Project home')
+    await projectAction('View all conversations')
+    await projectAction('Project conversation details')
+    assert.deepEqual(h.logs.splitScreens, [projectHome, allConversations, `${projectHome}&dialog=conversation-1`])
+    assert.deepEqual(h.logs.screens, [])
+  })
+})
+
 test('workbench links an unassigned conversation and keeps settings, linking and management in the project menu', async () => {
   const h = setup('zh-CN')
   h.state.assigned = false
   await h.revise({ byConversation: {} })
-  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+  await h.withMount(<Panel conversation={conversation} primaryConversationId={conversation.id} />, async ({ container }) => {
     assert.deepEqual(h.last('current'), { conversationId: 1 })
     await actClick(labeled('新建项目'))
     await click(/Alpha/)

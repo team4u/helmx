@@ -12,10 +12,10 @@ import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.
 import { ProjectAssignment } from './assignment.tsx'
 import { ProjectHistory, ProjectProgress } from './activity.tsx'
 import { ProjectDetailState } from './detail-state.tsx'
-import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
+import { projectHomeTarget, projectNavigation, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
-type OverviewProps = { conversation: ConversationSummary; onNavigate?: () => void }
+type OverviewProps = { conversation: ConversationSummary; openProject?: (target: string) => void; onNavigate?: () => void }
 
 function Unassigned({ conversation, refresh, open }: {
   conversation: ConversationSummary; refresh: () => void; open: (target: string) => void
@@ -43,7 +43,7 @@ function Unassigned({ conversation, refresh, open }: {
   </Stack>
 }
 
-function OverviewBody({ conversation, project, revision, open, onNavigate }: OverviewProps & {
+function OverviewBody({ conversation, project, revision, open, openProject = open, onNavigate }: OverviewProps & {
   project: Project; revision: string; open: (target: string) => void
 }) {
   const t = useText()
@@ -59,13 +59,12 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
   const search = t('Search project history', '搜索项目历史')
   const q = query?.trim()
   const archived = project.archivedAt !== undefined
+  const { home, actions } = projectNavigation(t, project.id, conversation.id, openProject)
   const openConversation = (target: string, options?: OpenScreenOptions) => { onNavigate?.(); link(target, options) }
   const closeSearch = () => { setQuery(undefined); searchButton.current?.focus() }
   return <>
     <PaneToolbar label={t('Project overview', '项目总览')} density="compact"
-      start={<Button size="sm" variant="ghost" icon="home" onClick={() => open(projectHomeTarget(project.id))}>
-        {t('Project home', '项目首页')}
-      </Button>}
+      start={<Button size="sm" variant="ghost" icon={home.icon} onClick={home.onSelect}>{home.label}</Button>}
       actions={<>
         <IconButton ref={searchButton} size="sm" icon={searching ? 'x' : 'search'} aria-expanded={searching}
           label={searching ? t('Close search', '关闭搜索') : search} onClick={() => {
@@ -77,8 +76,7 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
         <DropdownMenu>
           <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem icon="list" onSelect={() => open(projectConversationsTarget(project.id))}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>
-            <DropdownMenuItem icon="info" onSelect={() => open(projectHomeTarget(project.id, `conversation-${conversation.id}`))}>{t('Project conversation details', '项目会话详情')}</DropdownMenuItem>
+            {actions.map(action => <DropdownMenuItem key={action.id} icon={action.icon} onSelect={action.onSelect}>{action.label}</DropdownMenuItem>)}
             <DropdownMenuItem icon="settings" onSelect={() => open(projectHomeTarget(project.id, 'settings'))}>{t('Project settings', '项目设置')}</DropdownMenuItem>
             {!archived && <DropdownMenuItem icon="link" onSelect={() => open(projectHomeTarget(project.id, 'attach'))}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
           </DropdownMenuContent>
@@ -130,6 +128,7 @@ export function ProjectOverview(props: OverviewProps) {
   </Stack>
 }
 
-export function ProjectsPanel({ conversation }: WorkbenchPanelProps) {
-  return <ProjectOverview conversation={conversation} />
+export function ProjectsPanel({ conversation, primaryConversationId }: WorkbenchPanelProps) {
+  const ctx = usePluginContext()
+  return <ProjectOverview conversation={conversation} openProject={conversation.id === primaryConversationId ? ctx.openScreen : ctx.openSplitScreen} />
 }

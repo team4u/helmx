@@ -15,6 +15,15 @@ export const projectConversationsTarget = (id: string, bucket?: 'needs_attention
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
 export type Text = (en: string, zh: string) => string
 
+export function projectNavigation(t: Text, projectId: string, conversationId: number, open: (target: string) => void) {
+  const home = { id: 'home', icon: 'home', label: t('Project home', '项目首页'), onSelect: () => open(projectHomeTarget(projectId)) } as const
+  const actions = [
+    { id: 'conversations', icon: 'list', label: t('View all conversations', '查看全部会话'), onSelect: () => open(projectConversationsTarget(projectId)) },
+    { id: 'details', icon: 'info', label: t('Project conversation details', '项目会话详情'), onSelect: () => open(projectHomeTarget(projectId, `conversation-${conversationId}`)) },
+  ] as const
+  return { home, actions }
+}
+
 export function useText(): Text {
   const locale = usePluginLocale()
   return (en, zh) => locale === 'zh-CN' ? zh : en

@@ -190,12 +190,27 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
   } finally { viewport.restore() }
 })
 
-test('the overview row menu opens project pages in its own split panel', async () => {
+test('sidebar and split overview menus navigate to the selected row’s project and conversation', async () => {
   const h = setup()
-  await withStoreRoot(h.store, <ConversationOverview isSplit />, async ({ host }) => {
-    await actPointerDown(mustQuery(host, '.overview-card-actions button[aria-haspopup="menu"]'))
-    await choose('Project home')
-    assert.deepEqual(h.targets, [['screen:builtin:projects/projects?projectId=a&tab=home', { split: true }]])
+  h.store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, [`${projects}/directory`]: {
+    ...directory, byConversation: { 1: 'a', 2: 'b' },
+  } } }))
+  const home = 'screen:builtin:projects/projects?projectId=b&tab=home'
+  const targets = [home, 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fb&fixed=1', `${home}&dialog=conversation-2`]
+  await withStoreRoot(h.store, h.view, async ({ host, rerender }) => {
+    for (const split of [false, true]) {
+      if (split) await rerender(<ConversationOverview isSplit />)
+      for (const label of ['Project home', 'View all conversations', 'Project conversation details']) {
+        if (split) {
+          const card = [...host.querySelectorAll('.overview-card')].find(c => c.querySelector('.overview-card-id')?.textContent === '#2')
+          assert.ok(card)
+          await actPointerDown(mustQuery(card, '.overview-card-actions button[aria-haspopup="menu"]'))
+        } else await rightClick(row(2))
+        await choose(label)
+      }
+      assert.deepEqual(h.targets.splice(0), targets.map(target => [target, split ? { split: true } : undefined]))
+    }
+    assert.deepEqual(h.calls, [])
     assert.deepEqual(h.store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
   }, { tooltip: true })
 })
