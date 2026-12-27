@@ -1,4 +1,6 @@
 import { useEffect, useMemo } from 'react'
+import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
+import { useConversationTracking } from '../overview/use-conversation-tracking.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useActiveModal,
@@ -16,6 +18,7 @@ import {
 import type { HelmxZustandState } from '../lib/helmx-store.js'
 import {
   collectAttentionTrees,
+  hasTrackedAttention,
   summarizeAttentionTrees,
   buildScreenEntriesAttention,
   collectMobileNavAttentionDocs,
@@ -44,7 +47,18 @@ export function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeo
   return collectAttentionTrees({ conversations, plugins, profiles, background })
 }
 
-export const useAttentionTrees = () => useHelmxSelector(selectAttentionTrees)
+// Scoped panels apply their own tracking filter to the same raw execution trees.
+export function useAttentionTrees() {
+  const trees = useHelmxSelector(selectAttentionTrees)
+  const { all, directoryIssue } = useConversationGrouping('status')
+  const { attention, workLabels } = useConversationTracking(all)
+  return useMemo(() => directoryIssue || (!attention.size && !workLabels.size) ? trees : trees.map(tree => {
+    if (tree.bucket === 'needs_attention' || tree.bucket === 'running') return tree
+    const workLabel = workLabels.get(tree.root.id)
+    if (hasTrackedAttention(tree, attention)) return { ...tree, bucket: 'needs_attention' as const, trackedAttention: true as const, workLabel }
+    return workLabel ? { ...tree, workLabel } : tree
+  }), [trees, attention, workLabels, directoryIssue])
+}
 
 type Trees = ReturnType<typeof collectAttentionTrees>
 const globalByTrees = new WeakMap<Trees, { active: Trees; last?: GlobalAttentionValue }>()
@@ -97,7 +111,7 @@ export function useViewedConversations(targets: ReturnType<typeof useReadingTarg
   return useMemo(() => collectViewedConversationIds({ ...targets, activeModal }), [targets, activeModal])
 }
 
-export function useGlobalAttention(): GlobalAttentionValue {
+export function useGlobalAttention() {
   const trees = useAttentionTrees()
   const { background } = useActivityBackground()
   const viewedConversationIds = useViewedConversations(useReadingTargets(true))
@@ -105,7 +119,7 @@ export function useGlobalAttention(): GlobalAttentionValue {
     () => globalIndicator(trees, background, viewedConversationIds),
     [trees, background, viewedConversationIds],
   )
-  return { indicator, background, viewedConversationIds }
+  return { indicator, background, viewedConversationIds, trees }
 }
 
 // Only conversation aliases depend on the live conversation list. Screen targets are static.

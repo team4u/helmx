@@ -79,7 +79,7 @@ import {
   parsePersistedSidebarWidth,
   resolveSidebarResizeActive,
 } from './sidebar-width-model.js'
-import { useAttentionTrees, useDirectoryViews, useGlobalAttention, useScreenEntriesAttention, useSidebarViews } from './use-attention-indicator.js'
+import { useDirectoryViews, useGlobalAttention, useScreenEntriesAttention, useSidebarViews } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
@@ -452,10 +452,9 @@ export function Sidebar({
   const navigation = useSidebarNavigation(primaryTarget, conversationDrawer)
   const isQuickEntrySpace = !conversationDrawer && !groupScreen && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
-  const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
+  const { indicator: attentionIndicator, background, viewedConversationIds, trees } = useGlobalAttention()
   const assistantId = useHelmxSelector(recentAssistantId)
   const assistant = useConversationSummary(assistantId)
-  const trees = useAttentionTrees()
   const assistantTree = useMemo(() => assistantId === undefined ? undefined : trees.find(tree => tree.root.id === assistantId), [trees, assistantId])
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
@@ -630,7 +629,10 @@ export function Sidebar({
             <span>{t('shell.assistant.title')}</span>
             {assistant && <span className="assistant-destination truncate">{assistant.title || `#${assistant.id}`}</span>}
             {assistant && <ConversationStatusLight conv={assistant} showDone={assistant.unread && !viewedConversationIds.has(assistant.id)}
-              aggregate={assistantTree && { activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting) }}
+              aggregate={assistantTree && {
+                activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting),
+                needsAttention: assistantTree.trackedAttention,
+              }}
               background={assistantTree && { active: assistantTree.backgroundActive, summary: assistantTree.backgroundSummary }} />}
           </Button>
           <Tooltip content={t('shell.overview.title')} side="bottom">

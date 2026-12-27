@@ -3,7 +3,7 @@ import { affectedConversations, compareSummaries, conversationIndex, lowerBound,
 import type { PluginActivityLike } from '../lib/live-state.js'
 import type { AttentionTreeAggregate } from './attention-model.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
-import { collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 
 export interface AttentionTreeInput {
@@ -56,7 +56,10 @@ function aggregate(root: ConversationSummary, members: readonly ConversationSumm
   const prior = perRoot.get(root)
   if (prior && prior.tree.members.length === members.length && members.every((c, i) =>
     c === prior.tree.members[i] && sameActivity(prior.activity[i], background.get(c.id)))) return prior.tree
-  const facts = summarizeConversationActivity(root, members, id => background.get(id)?.active === true)
+  // Keep the original busy state for actions. Only the visible activity excludes internal turns.
+  const hidden = (c: ConversationSummary) => c.status === 'working' && !isVisibleRun(c) && !c.pendingAskCount && !background.get(c.id)?.active
+  const visible = members.some(hidden) ? members.filter(c => !hidden(c)) : members
+  const facts = summarizeConversationActivity(root, visible, id => background.get(id)?.active === true)
   const standing = resolveStandingStatusIndicator(members.length === 1 ? members : [...members].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id), background)!
   const tree: AttentionTreeAggregate = {
     root, members, ...facts, ...standing,

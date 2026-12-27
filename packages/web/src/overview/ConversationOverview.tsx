@@ -16,6 +16,7 @@ import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/Over
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationAncestorPath } from './ConversationAncestorPath.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
+import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
 import { useArchivedOverview } from './use-archived-overview.js'
@@ -32,7 +33,7 @@ import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
 import { buildNewTopicCandidates, isConversationBulkSelectable } from '../shell/sidebar-model.js'
-import { useGlobalAttention } from '../shell/use-attention-indicator.js'
+import { useActivityBackground, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
 import { useExpandedCards, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
@@ -182,10 +183,11 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, tabIndex, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx,
+  card, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx,
 }: {
   card: OverviewCard
   tabIndex: number
+  workLabel?: string
   cardPendingAsks?: ReadonlyArray<AskSpec>
   projectLabel?: string
   hideProject?: boolean
@@ -217,7 +219,7 @@ const OverviewCardView = memo(function OverviewCardView({
     const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), uAt && t('shell.overview.updatedAt', { time: uAt })].filter(Boolean).join('\n')
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
-  const trailingSummary = needsAttention ? null : card.root.status === 'working' ? (
+  const trailingSummary = needsAttention ? null : workLabel && card.bucket !== 'running' ? workLabel : isVisibleRun(card.root) ? (
     <ConversationActivityLine conversationId={card.root.id} status="working" className="overview-card-sub-summary" />
   ) : card.summaryText ? <span className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
@@ -280,7 +282,7 @@ const OverviewCardView = memo(function OverviewCardView({
       attentionClassName="overview-card-attention"
       attentionId={needsAttention ? attentionId : undefined}
       attentionProps={needsAttention && errorText ? { title: errorText } : undefined}
-      attention={needsAttention ? <>{!card.hasWaiting && !card.hasError && t('status.needsAttention')}{card.hasWaiting && t('shell.overview.waitingForYou')}{card.hasError && card.hasWaiting && ' · '}{card.hasError && t('shell.overview.hasError')}{errorText && ` · ${errorText}`}</> : undefined}
+      attention={needsAttention ? <>{!card.hasWaiting && !card.hasError && (workLabel ?? t('status.needsAttention'))}{card.hasWaiting && t('shell.overview.waitingForYou')}{card.hasError && card.hasWaiting && ' · '}{card.hasError && t('shell.overview.hasError')}{errorText && ` · ${errorText}`}</> : undefined}
       subtitleClassName="overview-card-sub"
       subtitle={
         hasSubtitle ? (
@@ -435,7 +437,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const { locale, t } = useWebLocale()
   const externalStore = useHelmxExternalStore()
   const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
-  const { background, viewedConversationIds } = useGlobalAttention()
+  const { background } = useActivityBackground()
+  const viewedConversationIds = useViewedConversations(useReadingTargets(true))
   const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -509,7 +512,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
   }, [applyFilterParam, clearSearchTimer, fixedScope])
 
-  const { tracking, attention } = useConversationTracking(directories, scope)
+  const { tracking, attention, workLabels } = useConversationTracking(directories, scope)
   const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention }),
     [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention])
   const pendingAsksByConv = useMemo(() => {
@@ -648,6 +651,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
         key={card.root.id}
         card={card}
         tabIndex={card === tabStop ? 0 : -1}
+        workLabel={isArchivedView ? undefined : workLabels.get(card.root.id)}
         cardPendingAsks={asks}
         projectLabel={pk ? (projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
         hideProject={groupBy === 'project' || projectFilter !== ''}

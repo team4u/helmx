@@ -436,3 +436,14 @@ test('a rename or project move requires a fresh choice, and a pending handoff lo
     assert.doesNotMatch(dialog().textContent!, /Confirm handoff/)
   })
 })
+
+test('an open work record without runs stays neutral in history and details', async () => {
+  const h = historyFixture()
+  h.state.phase = 'active'
+  h.state.reports = []
+  await h.withMount(h.view(), async () => {
+    assert.doesNotMatch(dialog().textContent!, /In progress/)
+    await h.open()
+    assert.doesNotMatch(dialog().textContent!, /In progress/)
+  })
+})

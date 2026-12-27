@@ -1,7 +1,7 @@
 import type { ConversationSummary, ConversationTracking } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
-import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { collectAttentionTrees, composeHonestTreeSummary, hasTrackedAttention, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
+import { isVisibleRun, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { groupVisibleTrees, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
@@ -59,6 +59,7 @@ export interface OverviewCard {
   backgroundSummary: string
   activeDescendantCount: number
   targetConversationId: number
+  trackedAttention?: true
   directOpen?: true
   /** The root still owns the scope, grouping and bucket. Only this child is shown. */
   childMatch?: OverviewDescendant
@@ -155,7 +156,7 @@ export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): Date
 }
 
 export const isOverviewDescendantActive = ({ conv, backgroundActive }: OverviewDescendant): boolean =>
-  conv.status === 'working' || conv.status === 'blocked' || conv.status === 'error' || backgroundActive || conv.pendingAskCount > 0
+  isVisibleRun(conv) || conv.status === 'blocked' || conv.status === 'error' || backgroundActive || conv.pendingAskCount > 0
 
 export const overviewNodeKey = (conv: Pick<ConversationSummary, 'nodeId'>): string => conv.nodeId || 'local'
 
@@ -187,7 +188,7 @@ function sortOverviewDescendants(
       subtree.add(id)
       if (c.status === 'error') subtreeErrorCount += 1
       if (c.status === 'blocked' || c.pendingAskCount > 0) subtreeWaitingCount += 1
-      if (c.status === 'working' || c.status === 'blocked' || background.get(c.id)?.active === true) subtreeActiveCount += 1
+      if (isVisibleRun(c) || c.status === 'blocked' || background.get(c.id)?.active === true) subtreeActiveCount += 1
       for (const child of byParent.get(id) ?? []) queue.push(child)
     }
     return {
@@ -235,7 +236,7 @@ const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 ||
 
 // The execution tree is shared across scopes. Only an idle tree can be promoted by a scoped blocker.
 export function overviewTreeBucket(tree: AttentionTreeAggregate, attention?: ReadonlySet<number>) {
-  if ((!tree.bucket || tree.bucket === 'unread_done') && attention?.has(tree.root.id)) return 'needs_attention'
+  if (hasTrackedAttention(tree, attention)) return 'needs_attention'
   return tree.bucket ?? 'quiet'
 }
 
@@ -273,7 +274,7 @@ export function buildOverviewCards(input: AttentionTreeInput & {
       cardsByTree.set(agg, { t: input.t, card })
     }
     const bucket = overviewTreeBucket(agg, input.attention)
-    if (card.bucket !== bucket) card = { ...card, bucket }
+    if (card.bucket !== bucket) card = { ...card, bucket, trackedAttention: true }
     partitions[CARD_BUCKET_ORDER[card.bucket] * 2 + (card.root.pinned ? 0 : 1)]!.push(card)
   }
   const cards = partitions.flat()
@@ -332,7 +333,7 @@ export function overviewSearch(filters: Partial<OverviewCardFilter>) {
     (!filters.nodeId || overviewNodeKey(root) === filters.nodeId) &&
     (!filters.project || overviewProjectKey(root) === filters.project)
   const matches = (conv: ConversationSummary) => conv.id === id || !exact && (
-    includes(conv.title) || (conv.status === 'working' && includes(conv.doing)) || (conv.status === 'error' && includes(conv.lastError))
+    includes(conv.title) || (isVisibleRun(conv) && includes(conv.doing)) || (conv.status === 'error' && includes(conv.lastError))
   )
   // A tree summary can quote a child's error. Only its source is a match for that text.
   const matchesRoot = ({ root, profileLabel, representative, summaryText }: SearchRoot) => matches(root) || (!exact && (

@@ -5,12 +5,14 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
+import { buildAttentionModel } from '../src/shell/attention-model.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
   buildOverviewCards,
+  overviewSearch,
   conversationItemTitle,
   conversationRemoteNodeId,
   type OverviewCard,
@@ -90,4 +92,26 @@ test('buildConversationDescendantModel: fallback, stopwatch anchors, subtree agg
 
   const bg = buildConversationDescendantModel({ conv: conv({ id: 15, parentConversationId: 1, title: '后台子代理' }), backgroundActive: true }, NONE, enT)
   assert.deepEqual([bg.status.background, bg.status.hasLight, bg.anchor], [{ active: true, summary: '' }, true, undefined])
+})
+
+test('a quiet wake does not advertise its progress or hide real background activity and requests', () => {
+  const wake = conv({ id: 1, status: 'working', quiet: true, doing: 'Private wake', runStartedAt: 42 })
+  const input = { conversations: [wake], plugins: [], profiles: [], t: enT, background: new Map() }
+  const card = buildOverviewCards(input)[0]!
+  assert.equal(overviewSearch({ query: 'Private wake' }).matchesRoot(card), false)
+  assert.equal(card.bucket, 'quiet')
+  assert.equal(buildConversationTreeItemModel(card, NONE, enT).status.hasLight, false)
+  assert.equal(buildAttentionModel(input).tone, null)
+  const background = new Map([[1, { active: true, summary: 'Upload' }]])
+  assert.equal(buildAttentionModel({ ...input, background }).tone, 'background')
+  const waiting = { ...wake, pendingAskCount: 1 }
+  assert.equal(buildAttentionModel({ ...input, conversations: [waiting] }).tone, 'blocked')
+  assert.equal(buildAttentionModel({ ...input, conversations: [{ ...wake, status: 'done', unread: true }] }).tone, 'done')
+})
+
+test('a matching root does not acquire a child blocker light when search hides the child', () => {
+  const card = buildCard([conv({ id: 1, title: 'Primary' }), conv({ id: 2, parentConversationId: 1, status: 'blocked' })], 1)
+  const hits: OverviewCard[] = []
+  overviewSearch({ query: 'Primary' }).appendMatches(hits, card)
+  assert.equal(buildConversationTreeItemModel(hits[0]!, NONE, enT).status.hasLight, false)
 })

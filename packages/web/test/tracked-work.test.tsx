@@ -312,3 +312,78 @@ test('work without an explicit owner never falls back to the source, and a delet
     assert.match(dialog().textContent!, /No new updates/)
   })
 })
+
+test('open work without execution and external waits stay in follow-up, quiet progress never becomes a work update', async () => {
+  const active = { ...quote, phase: 'active', ask: undefined }
+  const waiting = { ...bill, phase: 'waiting', ask: undefined }
+  const store = setup([active, waiting])
+  const update = (quiet: boolean) => store.updateLive(s => ({ ...s, pendingAsks: [],
+    conversations: [makeConversation(1), makeConversation(2, quiet ? { status: 'working', quiet: true, doing: 'Internal review' } : {}), makeConversation(5)],
+    pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open', 5: 'open' }, work: [active, waiting] } },
+  }))
+  update(false)
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const headings = () => Array.from(dialog().querySelectorAll('h3'), el => el.textContent)
+    assert.deepEqual(headings(), ['Following 2'])
+    assert.doesNotMatch(dialog().textContent!, /In progress/)
+    act(() => update(true))
+    assert.deepEqual(headings(), ['Following 2'])
+    assert.doesNotMatch(dialog().textContent!, /In progress|Internal review/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'working', doing: 'Visible run' }), makeConversation(5)] })))
+    assert.deepEqual(headings(), ['Since your last visit 1', 'Following 1'])
+    assert.match(dialog().textContent!, /Quote.*Visible run/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: true }), makeConversation(5)] })))
+    assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
+    assert.deepEqual(headings(), ['Completed 1', 'Following 1'])
+  })
+})
+
+test('a blocker keeps its own work title when the same worker has a newer review, even after marking read', async () => {
+  const blocked = { ...quote, phase: 'uncertain', ask: undefined }
+  const review = { ...bill, targetConversationId: 2, phase: 'review', ask: undefined }
+  const store = setup([blocked, review])
+  store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1), makeConversation(2)],
+    pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 2: 'open' }, attentionScopes: { 2: [null] }, work: [blocked, review] } } }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const rows = () => Array.from(dialog().querySelectorAll('section'), el => el.textContent)
+    assert.equal(rows().length, 2)
+    assert.match(rows()[0]!, /Awaiting review 1.*Refund/)
+    assert.match(rows()[1]!, /Needs attention 1.*Quote.*Needs verification/)
+    await actClick(buttonByText(dialog(), 'Mark as read'))
+    assert.equal(changes(host).title, 'Global changes · 0 pending, 1 change in total')
+  })
+})
+
+test('work waiting for an external event never claims an unrelated active child or quiet blocker text', async () => {
+  const waiting = { ...quote, ask: undefined }
+  const store = setup([waiting])
+  store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1), makeConversation(2),
+    makeConversation(3, { parentConversationId: 2, status: 'working', doing: 'Other execution' })] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    const row = () => buttonByText(dialog(), /Quote/).textContent!
+    assert.match(row(), /Waiting/)
+    assert.doesNotMatch(row(), /Other execution/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { quiet: true, status: 'blocked', doing: 'Private wake' })] })))
+    assert.match(dialog().textContent!, /Needs attention/)
+    assert.doesNotMatch(dialog().textContent!, /Private wake/)
+  })
+})
+
+test('marking one review read never acknowledges a different provider with the same work ID and timestamp', async () => {
+  const review = { ...quote, phase: 'review', ask: undefined }
+  const store = setup([review])
+  store.updateLive(s => ({ ...s, pendingAsks: [], plugins: [...s.plugins, makePlugin({ id: 'other' })],
+    uiContributions: [...s.uiContributions, { pluginId: 'other', surface: 'plugin.slot', spec: { id: 'state', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'work.tsx', export: 'Status' } } }],
+    pluginDocs: { ...s.pluginDocs, 'other/live': { byConversation: {}, work: [{ ...review, ownerConversationId: 6, targetConversationId: 5 }] } },
+  }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host, rerender }) => {
+    await actClick(changes(host))
+    await actClick(buttonByText(dialog(), 'Mark as read'))
+    assert.equal(changes(host).title, 'Related changes · 0 pending, 0 changes in total')
+    await rerender(<ChangesButton conversationId={6} />)
+    assert.equal(changes(host).title, 'Related changes · 0 pending, 1 change in total')
+  })
+})

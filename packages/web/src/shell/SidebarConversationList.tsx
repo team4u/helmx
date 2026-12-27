@@ -60,7 +60,7 @@ import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/Conve
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { executeSingleArchiveWithUndo } from './archive-ops.js'
 import { useSidebarWindow } from './use-sidebar-window.js'
-import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+import { isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
 import { conversationRootFilter, type ConversationDirectory } from '../overview/conversation-groups.js'
@@ -361,12 +361,13 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
 })
 
 const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
-  card, tracking, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
+  card, tracking, workLabel, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
   expanded, ctx, profileAmbiguous = false,
   renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
   tracking?: 'open' | 'resolved'
+  workLabel?: string
   visibleDescendants: ReadonlyArray<OverviewDescendant>
   descendantNavigation?: Parameters<typeof getConversationPresence>[0]
   viewedConversationIds: ReadonlySet<number>
@@ -493,7 +494,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   let statusSummaryText = ''
   if (card.bucket === 'needs_attention') {
     if (!card.hasWaiting && !card.hasError) {
-      statusSummaryText = t('status.needsAttention')
+      statusSummaryText = workLabel ?? t('status.needsAttention')
       leadingParts.push(<span key="attention" className="sidebar-overview-meta-warn">{statusSummaryText}</span>)
     }
     if (card.hasWaiting) {
@@ -506,13 +507,14 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       leadingParts.push(<span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>{errLabel}</span>)
     }
   } else if (card.bucket === 'running') {
-    statusSummaryText = card.root.status === 'working' ? t('status.running') : (card.summaryText || t('status.running'))
+    statusSummaryText = isVisibleRun(card.root) ? t('status.running') : (card.summaryText || t('status.running'))
     // The sidebar stays quiet: the status light, elapsed time and attention facts are stable; live activity reads in the tray, overview and conversation.
-    if (card.root.status !== 'working' && card.summaryText && (card.backgroundActive || visibleDescendants.length === 0)) {
+    if (!isVisibleRun(card.root) && card.summaryText && (card.backgroundActive || visibleDescendants.length === 0)) {
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={card.summaryText}>{card.summaryText}</span>)
     }
   } else {
-    statusSummaryText = card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('status.idle')
+    if (workLabel) leadingParts.push(<span key="work">{workLabel}</span>)
+    statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('status.idle'))
   }
 
   const showDescendantToggle = card.directDescendants.length > 0
@@ -682,7 +684,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const rovingContainerRef = useRef<HTMLDivElement | null>(null)
   const { filterOpen, setFilterOpen, searchInputRef, filterToggleRef, focusToggle, toggleFilters } = useSidebarFilterPanel(scopeKey)
   const { search, profileId, setSearch, setProfileId, clearFilters } = useConversationFilters(scopeKey, store.primaryTarget)
-  const { tracking, attention } = useConversationTracking(directories, scope)
+  const { tracking, attention, workLabels } = useConversationTracking(directories, scope)
   const { expandedCardIds, toggleCardExpanded } = useExpandedCards('sidebar-expanded-trees', scopeKey)
 
   // Keep the edit across virtual row remounts without re-rendering the working set on every keystroke.
@@ -971,6 +973,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         key={card.root.id}
         card={card}
         tracking={tracking.get(card.root.id)}
+        workLabel={workLabels.get(card.root.id)}
         visibleDescendants={visibleDescendants}
         descendantNavigation={!listWindow.enabled && visibleDescendants.length > 0 ? store : undefined}
         viewedConversationIds={usesViewedIds ? effectiveViewedIds : EMPTY_VIEWED_IDS}

@@ -31,7 +31,7 @@ const input = (meta: typeof request & { scope?: { pluginId: string; id: string }
 function fixture(canCompare = false) {
   let revision = { generation: 'one', revision: 1, recent: [] as string[] }
   const directory = { byConversation: {} as Record<string, string>, groups: [] as { id: string }[] }
-  const state = { task: dispatch as typeof dispatch & { sourceEntryId?: number; scope?: { pluginId: string; id: string } }, delay: undefined as Promise<void> | undefined }
+  const state = { task: dispatch as typeof dispatch & { phase?: string; sourceEntryId?: number; scope?: { pluginId: string; id: string } }, delay: undefined as Promise<void> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN',
     conversations: [makeConversation(1, { title: 'Planning' }), makeConversation(2, { title: 'Release targets' }), makeConversation(3, { title: 'Review' })],
     onAction: async (_, action, input) => {
@@ -78,6 +78,10 @@ test('dispatch details separate verified progress and delivery from the initial 
     await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, title: 'Tablet', doing: 'Running device tests' }))
     assert.match(container.textContent!, /Tablet.*Check release/)
     assert.match(container.textContent!, /进行中.*Running device tests/)
+    h.state.task = { ...dispatch, scope, phase: 'waiting' }
+    await h.revise()
+    assert.match(container.textContent!, /等待中/)
+    assert.doesNotMatch(container.textContent!, /进行中|Running device tests/)
     assert.doesNotMatch(container.textContent!, /查看原文/)
     await actClick(buttonByText(container, '打开会话 #2'))
     h.state.task = { ...dispatch, scope, turnEnded: true }

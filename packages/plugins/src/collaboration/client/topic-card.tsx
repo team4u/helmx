@@ -44,7 +44,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const action = attention?.action
   const worker = incoming ? conversation : live && attention !== null ? peer : undefined
   const progressStatus = task ? requestStatus(task, worker, t) : conversationStatus(peer, t)
-  const status = work ? phaseStatus(work.phase, t) : progressStatus
+  const status = !work || (task && work.phase === 'active' && !work.runIds?.length) ? progressStatus : phaseStatus(work, t)
   const name = work?.title || peer.title || `#${peer.id}`
   const delegated = task && !['preparing', 'sending', 'failed'].includes(task.status)
   const local = work?.local || task?.local
@@ -141,7 +141,7 @@ function BranchPreview({ revise, ready, work, workReady, refreshWork, conversati
   const conclusion = topic?.conclusion
   const file = conclusion?.artifact
   const { id, entryId, view } = preview
-  const status = work ? phaseStatus(work.phase, t) : task ? requestStatus(task, undefined, t) : conversationStatus(current, t)
+  const status = work ? phaseStatus(work, t) : task ? requestStatus(task, undefined, t) : conversationStatus(current, t)
   const item = work ?? task
   const pending = id === peer.id && (!item || id === target) ? attention : undefined
   const label = id === source ? t('Open source', '打开原会话') : t('Open conversation', '打开会话')
