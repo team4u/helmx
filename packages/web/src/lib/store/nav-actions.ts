@@ -2,6 +2,7 @@
  * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  */
+import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
 import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
@@ -449,7 +450,7 @@ export function createStoreNavActions(
       if (!cur) return
       const detail = store.getLiveState().conversationDetails[cur.conversationId]
       if (!detail) return
-      const matched = detail.entries.some((e) => e.id === cur.entryId)
+      const matched = hasDialogueEntry(detail.entries, cur.entryId)
       if (matched) {
         store.requests.delay(() => navActions.cancelHighlightedEntry(cur), 5000)
       } else if (entryLookup !== cur) {

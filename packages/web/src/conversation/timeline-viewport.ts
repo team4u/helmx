@@ -12,6 +12,7 @@ interface ViewportEvents {
   bottom: (indicator: typeof CAUGHT_UP) => void
   width: (width: number) => void
   interrupt: () => void
+  nearStart: () => void
 }
 
 /** A single conversation owns its scroll intent and a single frame for writes and measurements. */
@@ -46,7 +47,13 @@ export class TimelineViewport {
     el.toggleAttribute('data-following-bottom', this.following)
     if (this.ready && keepsReadingPosition(this.mode)) el.scrollTop = this.position.top
     events.bottom(this.indicator)
-    const scroll = () => this.sync(true)
+    const scroll = () => {
+      const upward = el.scrollTop < (this.lastScroll ?? this.position).top
+      this.sync(true)
+      if (upward && this.mode === 'reading' && el.scrollTop < el.clientHeight / 3 && !el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) {
+        events.nearStart()
+      }
+    }
     const interrupt = (event: Event) => {
       let upward = event.type === 'wheel' && (event as WheelEvent).deltaY < 0
       if (event.type === 'keydown') {
@@ -57,6 +64,7 @@ export class TimelineViewport {
       }
       events.interrupt()
       this.transition(upward ? 'read' : 'input')
+      if (upward && el.scrollTop <= 0 && el.clientHeight > 0 && !(event.target instanceof Element && event.target.closest('.msg-ai-process-body'))) events.nearStart()
     }
     const inputs = ['wheel', 'keydown', 'pointerdown', 'touchstart', 'touchmove']
     for (const type of inputs) el.addEventListener(type, interrupt, { passive: true })
@@ -135,7 +143,7 @@ export class TimelineViewport {
     // Layout can observe a new top before the browser dispatches the corresponding scroll event.
     if (scrolled || this.following || !this.lastScroll) this.lastScroll = position
     this.position = position
-    const indicator = bottomIndicator(this.indicator, this.mode, position.max - position.top, added)
+    const indicator = bottomIndicator(this.indicator, this.mode, position.max - position.top, added, !!this.locked)
     if (indicator !== this.indicator) {
       this.indicator = indicator
       this.events.bottom(indicator)
@@ -210,6 +218,10 @@ export class TimelineViewport {
   trackOutline(publish?: (anchor: OutlineAnchor | undefined) => void) {
     this.publish = publish
     this.publishOutline(true)
+  }
+
+  currentEntry() {
+    return this.following ? undefined : (this.locked ?? readingAnchor(this.el, this.inner))?.entryId
   }
 
   private publishOutline(force = false) {

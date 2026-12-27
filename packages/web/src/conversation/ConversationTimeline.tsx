@@ -94,7 +94,9 @@ export function ConversationTimeline({
   useIsomorphicLayoutEffect(() => { toolCallsStore.update(toolCalls) }, [toolCallsStore, toolCalls])
 
   const detailsReady = conversationDetail !== undefined
+  const showTopLoadOlder = Boolean(conversationDetail?.nextCursor) && !isForkFolded
   const scroll = useTimelineScroll({
+    hasOlder: showTopLoadOlder, historyError,
     conversation, detailEntries, view, live, detailsReady, latestResetEntryId: conversationDetail?.latestResetEntryId,
     highlightedEntry, outlineScrollRequest, outlineOpen, onActiveOutlineChange, readingActive, sendingPending,
   })
@@ -145,7 +147,6 @@ export function ConversationTimeline({
   const loading = !detailsReady
   const restoring = scroll.restoringEntryId !== undefined && detailsReady
   const hasOlderCursor = Boolean(conversationDetail?.nextCursor)
-  const showTopLoadOlder = hasOlderCursor && !isForkFolded
   const showEmptyState = !loading && !sendingPending && !isWorking && items.length === 0
   const visibleStarters = useMemo(() => selectEmptyPinnedStarters(starters), [starters])
   const startersVisible = visibleStarters.length > 0 && onRequestStarter !== undefined && showEmptyState && conversationDetail?.nextCursor === undefined && conversation.status !== 'blocked' && (live?.queuedInputs?.length ?? 0) === 0
@@ -197,6 +198,7 @@ export function ConversationTimeline({
         {modelBoundary ? <AssistantModelBoundary model={modelBoundary.model} label={modelBoundary.label} /> : null}
         <AssistantTurnView
           turn={item} presentation={view.presentationFor(item)}
+          processEntryId={highlighted ? scroll.processEntryId : undefined}
           activeFailure={activeFailureSegment && item === view.failureTurn ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
@@ -259,6 +261,10 @@ export function ConversationTimeline({
         entryId={selection.data?.entryId} isSplit={selection.data?.isSplit ?? false}
         anchorRect={selection.anchorRect} placement={selection.placement} clear={selection.clear} />}
       {restoring ? <LoadingState label={t('conv.timeline.loadingHistory')} iconSize={14} className="timeline-loading-state timeline-restore-indicator" /> : null}
+      {!restoring && scroll.hasPrevious && (
+        <Button variant="secondary" size="sm" icon="arrow-up" className="timeline-previous-turn"
+          pending={scroll.seeking} onClick={scroll.previousTurn}>{t('conv.timeline.previousTurn')}</Button>
+      )}
       {!restoring && scroll.showScrollBottom ? (
         <button
           type="button"

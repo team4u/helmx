@@ -225,7 +225,7 @@ describe('unread-visibility', () => {
     } finally { artGate.resolve() }
   })
 
-  test('narrow viewport turns=5 vs desktop turns=10; giant turn bounded fallback, direct search jumps, and error preservation', async (t) => {
+  test('narrow viewport turns=5 vs desktop turns=10; one dialogue page per read, direct search jumps, and error preservation', async (t) => {
     const happyDom = (window as unknown as { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }).happyDOM
     const [origW, origH] = [window.innerWidth, window.innerHeight]
     const setW = (width: number) => happyDom?.setViewport?.({ width, height: origH || 768 })
@@ -262,14 +262,12 @@ describe('unread-visibility', () => {
     setW(1024)
     const cursors: Record<number, Array<string | null>> = { 1: [], 2: [], 3: [], 4: [], 5: [] }
     const seeks: Array<[number, string]> = []
-    const tc = (id: number) => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'thinking...' }, { type: 'toolCall', id: `c-${id}`, name: 'bash', arguments: {} }] }] })
-    const tr = (id: number) => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c-${id}`, content: [{ type: 'text', text: 'ok' }] }] })
+    const process = { id: 2, kind: 'helmx.process', data: { throughEntryId: 30001, toolCount: 15000, thinkingCount: 0 } }
     const pages: Record<number, Record<string, { entries?: unknown[]; nextCursor?: string | null; status?: number; err?: string; lastEntryId: number }>> = {
-      1: { init: { entries: [makeAssistantEntry('final', { id: 5 })], nextCursor: 'c1', lastEntryId: 5 }, c1: { entries: [tc(3), tr(4)], nextCursor: 'c2', lastEntryId: 5 }, c2: { entries: [makeUserEntry('origin', { id: 1 }), tc(2)], nextCursor: null, lastEntryId: 5 } },
-      2: { init: { entries: [makeAssistantEntry('tail', { id: 10 })], nextCursor: 'c1', lastEntryId: 10 }, c1: { entries: [tc(8), tr(9)], nextCursor: 'c2', lastEntryId: 10 }, c2: { entries: [tc(6), tr(7)], nextCursor: 'c3', lastEntryId: 10 }, c3: { entries: [makeUserEntry('target', { id: 5 })], nextCursor: null, lastEntryId: 10 } },
-      3: { init: { entries: [makeAssistantEntry('tail-3', { id: 20 })], nextCursor: 'p1', lastEntryId: 20 }, p1: { entries: [tr(19)], nextCursor: 'p2', lastEntryId: 20 }, p2: { status: 500, err: 'page2 boom', lastEntryId: 20 } },
-      4: { init: { entries: [makeAssistantEntry('final-4', { id: 5 })], nextCursor: 'c1', lastEntryId: 5 }, c1: { entries: [tc(3), tr(4)], nextCursor: 'c2', lastEntryId: 5 }, c2: { entries: [tc(1), tr(2)], nextCursor: 'c3', lastEntryId: 5 } },
-      5: { init: { entries: [makeAssistantEntry('tail-5', { id: 20 })], nextCursor: 'p1', lastEntryId: 20 }, p1: { entries: [tr(19)], nextCursor: 'p2', lastEntryId: 20 }, p2: { status: 500, err: 'conv5 page2 boom', lastEntryId: 20 } },
+      1: { init: { entries: [makeUserEntry('latest', { id: 30003 })], nextCursor: 'c1', lastEntryId: 30003 }, c1: { entries: [makeUserEntry('origin', { id: 1 }), process, makeAssistantEntry('final', { id: 30002 })], nextCursor: null, lastEntryId: 30003 } },
+      2: { init: { entries: [makeAssistantEntry('tail', { id: 10 })], nextCursor: 'c1', lastEntryId: 10 } },
+      3: { init: { entries: [makeAssistantEntry('tail-3', { id: 20 })], nextCursor: 'p1', lastEntryId: 20 }, p1: { status: 500, err: 'boom', lastEntryId: 20 } },
+      5: { init: { entries: [makeAssistantEntry('tail-5', { id: 20 })], nextCursor: 'p1', lastEntryId: 20 } },
     }
     await withHarness({
       hash: '#/c/1',
@@ -281,7 +279,7 @@ describe('unread-visibility', () => {
         const anchor = qParam(path, 'aroundEntryId')
         if (anchor !== null) {
           seeks.push([id, anchor])
-          if (id === 2) return detailJson(id, [makeUserEntry('target', { id: 5 }), tc(6)], null, { lastEntryId: 10 })
+          if (id === 2) return detailJson(id, [makeUserEntry('target', { id: 5 })], null, { lastEntryId: 10 })
           return jsonOk({ error: { message: 'history lookup failed' } }, 500)
         }
         const cursor = qParam(path, 'cursor'); cursors[id]?.push(cursor)
@@ -289,19 +287,14 @@ describe('unread-visibility', () => {
         return !spec ? undefined : spec.status ? jsonOk({ error: { message: spec.err } }, spec.status) : detailJson(id, spec.entries ?? [], spec.nextCursor ?? null, { lastEntryId: spec.lastEntryId })
       },
     }, { hidden: false, focused: true }, async (h) => {
-      h.pushSnapshot([1, 2, 3, 4, 5].map((id) => makeConv(id, { lastEntryId: pages[id]!.init!.lastEntryId })))
+      h.pushSnapshot([1, 2, 3, 5].map((id) => makeConv(id, { lastEntryId: pages[id]!.init!.lastEntryId })))
       const infoFor = (cid: number) => h.store().notices.filter((n) => n.level === 'info' && n.target?.kind === 'conversation' && n.target.conversationId === cid).length
 
       await h.waitFor((st) => st.sseConnected && st.conversationDetails[1] !== undefined)
       await act(async () => { await h.store().loadEarlierEntries(1) })
-      assert.deepEqual(cursors[1], [null, 'c1', 'c2'])
-      assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), [1, 2, 3, 4, 5])
-      assert.equal(h.store().notices.filter((n) => n.level === 'info').length, 0)
-
-      await h.open(4); await h.waitFor((st) => st.conversationDetails[4] !== undefined)
-      await act(async () => { await h.store().loadEarlierEntries(4) })
-      assert.deepEqual(cursors[4], [null, 'c1', 'c2'])
-      assert.ok(h.store().conversationDetails[4]?.nextCursor === 'c3' && infoFor(4) === 1)
+      assert.deepEqual(cursors[1], [null, 'c1'])
+      assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), [1, 2, 30002, 30003])
+      assert.equal(infoFor(1), 0)
 
       await h.open(2, { highlightEntryId: 5 })
       await h.waitFor((st) => st.conversationDetails[2]?.entries.some((e) => e.id === 5) === true)
@@ -309,9 +302,9 @@ describe('unread-visibility', () => {
 
       await h.open(3); await h.waitFor((st) => st.conversationDetails[3] !== undefined)
       await act(async () => { await h.store().loadEarlierEntries(3) })
-      assert.deepEqual(cursors[3], [null, 'p1', 'p2'])
-      assert.deepEqual(h.store().conversationDetails[3]?.entries.map((e) => e.id), [19, 20])
-      assert.ok(h.store().conversationDetails[3]?.nextCursor === 'p2' && h.store().loadErrors['history:3'] !== undefined)
+      assert.deepEqual(cursors[3], [null, 'p1'])
+      assert.deepEqual(h.store().conversationDetails[3]?.entries.map((e) => e.id), [20])
+      assert.ok(h.store().conversationDetails[3]?.nextCursor === 'p1' && h.store().loadErrors['history:3'] !== undefined)
 
       await h.open(5, { highlightEntryId: 999 })
       await h.waitFor((st) => seeks.some(([id]) => id === 5) && st.highlightedEntry === null)

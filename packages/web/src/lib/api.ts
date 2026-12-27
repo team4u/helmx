@@ -6,6 +6,7 @@ import {
   type ArtifactMetadata,
   type AuthStatus,
   type ConversationDetail,
+  type ConversationDetailOptions,
   type ConversationEntry,
   type ConversationInit,
   type ConversationPatch,
@@ -128,10 +129,8 @@ function decodeOptionalHeaderPath(value: string | null): string | undefined {
 }
 
 export const conversationsApi = {
-  async getDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string; aroundEntryId?: number; signal?: AbortSignal }): Promise<ConversationDetail> {
-    const detail = await coreRpc.call('conversations.get', {
-      conversationId: id, ...omitUndefined({ limit: opts?.limit, turns: opts?.turns, cursor: opts?.cursor || undefined, aroundEntryId: opts?.aroundEntryId }), view: 'full',
-    }, sigOpt(opts?.signal))
+  async getDetail(id: number, { signal, view = 'dialogue', ...query }: ConversationDetailOptions & { signal?: AbortSignal } = {}): Promise<ConversationDetail> {
+    const detail = await coreRpc.call('conversations.get', { conversationId: id, ...omitUndefined(query), view }, sigOpt(signal))
     if (!('entries' in detail)) throw new CoreRpcError('invalid_response', 'Expected a conversation timeline', 502)
     return detail
   },

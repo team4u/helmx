@@ -129,6 +129,7 @@ export class HelmxExternalStore {
   private readonly briefNoticeDurationMs: number
   private readonly cache: StoreCacheRetentionController
   private readonly workspaceTabs: StoreWorkspaceTabsController
+  private readonly timelineReaders = new Map<() => boolean, number>()
   private readonly detailListenerCounts = new Map<number, number>()
   private readonly artifactListenerCounts = new Map<number, number>()
   private readonly noticeTimers = new Map<string, NoticeTimerEntry>()
@@ -265,11 +266,21 @@ export class HelmxExternalStore {
     this.askDrafts.clear()
     this.workspaceTabs.dispose()
     this.cache.dispose()
+    this.timelineReaders.clear()
     this.cancelInFlightAuthCheck()
     this.navActions.clearEscTimer()
     this.clearAllNoticeTimers()
     this.requests.dispose()
     this.uiState.dispose()
+  }
+
+  watchTimeline(id: number, reading: () => boolean) {
+    this.timelineReaders.set(reading, id)
+    return () => { this.timelineReaders.delete(reading) }
+  }
+  isReadingTimeline(id: number) {
+    for (const [reading, conversationId] of this.timelineReaders) if (id === conversationId && reading()) return true
+    return false
   }
 
   attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void { this.cache.attachWindowStage(token, kind) }

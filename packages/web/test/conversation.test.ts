@@ -357,7 +357,7 @@ test('filterRewoundEntries、buildTimelineItems rewind 过滤与 lastEditableHum
   assert.equal(lastEditableHumanInput([]), undefined)
 })
 
-test('timeline reads explicitly request full view and numeric entry backfill', async (t) => {
+test('timeline reads request dialogue view and numeric entry backfill', async (t) => {
   const entry = { id: 42, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'reply' }] }
   let path: string | undefined
   t.onTestFinished(stubFetch(async (input) => {
@@ -365,7 +365,7 @@ test('timeline reads explicitly request full view and numeric entry backfill', a
     return jsonOk(path.includes('/entries/') ? entry : { ...makeConversation(7), entries: [entry] })
   }))
   assert.deepEqual((await conversationsApi.getDetail(7, { turns: 5, cursor: 'older' })).entries, [entry])
-  assert.equal(path, '/api/conversations/7?turns=5&cursor=older&view=full')
+  assert.equal(path, '/api/conversations/7?turns=5&cursor=older&view=dialogue')
   assert.deepEqual(await conversationsApi.getEntry(7, 42), entry)
   assert.equal(path, '/api/conversations/7/entries/42')
 })

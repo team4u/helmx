@@ -21,8 +21,9 @@ import {
 import {
   fitEntryWindow,
   fitLiveEntryWindow,
-  isTurnBoundaryKind,
+  entryEnd,
   PENDING_ENTRIES_LIMIT,
+  ENTRY_WINDOW_MAX_BYTES, estimateEntryBytes, sumEntryBytes,
   readEntryWindow,
   recordPageAnchor,
   resolveHeadCursor,
@@ -30,10 +31,12 @@ import {
   type EntryWindowAnchor,
   type EntryWindowState,
 } from '../conversation/entry-window-model.js'
+import { filterRewoundEntries } from '../conversation/timeline-entries.js'
+import { compactLiveProcess } from '../conversation/live-process-window.js'
 import { changeSummary, compareSummaries, conversationIndex } from './conversation-index.js'
 import { sameRecord } from './structural-equal.js'
 
-export { isPluginSummaryActive, isTurnBoundaryKind, type PluginActivityLike }
+export { isPluginSummaryActive, type PluginActivityLike }
 
 export interface LiveState {
   seq: number
@@ -248,16 +251,27 @@ const sortEntries = (entries: ReadonlyArray<ConversationEntry>): ConversationEnt
 export function mergeConversationDetail(state: LiveState, detail: ConversationDetail, opts: MergeConversationDetailOptions = {}): LiveState {
   const olderPage = opts.olderPage === true
   const current = state.conversationDetails[detail.id]
-  const pending = detail.newerCursor || opts.replaceWindow ? [] : state.pendingEntries[detail.id] ?? []
+  const pending = olderPage || detail.newerCursor ? [] : state.pendingEntries[detail.id] ?? []
   const pendingOverflow = state.pendingEntryOverflow.has(detail.id)
   const prevWindow = readEntryWindow(current)
   const detailIds = new Set(detail.entries.map((e) => e.id))
   const preserveWindow = !opts.replaceWindow && (olderPage || opts.newerPage === true
     || (current !== undefined && current.entries.some((e) => detailIds.has(e.id)) && detail.nextCursor !== undefined))
+  // HTTP is authoritative for every ID covered by a projection, including the steps
+  // omitted inside each process range. Only keep events received beyond its watermark.
+  const first = detail.entries[0]?.id
+  const last = detail.entries.at(-1)
+  const through = last ? entryEnd(last) : 0
   const pageEntries = new Map<number, ConversationEntry>()
-  for (const e of [...detail.entries, ...pending]) pageEntries.set(e.id, e)
-  const entries = new Map<number, ConversationEntry>()
-  for (const e of preserveWindow ? [...detail.entries, ...(current?.entries ?? []), ...pending] : pageEntries.values()) entries.set(e.id, e)
+  for (const e of detail.entries) pageEntries.set(e.id, e)
+  for (const e of pending) if (e.id > through) pageEntries.set(e.id, e)
+  const entries = new Map(pageEntries)
+  if (preserveWindow && current) {
+    for (const e of current.entries) {
+      if (first === undefined || entryEnd(e) < first || e.id > through ||
+          (olderPage && e.kind === 'pi.tool-result' && entries.get(e.id)?.kind === e.kind)) entries.set(e.id, e)
+    }
+  }
   const sorted = sortEntries([...entries.values()])
   let nextEntries = sorted
   if (current) {
@@ -272,7 +286,7 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   const anchors = pageAnchor !== undefined ? recordPageAnchor(preserveWindow ? prevWindow.anchors : [], pageAnchor) : preserveWindow ? prevWindow.anchors : []
   const fit = fitEntryWindow({
     entries: nextEntries, pageEntries: sortEntries([...pageEntries.values()]), anchors, pageAnchor, pageCursor: detail.nextCursor, olderPage,
-    newerTrimmed: preserveWindow && prevWindow.newerTrimmed, pendingOverflow: pendingOverflow && !opts.replaceWindow,
+    newerTrimmed: preserveWindow && prevWindow.newerTrimmed, pendingOverflow,
     headFallbackCursor: !olderPage && preserveWindow && current !== undefined ? current.nextCursor : detail.nextCursor,
   })
   nextEntries = fit.entries as ConversationEntry[]
@@ -312,8 +326,12 @@ function upsertEntryStable(entries: ConversationEntry[], entry: ConversationEntr
   return next
 }
 
-function withLiveWindow(detail: ConversationDetail, entries: ReadonlyArray<ConversationEntry>, prev: EntryWindowState): ConversationDetail {
+function withLiveWindow(detail: ConversationDetail, entries: readonly ConversationEntry[], prev: EntryWindowState, reading = false): ConversationDetail {
   const fit = fitLiveEntryWindow(entries, prev.anchors)
+  if (fit.overflow || (reading && fit.entries[0] !== entries[0])) {
+    // Freeze even if the rebase stalls. Only follow the live end when nobody is reading history.
+    return withEntryWindow(detail, { ...prev, newerTrimmed: true, overflow: !reading })
+  }
   const next: ConversationDetail = { ...detail, entries: fit.entries as ConversationEntry[], nextCursor: resolveHeadCursor(fit.anchors, fit.entries, detail.nextCursor) }
   return withEntryWindow(next, { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: prev.newerTrimmed, overflow: fit.overflow })
 }
@@ -324,26 +342,43 @@ function withLiveWindow(detail: ConversationDetail, entries: ReadonlyArray<Conve
  * a latest-page reload. Growth beyond the budget trims the head; an un-trimmable head flags
  * `overflow` so the store re-fetches the latest page.
  */
-export function applyConversationEntry(state: LiveState, conversationId: number, entry: ConversationEntry, opts?: { bufferIfMissing?: boolean }): LiveState {
+export function applyConversationEntry(state: LiveState, conversationId: number, entry: ConversationEntry, opts?: { bufferIfMissing?: boolean; reading?: boolean }): LiveState {
   const detail = state.conversationDetails[conversationId]
   if (detail) {
     const window = readEntryWindow(detail)
     const idx = detail.entries.findIndex((i) => i.id === entry.id)
     const known = idx >= 0
+    if (entry.kind === 'helmx.rewind') {
+      // A late HTTP page must never resurrect a rewritten range.
+      const kept = filterRewoundEntries([...detail.entries, entry])
+      const changed = withLiveWindow(detail, kept, window)
+      return { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: changed } }
+    }
     if (!known && window.newerTrimmed) {
-      return entry.kind !== 'pi.reset' ? state : { ...state, conversationDetails: {
+      if (entry.kind === 'pi.reset') return { ...state, conversationDetails: {
         ...state.conversationDetails, [conversationId]: { ...detail, latestResetEntryId: entry.id },
       } }
+      return opts?.bufferIfMissing ? bufferEntry(state, conversationId, entry) : state
     }
     if (known && detail.entries[idx] === entry) return state
-    const next = withLiveWindow(detail, known ? detail.entries.map((e, i) => (i === idx ? entry : e)) : [...detail.entries, entry], window)
+    const tail = detail.entries.at(-1)
+    if (known && detail.entries[idx]!.kind === 'helmx.process') return state
+    if (!known && tail && entry.id <= entryEnd(tail)) return state
+    const appended = known ? detail.entries.toSpliced(idx, 1, entry) : [...detail.entries, entry]
+    const entries = entry.kind === 'pi.tool-result' && !known ? compactLiveProcess(appended, state.uiContributions) : appended
+    const next = withLiveWindow(detail, entries, window, opts?.reading)
     return { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: next } }
   }
-  if (opts?.bufferIfMissing !== true) return state
+  return opts?.bufferIfMissing ? bufferEntry(state, conversationId, entry) : state
+}
+
+function bufferEntry(state: LiveState, conversationId: number, entry: ConversationEntry) {
   const existing = state.pendingEntries[conversationId]
-  if (existing !== undefined && existing.length >= PENDING_ENTRIES_LIMIT && !existing.some((e) => e.id === entry.id)) {
+  if (state.pendingEntryOverflow.has(conversationId)) return state
+  if ((existing && existing.length >= PENDING_ENTRIES_LIMIT && !existing.some(e => e.id === entry.id)) ||
+      sumEntryBytes(existing ?? []) + estimateEntryBytes(entry) > ENTRY_WINDOW_MAX_BYTES) {
     // Keep the buffer bounded while the detail request hangs; the merge then marks the live end as unloaded.
-    return state.pendingEntryOverflow.has(conversationId) ? state : { ...state, pendingEntryOverflow: new Set(state.pendingEntryOverflow).add(conversationId) }
+    return { ...state, pendingEntryOverflow: new Set(state.pendingEntryOverflow).add(conversationId) }
   }
   const pending = existing ? upsertEntryStable(existing, entry) : [entry]
   return pending === existing ? state : { ...state, pendingEntries: { ...state.pendingEntries, [conversationId]: pending } }
@@ -395,7 +430,7 @@ function indexLives(items: readonly ConversationLive[], error: string) {
 export const applyResumedConversationLives = (state: LiveState, conversationLives: Record<number, ConversationLive>): LiveState =>
   Object.keys(conversationLives).length === 0 && Object.keys(state.conversationLives).length === 0 ? state : { ...state, conversationLives }
 
-export interface ApplyEventOptions { readonly pendingDetailIds?: Pick<ReadonlySet<number>, 'has'> }
+export interface ApplyEventOptions { readonly pendingDetailIds?: Pick<ReadonlySet<number>, 'has'>; readonly reading?: boolean }
 
 export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?: ApplyEventOptions): LiveState {
   if (!Number.isSafeInteger(frame.seq) || !frame.event || typeof frame.event.type !== 'string') throw new Error('Invalid live event format')
@@ -433,7 +468,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
       }
       break
     case 'conversation.entry':
-      if ('entry' in event) return applyConversationEntry(next, event.conversationId, event.entry, { bufferIfMissing: opts?.pendingDetailIds?.has(event.conversationId) === true })
+      if ('entry' in event) return applyConversationEntry(next, event.conversationId, event.entry, { bufferIfMissing: opts?.pendingDetailIds?.has(event.conversationId) === true, reading: opts?.reading })
       break
     case 'ask.upsert':
       if ('ask' in event) next.pendingAsks = event.ask.status === 'pending' ? upsert(state.pendingAsks, event.ask) : state.pendingAsks.filter((a) => a.id !== event.ask.id)

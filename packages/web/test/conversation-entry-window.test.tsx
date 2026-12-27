@@ -16,7 +16,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ENTRY_WINDOW_MAX_ENTRIES, readEntryWindow, type EntryWindowState, type WindowedConversationDetail } from '../src/conversation/entry-window-model.js'
-import { applyConversationEntry, type LiveState } from '../src/lib/live-state.js'
+import { applyConversationEntry, emptyLiveState, mergeConversationDetail, type LiveState } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 
@@ -41,19 +41,73 @@ describe('conversation-entry-window', () => {
   let mounted: MountedDomRoot | undefined
   afterEach(() => { mounted?.unmount(); mounted = undefined; resetHappyDom() })
 
+  test('a long native run releases sealed steps before it settles and preserves decisions and the question', () => {
+    const q = makeUserEntry('keep this', { id: 1 })
+    let state = mergeConversationDetail(emptyLiveState(), { ...conv(), entries: [q] })
+    for (let i = 1; i <= 10_000; i++) {
+      const name = i === 101 ? 'ask_user' : 'read'
+      const id = `call${i}`
+      state = applyConversationEntry(state, 1, { id: 2 * i, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse',
+        content: [{ type: 'thinking', thinking: `thought ${i}` }, { type: 'toolCall', name, id, arguments: {} }] }] })
+      state = applyConversationEntry(state, 1, { id: 2 * i + 1, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: name, toolCallId: id, content: `result ${i}` }] })
+    }
+    const history = state.conversationDetails[1]!
+    assert.ok(history.entries.length < 85 && !readEntryWindow(history).overflow)
+    assert.ok(history.entries[0] === q && history.entries.some(entry => entry.id === 202))
+    const summaries = history.entries.filter(e => e.kind === 'helmx.process')
+    assert.equal(summaries.length, 2)
+    const count = summaries.reduce((n, e) => n + (e.data as { toolCount: number }).toolCount, 0)
+    assert.equal(count + history.entries.filter(e => e.kind === 'pi.tool-result').length, 10_000)
+    assert.equal(history.entries.at(-1)?.id, 20_001)
+  })
+
+  test('dialogue refresh replaces compacted ranges atomically without replaying individual SSE events', () => {
+    const entries = [makeUserEntry('start', { id: 1 }), { id: 2, kind: 'pi.assistant' }, { id: 6, kind: 'pi.tool-result' }, makeAssistantEntry('answer', { id: 9 })]
+    const detail = { ...conv(), entries, nextCursor: 'before' }
+    const history = mergeConversationDetail(emptyLiveState(), detail)
+    const range = { id: 2, kind: 'helmx.process', data: { throughEntryId: 6, toolCount: 1, thinkingCount: 0 } }
+    const fresh = mergeConversationDetail(history, { ...detail, entries: [entries[0]!, range, entries[3]!] })
+    assert.deepEqual(fresh.conversationDetails[1]!.entries.map(e => e.kind), ['helmx.input', 'helmx.process', 'pi.assistant'])
+    assert.ok(applyConversationEntry(fresh, 1, entries[2]!) === fresh)
+  })
+
+  test('turn limit protects the reading window and keeps forward paging available', () => {
+    const rows = turns(1, 30).map(e => ({ ...e, readingTurnId: e.id % 2 === 0 ? e.id - 1 : e.id }))
+    const start = mergeConversationDetail(emptyLiveState(), { ...conv(), entries: rows })
+    const next = applyConversationEntry(start, 1, { ...makeUserEntry('more', { id: 61 }), readingTurnId: 61 }, { reading: true })
+    assert.ok(next.conversationDetails[1]!.entries === start.conversationDetails[1]!.entries)
+    assert.ok(readEntryWindow(next.conversationDetails[1]).newerTrimmed)
+  })
+
   test('un-trimmable head overflows and the retention controller rebases onto the latest page', async () => {
     const half = ENTRY_WINDOW_MAX_ENTRIES / 2
     const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries: turns(1, half), nextCursor: 'c1' } } })
     await withFetchJson({
       [detailPath]: { ...conv(), entries: turns(ENTRY_WINDOW_MAX_ENTRIES - 18, 10), nextCursor: 'c9' },
     }, async ({ calls }) => {
-      // Growth behind a latest-page head cannot trim: the window keeps appending and flags overflow.
+      // A stalled reload must not leave the window growing indefinitely.
       act(() => appendLive(store, ENTRY_WINDOW_MAX_ENTRIES + 1))
-      assert.deepEqual([detailOf(store).entries.length, readEntryWindow(detailOf(store)).overflow], [ENTRY_WINDOW_MAX_ENTRIES + 1, true])
+      assert.deepEqual([detailOf(store).entries.length, readEntryWindow(detailOf(store)).overflow], [ENTRY_WINDOW_MAX_ENTRIES, true])
       await flushMacrotask(0)
       assert.deepEqual(calls.map(cursorOf), [null])
       assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).entries.length, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).overflow], [ENTRY_WINDOW_MAX_ENTRIES - 18, 20, 'c9', false])
       assert.equal(store.getLoadErrorsMap()['conversation:1'], undefined)
+    })
+  })
+
+  test('a stalled reload cannot grow the window or displace someone who started reading', async () => {
+    const entries = turns(1, ENTRY_WINDOW_MAX_ENTRIES / 2)
+    const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries } } })
+    const gate = deferred<Response>()
+    await withFetchStub(() => gate.promise, async () => {
+      appendLive(store, 2001)
+      const stop = store.watchTimeline(1, () => true)
+      for (let id = 2002; id <= 5000; id++) appendLive(store, id)
+      assert.ok(detailOf(store).entries === entries && readEntryWindow(detailOf(store)).newerTrimmed)
+      gate.resolve(jsonOk({ ...conv(), entries: turns(4981, 10), nextCursor: 'older' }))
+      await flushMacrotask(0)
+      assert.ok(detailOf(store).entries === entries)
+      stop()
     })
   })
 

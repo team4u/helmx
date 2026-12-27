@@ -9,36 +9,21 @@ import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import {
   applyConversationEntry,
+  clearPendingEntries,
   isPluginSummaryActive,
-  isTurnBoundaryKind,
   mergeConversationDetail,
   omitPluginDocLoadErrors,
   reconcilePluginsState,
   sortNodes,
 } from '../live-state.js'
 import { reconcilePluginClientCache } from '../plugin-client.js'
-import { isConversationTailTrimmed } from '../../conversation/entry-window-model.js'
+import { hasDialogueEntry, isConversationTailTrimmed, readEntryWindow } from '../../conversation/entry-window-model.js'
 import { isAbortError } from '../request-manager.js'
 import { reconcileSessionDocs } from '../session-docs.js'
 import { artifactWatermark, isConversationStatusActive } from '../sync-watermarks.js'
 import { defaultConversationDetailTurns } from '../types.js'
 import type { CatalogSlice } from './types.js'
 import { reconcileArtifactList } from './zustand-state.js'
-
-const NON_MEANINGFUL_KINDS: ReadonlySet<string> = new Set(['pi.tool-result', 'pi.system', 'helmx.rewind'])
-
-const hasTurnBoundaryEntry = (entries: ReadonlyArray<ConversationEntry>): boolean => entries.some((e) => isTurnBoundaryKind(e.kind))
-
-function hasAssistantTextBlock(entry: ConversationEntry): boolean {
-  if (!Array.isArray(entry.model)) return false
-  return entry.model.some((msg) => {
-    const content = msg && typeof msg === 'object' ? (msg as { content?: unknown }).content : undefined
-    return Array.isArray(content) && content.some((b) => b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string' && (b as { text: string }).text.trim() !== '')
-  })
-}
-
-const hasMeaningfulTimelineEntry = (entries: ReadonlyArray<ConversationEntry>): boolean =>
-  entries.some((e) => isTurnBoundaryKind(e.kind) || (e.kind === 'pi.assistant' ? hasAssistantTextBlock(e) : !NON_MEANINGFUL_KINDS.has(e.kind)))
 
 function catalogRead<T>(
   title: WebMessageKey,
@@ -144,13 +129,15 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
     opts?: { silent?: boolean; limit?: number; turns?: number; latest?: boolean },
   ): Promise<ConversationDetail | undefined> => {
     const key = `conversation:${id}`
+    if (opts?.latest) requests.abortRequestKey(`history:${id}`)
     const existing = requests.inFlight(key)
     const cached = store.getLiveState().conversationDetails[id]
     if (existing) {
       if (!isConversationTailTrimmed(cached) || opts?.latest !== true) return existing as Promise<ConversationDetail | undefined>
       requests.abortRequestKey(key)
     }
-    if (cached && (!force || (isConversationTailTrimmed(cached) && opts?.latest !== true))) return cached
+    const rebase = readEntryWindow(cached).overflow && opts?.latest !== true
+    if (cached && (!force || (isConversationTailTrimmed(cached) && !rebase && opts?.latest !== true))) return cached
     const silent = opts?.silent === true
     const query = opts?.limit !== undefined ? { limit: opts.limit } : { turns: opts?.turns ?? defaultConversationDetailTurns() }
     return requests.runControlled({
@@ -163,8 +150,11 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
         release()
         store.runInBatch(() => {
           store.reportLoad(key)
-          store.updateLive((s) => opts?.latest !== true && isConversationTailTrimmed(s.conversationDetails[id])
-            ? s : mergeConversationDetail(s, detail, { replaceWindow: opts?.latest === true }))
+          store.updateLive(s => {
+            const window = readEntryWindow(s.conversationDetails[id])
+            if (opts?.latest !== true && window.newerTrimmed && (!window.overflow || store.isReadingTimeline(id))) return clearPendingEntries(s, id)
+            return mergeConversationDetail(s, detail, { replaceWindow: opts?.latest === true || window.overflow })
+          })
         })
         return detail
       },
@@ -184,7 +174,9 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
         // The initial SSE snapshot can replace the catalog while history is loading.
         if (epoch !== requests.sessionEpoch) continue
         if (opts?.savedAtEntryId !== undefined && (page.latestResetEntryId ?? 0) > opts.savedAtEntryId) return 'missing'
-        if (!page.entries.some((entry) => entry.id === entryId)) return 'missing'
+        if (!hasDialogueEntry(page.entries, entryId)) return 'missing'
+        requests.abortRequestKey(`history:${id}`)
+        requests.abortRequestKey(`conversation:${id}`)
         store.updateLive((s) => mergeConversationDetail(s, page, { replaceWindow: true }))
         return 'ready'
       } catch (error) {
@@ -197,61 +189,28 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
     return 'unavailable'
   }
 
-  const loadNewerEntries = async (id: number): Promise<void> => {
-    const detail = store.getLiveState().conversationDetails[id]
-    const tail = detail?.entries.at(-1)?.id
-    if (!detail || !tail || !isConversationTailTrimmed(detail)) return
-    const cursor = detail.newerCursor
+  const pageEntries = async (id: number, older: boolean): Promise<void> => {
+    const detail = store.getConversationDetail(id)
+    if (!detail || (older ? !detail.nextCursor : !isConversationTailTrimmed(detail))) return
+    const cursor = older ? detail.nextCursor : detail.newerCursor
+    const tail = detail.entries.at(-1)?.id
+    const key = `history:${id}`
     await requests.runControlled<void>({
-      key: `history:${id}`,
-      onStart: () => store.reportLoad(`history:${id}`),
-      onError: (error) => store.reportLoad(`history:${id}`, error),
+      key,
+      onStart: () => store.reportLoad(key),
+      onError: (error) => store.reportLoad(key, error),
       exec: async ({ signal, isStale }) => {
-        const page = await conversationsApi.getDetail(id, { turns: defaultConversationDetailTurns(), ...(cursor ? { cursor } : { aroundEntryId: tail }), signal })
-        if (isStale() || store.getLiveState().conversationDetails[id]?.entries.at(-1)?.id !== tail) return
-        store.updateLive((s) => mergeConversationDetail(s, page, { newerPage: true }))
+        const edge = cursor ? { cursor } : { aroundEntryId: tail }
+        const page = await conversationsApi.getDetail(id, { turns: defaultConversationDetailTurns(), ...edge, signal })
+        const current = store.getConversationDetail(id)
+        if (isStale() || !current || (older ? current.nextCursor !== cursor : current.entries.at(-1)?.id !== tail)) return
+        store.updateLive(s => mergeConversationDetail(s, page, older ? { olderPage: true, cursor } : { newerPage: true }))
       },
     })
   }
 
-  const loadEarlierEntries = async (id: number, opts?: { quiet?: boolean }): Promise<void> => {
-    const detail = store.getLiveState().conversationDetails[id]
-    if (!detail?.nextCursor || requests.inFlight(`history:${id}`)) return
-    const key = `history:${id}`
-    const turns = defaultConversationDetailTurns()
-    const cursor = detail.nextCursor
-    await requests.runControlled<void>({
-      key,
-      onStart: () => store.reportLoad(key),
-      onError: (err) => store.reportLoad(key, err),
-      exec: async ({ signal, isStale, release }) => {
-        const page1 = await conversationsApi.getDetail(id, { turns, cursor, signal })
-        if (isStale() || store.getConversationDetail(id)?.nextCursor !== cursor) return undefined
-        let pages: ConversationDetail[] = [page1]
-        if (!hasTurnBoundaryEntry(page1.entries) && Boolean(page1.nextCursor)) {
-          try {
-            const page2 = await conversationsApi.getDetail(id, { turns, cursor: page1.nextCursor, signal })
-            if (isStale()) return undefined
-            pages = [page1, page2]
-          } catch (error) {
-            if (!isAbortError(error) && !isStale() && store.getConversationDetail(id)?.nextCursor === cursor) store.updateLive((s) => mergeConversationDetail(s, page1, { olderPage: true, cursor }))
-            throw error
-          }
-        }
-        if (store.getConversationDetail(id)?.nextCursor !== cursor) return undefined
-        release()
-        // Each page is merged with the cursor it was fetched with so head trims keep `nextCursor` exact.
-        store.updateLive((s) => pages.reduce((acc, p, i) => mergeConversationDetail(acc, p, { olderPage: true, cursor: i === 0 ? cursor : pages[i - 1]!.nextCursor }), s))
-        if (opts?.quiet !== true && Boolean(pages[pages.length - 1]!.nextCursor) && !hasMeaningfulTimelineEntry(pages.flatMap((p) => p.entries))) {
-          store.pushNotice({
-            type: 'notification', level: 'info', target: { kind: 'conversation', conversationId: id },
-            title: store.ttInternal('shell.history.earlierStepsLoadedTitle'), body: store.ttInternal('shell.history.earlierStepsLoadedBody'),
-          })
-        }
-        return undefined
-      },
-    })
-  }
+  const loadEarlierEntries = (id: number) => pageEntries(id, true)
+  const loadNewerEntries = (id: number) => pageEntries(id, false)
 
   const loadConversationArtifacts = async (id: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined> => {
     const key = `artifacts:${id}`

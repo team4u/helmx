@@ -37,10 +37,10 @@ export function nextScrollMode(mode: ScrollMode, event: ScrollEvent): ScrollMode
 
 // A zero count denotes a streaming update without a new message.
 export const CAUGHT_UP = { visible: false, unread: null as number | null }
-export function bottomIndicator(previous: typeof CAUGHT_UP, mode: ScrollMode, distance: number, added?: number) {
+export function bottomIndicator(previous: typeof CAUGHT_UP, mode: ScrollMode, distance: number, added?: number, locating = false) {
   if (followsBottom(mode) || distance <= AT_BOTTOM) return CAUGHT_UP
   const unread = added === undefined ? previous.unread : (previous.unread ?? 0) + added
-  const visible = distance > SHOW_BACK_TO_BOTTOM || unread !== null
+  const visible = locating || distance > SHOW_BACK_TO_BOTTOM || unread !== null
   return previous.visible === visible && previous.unread === unread ? previous : { visible, unread }
 }
 

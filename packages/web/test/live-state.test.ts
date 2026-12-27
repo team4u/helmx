@@ -318,11 +318,11 @@ test('会话条目窗口：实时增长按回合裁头且游标精确、不可�
     applyEventFrame(st, { seq: st.seq + 1, event: { type: 'conversation.entry', conversationId: 1, entry: { id: id, kind: 'pi.assistant' } } })
   const detail = (st: ReturnType<typeof emptyLiveState>) => st.conversationDetails[1]!
 
-  // Latest-page head cannot be trimmed: growth keeps appending behind `overflow` until a latest-page merge rebases.
+  // Latest-page head cannot be trimmed: freeze at the budget until a latest-page merge rebases.
   let st = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: turns(1, 10), nextCursor: 'c1' })
   assert.deepEqual([detail(st).entries.length, win(st).anchors, detail(st).nextCursor, win(st).bytes > 0], [20, [{ first: 1, before: undefined, after: 'c1' }], 'c1', true])
   for (let id = 21; id < 21 + ENTRY_WINDOW_MAX_ENTRIES; id += 1) st = live(st, id)
-  assert.deepEqual([detail(st).entries.length, detail(st).entries[0]!.id, win(st).overflow, detail(st).nextCursor], [20 + ENTRY_WINDOW_MAX_ENTRIES, 1, true, 'c1'])
+  assert.deepEqual([detail(st).entries.length, detail(st).entries[0]!.id, win(st).overflow, detail(st).nextCursor], [ENTRY_WINDOW_MAX_ENTRIES, 1, true, 'c1'])
   const latestPage = turns(21 + ENTRY_WINDOW_MAX_ENTRIES - 20, 10)
   st = mergeConversationDetail(st, { ...conv, entries: latestPage, nextCursor: 'c9' })
   assert.deepEqual([detail(st).entries, detail(st).nextCursor, win(st)], [latestPage, 'c9', { anchors: [{ first: latestPage[0]!.id, before: undefined, after: 'c9' }], bytes: win(st).bytes, newerTrimmed: false, overflow: false }])
@@ -359,7 +359,7 @@ test('会话条目窗口：实时增长按回合裁头且游标精确、不可�
   let big = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [huge(1), huge(2)] })
   assert.ok(win(big).overflow === false && win(big).bytes > ENTRY_WINDOW_MAX_BYTES)
   big = applyConversationEntry(big, 1, huge(3))
-  assert.deepEqual([win(big).overflow, detail(big).entries.length], [true, 3])
+  assert.deepEqual([win(big).overflow, detail(big).entries.length], [true, 2])
   const floor = mergeConversationDetail(big, { ...conv, entries: [huge(1), huge(2)], nextCursor: undefined })
   assert.deepEqual([detail(floor).entries.length, win(floor).overflow, win(floor).newerTrimmed], [2, false, false])
 

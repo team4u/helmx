@@ -32,6 +32,7 @@ import { ConversationTitleGroup } from './conversation-pane/ConversationTitleGro
 import { useConversationPaneActions, useConversationPaneOutline, useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { ConversationTimeline } from './ConversationTimeline.js'
 import { ConversationVisibilityContext } from './conversation-visibility-context.js'
+import { hasDialogueEntry } from './entry-window-model.js'
 import { useTimelineView } from './use-timeline-view.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import type { EditRequestTarget } from './timeline-input.js'
@@ -106,7 +107,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
       positioned.current = anchor
       outline.onSelectTarget({ entryId: String(initialEntryId) })
     }
-    if (externalStore.getConversationDetail(conversationId)?.entries.some(e => e.id === initialEntryId)) return move()
+    if (hasDialogueEntry(externalStore.getConversationDetail(conversationId)?.entries, initialEntryId)) return move()
     const controller = new AbortController()
     void loadConversationAroundEntry(conversationId, initialEntryId, { signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return

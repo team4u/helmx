@@ -271,8 +271,10 @@ function dispatchFrameSideEffects(
     const parsed = parseUiPreferencesOrNull(event.preferences)
     if (parsed !== null) store.applyServerUiPreferences(parsed)
   }
-  if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'pi.reset') {
+  if (event.type === 'conversation.entry' && 'entry' in event && (event.entry.kind === 'pi.reset' || event.entry.kind === 'helmx.rewind')) {
     const id = event.conversationId
+    store.requests.abortRequestKey(`conversation:${id}`)
+    store.requests.abortRequestKey(`history:${id}`)
     store.uiState.clear({ owner: 'host', key: 'reading-position', scopeKey: `conv:${id}` })
     if (unreadSync.visibleConversationIds().includes(id)) void store.actions.loadConversationDetail(id, true, { silent: true, latest: true })
   }
@@ -332,7 +334,8 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const before = changed && store.getConversationSummary(changed.id)
   const archivedSummary = changed && before && !isConversationArchived(before) && isConversationArchived(changed) ? changed : undefined
 
-  store.updateLive((s) => applyEventFrame(s, frame, { pendingDetailIds: store.requests.loadingDetailIds }))
+  const reading = event.type === 'conversation.entry' && 'entry' in event && store.isReadingTimeline(event.conversationId)
+  store.updateLive((s) => applyEventFrame(s, frame, { pendingDetailIds: store.requests.loadingDetailIds, reading }))
   const { seq: nextSeq, uiContributions } = store.getLiveState()
   if (store.sseCursor && nextSeq > store.sseCursor.seq) store.sseCursor = { bootId: store.sseCursor.bootId, seq: nextSeq }
   if (ctx.streamState.mode === 'resumed' && nextSeq >= ctx.streamState.resumedHeadSeq) {

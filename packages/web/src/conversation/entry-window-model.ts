@@ -10,7 +10,17 @@
  * trimmed (latest-page segment) flags `overflow`; the store then re-fetches the latest
  * page and the merge rebases the window onto it.
  */
-import type { ConversationDetail, ConversationEntry } from '@helmx/protocol/browser'
+import { defaultConversationDetailTurns } from '../lib/types.js'
+import { isJsonObject, type ConversationDetail, type ConversationEntry } from '@helmx/protocol/browser'
+
+export function entryEnd(entry: ConversationEntry): number {
+  if (entry.kind === 'helmx.process' && isJsonObject(entry.data) && typeof entry.data.throughEntryId === 'number') return entry.data.throughEntryId
+  return entry.id
+}
+
+export function hasDialogueEntry(entries: readonly ConversationEntry[] | undefined, id: number) {
+  return entries?.some(entry => entry.id === id || (entry.id < id && entryEnd(entry) >= id)) ?? false
+}
 
 export const ENTRY_WINDOW_MAX_ENTRIES = 1500
 export const ENTRY_WINDOW_MAX_BYTES = 8 * 1024 * 1024
@@ -55,9 +65,11 @@ export const withEntryWindow = <T extends ConversationDetail>(detail: T, window:
 /** The window ends before the live tail; newer entries are only reachable via "Jump to latest". */
 export const isConversationTailTrimmed = (detail: ConversationDetail | undefined): boolean => readEntryWindow(detail).newerTrimmed
 
-/** Entry kinds that start a new turn; head/tail trims snap to them so the window never splits a turn. */
-export const isTurnBoundaryKind = (kind: string): boolean =>
-  kind === 'helmx.input' || kind === 'pi.user' || kind === 'pi.reset' || kind === 'pi.compaction'
+function isBoundary(entries: readonly ConversationEntry[], index: number) {
+  const current = entries[index]!
+  if (current.readingTurnId !== undefined) return current.readingTurnId !== entries[index - 1]?.readingTurnId
+  return current.kind === 'helmx.input' || current.kind === 'pi.user' || current.kind === 'pi.reset'
+}
 
 const entryBytesCache = new WeakMap<object, number>()
 
@@ -76,8 +88,16 @@ export const sumEntryBytes = (entries: ReadonlyArray<ConversationEntry>): number
   return total
 }
 
-export const isEntryWindowOverBudget = (entryCount: number, bytes: number): boolean =>
-  entryCount > ENTRY_WINDOW_MAX_ENTRIES || bytes > ENTRY_WINDOW_MAX_BYTES
+// Allow three screens of conversation pages. The count and byte limits also cover
+// ungrouped live events and exceptionally large turns.
+function overBudget(entries: readonly ConversationEntry[], bytes: number) {
+  if (entries.length > ENTRY_WINDOW_MAX_ENTRIES || bytes > ENTRY_WINDOW_MAX_BYTES) return true
+  const limit = defaultConversationDetailTurns() * 3
+  if (entries.length <= limit) return false
+  let groups = 0
+  for (const entry of entries) if (entry.readingTurnId === entry.id && ++groups > limit) return true
+  return false
+}
 
 /** Anchor of the page segment containing `id` (the newest anchor whose `first` is not newer than `id`). */
 const anchorAt = (anchors: readonly EntryWindowAnchor[], id: number) => anchors.findLast(anchor => anchor.first <= id)
@@ -107,9 +127,14 @@ function planCut(entries: readonly ConversationEntry[], drop: 'head' | 'tail'): 
   const targetBytes = Math.floor(ENTRY_WINDOW_MAX_BYTES * ENTRY_WINDOW_TRIM_RATIO)
   let bytes = 0
   let kept = 0
+  const turns = defaultConversationDetailTurns() * 2
+  let count = 0
   while (kept < limit) {
     const index = drop === 'head' ? entries.length - 1 - kept : kept
-    bytes += estimateEntryBytes(entries[index]!)
+    const entry = entries[index]!
+    if (entry.readingTurnId !== undefined && (drop === 'head'
+      ? entry.readingTurnId !== entries[index + 1]?.readingTurnId : entry.readingTurnId === entry.id) && ++count > turns) break
+    bytes += estimateEntryBytes(entry)
     if (bytes > targetBytes) break
     kept++
   }
@@ -118,12 +143,12 @@ function planCut(entries: readonly ConversationEntry[], drop: 'head' | 'tail'): 
   const cut = drop === 'head' ? entries.length - kept : kept
   const direction = drop === 'head' ? 1 : -1
   let i = cut
-  while (i > 0 && i < entries.length && Math.abs(i - cut) < BOUNDARY_SCAN_LIMIT && !isTurnBoundaryKind(entries[i]!.kind)) {
+  while (i > 0 && i < entries.length && Math.abs(i - cut) < BOUNDARY_SCAN_LIMIT && !isBoundary(entries, i)) {
     i += direction
   }
   // At the live end keep at least one entry. History prefers the original cut to an empty page.
   if (drop === 'head') return Math.min(i, entries.length - 1)
-  return i > 0 && isTurnBoundaryKind(entries[i]!.kind) ? i : cut
+  return i > 0 && isBoundary(entries, i) ? i : cut
 }
 
 /**
@@ -160,11 +185,11 @@ export interface LiveWindowFit {
 /** Enforce the budget on a window whose tail is the live end. */
 export const fitLiveEntryWindow = (entries: ReadonlyArray<ConversationEntry>, anchors: ReadonlyArray<EntryWindowAnchor>): LiveWindowFit => {
   const bytes = sumEntryBytes(entries)
-  if (!isEntryWindowOverBudget(entries.length, bytes)) return { entries, anchors, bytes, overflow: false }
+  if (!overBudget(entries, bytes)) return { entries, anchors, bytes, overflow: false }
   const trimmed = trimHead(entries, anchors)
   if (trimmed === undefined) return { entries, anchors, bytes, overflow: true }
   const trimmedBytes = sumEntryBytes(trimmed.entries)
-  return { ...trimmed, bytes: trimmedBytes, overflow: isEntryWindowOverBudget(trimmed.entries.length, trimmedBytes) }
+  return { ...trimmed, bytes: trimmedBytes, overflow: overBudget(trimmed.entries, trimmedBytes) }
 }
 
 export interface FitEntryWindowInput {
@@ -200,7 +225,7 @@ export function fitEntryWindow(input: FitEntryWindowInput): FitEntryWindowResult
   if (input.olderPage) {
     // Drop the newest turns so deep paging keeps the head the user is reading.
     const total = sumEntryBytes(input.entries)
-    const cut = isEntryWindowOverBudget(input.entries.length, total) ? planCut(input.entries, 'tail') : undefined
+    const cut = overBudget(input.entries, total) ? planCut(input.entries, 'tail') : undefined
     const entries = cut === undefined ? input.entries : input.entries.slice(0, cut)
     const bytes = cut === undefined ? total : sumEntryBytes(entries)
     // A page without visible entries still advances past its (empty) range so the cursor never stalls.
