@@ -183,6 +183,7 @@
     "cron-parser": "^5.10.4",
     "css-tree": "^3.2.1",
     "diff": "8.0.4",
+    "mdast-util-from-markdown": "2.1.0",
     "parse5": "^8.1.1",
     "zod": "4.6.7"
   },

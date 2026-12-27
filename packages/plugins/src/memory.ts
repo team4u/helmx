@@ -29,7 +29,7 @@ export {
   type MemorySnapshot, type MemoryTopicDetail, type MemoryTopicSummary,
 } from './memory/store.js'
 export {
-  AUTO_TRIGGER_FAILURE_COOLDOWN_MS, boundHeadTailExcerpt, buildDreamCompactSystemPrompt, buildDreamSystemPrompt,
+  AUTO_TRIGGER_FAILURE_COOLDOWN_MS, boundHeadTailExcerpt, buildDreamRepairSystemPrompt, buildDreamSystemPrompt,
   candidatePayloadChars, createDreamEngine, dreamBudgetChars, dreamSafeTargetChars, parseDreamModelOutput,
   pruneCandidatesToCap, selectCandidatesForDream, selectTopicsForDreamPrompt, validateDreamModelOutput,
   nextDailyRunAt, looksLikeLowValueHumanInput, stripExcerptNoise, stripFencedCodeBlocks,

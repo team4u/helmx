@@ -374,7 +374,9 @@ export class MemoryStore {
       if (snapshotHashOf(current, existingTopics) !== expectedHash) return { applied: false }
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
 
+      // A redaction change while waiting for the lock invalidates the already checked draft.
       const redactedCore = this.redactBounded(key, patch.memory, 'replace', patch.memory)
+      if (redactedCore !== patch.memory) return { applied: false }
       const seenSlugs = new Set<string>()
       const resultingTopics = new Map(existingTopics.map(({ detail, raw }) => [detail.topic, raw]))
       const preparedUpserts: Array<{ path: string; content: string }> = []
@@ -398,6 +400,7 @@ export class MemoryStore {
           const redactedBody = this.redactBounded(key, op.content, 'replace', op.content, slug, MAX_TOPIC_CHARS)
           const redactedDesc = collapseTopicDescription(this.host.redact(op.description))
           const desc = redactedDesc ? boundTopicDescription(redactedDesc) : deriveTopicDescription(redactedBody)
+          if (redactedBody !== op.content || desc !== op.description) return { applied: false }
           const content = serializeTopicMarkdown(desc, redactedBody)
           resultingTopics.set(slug, content)
           track(`memory/${slug}.md`, previous, content)

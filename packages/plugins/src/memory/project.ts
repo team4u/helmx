@@ -60,23 +60,25 @@ export function referencesOtherProject(inputs: NonNullable<PluginActionContext['
   }))
 }
 
-// Explicitly universal wording can describe a Profile preference. Still check names and IDs
-// and any other project mentions in the same text.
-const UNIVERSAL = /(?:所有|全部|每个|每個|任何|各个|各個)\s*(?:项目|項目|专案|專案)|跨(?:项目|項目)通用|\b(?:all|every|any)\s+projects?\b/g
-const PROJECT_TERM = /项目|項目|专案|專案|\bprojects?\b/
+// A generic subject like “项目管理” or “Projects 插件” does not identify a destination.
+const PROJECT_POINTER = /(?:[这這那][个個]?|本|此|[该該]|[当當]前|另[一1]?[个個]|[我你][们們]?的|其他)[ \t]*(?:项目|項目|专案|專案)|\b(?:this|that|current|our|my|the|another)[ \t]+project\b(?![ \t]+management\b)/i
+const GENERIC_PROJECT = /(?:项目|項目|专案|專案)(?:管理|原则|原則)|\b(?:all|every|any|each) projects?\b|\bproject management\b/gi
+const NAMED_PROJECT = /(?:项目|項目|专案|專案|\b[Pp]roject\b)[ \t]*(?:[「“"『《]|[A-Z][\w-]*\b)|\b[A-Z][\w-]*[ \t]+[Pp]roject\b|\b[a-zA-Z][\w-]*[ \t]*(?:项目|項目|专案|專案)/
 // Standalone revisions with no subject lose their referent when a prior project turn is excluded.
 const CONTEXTUAL_EDIT = /^(?:那就?|还是|请)?(?:改成|改为|换成|改回|按刚才|把刚才|把上面|把之前|沿用上面)|^(?:please )?(?:change|switch|revert|update) (?:it|that|this|the above)\b/
-const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
 
 export function outsideScope(raw: string, projectId?: string, projects?: ProjectMemory, source: 'input' | 'memory' = 'memory'): boolean {
-  const text = normalize(raw)
-  if (!projectId && PROJECT_TERM.test(text.replace(UNIVERSAL, ''))) return true
+  const normalized = raw.normalize('NFKC')
+  if (!projectId) {
+    if (PROJECT_POINTER.test(normalized) || NAMED_PROJECT.test(normalized.replace(GENERIC_PROJECT, ' '))) return true
+  }
+  const text = normalized.toLowerCase()
   if (!projectId && source === 'input' && CONTEXTUAL_EDIT.test(text.trimStart())) return true
   return projects?.mentionsOtherProject(text, projectId) ?? false
 }
 
 function projectNamePattern(name: string) {
-  const literal = normalize(name.trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const literal = name.trim().normalize('NFKC').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // Match names embedded in Chinese prose without treating e.g. “AI” in “email” as a project.
   return new RegExp(`${/^[a-z0-9]/.test(literal) ? '(?<![a-z0-9])' : ''}${literal}${/[a-z0-9]$/.test(literal) ? '(?![a-z0-9])' : ''}`)
 }
@@ -93,12 +95,19 @@ export class ProjectMemory {
     ctx.onCapabilityChanged(PROJECT_CONTEXT_CAPABILITY_ID, () => { this.names = undefined })
   }
 
-  mentionsOtherProject(text: string, projectId?: string): boolean {
+  private get patterns() {
     const provider = this.provider
-    if (!provider) return false
+    if (!provider) return undefined
     // Only retain public identifiers. Listing the full project store on every turn would load all resources.
-    this.names ??= provider.list().map(({ id, name }) => ({ id, name: projectNamePattern(name) }))
-    return this.names.some(p => p.id !== projectId && (text.includes(p.id) || p.name.test(text)))
+    return this.names ??= provider.list().map(({ id, name }) => ({ id, name: projectNamePattern(name) }))
+  }
+
+  get scopeKey() {
+    return this.patterns?.map(p => `${p.id}:${p.name.source}`).sort().join('\n')
+  }
+
+  mentionsOtherProject(text: string, projectId?: string): boolean {
+    return this.patterns?.some(p => p.id !== projectId && (text.includes(p.id) || p.name.test(text))) ?? false
   }
 
   // Only before_turn sees the original text. Bind the veto to those input IDs so an edit

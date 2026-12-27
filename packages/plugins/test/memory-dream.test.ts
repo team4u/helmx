@@ -32,7 +32,7 @@ import {
   MAX_CANDIDATE_ASSISTANT_CHARS,
   MAX_CANDIDATE_HUMAN_CHARS,
   boundHeadTailExcerpt,
-  buildDreamCompactSystemPrompt,
+  buildDreamRepairSystemPrompt,
   buildDreamSystemPrompt,
   candidatePayloadChars,
   createDreamEngine,
@@ -321,7 +321,7 @@ test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over
       prompt.includes('read-only disambiguation context') && prompt.includes('Active hygiene & eviction') &&
       prompt.includes('preserve concrete specifics') && !prompt.includes('compaction summaries'),
   )
-  const compact = buildDreamCompactSystemPrompt(3_090)
+  const compact = buildDreamRepairSystemPrompt(3_090)
   assert.ok(compact.includes(`${safe3090} chars`) && compact.includes('3090 chars') && compact.includes('Index-only topics'))
 
   const expectInvalid = (raw: string, budget: number, opts?: Parameters<typeof validateDreamModelOutput>[2]) => {
@@ -867,7 +867,7 @@ test('dream 修复轮、多文件 CAS 冲突与锁内脱敏膨胀兜底', async 
       return JSON.stringify({ memory: `# Memory\n${'m'.repeat(4_214)}` })
     }
     assert.ok(
-      input.systemPrompt.includes('compacting an oversized memory consolidation draft') &&
+      input.systemPrompt.includes('repairing a rejected memory consolidation draft') &&
         input.systemPrompt.includes('Index-only topics') &&
         input.text.includes('Rejection diagnostic:') &&
         input.text.includes('Baseline rule') &&
@@ -1132,6 +1132,14 @@ test('自然语言的项目要求、名称、标题与助手复述隔离，保�
   const settle = (text: string, assistantText?: string) => h.host.runHook('turn_settled', makeSettled(personal, text, { assistantText }))
   await settle('这个项目要求每次发布都需要复核')
   await settle('For the Orion project always use French')
+  await settle('For Orion project always use French')
+  await settle('Helmx 项目每周发版')
+  await settle('Project Orion must use French')
+  await settle('Orion project requires sign-off')
+  await settle('项目「未登记」只允许周五上线')
+  await settle('我的项目仅周五发布')
+  await settle('本项目原则上仅周五发布')
+  await settle('另一个项目每周发布')
   await settle('请记住 north (api) 只在月末对账')
   await settle('以后星舟只在月末对账')
   await settle('请记下上面的要求', '星舟每两周发布一次')
@@ -1143,7 +1151,10 @@ test('自然语言的项目要求、名称、标题与助手复述隔离，保�
   await settle('灯塔只在月末对账')
   await settle('那改成每周对账')
   personal.title = '灯塔机密'
-  const preferences = ['所有项目都用中文回复我', '以后改用英语回复', '所有项目都用中文回复我']
+  const preferences = ['所有项目都用中文回复我', '以后改用英语回复', '所有项目都用中文回复我',
+    '讨论项目管理时我偏好表格', '项目原则尽量简洁', 'Projects 插件的名称保留英文', 'I prefer short project management summaries',
+    '偏好用 Markdown\n项目管理方面我喜欢简洁', 'For every project I prefer short replies',
+    '用 Markdown 项目管理模板', 'For project management, I prefer tables', 'I prefer the project management summary in bullets']
   for (const preference of preferences) await settle(preference)
   const candidates = readCandidates(h.dataDir, 'assistant')
   assert.deepEqual(candidates.map(c => c.humanText), preferences)
@@ -1157,6 +1168,131 @@ test('自然语言的项目要求、名称、标题与助手复述隔离，保�
   assert.equal(await h.store.getMemory('assistant'), '中文回复')
 })
 
+test('Dream 保留同章节的历史受限条目，允许重排及同时更新 L0 和 L1 的通用偏好', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectA)!.name = '灯塔'
+  const heading = '## 用户习惯'
+  const first = '- 灯塔发布时\n  先核对清单'
+  const second = '- 本项目保留旧规范'
+  const baseline = [heading, first, second].join('\n')
+  const topic = { topic: 'preferences', description: '交互偏好', content: '灯塔的历史规则。\n下一行仍属于同一段。' }
+  await h.store.updateMemory('assistant', baseline, 'replace')
+  await h.store.updateTopic('assistant', topic.topic, { description: topic.description, text: topic.content, mode: 'replace' })
+  await seedCandidate(h, 'assistant', '回答先给结论，再列依据', 4)
+  const memory = [heading, second, first, '- 先给结论'].join('\n')
+  const content = `${topic.content}\n\n- 再列依据`
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory, topics: [{ ...topic, op: 'upsert', content }] })
+  assert.ok((await dream(h)).applied)
+  assert.equal(h.controls.completeTextCalls.length, 1)
+  assert.equal(await h.store.getMemory('assistant'), memory)
+  assert.equal((await h.store.getTopic('assistant', topic.topic)).content, content)
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
+})
+
+test('Dream 拒绝受限内容的增删、复制、改写及跨章节或文件移动，重试一次仍失败则保留整批候选', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectA)!.name = '灯塔'
+  const entry = '- 灯塔每月发布\n  先复核'
+  const memory = `# 约定\n${entry}\n# 约定\n- 其他\n## 本项目\n### 子项\n- 周五上线`
+  const topic = { topic: 'rules', description: '约定', content: '灯塔的规则\n每月复核。' }
+  await h.store.updateMemory('assistant', memory, 'replace')
+  await h.store.updateTopic('assistant', topic.topic, { text: topic.content, description: topic.description, mode: 'replace' })
+  await seedCandidate(h, 'assistant', '喜欢简短答复', 4)
+  for (const draft of [
+    { memory: memory.replace('先复核', '不用复核') },
+    { memory: memory.replace(entry, '') },
+    { memory: memory.replace(entry, `${entry}\n${entry}`) },
+    { memory: memory.replace(entry, `## 新章节\n${entry}`) },
+    { memory: `${memory}\n- 需要签字` },
+    { memory: memory.replace(entry, '').replace('- 其他', entry) },
+    { memory: `${memory}\n## 通用\n- 周五上线` },
+    { memory, topics: [{ ...topic, topic: 'general', op: 'upsert', content: '- 周五上线' }] },
+    { memory, topics: [{ ...topic, topic: 'project-orion', op: 'upsert', content: 'Orion project requires sign-off' }] },
+    { memory: `${memory}\n# 通用\n[ref]: /base\n[ref]: /value "本项目每周发布"` },
+    { memory, topics: [{ ...topic, op: 'upsert', content: topic.content.replace('每月', '每天') }] },
+    { memory, topics: [{ ...topic, op: 'upsert', description: '灯塔' }] },
+    { memory, topics: [{ topic: 'rules', op: 'delete' }] },
+    { memory, topics: [{ ...topic, op: 'upsert', topic: 'copy' }] },
+    { memory: memory.replace(entry, ''), topics: [{ ...topic, op: 'upsert', content: `${topic.content}\n\n${entry}` }] },
+  ]) {
+    h.controls.completeTextCalls.length = 0
+    h.controls.completeTextImpl = async () => JSON.stringify(draft)
+    await assert.rejects(() => dream(h), isHelmxErr('dream_output_invalid', { reason: 'project_scope' }))
+    assert.equal(h.controls.completeTextCalls.length, 2)
+    const warning = h.notifications.at(-1)!
+    assert.ok(warning.body.includes('project_scope') && !warning.body.includes('trim MEMORY.md') && !warning.body.includes('灯塔'))
+  }
+  assert.equal(await h.store.getMemory('assistant'), memory)
+  assert.equal((await h.store.getTopic('assistant', topic.topic)).content, topic.content)
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+})
+
+test('Dream 范围修复轮可恢复被误删的原始主题并保留合法改动，不重发候选', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectB)!.name = '灯塔'
+  await h.store.ensureMemory('assistant')
+  await h.store.updateTopic('assistant', 'rules', { text: '灯塔原约定', description: '旧约定', mode: 'replace' })
+  await seedCandidate(h, 'assistant', '以后尽量精简答复', 4)
+  const memory = '简短答复'
+  h.controls.completeTextImpl = async input => {
+    if (h.controls.completeTextCalls.length === 1) return JSON.stringify({ memory, topics: [{ op: 'delete', topic: 'rules' }] })
+    assert.ok(input.text.includes('project_scope') && input.text.includes('灯塔原约定') && !input.text.includes('以后尽量精简答复'))
+    return JSON.stringify({ memory })
+  }
+  assert.ok((await dream(h)).applied)
+  assert.equal(h.controls.completeTextCalls.length, 2)
+  assert.equal(await h.store.getMemory('assistant'), memory)
+  assert.equal((await h.store.getTopic('assistant', 'rules')).content, '灯塔原约定')
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
+})
+
+test('Dream 运行期间项目改名或锁内脱敏结果改变时拒绝提交，保留候选', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectA)!.name = '灯塔'
+  const baseline = '- 灯塔周五上线'
+  await h.store.updateMemory('assistant', baseline, 'replace')
+  await seedCandidate(h, 'assistant', '简短回答', 4)
+  h.controls.completeTextImpl = async () => {
+    h.directory.get(projectA)!.name = '晨星'
+    await h.dispatchEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId: PROJECTS_PLUGIN_ID, name: PROJECT_DIRECTORY_DOC, value: {} } })
+    return JSON.stringify({ memory: `${baseline}\n- 简短回答` })
+  }
+  assert.ok((await dream(h)).conflict)
+  assert.equal(await h.store.getMemory('assistant'), baseline)
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+
+  const dir = scratchDir(t, 'dream-redaction')
+  const profiles = new ProfileService(dir)
+  await profiles.ensureDefault()
+  const store = new MemoryStore({ ...createProfileFileHost(dir, profiles), redact: text => text.replaceAll('旧代号', '[redacted]') })
+  await store.ensureMemory('assistant')
+  const snapshot = await store.readSnapshotWithHash('assistant')
+  for (const draft of [{ memory: '旧代号' }, { memory: '新内容', topics: [{ topic: 'rules', op: 'upsert' as const, content: '旧代号', description: '规则' }] }]) {
+    assert.equal((await store.commitDreamSnapshot('assistant', snapshot.hash, draft)).applied, false)
+    assert.equal((await store.readSnapshotWithHash('assistant')).hash, snapshot.hash)
+  }
+})
+
+test('项目 Dream 允许当前项目的约定，拒绝其他项目名称和编号，范围和容量共用一次修复', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectA)!.name = '灯塔'
+  h.directory.get(projectB)!.name = '星舟'
+  await seedCandidate(h, 'assistant', '本项目每月复核', 1)
+  const run = () => act<DreamRunSummary>(h, 'dream', { projectId: projectA })
+  const memory = '灯塔本项目每月复核'
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory: `${memory}，星舟也一样` })
+  await assert.rejects(run, isHelmxErr('dream_output_invalid', { reason: 'project_scope' }))
+  h.controls.completeTextCalls.length = 0
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory: h.controls.completeTextCalls.length === 1 ? projectB : 'x'.repeat(4001) })
+  await assert.rejects(run, isHelmxErr('dream_output_invalid', { reason: 'over_cap' }))
+  assert.equal(h.controls.completeTextCalls.length, 2)
+  assert.equal((await h.status()).projects[0]!.candidateCount, 1)
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory })
+  assert.ok((await run()).applied)
+  assert.equal((await h.read()).content, memory)
+  assert.equal((await h.status()).projects[0]!.candidateCount, 0)
+})
+
 test('Dream 拒绝在初稿 L0 或修复稿 L1 引入项目要求并保留候选', async t => {
   const h = await projectHarness(t)
   h.directory.get(projectA)!.name = '灯塔'
@@ -1166,7 +1302,7 @@ test('Dream 拒绝在初稿 L0 或修复稿 L1 引入项目要求并保留候选
   h.controls.completeTextImpl = async () => JSON.stringify({ memory: '灯塔周末禁止发布' })
   await assert.rejects(() => dream(h), outside)
   h.controls.completeTextImpl = async input => {
-    if (!input.systemPrompt.includes('compacting')) return JSON.stringify({ memory: 'x'.repeat(4001) })
+    if (!input.systemPrompt.includes('repairing a rejected')) return JSON.stringify({ memory: 'x'.repeat(4001) })
     assert.ok(input.systemPrompt.includes('project-specific'))
     return JSON.stringify({ memory: '简洁', topics: [{ op: 'upsert', topic: 'release', content: '禁止发布', description: '灯塔' }] })
   }

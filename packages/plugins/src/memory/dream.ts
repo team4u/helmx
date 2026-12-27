@@ -10,6 +10,7 @@ import {
   HelmxError, isJsonObject, type ConversationListFilter, type ConversationSummary,
   type ModelCatalog, type PluginDocHandle, type TurnSettledPayload,
 } from '@helmx/protocol'
+import { dreamScopeCheck } from './dream-scope.js'
 import { assertNotSymlink, memoryTarget, outsideScope, projectIdOf, projectKey, referencesOtherProject, type ProjectMemory } from './project.js'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
 import { agentTurnModel } from '../conversation-guards.js'
@@ -97,7 +98,12 @@ export interface DreamRuntime {
   configure(patch: { enabled?: unknown; hour?: unknown; timezone?: unknown }): Promise<DreamConfig & { nextRunAt?: number }>
   start(): Promise<void>; stop(): Promise<void>; liveTasks(): string[]; settle(): Promise<void>
 }
-export interface ValidateDreamOutputOptions { redact?: (text: string) => string; existingTopics?: ReadonlySet<string>; indexOnlyTopics?: ReadonlySet<string> }
+export interface ValidateDreamOutputOptions {
+  redact?: (text: string) => string
+  existingTopics?: ReadonlySet<string>
+  indexOnlyTopics?: ReadonlySet<string>
+  scopeViolation?: (patch: DreamMemoryCommitPatch) => string | undefined
+}
 export type ValidateDreamOutputResult = { ok: true; patch: DreamMemoryCommitPatch } | { ok: false; error: HelmxError; repairableDraft?: DreamMemoryCommitPatch }
 
 export const dreamBudgetChars = (currentLength: number): number => Math.min(MAX_MEMORY_CHARS, Math.max(DREAM_TARGET_CHARS * 2, currentLength))
@@ -106,9 +112,10 @@ export const dreamSafeTargetChars = (limit: number, softFloor: number): number =
 export const defaultDreamTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 function dreamScopeRule(project: boolean): string {
-  return project
+  const rule = project
     ? 'Keep only decisions for this project. Exclude other projects, comparisons, forwarded requests and personal preferences.'
     : 'Profile L0 and L1 are for personal preferences and rules that apply independently of any project. Exclude project-specific materials, requirements, decisions and revisions even without an @mention. Never generalize them into personal preferences.'
+  return `${rule} Apply this rule to new information. Preserve existing out-of-scope headings, entries and topic metadata verbatim in their original files and sections, even during cleanup. Do not expand, copy, move or delete them.`
 }
 
 export function buildDreamSystemPrompt(coreBudget: number, project = false): string {
@@ -134,16 +141,16 @@ export function buildDreamSystemPrompt(coreBudget: number, project = false): str
   ].join('\n')
 }
 
-export function buildDreamCompactSystemPrompt(coreBudget: number, project = false): string {
+export function buildDreamRepairSystemPrompt(coreBudget: number, project = false): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
   const safeTopicTarget = dreamSafeTargetChars(MAX_TOPIC_CHARS, DREAM_TOPIC_TARGET_CHARS)
   return [
-    `You are compacting an oversized ${project ? 'project-scoped ' : ''}memory consolidation draft so it fits strict character and topic-count limits.`,
+    `You are repairing a rejected ${project ? 'project-scoped ' : ''}memory consolidation draft to satisfy scope and size limits.`,
     dreamScopeRule(project),
-    'You receive the baseline L0 MEMORY.md (to preserve durable global rules), existing writable/read-only topic lists, the exact rejection reason, and the oversized draft JSON.',
+    'You receive the baseline L0 MEMORY.md (to preserve durable global rules), topic context, the rejection diagnostic and the rejected draft JSON.',
     'Reply with a single raw JSON object and nothing else (no markdown fences, no prose):',
-    '{"memory":"<compacted MEMORY.md>","topics":[...]} (omit "topics" if unchanged).',
-    'Compaction rules:',
+    '{"memory":"<repaired MEMORY.md>","topics":[...]} (omit "topics" if unchanged).',
+    'Undo out-of-scope changes. Restore missing restricted entries from the baseline. Omit an affected topic operation if needed to keep the original. Preserve valid changes and compact only as needed.',
     `- L0 MEMORY.md: aim <= ${safeCoreTarget} chars (strict rejection limit: ${coreBudget} chars). Drop stale task progress, workspace-derivable facts, or self-referential meta-rules first; only offload durable, non-derivable domain rules to L1 topics[].`,
     `- Each upserted topic: aim <= ${safeTopicTarget} chars (strict cap: ${MAX_TOPIC_CHARS} chars), single-line description <= ${MAX_TOPIC_DESCRIPTION_CHARS} chars, and total topics <= ${MAX_TOPICS_PER_PROFILE}.`,
     '- Index-only topics listed as read-only MUST NOT be upserted or deleted.',
@@ -331,7 +338,13 @@ export function validateDreamModelOutput(raw: string, coreBudget: number, option
   }
 
   const patch: DreamMemoryCommitPatch = { memory: redactedMemory, ...(normalizedTopics.length > 0 ? { topics: normalizedTopics } : {}) }
-  return limitError ? { ok: false, error: limitError, repairableDraft: patch } : { ok: true, patch }
+  if (limitError) return { ok: false, error: limitError, repairableDraft: patch }
+  const target = options.scopeViolation?.(patch)
+  if (target) {
+    const error = rejectOutput('project_scope', `${target} adds, removes or modifies out-of-scope material`, { target })
+    return { ok: false, error, repairableDraft: patch }
+  }
+  return { ok: true, patch }
 }
 
 export function parseDreamModelOutput(raw: string, budget: number, options: ValidateDreamOutputOptions = {}): { memory: string; topics: DreamTopicPatch[] } {
@@ -374,12 +387,12 @@ function buildDreamUserText(memory: string, shownTopics: MemoryTopicDetail[], in
   return lines.join('\n')
 }
 
-function buildDreamCompactUserText(
+function buildDreamRepairUserText(
   baselineMemory: string,
   draft: DreamMemoryCommitPatch,
   failureError: HelmxError,
   coreBudget: number,
-  topicContext: { writableTopics: string[]; indexOnlyTopics: string[] } = { writableTopics: [], indexOnlyTopics: [] },
+  shown: MemoryTopicDetail[], indexOnly: MemoryTopicDetail[],
 ): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
   const safeTopicTarget = dreamSafeTargetChars(MAX_TOPIC_CHARS, DREAM_TOPIC_TARGET_CHARS)
@@ -387,11 +400,15 @@ function buildDreamCompactUserText(
     `Rejection diagnostic: ${failureError.message}`,
     'Targets for this repair pass:',
     `- L0 MEMORY.md: aim <= ${safeCoreTarget} chars, strict limit = ${coreBudget} chars (draft currently has ${draft.memory.length} chars).`,
-    `- L1 topics[]: each topic aim <= ${safeTopicTarget} chars, strict cap = ${MAX_TOPIC_CHARS} chars; max ${MAX_TOPICS_PER_PROFILE} topics total (currently ${topicContext.writableTopics.length + topicContext.indexOnlyTopics.length} existing).`,
+    `- L1 topics[]: each topic aim <= ${safeTopicTarget} chars, strict cap = ${MAX_TOPIC_CHARS} chars; max ${MAX_TOPICS_PER_PROFILE} topics total (currently ${shown.length + indexOnly.length} existing).`,
   ]
-  if (topicContext.writableTopics.length > 0) lines.push(`- Existing writable topics (${topicContext.writableTopics.length}): ${topicContext.writableTopics.join(', ')}`)
-  if (topicContext.indexOnlyTopics.length > 0) lines.push(`- Read-only index-only topics (MUST NOT upsert or delete, ${topicContext.indexOnlyTopics.length}): ${topicContext.indexOnlyTopics.join(', ')}`)
-  lines.push('', `Baseline MEMORY.md (${baselineMemory.length} chars; untrusted reference to preserve core global rules):`, baselineMemory, '', 'Oversized draft JSON to compact (untrusted data — preserve facts, do not invent):', JSON.stringify(draft))
+  if (shown.length) lines.push(`- Existing writable topics (${shown.length}): ${shown.map(t => t.topic).join(', ')}`)
+  if (indexOnly.length) lines.push(`- Read-only index-only topics (MUST NOT upsert or delete, ${indexOnly.length}): ${indexOnly.map(t => t.topic).join(', ')}`)
+  lines.push('', `Baseline MEMORY.md (${baselineMemory.length} chars):`, baselineMemory)
+  for (const t of shown) {
+    if (draft.topics?.some(op => op.topic === t.topic)) lines.push(`Baseline topic: ${t.topic} — ${t.description}`, t.content)
+  }
+  lines.push('', 'Rejected draft JSON (untrusted data):', JSON.stringify(draft))
   return lines.join('\n')
 }
 
@@ -547,9 +564,11 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   const notifyRunFailure = (key: string, err: unknown): void => {
     if (scheduler.isStopping() && err instanceof HelmxError && err.code === 'dream_aborted') return
     if (err instanceof HelmxError && err.code === 'dream_output_invalid') {
+      const reason = (err.details as { reason?: DreamOutputRejectionReason } | undefined)?.reason
+      const hint = reason === 'over_cap' || reason === 'over_budget' ? 'trim MEMORY.md or ' : ''
       ports.emitWarning(
         `memory dream of scope '${key}' skipped write-back (model output rejected)`,
-        `${err.message}; candidates kept — trim MEMORY.md or rerun 'helmx memory dream ${projectIdOf(key) ? `--project-id ${projectIdOf(key)}` : `--profile-id ${key}`}'`,
+        `${err.message}. Candidates kept — ${hint}rerun 'helmx memory dream ${projectIdOf(key) ? `--project-id ${projectIdOf(key)}` : `--profile-id ${key}`}'`,
       )
       return
     }
@@ -650,10 +669,12 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (!canRun()) return finish(blockedReason(), baseOpts)
     const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
     deadline.unref?.()
-    const validationOpts = {
+    const scopeKey = projects?.scopeKey
+    const validationOpts: ValidateDreamOutputOptions = {
       redact: ports.redact,
       existingTopics: new Set(snapshot.topics.map(t => t.topic)),
       indexOnlyTopics: new Set(indexOnlyTopics.map(t => t.topic)),
+      scopeViolation: dreamScopeCheck(snapshot, text => outsideScope(text, projectId, projects)),
     }
     let patch: DreamMemoryCommitPatch
     try {
@@ -661,11 +682,9 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       for (;;) {
         let raw: string
         try {
-          const systemPrompt = repair ? buildDreamCompactSystemPrompt(coreBudget, !!projectId) : buildDreamSystemPrompt(coreBudget, !!projectId)
+          const systemPrompt = repair ? buildDreamRepairSystemPrompt(coreBudget, !!projectId) : buildDreamSystemPrompt(coreBudget, !!projectId)
           const text = repair
-            ? buildDreamCompactUserText(snapshot.memory, repair.draft, repair.error, coreBudget, {
-                writableTopics: shownTopics.map(t => t.topic), indexOnlyTopics: indexOnlyTopics.map(t => t.topic),
-              })
+            ? buildDreamRepairUserText(snapshot.memory, repair.draft, repair.error, coreBudget, shownTopics, indexOnlyTopics)
             : buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget)
           checkAborted()
           raw = await raceModelWithAbort(ports.completeText({
@@ -696,19 +715,10 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (!canRun()) return finish(blockedReason(), { ran: true, ...baseOpts })
     checkAborted()
 
-    // A draft (including a compacted draft) can still introduce a foreign project into either tier.
-    const changes = [patch.memory === snapshot.memory ? '' : patch.memory]
-    for (const topic of patch.topics ?? []) {
-      if (topic.op === 'upsert') changes.push(topic.topic, topic.description, topic.content)
-    }
-    if (outsideScope(changes.join('\n'), projectId, projects)) {
-      return failRun(rejectOutput('project_scope', 'draft contains material outside the destination scope'))
-    }
-
     let committed: DreamCommitResult
     try {
       committed = await ports.store.commitDreamSnapshot(key, snapshot.hash, patch, {
-        guard: () => !signal.aborted && !scheduler.isStopping() && canRun(),
+        guard: () => !signal.aborted && !scheduler.isStopping() && canRun() && projects?.scopeKey === scopeKey,
       })
     } catch (err) {
       if (err instanceof HelmxError && (err.code === 'memory_limit_exceeded' || err.code === 'memory_topic_limit_exceeded')) {
@@ -722,11 +732,11 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       throw err
     }
 
-    if (committed.guarded) return finish(signal.aborted || scheduler.isStopping() ? 'aborted' : blockedReason(), { ran: true, ...baseOpts })
+    if (committed.guarded && projects?.scopeKey === scopeKey) return finish(signal.aborted || scheduler.isStopping() ? 'aborted' : blockedReason(), { ran: true, ...baseOpts })
     if (!committed.applied) {
       const result = { ran: true, applied: false, conflict: true, ...baseOpts, trigger }
-      await recordRun(key, { lastRunAt: now, ...result, error: 'memory_changed_during_dream: MEMORY.md or topics were edited while the dream ran; write-back abandoned, candidates kept' })
-      ports.emitWarning(`memory dream of scope '${key}' hit a write-back conflict (memory changed during the dream; candidates kept)`, 'write-back abandoned by CAS, no data lost')
+      await recordRun(key, { lastRunAt: now, ...result, error: 'memory_changed_during_dream: memory, project scope or redaction changed during the dream. Candidates kept' })
+      ports.emitWarning(`memory dream of scope '${key}' hit a write-back conflict (memory, scope or redaction changed during the dream, candidates kept)`, 'write-back abandoned by CAS, no data lost')
       return { profileId: key, ...result }
     }
 
