@@ -13,7 +13,7 @@ import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts
 import { isConsultation } from '../visibility.js'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
-import { projectTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { projectResourcesTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { SaveButtons } from './shared.tsx'
 
@@ -287,13 +287,15 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   </>
 }
 
-export function ProjectResourceLinks({ open, home }: { open: () => void; home?: boolean }) {
+export function ProjectResourceLinks({ open, home, count }: { open: () => void; home?: boolean; count?: number }) {
   const t = useText()
   const { slots } = usePluginClientHost()
   // Slot contributions change when a plugin is enabled or disabled.
   usePlugins()
   return <Stack direction="horizontal" wrap gap="sm">
-    <Button size="sm" icon="folder" onClick={open}>{home ? t('Shared resources', '共享资料') : t('Manage resources', '管理资料')}</Button>
+    <Button size="sm" icon="folder" onClick={open}>{home ? t('Shared resources', '共享资料') : t('Manage resources', '管理资料')}
+      {count !== undefined && <span className="tabular-nums">({count})</span>}
+    </Button>
     {!!slots.collectItems('builtin:projects/memory', undefined).length &&
       <Button size="sm" icon="book-open" onClick={open}>{t('Project memory', '项目记忆')}</Button>}
   </Stack>
@@ -304,7 +306,7 @@ export function ProjectQuickResources({ project, onNavigate }: { project: Projec
   const openLink = useProjectLink()
   const { plugins } = usePlugins()
   const manage = (file?: ReadableResource) => {
-    const target = `${projectTarget(project.id)}&tab=resources`
+    const target = projectResourcesTarget(project.id)
     openLink(file ? `${target}&dialog=file-${encodeURIComponent(file.id)}` : target)
     onNavigate?.()
   }

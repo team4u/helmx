@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { OpenScreenOptions } from '@helmx/protocol/browser'
 import { PluginQueryState, useConversationLink, useConversations, usePluginContext, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, SearchBox, formatBytes, formatTime } from '@helmx/ui'
 import type { ProjectArtifactPage } from '../artifacts.ts'
 import type { ProjectDirectory } from '../contracts.ts'
+import { ProjectReadError } from './detail-state.tsx'
 import { ProjectPager } from './shared.tsx'
-import { projectAncestor, projectTarget, useProjectLink, useText } from './project-model.ts'
+import { projectAncestor, projectResourcesTarget, useProjectLink, useText } from './project-model.ts'
 
-interface ArtifactProps { projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: () => void }
+interface ArtifactProps {
+  projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: () => void
+  navigationOptions?: OpenScreenOptions
+}
 
 export function ProjectArtifacts(props: ArtifactProps) {
   return <ArtifactList key={`${props.projectId}/${props.compact}`} {...props} />
 }
 
-function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: ArtifactProps) {
+function ArtifactList({ projectId, compact, mode = 'modal', onNavigate, navigationOptions }: ArtifactProps) {
   const ctx = usePluginContext()
   const t = useText()
   const openSource = useConversationLink()
@@ -42,14 +47,15 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: Artifa
     registered: t('Registered', '已登记'), upload: t('Upload', '上传文件') }
   return <ScreenSection title={title} count={data?.total} rule titleExtra={<>
     <IconButton size="sm" icon="refresh-cw" label={t('Refresh artifacts', '刷新成果')} onClick={query.retry} />
-    {compact && <Button size="sm" variant="inline" onClick={() => { openPage(`${projectTarget(projectId)}&tab=resources`); onNavigate?.() }}>
+    {compact && <Button size="sm" variant="inline" onClick={() => { onNavigate?.(); openPage(projectResourcesTarget(projectId), navigationOptions) }}>
       {t('All artifacts', '全部成果')}
     </Button>}
   </>}>
     {!compact && <SearchBox size="sm" value={search} ariaLabel={t('Search artifacts', '搜索成果')}
       placeholder={t('File, type, ID or conversation', '文件名、类型、编号或会话标题')}
       onChange={value => { setSearch(value); setOffset(0) }} />}
-    <PluginQueryState query={{ ...query, data }} />
+    {query.error ? <ProjectReadError message={t('Could not load project artifacts.', '无法加载项目成果。')} detail={query.error} retry={query.retry} />
+      : <PluginQueryState query={{ ...query, data }} />}
     {data && (data.total === 0 ? <EmptyState compact title={q ? t('No matching artifacts', '没有匹配的成果') : t('No artifacts yet', '还没有成果')} />
       : <List label={title} density={compact ? 'compact' : 'default'}>{data.items.map(({ artifact, conversationTitle, entryId, source }) => {
         const { id, conversationId, name } = artifact
@@ -59,12 +65,12 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: Artifa
           description={<span className="tabular-nums">{!compact && `${formatTime(artifact.createdAt)} · ${formatBytes(artifact.size)} · `}#{conversationId} {conversationTitle}</span>}
           onSelect={() => {
             const options = { conversationId, mode } as const
-            ctx.openArtifact(id, options)
             onNavigate?.()
+            ctx.openArtifact(id, options)
           }} trailing={<>
             <IconButton size="sm" icon="message-square" label={jump} onClick={() => {
-              openSource(`conversation:${conversationId}${entryId ? `?entry=${entryId}` : ''}`)
               onNavigate?.()
+              openSource(`conversation:${conversationId}${entryId ? `?entry=${entryId}` : ''}`, navigationOptions)
             }} />
             <CopyButton text={`artifact:${id}`} ariaLabel={copy} title={copy} />
           </>} />
