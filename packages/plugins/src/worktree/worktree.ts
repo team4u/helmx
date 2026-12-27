@@ -1,11 +1,12 @@
 /**
  * 跨节点通用 WorktreeAllocator：`isolation: 'worktree'` 机制层门面。
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { HelmxError, assertDirectoryOnEnv, cwdNotFoundError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import type { GitDiffFileResult } from '../contracts.js'
-import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import { errorMessageOf } from '../shared-helpers.js'
 import {
   COMMIT_HEX_RE, dirExistsOnNode, gitExec, normalizePathValue, parseStatusPorcelainV2,
   probeWorktreeSource, resolveRepoAuthority, verifyRegisteredWorktree,
@@ -20,7 +21,7 @@ export type { WorktreeInspectFileInput, WorktreeInspectInput, WorktreeInspectRes
 export type { CleanupInput, CleanupResult, WorktreeAllocatorDeps } from './worktree-types.js'
 
 export class WorktreeAllocator {
-  private readonly repoQueue = createKeyedQueue<string>()
+  private readonly repoQueue = createKeyedMutex<string>()
   private readonly redact: (text: string) => string
   private readonly store: WorktreeStore
 
@@ -32,7 +33,7 @@ export class WorktreeAllocator {
   }
 
   private withRepoLock<T>(nodeId: string, canonicalCommonDir: string, fn: () => Promise<T>): Promise<T> {
-    return this.repoQueue.enqueue(`${nodeId}\u0000${canonicalCommonDir}`, fn)
+    return this.repoQueue.run(`${nodeId}\u0000${canonicalCommonDir}`, fn)
   }
 
   private async readSource(nodeId: string, sourceCwd: string, signal?: AbortSignal) {

@@ -6,7 +6,7 @@ import * as protocol from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
-  buildSafeContentDisposition, isInlineSafeMime, KeyedAsyncMutex,
+  buildSafeContentDisposition, createKeyedMutex, isInlineSafeMime, KeyedAsyncMutex,
   scanLocalDirectoryTree, sniffBinaryMime,
 } from '../src/index.js'
 
@@ -51,6 +51,48 @@ test('scanLocalDirectoryTree: bounded BFS, ignoreHidden, ignoreDirs, extensions,
     const res = await scanLocalDirectoryTree(target, opts)
     assert.ok(!res.ok && res.error.code === code)
   }
+})
+
+test('createKeyedMutex serializes same key FIFO, runs distinct keys concurrently, and drains', async () => {
+  const queue = createKeyedMutex<number>()
+  const log: string[] = []
+  const firstGate = deferred<void>()
+
+  const p1 = queue.run(1, async () => {
+    log.push('1a:start')
+    await firstGate.promise
+    log.push('1a:end')
+    return 'a'
+  })
+  const p2 = queue.run(1, async () => {
+    log.push('1b')
+    return 'b'
+  })
+  const p3 = queue.run(2, async () => {
+    log.push('2a')
+    return 'c'
+  })
+
+  await p3
+  assert.deepEqual(log, ['1a:start', '2a'])
+  firstGate.resolve()
+  assert.equal(await p1, 'a')
+  assert.equal(await p2, 'b')
+  assert.deepEqual(log, ['1a:start', '2a', '1a:end', '1b'])
+
+  const hold = deferred<void>()
+  const failed = queue.run(3, async () => { await hold.promise; throw new Error('failed') })
+  const drained = queue.drain()
+  const late = queue.run(3, async () => { log.push('late') })
+  await queue.run(4, async () => { log.push('independent') })
+  assert.equal(log.at(-1), 'independent')
+  assert.ok(!log.includes('late'))
+  hold.resolve()
+  await assert.rejects(failed, /failed/)
+  await drained
+  await late
+  assert.equal(log.at(-1), 'late')
+  assert.equal(queue.size, 0)
 })
 
 test('KeyedAsyncMutex: FIFO per-key serialization, cross-key parallelism, queued abort, re-entrancy guard, and cleanup', async () => {

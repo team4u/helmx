@@ -1,10 +1,11 @@
 /**
  * worktree 隔离生命周期编排门面（`builtin:worktree` 自有资产）。
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import { pickDefinedFields, HelmxError, isValidNodeId, NODE_ID_PATTERN, type AgentSpawnRequest } from '@helmx/protocol'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type Result } from '@earendil-works/pi-durable/env'
-import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import { errorMessageOf } from '../shared-helpers.js'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from './worktree.js'
 import { WorktreeStore, type WorktreeLeaseRecord } from './worktree-store.js'
 import { normalizePathValue, probeLinkedWorktree, type WorktreeExecOptions, type WorktreeExecResult } from './worktree-git.js'
@@ -47,7 +48,7 @@ function assertOptionalBoolean(value: unknown, field: string): void {
 export class WorktreeIsolation {
   readonly allocator: WorktreeAllocator
   readonly store: WorktreeStore
-  private readonly conversationQueue = createKeyedQueue<number>()
+  private readonly conversationQueue = createKeyedMutex<number>()
 
   constructor(private readonly deps: WorktreeIsolationDeps) {
     const redact = (text: string) => deps.host.redact(text)
@@ -229,7 +230,7 @@ export class WorktreeIsolation {
 
   async attachCurrent(conversationId: number, signal?: AbortSignal): Promise<AttachCurrentResult> {
     assertPositiveInt(conversationId, 'conversationId')
-    return this.conversationQueue.enqueue(conversationId, async () => {
+    return this.conversationQueue.run(conversationId, async () => {
       const conv = this.deps.host.getConversation(conversationId)
       const previous = { nodeId: conv.nodeId ?? 'local', cwd: conv.cwd }
       if (conv.profileId !== undefined && (await this.deps.host.getProfile(conv.profileId))?.restrictToCwd === true) {
@@ -291,7 +292,7 @@ export class WorktreeIsolation {
 
   async detachCurrent(conversationId: number, input: DetachCurrentInput = {}, signal?: AbortSignal): Promise<DetachCurrentResult> {
     assertPositiveInt(conversationId, 'conversationId')
-    return this.conversationQueue.enqueue(conversationId, async () => {
+    return this.conversationQueue.run(conversationId, async () => {
       const record = this.store.getForConversation(conversationId)
       if (record === undefined) throw new HelmxError('not_found', `会话 ${conversationId} 未绑定受管工作树，没有可 detach 的工作树`, 404, { conversationId })
       if (record.attachOrigin === undefined) {

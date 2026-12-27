@@ -5,8 +5,10 @@
  * mutations so newly enabled services aren't skipped, disabled services aren't revived, and `stop()` never
  * no-ops mid-barrier. Lock ordering is always `per-plugin queue -> read gate` so writes never deadlock.
  */
+import { createKeyedMutex } from '@helmx/env-io';
+
 export class PluginHostGate {
-  private lifecycle = new Map<string, Promise<unknown>>();
+  private readonly lifecycle = createKeyedMutex();
   private gateReaders = 0;
   private gateWriterActive = false;
   private gateWritersWaiting = 0;
@@ -30,8 +32,7 @@ export class PluginHostGate {
 
   /** Executes `op` serially per `pluginId` while holding the service barrier read lock. */
   enqueue<T>(pluginId: string, op: () => Promise<T>): Promise<T> {
-    const prev = this.lifecycle.get(pluginId) ?? Promise.resolve();
-    const run = prev.then(async () => {
+    return this.lifecycle.run(pluginId, async () => {
       await this.acquireGateRead();
       try {
         return await op();
@@ -39,15 +40,6 @@ export class PluginHostGate {
         this.releaseGateRead();
       }
     });
-    const tail = run.then(
-      () => {},
-      () => {},
-    );
-    this.lifecycle.set(pluginId, tail);
-    void tail.then(() => {
-      if (this.lifecycle.get(pluginId) === tail) this.lifecycle.delete(pluginId);
-    });
-    return run;
   }
 
   async acquireGateRead(): Promise<void> {
@@ -95,10 +87,8 @@ export class PluginHostGate {
     }
   }
 
-  /** Awaits all queued lifecycle operations and clears queue entries (called on `dispose()`). */
-  async drain(): Promise<void> {
-    await Promise.allSettled([...this.lifecycle.values()]);
-    this.lifecycle.clear();
+  drain(): Promise<void> {
+    return this.lifecycle.drain();
   }
 
   private gateWakeAll(): void {

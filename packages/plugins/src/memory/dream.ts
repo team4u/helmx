@@ -3,6 +3,7 @@
  * Collects bounded, redacted settled-turn excerpts and consolidates L0 `MEMORY.md` +
  * L1 `memory/<topic>.md` via conservative, budget-aware `completeText`.
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -14,7 +15,7 @@ import { dreamScopeCheck } from './dream-scope.js'
 import { assertNotSymlink, memoryTarget, outsideScope, projectIdOf, projectKey, referencesOtherProject, type ProjectMemory } from './project.js'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
 import { agentTurnModel } from '../conversation-guards.js'
-import { createKeyedQueue, errorMessageOf, isTopLevelHumanConversation } from '../shared-helpers.js'
+import { errorMessageOf, isTopLevelHumanConversation } from '../shared-helpers.js'
 import {
   boundTopicDescription, collapseTopicDescription, deriveTopicDescription, isMemoryNotFoundError, isValidTopicId,
   MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPICS_PER_PROFILE,
@@ -421,7 +422,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   }>()
   const collecting = new Map<Promise<void>, number>()
   const projects = ports.projects
-  const scopeQueue = createKeyedQueue<string>()
+  const scopeQueue = createKeyedMutex<string>()
   const lastAutoFailureAt = new Map<string, number>()
 
   // Every queued write is awaited by its run, collection or scheduler sweep.
@@ -463,7 +464,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   }
 
   const mutateCandidates = (key: string, fn: (cur: DreamCandidate[]) => DreamCandidate[] | undefined) =>
-    scopeQueue.enqueue(key, async () => {
+    scopeQueue.run(key, async () => {
       const dir = await candidateDir(key)
       const id = projectIdOf(key)
       const mutate = async () => {

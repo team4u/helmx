@@ -4,10 +4,11 @@
  * `SendDedupCache` (`requestId` dedup), `expectedGeneration` CAS 409, and
  * lossless 5-step `stop()` (NEVER kills any node `tmux`/`psmux` server or session).
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import { resolvePublicPresets } from './public-presets.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { omitUndefined, pickDefinedFields, HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
-import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import { errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
   DEFAULT_TERMINAL_COLS,
@@ -261,7 +262,7 @@ export class TerminalManager {
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
   readonly #sends = new Map<string, { id: string; requestId?: string; run: Promise<SendResult> }>()
   readonly #sendDedup: SendDedupCache
-  readonly #locks = createKeyedQueue<string>()
+  readonly #locks = createKeyedMutex<string>()
   readonly #unsubscribes: Array<() => void> = []
 
   #provisioning = 0
@@ -401,7 +402,7 @@ export class TerminalManager {
 
   async create(input: CreateTerminalInput, scope?: TerminalScopeGuardContext): Promise<{ item: TerminalViewItem; deduplicated: boolean }> {
     const requestId = input.requestId?.trim() ?? ''
-    return this.#locks.enqueue(requestId ? `create:${requestId}` : 'create:__global__', async () => {
+    return this.#locks.run(requestId ? `create:${requestId}` : 'create:__global__', async () => {
       const preflight = await this.#prepareCreatePreflight(input, requestId, scope)
       if (preflight.kind === 'deduplicated') return { item: preflight.item, deduplicated: true }
       const openCount = this.#storedSessions().filter(isOpen).length
@@ -756,7 +757,7 @@ export class TerminalManager {
   async close(input: { id: string }, scope?: TerminalScopeGuardContext): Promise<{ id: string; closed: boolean; tombstoned: boolean }> {
     const trimmed = input.id.trim()
     this.#endSendBatch(trimmed)
-    return this.#locks.enqueue(`term:${trimmed}`, async () => {
+    return this.#locks.run(`term:${trimmed}`, async () => {
       const session = this.#findSession(s => s.id === trimmed)
       if (!session) throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, { id: input.id })
       assertTerminalAccessAllowedByScope(scope, session)
@@ -811,7 +812,7 @@ export class TerminalManager {
   #effectivePresets(): TerminalPreset[] { return mergePresets(this.#opts.presetsDoc.get(), this.#getLaunch().presets) }
 
   async presetSave(input: PresetSaveInput): Promise<{ item: TerminalPublicPreset }> {
-    return this.#locks.enqueue('__presets_doc__', async () => {
+    return this.#locks.run('__presets_doc__', async () => {
       const { nextDoc, nextLaunch, saved } = savePresetInDoc(this.#opts.presetsDoc.get(), input, this.#getLaunch().presets)
       await this.#persistPresets(nextDoc, nextLaunch)
       return { item: saved }
@@ -819,7 +820,7 @@ export class TerminalManager {
   }
 
   async presetDelete(input: { id: string }): Promise<{ id: string; deleted: boolean; resetToBuiltin: boolean }> {
-    return this.#locks.enqueue('__presets_doc__', async () => {
+    return this.#locks.run('__presets_doc__', async () => {
       const { nextDoc, nextLaunch, deleted, resetToBuiltin } = deletePresetFromDoc(this.#opts.presetsDoc.get(), input.id, this.#getLaunch().presets)
       await this.#persistPresets(nextDoc, nextLaunch)
       return { id: input.id.trim(), deleted, resetToBuiltin }
@@ -938,7 +939,7 @@ export class TerminalManager {
       if (online && !remote) continue
       for (const initial of sessions) {
         if (this.#stopped) break
-        await this.#locks.enqueue(`term:${initial.id}`, async () => {
+        await this.#locks.run(`term:${initial.id}`, async () => {
           // The listing can predate a concurrent close, restart or node change.
           if (this.#stopped || (remote && this.#probe(nodeId).epoch !== remote.epoch)) return
           const session = this.#findSession(s => s.id === initial.id)
@@ -1000,7 +1001,7 @@ export class TerminalManager {
 
   // Internal helpers
   #withOpenSession<T>(input: { id: string; expectedGeneration?: number }, scope: TerminalScopeGuardContext | undefined, run: (session: TerminalSession) => Promise<T>) {
-    return this.#locks.enqueue(`term:${input.id.trim()}`, () => {
+    return this.#locks.run(`term:${input.id.trim()}`, () => {
       const session = this.getOpenSession(input.id, scope)
       this.#assertGeneration(session, input.expectedGeneration)
       return run(session)
@@ -1108,7 +1109,7 @@ export class TerminalManager {
   #findOpenSession(id: string) { return this.#findSession(s => s.id === id && isOpen(s)) }
 
   async #normalizeSessionsDoc(): Promise<void> {
-    await this.#locks.enqueue('__sessions_doc__', async () => {
+    await this.#locks.run('__sessions_doc__', async () => {
       const stored = this.#storedSessions()
       const items = stored.map(toPublicSession)
       if (JSON.stringify(stored) === JSON.stringify(items)) return
@@ -1125,7 +1126,7 @@ export class TerminalManager {
     updater: (cur: TerminalSession[]) => TerminalSession[],
     launchUpdater?: (cur: TerminalLaunchDoc, items: readonly TerminalSession[]) => TerminalLaunchDoc,
   ): Promise<void> {
-    await this.#locks.enqueue('__sessions_doc__', async () => {
+    await this.#locks.run('__sessions_doc__', async () => {
       const items = updater(this.#storedSessions().map(toPublicSession))
       this.#opts.sessionsDoc.set({ items })
       if (launchUpdater) this.#opts.launchDoc.set(launchUpdater(this.#getLaunch(), items))

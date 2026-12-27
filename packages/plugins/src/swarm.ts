@@ -1,3 +1,4 @@
+import { createKeyedMutex } from '@helmx/env-io'
 import { hold, wakeAfter } from './task-lifetime.js'
 import { createSwarmAdmission } from './swarm/admission.js'
 /**
@@ -10,7 +11,7 @@ import {
   type MaybePromise, type PluginContextResolver, type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
+import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, workIdentity, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
@@ -51,7 +52,7 @@ export function createSwarmPlugin(): PluginDefinition {
       let lifecycle: 'inactive' | 'active' | 'stopped' = 'inactive'
       const isActive = () => lifecycle === 'active'
       const isShutdown = () => lifecycle === 'stopped'
-      const dispatchQueue = createKeyedQueue()
+      const dispatchQueue = createKeyedMutex()
       const admitDispatch = createSwarmAdmission({ count: 128, bytes: 1024 * 1024, groupCount: 24, groupBytes: 128 * 1024 })
       const liveTasks = new Map<string, number>()
       const settlingWorkers = new Map<MemberRuntimeKey, number>()
@@ -125,7 +126,7 @@ export function createSwarmPlugin(): PluginDefinition {
       const coordinator: SwarmCoordinator = {
         isActive, isShutdown, getConfig, getDocs: () => docs,
         readIndex, writeIndex, readConversationOrUndefined, reportError,
-        enqueueDispatch: (key, task) => admitDispatch(key, 4096, () => dispatchQueue.enqueue(key, task)), track, noteTurnSettled, waitForWorkerSettled,
+        enqueueDispatch: (key, task) => admitDispatch(key, 4096, () => dispatchQueue.run(key, task)), track, noteTurnSettled, waitForWorkerSettled,
         groups: groupsRuntime, settlingWorkers,
       }
 

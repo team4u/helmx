@@ -111,42 +111,6 @@ export function asConversationEntryEvent(
   return { conversationId, entryId: entry['id'], kind: entry['kind'] }
 }
 
-export interface KeyedQueue<K = string> {
-  enqueue<T>(key: K, fn: () => Promise<T>): Promise<T>
-  drain(): Promise<void>
-  clear(): void
-}
-
-/** Per-key FIFO async serializer that cleans up idle map entries when chains settle. */
-export function createKeyedQueue<K = string>(): KeyedQueue<K> {
-  const chains = new Map<K, Promise<void>>()
-  return {
-    enqueue<T>(key: K, fn: () => Promise<T>): Promise<T> {
-      const prev = chains.get(key) ?? Promise.resolve()
-      const task = prev.then(fn, fn)
-      const settled = task.then(
-        () => undefined,
-        () => undefined,
-      )
-      chains.set(key, settled)
-      void settled.finally(() => {
-        if (chains.get(key) === settled) chains.delete(key)
-      })
-      return task
-    },
-    async drain(): Promise<void> {
-      const pending = [...chains.values()]
-      chains.clear()
-      if (pending.length > 0) {
-        await Promise.allSettled(pending)
-      }
-    },
-    clear(): void {
-      chains.clear()
-    },
-  }
-}
-
 export interface SerialQueue {
   enqueue<T>(fn: () => Promise<T>): Promise<T>
   drain(): Promise<void>

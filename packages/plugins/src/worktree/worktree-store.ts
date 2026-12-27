@@ -2,10 +2,11 @@
  * 受管 Worktree 统一持久层（登记记录 + durable 租约 + agentId 绑定 + 占用判定）。
  * 基于 `ctx.kv` 三命名空间（`worktrees`、`leases`、`agent-bindings`）单键独立读写。
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type PluginKvHandle } from '@helmx/protocol'
 import { createHash, randomUUID } from 'node:crypto'
 import { extractWorktreeExecutionMeta, type ManagedWorktreeHold, type ManagedWorktreeRecord } from '../contracts.js'
-import { createKeyedQueue, errorMessageOf, hasControlChar, isConversationNotFoundError, listAllKvEntries } from '../shared-helpers.js'
+import { errorMessageOf, hasControlChar, isConversationNotFoundError, listAllKvEntries } from '../shared-helpers.js'
 
 export type { ManagedWorktreeHold, ManagedWorktreeRecord }
 
@@ -123,7 +124,7 @@ export class WorktreeStore {
   private readonly host: WorktreeStoreDeps['host']
   private cache?: Map<string, ManagedWorktreeRecord>
   private readonly liveLeaseTokens = new Set<string>()
-  private readonly worktreeQueue = createKeyedQueue<string>()
+  private readonly worktreeQueue = createKeyedMutex<string>()
 
   constructor(deps: WorktreeStoreDeps) {
     this.kv = deps.kv
@@ -151,7 +152,7 @@ export class WorktreeStore {
   }
 
   withWorktreeLock<T>(recordId: string, fn: () => Promise<T>): Promise<T> {
-    return this.worktreeQueue.enqueue(recordId, fn)
+    return this.worktreeQueue.run(recordId, fn)
   }
 
   async flush(): Promise<void> {

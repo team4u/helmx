@@ -2,7 +2,7 @@
  * ArtifactService: manages conversation artifacts (registered/uploaded/spill) with 3-layer
  * realpath + O_NOFOLLOW containment, per-conversation serialization, and SecretStash redaction.
  */
-import { FileNotFoundError, atomicWriteFile, copyFilePrivate, readTextFile } from '@helmx/env-io'
+import { FileNotFoundError, atomicWriteFile, copyFilePrivate, createKeyedMutex, readTextFile } from '@helmx/env-io'
 import { HelmxError, isArtifactKind, type ArtifactKind, type ArtifactMetadata, type ReadArtifactOptions } from '@helmx/protocol'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
@@ -102,7 +102,7 @@ const mapArtifactFileMissing = (metadata: ArtifactMetadata) => (error: unknown):
 }
 
 export class ArtifactService {
-  private readonly conversationChains = new Map<number, Promise<unknown>>()
+  private readonly conversationWrites = createKeyedMutex<number>()
 
   constructor(
     private readonly dataDir: string,
@@ -110,15 +110,6 @@ export class ArtifactService {
     private readonly stash?: { redact(text: string): string },
     private readonly options?: { assertWritable?: () => void },
   ) {}
-
-  private runOnConversationChain<T>(conversationId: number, op: () => Promise<T>): Promise<T> {
-    const prev = this.conversationChains.get(conversationId) ?? Promise.resolve()
-    const run = prev.then(op, op)
-    const tail = run.then(() => {}, () => {})
-    this.conversationChains.set(conversationId, tail)
-    void tail.then(() => { if (this.conversationChains.get(conversationId) === tail) this.conversationChains.delete(conversationId) })
-    return run
-  }
 
   private assertConversationId(conversationId: number): void {
     if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
@@ -179,7 +170,7 @@ export class ArtifactService {
     const rawMime = opts.mimeType?.trim() ? opts.mimeType.trim().toLowerCase() : detectedMime
     const mimeType = this.redactText(rawMime)
     const declaredText = isTextMime(rawMime) || isTextMime(mimeType) || isTextMime(detectedMime)
-    return this.runOnConversationChain(conversationId, async () => {
+    return this.conversationWrites.run(conversationId, async () => {
       const convDir = await this.resolveContainedWriteDir(conversationId)
       const id = randomUUID()
       const storedName = `${id}-${name}`
@@ -230,7 +221,7 @@ export class ArtifactService {
     const rawMime = input.mimeType?.trim() ? input.mimeType.trim().toLowerCase() : detectedMime
     const mimeType = this.redactText(rawMime)
     const declaredText = isTextMime(rawMime) || isTextMime(mimeType) || isTextMime(detectedMime)
-    return this.runOnConversationChain(conversationId, async () => {
+    return this.conversationWrites.run(conversationId, async () => {
       if (deps && !(await deps.conversationExists(conversationId))) {
         throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
       }
@@ -356,7 +347,7 @@ export class ArtifactService {
   }
 
   private persistValidatedSpill(conversationId: number, callId: string, safeText: string, totalBytes: number): Promise<ArtifactMetadata> {
-    return this.runOnConversationChain(conversationId, async () => {
+    return this.conversationWrites.run(conversationId, async () => {
       const convDir = await this.resolveContainedWriteDir(conversationId)
       const fileName = toSpillFileName(callId)
       await atomicWriteFile(join(convDir, fileName), safeText)
@@ -384,7 +375,7 @@ export class ArtifactService {
   async deleteConversation(conversationId: number): Promise<void> {
     this.options?.assertWritable?.()
     this.assertConversationId(conversationId)
-    await this.runOnConversationChain(conversationId, async () => {
+    await this.conversationWrites.run(conversationId, async () => {
       const dir = await this.resolveContainedExistingDir(conversationId, 'delete')
       if (dir) await rm(dir, { recursive: true, force: true })
       this.repository.deleteByConversation(conversationId)

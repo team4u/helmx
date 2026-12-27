@@ -2,12 +2,11 @@
  * Cross-node attachment storage, shell-safe UTF-8 filename sanitization, streaming upload limit,
  * `Profile.restrictToCwd` boundary enforcement, and session-scoped cleanup for `builtin:terminal`.
  */
-import { truncateUtf8 } from '@helmx/env-io'
+import { createKeyedMutex, truncateUtf8 } from '@helmx/env-io'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, readBody, sniffBinaryMime, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
-import { createKeyedQueue } from '../shared-helpers.js'
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor-io.js'
 import type { TerminalSession } from './contracts.js'
 
@@ -148,7 +147,7 @@ export class TerminalAttachmentStore {
   readonly #maxBytes: number
   readonly #remoteCacheRoots = new Map<string, string>()
   readonly #trackedLocations = new Map<string, TrackedAttachmentLocation[]>()
-  readonly #sessionLocks = createKeyedQueue()
+  readonly #sessionLocks = createKeyedMutex()
 
   constructor(deps: TerminalAttachmentStoreDeps) {
     this.#deps = deps
@@ -168,7 +167,7 @@ export class TerminalAttachmentStore {
     }
     if (bytes.byteLength > this.#maxBytes) throw attachmentTooLargeError(this.#maxBytes, { size: bytes.byteLength })
 
-    return this.#sessionLocks.enqueue(session.id, async () => {
+    return this.#sessionLocks.run(session.id, async () => {
       if (signal?.aborted) throw new HelmxError('aborted', 'Attachment upload aborted', 499)
       assertSessionStillOpen?.()
       const nodeInfo = this.#deps.getNodeInfo(session.nodeId)
@@ -205,7 +204,7 @@ export class TerminalAttachmentStore {
 
   async cleanupSessions(sessions: ReadonlyArray<TerminalSession>): Promise<void> {
     for (const session of sessions) {
-      await this.#sessionLocks.enqueue(session.id, async () => {
+      await this.#sessionLocks.run(session.id, async () => {
         let safeId: string
         try { safeId = sanitizeTerminalDirSegment(session.id) } catch { return }
         if (session.nodeId === 'local') await rm(join(this.localCacheRoot, safeId), { recursive: true, force: true }).catch(() => undefined)
