@@ -37,14 +37,17 @@ export function decideTick(job: CronJob, now: number): TickDecision {
   return { action: 'skip-to-future', from: next, to: future }
 }
 
-export const buildCronEnvelope = (job: CronJob, fireAt: number): TriggerPayload => ({
-  id: `cron:${job.id}:${fireAt}`,
-  source: `cron:${job.id}`,
-  requestId: `${triggerRequestPrefix('cron', job.id)}${randomUUID()}`,
-  text: job.text ?? '',
-  whenBusy: 'followUp',
-  createdAt: fireAt,
-})
+export function buildCronEnvelope(job: CronJob, fireAt: number): TriggerPayload {
+  if (job.text === undefined) throw new HelmxError('cron_doc_corrupt', `Cron job ${job.id} is missing conversation text`, 500)
+  return {
+    id: `cron:${job.id}:${fireAt}`,
+    source: `cron:${job.id}`,
+    requestId: `${triggerRequestPrefix('cron', job.id)}${randomUUID()}`,
+    text: job.text,
+    whenBusy: 'followUp',
+    createdAt: fireAt,
+  }
+}
 
 const clearRunDiagnostics = ({ lastError: _e, lastSkippedAt: _sa, lastSkipReason: _sr, ...rest }: CronJob): CronJob => rest
 
@@ -99,7 +102,7 @@ export function createJobTick(rt: CronTickRuntime) {
       // A writer queued during flush may have disabled, deleted or replaced this generation.
       failure = undefined
       const current = store.findJob(id)
-      if (current?.enabled && current.rev === rev) await dispatchClaimed(rt, current, fireAt)
+      if (current?.enabled && current.rev === rev) await dispatchClaimed(rt, current, fireAt, job.lastRunAt)
     } catch (error) {
       if (!failure) throw error
       emitError(`cron job ${id} ${failure}`, error)
@@ -119,25 +122,21 @@ export function createJobTick(rt: CronTickRuntime) {
   }
 }
 
-async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number): Promise<void> {
+async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number, previousRunAt: number | undefined): Promise<void> {
   const { ctx, dispatch, store, emitError, log } = rt
   try {
     await dispatch(job, fireAt)
   } catch (err) {
-    if (err instanceof HelmxError && err.code === 'cron_workflow_active') {
-      await store.tryUpdateJob(job.id, job.rev, j => ({ ...j, lastSkippedAt: fireAt, lastSkipReason: err.message }))
-      return
-    }
+    const overlap = err instanceof HelmxError && err.code === 'cron_workflow_active'
     const safeMessage = ctx.host.redact(errorMessageOf(err))
     try {
-      const written = await store.tryUpdateJob(job.id, job.rev, (j) => ({
-        ...j,
-        lastError: `delivery failed @${new Date(fireAt).toISOString()}: ${safeMessage}`,
-      }))
+      const written = await store.tryUpdateJob(job.id, job.rev, j => overlap
+        ? { ...j, lastRunAt: previousRunAt, lastSkippedAt: fireAt, lastSkipReason: safeMessage }
+        : { ...j, lastError: `delivery failed @${new Date(fireAt).toISOString()}: ${safeMessage}` })
       if (!written) log(`cron job ${job.id} delivery failed, but generation changed; lastError not written back`)
     } catch (writeErr) {
       log(`cron job ${job.id} lastError flush also failed: ${errorMessageOf(writeErr)}`)
     }
-    emitError(`cron job ${job.id} delivery failed`, err, job.notify !== 'never')
+    if (!overlap) emitError(`cron job ${job.id} delivery failed`, err, job.notify !== 'never')
   }
 }
