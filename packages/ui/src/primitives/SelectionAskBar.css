@@ -1,14 +1,12 @@
 /* SelectionAskBar — Unified floating / touch-floating / bottom-dock text-selection action bar */
 .helmx-selection-ask-bar {
   --helmx-sel-top: 8px; --helmx-sel-left: 8px;
-  position: fixed; z-index: var(--z-popover); display: inline-flex; align-items: center; gap: 4px; padding: 4px;
+  position: fixed; z-index: var(--z-popover); display: inline-flex; align-items: center; gap: 2px; padding: 4px;
   background: var(--pop-bg); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-md);
 }
 .helmx-selection-ask-bar--floating { top: var(--helmx-sel-top, 8px); left: var(--helmx-sel-left, 8px); }
-/* Inline actions (formatting, link) follow the "Ask AI" button as 28px ghost icons; never shrink or wrap. */
-.helmx-selection-ask-bar--actions { gap: 2px; }
-.helmx-selection-ask-action { flex-shrink: 0; }
+.helmx-selection-ask-button, .helmx-selection-ask-bar[data-action-labels] [data-selection-action] { padding-inline: 6px; }
 .helmx-selection-ask-button { flex-shrink: 0; }
 .helmx-selection-ask-bar--touch-floating {
   top: var(--helmx-sel-top, 8px); left: var(--helmx-sel-left, 8px);
@@ -26,4 +24,3 @@
 .helmx-selection-ask-bar[data-action-labels] {
   width: max-content; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center;
 }
-.helmx-selection-ask-bar[data-action-labels] [data-selection-action] { padding-inline: 6px; }

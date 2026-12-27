@@ -88,6 +88,7 @@ test('SelectionAskBar: UI_SHARED_EXPORTS, SSR, floating clamping, bottom-dock di
     assert.deepEqual([bar.style.getPropertyValue('--helmx-sel-top'), bar.style.getPropertyValue('--helmx-sel-left'), bar.style.top, bar.style.left], ['76px', '240px', '', ''])
 
     const buttons = host.querySelectorAll<HTMLButtonElement>('button')
+    assert.ok(buttons[0]!.classList.contains('btn-ghost') && buttons[0]!.querySelector('svg'))
     assert.ok(buttons.length === 1 && buttons[0]!.textContent?.includes('问 AI') && buttons[0]!.title === '问 AI (A)' && !EMOJI_RE.test(host.textContent ?? ''))
     for (const btn of buttons) {
       const [pd, md] = [new Event('pointerdown', { bubbles: true, cancelable: true }), new MouseEvent('mousedown', { bubbles: true, cancelable: true })]
@@ -362,7 +363,7 @@ test('SelectionAskBar actions: inline actions follow "Ask AI", preserve the sele
         buttons.map((b) => [b.getAttribute('data-selection-action'), b.textContent, b.title, b.getAttribute('aria-pressed'), b.tabIndex]),
         [[null, 'Ask AI', 'Ask AI', null, -1], ['bold', '', 'Bold (Ctrl+B)', 'true', 0], ['italic', '', 'Italic', 'false', -1]],
       )
-      assert.ok(bar.classList.contains('helmx-selection-ask-bar--actions') && buttons.every((b) => b.classList.contains('helmx-selection-ask-action') || b.classList.contains('helmx-selection-ask-button')))
+      assert.ok(buttons.every(b => b.classList.contains('btn-ghost') && b.querySelector('svg')))
       const pd = new Event('pointerdown', { bubbles: true, cancelable: true }), md = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
       act(() => { buttons[1]!.dispatchEvent(pd); buttons[1]!.dispatchEvent(md) })
       assert.ok(pd.defaultPrevented && md.defaultPrevented)

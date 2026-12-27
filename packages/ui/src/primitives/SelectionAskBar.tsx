@@ -24,7 +24,7 @@ export interface SelectionAnchorRect {
   centerX?: number
 }
 
-/** Secondary inline action (formatting, link, ...) rendered beside "Ask AI" inside the shared selection bar. */
+/** Inline action (formatting, link, ...) rendered beside "Ask AI" inside the shared selection bar. */
 export interface SelectionAskAction {
   readonly id: string
   readonly icon: HelmxIconName | (string & {})
@@ -77,6 +77,11 @@ function computeFloatingCssVars(anchor: SelectionAnchorRect, measured: { width: 
     ['--helmx-sel-left' as string]: `${clamp(anchor.left, VIEWPORT_MARGIN, vw !== undefined ? vw - w - VIEWPORT_MARGIN : undefined)}px`,
   }
 }
+
+const selectionButtonProps = {
+  variant: 'ghost', size: 'sm',
+  onPointerDown: preventDefaultEvent, onMouseDown: preventDefaultEvent,
+} as const
 
 export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
@@ -160,7 +165,7 @@ export function SelectionAskBar({
       ref={barRef}
       role="toolbar"
       aria-label={resolveLocalizedText(uiCopy.selectionActions, locale)}
-      className={joinClass('helmx-selection-ask-bar', placementClass, visibleActions.length > 0 ? 'helmx-selection-ask-bar--actions' : undefined, className)}
+      className={joinClass('helmx-selection-ask-bar', placementClass, className)}
       style={showActionLabels && viewport ? { ...barStyle, maxWidth: `calc(${viewport.width}px - 24px)` } : barStyle}
       data-helmx-selection-bar="true"
       data-placement={effectivePlacement}
@@ -171,10 +176,8 @@ export function SelectionAskBar({
     >
       {onAskSelection !== undefined ? (
         <Button
-          variant="primary" size="sm" icon="sparkles" className="helmx-selection-ask-button"
+          {...selectionButtonProps} icon="sparkles" className="helmx-selection-ask-button"
           title={askTitle ?? label}
-          onPointerDown={preventDefaultEvent}
-          onMouseDown={preventDefaultEvent}
           onClick={() => onAskSelection(trimmed)}
         >
           {label}
@@ -182,26 +185,22 @@ export function SelectionAskBar({
       ) : null}
       {visibleActions.map((action) => showActionLabels ? (
         <Button
-          key={action.id} variant="ghost" size="sm" icon={action.icon} title={action.title ?? action.label}
+          key={action.id} {...selectionButtonProps} icon={action.icon} title={action.title ?? action.label}
           data-selection-action={action.id} aria-pressed={action.active}
-          onPointerDown={preventDefaultEvent} onMouseDown={preventDefaultEvent} onClick={action.onSelect}
+          onClick={action.onSelect}
         >{action.label}</Button>
       ) : (
         <IconButton
-          key={action.id} variant="ghost" size="sm" icon={action.icon} label={action.label}
-          title={action.title ?? action.label} active={action.active === true} disabled={action.disabled === true}
-          className="helmx-selection-ask-action" data-selection-action={action.id}
-          onPointerDown={preventDefaultEvent}
-          onMouseDown={preventDefaultEvent}
+          key={action.id} {...selectionButtonProps} icon={action.icon} label={action.label}
+          title={action.title ?? action.label} active={action.active === true}
+          data-selection-action={action.id}
           onClick={action.onSelect}
         />
       ))}
       {showDismissButton ? (
         <IconButton
-          variant="ghost" size="sm" icon="x"
+          {...selectionButtonProps} icon="x"
           label={resolveLocalizedText(uiCopy.dismissSelectionBar, locale)}
-          onPointerDown={preventDefaultEvent}
-          onMouseDown={preventDefaultEvent}
           onClick={onDismiss}
         />
       ) : null}
