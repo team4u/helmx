@@ -299,9 +299,10 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, act
   const conversations = useConversations()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
+  const primaryConversationId = useHelmxSelector(({ nav }) => nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined)
   const slotProps = useMemo(() => (conversation === undefined && params === undefined && onDirtyChange === undefined ? undefined : {
-    ...omitUndefined({ conversation, params, onDirtyChange }),
-  }), [conversation, params, onDirtyChange])
+    ...omitUndefined({ conversation, primaryConversationId, params, onDirtyChange }),
+  }), [conversation, primaryConversationId, params, onDirtyChange])
 
   useEffect(() => {
     const el = paneRef.current

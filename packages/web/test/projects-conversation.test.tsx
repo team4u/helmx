@@ -4,13 +4,14 @@ import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, onTestFinished, test } from 'vitest'
 import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
+import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import { clickMenuItem } from './helpers/dom-interactions.js'
+import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
 import { withStoreRoot } from './helpers/host-store.js'
 
 ensureHappyDom()
@@ -261,33 +262,77 @@ test('more menu binds tracking and membership changes to its own conversation an
   })
 })
 
-test('conversation menus open project home, scoped conversations and member details in their own pane', async () => {
-  const { store, targets } = setup()
+const projectHome = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
+const allConversations = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1'
+
+async function checkMembershipMenu(root: ParentNode) {
+  await openMenu(root)
+  assert.ok(menuItem('Move to another project') && menuItem('Remove from project'))
+  for (const label of ['Project home', 'View all conversations', 'Project conversation details']) assert.ok(!menuItem(label), label)
+  await actKey(mustQuery(document.body, '[role="menu"]'), 'Escape')
+  await waitForCondition(() => document.activeElement === more(root))
+}
+
+test('main and split conversation menus leave navigation to their project titles', async () => {
+  const { store } = setup()
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
-    await openMenu(primary!, 'Project home')
-    await openMenu(split!, 'View all conversations')
-    await openMenu(split!, 'Project conversation details')
-    const home = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
-    assert.deepEqual(targets, [
-      [home, undefined],
-      ['overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1', { split: true }],
-      [`${home}&dialog=conversation-2`, { split: true }],
-    ])
+    await checkMembershipMenu(primary!)
+    await checkMembershipMenu(split!)
   })
 })
 
-test('a member row offers its own project details without loading a project panel', async () => {
-  const Header = client.ProjectHeader as ComponentType<ConversationHeaderSlotProps>
-  const h = createBuiltinHostHarness({ pluginId, docs: { directory } })
-  let items: readonly ConversationMenuItem[] = []
-  const register = (next: readonly ConversationMenuItem[]) => { items = next; return () => { items = [] } }
-  await h.withMount(<Header conversation={conversations[2]!} menuOnly menuOpen mobile={false} isSplit registerMenuItems={register} />, async () => {
-    const details = items.find(item => item.label === 'Project conversation details')
-    assert.ok(details && !details.disabled)
-    details.onSelect()
-    assert.deepEqual(h.logs.splitScreens, ['screen:builtin:projects/projects?projectId=alpha&tab=home&dialog=conversation-3'])
-    assert.deepEqual(h.logs.actions, [])
+test('mobile split opens project destinations from the sheet in the requesting pane', async () => {
+  onTestFinished(mockMatchMedia(q => q.includes('max-width'), { innerWidth: 390 }).restore)
+  const { store, targets } = mobileOverview()
+  store.actions.openRightConversation(2)
+  await withStoreRoot(store, <ConversationPane conversationId={2} isSplit/>, async ({ host }) => {
+    await checkMembershipMenu(host)
+    const title = mustQuery(host, '.project-title-trigger')
+    await actClick(title)
+    await actClick(button('Project home'))
+    for (const label of ['View all conversations', 'Project conversation details']) {
+      await actClick(title)
+      await openMenuAndClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project actions"]'), label)
+      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+    }
+    assert.deepEqual(targets, [projectHome, allConversations, `${projectHome}&dialog=conversation-2`].map(target => [target, { split: true }]))
+  })
+})
+
+test('desktop preview links home directly and keeps only the two other destinations in its menu', async () => {
+  const { store, targets } = setup()
+  onTestFinished(store.retainConversationDetail(3))
+  await withStoreRoot(store, <MarkdownView text="[Inspect](conversation:3)" />, async ({ host }) => {
+    for (const label of ['Project home', 'View all conversations', 'Project conversation details']) {
+      await actClick(mustQuery(host, 'a'))
+      const preview = mustQuery(document.body, '.conversation-preview')
+      const title = mustQuery<HTMLElement>(preview, '.project-title-trigger')
+      assert.equal(title.title, 'Alpha · Project home')
+      if (label === 'Project home') await actClick(title)
+      else {
+        await openMenu(preview)
+        assert.ok(!menuItem('Project home') && menuItem('Move to another project') && menuItem('Remove from project'))
+        await clickMenuItem(menuItem(label))
+      }
+      assert.ok(!preview.isConnected)
+    }
+    assert.deepEqual(targets, [projectHome, allConversations, `${projectHome}&dialog=conversation-3`].map(target => [target, { split: true }]))
+  })
+})
+
+test('mobile preview exposes the complete overview and dismisses both sheets when leaving', async () => {
+  onTestFinished(mockMatchMedia(q => q.includes('max-width'), { innerWidth: 390 }).restore)
+  const { store, targets } = mobileOverview()
+  await withStoreRoot(store, <MarkdownView text="[Inspect](conversation:3)" />, async ({ host }) => {
+    await actClick(mustQuery(host, 'a'))
+    const preview = mustQuery(document.body, '.conversation-preview')
+    await checkMembershipMenu(preview)
+    await actClick(mustQuery(preview, '.project-title-trigger'))
+    assert.ok(button('Project home'))
+    await openMenuAndClick(mustQuery(document.body, '[aria-label="Project actions"]'), 'Project conversation details')
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.deepEqual(targets, [[`${projectHome}&dialog=conversation-3`, undefined]])
   })
 })
 
