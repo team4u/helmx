@@ -16,12 +16,13 @@ const TRIGGER_ACTION_IDS = ['cron_list', 'cron_create', 'cron_delete', 'cron_tri
 
 function triggersManifests(): ActionManifest[] {
   const targetProps = { mode: { type: 'string', enum: ['isolated', 'dedicated'] }, profileId: { type: 'string' }, keepLast: { type: 'integer' }, targetConversationId: { type: 'integer' } }
+  const workflowProps = { workflowPresetId: { type: 'string' }, notify: { type: 'string', enum: ['auto', 'always', 'never'] } }
   const idSchema = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }
   return [
     makeActionManifest({ pluginId: 'builtin:triggers', id: 'cron_list', description: 'List cron tasks', cli: { command: ['cron', 'list'] } }),
     makeActionManifest({
       pluginId: 'builtin:triggers', id: 'cron_create', description: 'Create cron task',
-      inputSchema: { type: 'object', properties: { id: { type: 'string' }, schedule: { type: 'string' }, text: { type: 'string' }, description: { type: 'string' }, timezone: { type: 'string' }, enabled: { type: 'boolean' }, catchUp: { type: 'boolean' }, ...targetProps }, required: ['id', 'schedule', 'text'] },
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, schedule: { type: 'string' }, text: { type: 'string' }, description: { type: 'string' }, timezone: { type: 'string' }, enabled: { type: 'boolean' }, catchUp: { type: 'boolean' }, ...targetProps, ...workflowProps }, required: ['id', 'schedule'] },
       cli: { command: ['cron', 'create'] },
     }),
     makeActionManifest({ pluginId: 'builtin:triggers', id: 'cron_delete', inputSchema: idSchema, cli: { command: ['cron', 'delete'] } }),
@@ -29,7 +30,7 @@ function triggersManifests(): ActionManifest[] {
     makeActionManifest({ pluginId: 'builtin:triggers', id: 'webhook_list', cli: { command: ['webhook', 'list'] } }),
     makeActionManifest({
       pluginId: 'builtin:triggers', id: 'webhook_create',
-      inputSchema: { type: 'object', properties: { id: { type: 'string' }, secret: { type: 'string' }, description: { type: 'string' }, ...targetProps }, required: ['id', 'secret'] },
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, secret: { type: 'string' }, description: { type: 'string' }, ...targetProps, ...workflowProps, passPayload: { type: 'boolean' } }, required: ['id', 'secret'] },
       cli: { command: ['webhook', 'create'] },
     }),
     makeActionManifest({ pluginId: 'builtin:triggers', id: 'webhook_delete', inputSchema: idSchema, cli: { command: ['webhook', 'delete'] } }),
@@ -50,7 +51,7 @@ test('cron & webhook subcommand families: paths, coercion, --current, --input, v
     if (actionId === 'cron_list') return { body: { jobs: [{ id: 'nightly', schedule: '0 3 * * *', text: 'aggregate', timezone: 'UTC', enabled: true, catchUp: false, nextRunAt: null }] } }
     if (actionId === 'cron_create') return { body: { job: (body as { input: object }).input } }
     if (actionId === 'cron_delete' || actionId === 'webhook_delete') return { body: { deleted: true } }
-    if (actionId === 'cron_trigger') return { body: { triggered: true } }
+    if (actionId === 'cron_trigger') return { body: { triggered: true, runId: 'run-workflow-preview' } }
     if (actionId === 'webhook_create') return { body: { webhook: { id: (body as { input: { id: string } }).input.id, hasSecret: true } } }
     return { body: { webhooks: [{ id: 'ci', hasSecret: true }] } }
   }, { HELMX_CONVERSATION_ID: '5' })
@@ -63,13 +64,17 @@ test('cron & webhook subcommand families: paths, coercion, --current, --input, v
   assert.deepEqual(lastHit()?.body, {
     input: { id: 'ci-watch', schedule: '*/5 * * * *', text: 'check CI status and summarize', description: '5-minute check', timezone: 'Asia/Shanghai', catchUp: true, mode: 'isolated', profileId: 'ops', keepLast: 5 },
   })
-  assert.deepEqual(await json(['cron', 'trigger', '--id', 'ci-watch']), { triggered: true })
+  await json(['cron', 'create', '--id', 'run-check', '--schedule', '*/5 * * * *', '--workflow-preset-id', 'check', '--notify', 'auto'])
+  assert.deepEqual(lastHit()?.body, { input: { id: 'run-check', schedule: '*/5 * * * *', workflowPresetId: 'check', notify: 'auto' } })
+  assert.deepEqual(await json(['cron', 'trigger', '--id', 'run-check']), { triggered: true, runId: 'run-workflow-preview' })
   assert.deepEqual(await json(['cron', 'delete', '--id', 'ci-watch']), { deleted: true })
 
   // webhook family
   const whCreated = await ok(['webhook', 'create', '--id', 'ci', '--secret', 'WHSECRET_CLI_PROBE', '--description', 'CI callback', '--json'])
   assert.deepEqual(lastHit()?.body, { input: { id: 'ci', secret: 'WHSECRET_CLI_PROBE', description: 'CI callback' } })
   assert.doesNotMatch(whCreated.out, /WHSECRET_CLI_PROBE/)
+  await json(['webhook', 'create', '--id', 'run-check', '--secret', 'WHSECRET_CLI_PROBE', '--workflow-preset-id', 'check', '--pass-payload', '--notify', 'never'])
+  assert.deepEqual(lastHit()?.body, { input: { id: 'run-check', secret: 'WHSECRET_CLI_PROBE', workflowPresetId: 'check', passPayload: true, notify: 'never' } })
   assert.equal((await json<{ webhooks: Array<{ id: string }> }>(['webhook', 'list'])).webhooks[0]?.id, 'ci')
   assert.deepEqual(await json(['webhook', 'delete', '--id', 'ci']), { deleted: true })
 
