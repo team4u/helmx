@@ -8,7 +8,7 @@ import {
   Stack, Switch, TabCount, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
-import type { WorkflowDateRule, WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
+import type { WorkflowDateRule, WorkflowNotifyPolicy, WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
 import { WorkflowLaunchForm } from './WorkflowArgsForm.js'
 import { WorkflowRunListSection } from './WorkflowRunDetail.js'
 import { COPY, presetDeleteConfirmDesc, presetDeletedNotice, presetSavedNotice } from './copy.js'
@@ -23,7 +23,7 @@ import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers
 
 export interface PresetDraftSeed {
   name?: string; description?: string; workflowName?: string; nodeId?: string; cwd?: string; profileId?: string
-  args?: Record<string, unknown>; argsRedacted?: boolean; dateRules?: WorkflowDateRule[]; confirmBeforeRun?: boolean; pinned?: boolean
+  args?: Record<string, unknown>; argsRedacted?: boolean; dateRules?: WorkflowDateRule[]; confirmBeforeRun?: boolean; pinned?: boolean; notify?: WorkflowNotifyPolicy
 }
 export interface WorkflowPresetDialogProps {
   preset?: WorkflowPresetView; initialDraft?: PresetDraftSeed; savedWorkflows: ReadonlyArray<SavedWorkflowView>; inline?: boolean
@@ -39,6 +39,7 @@ const buildPresetDraft = (preset: WorkflowPresetView | undefined, seed: PresetDr
   profileId: preset?.profileId ?? seed?.profileId ?? PROFILE_DEFAULT_OPTION,
   confirmBeforeRun: preset?.confirmBeforeRun ?? seed?.confirmBeforeRun ?? false,
   pinned: preset?.pinned ?? seed?.pinned ?? false,
+  notify: preset ? preset.notify : seed?.notify,
   dateRules: toDateRuleDrafts(preset?.dateRules ?? seed?.dateRules),
 })
 
@@ -132,6 +133,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
           profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
           cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
+          notify={draft.notify} allowDefaultNotify onNotifyChange={(notify) => patchDraft({ notify })}
           showUnknownNode resetKey={resetIdentity} selectSize="md" inline={inline} argsState={argsState}
           dateRules={draft.dateRules} onDateRulesChange={(dateRules: WorkflowDateRuleDraft[]) => patchDraft({ dateRules })}
         />

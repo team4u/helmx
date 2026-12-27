@@ -11,7 +11,7 @@ import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { previewLine, stripStructuredOutputContract } from '../preview.js'
-import { buildWorkflowEditRequestLines, libArgsInvalidJson } from './copy.js'
+import { WORKFLOW_NOTIFY_CHOICES, buildWorkflowEditRequestLines, libArgsInvalidJson } from './copy.js'
 import { parseWorkflowDateRules } from './date-rule-model.js'
 
 // Compact default-safe boundary decoder primitives
@@ -125,6 +125,7 @@ const REPORT_KINDS = new Set<BackgroundReportKind>(['subagent_report', 'workflow
 const TERMINAL_STATUSES = new Set<BackgroundReportStatus>(['completed', 'failed', 'aborted'])
 const VALID_RUN_STATUSES = new Set<WorkflowRunStatus>(['running', ...TERMINAL_STATUSES])
 export const readWorkflowRunStatus = (value: unknown): WorkflowRunStatus | undefined => enm(value, VALID_RUN_STATUSES)
+const VALID_NOTIFY_POLICIES = new Set(WORKFLOW_NOTIFY_CHOICES)
 const VALID_PRESET_HEALTH = new Set<WorkflowPresetHealthStatus>(['ok', 'missing_workflow', 'metadata_error', 'invalid_args'])
 
 const entryCreatedAt = (entry: TimelineRendererProps['entry'], data: Rec | undefined): number | undefined => {
@@ -242,7 +243,10 @@ export function parseResumeFailedResult(raw: unknown) {
   if (!r) return undefined
   const resumed = parseStrictArray(r['resumed'], (i) => {
     const o = rec(i)
-    return o && nonEmpty(o, 'id') ? true : undefined
+    const id = o && nonEmpty(o, 'id')
+    if (!o || id === undefined) return undefined
+    const notify = enm(o['notify'], VALID_NOTIFY_POLICIES)
+    return o['notify'] === undefined || notify !== undefined ? { id, ...opt('notify', notify) } : undefined
   })
   const skipped = parseStrictArray(r['skipped'], (i) => {
     const o = rec(i)
@@ -251,7 +255,7 @@ export function parseResumeFailedResult(raw: unknown) {
     if (runId === undefined || reason === undefined || (kind !== 'not_resumable' && kind !== 'failed')) return undefined
     return { runId, reason, kind }
   })
-  return resumed && skipped ? { resumedCount: resumed.length, skipped } : undefined
+  return resumed && skipped ? { resumed, skipped } : undefined
 }
 
 function parseRunIdentity(r: Rec) {
@@ -263,6 +267,7 @@ function parseRunIdentity(r: Rec) {
 export function parseWorkflowRunSummary(raw: unknown): WorkflowRunSummary | undefined {
   const r = rec(raw)
   if (!r || !parseRunIdentity(r) || rawStr(r, 'name') === undefined) return undefined
+  if (r['notify'] !== undefined && enm(r['notify'], VALID_NOTIFY_POLICIES) === undefined) return undefined
   return r as unknown as WorkflowRunSummary
 }
 export const parseWorkflowRunList = (raw: unknown): WorkflowRunSummary[] | undefined => strictFieldList(raw, 'runs', parseWorkflowRunSummary)
@@ -287,11 +292,14 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
   const healthRec = rec(r['health'])
   const dateRules = r['dateRules'] === undefined ? undefined : parseWorkflowDateRules(r['dateRules'])
   if (r['dateRules'] !== undefined && dateRules === undefined) return undefined
+  const notify = enm(r['notify'], VALID_NOTIFY_POLICIES)
+  if (r['notify'] !== undefined && notify === undefined) return undefined
   return {
     id, name, workflowName, createdAt, updatedAt,
     ...pickStr(r, ['description', 'nodeId', 'cwd', 'profileId']),
     ...opt('args', rec(r['args'])),
     ...opt('dateRules', dateRules),
+    ...opt('notify', notify),
     ...opt('confirmBeforeRun', r['confirmBeforeRun'] === true ? true : undefined),
     ...opt('pinned', r['pinned'] === true ? true : undefined),
     health: { status: (healthRec ? enm(healthRec['status'], VALID_PRESET_HEALTH) : undefined) ?? 'ok', ...opt('message', healthRec ? str(healthRec, 'message') : undefined) },

@@ -116,10 +116,14 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     })
   }
   const finishLaunch = (raw: unknown, format: typeof rerunAcceptedNotice, closeReplay = false) => {
-    const nextId = parseWorkflowRunResult(raw)?.id
+    const nextRun = parseWorkflowRunResult(raw)
+    const nextId = nextRun?.id
     const message = format(nextId, locale)
     onMutated?.()
-    if (!isCurrentRun()) return ctx.notify(message, 'info')
+    if (!isCurrentRun()) {
+      if ((nextRun?.notify ?? displayRun?.notify) !== 'never') ctx.notify(message, 'info')
+      return
+    }
     if (closeReplay) {
       setReplayOpen(false)
       setReplayArgs('')

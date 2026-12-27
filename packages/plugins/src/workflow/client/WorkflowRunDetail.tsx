@@ -12,7 +12,7 @@ import {
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import { COPY, libRunsConvBadge, nonResumableReasonLabel, replayMetaText, runDrawerPendingAskItem, runStatusLabel } from './copy.js'
+import { COPY, WORKFLOW_NOTIFY_COPY, libRunsConvBadge, nonResumableReasonLabel, replayMetaText, runDrawerPendingAskItem, runStatusLabel } from './copy.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
 import { AbortRunFooter, DetailBlock, MarkdownOrCode, ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
@@ -116,6 +116,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       push(t(COPY.runKvCreatedAt), <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>)
       if (run.settledAt !== undefined || run.status !== 'running') push(t(COPY.runKvSettledAt), <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>)
     } else if (run.conversationId !== undefined) push(t(COPY.runDrawerMode), modeVal)
+    if (run.notify !== undefined) push(t(COPY.runNotifyLabel), t(WORKFLOW_NOTIFY_COPY[run.notify].label))
     if (run.trigger) {
       const { kind, id } = run.trigger
       push(t(COPY.runKvTrigger), <span className="mono">{kind === 'cron' ? 'Cron' : 'Webhook'} · {id}</span>)
