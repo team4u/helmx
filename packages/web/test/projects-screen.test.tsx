@@ -1134,6 +1134,27 @@ test('pending preview shows the actual question, progress and report of attentio
   assert.equal(activityCount(), 2)
 })
 
+test('project activity hides quiet progress and refreshes the bucket on a quiet-only change', async () => {
+  const h = setup()
+  const run = { ...conversation, status: 'working' as const, doing: 'Checking types' }
+  const wake = { ...run, quiet: true as const, doing: 'Internal review', stateChangeSeq: run.stateChangeSeq + 1 }
+  h.setConversationSummary(run)
+  const attention = { ...item(makeConversation(3, { title: 'Check', quiet: true, status: 'blocked', doing: 'Internal wait' }), 'attention'),
+    report: { kind: 'result' as const, summary: 'Last report', createdAt: 1 } }
+  h.state.items = [item(run, 'running'), attention]
+  const { container } = await mountPage(home, h)
+  const recent = () => mustQuery(container, '[aria-label="Recent topics"]').textContent!
+  assert.match(recent(), /Running.*Checking types/)
+  assert.match(container.textContent!, /Last report/)
+  assert.doesNotMatch(container.textContent!, /Internal wait/)
+  h.state.items = [item(wake, 'recent'), attention]
+  await h.updateConversation(wake)
+  assert.doesNotMatch(recent(), /Internal review|Checking types/)
+  await waitForCondition(() => !recent().includes('Running'))
+  assert.match(recent(), /Design/)
+  assert.doesNotMatch(recent(), /Internal review/)
+})
+
 test('project home keeps the scoped composer, pending work and recent artifacts', async () => {
   const h = await mountPage(home)
   const { container } = h

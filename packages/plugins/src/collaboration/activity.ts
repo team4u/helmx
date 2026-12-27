@@ -71,6 +71,8 @@ export function readActivity<T extends object>(
     ? root => !isConversationArchived(root) && (input.rootId === undefined || root.id === input.rootId)
     : input.rootId === undefined ? roots : roots.filter(id => id === input.rootId))
   const { byConversation, unavailable } = executionsFor(ctx, ids)
+  const running = new Set<number>()
+  for (const [id, executions] of byConversation) if (executions.some(e => e.status === 'running')) running.add(id)
   const service = collaboration(ctx)
   const items: Array<ConversationActivityItem & T> = []
   for (const { root, members } of trees) {
@@ -81,17 +83,18 @@ export function readActivity<T extends object>(
     const tracking = service?.tracking(root.id)
     const report = service?.latest(root.id, scope)
     const executions = members.flatMap((c) => byConversation.get(c.id) ?? [])
-    const visible = roots === 'global' ? members.filter(c => !c.quiet || c.pendingAskCount || c.status !== 'working' || byConversation.has(c.id)) : members
-    const tree = summarizeConversationActivity(root, visible, (id) => byConversation.get(id)?.some((e) => e.status === 'running') === true)
+    for (const c of members) if (c.contextUsage?.compacting) running.add(c.id)
+    const visible = members.filter(c => !c.quiet || c.pendingAskCount || c.status !== 'working' || running.has(c.id))
+    const tree = summarizeConversationActivity(root, visible, id => running.has(id))
     const unresolvedBlock = report?.kind === 'blocked' && tracking === 'open' && !tree.hasMachineActive
     if (roots === 'global' && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !unresolvedBlock) continue
-    const unread = roots === 'global' && root.status === 'done' && root.unread
+    const unread = roots === 'global' && root.unread && (root.status === 'done' || (root.quiet && root.status === 'working'))
     const bucket = tree.hasWaiting || tree.hasError || unresolvedBlock ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
       : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
     if (roots === 'global' && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
     const targetConversationId = !tree.hasWaiting && tree.hasError ? members.find((c) => c.status === 'error')!.id : tree.targetConversationId
     items.push({
-      ...fields, conversation: root, bucket, targetConversationId, executions,
+      ...fields, conversation: root.quiet ? { ...root, doing: undefined } : root, bucket, targetConversationId, executions,
       ...(tracking && { tracking }), ...(report && { report }),
     })
   }

@@ -11,6 +11,7 @@ import {
   isStandbyDraftDirty, moveStandbyDraft, standbyDraftKey, subscribeDirtyStandbyDrafts,
 } from '../../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
+import { tabAttention, trackingSources } from '../../overview/use-conversation-tracking.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {
   activateWorkspaceTab,
@@ -508,6 +509,7 @@ export class StoreWorkspaceTabsController {
       profiles: Array.isArray(profilesSlice.profiles) ? profilesSlice.profiles : [],
       profilesReady: profilesSlice.profilesLoaded && !Object.hasOwn(loadErrors, 'assets:profiles'),
       background: conversationBackground.snapshot.byConversation,
+      trackedAttention: this.workspace.trackedAttention,
       groupedUi, pluginDocs: live.pluginDocs,
       viewedScreenTargets: collectViewedScreenTargets(nav),
       sidebarViews: prefs.uiPreferences.sidebarViews,
@@ -694,15 +696,16 @@ export class StoreWorkspaceTabsController {
     }
 
     const uiPrefsChanged = prev.prefs.uiPreferences !== current.prefs.uiPreferences
+    const activityChanged = conversationsChanged || pluginsChanged || prev.profilesSlice.profiles !== current.profilesSlice.profiles ||
+      prev.conversationBackground !== current.conversationBackground || hasRelevantPluginDocChange(prev, current)
     const domainChanged =
       prev.nav.primaryTarget !== current.nav.primaryTarget || prev.homeLandingPending !== current.homeLandingPending ||
-      conversationsChanged || prev.conversationBackground !== current.conversationBackground ||
-      pluginsChanged || uiPrefsChanged ||
+      activityChanged || uiPrefsChanged ||
       prev.profilesSlice !== current.profilesSlice || prev.loadErrors['assets:profiles'] !== current.loadErrors['assets:profiles'] ||
       prev.prefs.locale !== current.prefs.locale || prev.prefs.localePreference !== current.prefs.localePreference ||
       rightStageChanged || prev.nav.rightMaximized !== current.nav.rightMaximized || rightLockedChanged
 
-    if (!domainChanged && !hasRelevantPluginDocChange(prev, current)) return
+    if (!domainChanged) return
     if (!this.store.getAuthenticated()) { this.pendingOpen = null; return }
 
     this.reconciling = true
@@ -710,6 +713,7 @@ export class StoreWorkspaceTabsController {
     let autoClosedNoticeTitle: string | null = null
     try {
       const catalog = this.buildCatalog()
+      if (activityChanged) catalog.trackedAttention = tabAttention(current)
       let next = this.workspace
       const screensChanged = prev.groupedUi.screens !== current.groupedUi.screens || !this.hydratedFromStorage
       const { screens } = catalog.groupedUi
@@ -1093,7 +1097,9 @@ export class StoreWorkspaceTabsController {
 
 function hasRelevantPluginDocChange(prev: HelmxZustandState, cur: HelmxZustandState): boolean {
   if (prev.live.pluginDocs === cur.live.pluginDocs) return false
-  for (const k of collectScreenItemStatusDocKeys(cur.groupedUi.screens, cur.groupedUi.sidebarItems)) {
+  const keys = collectScreenItemStatusDocKeys(cur.groupedUi.screens, cur.groupedUi.sidebarItems)
+  for (const key of trackingSources(cur.groupedUi.pluginSlots, cur.live.plugins).keys()) keys.add(key)
+  for (const k of keys) {
     if (Object.hasOwn(prev.live.pluginDocs, k) !== Object.hasOwn(cur.live.pluginDocs, k) || prev.live.pluginDocs[k] !== cur.live.pluginDocs[k]) return true
   }
   return false
