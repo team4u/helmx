@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { FileError } from '@earendil-works/pi-durable/env'
 import {
+  errorMessageOf,
   HelmxError,
   isAbsoluteTargetPath,
   pathRulesForShape,
@@ -45,7 +46,7 @@ function mapFileError(error: FileError, nodeId: string, targetPath: string): Hel
 function mapUnexpectedError(error: unknown, nodeId: string, targetPath: string, signal?: AbortSignal): HelmxError {
   if (error instanceof HelmxError) return error
   if (signal?.aborted) return new HelmxError('aborted', 'directory listing cancelled', 499, { nodeId, path: targetPath })
-  return new HelmxError('node_dir_failed', error instanceof Error ? error.message : String(error), 502, { nodeId, path: targetPath })
+  return new HelmxError('node_dir_failed', errorMessageOf(error), 502, { nodeId, path: targetPath })
 }
 
 function compareEntries(a: NodeDirectoryEntry, b: NodeDirectoryEntry): number {

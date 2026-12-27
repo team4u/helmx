@@ -1,4 +1,5 @@
 /** Controlled npm process runner with hard timeout and bounded diagnostic tail. */
+import { errorMessageOf } from '@helmx/protocol';
 import { DEFAULT_CONTROLLED_OUTPUT_CAP, ensureNodeExecDirInPath, resolveNpmCommand, runControlledProcess } from './process-runner.js';
 
 const NPM_OUTPUT_DIAG_LINES = 40;
@@ -17,7 +18,7 @@ export async function runNpm(args: string[], cwd: string, timeoutMs: number): Pr
       cwd, timeoutMs, env: ensureNodeExecDirInPath(process.env), maxOutputChars: DEFAULT_CONTROLLED_OUTPUT_CAP,
     });
   } catch (error) {
-    throw new Error(`${displayCmd} failed to start: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${displayCmd} failed to start: ${errorMessageOf(error)}`);
   }
   if (result.timedOut) {
     throw new Error(`${displayCmd} timed out (${timeoutMs}ms) and was terminated; last ${NPM_OUTPUT_DIAG_LINES} lines:\n${tailOutputLines(`${result.stdout}\n${result.stderr}`)}`);

@@ -5,6 +5,7 @@
 import type { Harness, Storage } from '@earendil-works/pi-durable'
 import { createKeyedMutex } from '@helmx/env-io'
 import {
+  errorMessageOf,
   HelmxError,
   MODEL_TIER_PREFIX,
   parseModelTierRef,
@@ -213,7 +214,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
         } catch (error) {
           throw new HelmxError(
             'profile_read_failed',
-            `cannot verify restrictToCwd for profile '${summary.profileId}' of conversation ${id}: ${error instanceof Error ? error.message : String(error)}`,
+            `cannot verify restrictToCwd for profile '${summary.profileId}' of conversation ${id}: ${errorMessageOf(error)}`,
             500,
             { conversationId: id, profileId: summary.profileId },
           )

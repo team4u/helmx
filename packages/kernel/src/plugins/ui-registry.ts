@@ -5,6 +5,7 @@
  */
 import { assertPrebuiltEntryIntegrity, materializePrebuiltBundle, readPrebuiltClientManifest, type VerifiedPrebuiltEntry } from '@helmx/env-io';
 import {
+  errorMessageOf,
   HelmxError,
   UI_CLIENT_REF_FIELDS,
   UI_SURFACES,
@@ -133,7 +134,7 @@ export class UiRegistry {
     } catch (err) {
       throw new HelmxError(
         'invalid_ui_spec',
-        `plugin ${pluginId} ui.${fnName} declaration spec must can JSON serialization (client.tsx reference please use client field):${err instanceof Error ? err.message : String(err)}`,
+        `plugin ${pluginId} ui.${fnName} declaration spec must can JSON serialization (client.tsx reference please use client field):${errorMessageOf(err)}`,
         400,
       );
     }

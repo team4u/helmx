@@ -5,13 +5,13 @@ import {
   HelmxError,
   isAbsoluteTargetPath,
   normalizeTargetPath,
+  readBoundedBytes,
   pathRulesForShape,
   stripNonRootTrailingSep,
   type HelmxHostApi,
   type ScopedNodeFs,
 } from '@helmx/protocol'
 import { getConversationOrUndefined, hasControlChar } from '../shared-helpers.js'
-import { readBoundedBytes } from '../bounded-upload.js'
 import { NOTES_MAX_FILE_BYTES, type ImportNoteInput } from './contracts.js'
 import {
   assertConversationCwdGuard,
@@ -56,9 +56,9 @@ export function decodeStrictUtf8NoteText(bytes: Uint8Array, sourceLabel: string)
 async function readStreamToBytes(stream: ReadableStream<Uint8Array>, maxBytes: number, sourceLabel: string): Promise<Uint8Array> {
   const reader = stream.getReader()
   try {
-    return await readBoundedBytes(reader, maxBytes, size => {
-      throw new HelmxError('notes_file_too_large', `Source '${sourceLabel}' exceeds the ${maxBytes}-byte note limit`, 413, { source: sourceLabel, size, maxBytes })
-    })
+    const result = await readBoundedBytes(reader, maxBytes)
+    if (result instanceof Uint8Array) return result
+    throw new HelmxError('notes_file_too_large', `Source '${sourceLabel}' exceeds the ${maxBytes}-byte note limit`, 413, { source: sourceLabel, size: result.total, maxBytes })
   } finally {
     reader.releaseLock()
   }

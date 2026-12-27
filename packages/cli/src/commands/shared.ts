@@ -1,8 +1,8 @@
 /**
  * Shared foundation for static core commands: CommandSpec/CommandContext contracts and cross-domain helpers.
  */
-import { checkSchema, isAbsoluteTargetPath, type JsonSchema } from '@helmx/protocol'
-import type { FileHandle } from 'node:fs/promises'
+import { errorMessageOf as errMessage, checkSchema, isAbsoluteTargetPath, type JsonSchema } from '@helmx/protocol'
+import { atomicWriteFile } from '@helmx/env-io'
 import path from 'node:path'
 import { booleanPositionalHint, flagValue, type FlagSpec, type ParsedArgs } from '../args.js'
 import { CliError } from '../errors.js'
@@ -33,7 +33,7 @@ export const CURRENT_CONVERSATION_FLAG: FlagSpec = {
   help: 'use HELMX_CONVERSATION_ID from environment',
 }
 
-export const errMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+export { errMessage }
 
 export const isPositiveInt = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0
@@ -299,52 +299,38 @@ const WRITE_ERRNO_HINTS: Readonly<Record<string, string>> = {
 
 async function writeDownloadedOutput(ctx: CommandContext, response: Response, output: string, what: string): Promise<void> {
   const fsp = await import('node:fs/promises')
-  const { randomUUID } = await import('node:crypto')
   const { resolvedPath, diag, details } = resolveCallerPath(ctx, output)
   const writeFailure = (err: unknown): CliError => {
     const code = err && typeof err === 'object' ? (err as NodeJS.ErrnoException).code : undefined
     return new CliError(`failed to write ${what} file (${errMessage(err)})${code ? (WRITE_ERRNO_HINTS[code] ?? '') : ''}${diag}`, 'write_failed', 1, details)
   }
-  const tmpPath = path.join(path.dirname(resolvedPath), `.helmx-dl-${process.pid}-${randomUUID().slice(0, 8)}.tmp`)
-  let handle: FileHandle | undefined
+  let totalBytes = 0
+  async function* chunks() {
+    if (!response.body) return
+    const reader = response.body.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        if (!value.byteLength) continue
+        totalBytes += value.byteLength
+        yield value
+      }
+    } catch (err) {
+      throw new CliError(`failed to download ${what} content (${errMessage(err)})${diag}`, 'download_failed', 1, details)
+    } finally {
+      reader.releaseLock()
+    }
+  }
   try {
-    await fsp.mkdir(path.dirname(resolvedPath), { recursive: true })
+    // Reject directories before consuming what could be an unbounded response.
     const existing = await fsp.stat(resolvedPath).catch((e: unknown) => ((e as NodeJS.ErrnoException)?.code === 'ENOENT' ? undefined : Promise.reject(e)))
     if (existing?.isDirectory()) throw Object.assign(new Error(`EISDIR: illegal operation on a directory, open '${resolvedPath}'`), { code: 'EISDIR' })
-    handle = await fsp.open(tmpPath, 'w')
+    await atomicWriteFile(resolvedPath, chunks(), { mode: 'umask' })
   } catch (err) {
     await response.body?.cancel().catch(() => {})
+    if (err instanceof CliError) throw err
     throw writeFailure(err)
-  }
-  let phase: 'download' | 'write' = 'download'
-  let totalBytes = 0
-  try {
-    if (response.body) {
-      const reader = response.body.getReader()
-      try {
-        for (;;) {
-          phase = 'download'
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value.byteLength === 0) continue
-          phase = 'write'
-          for (let written = 0; written < value.byteLength; ) {
-            written += (await handle.write(value, written, value.byteLength - written)).bytesWritten
-          }
-          totalBytes += value.byteLength
-        }
-      } finally {
-        reader.releaseLock()
-      }
-    }
-    phase = 'write'
-    await handle.close()
-    handle = undefined
-    await fsp.rename(tmpPath, resolvedPath)
-  } catch (err) {
-    if (handle) await handle.close().catch(() => {})
-    await fsp.rm(tmpPath, { force: true }).catch(() => {})
-    throw phase === 'download' ? new CliError(`failed to download ${what} content (${errMessage(err)})${diag}`, 'download_failed', 1, details) : writeFailure(err)
   }
   if (ctx.json) printValue(ctx.io, { written: resolvedPath, bytes: totalBytes }, true)
   else ctx.io.out(`wrote ${resolvedPath} (${totalBytes} bytes)\n`)

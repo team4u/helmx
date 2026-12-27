@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol'
 import type { WorkflowPreset } from '../contracts.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES } from './budgets.js'
 import { assertBoundarySafe, precheckScriptSyntax, type WorkflowMeta } from './dsl/index.js'
@@ -50,7 +50,7 @@ export function prepareAutomationBinding(
     meta = precheckScriptSyntax(script).meta
     assertBoundarySafe(preset.args, 'preset.args', true)
   } catch (error) {
-    throw new HelmxError('validation_error', error instanceof Error ? error.message : String(error), 400, { presetId: preset.id })
+    throw new HelmxError('validation_error', errorMessageOf(error), 400, { presetId: preset.id })
   }
   if (meta.name !== preset.workflowName) {
     throw new HelmxError('workflow_script_invalid', `预设 ${preset.id} 的定义名称与 meta.name 不一致`, 400, { presetId: preset.id })

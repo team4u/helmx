@@ -12,14 +12,16 @@ import {
   type UiSurfaceMethodName,
 } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
-import { PLUGIN_ID_PATTERN } from './plugin-host-deps.js';
+import { PLUGIN_ID_PATTERN, isPluginStateActive } from './plugin-host-deps.js';
 import type { HookPipeline } from './hooks.js';
 import type { PluginKvRegistry } from './kv-registry.js';
 import { assertValidId, trackHostRelease } from './shared.js';
-import { type PluginHostRegistries, assertValidProviderShape, isPluginStateActive, normalizePluginProviderOptions, resolveEffectiveConfig } from './plugin-lifecycle.js';
+import type { PluginHostRegistries } from './plugin-lifecycle.js';
+import { assertValidProviderShape, normalizePluginProviderOptions } from './plugin-providers.js';
+import { readPluginConfig } from './plugin-projections.js';
 import { wrapHostApi, type HostApiDependencies } from './host-api.js';
 import { createHumanChannelHandle, normalizeHumanChannelSpec } from './human-channel.js';
-import type { PluginConfigStore, PluginState } from './types.js';
+import type { PluginConfigStore, PluginState, ServiceEntry } from './types.js';
 
 interface CreatePluginContextOptions extends PluginHostRegistries {
   state: PluginState;
@@ -31,13 +33,26 @@ interface CreatePluginContextOptions extends PluginHostRegistries {
   assertNotDisposed: () => void;
 }
 
-const SERVICE_FN_FIELDS: ReadonlyArray<readonly [keyof PluginServiceSpec, string]> = [
-  ['liveTasks', 'a function returning a string array'],
-  ['prepare', 'a function'],
-  ['reconcile', 'a function'],
-  ['nodeBusyReason', 'a function'],
-  ['recoveryNodeIds', 'a function'],
-];
+// Bind the registered methods once. Spreading the spec drops prototype methods and changes `this`.
+function normalizeService(pluginId: string, spec: PluginServiceSpec): ServiceEntry {
+  const id = spec?.id;
+  assertValidId('service', id);
+  const { start, stop, prepare, reconcile, liveTasks, inUse, nodeBusyReason, recoveryNodeIds } = spec;
+  const callbacks = { start, stop, prepare, reconcile, liveTasks, inUse, nodeBusyReason, recoveryNodeIds };
+  for (const [field, fn] of Object.entries(callbacks)) {
+    if (fn === undefined && field !== 'start' && field !== 'stop') continue;
+    if (typeof fn !== 'function') {
+      throw new HelmxError('invalid_service_spec', `Plugin ${pluginId} service ${id} ${field} must be a function`, 400, { pluginId, serviceId: id });
+    }
+  }
+  return {
+    id, pluginId, started: false, prepared: false, reconciled: false,
+    reconcileAfter: normalizeServiceReconcileAfter(pluginId, id, spec.reconcileAfter),
+    start: start.bind(spec), stop: stop.bind(spec), prepare: prepare?.bind(spec), reconcile: reconcile?.bind(spec),
+    liveTasks: liveTasks?.bind(spec), inUse: inUse?.bind(spec),
+    nodeBusyReason: nodeBusyReason?.bind(spec), recoveryNodeIds: recoveryNodeIds?.bind(spec),
+  };
+}
 
 function normalizeServiceReconcileAfter(pluginId: string, serviceId: string, targets: readonly string[] | undefined): string[] | undefined {
   if (targets === undefined) return undefined;
@@ -92,7 +107,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
   return {
     pluginId,
     dataDir: state.dataDir,
-    getConfig: () => { assertConfigUsable(); return resolveEffectiveConfig(state.configSchema, configStore ? configStore.get(pluginId, state.configSchema ?? undefined) : {}) as never; },
+    getConfig: () => { assertConfigUsable(); return readPluginConfig(state, configStore); },
     configSchema: (schema) => {
       assertOpen('declare configSchema');
       if (state.configSchema) throw new HelmxError('duplicate_config_schema', `Plugin ${pluginId} declared duplicate configSchema`, 409);
@@ -124,18 +139,12 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       return trackRelease(capabilityServiceRegistry.onCapabilityChanged(capabilityId, listener));
     },
     service: (spec: PluginServiceSpec) => {
-      assertOpen(`declare service ${spec.id}`);
-      assertValidId('service', spec.id);
-      for (const [field, desc] of SERVICE_FN_FIELDS) {
-        if (spec[field] !== undefined && typeof spec[field] !== 'function') {
-          throw new HelmxError('invalid_service_spec', `Plugin ${pluginId} service ${spec.id} ${String(field)} must be ${desc}`, 400, { pluginId, serviceId: spec.id });
-        }
+      assertOpen('declare service');
+      const service = normalizeService(pluginId, spec);
+      if (state.services.some((s) => s.id === service.id)) {
+        throw new HelmxError('duplicate_service', `Plugin ${pluginId} declared duplicate service ${service.id}`, 409);
       }
-      const reconcileAfter = normalizeServiceReconcileAfter(pluginId, spec.id, spec.reconcileAfter);
-      if (state.services.some((s) => s.id === spec.id)) {
-        throw new HelmxError('duplicate_service', `Plugin ${pluginId} declared duplicate service ${spec.id}`, 409);
-      }
-      state.services.push({ ...spec, ...(reconcileAfter !== undefined ? { reconcileAfter } : {}), pluginId, started: false, prepared: false, reconciled: false });
+      state.services.push(service);
     },
     provider: (provider: Provider, providerOpts?: PluginProviderOptions) => {
       assertOpen(`declare provider ${(provider as { id?: unknown })?.id ?? '<unknown>'}`);

@@ -1,5 +1,6 @@
 /** Workspace file scanning, short-lived caching, and query ranking for `builtin:mentions`. */
 import {
+  errorMessageOf,
   CORE_WORKSPACE_REF_PROVIDER,
   HelmxError,
   cwdNotFoundError,
@@ -141,7 +142,7 @@ function mapScanTreeError(error: unknown, nodeId: string, cwd: string, redact: (
     }
     return new HelmxError('workspace_scan_failed', `failed to list workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`, 502, { nodeId, cwd: safeCwd })
   }
-  const detail = redact(error instanceof Error ? error.message : String(error))
+  const detail = redact(errorMessageOf(error))
   return new HelmxError('workspace_scan_failed', `failed to list workspace '${safeCwd}' on node '${nodeId}': ${detail}`, 502, { nodeId, cwd: safeCwd })
 }
 

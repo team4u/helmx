@@ -499,7 +499,7 @@ export function buildEngineHost(
       // The executor may reject before reporting its child. A retry can already own
       // the execution even before its own onResolved callback arrives.
       if (!timeout?.signal.aborted || owner.timeoutAbort || latestAttempt.get(request.agentId) !== owner) return
-      if (core.closed || core.isRunSuspending(run) || core.resumingLocks.has(run.runId) || core.repo.getTakenOverBy(run.runId) !== undefined) return
+      if (core.closed || core.isRunSuspending(run) || core.hasTakeover(run.runId)) return
       if (!isPlainObject(raw)) return
       const childId = raw['conversationId']
       if (typeof childId !== 'number' || !Number.isSafeInteger(childId) || childId < 1 || run.childConversations.has(childId)) return

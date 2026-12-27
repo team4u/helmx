@@ -10,6 +10,9 @@ export interface KeyedAsyncMutexOptions {
 }
 
 export interface KeyedMutex<K = string> {
+  readonly size: number
+  /** Wait for jobs admitted so far, preserving FIFO for tasks submitted while draining. */
+  drain(): Promise<void>
   run<T>(key: K, fn: () => Promise<T>): Promise<T>
 }
 
@@ -19,7 +22,11 @@ class KeyQueue<K> implements KeyedMutex<K> {
   get size() { return this.#tails.size }
   has(key: K) { return this.#tails.has(key) }
 
-  run<T>(key: K, fn: () => Promise<T>): Promise<T> {
+  async drain(): Promise<void> {
+    await Promise.all(this.#tails.values())
+  }
+
+  readonly run = <T>(key: K, fn: () => Promise<T>): Promise<T> => {
     const previous = this.#tails.get(key) ?? Promise.resolve()
     const result = previous.then(fn)
     const release = () => { if (this.#tails.get(key) === tail) this.#tails.delete(key) }
@@ -30,8 +37,7 @@ class KeyQueue<K> implements KeyedMutex<K> {
 }
 
 export function createKeyedMutex<K = string>(): KeyedMutex<K> {
-  const queue = new KeyQueue<K>()
-  return { run: queue.run.bind(queue) }
+  return new KeyQueue<K>()
 }
 
 export class KeyedAsyncMutex {

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { WebSocket } from 'ws';
-import { compareStrictSemver, isStrictSemver, type NodeInstallMode } from '@helmx/protocol';
+import { errorMessageOf, compareStrictSemver, isStrictSemver, type NodeInstallMode } from '@helmx/protocol';
 import { checkLinuxLinger, execBounded, readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
 import { detectNodeInstallMode } from '../service-entry.js';
 import { readNodeIdentity, resolveNodeDataDir } from './identity.js';
@@ -44,7 +44,6 @@ export interface NodeDoctorOptions {
 }
 
 const SUDO_PROBE_TIMEOUT_MS = 1_500;
-const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 async function probePasswordlessSudo(env: NodeJS.ProcessEnv): Promise<boolean> {
   const res = await execBounded('sudo', ['-n', 'true'], {
@@ -63,7 +62,7 @@ async function checkIdentity(dataDir: string): Promise<NodeDoctorCheck & { ident
   } catch (error) {
     return {
       id: 'identity', status: 'error', identity,
-      message: `node identity file is unreadable (${errMsg(error)}); inspect and remove ${file}, then re-bind with helmx-node service install --hub <hubUrl> --token <token> (or helmx-node start -d --hub <hubUrl> --token <token>)`,
+      message: `node identity file is unreadable (${errorMessageOf(error)}); inspect and remove ${file}, then re-bind with helmx-node service install --hub <hubUrl> --token <token> (or helmx-node start -d --hub <hubUrl> --token <token>)`,
     };
   }
   if (identity === null) {
@@ -75,7 +74,7 @@ async function checkIdentity(dataDir: string): Promise<NodeDoctorCheck & { ident
   if (process.platform !== 'win32') {
     let mode: number;
     try { mode = (await fs.stat(file)).mode & 0o777; } catch (error) {
-      return { id: 'identity', status: 'error', identity, message: `failed to read identity file permissions (${file}): ${errMsg(error)}` };
+      return { id: 'identity', status: 'error', identity, message: `failed to read identity file permissions (${file}): ${errorMessageOf(error)}` };
     }
     const modeOctal = mode.toString(8).padStart(3, '0');
     if (mode !== 0o600) {
@@ -133,7 +132,7 @@ async function checkHub(hubUrl: string, nodeId: string, connectTimeoutMs: number
       try { res.resume(); } catch { /* ignore */ }
       finish({ id: 'hub', status: 'error', details: { hubUrl }, message: `Hub rejected WebSocket handshake (HTTP ${res.statusCode}): ${hubUrl}` });
     });
-    socket.once('error', (error) => finish({ id: 'hub', status: 'error', details: { hubUrl }, message: `failed to connect to Hub (${errMsg(error)}): ${hubUrl}` }));
+    socket.once('error', (error) => finish({ id: 'hub', status: 'error', details: { hubUrl }, message: `failed to connect to Hub (${errorMessageOf(error)}): ${hubUrl}` }));
     socket.once('close', () => finish({ id: 'hub', status: 'error', details: { hubUrl }, message: `Hub connection closed before handshake completed: ${hubUrl}` }));
   });
 }
@@ -142,14 +141,14 @@ async function checkRelease(dataDir: string, launcherVersion: string): Promise<N
   const currentFile = path.join(dataDir, 'current.json');
   let current: Awaited<ReturnType<typeof readCurrentRelease>>;
   try { current = await readCurrentRelease(dataDir); } catch (error) {
-    return { id: 'release', status: 'error', message: `active release pointer is unreadable (${errMsg(error)}); inspect or remove ${currentFile} to restore the bundled release` };
+    return { id: 'release', status: 'error', message: `active release pointer is unreadable (${errorMessageOf(error)}); inspect or remove ${currentFile} to restore the bundled release` };
   }
   if (current === null) {
     return { id: 'release', status: 'ok', details: { launcherVersion }, message: `no staged release in current.json (running bundled version ${launcherVersion})` };
   }
   let entryPath: string;
   try { entryPath = requireReleaseEntry(current, 'entryPath'); await fs.access(entryPath); } catch (error) {
-    return { id: 'release', status: 'error', details: { version: current.version }, message: `staged release ${current.version} is broken (${errMsg(error)}); re-upgrade or remove ${currentFile}` };
+    return { id: 'release', status: 'error', details: { version: current.version }, message: `staged release ${current.version} is broken (${errorMessageOf(error)}); re-upgrade or remove ${currentFile}` };
   }
   if (isStrictSemver(launcherVersion) && isStrictSemver(current.version) && compareStrictSemver(launcherVersion, current.version) > 0) {
     return {

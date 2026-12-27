@@ -129,6 +129,7 @@ describe('acp JSON-RPC 2.0 transport', () => {
     })
     mem.pipe.stdin.on('data', (chunk) => {
       const { id, method } = JSON.parse(chunk.toString())
+      if (!method || (method === 'session/prompt' && closeAfter === 'manual')) return
       const result = method === 'session/new' ? { sessionId: 'session' } : { text: 'successful response' }
       mem.pushStdout(`${JSON.stringify({ id, result })}\n`)
       if (method === closeAfter) mem.pipe.stdout.emit('error', new Error('stream closed in the same read'))
@@ -138,6 +139,14 @@ describe('acp JSON-RPC 2.0 transport', () => {
     })
     return { pool, agent, open, mem }
   }
+
+  test('a process that already exited is retired before initialize is sent', async () => {
+    const { open, pool, mem } = memoryPool(1)
+    mem.exitNow(1)
+    await assertRejectsCode(() => open(1), 'acp_process_exited', 502)
+    assert.deepEqual(mem.sentFrames(), [])
+    assert.deepEqual(pool.counts(), { active: 0, idle: 0 })
+  })
 
   test('an exit in the model response frame cannot publish a dead slot', async () => {
     const { open, pool } = memoryPool(1, 'session/set_model')
@@ -204,6 +213,50 @@ describe('acp JSON-RPC 2.0 transport', () => {
     transport.close()
     if (first === 'response') assert.equal(await pending, 42)
     else await assertRejectsCode(() => pending, first === 'abort' ? 'aborted' : 'acp_transport_closed')
+  })
+
+  test('prompt updates merge permission and tool frames in order, then settle text and usage exactly once', async (t) => {
+    const { pool, agent, open, mem } = memoryPool(1, 'manual')
+    t.onTestFinished(() => pool.stop())
+    const slot = await open(1)
+    const events: string[] = []
+    slot.onContextOccupancyUpdate = ({ used }) => events.push(`used:${used}`)
+    const send = (frame: unknown) => mem.pushStdout(`${JSON.stringify(frame)}\n`)
+    const update = (kind: string, fields: Record<string, unknown>, sessionId = 'session') =>
+      send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: kind, ...fields } } })
+    const run = () => pool.runSessionPrompt({
+      slot, agent, promptBlocks: [],
+      onTextDelta: text => events.push(text),
+      onUsageUpdate: usage => events.push(`tokens:${usage.totalTokens}`),
+      onToolCallUpdate: calls => events.push(calls.map(call => call.status).join(',')),
+    })
+    const pending = run()
+    const id = mem.sentFrames().at(-1)!.id
+    update('message_chunk', { text: 'other' }, 'wrong-session')
+    send({ method: 'session/update', params: { _meta: { isReplay: true }, type: 'message_chunk', text: 'old' } })
+    update('agent_message_chunk', { text: 'streamed' })
+    update('tool_call', { toolCallId: 'a', title: 'Read file', rawInput: { path: 'file' } })
+    const approve = (toolCallId: string) => send({ id: toolCallId, method: 'session/request_permission', params: {
+      toolCallId, title: 'Permission', options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+    } })
+    approve('a')
+    approve('b')
+    update('tool_call_update', { id: 'a', status: 'completed', output: 'ok' })
+    update('usage_update', { usage: { used: 11, inputTokens: 7 } })
+    send({ id, result: { text: 'duplicate', _meta: { usage: { outputTokens: 9 } } } })
+    const result = await pending
+    assert.deepEqual(events, ['streamed', 'running', 'running', 'running,approved:allow_once', 'completed,approved:allow_once', 'used:11', 'tokens:7'])
+    assert.equal(result.text, 'streamed')
+    assert.equal(result.usage?.totalTokens, 9)
+    assert.deepEqual(result.rawToolCalls.map(c => [c.toolCallId, c.title, c.rawInput, c.rawOutput]), [
+      ['a', 'Read file', { path: 'file' }, 'ok'], ['b', 'Permission', undefined, undefined],
+    ])
+
+    update('usage', { used: 12 })
+    assert.equal(events.at(-1), 'used:12')
+    const next = run()
+    send({ id: mem.sentFrames().at(-1)!.id, result: { content: [{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }] } })
+    assert.deepEqual(await next, { text: 'onetwo', rawToolCalls: [], usage: undefined })
   })
 
   test('a transport error after the response frame wins before the prompt settles', async () => {

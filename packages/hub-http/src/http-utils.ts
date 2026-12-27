@@ -8,6 +8,7 @@ import {
   BodyError,
   HelmxError,
   readBody,
+  readBoundedBytes,
   redactJsonValue,
   type CoreOperationProcessAuth,
   type PluginRouteMethod,
@@ -150,41 +151,18 @@ export const preflightResponse = (origin: string | null): Response =>
 
 type ByteStream = ReadableStream<Uint8Array>
 
-/** Request limits reject and cancel. Response limits replay the prefix, then resume on demand. */
-export function readBounded(body: ByteStream, maxBytes: number, overflow: () => Error): Promise<Uint8Array<ArrayBuffer>>
-export function readBounded(body: ByteStream, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | ByteStream>
-export async function readBounded(body: ByteStream, maxBytes: number, overflow?: () => Error) {
+/** Oversized responses must keep streaming from the first byte without buffering the entire body. */
+export async function readBoundedResponse(body: ByteStream, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | ByteStream> {
   const reader = body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value?.byteLength) continue
-      total += value.byteLength
-      chunks.push(value)
-      if (total > maxBytes) {
-        if (!overflow) return stitchRemainingStream(chunks, reader)
-        break
-      }
-    }
+    const result = await readBoundedBytes(reader, maxBytes)
+    if (!(result instanceof Uint8Array)) return stitchRemainingStream(result.chunks, reader)
+    reader.releaseLock()
+    return result
   } catch (error) {
-    await reader.cancel(error).catch(() => {})
+    reader.releaseLock()
     throw error
   }
-  if (overflow && total > maxBytes) {
-    await reader.cancel().catch(() => {})
-    throw overflow()
-  }
-  reader.releaseLock()
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
 }
 
 function stitchRemainingStream(chunks: Uint8Array[], reader: ReadableStreamDefaultReader<Uint8Array>): ByteStream {
@@ -205,7 +183,11 @@ function stitchRemainingStream(chunks: Uint8Array[], reader: ReadableStreamDefau
         }
       } catch (err) { reader.releaseLock(); controller.error(err) }
     },
-    async cancel(reason) { chunks.length = 0; await reader.cancel(reason).catch(() => {}) },
+    async cancel(reason) {
+      chunks.length = 0
+      await reader.cancel(reason).catch(() => {})
+      reader.releaseLock()
+    },
   })
 }
 
@@ -237,16 +219,9 @@ export async function readJsonBody(request: Request, maxBytes: number = DEFAULT_
 }
 
 export async function readBinaryBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
-  const overflow = () => new HelmxError('artifact_too_large', `request body exceeds ${maxBytes} byte limit`, 413, { maxBytes })
-  const declared = Number(request.headers.get('content-length') ?? NaN)
-  if (Number.isFinite(declared) && declared > maxBytes) throw overflow()
-  return request.body ? readBounded(request.body, maxBytes, overflow) : new Uint8Array(0)
-}
-
-export function buildContentDisposition(name: string, inline: boolean): string {
-  const fallback = name.replace(/[^\x20-\x7e]|["\\]/g, '_')
-  const encoded = encodeURIComponent(name).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-  return `${inline ? 'inline' : 'attachment'}; filename="${fallback}"; filename*=UTF-8''${encoded}`
+  return readBody(request, maxBytes, {
+    tooLarge: () => new HelmxError('artifact_too_large', `request body exceeds ${maxBytes} byte limit`, 413, { maxBytes }),
+  })
 }
 
 export const compressGzip = (input: Uint8Array): Buffer | Promise<Buffer> =>
@@ -283,7 +258,7 @@ export async function gzipJsonResponse(request: Request, response: Response): Pr
   if (declared && /^\d+$/.test(declared) && Number.isSafeInteger(Number(declared)) && Number(declared) > GZIP_JSON_MAX_BYTES) {
     return response
   }
-  const raw = await readBounded(response.body, GZIP_JSON_MAX_BYTES)
+  const raw = await readBoundedResponse(response.body, GZIP_JSON_MAX_BYTES)
   const rebuild = (body: BodyInit, headers = response.headers) => new Response(body, { status: response.status, statusText: response.statusText, headers })
   if (!(raw instanceof Uint8Array) || raw.byteLength < GZIP_MIN_BYTES) return rebuild(raw)
   let compressed: Uint8Array

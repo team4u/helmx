@@ -3,6 +3,7 @@
  * Guarantees: per-rule serial lock, post-listen race guard, throttled transient `runtime` doc,
  * and complete teardown inside `stop()`.
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import net from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import type { Duplex } from 'node:stream'
@@ -11,7 +12,7 @@ import {
   type PluginInUseItem, type ScreenActivityItem,
 } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
-import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import { errorMessageOf } from '../shared-helpers.js'
 import type {
   PortForwardActivityDoc, PortForwardListenerState, PortForwardRule,
   PortForwardRuntimeDoc, PortForwardRuntimeEntry,
@@ -69,7 +70,7 @@ function trackTunnelClose(tunnel: Duplex): Promise<void> {
 
 export class PortForwardManager {
   readonly #ports: PortForwardManagerOptions
-  readonly #ruleLocks = createKeyedQueue<string>()
+  readonly #ruleLocks = createKeyedMutex<string>()
   readonly #runtimes = new Map<string, ActiveRuleRuntime>()
   readonly #entries = new Map<string, PortForwardRuntimeEntry>()
   #disposed = false
@@ -99,10 +100,10 @@ export class PortForwardManager {
   }
 
   startRule(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean } = {}): Promise<void> {
-    return this.#ruleLocks.enqueue(rule.id, () => this.#startRuleUnlocked(rule, opts))
+    return this.#ruleLocks.run(rule.id, () => this.#startRuleUnlocked(rule, opts))
   }
   stopRule(ruleId: string, opts: { removeEntry?: boolean } = {}): Promise<void> {
-    return this.#ruleLocks.enqueue(ruleId, () => this.#stopRuleUnlocked(ruleId, opts))
+    return this.#ruleLocks.run(ruleId, () => this.#stopRuleUnlocked(ruleId, opts))
   }
   clearEntry(ruleId: string): void { if (!this.#disposed && this.#entries.delete(ruleId)) this.#publishRuntime(true) }
   syncActivity(): void { this.#publishActivity() }

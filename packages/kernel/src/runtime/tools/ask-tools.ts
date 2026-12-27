@@ -8,6 +8,7 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, map, obj, oneOf, opt, str, unknown, type Static } from '@earendil-works/pi-schema'
 import {
+  errorMessageOf,
   matchesConversationScope,
   isPlainObject,
   type AskAnswers,
@@ -273,7 +274,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
       try {
         conv = deps.getConversation(api.conversationId)
       } catch (err) {
-        return toolTextError(`ask_user_failed: ${deps.redact(err instanceof Error ? err.message : String(err))}`)
+        return toolTextError(`ask_user_failed: ${deps.redact(errorMessageOf(err))}`)
       }
       if (!matchesConversationScope(ASK_USER_SCOPE, conv)) {
         return toolTextError('ask_user is only available in top-level human conversations.')

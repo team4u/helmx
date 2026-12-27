@@ -2,6 +2,7 @@
  * Atomic file writes (async/sync) and directory swaps with bounded transient-lock retry.
  * Temp file (`0600` default) -> fsync -> chmod (POSIX) -> atomic rename with exponential backoff.
  */
+import { errorMessageOf } from '@helmx/protocol'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -23,7 +24,7 @@ export interface RenameRetryOptions {
 }
 
 export interface AtomicWriteOptions {
-  mode?: number | 'preserve'
+  mode?: number | 'preserve' | 'umask'
   followSymlinks?: boolean
   signal?: AbortSignal
   beforeRename?: () => void
@@ -185,6 +186,7 @@ function resolveAtomicTargetSync(targetPath: string, followSymlinks: boolean): s
 }
 
 function modeFromStat(resolvedTarget: string, st: fs.Stats | undefined, opts?: Pick<AtomicWriteOptions, 'mode'>) {
+  if (opts?.mode === 'umask') return { openMode: 0o666, forceChmod: false }
   if (opts?.mode !== 'preserve') {
     return { openMode: typeof opts?.mode === 'number' ? opts.mode : 0o600, forceChmod: true }
   }
@@ -203,7 +205,7 @@ function ignoreMissing(error: unknown): undefined {
 /** Atomic file write (async): temp (default `0600`) -> fsync -> forced chmod (POSIX) -> rename with retry. */
 export async function atomicWriteFile(
   targetPath: string,
-  data: string | Uint8Array,
+  data: string | Uint8Array | AsyncIterable<Uint8Array>,
   opts?: AsyncAtomicWriteOptions,
 ): Promise<void> {
   if (opts?.signal?.aborted) throw makeAbortError()
@@ -295,8 +297,8 @@ export async function swapDirectoryAtomically(
         if (options?.formatRestoreError !== undefined) {
           throw options.formatRestoreError({ swapError, restoreError, targetDir, backupDir })
         }
-        const swapMsg = swapError instanceof Error ? swapError.message : String(swapError)
-        const restoreMsg = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        const swapMsg = errorMessageOf(swapError)
+        const restoreMsg = errorMessageOf(restoreError)
         throw new Error(
           `failed to swap ${targetDir} (${swapMsg}) and failed to restore backup at ${backupDir} (${restoreMsg})`,
         )

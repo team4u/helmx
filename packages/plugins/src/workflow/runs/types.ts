@@ -151,11 +151,11 @@ export interface InPlaceSubagentRestartResult {
 }
 
 /** In-flight runtime handle held through the last notification. */
-export interface ActiveRun {
+export interface ActiveRun<H extends RunHeader = RunHeader> {
   readonly runId: string
   readonly conversationId?: number
   readonly abort: AbortController
-  header: RunHeader
+  header: H
   detail: RunDetail
   done: Promise<void>
   resolveDone(): void

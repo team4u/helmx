@@ -2,6 +2,7 @@
  * Priority-ordered hook pipeline shared across the 4 backend hook points.
  */
 import {
+  errorMessageOf,
   HelmxError, TURN_CONTEXT_MAX_ITEMS, TURN_CONTEXT_MAX_BYTES,
   type AgentSpawnRequest,
   type BeforeTurnHookPayload,
@@ -39,7 +40,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const wrapHookError = (pluginId: string, name: HookName, err: unknown): HelmxError =>
   err instanceof HelmxError
     ? err
-    : new HelmxError('hook_execution_failed', `Plugin ${pluginId} ${name} hook threw an error: ${err instanceof Error ? err.message : String(err)}`, 500, { pluginId, hook: name });
+    : new HelmxError('hook_execution_failed', `Plugin ${pluginId} ${name} hook threw an error: ${errorMessageOf(err)}`, 500, { pluginId, hook: name });
 
 const reqStr = (o: Record<string, unknown>, k: string) => (typeof o[k] === 'string' && (o[k] as string).length > 0 ? null : `field ${k} must be a non-empty string`);
 const reqPosInt = (o: Record<string, unknown>, k: string) => (typeof o[k] === 'number' && Number.isInteger(o[k]) && (o[k] as number) > 0 ? null : `field ${k} must be a positive integer`);

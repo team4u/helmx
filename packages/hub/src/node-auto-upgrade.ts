@@ -4,6 +4,7 @@
  * driven by a single `#evaluate(nodeId, trigger)` reducer.
  */
 import {
+  errorMessageOf,
   compareStrictSemver,
   HelmxError,
   isStrictSemver,
@@ -198,7 +199,7 @@ export class NodeAutoUpgradeCoordinator {
     let targetVersion: string
     try { targetVersion = this.#deps.getTargetVersion() } catch (error) {
       if (error instanceof HelmxError) throw error
-      throw err('version_unavailable', `Hub target version unavailable: ${error instanceof Error ? error.message : String(error)}`, 500)
+      throw err('version_unavailable', `Hub target version unavailable: ${errorMessageOf(error)}`, 500)
     }
     const eligibility = upgradeEligibility(conn, targetVersion)
     if (eligibility.status === 'invalid_version') {
@@ -365,7 +366,7 @@ export class NodeAutoUpgradeCoordinator {
 
     let targetVersion: string
     try { targetVersion = this.#deps.getTargetVersion() } catch (error) {
-      this.#deps.log(`[node-auto-upgrade] node=${nodeId} skipped: hub version unavailable (${error instanceof Error ? error.message : String(error)})`)
+      this.#deps.log(`[node-auto-upgrade] node=${nodeId} skipped: hub version unavailable (${errorMessageOf(error)})`)
       return
     }
 
@@ -453,7 +454,7 @@ export class NodeAutoUpgradeCoordinator {
     this.#emit(nodeId, `status=upgrading version=${version} target=${targetVersion} attempt=${attempts}${manualForce ? ' force=true' : ''}`)
 
     void this.#executeUpgrade(upgrading, { force: manualForce, connection: connState, priorExhaustedAt }).catch((error) => {
-      this.#deps.log(`[node-auto-upgrade] node=${nodeId} failed to record upgrade result: ${error instanceof Error ? error.message : String(error)}`)
+      this.#deps.log(`[node-auto-upgrade] node=${nodeId} failed to record upgrade result: ${errorMessageOf(error)}`)
     })
   }
 
@@ -470,7 +471,7 @@ export class NodeAutoUpgradeCoordinator {
     } catch (error) {
       if (this.#disposed || this.#entries.get(nodeId) !== entry) return
       if (!this.#deps.hasNode(nodeId)) { this.#drop(nodeId); return }
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessageOf(error)
 
       if (isCode(error, 'node_upgrade_source_mode') || isCode(error, 'node_upgrade_not_supported')) {
         const status: SkipStatus = isCode(error, 'node_upgrade_source_mode') ? 'source_skipped' : 'not_supported'

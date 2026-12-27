@@ -27,7 +27,7 @@ import {
   type UpdateReadyRecord,
 } from '@helmx/env-io/hub-payload'
 import { errorResponse, jsonOk, readJsonBody, type ProductRouteContext, type ProductRouteHandler } from '@helmx/hub-http'
-import { BodyError, compareStrictSemver, HelmxError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol'
+import { errorMessageOf, BodyError, compareStrictSemver, HelmxError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol'
 import { readHubControlRecord } from './control.js'
 
 export { isBlockedVersionActive }
@@ -161,7 +161,7 @@ export function startHubUpdater(options: HubUpdaterOptions): HubUpdaterHandle | 
       state.lastError = null
       log(`staged ${staged.version} (from tag "${config.channel}"); apply via helmx update or the Web UI`)
     } catch (error) {
-      state.lastError = error instanceof Error ? error.message : String(error)
+      state.lastError = errorMessageOf(error)
       log(`check/stage cycle failed: ${state.lastError}`)
     }
   }
@@ -297,7 +297,7 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
           : await defaultSpawnHandoff(ready, handoffControl, { root: deps.root, dataDir: deps.kernel.dataDir })
         return jsonOk(redactor, { ok: true, switching: true, targetVersion: ready.version, handoffPid: spawned.pid }, { status: 202 })
       } catch (error) {
-        return errorResponse(redactor, 500, 'handoff_spawn_failed', error instanceof Error ? error.message : String(error))
+        return errorResponse(redactor, 500, 'handoff_spawn_failed', errorMessageOf(error))
       }
     } finally {
       applyInFlight = false

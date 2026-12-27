@@ -4,6 +4,7 @@
 import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
+  errorMessageOf,
   HelmxError,
   PREBUILT_CLIENT_MANIFEST_FILE,
   assertModuleRefShape,
@@ -76,7 +77,7 @@ function resolveOptionalPrebuiltGzipSafe(
     lstatSync(resolve(rootReal, gzRel));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw prebuiltErr('prebuilt_client_invalid', `Prebuilt client ${label}.gz stat failed for plugin ${pluginId}: ${err instanceof Error ? err.message : String(err)}`, { pluginId, prebuiltDir, relPath: gzRel });
+    throw prebuiltErr('prebuilt_client_invalid', `Prebuilt client ${label}.gz stat failed for plugin ${pluginId}: ${errorMessageOf(err)}`, { pluginId, prebuiltDir, relPath: gzRel });
   }
   return resolvePrebuiltFileSafe(rootReal, prebuiltDir, gzRel, `${label}.gz`, pluginId);
 }
@@ -98,7 +99,7 @@ export function readPrebuiltClientManifest(prebuiltDir: string, pluginId = 'preb
   try {
     raw = JSON.parse(readFileSync(manifestReal, 'utf-8'));
   } catch (err) {
-    throw prebuiltErr('prebuilt_client_invalid', `Prebuilt client manifest JSON parse failed in ${prebuiltDir}: ${err instanceof Error ? err.message : String(err)}`, { pluginId, prebuiltDir });
+    throw prebuiltErr('prebuilt_client_invalid', `Prebuilt client manifest JSON parse failed in ${prebuiltDir}: ${errorMessageOf(err)}`, { pluginId, prebuiltDir });
   }
   return { rootReal, manifest: assertPrebuiltClientManifest(raw, prebuiltDir) };
 }

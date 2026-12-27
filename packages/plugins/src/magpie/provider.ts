@@ -2,6 +2,7 @@
  * Magpie gateway -> pi-ai dynamic catalog `Provider`.
  * Enforces snapshot isolation (`sameGateway` + `servedByRoot`) and honest network failure reporting.
  */
+import { errorMessageOf } from '@helmx/protocol'
 import {
   isModelType, stream as compatStream, streamSimple as compatStreamSimple,
   type AuthCheck, type AuthResult, type Context, type Provider,
@@ -95,7 +96,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
           : await fetchCatalog(gw.root, gw.token, context.signal, fetchImpl)
       } catch (error) {
         assertCurrentGateway(gw)
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessageOf(error)
         const cachedCount = models.filter((m) => servedByRoot(m, gw.root)).length
         if (!gw.configuredRoot && isLoopbackConnectionError(error)) {
           lastIdleProbeError = { root: gw.root, error: message }

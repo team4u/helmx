@@ -3,6 +3,7 @@
  */
 import { createHash } from 'node:crypto'
 import {
+  errorMessageOf,
   HelmxError,
   type ConversationSummary,
   type LocalizedText,
@@ -532,7 +533,7 @@ export function createRunsProjection(deps: {
         historyRev++
         refreshRunsSignal()
       } catch (error) {
-        process.stderr.write(`builtin:workflow: 会话树变化后的 runs 投影失败: ${error instanceof Error ? error.message : String(error)}\n`)
+        process.stderr.write(`builtin:workflow: 会话树变化后的 runs 投影失败: ${errorMessageOf(error)}\n`)
       }
     },
     reprojectOnConversationDeleted(deletedConversationId, purgedRunIds) {
@@ -551,7 +552,7 @@ export function createRunsProjection(deps: {
         historyRev++
         publishRunsSignal(true)
       } catch (error) {
-        process.stderr.write(`builtin:workflow: 会话删除后的 runs 投影失败: ${error instanceof Error ? error.message : String(error)}\n`)
+        process.stderr.write(`builtin:workflow: 会话删除后的 runs 投影失败: ${errorMessageOf(error)}\n`)
       }
     },
   }

@@ -11,7 +11,7 @@
  * Bootstrapped during `KernelRuntime.initialize()` before plugin activation so kernel-owned skill
  * directories already carry `core:*` ownership on disk before active plugin owner reconciliation runs.
  */
-import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter, type SkillBundleAsset } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, isValidCoreOwnerId, parseSkillFrontmatter, type SkillBundleAsset } from '@helmx/protocol'
 import type { ManagedSkillStore } from '../../platform-ports.js'
 import { loadCoreSkillAsset } from './assets.js'
 
@@ -101,7 +101,7 @@ export async function bootstrapCoreSkills(skills: ManagedSkillStore): Promise<vo
     } catch (error) {
       throw new HelmxError(
         'invalid_core_skill',
-        `Core managed skill '${entry.asset.id}' has invalid SKILL.md frontmatter: ${error instanceof Error ? error.message : String(error)}`,
+        `Core managed skill '${entry.asset.id}' has invalid SKILL.md frontmatter: ${errorMessageOf(error)}`,
         500,
         { skillId: entry.asset.id, owner: entry.owner },
       )

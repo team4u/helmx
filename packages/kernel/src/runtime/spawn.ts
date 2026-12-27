@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import type { Models } from '@earendil-works/pi-ai'
 import type { AgentChange, Conversation, Extension, Harness, Submission } from '@earendil-works/pi-durable'
 import {
+  errorMessageOf,
   HelmxError,
   assertDirectoryOnEnv,
   isModelQuotaExhausted,
@@ -449,7 +450,7 @@ async function runChildTurn(
     void abortChildTurn().then(
       () => {},
       (guardErr: unknown) => {
-        const msg = deps.redact(guardErr instanceof Error ? guardErr.message : String(guardErr))
+        const msg = deps.redact(errorMessageOf(guardErr))
         abortError = new HelmxError('aborted', `Subagent execution was cancelled; child conversation ${childId} is guard-protected and was not aborted (${msg})`, 499, { conversationId: childId })
         process.stderr.write(`[helmx] child conversation ${childId} abort refused/failed: ${msg}\n`)
         releaseOnGuardRefusal?.(abortError)
@@ -461,7 +462,7 @@ async function runChildTurn(
   try {
     if (request.signal?.aborted) {
       await abortChildTurn().catch((err: unknown) => {
-        process.stderr.write(`[helmx] child conversation ${childId} startup abort refused/failed: ${deps.redact(err instanceof Error ? err.message : String(err))}\n`)
+        process.stderr.write(`[helmx] child conversation ${childId} startup abort refused/failed: ${deps.redact(errorMessageOf(err))}\n`)
       })
       throw new HelmxError('aborted', 'Subagent execution cancelled during startup', 499, { conversationId: childId })
     }

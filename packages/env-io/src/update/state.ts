@@ -1,6 +1,7 @@
 /**
  * Atomic release state files: `current.json` and `update-blocked.json`.
  */
+import { errorMessageOf } from '@helmx/protocol';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -29,12 +30,12 @@ export async function readStateJson<T>(filePath: string, validate: (raw: unknown
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
-    throw new Error(`failed to read ${label} (${filePath}): ${code ?? (error instanceof Error ? error.message : String(error))}`);
+    throw new Error(`failed to read ${label} (${filePath}): ${code ?? (errorMessageOf(error))}`);
   }
   try {
     return validate(JSON.parse(raw));
   } catch (error) {
-    throw new Error(`${label} is corrupt (${filePath}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${label} is corrupt (${filePath}): ${errorMessageOf(error)}`);
   }
 }
 

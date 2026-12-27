@@ -4,6 +4,7 @@
 import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator } from '@helmx/envfabric'
 import {
+  errorMessageOf,
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   FORK_INITIALIZER_CAPABILITY_ID,
   QUIET_REPLY_CAPABILITY_ID,
@@ -217,7 +218,7 @@ export function assembleRuntimeServices(
       } catch (error) {
         throw new HelmxError(
           'profile_read_failed',
-          `cannot determine restrictToCwd for profile '${meta.profileId}' of conversation ${id}: ${error instanceof Error ? error.message : String(error)}`,
+          `cannot determine restrictToCwd for profile '${meta.profileId}' of conversation ${id}: ${errorMessageOf(error)}`,
           500,
           { conversationId: id, profileId: meta.profileId },
         )
@@ -437,7 +438,7 @@ export function assembleRuntimeServices(
             emitDiagnostic({
               level: 'warn',
               source: `plugin:${entry.pluginId}`,
-              message: `resolveForkCwd failed: ${err instanceof Error ? err.message : String(err)}`,
+              message: `resolveForkCwd failed: ${errorMessageOf(err)}`,
               error: err,
               conversationId: input.sourceConversationId,
             })
@@ -495,7 +496,7 @@ export function assembleRuntimeServices(
       await uiPreferences.load({ emitOnChange: true })
     },
     notifyError: (title, error) => {
-      events.publish('notification', { level: 'error', title, body: error instanceof Error ? error.message : String(error) })
+      events.publish('notification', { level: 'error', title, body: errorMessageOf(error) })
     },
   })
 

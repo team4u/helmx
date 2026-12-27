@@ -2,6 +2,7 @@
 import { defineTool, type ToolRegistration, type ToolExecutionResult } from '@earendil-works/pi-durable'
 import { bool, obj, opt, str, unsafe } from '@earendil-works/pi-schema'
 import {
+  errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, matchesConversationScope,
   type ActionManifest, type ConversationActionGuardCapability, type ConversationSummary,
 } from '@helmx/protocol'
@@ -140,7 +141,7 @@ export function createRunActionTool({ getPluginHost, getConversation, redact, ac
         const result = await host.invokeAction(pluginId, actionId, input, caller, { surface: 'run_action' })
         return actionToolResult(result, input, redact, presentation) as ToolExecutionResult
       } catch (error) {
-        return fail(error instanceof Error ? error.message : String(error))
+        return fail(errorMessageOf(error))
       }
     },
   })

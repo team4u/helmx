@@ -1,5 +1,6 @@
 /** Companion Skill Kit (`helmx/kit.json`) contracts, baseline sync DTOs, and browser-safe validators. */
 import {
+  errorMessageOf,
   HelmxError, SCHEMA_PRIMITIVES, SKILL_ID_PATTERN, TEMPLATE_ID_PATTERN, assertSafeSkillRelativePath,
   isAbsoluteTargetPath, isReservedPluginNamespace, s,
   type Infer, type ProfileStarterPrompt, type PromptModelScope,
@@ -220,7 +221,7 @@ export function assertSafeKitRelativePath(rawPath: unknown, label = 'path'): str
   try {
     safe = assertSafeSkillRelativePath(rawPath)
   } catch (err) {
-    throw new HelmxError('kit_manifest_invalid', `kit manifest ${label} is unsafe: ${err instanceof Error ? err.message : String(err)}`, 400, { label, path: rawPath })
+    throw new HelmxError('kit_manifest_invalid', `kit manifest ${label} is unsafe: ${errorMessageOf(err)}`, 400, { label, path: rawPath })
   }
   if (!safe.startsWith(SKILL_KIT_DIR_PREFIX) || safe.length <= SKILL_KIT_DIR_PREFIX.length) {
     throw new HelmxError('kit_manifest_invalid', `kit manifest ${label} must stay inside '${SKILL_KIT_DIR_PREFIX}': ${safe}`, 400, { label, path: safe })

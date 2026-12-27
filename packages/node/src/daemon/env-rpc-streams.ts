@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { buildChildShellEnv, normalizePipeProcessInput, type NormalizedPipeProcessInput } from '@helmx/env-io';
-import { isJsonObject, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol';
+import { errorMessageOf, isJsonObject, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol';
 import type { NodeEnvRpcServerOptions } from './env-rpc-server.js';
 import { drainingRejection, invalidInput, safeDestroyDuplex, toRpcError } from './env-rpc-shared.js';
 import { bridgeChildProcessToPipeStream, sendPipeExit } from './pipe-client.js';
@@ -134,7 +134,7 @@ export function createStreamHandlers(options: NodeEnvRpcServerOptions, lifecycle
           await once(child, 'spawn', { signal });
         } catch (error) {
           if (!signal.aborted) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = errorMessageOf(error);
             sendPipeExit(duplex, { exitCode: null, signal: null, spawnError: message });
             close({ code: 'spawn_error', message: `pipe spawn failed${child ? ` (${input.command})` : ''}: ${message}` }, true);
           }

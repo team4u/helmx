@@ -1,6 +1,7 @@
 /** builtin:steps state persistence, per-conversation serialization, sessionDoc projection, and lifecycle convergence. */
+import { createKeyedMutex } from '@helmx/env-io'
 import { HelmxError, isJsonObject, type HelmxPluginContext, type PluginSessionDocHandle } from '@helmx/protocol'
-import { createKeyedQueue, getConversationOrUndefined, ignoreConversationNotFound, isConversationNotFoundError } from '../shared-helpers.js'
+import { getConversationOrUndefined, ignoreConversationNotFound, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   STEPS_TOOL_UPDATE,
   buildStepsPresentationMeta,
@@ -41,7 +42,7 @@ export function createStepsStateManager(deps: {
   now: () => number
 }) {
   const { ctx, recordDoc, stepsDoc, now } = deps
-  const queue = createKeyedQueue<number>()
+  const queue = createKeyedMutex<number>()
   let stopping = false
 
   const syncSessionDoc = (conversationId: number, record: RecordState): void => {
@@ -98,12 +99,12 @@ export function createStepsStateManager(deps: {
 
   const enqueueEligible = <T>(conversationId: number, fn: () => Promise<T>): Promise<T> => {
     requireEligible(conversationId)
-    return queue.enqueue(conversationId, () => { requireEligible(conversationId); return fn() })
+    return queue.run(conversationId, () => { requireEligible(conversationId); return fn() })
   }
 
   const transition = (id: number, event: StepsSettledOutcome | 'input' | 'reset'): Promise<void> => {
     if (stopping || !readRecord(id)) return Promise.resolve()
-    return queue.enqueue(id, async () => {
+    return queue.run(id, async () => {
       const current = stopping ? undefined : readRecord(id)
       if (!current) return
       const terminal = isStepsAllTerminal(current.steps)
@@ -189,7 +190,7 @@ export function createStepsStateManager(deps: {
       if (stopping || !isStepsConversationEligible(getConversationOrUndefined(ctx.host, conversationId))) {
         return Promise.resolve()
       }
-      return queue.enqueue(conversationId, async () => {
+      return queue.run(conversationId, async () => {
         if (stopping) return
         let latestMeta: StepsToolPresentationMeta | undefined
         try {

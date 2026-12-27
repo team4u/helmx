@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   HelmxError,
   isStrictSemver as isStrictSemverShared,
   stripSemverVPrefix,
@@ -37,7 +38,7 @@ export function hubVersion(): string {
     return (cachedHubVersion = pkg.version)
   } catch (error) {
     if (error instanceof HelmxError) throw error
-    const cause = error instanceof Error ? error.message : String(error)
+    const cause = errorMessageOf(error)
     throw new HelmxError('version_unavailable', `Failed to read kernel package.json: ${cause} (${pkgPath})`, 500, { pkgPath, cause })
   }
 }

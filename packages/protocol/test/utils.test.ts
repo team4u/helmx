@@ -33,6 +33,8 @@ test('protocol utils: browser/root parity, errorMessageOf, and object type guard
   assert.ok(fields.nested === nested && Object.getPrototypeOf(fields) === Object.prototype)
 
   const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { code: 'x' })
+  const revoked = Proxy.revocable({}, {})
+  revoked.revoke()
   const throwingToString = { toString(): string { throw new Error('toString failed') } }
   for (const [val, expected] of [
     [new Error('boom'), 'boom'], [new Error(''), ''], [new TypeError('bad type'), 'bad type'],
@@ -40,7 +42,7 @@ test('protocol utils: browser/root parity, errorMessageOf, and object type guard
     ['plain-string', 'plain-string'], ['', ''], [0, '0'], [42, '42'], [Number.NaN, 'NaN'],
     [false, 'false'], [null, 'null'], [undefined, 'undefined'], [Symbol('err'), 'Symbol(err)'],
     [12n, '12'], [{ a: 1 }, '[object Object]'], [['a', 'b'], 'a,b'], [nullProto, '[object Object]'],
-    [throwingToString, '[object Object]'],
+    [throwingToString, '[object Object]'], [revoked.proxy, 'Unprintable error'],
   ] as const) {
     assert.equal(errorMessageOf(val), expected)
   }

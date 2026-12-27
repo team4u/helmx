@@ -1,6 +1,7 @@
 /**
  * builtin:plan state persistence, projection sync, per-conversation serialization, and lifecycle tracking.
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import {
   HelmxError,
   type ConversationSummary,
@@ -8,7 +9,7 @@ import {
   type PluginInUseItem,
 } from '@helmx/protocol'
 import { ensureCompanionSkill } from '../companion-skill.js'
-import { createKeyedQueue, getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
+import { getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import {
   PLAN_BADGES_DOC, PLAN_RECORD_DOC, PLAN_SESSION_DOC, isPlanConversationEligible,
   validateAndRedactPlanDraft,
@@ -87,7 +88,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
 
   let stopping = false
   let badgeSequence = 0
-  const { enqueue: enqueueConversation } = createKeyedQueue<number>()
+  const { run: enqueueConversation } = createKeyedMutex<number>()
   const inFlightAsks = new Map<string, { conversationId: number; promise: Promise<unknown> }>()
   const expectedHandoffResets = new Map<number, number>()
   const recency = new Map<string, number>()

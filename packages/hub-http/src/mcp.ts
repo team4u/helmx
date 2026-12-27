@@ -3,6 +3,7 @@
  * permitted Helmx `ctx.action` and `core:*` actions as MCP tools (two-tier projection).
  */
 import {
+  errorMessageOf,
   BodyError,
   compareCodeUnit,
   HelmxError,
@@ -101,7 +102,7 @@ async function invokeMcpAction(ctx: RouteContext, kernel: McpRoutesTarget, m: Ac
   } catch (err) {
     return err instanceof HelmxError
       ? mcpErr(redact, `${err.code}: ${err.message}`)
-      : mcpErr(redact, `action_failed: ${err instanceof Error ? err.message : String(err)}`)
+      : mcpErr(redact, `action_failed: ${errorMessageOf(err)}`)
   }
 }
 

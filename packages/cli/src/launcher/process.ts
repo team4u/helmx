@@ -1,5 +1,5 @@
 /** Hub process lifecycle owned by the launcher (detached start, verified stop, lifecycle lock). */
-import { pickDefinedFields } from '@helmx/protocol'
+import { errorMessageOf, pickDefinedFields } from '@helmx/protocol'
 import { access } from 'node:fs/promises'
 import { assertInstallIsolation } from '@helmx/env-io/hub-payload'
 import type { ChildProcess } from 'node:child_process'
@@ -145,7 +145,7 @@ export async function startHubLocked(root: string, io: LauncherIo, options: Star
   } catch (error) {
     // Exit is confirmed through the process handle (pid polling cannot prove it: Windows recycles a dead pid at once).
     const exited = await killChildProcessTree(spawned.child, 5_000)
-    const reason = (error instanceof Error ? error.message : String(error))
+    const reason = errorMessageOf(error)
       + (exited ? '' : `; spawned hub pid ${spawned.pid} is still alive 5000ms after its kill was issued (it may still hold port ${config.port})`)
     const logPath = hubLogPath(root)
     const tail = await readLogTailBounded(logPath, LOG_TAIL_LINES)
@@ -206,7 +206,7 @@ export async function stopHubGracefulLocked(root: string, io: LauncherIo, option
     })
   } catch (error) {
     if ((error as { code?: string } | null)?.code === 'hub_identity_unverifiable') {
-      throw new UsageError(`${error instanceof Error ? error.message : String(error)} (remove ${hubPidPath(root)} after verifying manually)`, 'hub_identity_unverifiable')
+      throw new UsageError(`${errorMessageOf(error)} (remove ${hubPidPath(root)} after verifying manually)`, 'hub_identity_unverifiable')
     }
     throw error
   }

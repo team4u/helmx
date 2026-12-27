@@ -2,6 +2,7 @@
  * Daemon runtime loop shared by foreground `connect`, controlled background `start`,
  * and upgrade-candidate handoffs (`HELMX_NODE_PENDING_ACTIVATION`).
  */
+import { errorMessageOf } from '@helmx/protocol';
 import process from 'node:process';
 import type { NodeInstallMode } from '@helmx/protocol';
 import { logPathOf, readPidRecord, removePidFile, writePidRecord, type NodeCliIo } from './cli-context.js';
@@ -46,7 +47,7 @@ async function confirmAndDetach(handle: DaemonHandle | undefined, activate: Acti
     try { process.send?.({ type: 'helmx-node.activated', attemptId: activate.attemptId }); } catch { /* parent lost ACK; candidate stays alive */ }
     disconnectParentQuietly();
   } catch (error) {
-    sendRejected(activate.attemptId, error instanceof Error ? error.message : String(error));
+    sendRejected(activate.attemptId, errorMessageOf(error));
     abort();
   }
 }
@@ -122,7 +123,7 @@ async function setupControlServer(args: {
     await server.listening;
   } catch (error) {
     args.detachSignals();
-    throw new Error(`control channel failed to listen (${args.control.endpoint}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`control channel failed to listen (${args.control.endpoint}): ${errorMessageOf(error)}`);
   }
   return server;
 }
@@ -222,7 +223,7 @@ export async function runDaemonProcess(options: {
     }
   } finally {
     if (handle !== undefined) {
-      try { await handle.close(); } catch (error) { stopFailure = error instanceof Error ? error.message : String(error); }
+      try { await handle.close(); } catch (error) { stopFailure = errorMessageOf(error); }
     }
     await controlServer?.close();
     detachSignals();

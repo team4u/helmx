@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  errorMessageOf,
   assertProfileId,
   DEFAULT_PROFILE_ID,
   HelmxError,
@@ -57,7 +58,7 @@ type ProfileSaveHooks = Pick<ProfileMutationHooks, 'assertModelEnabled' | 'align
 type BootstrapSnapshot = string | null | 'directory'
 
 const describeFailure = (e: unknown) =>
-  e === undefined ? undefined : e instanceof HelmxError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e)
+  e === undefined ? undefined : e instanceof HelmxError ? `${e.code}: ${e.message}` : errorMessageOf(e)
 
 export function bootstrapCleanupError(primaryError: unknown, cleanupErrors: string[]): HelmxError {
   const primary = describeFailure(primaryError)
@@ -151,7 +152,7 @@ export class ProfileService {
           } catch (rollbackError) {
             throw new HelmxError(
               'profile_bootstrap_rollback_failed',
-              `default profile bootstrap failed (${describeFailure(error)}) and the rollback to the pre-commit snapshot failed too: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+              `default profile bootstrap failed (${describeFailure(error)}) and the rollback to the pre-commit snapshot failed too: ${errorMessageOf(rollbackError)}`,
               500,
               { cause: String(error), rollbackError: String(rollbackError) },
             )

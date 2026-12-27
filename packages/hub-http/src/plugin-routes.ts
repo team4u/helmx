@@ -4,7 +4,7 @@
  * plus `/api/actions` manifest listing and invocation.
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type ActionManifest, type PluginActionContext, type PluginManagementPort } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type ActionManifest, type PluginActionContext, type PluginManagementPort } from '@helmx/protocol'
 import { MAX_ARTIFACT_BYTES, parseActionInvokeBody, parseActionInvokeIntent, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
 import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
 import {
@@ -17,7 +17,7 @@ import {
   jsonOk,
   markStreamingJsonBody,
   readOptionalJsonBody,
-  readBounded,
+  readBoundedResponse,
   readJsonBody,
   routeNotFound,
   type JsonRedactor,
@@ -314,7 +314,7 @@ async function decompressPluginRouteBody(body: ReadableStream<Uint8Array>, encod
     decompressor.once('end', () => { if (!settled) { settled = true; resolve(Buffer.concat(outChunks, totalOut)) } })
     decompressor.once('error', (err: NodeJS.ErrnoException) => fail(err?.code === 'ERR_BUFFER_TOO_LARGE'
       ? tooLarge('Decompressed')
-      : new HelmxError('invalid_plugin_response_encoding', `Failed to decode ${encoding} plugin response: ${err instanceof Error ? err.message : String(err)}`, 502, { contentEncoding: encoding })))
+      : new HelmxError('invalid_plugin_response_encoding', `Failed to decode ${encoding} plugin response: ${errorMessageOf(err)}`, 502, { contentEncoding: encoding })))
   })
 
   try {
@@ -358,7 +358,7 @@ async function redactPluginBody(source: ReadableStream<Uint8Array>, headers: Hea
   }
   if (!json) return createRedactingTextStream(source, stash)
 
-  const body = await readBounded(source, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES)
+  const body = await readBoundedResponse(source, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES)
   return body instanceof Uint8Array
     ? redactJsonOrText(new TextDecoder().decode(body), stash)
     : markStreamingJsonBody(createRedactingTextStream(body, stash))

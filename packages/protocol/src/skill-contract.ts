@@ -1,4 +1,5 @@
 /** Pure skill bundle contracts: id validation, SKILL.md frontmatter parser, slash-invocation parser, and progressive file index formatting. */
+import { errorMessageOf } from './utils.js'
 import type { SkillOrigin, SkillSummary } from './assets.js'
 import { targetPathShape } from './target-path.js'
 
@@ -60,7 +61,7 @@ export function parseLeadingSkillInvocations(text: string): LeadingSkillInvocati
     try {
       assertSkillId(rawId)
     } catch (err) {
-      return { kind: 'invalid', rawToken, reason: err instanceof Error ? err.message : String(err) }
+      return { kind: 'invalid', rawToken, reason: errorMessageOf(err) }
     }
     if (!skillIds.includes(rawId)) {
       if (skillIds.length >= MAX_SKILL_INVOCATIONS_PER_INPUT) {

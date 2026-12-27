@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   HelmxError, type HelmxPluginContext, type PluginChannelConnection, type ScopedFileChange, type ScopedFileWatcher,
 } from '@helmx/protocol'
 import { NOTES_IGNORED_DIR_NAMES } from './contracts.js'
@@ -48,7 +49,7 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     for (const conn of feed.clients) {
       if (error) {
         const code = error instanceof HelmxError ? error.code : 'watch_failed'
-        send(conn, JSON.stringify({ type: 'failed', code, message: ctx.host.redact(error instanceof Error ? error.message : String(error)) }))
+        send(conn, JSON.stringify({ type: 'failed', code, message: ctx.host.redact(errorMessageOf(error)) }))
       }
       conn.close(error ? 1011 : 1001, error ? 'watch_failed' : 'vault_closed')
     }

@@ -2,6 +2,7 @@
 /**
  * `helmx-node` CLI entrypoint (argument parsing, release delegation, and command dispatch).
  */
+import { errorMessageOf } from '@helmx/protocol';
 import { realpathSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -165,7 +166,7 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
     parsed = parseCli(argv);
     run = validateCli(parsed);
   } catch (error) {
-    writeCliMessage(io.err, hasJsonFlag(argv), 'error', error instanceof UsageError ? error.code : 'usage_error', error instanceof Error ? error.message : String(error));
+    writeCliMessage(io.err, hasJsonFlag(argv), 'error', error instanceof UsageError ? error.code : 'usage_error', errorMessageOf(error));
     return 1;
   }
   if (!run) { io.out(USAGE); return 0; }
@@ -175,7 +176,7 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
   try {
     return await run({ io, parsed, dataDir, emit });
   } catch (error) {
-    writeCliMessage(io.err, parsed.json, 'error', error instanceof UsageError ? error.code : 'internal_error', error instanceof Error ? error.message : String(error));
+    writeCliMessage(io.err, parsed.json, 'error', error instanceof UsageError ? error.code : 'internal_error', errorMessageOf(error));
     return 1;
   }
 }
@@ -236,7 +237,7 @@ export async function runNodeCliEntry(argv: readonly string[] = [], options: Nod
   try {
     explicitDataDir = extractDataDirArg(argv);
   } catch (error) {
-    writeCliMessage(err, hasJsonFlag(argv), 'error', error instanceof UsageError ? error.code : 'usage_error', error instanceof Error ? error.message : String(error));
+    writeCliMessage(err, hasJsonFlag(argv), 'error', error instanceof UsageError ? error.code : 'usage_error', errorMessageOf(error));
     return 1;
   }
 
@@ -259,7 +260,7 @@ export async function runNodeCliEntry(argv: readonly string[] = [], options: Nod
       }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessageOf(error);
     const mode = classifyFaultIsolation(argv);
     if (mode === 'help') { err(`helmx-node: active release unavailable (${message}); showing launcher help\n`); return runNodeCli(argv, localIo); }
     if (mode === 'doctor') return runNodeCli(argv, localIo);
@@ -287,6 +288,6 @@ export function isDirectRun(entryArgv = process.argv[1]): boolean {
 if (isDirectRun()) {
   runNodeCliEntry(process.argv.slice(2)).then(
     (code) => { process.exitCode = code; },
-    (error) => { process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; },
+    (error) => { process.stderr.write(`error: ${errorMessageOf(error)}\n`); process.exitCode = 1; },
   );
 }

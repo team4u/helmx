@@ -372,6 +372,29 @@ describe('real PluginHost integration', () => {
     }
   })
 
+  it('retains the last committed membership directory when hot enable fails', async t => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-group-rollback-' })
+    const id = 'test:teams'
+    let retry = false
+    await kernel.plugins.register(makeTestPlugin(id, ctx => {
+      if (retry) {
+        ctx.service({ id: 'broken', start() { throw new Error('failed start') }, stop() {} })
+        return
+      }
+      const members = ctx.sessionDoc('member', null as string | null, { public: true })
+      ctx.ui.sidebarItem({
+        id: 'teams', label: 'Teams', target: `screen:${id}/teams`,
+        conversationGroups: { doc: 'directory', membershipDoc: 'member', label: 'Team', groupParam: 'team' },
+      })
+      members.set(1, 'team-a')
+    }))
+    await kernel.plugins.disable(id)
+    assert.equal(kernel.plugins.hasGroupMembership(1), true)
+    retry = true
+    await assertRejectsCode(() => kernel.plugins.enable(id), 'plugin_service_start_failed', 500)
+    assert.equal(kernel.plugins.hasGroupMembership(1), true)
+  })
+
   it('checks independent input before hooks and again if a provider adds membership during a transform', async t => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-independent-' })
     const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }

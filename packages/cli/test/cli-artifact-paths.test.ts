@@ -118,6 +118,16 @@ test('artifacts get --output & conversations file --output: cwd resolution, nest
     assert.deepEqual([...(await fsp.readFile(expected))], [...content])
   }
 
+  const multi = new ReadableStream<Uint8Array>({ start(c) {
+    c.enqueue(Uint8Array.of(1)); c.enqueue(new Uint8Array(0)); c.enqueue(Uint8Array.of(2, 3)); c.close()
+  } })
+  const out = await cli.json(['artifacts', 'get', 'art-9', '--output', 'out/bin.dat'], {
+    cwd: callerDir, fetch: (async () => new Response(multi)) as typeof fetch,
+  })
+  assert.deepEqual(out, { written: abs, bytes: 3 })
+  assert.deepEqual([...(await fsp.readFile(abs))], [1, 2, 3])
+  assert.equal(multi.locked, false)
+
   // Invalid empty / trailing-slash --output rejects before Hub call
   const callsBeforeBad = hub.calls.length
   for (const argv of [

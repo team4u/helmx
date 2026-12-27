@@ -312,6 +312,31 @@ test('reconcile phase: hard + soft topological order, idempotency, zero hard cou
   assert.deepEqual(order, ['start:disabled', 'reconcile:disabled'])
 })
 
+test('services validate all lifecycle callbacks at registration and retain their receiver', async (t) => {
+  const { host } = await openTestPluginHost(t, { deferServices: true })
+  for (const field of ['start', 'stop', 'inUse']) {
+    await rejectsCode(host.register(def(`bad:${field}`, undefined, ctx => {
+      ctx.service({ id: 'svc', start() {}, stop() {}, [field]: 'invalid' })
+    })), 'invalid_service_spec', 400)
+  }
+  class Service {
+    id = 'svc'
+    #calls: string[] = []
+    prepare() { this.#calls.push('prepare') }
+    start() { this.#calls.push('start') }
+    reconcile() { this.#calls.push('reconcile') }
+    inUse() { this.#calls.push('inUse'); return [] }
+    stop() { this.#calls.push('stop') }
+    calls() { return this.#calls }
+  }
+  const service = new Service()
+  await host.register(def('class:svc', undefined, ctx => ctx.service(service)))
+  await host.start()
+  await host.reconcile()
+  await host.disable('class:svc')
+  assert.deepEqual(service.calls(), ['prepare', 'start', 'reconcile', 'inUse', 'stop'])
+})
+
 test('reconcile validates specs, rejects cycles, and isolates external reconcile failures', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-deps-', deferServices: true })
   await rejectsCode(() => host.register(def('bad:fn', undefined, (ctx) => { ctx.service({ id: 's', start() {}, stop() {}, reconcile: 'nope' as unknown as () => void }) })), 'invalid_service_spec', 400)

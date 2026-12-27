@@ -1,8 +1,8 @@
+import { createKeyedMutex } from '@helmx/env-io'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
 import { resolveWorkBinding, workIdentity } from '../contracts.js'
-import { createKeyedQueue } from '../shared-helpers.js'
 import { createSwarmAdmission } from './admission.js'
 import {
   assertCollabGroupRecord, groupClosedError, groupNotFoundError, isLifecycleTeardownError, swarmError,
@@ -76,15 +76,15 @@ export function createGroupRepository(
 
   const admitControlWrite = createSwarmAdmission({ count: 256, bytes: 1024 * 1024, groupCount: 48, groupBytes: 128 * 1024 })
   const admitGroupWrite = createSwarmAdmission({ count: 256, bytes: 8 * 1024 * 1024, groupCount: 48, groupBytes: 1024 * 1024 })
-  const groupQueue = createKeyedQueue<string>()
+  const groupQueue = createKeyedMutex<string>()
   const admitCreate = createSwarmAdmission({ count: 128, bytes: 2 * 1024 * 1024, groupCount: 24, groupBytes: 256 * 1024 })
-  const coordCreateQueue = createKeyedQueue<number>()
+  const coordCreateQueue = createKeyedMutex<number>()
   const lockKey = (id: string, task: string) => join(ctx.dataDir, 'locks', id, task)
   const assertRunning = () => {
     if (isStopping()) throw swarmError('swarm_stopping', 'Swarm 正在停止', 409)
   }
   const runLocked = <T>(id: string, fn: () => Promise<T>, bytes?: number): Promise<T> =>
-    (bytes === undefined ? admitControlWrite : admitGroupWrite)(id, bytes ?? 1024, () => groupQueue.enqueue(id, async () => {
+    (bytes === undefined ? admitControlWrite : admitGroupWrite)(id, bytes ?? 1024, () => groupQueue.run(id, async () => {
       assertRunning()
       return ctx.host.withFileLock(lockKey(id, 'write'), fn)
     }))
@@ -99,7 +99,7 @@ export function createGroupRepository(
   const createGroup = (input: Parameters<CollabGroupRuntime['createGroup']>[0], onCreated: (group: CollabGroupRecord) => void) => {
     const { coordinatorConversationId: coordinatorId, title, objective, createKey } = input
     const bytes = 1024 + 2 * (title.length + (objective?.length ?? 0) + (createKey?.length ?? 0))
-    return admitCreate(String(coordinatorId), bytes, () => coordCreateQueue.enqueue(coordinatorId, async () => {
+    return admitCreate(String(coordinatorId), bytes, () => coordCreateQueue.run(coordinatorId, async () => {
       assertRunning()
       const key = createKey === undefined ? undefined : ctx.host.redact(createKey)
       const existing = findActiveGroupByCoordinator(coordinatorId)

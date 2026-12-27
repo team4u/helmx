@@ -1,6 +1,7 @@
 /**
  * Background daemon spawning and foreground launcher loop (systemd/launchd).
  */
+import { errorMessageOf } from '@helmx/protocol';
 import { randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -189,7 +190,7 @@ export async function runForegroundLauncher(io: NodeCliIo, dataDir: string, effe
           if (error !== undefined) stopError = `launcher received ${reason}, but ${error}`;
         }
       } catch (error) {
-        stopError = `launcher shutdown error: ${error instanceof Error ? error.message : String(error)}`;
+        stopError = `launcher shutdown error: ${errorMessageOf(error)}`;
       }
     })();
   };
@@ -207,7 +208,7 @@ export async function runForegroundLauncher(io: NodeCliIo, dataDir: string, effe
       if (shutdownPromise !== undefined) break;
       let record: PidRecord | null;
       try { record = await readPidRecord(dataDir); } catch (error) {
-        stopError = `launcher failed to read pid record: ${error instanceof Error ? error.message : String(error)}`;
+        stopError = `launcher failed to read pid record: ${errorMessageOf(error)}`;
         break;
       }
       if (record === null) break;

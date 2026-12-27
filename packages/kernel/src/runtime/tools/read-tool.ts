@@ -13,7 +13,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node'
 import { createReadTool as createDurableReadTool, type ImageProcessor, type ReadToolDetails } from '@earendil-works/pi-durable/tools'
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema'
-import { READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, pickDefinedFields, s, type JsonSchema } from '@helmx/protocol'
+import { errorMessageOf, READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, pickDefinedFields, s, type JsonSchema } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
 import { containsRedactions, fileRevision, formatEditablePage, paginateRawLines } from '@helmx/env-io'
@@ -117,7 +117,7 @@ async function readEditable(deps: HelmxToolDeps, env: ExecutionEnv, nodeId: stri
     if (error instanceof InvalidUtf8FileError) {
       return toolTextError(`read_failed: editable_unavailable: ${deps.redact(displayPath)} is not UTF-8 text (binary or invalid bytes); editable: true reads UTF-8 text only. Use the default read for other files.`)
     }
-    return toolTextError(`read_failed: ${deps.redact(error instanceof Error ? error.message : String(error))}`)
+    return toolTextError(`read_failed: ${deps.redact(errorMessageOf(error))}`)
   }
   throwIfToolAborted(ctx.abortSignal)
   if (raw.includes('\u0000')) {
@@ -231,7 +231,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         return { output, structuredOutput: { path: displayPath, nodeId, ...payload } as JsonValue, details, ...diagsField }
       } catch (error) {
         throwIfToolAborted(ctx.abortSignal)
-        return toolTextError(`read_failed: ${deps.redact(error instanceof Error ? error.message : String(error))}`)
+        return toolTextError(`read_failed: ${deps.redact(errorMessageOf(error))}`)
       }
     },
   })

@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { FileError } from '@earendil-works/pi-durable/env'
-import { HelmxError, isAbsoluteTargetPath, targetPathShape } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, isAbsoluteTargetPath, targetPathShape } from '@helmx/protocol'
 import { open, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { ExecutionTargetPort } from './execution-ports.js'
@@ -73,7 +73,7 @@ function mapLocalFsError(error: unknown, rawPath: string, fromOpenNoFollow = fal
       : new HelmxError('invalid_path', `symlink loop at path: ${rawPath}`, 400)
   }
   if (code === 'EACCES' || code === 'EPERM') return new HelmxError('permission_denied', `permission denied: ${rawPath}`, 403)
-  return new HelmxError('file_read_failed', error instanceof Error ? error.message : String(error), 500)
+  return new HelmxError('file_read_failed', errorMessageOf(error), 500)
 }
 
 function mapRemoteFileError(error: FileError, rawPath: string): HelmxError {

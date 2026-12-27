@@ -15,7 +15,7 @@ import type {
   QueuedTurnSteer,
   TurnRequestContext, QuietReplyInputs,
 } from '@helmx/protocol'
-import { KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from '@helmx/protocol'
+import { errorMessageOf, KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
@@ -145,7 +145,7 @@ export class HookBridge {
                       ...(normalized.details !== undefined ? { details: normalized.details as JsonValue } : {}),
                     }
                   } catch (err) {
-                    process.stderr.write(`[helmx] abort fallback ignored for ${call.name} (${call.id}): ${this.options.redact(err instanceof Error ? err.message : String(err))}\n`)
+                    process.stderr.write(`[helmx] abort fallback ignored for ${call.name} (${call.id}): ${this.options.redact(errorMessageOf(err))}\n`)
                   }
                 }
               }
@@ -156,7 +156,7 @@ export class HookBridge {
                   enforceSchemas: true,
                 })
               } catch (err) {
-                return { isError: true, output: [{ type: 'text', text: this.options.redact(`tool_result_failed: ${err instanceof Error ? err.message : String(err)}`) }] }
+                return { isError: true, output: [{ type: 'text', text: this.options.redact(`tool_result_failed: ${errorMessageOf(err)}`) }] }
               }
             },
           }),

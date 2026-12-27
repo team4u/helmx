@@ -5,6 +5,7 @@
  * - Inherits active read-only action guards (e.g. `builtin:plan`) across all turns;
  * - Unifies destroy / detach / stopAll teardown paths, supports idle TTL reaping, `keep`, `dismiss`, and `join`.
  */
+import { createKeyedMutex } from '@helmx/env-io'
 import { randomUUID } from 'node:crypto'
 import {
   pickDefinedFields,
@@ -17,7 +18,7 @@ import { matchesSourceScope } from '../collaboration/contracts.js'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { COLLABORATION_TOOL_CAPABILITY_IDS, collectCapabilityToolNames, PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
-  asConversationEntryEvent, asDeletedConversationId, createKeyedQueue, errorMessageOf,
+  asConversationEntryEvent, asDeletedConversationId, errorMessageOf,
   getConversationOrUndefined, ignoreConversationNotFound, isConversationNotFoundError,
   listAllKvEntries,
 } from '../shared-helpers.js'
@@ -171,7 +172,7 @@ export class BtwRunner {
   private readonly managedByChild = new Map<number, ManagedBtwSession>()
   private readonly pendingReapIds = new Set<number>()
   private pendingReapRawKeys = new Set<string>()
-  private readonly parentQueue = createKeyedQueue<number>()
+  private readonly parentQueue = createKeyedMutex<number>()
   private stopping = false
 
   constructor(private readonly deps: BtwRunnerDeps) {}
@@ -481,7 +482,7 @@ export class BtwRunner {
     const shouldSkip = (): boolean =>
       this.stopping || !this.isCurrent(session) || inFlight(session)
     if (shouldSkip()) return
-    await this.parentQueue.enqueue(session.parentConversationId, async () => {
+    await this.parentQueue.run(session.parentConversationId, async () => {
       if (shouldSkip()) return
       const conv = getConversationOrUndefined(this.deps.ctx.host, session.btwConversationId)
       if (conv === undefined || conv.ownedBy !== 'helmx') { await this.teardownSession(session, { kind: 'detach' }); return }
@@ -529,7 +530,7 @@ export class BtwRunner {
     const { host } = this.deps.ctx
     const parentConversationId = this.resolveParentId(targetConversationId)
 
-    const { session, run } = await this.parentQueue.enqueue(parentConversationId, async () => {
+    const { session, run } = await this.parentQueue.run(parentConversationId, async () => {
       this.assertRunning()
       const parent = host.getConversation(parentConversationId)
       const projects = this.projectProvider
@@ -725,7 +726,7 @@ export class BtwRunner {
       } catch { /* ignore if conversation doesn't exist */ }
       return { dismissed: hadDoc }
     }
-    return this.parentQueue.enqueue(session.parentConversationId, async () => {
+    return this.parentQueue.run(session.parentConversationId, async () => {
       if (!this.isCurrent(session)) return { dismissed: false }
       const btwId = session.btwConversationId
       await this.teardownSession(session, { kind: 'destroy', abortIfInFlight: true })
@@ -736,7 +737,7 @@ export class BtwRunner {
   async keep(targetConversationId: number): Promise<BtwKeepOutput> {
     const session = this.findManagedByTarget(targetConversationId)
     if (session === undefined) return { kept: false }
-    return this.parentQueue.enqueue(session.parentConversationId, async () => {
+    return this.parentQueue.run(session.parentConversationId, async () => {
       if (!this.isCurrent(session)) return { kept: false }
       const btwId = session.btwConversationId
       const run = session.activeRun
@@ -811,7 +812,7 @@ export class BtwRunner {
     }
     const note = input.note?.trim()
     if (note && note.length > BTW_MAX_NOTE_CHARS) throw new HelmxError('validation_error', `Note exceeds ${BTW_MAX_NOTE_CHARS} characters.`, 400)
-    return this.parentQueue.enqueue(session.parentConversationId, async () => {
+    return this.parentQueue.run(session.parentConversationId, async () => {
       const { conv, turns } = await this.readTurns(session)
       const selected = ids ? turns.filter(turn => ids.includes(turn.id)) : turns.slice(-1)
       if (ids && selected.length !== ids.length) {

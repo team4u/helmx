@@ -4,6 +4,7 @@
  */
 import { createKeyedMutex } from '@helmx/env-io';
 import {
+  errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   CORE_CONVERSATION_GROUPS,
@@ -17,6 +18,7 @@ import {
   pluginConfigMetadata,
   pluginConfigProperties,
   resolveConversationToolPolicy,
+  resolvePluginConfig,
   s,
   type ActionManifest,
   type ConversationActionGuardCapability,
@@ -68,29 +70,23 @@ import { HOOK_ALLOWED_ACTIONS, HookPipeline, type RegisteredHook } from './hooks
 import { PluginKvRegistry } from './kv-registry.js';
 import { createPluginContext } from './plugin-context.js';
 import { doctorHostOptions } from './plugin-doctor-host.js';
-import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from './plugin-host-deps.js';
+import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder, getActiveEnabledPluginIds, isPluginStateActive } from './plugin-host-deps.js';
+import { buildPluginConfigCatalogEntry, buildPluginManifestProjection, buildPluginSummary, readPluginConfig } from './plugin-projections.js';
+import { assertProviderAvailable } from './plugin-providers.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
   assertPluginIdle,
-  assertProviderAvailable,
-  buildPluginConfigCatalogEntry,
-  buildPluginManifestProjection,
-  buildPublicConfig,
   disposePlugins,
-  getActiveEnabledPluginIds,
-  isPluginStateActive,
   preparePluginDefinition,
   registerFailedPlaceholder,
   requirePlugin,
-  resolveEffectiveConfig,
   rollbackIsolatedPlugin,
   deactivatePlugin,
   runEnableTransaction,
   runRegisterTransaction,
   runServiceBarrier,
   stopEnabledPluginServices,
-  summaryWithManagedPackage,
   type PluginHostRegistries,
   type PluginLifecycleContext,
 } from './plugin-lifecycle.js';
@@ -352,7 +348,7 @@ export class PluginHost {
           const trimmed = reason.trim();
           if (trimmed.length > 0) reasons.push(this.redactProjectionText(trimmed));
         } catch (err) {
-          const msg = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${err instanceof Error ? err.message : String(err)}`;
+          const msg = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${errorMessageOf(err)}`;
           emit({ level: 'error', source: 'plugins.node_busy', message: msg, error: err });
           reasons.push(this.redactProjectionText(msg));
         }
@@ -387,7 +383,7 @@ export class PluginHost {
           }
           if (!invalid) for (const id of collected) out.add(id);
         } catch (err) {
-          emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${err instanceof Error ? err.message : String(err)}`), error: err });
+          emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${errorMessageOf(err)}`), error: err });
         }
       }
     }
@@ -637,8 +633,8 @@ export class PluginHost {
 
   getConfig(pluginId: string): Record<string, unknown> {
     this.assertNotDisposed();
-    const schema = this.plugins.get(pluginId)?.configSchema ?? null;
-    return resolveEffectiveConfig(schema, schema ? this.configStore?.get(pluginId, schema) ?? {} : {});
+    const state = this.plugins.get(pluginId);
+    return state ? readPluginConfig(state, this.configStore) : {};
   }
 
   getConfigSchema(pluginId: string): JsonSchema {
@@ -651,7 +647,7 @@ export class PluginHost {
     const schema = requirePlugin(this.plugins, pluginId).configSchema;
     if (!schema) return {};
     const stored = this.configStore?.get(pluginId, schema) ?? {};
-    const effective = resolveEffectiveConfig(schema, stored);
+    const effective = resolvePluginConfig(schema, stored);
     function sourceTree(group: JsonSchema, raw: unknown, resolved: unknown): PluginConfigSources {
       const sources: PluginConfigSources = {};
       for (const [key, field] of Object.entries(pluginConfigProperties(group) ?? {})) {
@@ -737,6 +733,7 @@ export class PluginHost {
       plugins: this.plugins,
       tracker: this.tracker,
       configStore: this.configStore,
+      sessionDocs: this.options.sessionDocs,
       dataDir: this.options.dataDir,
       host: this.options.host,
       providers: this.options.providers,
@@ -790,9 +787,7 @@ export class PluginHost {
   }
 
   private summaryOf(state: PluginState): PluginSummary {
-    const stored = state.configSchema ? this.configStore?.get(state.definition.id, state.configSchema) ?? {} : {};
-    const publicConfig = buildPublicConfig(state, resolveEffectiveConfig(state.configSchema, stored), (t) => this.redactProjectionText(t));
-    return summaryWithManagedPackage(state, this.capabilityRegistry, this.uiRegistry, this.managedRecordOf, publicConfig);
+    return buildPluginSummary(state, this.capabilityRegistry, this.uiRegistry, this.configStore, t => this.redactProjectionText(t), this.managedRecordOf);
   }
 
   private ensureTransientSessionDocCleanupListener(pluginId: string): void {

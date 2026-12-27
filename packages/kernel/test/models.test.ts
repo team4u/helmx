@@ -456,7 +456,10 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
     const probeStall = (fetchImpl: typeof fetch, timeoutMs?: number) =>
       probeProviderConnection({ providerId: 'gw-stall', models: gwModels, customConfig: stallCfg, stash, fetchImpl, ...(timeoutMs !== undefined ? { timeoutMs } : {}) })
 
-    const bodyRes = await probeStall((async () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch, 25)
+    let cancelled = false
+    const stalled = new ReadableStream<Uint8Array>({ cancel() { cancelled = true } })
+    const bodyRes = await probeStall((async () => new Response(stalled, { headers: { 'content-type': 'application/json' } })) as typeof fetch, 25)
+    assert.ok(cancelled && !stalled.locked)
     assert.deepEqual([bodyRes.ok, bodyRes.status, bodyRes.reachable, bodyRes.authenticated], [false, 'unreachable', false, null])
     const htmlRes = await probeStall((async () => new Response('<!doctype html><html><body><h1>Bad Gateway SecretTrace</h1></body></html>', { status: 502 })) as typeof fetch)
     assert.deepEqual([htmlRes.status, htmlRes.message], ['endpoint_error', 'HTTP 502'])

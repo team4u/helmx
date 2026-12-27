@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
+  errorMessageOf,
   pickDefinedFields,
   HelmxError, MODEL_TIER_PREFIX, NODE_ID_PATTERN, assertProfileId, isPlainObject, isValidNodeId, parseModelTierRef,
   type ConversationBulkDeleteFailure, type ConversationBulkDeleteResponse, type ConversationInit,
@@ -61,10 +62,10 @@ export async function readProfile(ctx: ConversationCtx, profileId: string, profi
     return loading
   }
   try { assertProfileId(profileId) } catch (error) {
-    throw new HelmxError('validation_error', error instanceof Error ? error.message : String(error), 400)
+    throw new HelmxError('validation_error', errorMessageOf(error), 400)
   }
   try { return await ctx.profiles.get(profileId) } catch (error) {
-    throw new HelmxError('profile_read_failed', `failed to read Profile ${profileId}: ${error instanceof Error ? error.message : String(error)}`, 500, { profileId })
+    throw new HelmxError('profile_read_failed', `failed to read Profile ${profileId}: ${errorMessageOf(error)}`, 500, { profileId })
   }
 }
 
@@ -553,7 +554,7 @@ export async function bulkDeleteConversations(
   for (const id of new Set(ids)) {
     if (settled.has(id)) { deleted.push(id); continue }
     try { await deleteOne(id, settled); deleted.push(id) } catch (err) {
-      failures.push({ id, code: err instanceof HelmxError ? err.code : 'internal_error', message: err instanceof Error ? err.message : String(err) })
+      failures.push({ id, code: err instanceof HelmxError ? err.code : 'internal_error', message: errorMessageOf(err) })
     }
   }
   return { deleted, failures }

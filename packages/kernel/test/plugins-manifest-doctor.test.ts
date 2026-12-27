@@ -208,6 +208,21 @@ test('PluginHost.getManifest / listManifests: sorted read-only projection withou
     { status: 'failed', enabled: false, code: 'boom_define', message: 'broken [HOST_REDACTED]', actions: [] },
   )
 
+  const summary = host.get('z:full')!
+  assert.equal(summary.description, full.description)
+  assert.ok(typeof summary.name !== 'string')
+  Object.assign(summary.name, { en: 'Changed by consumer' })
+  assert.deepEqual(host.getManifest('z:full').name, full.name)
+  const failure = host.get('m:broken')!.error!
+  assert.deepEqual(failure, broken.error)
+  failure.details!['nested'] = 'Changed by consumer'
+  assert.deepEqual(host.getManifest('m:broken').error, broken.error)
+
+  const rows = new Array<unknown>(2)
+  rows[1] = 'failure'
+  await host.register(makeTestPlugin('m:sparse', () => { throw new HelmxError('broken', 'invalid', 400, { rows }) }), { isolateFailure: true })
+  assert.deepEqual(host.list().find(item => item.id === 'm:sparse')?.error?.details, { rows: [null, 'failure'] })
+
   await host.disable('z:full')
   const disabled = host.getManifest('z:full')
   assert.equal(disabled.status, 'disabled')

@@ -10,7 +10,6 @@ import { createMemoryPluginKvHandle, deferred, makeConversationSummary } from '.
 import {
   asConversationEntryEvent,
   asDeletedConversationId,
-  createKeyedQueue,
   createSerialQueue,
   errorMessageOf,
   getConversationOrUndefined,
@@ -110,42 +109,6 @@ test('listAllKvEntries terminates safely when backend returns repeated or cyclin
   }
   assert.deepEqual(listAllKvEntries(cycle), [{ key: '1', value: 1 }, { key: '2', value: 2 }, { key: '3', value: 3 }])
   assert.equal(calls, 3)
-})
-
-test('createKeyedQueue serializes same key FIFO, runs distinct keys concurrently, and drains', async () => {
-  const queue = createKeyedQueue<number>()
-  const log: string[] = []
-  const firstGate = deferred<void>()
-
-  const p1 = queue.enqueue(1, async () => {
-    log.push('1a:start')
-    await firstGate.promise
-    log.push('1a:end')
-    return 'a'
-  })
-  const p2 = queue.enqueue(1, async () => {
-    log.push('1b')
-    return 'b'
-  })
-  const p3 = queue.enqueue(2, async () => {
-    log.push('2a')
-    return 'c'
-  })
-
-  await p3
-  assert.deepEqual(log, ['1a:start', '2a'])
-  firstGate.resolve()
-  assert.equal(await p1, 'a')
-  assert.equal(await p2, 'b')
-  assert.deepEqual(log, ['1a:start', '2a', '1a:end', '1b'])
-
-  let drained = false
-  void queue.enqueue(3, async () => {
-    await new Promise((r) => setTimeout(r, 10))
-    drained = true
-  })
-  await queue.drain()
-  assert.equal(drained, true)
 })
 
 test('isTopLevelHumanConversation checks undefined parent and human ownership', () => {

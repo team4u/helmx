@@ -1,7 +1,7 @@
 /**
  * builtin:workflow 模型工具注册：subagent 与 SubagentWorkflow。
  */
-import { safeResultText, type AgentExecutionInfo, type HelmxPluginContext, type PluginToolContext } from '@helmx/protocol'
+import { errorMessageOf, safeResultText, type AgentExecutionInfo, type HelmxPluginContext, type PluginToolContext } from '@helmx/protocol'
 import { turnInputIds } from '../contracts.js'
 import { readConversationModelSpec } from './runs/index.js'
 import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
@@ -40,7 +40,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
   function failure(kind: 'workflow' | 'subagent', error: unknown, context: PluginToolContext, resolved?: AgentExecutionInfo, dispatchMeta?: DispatchMeta) {
     if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && context.signal?.aborted) throw error
     const rejected = error instanceof WorkflowDispatchError && resolved === undefined
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessageOf(error)
     const result = rejected ? error.toolResult : message
     const execution = resolved !== undefined ? executionOf(resolved) : undefined
     const suffix = execution === undefined ? '' : `\n${safeResultText({ execution })}`

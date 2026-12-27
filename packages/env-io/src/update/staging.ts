@@ -1,6 +1,7 @@
 /**
  * Immutable release staging under `releases/<version>/<uuid>/` with `.complete` cache revalidation.
  */
+import { errorMessageOf } from '@helmx/protocol';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -69,7 +70,7 @@ async function validateInstalledPackage(spec: NpmPackageSpec, stagingDir: string
   try {
     pkgJson = JSON.parse(await fs.readFile(pkgJsonPath, 'utf8')) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`installed package ${spec.name} package.json unreadable (${pkgJsonPath}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`installed package ${spec.name} package.json unreadable (${pkgJsonPath}): ${errorMessageOf(error)}`);
   }
   if (pkgJson.name !== spec.name || pkgJson.version !== version) {
     throw new Error(`installed package name/version mismatch: expected ${spec.name}@${version}, got ${String(pkgJson.name)}@${String(pkgJson.version)} (${pkgJsonPath})`);
@@ -209,7 +210,7 @@ export async function stageRelease(
       await fs.rm(unpublishedDir, { recursive: true, force: true });
     } catch (rmError) {
       if (error instanceof Error) {
-        error.message += `; staging cleanup failed (${rmError instanceof Error ? rmError.message : String(rmError)}), leftover directory requires manual removal: ${unpublishedDir}`;
+        error.message += `; staging cleanup failed (${errorMessageOf(rmError)}), leftover directory requires manual removal: ${unpublishedDir}`;
       }
     }
     throw error;

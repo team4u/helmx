@@ -8,6 +8,7 @@ import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { CompactionPolicy, CompactionSettings } from '@earendil-works/pi-durable'
 import {
+  errorMessageOf,
   HelmxError,
   MODEL_TIERS_CAPABILITY_ID,
   MODEL_TIER_PREFIX,
@@ -23,7 +24,7 @@ import {
   type ProvidedCapability,
 } from '@helmx/protocol'
 import type { ModelDefaultsStore, ModelSource } from '../platform-ports.js'
-import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/plugin-lifecycle.js'
+import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/plugin-providers.js'
 import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
@@ -705,7 +706,7 @@ export class ModelRegistry {
       }
       assertModelsStoreHealthy(result)
       const errors: Record<string, string> = {}
-      for (const [id, err] of result.errors) errors[id] = this.options.stash.redact(err instanceof Error ? err.message : String(err))
+      for (const [id, err] of result.errors) errors[id] = this.options.stash.redact(errorMessageOf(err))
       const stale = instanceAtStart !== this.modelsCurrent || generationAtStart !== this.modelsGeneration
       if (!stale) {
         this.alignmentEpochValue += 1

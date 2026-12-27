@@ -3,6 +3,7 @@
  */
 import { defaultWorkflowConcurrency } from './workflow/dsl/index.js'
 import {
+  errorMessageOf,
   COMPOSER_DOCK_SLOT, SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
@@ -307,7 +308,7 @@ export function createWorkflowPlugin(): PluginDefinition {
               } catch (error) {
                 throw new HelmxError(
                   'profile_read_failed',
-                  `cannot determine restrictToCwd for profile '${profileId}': ${error instanceof Error ? error.message : String(error)}`,
+                  `cannot determine restrictToCwd for profile '${profileId}': ${errorMessageOf(error)}`,
                   500,
                   { profileId },
                 )

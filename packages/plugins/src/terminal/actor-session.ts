@@ -100,6 +100,12 @@ function isRetryableAttachError(err: unknown): boolean {
 
 type ActorTimerSlot = 'resize' | 'reconnect' | 'inspectThrottle' | 'inspectSettle' | 'pendingIdle' | 'sendRecheck' | 'bgWatch'
 
+interface ControlPipe {
+  readonly handle: TerminalPipeHandle
+  readonly parser: TmuxControlParser
+  nextInputAt: number
+}
+
 interface ClientHydration {
   queue: Array<{ seq: number; bytes: Uint8Array }>
   bytes: number
@@ -169,7 +175,6 @@ export class TerminalActor {
   readonly #reconnectBackoffMs: readonly number[]
   readonly #psmuxNamedKeySettleMs: number
   #controlEpoch = new AbortController()
-  #nextInputAt = 0
   readonly #now: () => number
   readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
@@ -178,8 +183,7 @@ export class TerminalActor {
   readonly #clients = new Map<string, ClientAttachment>()
   readonly #disposeController = new AbortController()
   readonly #timers = new TimeoutSlots<ActorTimerSlot>()
-  #pipe: TerminalPipeHandle | undefined
-  #parser: TmuxControlParser | undefined
+  #pipe: ControlPipe | undefined
   #paneId: string | undefined
   #panePid: number | undefined
   #alternateOn = false
@@ -189,6 +193,8 @@ export class TerminalActor {
   #lastHumanInteractionAt = 0
   get signal() { return this.#disposeController.signal }
   get #disposed() { return this.signal.aborted }
+  get #closing() { return this.#disposed || this.#session.desiredState === 'closing' }
+  get #online() { return this.#provider.getNodeInfo(this.#session.nodeId)?.online === true }
   #attachingPromise: Promise<void> | undefined
   #inputTail: Promise<void> = Promise.resolve()
   #pendingInputs = 0
@@ -204,8 +210,8 @@ export class TerminalActor {
   readonly #bgWatchIntervalMs: number
   #runtimeProbeSeq = 0
   #lastProbedForeground: string | undefined
-  #baselineDescendantPids: Set<number> | undefined
-  #lastObservedDescendantPids: Set<number> | undefined
+  #baselineDescendantPids: ReadonlySet<number> | undefined
+  #lastObservedDescendantPids: ReadonlySet<number> | undefined
   #baselineDirty = false
   #baselineCaptureSeq = 0
   #bgCheckInFlight = false
@@ -239,14 +245,7 @@ export class TerminalActor {
       onChange: (snap, discreteChanged) => {
         if (snap.agentSignal.kind === 'working') {
           this.#baselineCaptureSeq += 1
-        } else if (
-          snap.processState === 'running' && snap.agentSignal.kind === 'idle_hint' &&
-          !this.#stateMachine.isBackgroundWorkActive() && !this.#stateMachine.isInSendGrace() && !this.#pendingShellBgCheck &&
-          (discreteChanged || this.#baselineDirty || this.#baselineDescendantPids === undefined)
-        ) {
-          this.#baselineDirty = false
-          void this.#refreshProcessBaseline()
-        }
+        } else if (discreteChanged || this.#baselineDirty || !this.#baselineDescendantPids) this.#refreshIdleBaseline()
         this.#broadcastRuntime()
         this.#notifyWaiters()
         this.#onStateChange(this, discreteChanged)
@@ -319,50 +318,22 @@ export class TerminalActor {
 
   async #doAttach(): Promise<void> {
     this.#timers.cancel('reconnect')
-    if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) { this.#stateMachine.setProcessState('offline'); return }
+    if (!this.#online) { this.#stateMachine.setProcessState('offline'); return }
     const epoch = this.#controlEpoch.signal
-    let pipe: TerminalPipeHandle
+    let pipe: ControlPipe | undefined
     try {
       await this.#probe.ensureReady()
       if (epoch.aborted || this.#disposed) return
       const { adapter, runtimeContext, capabilities } = this.#probe.backend
       const args = adapter.buildControlAttachArgs(this.#session.ownerId, this.#session.tmuxSessionName, capabilities.supportsPauseAfter ? 5 : undefined)
       const attachCwd = runtimeContext.platform === 'win32' && runtimeContext.dataDir ? runtimeContext.dataDir : this.#session.cwd
-      pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
+      const handle = await this.#provider.openPipeProcess(this.#session.nodeId, {
         command: runtimeContext.binaryPath, args, cwd: attachCwd,
         ...adapter.buildExecEnv(runtimeContext),
         detachable: true,
       })
-    } catch (err) {
-      if (epoch.aborted) return
-      if (!this.#disposed && this.#session.desiredState !== 'closing') {
-        if (err instanceof HelmxError && err.code === 'node_offline') this.#stateMachine.setProcessState('offline')
-        else if (isRetryableAttachError(err) && this.#provider.getNodeInfo(this.#session.nodeId)?.online) this.#scheduleReconnect()
-      }
-      throw err
-    }
-    if (epoch.aborted || this.#disposed) { pipe.exited.catch(() => undefined); pipe.close(); return }
-
-    const parser = new TmuxControlParser({
-      onOutput: (ev) => { if (!this.#paneId) this.#paneId = ev.paneId; this.#handleTmuxOutput(ev.data) },
-      onSubscriptionChanged: (ev) => {
-        if (ev.name !== SUBSCRIPTION_NAME) return
-        const parsed = parseSubscriptionMetadata(ev.value)
-        if (parsed) this.#updateForeground(parsed, true)
-      },
-      onPause: (paneId) => { void this.#sendControlCommand(buildControlContinuePaneCommand(paneId)).catch(() => undefined) },
-    })
-
-    this.#pipe = pipe; this.#parser = parser
-    const feed = (chunk: Uint8Array) => parser.feed(chunk)
-    pipe.stdout.on('data', feed)
-    epoch.addEventListener('abort', () => pipe.stdout.off('data', feed), { once: true })
-    void pipe.exited.then(
-      () => this.#handlePipeDisconnected(pipe, false),
-      (err: unknown) => this.#handlePipeDisconnected(pipe, err instanceof HelmxError && err.code === 'node_pipe_closed'),
-    )
-
-    try {
+      if (epoch.aborted || this.#disposed) { handle.exited.catch(() => undefined); handle.close(); return }
+      pipe = this.#bindControlPipe(handle, epoch)
       await this.refreshMetadata()
       if (this.#disposed) return
       if (this.#pipe !== pipe) throw new HelmxError('node_pipe_closed', `${this.#adapter.kind} control pipe disconnected during initialization`, 503)
@@ -375,52 +346,75 @@ export class TerminalActor {
       }
       if (!epoch.aborted) this.#rehydrateAllClients()
     } catch (err) {
-      if (this.#pipe === pipe) {
+      if (!pipe && epoch.aborted) return
+      if (pipe && this.#pipe === pipe) {
         this.#releasePipe(err instanceof Error ? err : new HelmxError('node_pipe_closed', String(err), 503), true)
       }
-      if (!this.#disposed && this.#session.desiredState !== 'closing' && isRetryableAttachError(err) && this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
-        this.#scheduleReconnect()
+      if (!this.#closing) {
+        if (!pipe && err instanceof HelmxError && err.code === 'node_offline') this.#stateMachine.setProcessState('offline')
+        else if (isRetryableAttachError(err) && this.#online) this.#scheduleReconnect()
       }
       throw err
     }
   }
 
+  #bindControlPipe(handle: TerminalPipeHandle, epoch: AbortSignal): ControlPipe {
+    const parser = new TmuxControlParser({
+      onOutput: (ev) => { if (!this.#paneId) this.#paneId = ev.paneId; this.#handleTmuxOutput(ev.data) },
+      onSubscriptionChanged: (ev) => {
+        if (ev.name !== SUBSCRIPTION_NAME) return
+        const parsed = parseSubscriptionMetadata(ev.value)
+        if (parsed) this.#updateForeground(parsed, true)
+      },
+      onPause: (paneId) => { void this.#sendControlCommand(buildControlContinuePaneCommand(paneId)).catch(() => undefined) },
+    })
+
+    const pipe = { handle, parser, nextInputAt: 0 }
+    this.#pipe = pipe
+    const feed = (chunk: Uint8Array) => parser.feed(chunk)
+    handle.stdout.on('data', feed)
+    epoch.addEventListener('abort', () => handle.stdout.off('data', feed), { once: true })
+    void handle.exited.then(
+      () => this.#handlePipeDisconnected(pipe, false),
+      (err: unknown) => this.#handlePipeDisconnected(pipe, err instanceof HelmxError && err.code === 'node_pipe_closed'),
+    )
+    return pipe
+  }
+
   #releasePipe(error: Error, close: boolean): void {
     const pipe = this.#pipe
-    const parser = this.#parser
-    this.#clearInspectTimers()
+    this.#outputDirtyForInspect = false
+    this.#timers.clear()
+    this.#bgCheckSeq += 1
+    this.#baselineCaptureSeq += 1
+    this.#bgCheckInFlight = false
+    this.#pendingShellBgCheck = false
     this.#runtimeProbeSeq += 1
     this.#pipe = undefined
-    this.#parser = undefined
-    parser?.failPendingCommands(error)
-    this.#nextInputAt = 0
+    pipe?.parser.failPendingCommands(error)
     this.#controlEpoch.abort()
     this.#controlEpoch = new AbortController()
     if (close) {
-      try { pipe?.close() } catch { /* best effort */ }
+      try { pipe?.handle.close() } catch { /* best effort */ }
     }
   }
 
-  #handlePipeDisconnected(pipe: TerminalPipeHandle, isTransportDrop: boolean): void {
+  #handlePipeDisconnected(pipe: ControlPipe, isTransportDrop: boolean): void {
     if (this.#pipe !== pipe) return
     this.#releasePipe(new HelmxError('node_pipe_closed', 'tmux control pipe disconnected', 503), false)
-    if (this.#disposed || this.#session.desiredState === 'closing') return
-    const online = this.#provider.getNodeInfo(this.#session.nodeId)?.online === true
-    if (!online || isTransportDrop) {
-      this.#stateMachine.setProcessState('offline')
-      this.#broadcastControl({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
-      if (online) this.#scheduleReconnect()
-      return
-    }
-    this.#scheduleReconnect()
+    if (this.#closing) return
+    const online = this.#online
+    if (!online || isTransportDrop) this.markProcessState('offline')
+    if (online) this.#scheduleReconnect()
   }
 
   #scheduleReconnect(): void {
-    if (this.#disposed || this.#timers.has('reconnect') || this.#pipe !== undefined) return
+    if (this.#closing || this.#timers.has('reconnect') || this.#pipe) return
     const delay = this.#reconnectBackoffMs[Math.min(this.#reconnectAttempt++, this.#reconnectBackoffMs.length - 1)]!
     this.#timers.schedule('reconnect', delay, () => {
-      if (this.#disposed || this.#pipe !== undefined || !this.#provider.getNodeInfo(this.#session.nodeId)?.online) return
-      void this.attach().catch((err) => { if (!this.#disposed && !this.#pipe && isRetryableAttachError(err)) this.#scheduleReconnect() })
+      if (this.#closing || this.#pipe || !this.#online) return
+      // The attach attempt owns retry classification, including failures before the first reply.
+      void this.attach().catch(() => undefined)
     })
   }
 
@@ -458,7 +452,7 @@ export class TerminalActor {
     if (this.#pipe !== undefined) {
       this.#beginClientHydration(attachment)
     } else {
-      const online = this.#provider.getNodeInfo(this.#session.nodeId)?.online === true
+      const online = this.#online
       this.#sendJsonToClient(attachment, { type: 'status', phase: 'reconnecting', reason: online ? 'attaching' : 'node_restarting' })
       this.#sendJsonToClient(attachment, { type: 'runtime', detail: this.getDetailedRuntime() })
       if (online) void this.attach().catch(() => undefined)
@@ -549,7 +543,7 @@ export class TerminalActor {
       }
     }
 
-    if (this.#provider.getNodeInfo(this.#session.nodeId)?.online && this.#pipe !== undefined) {
+    if (this.#online && this.#pipe !== undefined) {
       const target = this.#paneTarget()
       try {
         this.#applyPaneGeometry(await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target)))
@@ -617,14 +611,14 @@ export class TerminalActor {
     }
     const sendCmd = async (cmd: string) => {
       // The pipe owns the settle deadline. Cancelling one waiter must not unlock the next.
-      const remaining = this.#nextInputAt - performance.now()
+      const remaining = (this.#pipe?.nextInputAt ?? 0) - performance.now()
       if (remaining > 0) await abortableSleep(Math.ceil(remaining), AbortSignal.any([signal, this.#controlEpoch.signal]))
       assertLive()
       await this.#sendControlCommand(cmd)
     }
     const sendKey = async (cmd: string) => {
       await sendCmd(cmd)
-      if (this.#adapter.kind === 'psmux') this.#nextInputAt = performance.now() + this.#psmuxNamedKeySettleMs
+      if (this.#pipe && this.#adapter.kind === 'psmux') this.#pipe.nextInputAt = performance.now() + this.#psmuxNamedKeySettleMs
     }
     const sendLit = async (enc: { commands: string[]; interrupt: boolean }) => {
       if (enc.interrupt) return sendKey(enc.commands[0]!)
@@ -632,7 +626,7 @@ export class TerminalActor {
     }
     assertLive()
     if (!this.#pipe) {
-      if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, { nodeId: this.#session.nodeId })
+      if (!this.#online) throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, { nodeId: this.#session.nodeId })
       await this.attach()
       if (!this.#pipe) throw new HelmxError('terminal_not_attached', `Terminal '${this.#session.id}' is not attached to tmux`, 409)
     }
@@ -650,7 +644,7 @@ export class TerminalActor {
       if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
       if (submitted) {
         this.#baselineCaptureSeq += 1
-        if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids) this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
+        if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids) this.#baselineDescendantPids = this.#lastObservedDescendantPids
         if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
       }
       this.#stateMachine.onUserInput({ submitted })
@@ -864,19 +858,20 @@ export class TerminalActor {
   #focusedClientCount(): number { let n = 0; for (const c of this.#clients.values()) if (c.focused) n += 1; return n }
 
   async #sendControlCommand(commandLine: string, onSettledSync?: () => void): Promise<TmuxCommandResult> {
-    const pipe = this.#pipe, parser = this.#parser
-    if (!pipe || !parser) return Promise.reject(new HelmxError('node_pipe_closed', 'terminal control pipe is not connected', 503))
+    const pipe = this.#pipe
+    if (!pipe) throw new HelmxError('node_pipe_closed', 'terminal control pipe is not connected', 503)
+    const { handle, parser } = pipe
     const reply = parser.enqueueCommand(onSettledSync)
     const timeoutMs = this.#controlCommandTimeoutMs
     const timeout = setTimeout(() => {
       if (this.#pipe !== pipe || this.#disposed) return
       const error = new HelmxError('terminal_control_timeout', `Terminal control command timed out after ${timeoutMs}ms`, 504, { id: this.id, nodeId: this.#session.nodeId, timeoutMs })
       this.#releasePipe(error, true)
-      if (this.#session.desiredState !== 'closing') this.#scheduleReconnect()
+      this.#scheduleReconnect()
     }, timeoutMs)
     timeout.unref?.()
     try {
-      pipe.stdin.write(`${commandLine}\n`)
+      handle.stdin.write(`${commandLine}\n`)
     } catch (err) {
       parser.failPendingCommands(new HelmxError('node_pipe_closed', `Failed to write control command: ${errorMessageOf(err)}`, 503))
     }
@@ -894,25 +889,23 @@ export class TerminalActor {
   #notifyWaiters(): void { for (const fn of [...this.#stateListeners]) fn() }
   #notifyOutputListeners(lines: readonly string[]): void { if (lines.length && this.#outputListeners.size) for (const fn of [...this.#outputListeners]) fn(lines) }
 
-  #clearInspectTimers(): void {
-    this.#outputDirtyForInspect = false
-    this.#timers.clear()
-    this.#bgCheckSeq += 1; this.#baselineCaptureSeq += 1; this.#bgCheckInFlight = false; this.#pendingShellBgCheck = false
-  }
-
   #schedulePendingIdleRecheck(): void {
     if (this.#disposed || !this.#pipe) return
     if (!this.#stateMachine.isPendingIdleActive()) { this.#timers.cancel('pendingIdle'); return }
     if (this.#timers.has('pendingIdle')) return
     this.#timers.schedule('pendingIdle', this.#pendingIdleRecheckMs, () => {
-      if (!this.#disposed && this.#pipe && this.#stateMachine.isPendingIdleActive() && this.#shouldInspectScreen()) {
+      if (this.#stateMachine.isPendingIdleActive() && this.#shouldInspectScreen()) {
         void this.#inspectScreen().catch(() => undefined)
       }
     })
   }
 
+  get #canInspect(): boolean {
+    return !this.#disposed && this.#pipe !== undefined && this.#stateMachine.processState === 'running'
+  }
+
   #shouldInspectScreen(): boolean {
-    if (this.#disposed || !this.#pipe || this.#stateMachine.processState !== 'running') return false
+    if (!this.#canInspect) return false
     if (this.#stateMachine.isHeuristicAgentActive()) return true
     const fg = this.#stateMachine.foregroundCommand?.trim() ?? ''
     return fg.length > 0 && !isInteractiveShellCommand(fg)
@@ -920,7 +913,7 @@ export class TerminalActor {
 
   #scheduleThrottledScreenInspect(): void {
     const canInspect = this.#shouldInspectScreen()
-    const needsFallback = !this.#probe.control.supportsSubscription && !this.#disposed && this.#pipe !== undefined && this.#stateMachine.processState === 'running'
+    const needsFallback = !this.#probe.control.supportsSubscription && this.#canInspect
     if (!canInspect && !needsFallback) return
     if (canInspect) {
       this.#outputDirtyForInspect = true
@@ -944,7 +937,7 @@ export class TerminalActor {
   }
 
   async #inspectScreen(): Promise<void> {
-    if (this.#disposed || !this.#pipe || this.#screenInspectInFlight || this.#stateMachine.processState !== 'running') return
+    if (!this.#canInspect || this.#screenInspectInFlight) return
     this.#screenInspectInFlight = true; this.#outputDirtyForInspect = false; this.#lastScreenInspectAt = this.#now()
     try {
       const res = await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }))
@@ -960,18 +953,13 @@ export class TerminalActor {
     const trimmed = nextFg.trim()
     if (!trimmed || isInteractiveShellCommand(trimmed)) {
       this.#lastProbedForeground = undefined; this.#runtimeProbeSeq += 1
-      if (this.#stateMachine.activeAgentKind === null) {
-        if (this.#baselineDescendantPids !== undefined) void this.#runBgProcessCheck('shell')
-        else if (this.#stateMachine.processState === 'running' && this.#stateMachine.signalKind === 'idle_hint' && !this.#stateMachine.isInSendGrace() && !this.#pendingShellBgCheck) {
-          this.#baselineDirty = false; void this.#refreshProcessBaseline()
-        }
-      } else this.#baselineDirty = true
+      if (this.#stateMachine.activeAgentKind !== null) this.#baselineDirty = true
+      else if (this.#baselineDescendantPids) void this.#runBgProcessCheck('shell')
+      else this.#refreshIdleBaseline()
       return
     }
     if (this.#stateMachine.isHeuristicAgentActive()) {
-      this.#baselineDirty = true
-      if (this.#stateMachine.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
-      void this.#inspectScreen().catch(() => undefined)
+      this.#inspectAgentForeground()
       return
     }
     if (this.#lastProbedForeground === trimmed) return
@@ -979,10 +967,16 @@ export class TerminalActor {
     void this.#probeRuntimeAgent(++this.#runtimeProbeSeq, trimmed)
   }
 
+  #inspectAgentForeground(): void {
+    this.#baselineDirty = true
+    void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+    void this.#inspectScreen().catch(() => undefined)
+  }
+
   #setPanePid(pid: number): void {
     if (this.#panePid === pid) return
     this.#panePid = pid; this.#baselineDescendantPids = undefined; this.#lastObservedDescendantPids = undefined; this.#baselineDirty = true
-    if (this.#stateMachine.processState === 'running' && this.#stateMachine.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive() && !this.#stateMachine.isInSendGrace()) {
+    if (this.#canCaptureBaseline()) {
       this.#baselineDirty = false; void this.#refreshProcessBaseline()
     }
   }
@@ -998,16 +992,30 @@ export class TerminalActor {
     } catch { return null }
   }
 
+  #refreshIdleBaseline(): void {
+    if (this.#stateMachine.signalKind !== 'idle_hint' || this.#pendingShellBgCheck || !this.#canCaptureBaseline()) return
+    this.#baselineDirty = false
+    void this.#refreshProcessBaseline()
+  }
+
+  #canCaptureBaseline(allowDuringSendGrace = false): boolean {
+    const state = this.#stateMachine
+    return state.processState === 'running' && state.signalKind !== 'working' && !state.isBackgroundWorkActive() &&
+      (allowDuringSendGrace || !state.isInSendGrace())
+  }
+
   async #refreshProcessBaseline(options?: { allowDuringSendGrace?: boolean }): Promise<void> {
-    const canCapture = () => {
-      const s = this.#stateMachine
-      return s.processState === 'running' && s.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive() && (options?.allowDuringSendGrace === true || !this.#stateMachine.isInSendGrace())
-    }
-    if (this.#disposed || this.#panePid === undefined || !canCapture()) return
+    if (this.#disposed || this.#panePid === undefined || !this.#canCaptureBaseline(options?.allowDuringSendGrace)) return
     const seq = ++this.#baselineCaptureSeq
     const pids = await this.#queryDescendantPids()
-    if (this.#disposed || seq !== this.#baselineCaptureSeq || pids === null || !canCapture()) return
-    this.#baselineDescendantPids = pids; this.#lastObservedDescendantPids = new Set(pids)
+    if (this.#disposed || seq !== this.#baselineCaptureSeq || pids === null || !this.#canCaptureBaseline(options?.allowDuringSendGrace)) return
+    this.#baselineDescendantPids = pids
+    this.#lastObservedDescendantPids = pids
+  }
+
+  #observeDescendants(current: ReadonlySet<number>): boolean {
+    this.#lastObservedDescendantPids = current
+    return findEphemeralDescendantPids(current, this.#baselineDescendantPids ?? new Set<number>()).length > 0
   }
 
   async #runBgProcessCheck(mode: 'pending_idle' | 'shell'): Promise<void> {
@@ -1020,8 +1028,7 @@ export class TerminalActor {
     try {
       const cur = await this.#queryDescendantPids()
       if (this.#disposed || seq !== this.#bgCheckSeq || cur === null) return
-      this.#lastObservedDescendantPids = new Set(cur)
-      if (findEphemeralDescendantPids(cur, this.#baselineDescendantPids).length > 0) {
+      if (this.#observeDescendants(cur)) {
         this.#stateMachine.setBackgroundWorkActive(true)
         this.#scheduleBgProcessWatch()
       }
@@ -1039,36 +1046,32 @@ export class TerminalActor {
   }
 
   async #pollBgProcessesOnce(): Promise<void> {
-    if (this.#disposed || !this.#pipe || !this.#stateMachine.isBackgroundWorkActive() || this.#stateMachine.processState !== 'running') return
+    if (!this.#canInspect || !this.#stateMachine.isBackgroundWorkActive()) return
     const seq = ++this.#bgCheckSeq
     const cur = await this.#queryDescendantPids()
     if (this.#disposed || seq !== this.#bgCheckSeq || !this.#stateMachine.isBackgroundWorkActive()) return
-    if (cur === null) { this.#stateMachine.setBackgroundWorkActive(false); return }
-    this.#lastObservedDescendantPids = new Set(cur)
-    if (findEphemeralDescendantPids(cur, this.#baselineDescendantPids ?? new Set<number>()).length > 0) this.#scheduleBgProcessWatch()
+    if (cur && this.#observeDescendants(cur)) this.#scheduleBgProcessWatch()
     else this.#stateMachine.setBackgroundWorkActive(false)
   }
 
   async #probeRuntimeAgent(seq: number, expectedFg: string): Promise<void> {
     if (this.#disposed || !this.#pipe) return
     const pid = this.#panePid, node = this.#provider.getNodeInfo(this.#session.nodeId)
+    const isCurrent = () => !this.#disposed && seq === this.#runtimeProbeSeq && this.#stateMachine.foregroundCommand?.trim() === expectedFg
     if (pid !== undefined && node?.online && node.platform !== 'win32') {
       try {
         const res = await this.#provider.exec(this.#session.nodeId, 'ps', ['-eo', 'pid=,ppid=,args='], { timeoutMs: 3_000, detachable: true })
-        if (this.#disposed || seq !== this.#runtimeProbeSeq || this.#stateMachine.foregroundCommand?.trim() !== expectedFg) return
-        if (res.exitCode === 0 && res.stdout.trim()) {
+        if (!isCurrent()) return
+        if (res.exitCode === 0) {
           const info = extractDirectChildProcessInfo(res.stdout, pid)
           if (info.processName !== null) this.#stateMachine.setDetectedRuntimeProcess(info.processName)
           if (info.detectedAgent !== null) {
-            this.#stateMachine.setDetectedRuntimeAgent(info.detectedAgent); this.#baselineDirty = true
-            if (this.#stateMachine.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
-            await this.#inspectScreen().catch(() => undefined)
-            return
+            this.#stateMachine.setDetectedRuntimeAgent(info.detectedAgent)
+            return this.#inspectAgentForeground()
           }
         }
       } catch { /* fall through to screen check */ }
     }
-    if (this.#disposed || seq !== this.#runtimeProbeSeq || this.#stateMachine.foregroundCommand?.trim() !== expectedFg) return
-    await this.#inspectScreen().catch(() => undefined)
+    if (isCurrent()) await this.#inspectScreen().catch(() => undefined)
   }
 }

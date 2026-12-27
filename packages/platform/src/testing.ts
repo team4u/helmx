@@ -7,7 +7,7 @@
  * Production sources (`packages/<pkg>/src/**`) must never import `@helmx/platform/testing`.
  */
 import { join } from 'node:path'
-import { HelmxError, assertProfileId, type HelmxHostApi } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, assertProfileId, type HelmxHostApi } from '@helmx/protocol'
 import { atomicWriteFile, FileNotFoundError, withFileLock } from '@helmx/env-io'
 import { ProfileService, SkillService } from './platform.js'
 
@@ -15,7 +15,7 @@ function validateId(id: string): void {
   try {
     assertProfileId(id)
   } catch (error) {
-    throw new HelmxError('validation_error', error instanceof Error ? error.message : String(error), 400, { profileId: id })
+    throw new HelmxError('validation_error', errorMessageOf(error), 400, { profileId: id })
   }
 }
 

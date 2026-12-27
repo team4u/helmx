@@ -22,7 +22,7 @@ import {
   type WatchTarget,
 } from '@earendil-works/pi-durable/env'
 import { withinRpcDeadline } from '@helmx/env-io'
-import { HelmxError, pickDefinedFields, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type EnvWatchEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, pickDefinedFields, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type EnvWatchEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
 import { ExecOutputHub } from './exec-output.js'
 import { openRemoteWatch, type StopWatch } from './remote-watch.js'
 
@@ -60,7 +60,7 @@ const binaryResult = (result: Result<{ base64: string }, FileError>): Result<Uin
   result.ok ? { ok: true, value: new Uint8Array(Buffer.from(result.value.base64, 'base64')) } : result
 
 const lostMessage = (nodeId: string, error: unknown): string =>
-  `node ${nodeId} connection lost; operation outcome unknown (not auto-retried): ${error instanceof Error ? error.message : String(error)}`
+  `node ${nodeId} connection lost; operation outcome unknown (not auto-retried): ${errorMessageOf(error)}`
 
 export class RemoteExecutionEnv implements ExecutionEnv {
   readonly id: string

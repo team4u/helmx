@@ -1,4 +1,6 @@
 /** Unified CLI error and human/JSON formatting. */
+import { errorMessageOf } from '@helmx/protocol'
+
 export class CliError extends Error {
   constructor(
     message: string,
@@ -20,7 +22,7 @@ export interface DescribedError {
 
 export function describeError(error: unknown): DescribedError {
   if (error instanceof CliError) return { message: error.message, code: error.code, exitCode: error.exitCode, details: error.details }
-  return { message: error instanceof Error ? error.message : String(error), code: 'internal_error', exitCode: 1 }
+  return { message: errorMessageOf(error), code: 'internal_error', exitCode: 1 }
 }
 
 export const errorEnvelope = (error: DescribedError) => ({

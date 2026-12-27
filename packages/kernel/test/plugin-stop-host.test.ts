@@ -163,15 +163,16 @@ test('stop window blocks all new-work calls with 409 plugin_context_expired and 
         ['completeText', () => ctx.host.completeText({ conversationId: 1, systemPrompt: '', text: '' } as never)],
         ['withFileLock', () => ctx.host.withFileLock('/tmp/late', async () => 1)],
       ]
+      const before = backend.cleanCalls.length
       for (const [label, run] of attempts) {
         await assert.rejects(async () => run(), isContextExpired, `${label} must reject with plugin_context_expired`)
         rejected.push(label)
       }
+      assert.deepEqual(backend.cleanCalls.slice(before), [])
     }
   }))
   await host.disable('test:stop-reject')
   assert.equal(rejected.length, 23)
-  assert.deepEqual(backend.cleanCalls.filter((c) => !c.startsWith('emitEvent:')), [])
 })
 
 test('stop window closes after stop returns and isolates stale handles across re-enable epochs', async (t) => {

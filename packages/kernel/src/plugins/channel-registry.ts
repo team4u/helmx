@@ -3,6 +3,7 @@
  * channel registration, one-time resource-bound tickets (256-bit, 10s TTL), and active connection lifecycle.
  */
 import {
+  errorMessageOf,
   HelmxError,
   type PluginChannelAuthContext,
   type PluginChannelConnection,
@@ -47,7 +48,7 @@ function cloneGrantedScope(scope: unknown, pluginId: string, channelId: string):
   if (scope === undefined) return undefined;
   try { return structuredClone(scope); }
   catch (err) {
-    throw new HelmxError('invalid_channel_scope', `Plugin ${pluginId} channel ${channelId} authorizeTicket returned a non-cloneable scope: ${err instanceof Error ? err.message : String(err)}`, 500, { pluginId, channelId });
+    throw new HelmxError('invalid_channel_scope', `Plugin ${pluginId} channel ${channelId} authorizeTicket returned a non-cloneable scope: ${errorMessageOf(err)}`, 500, { pluginId, channelId });
   }
 }
 

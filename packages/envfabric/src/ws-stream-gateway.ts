@@ -6,6 +6,7 @@ import type { Server as HttpServer } from 'node:http'
 import { createWebSocketStream, type WebSocket } from 'ws'
 import { attachWsKeepalive, decodeWsRawData } from '@helmx/env-io'
 import {
+  errorMessageOf,
   HelmxError,
   NODE_PIPE_HELLO_MAX_BYTES,
   NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES,
@@ -45,7 +46,7 @@ export function normalizeHelloFrame(
   try {
     return { ok: true, text: decodeWsRawData(raw, maxBytes) }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = errorMessageOf(err)
     return {
       ok: false,
       message: msg.includes('exceeds')
@@ -118,7 +119,7 @@ function attachNodeStreamGateway(server: HttpServer, label: StreamKind, options:
           registry[grant](streamId, stream)
         },
         (error: unknown) => {
-          log(`${label} handoff failed: ${error instanceof Error ? error.message : String(error)}`)
+          log(`${label} handoff failed: ${errorMessageOf(error)}`)
           fail(ws, 'unknown', `${label} handoff failed`)
         },
       )
@@ -126,7 +127,7 @@ function attachNodeStreamGateway(server: HttpServer, label: StreamKind, options:
     ws.on('message', onFirstFrame)
     ws.once('close', () => { clearTimeout(helloTimer); ws.removeListener('message', onFirstFrame) })
     ws.once('error', (error) => {
-      log(`${label} connection error: ${error instanceof Error ? error.message : String(error)}`)
+      log(`${label} connection error: ${errorMessageOf(error)}`)
       clearTimeout(helloTimer)
       ws.removeListener('message', onFirstFrame)
       ws.terminate()

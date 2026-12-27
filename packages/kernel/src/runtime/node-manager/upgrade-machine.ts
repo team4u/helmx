@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { HelmxError, type NodeUpgradeCheckInput, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, type NodeUpgradeCheckInput, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol'
 import { HelmxUpgradeBusyError, type NodeControlPort, type NodeMetadata } from '@helmx/envfabric'
 import type { NodeCredentialPort } from '../../platform-ports.js'
 import { isStrictSemVer, normalizeExplicitVersion, rpcFailureToHelmxError, safeJson, unwrapUpgradeCheckRpc, validateUpgradeResult } from '../semver.js'
@@ -26,7 +26,7 @@ export async function checkNodeUpgrade(host: NodeUpgradeHost, nodeId: string, in
     return unwrapUpgradeCheckRpc(nodeId, await host.nodeControl.checkUpgrade(nodeId, input))
   } catch (error) {
     if (error instanceof HelmxError) throw error
-    throw new HelmxError('node_upgrade_unavailable', `node ${nodeId} upgrade check call failed: ${error instanceof Error ? error.message : String(error)}`, 502, { nodeId })
+    throw new HelmxError('node_upgrade_unavailable', `node ${nodeId} upgrade check call failed: ${errorMessageOf(error)}`, 502, { nodeId })
   }
 }
 
@@ -58,7 +58,7 @@ export async function upgradeNode(
   }
 
   const unconfirmed = (cause: unknown, lead: string) =>
-    new HelmxError('node_upgrade_unconfirmed', `node ${nodeId} upgrade to ${targetVersion} ${lead}: ${cause instanceof Error ? cause.message : String(cause)}`, 502, { nodeId, attemptId, targetVersion })
+    new HelmxError('node_upgrade_unconfirmed', `node ${nodeId} upgrade to ${targetVersion} ${lead}: ${errorMessageOf(cause)}`, 502, { nodeId, attemptId, targetVersion })
 
   try {
     const rpcPromise = host.nodeControl

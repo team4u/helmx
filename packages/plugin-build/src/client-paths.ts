@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { HelmxError } from '@helmx/protocol';
+import { errorMessageOf, HelmxError } from '@helmx/protocol';
 import {
   isLexicallyOutsideDir,
   isOutsideBase,
@@ -16,7 +16,7 @@ import {
 export { isLexicallyOutsideDir, isOutsideBase, nativeRealpathSync, normalizeContainmentPath, resolveNearestRealpathSync };
 
 export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
-export const describeError = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+export const describeError = (err: unknown): string => (errorMessageOf(err));
 export const isMissingErrno = (err: unknown): boolean => {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';

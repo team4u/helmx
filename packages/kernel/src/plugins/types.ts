@@ -160,7 +160,6 @@ export interface PluginHostOptions {
 export interface ServiceEntry extends PluginServiceSpec { pluginId: string; started: boolean; prepared: boolean; reconciled: boolean }
 export interface ProviderEntry { provider: Provider; options?: PluginProviderOptions; unregister: (() => Promise<void>) | null }
 export type PluginPhase = 'idle' | 'defining' | 'deactivating'
-export interface PluginInUseItem { kind: string; id: string; label: string }
 
 export const STOP_WINDOW_HOST_CALLS: ReadonlySet<string> = new Set([
   'host.listConversations', 'host.getConversation', 'host.abortConversationGuarded', 'host.cancelAsk',
