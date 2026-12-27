@@ -96,7 +96,7 @@ function RequestRow({ task, close, pending, inScope, show }: {
   const available = !task.local && inScope && summary?.id === peer && summary.parentConversationId === undefined
   const report = currentReport(task)
   const delivery = report && deliveryLabel(report, t)
-  const meta = [requestStatus(task, undefined, t).label, workMeta(task, t), delivery, !available && !task.local && t('Conversation unavailable', '会话不可用')].filter(Boolean).join(' · ')
+  const meta = [requestStatus(task, t).label, workMeta(task, t), delivery, !available && !task.local && t('Conversation unavailable', '会话不可用')].filter(Boolean).join(' · ')
   return <ListRow title={task.text} meta={meta} description={task.error ?? task.summary ?? (report && reportSummary(report, t))}
     leading={task.local ? t('Local work', '本地工作') : <span className="mono">#{peer}</span>}
     onSelect={available ? () => preview(peer) : undefined}

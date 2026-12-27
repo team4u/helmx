@@ -1,10 +1,9 @@
-import { isConversationArchived, type ConversationAttention } from '@helmx/plugin-client'
+import { isConversationArchived } from '@helmx/plugin-client'
 import type { ProjectDirectory } from '../../projects/contracts.ts'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { DispatchList } from '../work-view.ts'
 import { currentReport, matchesWork, phaseStatus, type WorkView } from './work-model.ts'
 import type { useText } from './model.ts'
-
 import type { DiscussionTopic } from '../topics.ts'
 export type { DiscussionTopic }
 export type Request = DispatchList['dispatches'][number]
@@ -13,16 +12,27 @@ export type Relation = DiscussionTopic | Request
 export type Directory = ProjectDirectory
 export type Membership = { pluginId: string; directory: Directory }
 type BranchRelation = Relation | WorkView
-export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string }
+export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string; restricted?: true }
 export type Inbound = Branch<DiscussionTopic>
+export type WorkBranch = Branch<Request | WorkView> & { work: WorkView }
 
 function destination(scope: DiscussionTopic['targetScope'], target: number, members?: Membership) {
   if (!scope || scope.pluginId !== members?.pluginId || members.directory.byConversation[target] !== scope.id) return
   return members.directory.groups.find(g => g.id === scope.id && !g.archived)
 }
 
+// A new owner can be outside the worker’s scope even on a same-project dispatch.
+function restricted(current: ConversationSummary | undefined, peer: ConversationSummary, members?: Membership) {
+  if (!current || !members) return true
+  const { byConversation, groups } = members.directory
+  const group = byConversation[current.id]
+  if (group !== byConversation[peer.id]) return true
+  if (group ? !groups.some(g => g.id === group && !g.archived) : current.hasGroupMembership || peer.hasGroupMembership) return true
+}
+
 export function branches<T extends Relation>(rows: readonly T[], id: number, members: Membership | undefined, get: (id: number) => ConversationSummary | undefined): Branch<T>[] {
   const result: Branch<T>[] = []
+  const self = get(id)
   for (const relation of rows) {
     const { sourceConversationId: source, targetConversationId: target, scope } = relation
     const local = 'dispatchId' in relation && relation.local
@@ -36,15 +46,12 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
     if (relation.targetScope && !project) continue
     if (scope && !destination(scope, source, members)) continue
     if (isConversationArchived(peer)) continue
-    if (!request) {
-      const self = get(id)
-      if (!self || isConversationArchived(self)) continue
-    }
+    if (!request && (!self || isConversationArchived(self))) continue
     if (scope || !request || relation.independent) {
       const groups = members?.directory.byConversation
       if (groups?.[source] !== scope?.id || groups?.[target] !== (relation.targetScope ?? scope)?.id) continue
     }
-    result.push({ relation, peer, incoming, project: project?.label })
+    result.push({ relation, peer, incoming, project: project?.label, restricted: restricted(self, peer, members) })
   }
   return result
 }
@@ -53,7 +60,7 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
 export function workBranches(items: WorkView[], outgoing: Branch<Request>[], current: ConversationSummary, members: Membership | undefined,
   get: (id: number) => ConversationSummary | undefined) {
   const details = new Map(outgoing.map(b => [b.relation.dispatchId, b]))
-  const result: Branch[] = []
+  const result: WorkBranch[] = []
   for (const work of items) {
     const { sourceConversationId: source, targetConversationId: target, scope, ownerConversationId: owner } = work
     if (current.id !== source && current.id !== target && current.id !== owner) continue
@@ -78,7 +85,7 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
       && (expected || !candidate.hasGroupMembership) ? candidate : undefined
     if (incoming && !peer && owner !== current.id) continue
     result.push({ relation: work, work, incoming, project: project?.label,
-      peer: peer ?? current })
+      peer: peer ?? current, restricted: peer ? restricted(current, peer, members) : true })
   }
   return result
 }
@@ -107,60 +114,30 @@ export function topicKey(topic: DiscussionTopic) {
 }
 
 type Text = ReturnType<typeof useText>
-type Status = { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'err'; progress?: string }
-export function topicState(peer: ConversationSummary, facts?: ConversationAttention | null): ConversationSummary['status'] {
-  if (peer.pendingAskCount) return 'blocked'
-  if (peer.status === 'error' || peer.status === 'blocked') return peer.status
-  if (facts?.hasRunning || peer.contextUsage?.compacting) return 'working'
-  if (peer.status === 'working' && peer.quiet) return peer.unread ? 'done' : 'idle'
-  return peer.status
-}
-
-export function conversationStatus(peer: ConversationSummary, t: Text, facts?: ConversationAttention | null): Status {
-  if (peer.pendingAskCount) return { label: t('Waiting for input', '等待答复'), tone: 'warn' }
-  switch (topicState(peer, facts)) {
-    case 'working': {
-      const progress = peer.status === 'working' && !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined
-      return { label: t('Working', '进行中'), tone: 'accent', progress }
-    }
-    case 'blocked': return { label: t('Waiting for input', '等待处理'), tone: 'warn' }
-    case 'error': return { label: t('Error', '出错'), tone: 'err', progress: peer.lastError }
-    case 'done': return { label: t('Turn complete', '本轮完成'), tone: 'ok' }
-    case 'idle': return { label: t('Idle', '空闲'), tone: 'neutral' }
-  }
-}
+type Status = { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'err' }
 
 export function monitorsRequest(task: Request, worker: ConversationSummary): boolean {
-  if (task.phase && !['active', 'waiting', 'blocked'].includes(task.phase)) return false
+  if (task.requiresUser || task.executionFailed || task.phase && !['active', 'waiting', 'blocked'].includes(task.phase)) return false
   return worker.id === task.targetConversationId && !task.turnEnded && !!(task.scope || task.independent)
     && !!task.submissionId && worker.runSubmissionId === task.submissionId
     && (task.status === 'pending' || (task.status === 'blocked' && currentReport(task)?.automaticAsk === true))
 }
 
-/** Older background children may ask again while a newer dispatch is running. */
-export function attentionTarget(facts: ConversationAttention, worker: ConversationSummary, task?: Request) {
-  if (!task) return facts.targets[0]
-  const start = worker.runStartedAt
-  if (start === undefined || !monitorsRequest(task, worker)) return
-  return facts.targets.find(target => target.since >= start)
-}
-
-export function requestStatus(task: Request, worker: ConversationSummary | undefined, t: Text): Status {
+export function requestStatus(task: Request, t: Text): Status {
   if (task.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' }
   if (task.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' }
-  if (task.status === 'failed' && task.phase === 'blocked') return { label: t('Dispatch failed', '委托失败'), tone: 'err', progress: task.error }
+  if (task.status === 'failed' && task.phase === 'blocked') return { label: t('Dispatch failed', '委托失败'), tone: 'err' }
   if (task.phase && task.phase !== 'active') return phaseStatus(task.phase, t)
   switch (task.status) {
     case 'preparing': return { label: t('Preparing', '准备中'), tone: 'neutral' }
     case 'sending': return { label: t('Sending', '投递中'), tone: 'accent' }
-    case 'failed': return { label: t('Dispatch failed', '委托失败'), tone: 'err', progress: task.error }
+    case 'failed': return { label: t('Dispatch failed', '委托失败'), tone: 'err' }
     case 'closed': return { label: t('Closed', '已结束'), tone: 'neutral' }
     case 'result': return phaseStatus(task.phase ?? 'review', t)
     case 'blocked':
       if (!currentReport(task)?.automaticAsk) return phaseStatus('blocked', t)
       break
   }
-  if (worker && monitorsRequest(task, worker) && (worker.pendingAskCount || (worker.status === 'working' && !worker.quiet) || worker.status === 'blocked' || worker.status === 'error')) return conversationStatus(worker, t)
   if (task.phase && !task.turnEnded) return phaseStatus(task.phase, t)
   return { label: task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'), tone: 'neutral' }
 }

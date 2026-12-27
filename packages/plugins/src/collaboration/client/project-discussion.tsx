@@ -1,15 +1,16 @@
 import { useRef, useState } from 'react'
 import type { ContextReference, DraftScope } from '@helmx/protocol/browser'
 import {
-  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, PluginQueryState, useConversations,
+  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, PluginQueryState, useConversationAttention, useConversations,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery,
 } from '@helmx/plugin-client'
 import { Badge, Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { DiscussionSource, ScopeDirectory } from '../discussion.ts'
-import { sameScope, useConversationLink, usePeerSummary, useText } from './model.ts'
+import { sameScope, useConversationLink, useRootSummary, useText } from './model.ts'
+import { discussionStatus } from './discussion-status.ts'
 import { Artifacts } from './topic-card.tsx'
-import { conversationStatus, type Directory } from './topic-model.ts'
+import type { Directory } from './topic-model.ts'
 
 type Props = {
   mobile?: boolean
@@ -63,8 +64,9 @@ export function DiscussionDialog({ mobile, conversationId, expectedScope, source
     : recipient && !existing ? stale : undefined)
   const [target, setTarget] = useState<number>()
   const [view, setView] = useState<'chat' | 'artifacts'>('chat')
-  const peer = usePeerSummary(target)
-  const status = peer && conversationStatus(peer, t)
+  const peer = useRootSummary(target, summary => summary)
+  const facts = useConversationAttention(peer && ready && !issue && sameScope(scope, choice.scope) ? peer.id : null)
+  const status = peer && discussionStatus(facts, peer, t)
   const route = {
     ...(choice.scope && (targetScope || !sameScope(choice.scope, scope)) && { targetScope: choice.scope }),
     ...(recipient && { targetConversationId: recipient }),

@@ -89,7 +89,7 @@ export function WorkInfo({ task, work, receiptId, children, ...props }: Pick<Det
   const t = useText()
   const report = currentReport(task, work)
   const item = work ?? task
-  const status = work && task.status !== 'failed' ? phaseStatus(work, t) : requestStatus(task, undefined, t)
+  const status = work && task.status !== 'failed' ? phaseStatus(work, t) : requestStatus(task, t)
   const blocker = item.phase === 'blocked' && report?.kind === 'blocked' && !report.automaticAsk ? report : undefined
   const ownerId = task.ownerConversationId
   const owner = useRootSummary(ownerId, summary => summary)

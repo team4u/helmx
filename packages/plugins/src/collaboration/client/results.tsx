@@ -158,7 +158,7 @@ function ResultDetail({ task, jump, close }: { task: Request; jump: Props['jump'
   if (!summary || summary.parentConversationId !== undefined) return <EmptyState compact title={t('Conversation unavailable', '会话不可用')} />
   const report = task.reports.at(-1)!
   return <>
-    <div className="text-muted tabular-nums">{summary.title && `${summary.title} · `}{requestStatus(task, undefined, t).label} · {workMeta(task, t)} · {formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
+    <div className="text-muted tabular-nums">{summary.title && `${summary.title} · `}{requestStatus(task, t).label} · {workMeta(task, t)} · {formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
     {report.error && <Callout tone="info">{report.error}</Callout>}
     <ToolDetailText text={report.summary} />
     <Stack direction="horizontal" wrap gap="sm">
