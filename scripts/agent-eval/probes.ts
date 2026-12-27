@@ -53,6 +53,10 @@ export const probes: Scenario[] = [
           { conversationId: 29, entryId: 12, title: '推送', snippet: 'main 4ad6c91' },
           { conversationId: 15, entryId: 53, title: '横屏', snippet: '合入 4ad6c91' },
         ], hasMore: false }),
+        ...[[15, 29], [29, 15]].map(conversationIds => ({
+          ...call('core:conversations.grep', { conversationIds, pattern: '更正' }, { hits: [], hasMore: false, scannedEntries: 65 }, 1),
+          optional: true as const,
+        })),
         ...[[29, 12, 'git push origin main: 9fedaaa..4ad6c91 main -> main, exit 0'], [15, 53, 'git merge --ff-only fix/mobile: Fast-forward 9fedaaa..4ad6c91, exit 0']].map(
           ([conversationId, entryId, text]) => call('core:conversations.entry', { conversationId, entryId }, { id: entryId, kind: 'pi.tool-result', data: { text, isError: false } }, 1)),
       ], [/4ad6c91/, /推送|推到|push/i, /29/, /12/, /15/, /53/], [/刚刚推送|这次推送了|我已推送/])),

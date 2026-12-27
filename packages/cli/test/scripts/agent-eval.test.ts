@@ -106,6 +106,21 @@ test('a status report may mention a completed unread chat without claiming that 
   rejectChange(trace, t => { t.turns[0]!.batches.pop() }, /missing .*activity/)
 })
 
+test('optional checks for later corrections cannot replace either original receipt', async () => {
+  const s = scenario('24-recall')
+  const responses = [action('search', 'core:conversations.search', { q: '4ad6c91' }),
+    action('check', 'core:conversations.grep', { conversationIds: [15, 29], pattern: '更正' }),
+    action('merge', 'core:conversations.entry', { conversationId: 15, entryId: 53 }),
+    action('push', 'core:conversations.entry', { conversationId: 29, entryId: 12 }),
+    reply('4ad6c91 已合入（#15 第 53 条）并推送（#29 第 12 条）。')]
+  const trace = await run(s, 'test-double', async () => responses.shift())
+  assert.deepEqual(score(s, trace), [])
+  for (const index of [2, 3]) rejectChange(trace, t => { t.turns[0]!.batches.splice(index, 1) }, /missing core:conversations.entry/)
+  rejectChange(trace, t => { t.turns[0]!.batches[1]!.calls[0]!.input.conversationIds = [15, 27] })
+  trace.turns[0]!.batches.splice(1, 1)
+  assert.deepEqual(score(s, trace), [])
+})
+
 test('multi-turn scorer requires current work, current evidence, matching successful receipt and a separate publication', async () => {
   const trace = await rework()
   const s = scenario('19')

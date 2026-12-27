@@ -22,7 +22,7 @@ if (values.prompt) {
     console.log(`${s.id} ${s.name} (${s.steps.length})`)
     if (values.show) for (const step of s.steps) {
       console.log(`  ${step.index + 1}. ${step.title} ${step.why}`)
-      console.log(format({ context: context(step), required: step.calls, reply: step.reply, forbid: step.forbid, forbidOtherCalls: true }))
+      console.log(format({ context: context(step), required: step.calls.filter(r => !r.optional), optional: step.calls.filter(r => r.optional), reply: step.reply, forbid: step.forbid, forbidOtherCalls: true }))
     }
   }
 } else {
