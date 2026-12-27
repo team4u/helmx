@@ -1,11 +1,12 @@
 /** builtin:title: silent first-turn conversation titling + `/title` on-demand refresh command. */
-import { s, HelmxError, parseModelTierRef, type ModelCatalog, type PluginDefinition } from '@helmx/protocol'
+import { CONVERSATION_HEADER_SLOT, s, HelmxError, parseModelTierRef, type ModelCatalog, type PluginDefinition } from '@helmx/protocol'
 import {
   asDeletedConversationId, errorMessageOf, getConversationOrUndefined, resolveCatalogExecutionMode,
 } from './shared-helpers.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { sessionAction } from './context-receipt/session.js'
 import {
-  TITLE_ACTION_GENERATE, TITLE_COMMAND_ID, TITLE_COMMAND_SLASH, TITLE_GENERATE_INPUT_SCHEMA, TITLE_GENERATE_OUTPUT_SCHEMA,
+  TITLE_ACTION_GENERATE, TITLE_COMMAND_ID, TITLE_COMMAND_LABEL, TITLE_COMMAND_SLASH, TITLE_GENERATE_INPUT_SCHEMA, TITLE_GENERATE_OUTPUT_SCHEMA,
   TITLE_PLUGIN_ID, type TitleGenerateResult, type TitlePluginConfig, type TitlePluginOptions,
 } from './title/contracts.js'
 import {
@@ -81,6 +82,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
     },
     icon: 'edit-3',
     version: '0.1.0',
+    ...resolvePluginClientAssets(TITLE_PLUGIN_ID, 'title', 'title_plugin_client_missing'),
     definePlugin(ctx) {
       ctx.configSchema(s.object({
         autoTitle: s.optional(s.boolean({
@@ -254,9 +256,13 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         })
       })
 
+      ctx.ui.slot({
+        id: 'title-menu-item', target: CONVERSATION_HEADER_SLOT, order: 30,
+        client: { module: 'client.tsx', export: 'ConversationTitleMenuItem' },
+      })
       ctx.ui.command({
         id: TITLE_COMMAND_ID,
-        title: { en: 'Generate conversation title', 'zh-CN': '整理会话标题' },
+        title: TITLE_COMMAND_LABEL,
         description: { en: 'Summarize the current conversation into a concise title', 'zh-CN': '根据当前对话内容整理合适的会话标题' },
         icon: 'edit-3', slash: TITLE_COMMAND_SLASH, actionId: TITLE_ACTION_GENERATE, input: {}, scope: {},
         keywords: ['title', 'rename', 'name', '标题', '取名', '重命名'],

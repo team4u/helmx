@@ -7,7 +7,7 @@
 import {
   pickDefinedFields,
   s,
-  COMPOSER_MENU_SLOT,
+  CONVERSATION_HEADER_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -1007,7 +1007,10 @@ export function createNotesPlugin(): PluginDefinition {
       const picker = { module: 'notes-picker.tsx', export: 'NotesPicker' }
       ctx.ui.slot({ id: 'notes-picker', target: C.NOTES_PICKER_SLOT, client: picker })
       ctx.ui.slot({ id: 'notes-profile-picker', target: PROFILE_RESOURCE_PICKER_SLOT, client: picker })
-      ctx.ui.slot({ id: 'notes-capture-menu-item', target: COMPOSER_MENU_SLOT, order: 25, client: { module: 'client.tsx', export: 'ComposerCaptureMenuItem' } })
+      ctx.ui.slot({
+        id: 'notes-capture-menu-item', target: CONVERSATION_HEADER_SLOT, order: 40,
+        client: { module: 'ConversationCaptureMenuItem.tsx', export: 'ConversationCaptureMenuItem' },
+      })
       ctx.ui.slot({ id: 'notes-preview-save-button', target: PREVIEW_TOOLBAR_SLOT, order: 20, client: { module: 'client.tsx', export: 'PreviewSaveToNotesButton' } })
       for (const cmd of NOTES_UI_COMMANDS) ctx.ui.command(cmd)
     },

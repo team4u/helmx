@@ -1,4 +1,4 @@
-import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, REFERENCE_PREVIEW_SLOT, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, REFERENCE_PREVIEW_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { registerCompanionSkill } from './companion-skill.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { hasExecutions } from './collaboration/activity.js'
@@ -12,6 +12,7 @@ import { createProjectStore } from './projects/store.js'
 export { PROJECTS_PLUGIN_ID }
 
 export function createProjectsPlugin(): PluginDefinition {
+  const target = `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`
   const label = { en: 'Projects', 'zh-CN': '项目' }
   const description = {
     en: 'Organize conversations, share instructions, resources and memory, and review project progress.',
@@ -32,7 +33,7 @@ export function createProjectsPlugin(): PluginDefinition {
 
       ctx.ui.sidebarItem({
         id: 'projects', label, icon: 'folder', order: 15,
-        target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`,
+        target,
         conversationGroups: {
           doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC,
           label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId', homeParams: { tab: 'home' },
@@ -48,6 +49,11 @@ export function createProjectsPlugin(): PluginDefinition {
         workspaceTabs: { keyParams: ['projectId'], requiredKeyParams: ['projectId'], itemIcon: 'folder' },
         client: { module: 'index.tsx', export: 'ProjectsScreen' },
       })
+      ctx.ui.command({
+        id: 'create-project', title: { en: 'New project', 'zh-CN': '新建项目' },
+        create: true, createLabel: { en: 'Project', 'zh-CN': '项目' }, icon: 'folder',
+        target: `${target}?dialog=create`, keywords: ['project', 'create', '项目', '新建'],
+      })
       ctx.ui.workbenchPanel({
         id: PROJECTS_PANEL_ID, label: { en: 'Project', 'zh-CN': '项目' }, icon: 'folder', order: 12,
         visibleFor: { doc: PROJECT_DIRECTORY_DOC, byConversationField: 'byConversation' },
@@ -55,7 +61,6 @@ export function createProjectsPlugin(): PluginDefinition {
       })
       ctx.ui.slot({ id: 'project-reference-preview', target: REFERENCE_PREVIEW_SLOT, client: { module: 'index.tsx', export: 'ProjectReferencePreview' } })
       ctx.ui.slot({ id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, order: 10, client: { module: 'composer.tsx', export: 'ProjectComposer' } })
-      ctx.ui.slot({ id: 'project-menu', target: COMPOSER_MENU_SLOT, order: 24, client: { module: 'composer.tsx', export: 'ProjectMenuItem' } })
       ctx.ui.slot({ id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 10, client: { module: 'composer.tsx', export: 'ProjectHeader' } })
     },
   }

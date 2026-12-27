@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import {
-  HelmxError, deriveConversationTitle,
+  CONVERSATION_HEADER_SLOT, HelmxError, deriveConversationTitle,
   type ConversationEntry, type ConversationSummary, type ModelCatalog, type TurnSettledPayload,
 } from '@helmx/protocol'
 import {
@@ -204,7 +204,9 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       const m = hMan.host.getManifest(TITLE_PLUGIN_ID)
       assert.equal(m.actions.find((a) => a.id === TITLE_ACTION_GENERATE)?.exposeToPrompt, false)
       const cmd = m.ui.find((u) => u.surface === 'commandPalette')
-      assert.deepEqual([cmd?.spec.slash, cmd?.spec.scope], [TITLE_COMMAND_SLASH, {}])
+      assert.deepEqual([cmd?.spec.slash, cmd?.spec.scope, cmd?.spec.actionId], [TITLE_COMMAND_SLASH, {}, TITLE_ACTION_GENERATE])
+      const menu = m.ui.find(u => u.surface === 'plugin.slot' && u.spec.target === CONVERSATION_HEADER_SLOT)
+      assert.deepEqual(menu?.spec.client, { module: 'client.tsx', export: 'ConversationTitleMenuItem' })
 
       await assertRejectsCode(() => hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, {}), 'validation_error', 400)
       await assertRejectsCode(() => hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 1 }, { conversationId: 2 }), 'validation_error', 400)

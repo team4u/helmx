@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_TOOLBAR_SLOT, parseNavigationTarget, suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import {
   PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC,
   PROJECTS_PLUGIN_ID as pluginId, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
+import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import {
   MemoryKvStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,
@@ -51,6 +52,19 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const membership = (id: number) => h.host.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value as ProjectMembership | null
   return { ...h, store, pending, busy, act, create, directory, membership }
 }
+
+test('the global New menu opens the project management create dialog and standby keeps the project picker', async t => {
+  const { host } = await openPluginHostHarness(t, { plugins: [createProjectsPlugin()] })
+  const { ui } = host.getManifest(pluginId)
+  const screen = ui.find(item => item.surface === 'screen')!.spec
+  const create = ui.find(item => item.surface === 'commandPalette' && item.spec.create === true)!.spec
+  assert.ok(typeof create.target === 'string')
+  assert.deepEqual(parseNavigationTarget(create.target), { kind: 'screen', pluginId, screenId: screen.id, params: { dialog: 'create' } })
+  assert.deepEqual(create.createLabel, { en: 'Project', 'zh-CN': '项目' })
+  assert.ok(ui.some(item => item.surface === 'plugin.slot' && item.spec.target === COMPOSER_TOOLBAR_SLOT && item.spec.id === 'project-picker'))
+  await host.disable(pluginId)
+  assert.ok(!host.listUi().some(item => item.pluginId === pluginId))
+})
 
 test('projects actions are public, query safe and expose only the three context reads', async t => {
   const h = await setup(t)

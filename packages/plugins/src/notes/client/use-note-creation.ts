@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { resolveLocalizedText, type LocalizedText } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import type { CaptureConversationResult } from '../contracts.js'
@@ -15,11 +15,10 @@ function parseNote(raw: unknown): CreatedNote {
   return result
 }
 
-// Capture closes its menu before the RPC. Both actions must still deliver feedback
-// and the caller's completion callback after unmount, while skipping local state.
+// Deliver feedback even if the conversation or preview closed during the request.
 export function useNoteCreation(copy: { success: LocalizedText; fallback: LocalizedText; failedPrefix: LocalizedText }) {
   const locale = usePluginLocale()
-  const t = (text: LocalizedText) => resolveLocalizedText(text, locale)
+  const t = useCallback((text: LocalizedText) => resolveLocalizedText(text, locale), [locale])
   const [pending, setPending] = useState(false)
   const inFlight = useRef(false)
   const mounted = useRef(true)
@@ -28,16 +27,14 @@ export function useNoteCreation(copy: { success: LocalizedText; fallback: Locali
     return () => { mounted.current = false }
   }, [])
 
-  async function run(
+  const run = useCallback(async (
     request: () => Promise<unknown>,
     success: (note: CreatedNote, message: string) => void,
     failure: (message: string) => void,
-    closeMenu?: () => void,
-  ) {
+  ) => {
     if (inFlight.current) return
     inFlight.current = true
     if (mounted.current) setPending(true)
-    closeMenu?.()
     try {
       const result = parseNote(await request())
       const title = result.title?.trim()
@@ -50,6 +47,6 @@ export function useNoteCreation(copy: { success: LocalizedText; fallback: Locali
       inFlight.current = false
       if (mounted.current) setPending(false)
     }
-  }
+  }, [copy, t])
   return { t, pending, run, mounted }
 }

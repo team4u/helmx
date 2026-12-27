@@ -6,7 +6,7 @@
 
 - **侧栏会话列表一眼看清主题**：首句提问往往只是铺垫或带大段代码粘贴，静默提炼后的短标题（中文约 6–18 字、英文约 3–8 词）能让历史对话在侧栏和 `Mod+K` 搜索结果里清晰可辨。
 - **零打扰、零上下文污染**：整个过程通过旁路单次补全完成，不往聊天时间线写入任何消息，也不会消耗主对话上下文；如果整理期间你已经手工重命名了标题，或正在处理待审批卡片，自动写回会主动放弃，绝不覆盖人工操作。
-- **话题跑偏或聊长了随时一键刷新**：随时输入 `/title` 或经 `Mod+K` 触发「整理会话标题」，按最近有效对话重新生成标题。
+- **按最近的对话更新标题**。话题变化后，可以从会话右上角的「···」选择「整理会话标题」。
 
 ## 快速上手
 
@@ -16,7 +16,8 @@
 
 ### 2. 手动按当前对话整理标题
 
-- **Web 输入框 / 命令面板**：在已有对话的输入框输入 `/title` 回车，或按 `Mod+K` 搜索「整理会话标题」（待命草稿页与全局页经 `scope: {}` 自动隐藏该命令）。指令在后台直接执行，不会作为聊天消息发送给模型。
+- 在已有会话右上角的「···」选择「整理会话标题」。处理期间该菜单项显示「正在整理会话标题…」并禁用。完成后通知会显示更新后的标题、标题未变或失败原因。
+- 也可以在输入框输入 `/title` 并回车，或按 `Mod+K` 搜索「整理会话标题」。命令只在已有会话中可用，执行时不会向时间线添加消息。
 - **CLI 命令行**：
 
 ```bash
@@ -65,6 +66,7 @@ helmx title generate --conversation-id 42 --json
 
 | 入口 | 用法 | 说明 |
 | :--- | :--- | :--- |
+| 会话右上角「···」 | 整理会话标题 | 通过 `CONVERSATION_HEADER_SLOT` 注册，调用当前会话的 `generate` 动作 |
 | 斜杠命令 / 命令面板 | `/title`（ID：`generate-title`） | 仅在真实已持久化会话中可用（`scope: {}`），在后台调用 `generate` 动作 |
 | 动作 `generate` | `POST /api/actions/builtin:title/generate` | 入参 `{ conversationId?: number }`（与上下文会话冲突报 `400 validation_error`）；返回 `{ conversationId, previousTitle, title, changed }` |
 | CLI | `helmx title generate --current` 或 `--conversation-id <id>` | 对空会话报 `400 title_empty_conversation`，模型失败报 `502 title_generation_failed`，中止报 `409 title_aborted` |
@@ -77,14 +79,15 @@ helmx title generate --conversation-id 42 --json
 | `model` | `string` (`format: 'model'`) | `""` | 可选专用模型或模型档位（如 `tier/fast`）；留空则沿用会话当前生效模型 |
 
 - **无持久状态**：本插件不声明 `ctx.doc` 或 `ctx.kv`，标题直接写回内核会话元数据，生成过程中全链经 `ctx.host.redact` 脱敏。
-- **停用语义**：停用后 `/title` 命令、`helmx title` CLI 命令与 `generate` 动作即时消失，不再监听 `turn_settled`；通过 `ctx.service('title-generator')` 暴露 `liveTasks`（`title:auto:<id>`、`title:manual:<id>`），在途任务期间停用会被 `409 plugin_has_live_tasks` 保护，`stop()` 会中止并等待全部在途任务收敛后退出。
+- **停用语义**：停用后「整理会话标题」菜单项、`/title` 命令、`helmx title` CLI 命令与 `generate` 动作即时消失，不再监听 `turn_settled`；通过 `ctx.service('title-generator')` 暴露 `liveTasks`（`title:auto:<id>`、`title:manual:<id>`），在途任务期间停用会被 `409 plugin_has_live_tasks` 保护，`stop()` 会中止并等待全部在途任务收敛后退出。
 
 ## 源码与测试入口
 
 | 模块 | 路径 |
 | :--- | :--- |
 | 插件入口（配置/钩子/动作/命令/生命周期） | `packages/plugins/src/title.ts` |
-| 契约与常量定义 | `packages/plugins/src/title/contracts.ts` |
+| 契约与常量定义 | `packages/plugins/src/title/contracts.ts`、`packages/plugins/src/title/command.ts` |
+| 会话菜单 | `packages/plugins/src/title/client/client.tsx` |
 | 摘要抽取、Prompt 与输出清洗 | `packages/plugins/src/title/generator.ts` |
 | 共享首句兜底标题原语 | `packages/protocol/src/conversation.ts`（`deriveConversationTitle`） |
 | 单元测试与集成测试 | `packages/plugins/test/title-plugin.test.ts`、`packages/plugins/test/title-plugin.integration.test.ts` |
