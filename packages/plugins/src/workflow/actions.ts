@@ -4,7 +4,6 @@
 import {
   HelmxError,
   SCHEMA_PRIMITIVES,
-  matchesSearchQuery,
   s,
   type HelmxPluginContext,
   type Infer,
@@ -24,6 +23,8 @@ import {
 } from './dispatch-core.js'
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
+import { isResumableFailedRun } from './execution-status.js'
+import { compareRunPagePositions, runPageFingerprint, selectRunPage, workflowRunMatchesQuery, workflowRunPosition } from './run-pages.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 import { STEER_INPUT_SCHEMA, STEER_OUTPUT_SCHEMA, steerBackgroundSubagent } from './steer.js'
@@ -45,9 +46,15 @@ const PRESET_LIST_OUTPUT_SCHEMA = s.object({ presets: s.array(summaryObject) })
 const PRESET_SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), preset: summaryObject })
 const PRESET_DELETE_INPUT_SCHEMA = s.object({ id: s.string({ minLength: 1, description: 'Preset ID to delete' }) })
 const PRESET_DELETE_OUTPUT_SCHEMA = s.object({ deleted: s.literal(true), id: s.string() })
+const BEFORE_SCHEMA = s.optional(s.string({ minLength: 1, maxLength: 512, description: 'Opaque cursor from the previous page' }))
 const RUNS_OUTPUT_SCHEMA = s.object({
   runs: s.array(summaryObject),
-  hasMore: s.boolean({ description: 'Whether additional matching runs exist beyond offset + runs.length' }),
+  total: s.integer({ minimum: 0 }),
+  resumableStandaloneCount: s.integer({ minimum: 0 }),
+  runningCount: s.integer({ minimum: 0 }),
+  version: s.string({ description: 'Version of the matching run order; compare it across pages' }),
+  nextCursor: BEFORE_SCHEMA,
+  hasMore: s.boolean({ description: 'Whether additional matching runs exist' }),
 })
 const MARK_READ_OUTPUT_SCHEMA = s.object({
   cleared: s.integer({ minimum: 0, description: 'Number of unread standalone runs cleared' }),
@@ -80,6 +87,8 @@ const RUNS_INPUT_SCHEMA = s.object({
     s.string({ minLength: 1, description: 'Optional case-insensitive whitespace-tokenized AND filter matching id, name, savedName, presetId, presetName, error, or status' }),
   ),
   limit: s.optional(s.integer({ minimum: 1, maximum: 200, description: 'Maximum number of runs to return' })),
+  before: BEFORE_SCHEMA,
+  order: s.optional(s.literal('display', { description: 'Order by approval, active runs, and latest settlement' })),
   offset: s.optional(s.integer({ minimum: 0, maximum: 10_000, description: 'Number of matching runs to skip for pagination (default 0)' })),
 })
 
@@ -154,7 +163,7 @@ function runViewById(workflows: WorkflowService, runId: string): { run: Workflow
 }
 
 export interface WorkflowActionDeps extends WorkflowDispatchDeps {
-  projection?: Pick<RunsProjection, 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
+  projection?: Pick<RunsProjection, 'taskPage' | 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
 }
 
 function assertConversationIdConsistent(inputConvId: number | undefined, contextConvId: number | undefined): void {
@@ -236,7 +245,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     idempotent: true, readOnly: true,
     cli: { description: 'List workflow run records' },
     async handler(input, context) {
-      const { conversationId, savedName, presetId, standalone, status, q, limit, offset: rawOffset } = input
+      const { conversationId, savedName, presetId, standalone, status, q, limit, before, order, offset: rawOffset } = input
       assertConversationIdConsistent(conversationId, context.conversationId)
       if (standalone === true && (conversationId !== undefined || context.conversationId !== undefined)) {
         throw new HelmxError('validation_error', 'standalone 与 conversationId / --current 互斥，请仅指定其一', 400, {
@@ -245,20 +254,51 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         })
       }
       const filter = conversationId ?? context.conversationId
-      const trimmedQ = q?.trim()
-      const runs = workflows.listRuns().filter((r) => {
+      if (before !== undefined && (rawOffset !== undefined || limit === undefined)) {
+        throw new HelmxError('validation_error', '使用 before 时须指定 limit，且不能指定 offset', 400)
+      }
+      const trimmedQ = q?.trim().toLowerCase().replace(/\s+/g, ' ')
+      const scoped = workflows.listRuns().filter((r) => {
         if (standalone !== undefined && (r.conversationId === undefined) !== standalone) return false
         if (filter !== undefined && r.conversationId !== filter) return false
         if (input.workId !== undefined && r.workId !== input.workId) return false
         if (savedName !== undefined && r.savedName !== savedName) return false
         if (presetId !== undefined && r.presetId !== presetId) return false
         if (status !== undefined && r.status !== status) return false
-        if (trimmedQ && !matchesSearchQuery([r.id, r.name, r.savedName, r.presetId, r.presetName, r.error, r.status], trimmedQ)) return false
         return true
       })
+      const resumableStandaloneCount = scoped.filter(r => r.conversationId === undefined && isResumableFailedRun(r)).length
+      const runs = trimmedQ ? scoped.filter(r => workflowRunMatchesQuery(r, trimmedQ)) : scoped
+      const conversations = order === 'display' ? new Map(ctx.host.listConversations().map(c => [c.id, c])) : undefined
+      const orderOf = new Map(runs.map(run => [run.id, workflowRunPosition(run, conversations)]))
+      const position = (run: WorkflowRunSummary) => orderOf.get(run.id)!
+      runs.sort((a, b) => compareRunPagePositions(position(a), position(b)))
+      const total = runs.length
+      const runningCount = runs.filter(run => run.status === 'running').length
+      const version = runPageFingerprint(runs.map(run => [position(run), run.status, run.status === 'running' ? undefined : run.updatedAt]))
       const offset = rawOffset ?? 0
-      if (limit !== undefined) return { runs: runs.slice(offset, offset + limit), hasMore: offset + limit < runs.length }
-      return { runs: offset > 0 ? runs.slice(offset) : runs, hasMore: false }
+      if (limit === undefined) return { runs: runs.slice(offset), total, resumableStandaloneCount, runningCount, version, hasMore: false }
+      const scope = runPageFingerprint(['runs', filter, input.workId, savedName, presetId, standalone, status, trimmedQ, order])
+      const { rows, nextCursor } = selectRunPage(runs.slice(offset), position, { limit, scope, before })
+      return { runs: rows, total, resumableStandaloneCount, runningCount, version, ...compactObj({ nextCursor }), hasMore: nextCursor !== undefined }
+    },
+  })
+
+  action('task_page', s.object({
+    ...CONVERSATION_TARGET_FIELD,
+    before: BEFORE_SCHEMA,
+    focusRunId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Include the task containing this run on the first page' })),
+  }), s.object({
+    tasks: s.array(summaryObject), focusedTask: s.optional(summaryObject), focusKey: s.optional(s.string()), runs: s.array(summaryObject),
+    total: s.integer({ minimum: 0 }), resumableCount: s.integer({ minimum: 0 }), nextCursor: BEFORE_SCHEMA, version: s.string(),
+  }), {
+    description: 'List top-level workflow and subagent tasks for a conversation, including their child tasks. The first page includes active tasks and the latest history.',
+    idempotent: true, readOnly: true,
+    handler(input, context) {
+      const id = requireTargetConversationId(input.conversationId, context.conversationId)
+      ctx.host.getConversation(id)
+      if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流任务索引不可用', 503)
+      return compactObj(deps.projection.taskPage(id, 20, input.before, input.focusRunId))
     },
   })
 

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationLive } from '@helmx/protocol'
+import { indexWorkflowTasks, workflowTaskPage } from '../src/workflow/run-pages.js'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { React, act, createWorkflowHostHarness, findButtonByText, loadWorkflowComponents, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
 
@@ -113,15 +114,78 @@ test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发
   })
 })
 
-test('WorkflowWorkbenchPanel 聚焦 runId 高亮与零 Emoji', async () => {
+test('工作台保留全部活跃任务，按结束时间续页，深链打开首屏之外的任务', async () => {
+  const settled = Array.from({ length: 103 }, (_, i) => run({
+    id: `wf_history_${i}`, kind: 'workflow', name: `History ${i}`, conversationId: 1,
+    status: i % 2 === 0 ? 'completed' : 'failed', createdAt: 200 - i,
+    updatedAt: i === 0 ? 10_000 : 300 + i, settledAt: 300 + i, nodes: [],
+  }))
+  const waitingConv = makeConvSummary(11, { parentConversationId: 1, status: 'blocked', pendingAskCount: 1 })
+  const firstActive = subRun('wf_waiting', 1, 11)
+  const active = run({ id: 'wf_active', kind: 'workflow', conversationId: 1, status: 'running', createdAt: 90, updatedAt: 100, nodes: [] })
   const h = createWorkflowHostHarness({
-    conversationId: 1, conversations: [rootConv], locale: 'en',
-    runsByConversation: { 1: [run({ id: 'wf_first', kind: 'workflow', name: '首个流', status: 'completed', createdAt: 10, updatedAt: 20, nodes: [] }), run({ id: 'wf_target', kind: 'workflow', name: '目标流', status: 'completed', createdAt: 5, updatedAt: 8, nodes: [] })] },
+    conversationId: 1, conversations: [rootConv, waitingConv], locale: 'en',
+    runsByConversation: { 1: [active, ...settled, firstActive] },
   })
-  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv, params: { runId: 'wf_target' } }), (ui) => {
-    assert.ok(ui.container.querySelector('[data-run-id="wf_target"]')?.classList.contains('wf-workbench-focused'))
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async (ui) => {
+    const order = () => [...ui.container.querySelectorAll('.wf-workbench-item')].map(card => card.getAttribute('data-run-id'))
+    const more = () => findButtonByText(ui.container, 'Load more')
+    assert.deepEqual(order(), ['wf_waiting', 'wf_active', ...settled.slice(-20).reverse().map(r => r.id)])
+    assert.equal(ui.container.querySelector('.wf-workbench-count')?.textContent, '105')
+    assert.match(more().textContent!, /83 remaining/)
+    const lastFirstPageCard = ui.container.querySelector('[data-run-id="wf_history_83"]')
+    await act(async () => { more().click(); more().click() })
+    assert.equal(order().length, 42)
+    assert.equal(order().at(-1), 'wf_history_63')
+    assert.ok(lastFirstPageCard === ui.container.querySelector('[data-run-id="wf_history_83"]'))
+    assert.equal(h.log.actions.filter(a => a.actionId === 'task_page').length, 2)
+
+    await act(async () => h.setRuns(1, [firstActive, ...settled, { ...active, status: 'completed', settledAt: 500, updatedAt: 500 }]))
+    assert.deepEqual(order(), ['wf_waiting', 'wf_active', ...settled.slice(-39).reverse().map(r => r.id)])
+    assert.ok(lastFirstPageCard === ui.container.querySelector('[data-run-id="wf_history_83"]'))
+    for (let page = 0; page < 4; page++) await act(async () => more().click())
+    assert.doesNotMatch(ui.container.textContent ?? '', /Load more/)
+    assert.deepEqual(order(), ['wf_waiting', 'wf_active', ...[...settled].reverse().map(r => r.id)])
+  })
+
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv, params: { runId: 'wf_history_0' } }), (ui) => {
+    const card = ui.container.querySelector('[data-run-id="wf_history_0"]')
+    assert.ok(card)
+    assert.ok(card.classList.contains('wf-workbench-focused'))
+    assert.equal(card.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded'), 'true')
     act(() => findButtonByText(ui.container, 'Library').click())
     assert.equal(h.log.screens.at(-1), 'screen:builtin:workflow/library')
     assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(ui.container.innerHTML), false)
+  })
+})
+
+test('跨页任务变为在途时重新读取一致窗口，折叠父卡显示子树审批状态', async () => {
+  const child = makeConvSummary(11, { parentConversationId: 1, status: 'done' })
+  const grandchild = makeConvSummary(12, { parentConversationId: 11, status: 'blocked', pendingAskCount: 1 })
+  const parentRun = subRun('wf_parent', 1, 11, { status: 'completed', nodes: [{ id: 'parent', kind: 'agent', conversationId: 11, status: 'done' }] })
+  const childRun = subRun('wf_child', 11, 12)
+  const history = Array.from({ length: 21 }, (_, i) => run({ id: `wf_history_${i}`, kind: 'workflow', status: 'completed', createdAt: i, updatedAt: 100 + i, nodes: [] }))
+  const moving = history[0]!
+  let runs = [parentRun, childRun, ...history], moved = false
+  const conversations = [rootConv, child, grandchild]
+  const h = createWorkflowHostHarness({
+    conversationId: 1, conversations, locale: 'en',
+    onAction(_plugin, action, input) {
+      if (action !== 'task_page') return undefined
+      const { before } = input as { before?: string }
+      if (before !== undefined && !moved) {
+        moved = true
+        runs = [parentRun, childRun, { ...moving, status: 'running' }, ...history.slice(1)]
+      }
+      return { ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: 1, conversations, runs }), 20, before), resumableCount: 0 }
+    },
+  })
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async ({ container }) => {
+    assert.match(container.querySelector('[data-run-id="wf_parent"]')?.textContent ?? '', /Awaiting approval/)
+    assert.equal(container.querySelector('[data-run-id="wf_history_0"]'), null)
+    await act(async () => findButtonByText(container, 'Load more').click())
+    assert.equal(container.querySelectorAll('.wf-workbench-item').length, 22)
+    assert.equal(container.querySelectorAll('[data-run-id="wf_history_0"]').length, 1)
+    assert.deepEqual(h.log.actions.map(entry => 'before' in (entry.input as object) && (entry.input as { before?: string }).before !== undefined), [false, true, false])
   })
 })

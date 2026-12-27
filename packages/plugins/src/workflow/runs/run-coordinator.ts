@@ -891,6 +891,15 @@ export class WorkflowService {
     return out.sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  taskNodes(run: WorkflowRunSummary): WorkflowRunSummary['nodes'] {
+    const header = this.core.repo.tryGetHeader(run.id)
+    if (header?.kind !== 'workflow') return run.nodes
+    const linked = new Set(run.nodes?.map(node => node.conversationId))
+    const hasMissingNodes = (header.settledNodeCount ?? 0) > (run.nodes?.length ?? 0) ||
+      header.childConversationIds?.some(id => !linked.has(id)) === true
+    return hasMissingNodes ? this.getRun(run.id).nodes : run.nodes
+  }
+
   getRun(runId: string): WorkflowRunSummary {
     const active = this.core.live.get(runId)
     if (active !== undefined) return this.core.liveSummaryOf(active, true)

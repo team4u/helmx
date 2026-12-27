@@ -272,9 +272,6 @@ export const extractWorkflowRunId = (raw: unknown): string | undefined => {
   return run ? str(run, 'id') : undefined
 }
 
-export const filterWorkflowRuns = (runs: ReadonlyArray<WorkflowRunSummary>, query: string): WorkflowRunSummary[] =>
-  filterByQuery(runs, query, (r) => [r.id, r.name, r.savedName, r.presetName, r.presetId, r.skillSource ? `${r.skillSource.skillId}/${r.skillSource.path}` : undefined, r.cwd, r.nodeId, r.profileId, r.error, r.conversationId !== undefined ? `#${r.conversationId}` : undefined])
-
 function parsePresetLastRun(raw: unknown): WorkflowPresetLastRun | undefined {
   const r = rec(raw), run = r && parseRunIdentity(r)
   if (!r || !run) return undefined

@@ -219,11 +219,11 @@ test('单卡后台子代理 Resume、工作台顶栏批量 Resume failed 与 run
     const findResume = () => [...ui.container.querySelectorAll<HTMLButtonElement>('.helmx-exec-card-actions button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent ?? '').includes('Resume'))
     const btn = findResume()!
     await act(async () => { btn.click(); btn.click() })
-    assert.deepEqual(h1.log.actions.map((a) => [a.actionId, a.input]), [['run', { resumeFromRunId: 'wf_sub_fail', conversationId: 1 }]])
+    assert.deepEqual(h1.log.actions.filter((a) => a.actionId !== 'task_page').map((a) => [a.actionId, a.input]), [['run', { resumeFromRunId: 'wf_sub_fail', conversationId: 1 }]])
     assert.ok(btn.disabled && btn.querySelector('svg.spin-slow') !== null && h1.log.drawers.length === 0)
     await act(async () => { resolveRun?.({ run: { id: 'wf_sub_resumed' } }) })
     assert.ok(!btn.disabled && h1.log.notices.some((n) => n.message.includes('Resume initiated')))
-    h1.setRuns(1, [{ ...failedSub, resumedByRunId: 'wf_sub_resumed' }])
+    await act(async () => { h1.setRuns(1, [{ ...failedSub, resumedByRunId: 'wf_sub_resumed' }]) })
     assert.equal(findResume(), undefined)
   })
 
@@ -238,7 +238,7 @@ test('单卡后台子代理 Resume、工作台顶栏批量 Resume failed 与 run
   await h2.withMounted(e(WorkflowWorkbenchPanel, { conversation: parent }), async (ui) => {
     const batchBtn = buttonByText(ui.container, 'Resume failed (2)')
     await act(async () => { batchBtn.click(); batchBtn.click() })
-    assert.deepEqual(h2.log.actions.map((a) => [a.actionId, a.input]), [['resume_failed', { conversationId: 1 }]])
+    assert.deepEqual(h2.log.actions.filter((a) => a.actionId !== 'task_page').map((a) => [a.actionId, a.input]), [['resume_failed', { conversationId: 1 }]])
     assert.equal(batchBtn.disabled, true)
     const skipped = { runId: 'wf_no', reason: 'workflow_action_uncertain', kind: 'not_resumable' }
     const failed = { runId: 'wf_f2', reason: 'Target node is offline', kind: 'failed' }
@@ -262,19 +262,23 @@ test('单卡后台子代理 Resume、工作台顶栏批量 Resume failed 与 run
       await act(async () => { resolveBatch?.(result) })
       assert.deepEqual(h2.log.notices.splice(0), [notice])
     }
-    h2.setRuns(1, batchRuns.map((r) => ({ ...r, resumedByRunId: 'wf_done' })))
+    await act(async () => { h2.setRuns(1, batchRuns.map((r) => ({ ...r, resumedByRunId: 'wf_done' }))) })
     assert.equal([...ui.container.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Resume failed')), false)
   })
 
-  const StubPanel = (await importWorkflowClientModule('workbench.tsx', undefined, { realHooks: false, scope: 'status-states' }))['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
-  for (const [docStatus, pattern, expectRetry] of [['loading', /Loading/, false], ['error', /Failed to sync task state/, true]] as const) {
-    setWorkflowClientStub({ docValue: undefined, docStatus, conversations: [parent] })
-    const hs = createWorkflowHostHarness({ conversationId: 1, conversations: [parent], locale: 'en' })
-    await hs.withMounted(e(StubPanel, { conversation: parent }), (ui) => {
-      assert.match(ui.container.textContent!, pattern)
-      if (expectRetry) assert.ok(buttonByText(ui.container, 'Retry') !== undefined)
-    })
-  }
+  let rejectRequest: (error: Error) => void = () => {}
+  let attempts = 0
+  const hs = createWorkflowHostHarness({ conversationId: 1, conversations: [parent], locale: 'en',
+    onAction: (_plugin, id) => id === 'task_page' && attempts++ === 0 ? new Promise((_resolve, reject) => { rejectRequest = reject }) : undefined,
+  })
+  await hs.withMounted(e(WorkflowWorkbenchPanel, { conversation: parent }), async (ui) => {
+    assert.match(ui.container.textContent!, /Loading/)
+    await act(async () => rejectRequest(new Error('Failed to sync task state')))
+    assert.match(ui.container.textContent!, /Failed to sync task state/)
+    await actClick(buttonByText(ui.container, 'Retry'))
+    assert.equal(attempts, 2)
+    assert.doesNotMatch(ui.container.textContent!, /Failed to sync task state/)
+  })
 })
 
 test('工作台元信息保留受管分支短号、手工分支全名、模型和门禁状态', async () => {
@@ -341,7 +345,7 @@ test('aborted 卡片：resumable=false 隐藏续跑并展示双语原因与 warn
 
     const resumeBtn = buttonByText(ui.container.querySelector('[data-run-id="wf_abort_ok"] .helmx-exec-card-actions')!, '续跑')
     await actClick(resumeBtn)
-    assert.deepEqual(h.log.actions.map((a) => [a.actionId, a.input]), [['run', { resumeFromRunId: 'wf_abort_ok', conversationId: 1 }]])
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId !== 'task_page').map((a) => [a.actionId, a.input]), [['run', { resumeFromRunId: 'wf_abort_ok', conversationId: 1 }]])
     failResume = true
     await actClick(resumeBtn)
     assert.ok(h.log.notices.at(-1)?.tone === 'error' && h.log.notices.at(-1)?.message.includes('续跑失败'))

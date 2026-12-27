@@ -3,6 +3,7 @@ import { workflowReference } from '../src/workflow/reference-model.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
+import { compareRunPagePositions, workflowRunMatchesQuery, workflowRunPosition } from '../src/workflow/run-pages.js'
 import type { WorkflowPresetView, WorkflowRunSummary } from '../src/contracts.js'
 import {
   React, act, actClick, actSetValue, actTab, findButtonByText as buttonByText,
@@ -77,7 +78,7 @@ test('纯逻辑：parseSavedWorkflowList / Detail / RunList / SaveResult / Prese
   assert.equal(p.parseWorkflowRunList({ runs: [{ id: '', name: 'x', status: 'running', createdAt: 1, updatedAt: 1 }] }), undefined)
   const runWithExtensions = { id: ' wf ', name: '', status: 'running', createdAt: 1.5, updatedAt: 2, extension: true }
   assert.ok(p.parseWorkflowRunSummary(runWithExtensions) === runWithExtensions)
-  for (const [q, exp] of [['/repo/a', ['wf_r1']], ['#5', ['wf_r2']], ['sec-audit/workflows/audit.js', ['wf_r2']]] as const) assert.deepEqual(p.filterWorkflowRuns(parsedRuns, q).map((r) => r.id), [...exp])
+  for (const [q, exp] of [['/repo/a', ['wf_r1']], ['#5', ['wf_r2']], ['sec-audit/workflows/audit.js', ['wf_r2']]] as const) assert.deepEqual(parsedRuns.filter(run => workflowRunMatchesQuery(run, q)).map(run => run.id), [...exp])
 
   const saved = p.parseWorkflowSaveResult({ created: true, workflow: { name: 'imported', description: 'Imported flow', updatedAt: 1_700_000_000_000, size: 256 } })!
   assert.deepEqual([saved.created, saved.workflow.name, p.parseWorkflowSaveResult({ created: 'yes', workflow: {} })], [true, 'imported', undefined])
@@ -326,7 +327,12 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
     conversationId: 2, conversations: [makeConvSummary(2), makeConvSummary(41, { parentConversationId: 2, status: 'blocked', pendingAskCount: 1, title: '审批中节点' })],
     onAction: (_p, id, input) =>
       id === 'list' ? LIST_RAW : id === 'get' ? GET_RESULT
-      : id === 'runs' ? { runs: (input as { standalone?: boolean } | undefined)?.standalone === true ? runsPayload.filter((r) => r.conversationId === undefined) : runsPayload }
+      : id === 'runs' ? (() => {
+        const runs = (input as { standalone?: boolean } | undefined)?.standalone === true ? runsPayload.filter(r => r.conversationId === undefined) : runsPayload
+        const conversations = new Map([[41, makeConvSummary(41, { status: 'blocked', pendingAskCount: 1 })]])
+        runs.sort((a, b) => compareRunPagePositions(workflowRunPosition(a, conversations), workflowRunPosition(b, conversations)))
+        return { runs, total: runs.length, version: 'current', resumableStandaloneCount: 1, runningCount: runs.filter(run => run.status === 'running').length }
+      })()
       : id === 'inspect' ? (() => { const f = runsPayload.find((r) => r.id === (input as { runId?: string } | undefined)?.runId); return f ? { run: f } : undefined })()
       : id === 'resume_failed' ? { resumed: [{ id: 'wf_new_1' }], skipped: [] } : undefined,
   }, {}, async ({ h, props, ui, rerender }) => {
@@ -338,7 +344,7 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
     const filterBar = ui.container.querySelector('.wf-runs-filter-bar')!
     await actClick(buttonByText(filterBar, 'Standalone'))
     await flushAct()
-    assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'runs').at(-1)?.input, ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length], [{ limit: 100, standalone: true }, 2])
+    assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'runs').at(-1)?.input, ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length], [{ limit: 20, order: 'display', standalone: true }, 2])
     await actClick(buttonByText(filterBar, 'Resume failed (1)'))
     await flushAct()
     assert.deepEqual(h.log.actions.find((a) => a.actionId === 'resume_failed')?.input, { standalone: true })
@@ -601,7 +607,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
     onAction: (_p, id) =>
       id === 'list' ? LIST_RAW
       : id === 'preset_list' ? { presets: [makeWfPreset('preset_ok', 'Sync Ledger', 'audit', { description: 'Daily sync', lastRun: { id: 'wf_ok_1', status: 'completed', createdAt: 1500, updatedAt: 2100, settledAt: 2100, resultPreview: 'Synced 12 rows cleanly\nExtra detail line' } }), makeWfPreset('preset_fail', 'Nightly Backup', 'audit', { description: 'Backup DB', lastRun: { id: 'wf_fail_1', status: 'failed', createdAt: 1600, updatedAt: 2200, settledAt: 2200, error: 'Disk full on /mnt/backup\nsecond line' } })] }
-      : id === 'runs' ? { runs: [makeWfRun('wf_run_ok', 'Sync Ledger', { kind: 'workflow', status: 'completed', createdAt: 1500, updatedAt: 2100, settledAt: 2100, resultPreview: 'Synced 12 rows cleanly\nExtra detail line' }), makeWfRun('wf_run_fail', 'Nightly Backup', { kind: 'workflow', status: 'failed', createdAt: 1600, updatedAt: 2200, settledAt: 2200, error: 'Disk full on /mnt/backup' })], hasMore: false } : undefined,
+      : id === 'runs' ? { runs: [makeWfRun('wf_run_ok', 'Sync Ledger', { kind: 'workflow', status: 'completed', createdAt: 1500, updatedAt: 2100, settledAt: 2100, resultPreview: 'Synced 12 rows cleanly\nExtra detail line' }), makeWfRun('wf_run_fail', 'Nightly Backup', { kind: 'workflow', status: 'failed', createdAt: 1600, updatedAt: 2200, settledAt: 2200, error: 'Disk full on /mnt/backup' })], hasMore: false, total: 2, resumableStandaloneCount: 0, runningCount: 0, version: 'current' } : undefined,
   }, {}, async ({ ui, rerender }) => {
     assert.deepEqual([ui.container.querySelector('[data-preset-id="preset_ok"] .helmx-list-row-desc')?.textContent, ui.container.querySelector('[data-preset-id="preset_fail"] .helmx-list-row-desc')?.textContent], ['Synced 12 rows cleanly', 'Disk full on /mnt/backup'])
     await rerender({ tab: 'runs' }, 2)
@@ -647,7 +653,7 @@ test('Workflow preset deletion failure remains visible on the Runs tab and can b
     onAction: (_p, id) => {
       if (id === 'list') return LIST_RAW
       if (id === 'preset_list') return { presets: [preset] }
-      if (id === 'runs') return { runs: [], hasMore: false }
+      if (id === 'runs') return { runs: [], hasMore: false, total: 2, resumableStandaloneCount: 0, runningCount: 0, version: 'current' }
       if (id === 'preset_delete') {
         if (++deleteCalls === 1) throw new Error('Preset is in use')
         return { deleted: true }

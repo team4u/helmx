@@ -297,7 +297,7 @@ export function readConversationModelSpec(
 /** Adapt `ctx.host` into `WorkflowServiceHost`, with single `state_seq_conflict` retry on guarded aborts. */
 export function createWorkflowEngineHost(deps: {
   host: EngineHostPorts
-  projection: RunsProjection
+  projection: Pick<RunsProjection, 'upsertRun' | 'isStopping'>
   deliverBackgroundReport: (
     run: WorkflowRunSummary,
     info: BackgroundReportInfo,

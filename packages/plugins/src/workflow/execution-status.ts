@@ -1,13 +1,18 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import type { ExecutionStatusKey } from './copy.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts-types.js'
 
-export type ExecutionStatus = ExecutionStatusKey
+export type ExecutionStatus = 'blocked' | 'working' | 'aborted' | 'error' | 'done' | 'pending'
 export type ExecutionNodeKind = 'workflow' | 'agent' | 'action'
 export interface ExecutionAggregate { status: ExecutionStatus; total: number; done: number; running: number; blocked: number; error: number; aborted: number }
 export interface ExecutionNode {
   key: string; kind: ExecutionNodeKind; conversationId?: number; run?: WorkflowRunSummary; runNode?: WorkflowNodeState
-  summary?: ConversationSummary; label?: string; status: ExecutionStatus; children: ExecutionNode[]; aggregated: ExecutionAggregate; updatedAt: number
+  summary?: ConversationSummary; label?: string; status: ExecutionStatus; children: ExecutionNode[]; aggregated: ExecutionAggregate; updatedAt: number; settledAt: number
+}
+
+export interface WorkflowTaskNode extends Omit<ExecutionNode, 'summary' | 'run' | 'children'> {
+  runId?: string
+  nodeIndex?: number
+  children: WorkflowTaskNode[]
 }
 
 const STATUS_META: Record<ExecutionStatus, { bucket: number; light: string; node: WorkflowNodeState['status']; active: boolean }> = {
@@ -27,6 +32,8 @@ export const STATUS_PRIORITY: Record<ExecutionStatus, number> = { blocked: 0, wo
 export const isActiveExecutionStatus = (s: ExecutionStatus): boolean => STATUS_META[s].active
 export const executionListSortBucket = (s: ExecutionStatus): number => STATUS_META[s].bucket
 export const executionLightStatus = (s: ExecutionStatus): string => STATUS_META[s]?.light ?? 'pending'
+export const isResumableFailedRun = (run: WorkflowRunSummary): boolean =>
+  run.status === 'failed' && run.resumable === true && run.resumedByRunId === undefined
 export const statusFromRun = (run: Pick<WorkflowRunSummary, 'status'>): ExecutionStatus => RUN_STATUS_MAP[run.status] ?? 'error'
 export const statusFromRunNode = (node: Pick<WorkflowNodeState, 'status'>): ExecutionStatus => NODE_STATUS_MAP[node.status] ?? 'pending'
 export const firstPositiveTimestamp = (...values: Array<number | undefined>): number | undefined => values.find((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)

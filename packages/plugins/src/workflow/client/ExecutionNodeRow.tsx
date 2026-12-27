@@ -7,7 +7,7 @@ import { useId, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Callout, ExecutionCard, HelmxIcon, IconButton, KvGrid, LoadingState, ModelBadge, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
 import { ConversationActivityLine, MarkdownView, useConversation, usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import { COPY, abortRequestedNotice, attemptBadge, nonResumableReasonLabel, resumeInitiatedNotice, traceOpenChildLabel, worktreeBadgeTitle } from './copy.js'
+import { COPY, abortRequestedNotice, attemptBadge, nonResumableReasonLabel, resumeInitiatedNotice, selfVsSubtreeAriaLabel, statusLabel, traceOpenChildLabel, worktreeBadgeTitle } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
 import { AbortRunFooter, DetailBlock, ExternalExecutionSlot, MarkdownOrCode, RetryableErrorCallout, StatusDot, WorktreeSlots, type WorktreeSlotsProps } from './ExecutionPrimitives.js'
 import { launchExistingWorkflowRun, useInspectedRun, useT, useWorkflowRunMutation } from './hooks.js'
@@ -24,7 +24,7 @@ export interface ExecutionNodeRowProps {
   node: WorkflowNodeState; run?: WorkflowRunSummary; parentConversationId?: number; childrenNodes?: ReadonlyArray<ExecutionNode>
   onActionFeedback?: (message: string, tone: 'info' | 'err') => void
   standalone?: boolean; depth?: number; inspectedNode?: WorkflowNodeState; inspectLoading?: boolean; inspectError?: string
-  onRequestInspect?: () => void; onRetryInspect?: () => void; open?: boolean; onToggleOpen?: () => void
+  onRequestInspect?: () => void; onRetryInspect?: () => void; open?: boolean; onToggleOpen?: () => void; aggregateStatus?: ExecutionStatus
 }
 
 function formatNodeOutputDisplay(value: unknown): string | undefined {
@@ -48,12 +48,14 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const [localOpen, setLocalOpen] = useState(false)
   const bodyId = useId()
 
-  const status: ExecutionStatus = useMemo(() => {
+  const selfStatus: ExecutionStatus = useMemo(() => {
     if (isAction || convId === undefined) return statusFromRunNode(node)
     if (pendingAsk) return 'blocked'
     return node.status === 'aborted' ? 'aborted' : statusFromConversation(summary, standalone ? run : undefined, NODE_TO_TOOL_STATUS[node.status])
   }, [isAction, convId, pendingAsk, summary, standalone, run, node])
 
+  const status = props.aggregateStatus ?? selfStatus
+  const statusDiffers = status !== selfStatus
   const bodyOpen = isControlled ? (open ?? false) : localOpen
   const standaloneNeedsInspect = standalone && run !== undefined && node.output === undefined && run.result === undefined && (node.outputPreview !== undefined || run.hasResult === true)
   const standaloneInspected = useInspectedRun(standalone ? run : undefined, bodyOpen && standaloneNeedsInspect, { requireResult: run?.hasResult === true && node.outputPreview === undefined })
@@ -76,9 +78,9 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const actionCtl = useWorkflowRunMutation(onActionFeedback !== undefined)
   const onActionError = onActionFeedback ? (message: string) => onActionFeedback(message, 'err') : undefined
   const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: isAction ? 'action' : 'agent', conversationId: convId, summary, run: standalone ? run : undefined, runNode: node }, locale), [isAction, convId, summary, standalone, run, node, locale])
-  const activity = !isAction && convId !== undefined && (status === 'working' || status === 'blocked')
+  const activity = !statusDiffers && !isAction && convId !== undefined && (status === 'working' || status === 'blocked')
     ? <ConversationActivityLine conversationId={convId} status={status} /> : undefined
-  const snippet = activity ? undefined : resolveNodeStatusSnippet({ status, run: standalone ? run : undefined, runNode: node, loadError: conv.loadError }, locale)
+  const snippet = statusDiffers ? { text: statusLabel(status, locale), isError: status === 'error' } : activity ? undefined : resolveNodeStatusSnippet({ status, run: standalone ? run : undefined, runNode: node, loadError: conv.loadError }, locale)
   const stats = useMemo(() => formatNodeStats(eff), [eff])
   const modelSpec = useMemo(() => resolveNodeModelSpec(eff, summary), [eff, summary])
   const nonResumableCode = standalone && run?.resumedByRunId === undefined && run?.resumable === false ? run.nonResumableCode : undefined
@@ -116,7 +118,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
       nested={!standalone || depth > 0}
       disclosure={isControlled || hasExpandable ? { open: bodyOpen, controls: bodyId, label: t(bodyOpen ? COPY.collapseDetails : COPY.expandDetails), onToggle: handleToggle } : undefined}
       navigation={convId !== undefined ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationInSplit(convId) } : undefined}
-      status={<StatusDot status={status} />}
+      status={<StatusDot status={status} label={statusDiffers ? selfVsSubtreeAriaLabel(selfStatus, status, locale) : undefined} />}
       title={resolvedTitle.text}
       idTag={convId !== undefined ? (!resolvedTitle.isFallback ? `#${convId}` : undefined) : node.executionId}
       timing={<ElapsedClock active={isActiveExecutionStatus(status)} startedAt={eff.startedAt ?? (standalone ? run?.createdAt : undefined)} settledMs={settledMs} awaitingApproval={status === 'blocked'} className="wf-node-elapsed" />}

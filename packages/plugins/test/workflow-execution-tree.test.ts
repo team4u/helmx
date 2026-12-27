@@ -160,9 +160,9 @@ test('排序契约：活跃置顶、创建锚点稳定全序、sortWorkflowRunsF
   const wfDsl = run({ id: 'wf_dsl', kind: 'workflow', status: 'running', createdAt: 250, updatedAt: 700, nodes: [node({ id: 'a1', kind: 'action', status: 'running' })] })
   const unclaimed = run({ id: 'wf_unclaimed', kind: 'subagent', status: 'running', createdAt: 150, updatedAt: 600, nodes: [node({ id: 'u1', status: 'running', startedAt: 150 })] })
   const [r11, r12, r13] = [subRun('wf_sub_11', 1, 11, 'running', { createdAt: 90, updatedAt: 1_000 }), subRun('wf_sub_12', 1, 12, 'running', { createdAt: 190, updatedAt: 900 }), subRun('wf_sub_13', 1, 13, 'running', { createdAt: 290, updatedAt: 800 })]
-  assert.deepEqual(build([r13, wfDsl, r11, unclaimed, r12], [c13, c11, c12]), [11, 'wf_unclaimed', 12, 'wf_dsl', 13])
-  assert.deepEqual(build([{ ...r11, updatedAt: 99_000 }, { ...r12, updatedAt: 88_000 }, r13, { ...unclaimed, updatedAt: 77_000 }, { ...wfDsl, updatedAt: 66_000 }], [{ ...c11, updatedAt: 99_000 }, { ...c12, updatedAt: 88_000 }, c13]), [11, 'wf_unclaimed', 12, 'wf_dsl', 13])
-  assert.deepEqual(build([{ ...r11, updatedAt: 99_000 }, r12, r13, unclaimed, wfDsl], [{ ...c11, updatedAt: 99_000 }, { ...c12, status: 'blocked', pendingAskCount: 1, updatedAt: 88_000 }, c13]), [12, 11, 'wf_unclaimed', 'wf_dsl', 13])
+  assert.deepEqual(build([r13, wfDsl, r11, unclaimed, r12], [c13, c11, c12]), [13, 'wf_dsl', 12, 'wf_unclaimed', 11])
+  assert.deepEqual(build([{ ...r11, updatedAt: 99_000 }, { ...r12, updatedAt: 88_000 }, r13, { ...unclaimed, updatedAt: 77_000 }, { ...wfDsl, updatedAt: 66_000 }], [{ ...c11, updatedAt: 99_000 }, { ...c12, updatedAt: 88_000 }, c13]), [13, 'wf_dsl', 12, 'wf_unclaimed', 11])
+  assert.deepEqual(build([{ ...r11, updatedAt: 99_000 }, r12, r13, unclaimed, wfDsl], [{ ...c11, updatedAt: 99_000 }, { ...c12, status: 'blocked', pendingAskCount: 1, updatedAt: 88_000 }, c13]), [12, 13, 'wf_dsl', 'wf_unclaimed', 11])
 
   const [c14, c15] = [summary(14, 'done', 1, { createdAt: 1, updatedAt: 10 }), summary(15, 'done', 1, { createdAt: 2, updatedAt: 20 })]
   const [r14, r15] = [subRun('wf_sub_14', 1, 14, 'completed', { createdAt: 1, updatedAt: 10 }), subRun('wf_sub_15', 1, 15, 'completed', { createdAt: 2, updatedAt: 20 })]

@@ -246,6 +246,9 @@ test('standalone 重放、重启恢复（0-agent）、runs 多维筛选/分页�
 
     const convRun = await wf<{ run: WorkflowRunSummary }>(host2, 'run', { conversationId: 1, script: `${META('conv-job')}return 'c1'`, wait: true })
     assert.equal(convRun.run.conversationId, 1)
+    const workbench = await wf<{ tasks: { runId: string }[]; total: number }>(host2, 'task_page', { conversationId: 1 })
+    assert.deepEqual([workbench.tasks.map(task => task.runId), workbench.total], [[convRun.run.id], 1])
+
 
     let shouldFail = true
     backend.execHandler = async () => shouldFail
@@ -284,6 +287,18 @@ test('standalone 重放、重启恢复（0-agent）、runs 多维筛选/分页�
     const p2 = await wf<{ runs: WorkflowRunSummary[]; hasMore: boolean }>(host3, 'runs', { standalone: true, limit: 2, offset: 2 })
     assert.deepEqual([p1.runs.length, p1.hasMore, p2.runs.length, p2.hasMore], [2, true, 1, false])
     assert.notEqual(p2.runs[0]?.id, p1.runs[0]?.id)
+    type RunPage = { runs: WorkflowRunSummary[]; nextCursor?: string; total: number }
+    const cursorHead = await wf<RunPage>(host3, 'runs', { standalone: true, limit: 1 })
+    assert.equal(cursorHead.total, 3)
+    assert.ok(cursorHead.nextCursor)
+    await wf(host3, 'run', { script: `${META('delta-audit')}return 'ok'`, label: 'audit rescan', wait: true })
+    const cursorTail = await wf<RunPage>(host3, 'runs', { standalone: true, limit: 2, before: cursorHead.nextCursor })
+    assert.deepEqual([cursorTail.total, cursorTail.runs.map(r => r.name), cursorTail.nextCursor], [4, ['security audit', 'deploy canary'], undefined])
+    const byOlderMatch = await wf<RunPage>(host3, 'runs', { standalone: true, limit: 1, q: 'canary' })
+    assert.deepEqual([byOlderMatch.total, byOlderMatch.runs[0]?.name], [1, 'deploy canary'])
+    await assert.rejects(() => wf(host3, 'runs', { standalone: true, limit: 1, before: 'invalid' }), /游标/)
+    await assert.rejects(() => wf(host3, 'runs', { standalone: true, limit: 1, before: cursorHead.nextCursor, q: 'canary' }), /游标/)
+
   })
 })
 

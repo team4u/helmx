@@ -51,7 +51,7 @@ test('工作流节点卡 WorktreeInspectSlot 与 Replay Popover（正常提交�
     const runToggle = ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
     assert.deepEqual([ui.container.querySelectorAll('.chg-compact-slot-btn').length, runToggle.getAttribute('aria-expanded')], [0, 'false'])
     await actClick(runToggle)
-    assert.deepEqual([runToggle.getAttribute('aria-expanded'), ui.container.querySelectorAll('.chg-compact-slot-btn').length, h.log.actions.length], ['true', 1, 0])
+    assert.deepEqual([runToggle.getAttribute('aria-expanded'), ui.container.querySelectorAll('.chg-compact-slot-btn').length, h.log.actions.filter((a) => a.actionId !== 'task_page').length], ['true', 1, 0])
 
     await actClick(buttonByText(ui.container, 'View changes'))
     assert.deepEqual([h.log.workbenchTabs, h.log.workbenchParams, h.log.splitScreens], [['plugin:builtin:changes/changes'], [{ wt: 'local:/repo/.helmx-worktrees/app-ab12cd34' }], []])

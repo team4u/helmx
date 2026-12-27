@@ -15,6 +15,7 @@ import type {
   HelmxLocale, NodeInfo, PluginNotifyOptions, Profile,
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../src/contracts.js'
+import { indexWorkflowTasks, workflowTaskPage } from '../../src/workflow/run-pages.js'
 import { compileAndImportPluginClient, loadSharedPluginClientDeps, syncSharedPluginClientGlobals } from './plugin-client-runtime.js'
 
 ensureHappyDom()
@@ -353,11 +354,17 @@ export function createWorkflowHostHarness(init: {
     openAgentStandby: (profileId?: string, options?: SDKTypes.OpenAgentStandbyOptions) => { log.standbyOpens.push({ ...(profileId !== undefined ? { profileId } : {}), ...(options !== undefined ? { options } : {}) }); return true },
     invokePluginAction: async (pluginId: string, actionId: string, input: unknown) => {
       log.actions.push({ pluginId, actionId, input })
-      if (init.onAction !== undefined) {
-        const result = await init.onAction(pluginId, actionId, input)
-        return result !== undefined ? result : (actionId === 'preset_list' ? { presets: [] } : undefined)
+      const result = await init.onAction?.(pluginId, actionId, input)
+      if (result !== undefined) return result
+      if (actionId === 'task_page') {
+        const { conversationId = init.conversationId, before, focusRunId } = input as { conversationId?: number; before?: string; focusRunId?: string }
+        const runs = sessionRuns.get(conversationId) ?? []
+        return {
+          ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: conversationId, conversations: currentConversations, runs }), 20, before, focusRunId),
+          resumableCount: runs.filter(run => run.conversationId === conversationId && run.status === 'failed' && run.resumable && run.resumedByRunId === undefined).length,
+        }
       }
-      return actionId === 'preset_list' ? { presets: [] } : { ok: true }
+      return actionId === 'preset_list' ? { presets: [] } : init.onAction !== undefined ? undefined : { ok: true }
     },
     submitConversationInput: async () => undefined,
     openTarget: (target: string, options?: { split?: boolean }) => { (options?.split === true ? log.splitScreens : log.screens).push(target) },
@@ -435,13 +442,21 @@ export function createWorkflowHostHarness(init: {
     fn: (ui: ReturnType<typeof mountNode>) => Promise<T> | T,
   ): Promise<T> => {
     const ui = mountNode(node)
-    try { return await fn(ui) } finally { ui.unmount() }
+    try { await act(async () => {}); return await fn(ui) } finally { ui.unmount() }
   }
 
   return {
     log, port: basePort, ctx, mountNode, withMounted,
     renderSsr: (node: ReactTypes.ReactNode): string => renderToString(wrap(node)),
-    setRuns: (conversationId: number, runs: WorkflowRunSummary[]) => { sessionRuns.set(conversationId, runs); emitSet(listeners) },
+    setRuns: (conversationId: number, runs: WorkflowRunSummary[]) => {
+      sessionRuns.set(conversationId, runs)
+      const signalKey = 'builtin:workflow/runs-signal'
+      const signal = pluginDocValues.get(signalKey) as { rev?: number } | undefined
+      pluginDocValues.set(signalKey, { ...signal, rev: (signal?.rev ?? 0) + 1 })
+      emitSet(listeners)
+      const subscribers = pluginDocListeners.get(signalKey)
+      if (subscribers) emitSet(subscribers)
+    },
     setConversations: (conversations: ConversationSummary[]) => { currentConversations = conversations; emitSet(hostListeners) },
     setTimelineToolCalls: (next: SDKTypes.TimelineToolCallsInput) => { act(() => { timelineToolCallsStore.update(next) }) },
     setPluginDoc: (docKey: string, value: unknown) => {

@@ -4,6 +4,7 @@
  */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { WorkflowNonResumableCode } from '../../contracts-types.js'
+import type { ExecutionStatus } from '../execution-status.js'
 import type { DateRuleDraftIssue, WorkflowDateRulePreset } from './date-rule-model.js'
 
 const L = (en: string, zhCN: string): LocalizedText => ({ en, 'zh-CN': zhCN })
@@ -11,9 +12,7 @@ const loc = (l: HelmxLocale, en: string, zhCN: string): string => (l === 'zh-CN'
 const D = DEFAULT_HELMX_LOCALE
 
 export const SPIN_CLASS = 'spin-slow'
-export type ExecutionStatusKey = 'blocked' | 'working' | 'aborted' | 'error' | 'done' | 'pending'
-
-export const STATUS_COPY: Record<ExecutionStatusKey, LocalizedText> = {
+export const STATUS_COPY: Record<ExecutionStatus, LocalizedText> = {
   blocked: L('Awaiting approval', '等待审批'),
   working: L('Running', '运行中'),
   aborted: L('Aborted', '已中止'),
@@ -23,7 +22,7 @@ export const STATUS_COPY: Record<ExecutionStatusKey, LocalizedText> = {
 }
 
 const RUN_STATUS_TO_KEY = { running: 'working', completed: 'done', aborted: 'aborted', failed: 'error' } as const
-export const statusLabel = (status: ExecutionStatusKey, l: HelmxLocale = D): string => resolveLocalizedText(STATUS_COPY[status], l)
+export const statusLabel = (status: ExecutionStatus, l: HelmxLocale = D): string => resolveLocalizedText(STATUS_COPY[status], l)
 export const runStatusLabel = (status: keyof typeof RUN_STATUS_TO_KEY, l: HelmxLocale = D): string => statusLabel(RUN_STATUS_TO_KEY[status], l)
 
 export const COPY = {
@@ -105,6 +104,8 @@ export const COPY = {
   workbenchTitle: L('Workflows & Subagents', '工作流与子代理'),
   workbenchLibrary: L('Library', '工作流库'),
   workbenchNoConversation: L('Select a conversation to view tasks.', '请选择一个会话以查看任务。'),
+  loadMoreRuns: L('Load more', '加载更多'),
+  runPageChanged: L('The task list changed while loading. Try again.', '加载期间任务列表发生变化，请重试。'),
   workbenchNoRuns: L('No workflows or subagents in this conversation yet.', '当前会话暂无工作流或子代理任务。'),
   workbenchLoadError: L('Failed to sync task state.', '任务状态同步失败。'),
   workbenchResumeTitle: L('Resume all resumable failed runs in this conversation', '恢复当前会话下所有可续跑的失败任务'),
@@ -340,7 +341,7 @@ export const presetRunConfirmDesc = (name: string, wf: string, nodeId: string | 
 }
 export const libImportOverwriteDesc = (name: string, l: HelmxLocale = D) => loc(l, `Workflow "${name}" already exists. Overwrite its saved definition? Run history and preset bindings will be kept.`, `工作流「${name}」已存在。确认覆盖更新其源码定义吗？历史运行记录与预设绑定会保留。`)
 export const resumeInitiatedNotice = (id: string | undefined, l: HelmxLocale = D) => (id ? loc(l, `Resume initiated (${id})`, `已发起续跑任务 ${id}`) : loc(l, 'Resume initiated', '已发起续跑任务'))
-export const selfVsSubtreeAriaLabel = (self: ExecutionStatusKey, eff: ExecutionStatusKey, l: HelmxLocale = D) => loc(l, `Self: ${statusLabel(self, l)}; subtree aggregate: ${statusLabel(eff, l)}`, `自身：${statusLabel(self, l)}；子树聚合：${statusLabel(eff, l)}`)
+export const selfVsSubtreeAriaLabel = (self: ExecutionStatus, eff: ExecutionStatus, l: HelmxLocale = D) => loc(l, `Self: ${statusLabel(self, l)}; subtree aggregate: ${statusLabel(eff, l)}`, `自身：${statusLabel(self, l)}；子树聚合：${statusLabel(eff, l)}`)
 export const timingWallLine = (s: string, l: HelmxLocale = D) => loc(l, `Wall time: ${s}`, `总墙钟耗时：${s}`)
 export const timingNodeTotalLine = (s: string, l: HelmxLocale = D) => loc(l, `Cumulative node time: ${s}`, `节点累计耗时：${s}`)
 export const timingStartedLine = (s: string, l: HelmxLocale = D) => loc(l, `Started: ${s}`, `开始时间：${s}`)
@@ -396,3 +397,7 @@ export const buildWorkflowEditRequestLines = (name: string, description: string 
   l === 'zh-CN'
     ? [`请查看并更新已保存的工作流 "${name}"：`, ...(description !== undefined ? [`当前描述：${description}`] : []), '1. 先调用 builtin:workflow 的 get 动作读取当前源码；', '2. 根据我的需求修改并确保 export const meta 为纯字面量；', '3. 调用 builtin:workflow 的 save 动作写回。']
     : [`Inspect and update the saved workflow "${name}":`, ...(description !== undefined ? [`Current description: ${description}`] : []), '1. Read the current source using builtin:workflow action `get`;', '2. Apply my requested edits while keeping `export const meta` a pure literal;', '3. Save the updated script with builtin:workflow action `save`.']
+
+export const workflowLoadMoreLabel = (remaining: number, locale: HelmxLocale) => remaining > 0
+  ? loc(locale, `Load more (${remaining} remaining)`, `加载更多（还有 ${remaining} 条）`)
+  : resolveLocalizedText(COPY.loadMoreRuns, locale)

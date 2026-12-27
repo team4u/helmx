@@ -3135,9 +3135,11 @@
       "qualifiedId": "builtin:workflow:runs",
       "visibility": "public",
       "inputFields": [
+        "before",
         "conversationId",
         "limit",
         "offset",
+        "order",
         "presetId",
         "q",
         "savedName",
@@ -3200,6 +3202,15 @@
         "prompt",
         "restart",
         "runId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:task_page",
+      "visibility": "public",
+      "inputFields": [
+        "before",
+        "conversationId",
+        "focusRunId"
       ]
     },
     {

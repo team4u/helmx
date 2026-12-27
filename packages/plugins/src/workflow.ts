@@ -265,6 +265,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         badgesDoc,
         runsSignalDoc,
         listRuns: () => workflows.listRuns(),
+        taskNodes: (run) => workflows.taskNodes(run),
         listConversations: () => ctx.host.listConversations(),
       })
 

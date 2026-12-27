@@ -10,17 +10,21 @@ import {
   type PluginSessionDocHandle,
   type ScreenActivityItem,
 } from '@helmx/protocol'
+import { isResumableFailedRun } from './execution-status.js'
+import { indexWorkflowTasks, workflowTaskPage } from './run-pages.js'
 import { firstNonEmptyLine, resolveDisplayName } from './standalone-notify.js'
 import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../contracts.js'
 import {
   compactObj,
   formatResultPreview,
   compactRunPresentation,
+  slimNodeForHeader,
 } from './runs/run-repository.js'
 
 export const MAX_PROJECTED_RUNS_PER_CONVERSATION = 100
 export const MAX_RUNS_SHARD_BYTES = 1_536 * 1024
 export const MAX_RUN_BADGE_ENTRIES = 200
+const MAX_TASK_INDEXES = 8
 
 const RUNS_SIGNAL_THROTTLE_MS = 1_000
 const MAX_UNREAD_STANDALONE_RUNS = 50
@@ -52,6 +56,7 @@ export interface WorkflowLocalizedBadgesDocState {
 
 export interface RunsProjection {
   sync(): void
+  taskPage(conversationId: number, limit: number, before?: string, focusRunId?: string): ReturnType<typeof workflowTaskPage> & { resumableCount: number }
   upsertRun(run: WorkflowRunSummary): void
   beginStopping(): void
   isStopping(): boolean
@@ -139,8 +144,6 @@ function computeBadge(directRuns: WorkflowRunSummary[]): WorkflowLocalizedBadgeE
   }
 }
 
-type RunsSignalConversationSource = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'status' | 'pendingAskCount'>
-
 interface RunsSignalState {
   counts: { runningCount: number; standaloneRunningCount: number; standaloneBlockedCount: number }
   activityItems: ScreenActivityItem[]
@@ -176,7 +179,8 @@ export function createRunsProjection(deps: {
   badgesDoc: PluginDocHandle<WorkflowLocalizedBadgesDocState>
   runsSignalDoc?: PluginDocHandle<WorkflowRunsSignalDocState>
   listRuns: () => WorkflowRunSummary[]
-  listConversations: () => RunsSignalConversationSource[]
+  taskNodes: (run: WorkflowRunSummary) => WorkflowRunSummary['nodes']
+  listConversations: () => ConversationSummary[]
 }): RunsProjection {
   const { runsDoc, badgesDoc, runsSignalDoc } = deps
 
@@ -184,12 +188,15 @@ export function createRunsProjection(deps: {
   let hydrated = false
   const standaloneChildren = new Map<string, number[]>()
   const runsById = new Map<string, WorkflowRunSummary>()
+  const restoredTaskRuns = new WeakMap<WorkflowRunSummary, WorkflowRunSummary>()
+  const taskIndexes = new Map<number, { runs: WorkflowRunSummary[]; conversationKey: string; index: ReturnType<typeof indexWorkflowTasks> }>()
   const directRunsByConv = new Map<number, Set<string>>()
   const parentByConv = new Map<number, number | undefined>()
   const childrenByConv = new Map<number, Set<number>>()
   let indexedTree = false
 
   let signalRev = 0
+  let historyRev = 0
   let lastSignalCountsKey = ''
   let lastSignalAt = 0
   let signalTimer: ReturnType<typeof setTimeout> | undefined
@@ -221,7 +228,7 @@ export function createRunsProjection(deps: {
   }
 
   const signalKeyOf = (state: RunsSignalState): string =>
-    `${state.counts.runningCount}:${state.counts.standaloneRunningCount}:${state.counts.standaloneBlockedCount}:${JSON.stringify(state.activityItems)}`
+    `${historyRev}:${state.counts.runningCount}:${state.counts.standaloneRunningCount}:${state.counts.standaloneBlockedCount}:${JSON.stringify(state.activityItems)}`
 
   function currentRunsSignalState(): RunsSignalState {
     const buckets: Record<keyof typeof WORKFLOW_ACTIVITY_LABELS, WorkflowRunSummary[]> = {
@@ -328,7 +335,14 @@ export function createRunsProjection(deps: {
     const prev = runsById.get(run.id)
     const prevConvId = prev !== undefined && prev.conversationId !== run.conversationId ? prev.conversationId : undefined
     if (prevConvId !== undefined) removeDirectRun(prevConvId, run.id)
-    runsById.set(run.id, slimProjectedRun(run))
+    const projected = slimProjectedRun(run)
+    runsById.set(run.id, projected)
+    const prefix = projected.nodes?.length ?? 0
+    if (run.nodes !== undefined && run.nodes.length > prefix) {
+      restoredTaskRuns.set(projected, { ...projected, nodes: [
+        ...(projected.nodes ?? []), ...run.nodes.slice(prefix).map(node => slimNodeForHeader(node)),
+      ] })
+    }
     if (run.status === 'running' && run.conversationId === undefined) standaloneChildren.set(run.id, standaloneRunConversationIds(run))
     else standaloneChildren.delete(run.id)
     if (run.conversationId !== undefined) {
@@ -369,19 +383,17 @@ export function createRunsProjection(deps: {
     return Array.from(directRunsByConv.get(id) ?? [], key => runsById.get(key)!)
   }
 
-  function collectSubtreeRuns(rootConvId: number): WorkflowRunSummary[] {
-    const collected: WorkflowRunSummary[] = []
+  function collectSubtree(rootConvId: number): Set<number> {
     // Set iteration visits newly added children in breadth-first order and terminates on cycles.
     const subtree = new Set([rootConvId])
     for (const id of subtree) {
-      for (const run of directRuns(id)) collected.push(run)
       for (const child of childrenByConv.get(id) ?? []) subtree.add(child)
     }
-    return collected.sort((a, b) => b.createdAt - a.createdAt)
+    return subtree
   }
 
   function writeRunsShard(convId: number): void {
-    const slimmed = selectProjectedRuns(collectSubtreeRuns(convId))
+    const slimmed = selectProjectedRuns([...collectSubtree(convId)].flatMap(directRuns).sort(compareRunsDesc))
     const { runs: projectedRuns, json } = enforceRunsShardByteBudget(slimmed)
     const digest = `${json.length}:${createHash('sha256').update(json, 'utf8').digest('hex')}`
     if (writtenRunsDigestByConv.get(convId) === digest) return
@@ -417,11 +429,12 @@ export function createRunsProjection(deps: {
 
   function deleteShard(id: number): void {
     writtenRunsDigestByConv.delete(id)
+    taskIndexes.delete(id)
     try { runsDoc.delete?.(id) } catch { /* already evicted */ }
   }
 
   // Shards include descendants. Badges count only direct runs on the affected conversations.
-  function project(changed?: number[], conversations?: RunsSignalConversationSource[]): void {
+  function project(changed?: number[], conversations?: ConversationSummary[]): void {
     if (!changed) refreshConversationTree(conversations)
     const targets = new Set<number>()
     for (const id of changed ?? directRunsByConv.keys()) {
@@ -441,11 +454,36 @@ export function createRunsProjection(deps: {
     updateBadges(changed ?? new Set([...directRunsByConv.keys(), ...badges.keys()]))
   }
 
+  function completeTaskRun(run: WorkflowRunSummary): WorkflowRunSummary {
+    const cached = restoredTaskRuns.get(run)
+    if (cached !== undefined) return cached
+    const nodes = deps.taskNodes(run)
+    const complete = nodes === run.nodes ? run : { ...run, nodes: nodes?.map(node => slimNodeForHeader(node)) }
+    restoredTaskRuns.set(run, complete)
+    return complete
+  }
+
   return {
+    taskPage(conversationId, limit, before, focusRunId) {
+      const subtree = collectSubtree(conversationId)
+      const runs = [...subtree].flatMap(directRuns)
+      const conversations = deps.listConversations().filter(conversation => subtree.has(conversation.id))
+      const conversationKey = JSON.stringify(conversations.map(c => [c.id, c.parentConversationId, c.parentToolCallId, c.createdAt, c.status, c.pendingAskCount > 0]))
+      const cached = taskIndexes.get(conversationId)
+      const index = cached?.conversationKey === conversationKey && runs.length === cached.runs.length && runs.every((run, i) => run === cached.runs[i])
+        ? cached.index : indexWorkflowTasks({ rootConversationId: conversationId, conversations, runs: runs.map(completeTaskRun) })
+      taskIndexes.delete(conversationId)
+      taskIndexes.set(conversationId, { runs, conversationKey, index })
+      if (taskIndexes.size > MAX_TASK_INDEXES) taskIndexes.delete(taskIndexes.keys().next().value!)
+      const page = workflowTaskPage(index, limit, before, focusRunId)
+      const resumableCount = directRuns(conversationId).filter(isResumableFailedRun).length
+      return { ...page, resumableCount }
+    },
     sync() {
       if (stopping) return
       hydrateFromListRuns()
       project()
+      historyRev++
       publishRunsSignal(true)
     },
     upsertRun(run) {
@@ -461,6 +499,7 @@ export function createRunsProjection(deps: {
         const changed = [run.conversationId, prevConvId].filter((id): id is number => id !== undefined)
         if (changed.length) project(changed)
       }
+      if (!prev || run.status !== 'running' || prev.status !== run.status || prevConvId !== undefined) historyRev++
       publishRunsSignal(initial || !prev || prev.status !== run.status || prev.carrierConversationId !== run.carrierConversationId || prevConvId !== undefined || unreadChanged)
     },
     beginStopping() {
@@ -489,6 +528,8 @@ export function createRunsProjection(deps: {
           parentByConv.has(c.id) && parentByConv.get(c.id) === c.parentConversationId)) return
         if (!hydrated) hydrateFromListRuns()
         project(undefined, conversations)
+        historyRev++
+        refreshRunsSignal()
       } catch (error) {
         process.stderr.write(`builtin:workflow: 会话树变化后的 runs 投影失败: ${error instanceof Error ? error.message : String(error)}\n`)
       }
@@ -506,6 +547,7 @@ export function createRunsProjection(deps: {
           deleteShard(deletedConversationId)
         }
         project()
+        historyRev++
         publishRunsSignal(true)
       } catch (error) {
         process.stderr.write(`builtin:workflow: 会话删除后的 runs 投影失败: ${error instanceof Error ? error.message : String(error)}\n`)

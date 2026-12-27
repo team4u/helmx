@@ -4,7 +4,7 @@
  * the original run's claimed conversations via `foldResumeAttempt`.
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts-types.js'
 import {
   NODE_TO_TOOL_STATUS,
   aggregateStatuses,
@@ -49,8 +49,12 @@ function sumAggregates(children: ReadonlyArray<ExecutionNode>, self?: { status: 
   return { status: aggregateStatuses(statuses), total, done, running, blocked, error, aborted }
 }
 
-const finalizeNode = (node: Omit<ExecutionNode, 'aggregated'>): ExecutionNode => ({
+const finalizeNode = (node: Omit<ExecutionNode, 'aggregated' | 'settledAt'>): ExecutionNode => ({
   ...node,
+  settledAt: node.children.reduce(
+    (latest, child) => Math.max(latest, child.settledAt),
+    firstPositiveTimestamp(node.runNode?.settledAt, node.run?.settledAt, node.run?.updatedAt, node.updatedAt) ?? 0,
+  ),
   aggregated: sumAggregates(node.children, { status: node.status, counts: !(node.children.length > 0 && node.kind === 'workflow') }),
 })
 export const aggregateExecutionNodes = (nodes: ReadonlyArray<ExecutionNode>): ExecutionAggregate => sumAggregates(nodes)
@@ -161,11 +165,15 @@ export function buildExecutionTree({ rootConversationId, conversations, runs = [
 
 const creationAnchorOf = (n: ExecutionNode): number => firstPositiveTimestamp(n.summary?.createdAt, n.run?.createdAt, n.runNode?.startedAt) ?? 0
 
+export function compareSettledTasks(a: Pick<ExecutionNode, 'settledAt' | 'key'>, b: Pick<ExecutionNode, 'settledAt' | 'key'>): number {
+  return b.settledAt - a.settledAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+}
+
 function compareExecutionNodes(a: ExecutionNode, b: ExecutionNode): number {
   const bucketDiff = executionListSortBucket(a.aggregated.status) - executionListSortBucket(b.aggregated.status)
   if (bucketDiff !== 0) return bucketDiff
-  if (!isActiveExecutionStatus(a.aggregated.status) && a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
-  const anchorDiff = creationAnchorOf(a) - creationAnchorOf(b)
+  if (!isActiveExecutionStatus(a.aggregated.status)) return compareSettledTasks(a, b)
+  const anchorDiff = creationAnchorOf(b) - creationAnchorOf(a)
   if (anchorDiff !== 0) return anchorDiff
   if (a.conversationId !== undefined && b.conversationId !== undefined) { if (a.conversationId !== b.conversationId) return a.conversationId - b.conversationId }
   else if (a.conversationId !== undefined) return -1
@@ -182,7 +190,7 @@ function conversationNode(
   return finalizeNode({
     key: `conv:${m.convId}`, kind: 'agent', conversationId: m.convId, run: m.run, status: m.status,
     ...(m.summary ? { summary: m.summary } : {}), ...(m.runNode ? { runNode: m.runNode } : {}), ...(m.label !== undefined ? { label: m.label } : {}),
-    updatedAt: Math.max(m.summary?.updatedAt ?? 0, m.run.updatedAt),
+    updatedAt: m.run.updatedAt,
     children: childrenOf(idx, m.convId, new Set(ancestry).add(m.convId)),
   })
 }

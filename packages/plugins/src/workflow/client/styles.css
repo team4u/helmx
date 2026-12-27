@@ -35,6 +35,11 @@
   color: var(--fg-muted);
 }
 
+.wf-workbench-more {
+  align-self: center;
+  overflow-anchor: none;
+}
+
 .wf-workbench-focused {
   box-shadow: 0 0 0 1px var(--border-focus);
   border-radius: var(--radius-sm);

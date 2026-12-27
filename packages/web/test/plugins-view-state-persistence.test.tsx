@@ -381,7 +381,7 @@ describe('plugins-view-state-persistence', () => {
     const withLibrary = <T,>(opts: { isSplit: boolean; session?: UiStateStorageLike }, fn: (ctx: { host: HTMLElement; store: UiStateStoreType; harness: ReturnType<typeof createHostPortAndCtx> }) => T | Promise<T>) =>
       withPluginUiState({
         pluginId: 'builtin:workflow', localStorage, sessionStorage: opts.session ?? sessionStorage, docs: { 'runs-signal': { rev: 1, runningCount: 0 } },
-        onAction: (_p, a) => (a === 'list' ? { workflows: [] } : a === 'runs' ? { runs: [] } : {}),
+        onAction: (_p, a) => (a === 'list' ? { workflows: [] } : a === 'runs' ? { runs: [], total: 0, resumableStandaloneCount: 0, runningCount: 0, version: 'current' } : {}),
         element: e(loaded.WorkflowLibraryScreen, { pluginId: 'builtin:workflow', screenId: 'library', isSplit: opts.isSplit, params: { tab: 'runs' }, setParams: () => {}, inlineDialog: true }),
       }, fn)
 
@@ -417,7 +417,12 @@ describe('plugins-view-state-persistence', () => {
     const withWb = <T,>(session: UiStateStorageLike, fn: (ctx: { host: HTMLElement; store: UiStateStoreType }) => T | Promise<T>) =>
       withPluginUiState({
         pluginId: 'builtin:workflow', localStorage: createMemoryStorage(), sessionStorage: session, conversations: [conv80],
-        sessionDocs: { 'builtin:workflow/runs/80': { hasValue: true, deleted: false, connected: true, value: { runs: runs80 } } },
+        onAction: (_plugin, action) => action === 'task_page' ? {
+          runs: runs80, version: 'current', total: runs80.length, resumableCount: 0,
+          tasks: runs80.map(run => ({ key: `run:${run.id}`, runId: run.id, kind: 'workflow', status: 'done', settledAt: run.settledAt,
+            updatedAt: run.updatedAt, children: [], aggregated: { status: 'done', total: 1, done: 1, running: 0, blocked: 0, error: 0, aborted: 0 },
+          })),
+        } : undefined,
         element: e(loaded.WorkflowWorkbenchPanel, { conversation: conv80 }),
       }, fn)
 

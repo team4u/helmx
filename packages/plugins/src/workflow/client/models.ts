@@ -12,14 +12,14 @@ import {
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, STATUS_COPY, fallbackConversationTitle, traceResumeFallbackLabel } from './copy.js'
-import { type ExecutionStatus, type ExecutionNodeKind, type ExecutionNode, isActiveExecutionStatus, firstPositiveTimestamp } from './execution-status.js'
-import { aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, type BuildExecutionTreeInput } from './execution-tree.js'
+import { type ExecutionStatus, type ExecutionNodeKind, type ExecutionNode, isActiveExecutionStatus, firstPositiveTimestamp } from '../execution-status.js'
+import { aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, type BuildExecutionTreeInput } from '../execution-tree.js'
 import {
   asPlainRecord, extractCleanPreviewLine, firstLineOf, formatShortModelName, inputString, inspectString,
   isPlaceholderNodeLabel, isPlaceholderRunName, isPlaceholderSubagentTitle, parseSubagentExecutionInfo, summarizeJsonPreview,
 } from './parsers.js'
 
-export * from './execution-status.js'
+export * from '../execution-status.js'
 export { aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, type BuildExecutionTreeInput }
 
 export interface ResolvedTitle { text: string; isFallback: boolean }
@@ -212,9 +212,6 @@ const isResumableStopped = (r: WorkflowRunSummary): boolean => r.resumedByRunId 
 export const canResumeWorkflowRun = (r: WorkflowRunSummary): boolean => r.kind !== 'subagent' && isResumableStopped(r)
 export const canResumeSubagentRun = (r: WorkflowRunSummary | undefined): boolean => r !== undefined && r.kind === 'subagent' && isResumableStopped(r)
 export const canReplayWorkflowRun = (r: WorkflowRunSummary): boolean => r.kind !== 'subagent' && r.status === 'completed'
-export const listResumableFailedRuns = (runs: ReadonlyArray<WorkflowRunSummary>, convId: number): WorkflowRunSummary[] =>
-  runs.filter((r) => r.conversationId === convId && r.status === 'failed' && r.resumable === true && r.resumedByRunId === undefined)
-
 export function collectPendingAskConversations(run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>, byId: ReadonlyMap<number, ConversationSummary>, descendants?: ReadonlyArray<ExecutionNode>): ConversationSummary[] {
   const ids = new Set<number>()
   if (run.carrierConversationId !== undefined) ids.add(run.carrierConversationId)

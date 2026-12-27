@@ -31,6 +31,7 @@ import {
   formatResultPreview,
   MAX_HEADER_NODES,
   MAX_HEADER_PROGRESS,
+  RunRepository,
   slimNodeForHeader,
   WorkflowService,
   type RunHeader,
@@ -305,7 +306,7 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
   const service = new WorkflowService({ dataDir, kv: records, autoRecoverOnRestart: false, host })
   const projection = createRunsProjection({
     runsDoc: handles.runsDoc, badgesDoc: handles.badgesDoc,
-    listRuns: () => service.listRuns(), listConversations: () => [makeConv(1)],
+    listRuns: () => service.listRuns(), taskNodes: run => service.taskNodes(run), listConversations: () => [makeConv(1)],
   })
   t.onTestFinished(() => service.close())
   const cases: Array<{ id: string; target: AgentExecutionInfo; nodeId: string; write: 'handle' | 'header' | 'detail' | 'restart' }> = [
@@ -428,6 +429,7 @@ test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、
   const p1 = createRunsProjection({
     runsDoc: h1.runsDoc, badgesDoc: h1.badgesDoc,
     listRuns: () => { listRunsCalls += 1; return initialRuns },
+    taskNodes: (run) => run.nodes,
     listConversations: () => [makeConv(1)],
   })
   p1.sync()
@@ -437,6 +439,12 @@ test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、
   for (const [id, present] of [['wf_old_running_1', true], ['wf_old_running_2', true], ['wf_done_1', false], ['wf_done_10', false], ['wf_done_11', true]] as const) {
     assert.equal(h1.getShard()!.runs.some((r) => r.id === id), present)
   }
+  const firstPage = p1.taskPage(1, 20, undefined, 'wf_done_1')
+  assert.deepEqual([firstPage.total, firstPage.tasks.length, firstPage.focusedTask?.runId, firstPage.resumableCount], [110, 22, 'wf_done_1', 1])
+  assert.ok(firstPage.nextCursor)
+  const pageTwo = p1.taskPage(1, 20, firstPage.nextCursor)
+  assert.deepEqual(pageTwo.tasks.map(task => task.runId), Array.from({ length: 20 }, (_, i) => `wf_done_${88 - i}`))
+  assert.equal(listRunsCalls, 1)
   assert.equal(h1.getBadges().byConversation['1']?.count, 110)
   assert.deepEqual(h1.getBadges().byConversation['1']?.footerText, { en: '2 running · 1 failed', 'zh-CN': '2 运行中 · 1 失败' })
 
@@ -457,6 +465,7 @@ test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、
         id: `wf_done_${idx + 2}`, name: `d-${idx + 2}`, conversationId: idx + 2, status: 'completed' as const, createdAt: idx + 2, updatedAt: idx + 2,
       })),
     ],
+    taskNodes: (run) => run.nodes,
     listConversations: () => Array.from({ length: total }, (_, idx) => makeConv(idx + 1)),
   }).sync()
   assert.equal(Object.keys(h2.getBadges().byConversation).length, MAX_RUN_BADGE_ENTRIES)
@@ -483,7 +492,7 @@ test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机且
         },
         update: () => {}, flush: async () => {},
       },
-      listRuns: () => [runningRun], listConversations: () => [makeConv(1)],
+      listRuns: () => [runningRun], taskNodes: (run) => run.nodes, listConversations: () => [makeConv(1)],
     })
     projection.sync()
     assert.equal(signalWrites, 1)
@@ -572,6 +581,36 @@ function legacyShardBudget(runs: WorkflowRunSummary[], maxBytes: number): { runs
   return { runs: compact, json }
 }
 
+test('重启后仍能从压缩历史恢复超过节点摘要上限的子代理分支', async (t) => {
+  const kv = createMemoryKvStore<RunHeader>(), dataDir = fixture.dataDir
+  const repo = new RunRepository({ dataDir, kv, redact: (value) => value })
+  const { kind: _kind, nodes: prefix, ...summary } = makeFatRun(700, 'completed', MAX_HEADER_NODES + 1, 1)
+  const nodes = [...prefix!, { id: 'retained-child', kind: 'agent', conversationId: 21, status: 'done' as const }]
+  const header: RunHeader = {
+    ...summary, phase: 'settled', kind: 'workflow', settledNodeCount: nodes.length, nodes,
+    journalPath: join(dataDir, 'runs', 'known.journal'),
+  }
+  await repo.checkpointRun(header, { id: header.id, nodes })
+  await repo.flush()
+  const service = openTestService(t, { dataDir, kv })
+  const compact = service.listRuns()[0]!
+  assert.ok((compact.nodes?.length ?? 0) < nodes.length)
+  assert.ok(compact.nodes?.every(node => node.conversationId !== 21))
+  const h = makeProjectionHandles()
+  const projection = createRunsProjection({
+    runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
+    listRuns: () => [...service.listRuns(), { id: 'wf_nested', name: 'Nested', kind: 'subagent', conversationId: 21, status: 'running', createdAt: 1, updatedAt: 2,
+      nodes: [{ id: 'nested-task', conversationId: 22, kind: 'agent', status: 'running' }],
+    }],
+    taskNodes: (run) => service.taskNodes(run),
+    listConversations: () => [makeConv(1), makeConv(21, 1), { ...makeConv(22, 21), status: 'blocked', pendingAskCount: 1 }],
+  })
+  projection.sync()
+  const task = projection.taskPage(1, 20).tasks[0]!
+  assert.equal(task.aggregated.status, 'blocked')
+  assert.equal(task.children.find(child => child.conversationId === 21)?.children[0]?.conversationId, 22)
+})
+
 test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL timelineCap/actionCap 上限', async () => {
   const giant = makeFatRun(0, 'running', MAX_HEADER_NODES + 80, MAX_HEADER_PROGRESS + 60)
   const slimmed = slimProjectedRun({ ...giant, args: { heavy: giant.result }, liveOutput: 'x'.repeat(100000), argsRedacted: true })
@@ -584,6 +623,7 @@ test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL
   createRunsProjection({
     runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
     listRuns: () => Array.from({ length: 100 }, (_, i) => ({ ...giant, id: `wf_huge_${i}`, createdAt: 100 + i, updatedAt: 200 + i })),
+    taskNodes: (run) => run.nodes,
     listConversations: () => [makeConv(1)],
   }).sync()
   assert.ok(Buffer.byteLength(JSON.stringify(h.getShard()), 'utf8') <= MAX_RUNS_SHARD_BYTES)

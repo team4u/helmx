@@ -27,10 +27,11 @@ import {
   resolveLaunchPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
   useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunsQuery, useWorkflowRunsSignal,
 } from './hooks.js'
+import { useWorkflowHistoryQuery } from './pagination.js'
 import { executionLightStatus, extractSchemaFormFields, statusFromRun } from './models.js'
 import {
   asPlainRecord, buildWorkflowEditRequest, canQuickRunWorkflow, filterSavedWorkflows,
-  filterWorkflowPresets, filterWorkflowRuns, firstLineOf, parseWorkflowDetail, parseWorkflowRunResult,
+  filterWorkflowPresets, firstLineOf, parseWorkflowDetail, parseWorkflowRunResult,
   parseWorkflowSaveResult, type SavedWorkflowDetailView, type SavedWorkflowView,
 } from './parsers.js'
 
@@ -291,10 +292,11 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   }, [selectedName, importedWorkflow])
   const selectedItem = selectedName !== undefined ? items?.find((i) => i.name === selectedName) : undefined
 
-  const runsQuery = useWorkflowRunsQuery({
+  const runsQuery = useWorkflowHistoryQuery({
+    q: queryDraft,
     ...(runsModeFilter === 'standalone' ? { standalone: true } : runsModeFilter === 'conversation' ? { standalone: false } : {}),
     ...(runsStatusFilter !== 'all' ? { status: runsStatusFilter } : {}),
-    limit: 100, enabled: activeTab === 'runs', refreshKey: signal?.rev ?? 0,
+    enabled: activeTab === 'runs',
   })
   const batchResume = useResumeFailedRuns(), importCtl = useWorkflowAction(() => COPY.libImportScript, false), quickRunCtl = useWorkflowAction(() => COPY.run)
 
@@ -343,8 +345,9 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const filteredPresets = useMemo(() => (presetsQuery.presets ? filterWorkflowPresets(presetsQuery.presets, queryDraft) : undefined), [presetsQuery.presets, queryDraft])
   const filteredDefs = useMemo(() => (items ? filterSavedWorkflows(items, queryDraft) : undefined), [items, queryDraft])
-  const filteredRuns = useMemo(() => (runsQuery.runs ? filterWorkflowRuns(runsQuery.runs, queryDraft) : undefined), [runsQuery.runs, queryDraft])
-  const resumableStandaloneCount = useMemo(() => (runsQuery.runs ?? []).filter((r) => r.conversationId === undefined && r.status === 'failed' && r.resumable === true && r.resumedByRunId === undefined).length, [runsQuery.runs])
+  const runTotal = runsQuery.pages?.[0]?.total
+  const runningCount = activeTab === 'runs' ? runsQuery.pages?.[0]?.runningCount ?? 0 : signal?.runningCount ?? 0
+  const resumableStandaloneCount = runsQuery.pages?.[0]?.resumableStandaloneCount ?? 0
 
   const clearOthers = (keep: 'wf' | 'run' | 'preset', resetTab = false): Record<string, undefined> | undefined => {
     const extra: Record<string, undefined> = {}
@@ -393,7 +396,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   ], [locale])
   const hasSavedDefs = (items?.length ?? 0) > 0
   const activeCountText = activeTab === 'runs'
-    ? libRunsSubtitle(runsQuery.runs?.length ?? 0, signal?.runningCount ?? (runsQuery.runs ?? []).filter((r) => r.status === 'running').length, locale)
+    ? libRunsSubtitle(runTotal ?? 0, runningCount, locale)
     : libSubtitle(items?.length ?? 0, locale)
 
   return (
@@ -428,7 +431,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
               { value: 'definitions', label: t(COPY.libTabDefinitions), ...(items !== undefined ? { badge: <TabCount>{items.length}</TabCount> } : {}) },
               {
                 value: 'runs', label: t(COPY.libTabRuns),
-                ...((signal?.runningCount ?? 0) > 0 ? { badge: <TabCount>{signal!.runningCount}</TabCount> } : runsQuery.runs !== undefined ? { badge: <TabCount>{runsQuery.runs.length}</TabCount> } : {}),
+                ...(runningCount > 0 ? { badge: <TabCount>{runningCount}</TabCount> } : runTotal !== undefined ? { badge: <TabCount>{runTotal}</TabCount> } : {}),
               },
             ]}
           />
@@ -532,11 +535,12 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             ) : undefined}
           />
           <WorkflowRunListSection
-            runs={filteredRuns} rawRunsCount={runsQuery.runs?.length} loading={runsQuery.loading} error={runsQuery.error}
+            runs={runsQuery.runs} loading={runsQuery.loading} error={runsQuery.error}
             onRetry={() => void runsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)}
             emptyState={<EmptyState icon={<HelmxIcon name="workflow" size={20} />} title={t(COPY.libRunsEmptyTitle)} hint={t(COPY.libRunsEmptyHint)} />}
             noMatchState={queryDraft.trim() ? <EmptyState compact title={libRunsNoMatch(queryDraft.trim(), locale)} /> : undefined}
             selectedRunId={selectedRunId} onSelectRun={openRun}
+            page={runsQuery}
           />
         </>
       )}

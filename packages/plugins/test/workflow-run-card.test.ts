@@ -55,11 +55,6 @@ test('纯逻辑：Phase 分组 / 日志 / 统计 / 模型聚合 / 恢复与重�
   ] as const) assert.equal(m.canResumeSubagentRun(r), exp)
   assert.deepEqual([m.canReplayWorkflowRun(run({ status: 'completed', kind: 'workflow' })), m.canReplayWorkflowRun(run({ status: 'completed', kind: 'subagent' })), m.canReplayWorkflowRun(run({ status: 'failed' }))], [true, false, false])
 
-  assert.deepEqual(m.listResumableFailedRuns([
-    run({ id: 'wf_1', conversationId: 1, status: 'failed', resumable: true }), run({ id: 'wf_2', conversationId: 1, kind: 'subagent', status: 'failed', resumable: true }),
-    run({ id: 'wf_no', conversationId: 1, status: 'failed', resumable: false }), run({ id: 'wf_taken', conversationId: 1, status: 'failed', resumable: true, resumedByRunId: 'wf_next' }),
-    run({ id: 'wf_other', conversationId: 2, status: 'failed', resumable: true }), run({ id: 'wf_aborted', conversationId: 1, status: 'aborted', resumable: true }),
-  ], 1).map((r) => r.id), ['wf_1', 'wf_2'])
   const skipped = [{ runId: 'wf_3', reason: 'workflow_action_uncertain', kind: 'not_resumable' }, { runId: 'wf_4', reason: 'node offline', kind: 'failed' }]
   assert.deepEqual(m.parseResumeFailedResult({ resumed: [{ id: 'wf_1' }, { id: 'wf_2' }], skipped }), { resumedCount: 2, skipped })
   assert.deepEqual(m.parseResumeFailedResult({ resumed: [], skipped: [] }), { resumedCount: 0, skipped: [] })
@@ -352,6 +347,14 @@ test('WorkflowWorkbenchPanel：置顶排序、默认收起、展开态跨刷新�
     ui.rerender(e(WorkflowWorkbenchPanel, { conversation: { ...rootConv, updatedAt: 999 }, params: focusParams }))
     await flushAct()
     assert.equal(ui.container.querySelector('[data-run-id="wf_old_failed"] .helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'false')
+    await act(async () => h.setRuns(1, [
+      { ...rOldFailed, resumedByRunId: 'wf_resumed' },
+      { ...rOldFailed, id: 'wf_resumed', status: 'running', replayedFrom: rOldFailed.id },
+      rWorking, rNewDone,
+    ]))
+    const resumed = ui.container.querySelector('[data-run-id="wf_resumed"]')
+    assert.ok(resumed?.classList.contains('wf-workbench-focused'))
+    assert.equal(resumed?.querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'true')
   })
 
   const [convOld, convNew] = [makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '先启动子代理', createdAt: 100, updatedAt: 100 }), makeConvSummary(12, { parentConversationId: 1, status: 'working', title: '后启动子代理', createdAt: 300, updatedAt: 300 })]
@@ -359,10 +362,10 @@ test('WorkflowWorkbenchPanel：置顶排序、默认收起、展开态跨刷新�
   const hOrder = createWorkflowHostHarness({ conversationId: 1, conversations: [rootConv, convNew, convOld], runsByConversation: { 1: [rNew, rOld] }, locale: 'en' })
   await hOrder.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async (ui) => {
     const order = () => [...ui.container.querySelectorAll('.wf-workbench-item')].map((el) => el.getAttribute('data-run-id'))
-    assert.deepEqual(order(), ['wf_sub_old', 'wf_sub_new'])
+    assert.deepEqual(order(), ['wf_sub_new', 'wf_sub_old'])
     await act(async () => { hOrder.setRuns(1, [rOld, { ...rNew, updatedAt: 99_000 }]) })
     assert.ok(ui.container.textContent!.includes('后启动子代理'))
-    assert.deepEqual(order(), ['wf_sub_old', 'wf_sub_new'])
+    assert.deepEqual(order(), ['wf_sub_new', 'wf_sub_old'])
     await act(async () => {
       hOrder.setConversations([rootConv, convNew, { ...convOld, status: 'done' }])
       hOrder.setRuns(1, [{ ...rOld, status: 'completed', updatedAt: 99_000, nodes: [node({ id: 's1', conversationId: 11 })] }, rNew])
