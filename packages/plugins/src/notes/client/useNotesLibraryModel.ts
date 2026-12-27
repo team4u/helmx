@@ -191,11 +191,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
 
   useEffect(() => { void store.fetchVaults() }, [store, sourcesKey])
   useEffect(() => { void store.fetchIndex({ vaultId: activeVaultId }) }, [store, activeVaultId])
+  // Stale snapshots may still render, but only a current response can prune navigation or persisted state.
+  const currentCatalog = cachedVaults.loaded && !cachedVaults.stale && cachedVaults.sourcesKey === sourcesKey && cachedVaults.metaRev === metaRev
   useEffect(() => {
-    if (!cachedVaults.loaded || activeVaultId === NOTES_DEFAULT_VAULT_ID || vaults.some((v) => v.id === activeVaultId)) return
+    if (!currentCatalog || activeVaultId === NOTES_DEFAULT_VAULT_ID || vaults.some((v) => v.id === activeVaultId)) return
     clearPersistedVaultId()
     updateParams({ vault: undefined, folder: undefined, path: undefined })
-  }, [vaults, cachedVaults.loaded, activeVaultId, clearPersistedVaultId, updateParams])
+  }, [vaults, currentCatalog, activeVaultId, clearPersistedVaultId, updateParams])
   const prevNodeOnlineRef = useRef<boolean | undefined>(undefined)
   useEffect(() => {
     if (activeVaultNodeId === 'local') { prevNodeOnlineRef.current = true; return }
@@ -217,11 +219,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
   useEffect(() => { if (folder) store.expandDirAndAncestors(folder) }, [store, folder])
   const allFolders = useMemo(() => collectAllDirPaths(index?.tree ?? []), [index])
   useEffect(() => {
-    if (!index) return
+    if (!index || cachedEntry?.stale || cachedEntry?.metaRev !== metaRev) return
     const valid = new Set(allFolders)
     const next = persistedExpandedDirs.filter((d) => valid.has(d))
     if (next.length !== persistedExpandedDirs.length) writeExpandedDirs(next)
-  }, [index, allFolders, persistedExpandedDirs, writeExpandedDirs])
+  }, [index, cachedEntry, metaRev, allFolders, persistedExpandedDirs, writeExpandedDirs])
 
   const createParam = params['create']
   useEffect(() => {
