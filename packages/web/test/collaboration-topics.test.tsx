@@ -14,7 +14,8 @@ import { deferred, makeAsk, makeConversation, makeConversationDetail } from './h
 
 ensureHappyDom()
 type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
-let View: ComponentType<ConversationThreadsSlotProps>
+type AskRows = { representedAsks?: ReadonlyMap<string, number> }
+let View: ComponentType<ConversationThreadsSlotProps & AskRows>
 beforeAll(async () => { View = (await loadCollaborationClient('topics.tsx')).TopicView as typeof View })
 beforeEach(() => resetHappyDom())
 const root = makeConversation(1, { title: 'First question' })
@@ -140,6 +141,29 @@ test('header anchors and inline cards share reads, partition by call or entry an
     assert.equal(h.logs.actions.length, 3)
   })
   assert.equal(released, 1)
+})
+
+test('timeline discussions put the signal after navigation and expose status in its accessible name', async () => {
+  const h = fixture([topic])
+  await h.withMount(<View {...props} mode="inline" />, async ({ container }) => {
+    const card = container.querySelector('article')!
+    const check = (tone: string, label: RegExp) => {
+      assert.equal(card.querySelectorAll('.helmx-status-light').length, 1)
+      assert.ok(card.querySelector(`.helmx-action-card-actions + .helmx-status-light[data-tone="${tone}"]`))
+      assert.match(card.querySelector('.collab-action')!.getAttribute('aria-label')!, label)
+      assert.doesNotMatch(card.textContent!, /进行中|本轮完成|未读完成|出错|空闲/)
+    }
+    check('working', /进行中.*讨论详情.*Tablet/)
+    assert.match(card.textContent!, /Testing on iPad/)
+    await h.updateConversation(makeConversation(2, { title: 'Tablet', status: 'done', unread: true }))
+    check('done', /未读完成.*讨论详情/)
+    await h.updateConversation(makeConversation(2, { title: 'Tablet', status: 'error', lastError: 'No build slot' }))
+    check('failed', /出错.*查看原因/)
+    assert.match(card.textContent!, /No build slot/)
+    await h.updateConversation(makeConversation(2, { title: 'Tablet', status: 'idle' }))
+    assert.ok(!card.querySelector('.helmx-status-light'))
+    assert.doesNotMatch(card.textContent!, /空闲/)
+  })
 })
 
 test('changes follows direct edges only, shows delivery separately from status and opens files on demand', async () => {
@@ -357,10 +381,10 @@ test('changing unrelated directory entries preserves the open editor, while logo
 
 const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false }
 const question: ConversationAttention = { ...quiet, hasWaiting: true, targets: [{ reason: 'question', since: 110, conversationId: 22, askId: 'ask' }] }
-function Related({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?: () => void }) {
+function Related({ mobile = false, onNavigate, representedAsks }: AskRows & { mobile?: boolean; onNavigate?: () => void }) {
   const { relations, outlets, registerChanges, attach } = useRelationOutlets()
   return <>
-    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} registerChanges={registerChanges} outlets={outlets} />
+    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} />
     <ChangesList items={[]} relations={relations} actions={{ attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
   </>
 }
@@ -385,6 +409,7 @@ const openFiles = async (row: Element, label = '产物') => {
   await actClick(row.querySelector('button'))
   await actClick(buttonByText(dialog(), label))
 }
+const stateOf = (row: Element) => row.querySelector('button')!.getAttribute('aria-description')!
 const tone = (row: Element) => row.getAttribute('data-signal') ?? undefined
 
 test('read completion moves to history without closing the conversation', async () => {
@@ -396,11 +421,14 @@ test('read completion moves to history without closing the conversation', async 
     const row = rowFor(container, 'Ready')
     assert.ok(!container.querySelector('.collab-inline article'))
     assert.equal(row.querySelectorAll('button').length, 2)
-    assert.match(row.textContent!, /已完成.*Ready/)
+    assert.match(row.textContent!, /查看结果.*Ready/)
+    assert.doesNotMatch(row.textContent!, /已完成|未读/)
+    assert.equal(container.querySelectorAll('.helmx-status-light').length, 1)
+    assert.ok(!row.querySelector('.helmx-status-light'))
     assert.doesNotMatch(container.textContent!, /已送达|来源 #1|负责人 #1/)
     assert.equal(tone(row), 'done')
     assert.deepEqual(sections(container), ['未读完成1'])
-    assert.ok(row.querySelector('[aria-label=未读完成]'))
+    assert.equal(stateOf(row), '未读完成')
     await openFiles(row)
     assert.match(dialog().textContent!, /负责人 #1.*已送达 #1.*Ready/)
     const opened = dialog()
@@ -408,7 +436,9 @@ test('read completion moves to history without closing the conversation', async 
     assert.ok(dialog() === opened)
     assert.deepEqual(sections(container), ['已解决1'])
     assert.equal(tone(rowFor(container, 'Ready')), undefined)
-    assert.match(rowFor(container, 'Ready').textContent!, /已完成/)
+    assert.doesNotMatch(rowFor(container, 'Ready').textContent!, /已完成|未读/)
+    assert.equal(stateOf(rowFor(container, 'Ready')), '已完成')
+    assert.ok(!container.querySelector('.helmx-status-light'))
   })
 })
 
@@ -467,7 +497,10 @@ test('one worker can have a live submission, a queued request, paused and waitin
     assert.equal(tone(rowFor(container, 'Broken')), 'failed')
     assert.equal(tone(rowFor(container, 'Review')), undefined)
     assert.equal(tone(rowFor(container, 'Unread')), 'done')
-    assert.equal(rows(container).filter(row => row.textContent?.includes('进行中')).length, 2)
+    assert.equal(container.querySelectorAll('[data-conversation-id="2"] .helmx-status-light').length, 1)
+    for (const [name, status] of [['Live', '进行中'], ['Background', '进行中'], ['Pause', '已暂停'], ['Wait', '等待中'], ['Review', '待验收']] as const) {
+      assert.ok(rowFor(container, name).textContent?.includes(status))
+    }
     assert.equal(rows(container).length, 10)
     assert.equal(h.logs.actions.length, 3)
   })
@@ -479,12 +512,19 @@ test('unread belongs to the matching completion, even when another submission us
   h.setConversationSummary(worker)
   await h.withMount(relatedView(new Map([[4, { ...quiet, hasUnread: true }]])), async ({ container }) => {
     assert.equal(tone(rowFor(container, '[1]')), 'done')
-    assert.ok(rowFor(container, '[1]').querySelector('[aria-label=未读完成]'))
-    assert.ok(!rowFor(container, '[2]').querySelector('[aria-label=未读完成]'))
+    const checkUnread = (unread: number, read: number) => {
+      assert.equal(container.querySelectorAll('.helmx-status-light').length, 1)
+      assert.match(rowFor(container, `[${unread}]`).textContent!, /未读/)
+      assert.doesNotMatch(rowFor(container, `[${read}]`).textContent!, /未读/)
+      assert.match(stateOf(rowFor(container, `[${unread}]`)), /未读完成/)
+      assert.equal(stateOf(rowFor(container, `[${read}]`)), '已完成')
+    }
+    checkUnread(1, 2)
     assert.equal(tone(rowFor(container, '[2]')), undefined)
     await h.updateConversation({ ...worker, completionSeq: 2 })
     assert.equal(tone(rowFor(container, '[1]')), undefined)
     assert.equal(tone(rowFor(container, '[2]')), 'done')
+    checkUnread(2, 1)
     await h.updateConversation({ ...worker, completionSeq: 3 })
     assert.equal(rows(container, 'unread_done').length, 0)
     assert.equal(rows(container, 'following').length, 3)
@@ -781,7 +821,7 @@ test('a blocker replaces the request text while a delivery failure and the full 
   await h.withMount(relatedView(new Map([[2, quiet]])), async ({ container }) => {
     assert.match(container.textContent!, /待负责人排障.*查看原因.*No build slot/)
     assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad|回报未送达/)
-    assert.ok(!container.querySelector('.collab-state [data-tone="blocked"]'))
+    assert.ok(!container.querySelector('.helmx-status-light'))
     await actClick(buttonByText(container, '查看原因'))
     assert.match(dialog().textContent!, /受阻原因.*No build slot.*负责人 #1.*Recipient offline.*Original task/)
   })
@@ -833,6 +873,26 @@ test('a standalone owner sees the original project request and follows only the 
     await actClick(buttonByText(container, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Check tablet/)
     assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 2)
+  })
+})
+
+test('only the matching host reminder takes over approval navigation from related work', async () => {
+  const approval = makeAsk({ id: 'approval', kind: 'approval', conversationId: 2, title: 'Allow change?' })
+  const h = fixture([], [{ ...task, phase: 'waiting', ask: { conversationId: 2, askId: approval.id } }])
+  h.store.updateLive(s => ({ ...s, pendingAsks: [approval] }))
+  const jumps: unknown[] = []
+  h.port.openTarget = (route, options) => jumps.push([route, options?.askId])
+  await h.withMount(<Related representedAsks={new Map([[approval.id, 2]])} />, async ({ container, rerender }) => {
+    const row = rowFor(container, 'Work')
+    assert.doesNotMatch(row.textContent!, /前往审批|待审批|Allow change/)
+    assert.match(stateOf(row), /待审批/)
+    await actClick(buttonByText(row, 'Work'))
+    assert.ok(dialog().querySelector('[data-reader="2"]'))
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    await rerender(<Related representedAsks={new Map([[approval.id, 3], ['other', 2]])} />)
+    assert.match(row.textContent!, /前往审批.*Allow change/)
+    await actClick(buttonByText(row, '前往审批'))
+    assert.deepEqual(jumps, [['conversation:2', approval.id]])
   })
 })
 
@@ -913,7 +973,7 @@ test('progress opens the worker, while review opens the current evidence and kee
     h.state.tasks = [review]
     await h.revise()
     card = rows(container)[0]!
-    assert.match(card.textContent!, /查看结果并验收.*Tablet OK/)
+    assert.match(card.textContent!, /待验收.*查看结果并验收.*Tablet OK/)
     assert.doesNotMatch(card.textContent!, /查看进展|原问题|验收通过|查看原文/)
     await actClick(buttonByText(card, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Tablet OK.*查看原文.*证据 #2 · 消息 71.*原问题/)
@@ -967,6 +1027,9 @@ test('the changes panel distinguishes open work from a matching execution and hi
     act(() => h.setConversationSummary(run))
     assert.equal(tone(rows(container)[0]!), 'working')
     assert.deepEqual(sections(container), ['Running1'])
+    assert.doesNotMatch(card(), /Working|In progress/)
+    assert.equal(stateOf(rows(container)[0]!), 'Working')
+    assert.equal(container.querySelectorAll('.helmx-status-light').length, 1)
     h.state.tasks = [{ ...task, phase: 'waiting' }]
     await h.revise()
     assert.deepEqual(sections(container), ['Following1'])

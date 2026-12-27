@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import type { ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
+import type { ConversationTrackingDoc, ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { PluginQueryState, useConversationAttention, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -15,6 +15,7 @@ import { WorkWarning } from './work-detail.tsx'
 import type { WorkPage } from './work-model.ts'
 import './topics.css'
 
+type Props = ConversationThreadsSlotProps & { representedAsks?: ReadonlyMap<string, number> }
 type Context = Props & { revision: QueryRevision; members?: Membership }
 
 export function TopicView(props: Props) {
@@ -113,7 +114,9 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { pluginId } = usePluginContext()
   const ready = read.ready && requests.ready && query.ready
   const rows = [...topics, ...work].map(branch => classify(branch, attention, conversation))
-  const { registerChanges, outlets, onNavigate } = props
+  const { registerChanges, outlets, onNavigate, representedAsks } = props
+  const counts = new Map<number, number>()
+  for (const { branch: { peer } } of rows) counts.set(peer.id, (counts.get(peer.id) ?? 0) + 1)
   // Re-register only when relation metadata changes, never on outlet mounts or token updates.
   const signature = JSON.stringify(rows.map(({ branch, tracking, time, signal }) => ({
     conversationId: branch.peer.id, tracking, signal, updatedAt: time,
@@ -129,7 +132,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
     {!query.data && !query.error && <LoadingState label={t('Loading…', '加载中…')} />}
     {query.data && <WorkWarning unavailable={query.data.unavailable} />}
     {rows.map(({ key, branch, signal }) => <BranchCard key={key} {...branch} {...editor} mobile={props.mobile}
-      change={{ outlet: outlets?.get(branch.peer.id), signal, onNavigate }} conversation={conversation} revision={revision} />)}
+      change={{ outlet: outlets?.get(branch.peer.id), signal, shared: counts.get(branch.peer.id)! > 1, representedAsks, onNavigate }} conversation={conversation} revision={revision} />)}
   </>
 }
 

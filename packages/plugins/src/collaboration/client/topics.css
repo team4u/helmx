@@ -7,19 +7,12 @@
 .collab-change[data-signal="blocked"] .collab-state { color: var(--warn); }
 .collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
 .collab-node { position: relative; min-width: 0; }
-.collab-node .helmx-action-card[data-compact] { align-items: flex-start; padding: 5px 8px 5px 12px; gap: 7px; }
-.collab-node .helmx-action-card[data-compact] .helmx-action-card-icon { margin-top: 8px; color: var(--accent); }
+.collab-node .helmx-action-card[data-compact] { padding: 5px 8px 5px 12px; gap: 7px; }
 .collab-node .helmx-action-card-title { font-weight: 600; }
 .collab-node .helmx-action-card-description { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .collab-node .helmx-action-card-text::after { content: ''; position: absolute; inset: 0; }
 .collab-node .helmx-action-card-actions { position: relative; max-width: 38%; }
-.collab-node .helmx-action-card-actions > .collab-action {
-  flex-direction: column; align-items: flex-end; min-height: 48px; min-width: 44px; gap: 3px; padding: 4px;
-  color: var(--accent); line-height: 1.5; text-align: end;
-}
-.collab-state { display: flex; align-items: center; gap: 6px; }
+.collab-node .helmx-action-card-actions > .collab-action { color: var(--accent); }
 .collab-state, .collab-meta { color: var(--fg-muted); font-size: var(--control-font-sm); font-weight: 400; }
-.collab-node[data-tone="warn"] .collab-state { color: var(--warn); }
-.collab-node[data-tone="err"] .collab-state { color: var(--err); }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
