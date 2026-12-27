@@ -103,7 +103,9 @@ test('attention matches the scope owner and live membership, including reactivat
     assert.equal(count('Running'), '1')
     resume('done')
     assert.deepEqual(visible(), [1, 6, 7, 8])
-    assert.equal(cardById(container, 1)?.querySelector('.overview-card-attention')?.textContent, 'Needs attention')
+    const restored = cardById(container, 1)!
+    assert.equal(restored.querySelector('.overview-card-status-slot [data-tone="blocked"]')?.getAttribute('aria-label'), 'Needs attention')
+    assert.doesNotMatch(restored.textContent!, /Needs attention/)
     update({ ...roster, byConversation: { 3: 'b', 4: 'a' } })
     assert.deepEqual(visible(), [])
     await act(async () => store.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } }))
