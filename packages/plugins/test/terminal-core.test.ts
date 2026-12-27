@@ -555,6 +555,39 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm5.dispose()
   })
 
+  it('keeps hook and OSC precedence across metadata refresh, debounce and process exit', () => {
+    const events: string[] = []
+    const sm = new TerminalStateMachine({ presetId: 'codex', debounceMs: 500, now: () => 123,
+      onChange: (s, discrete) => events.push(`${s.processState}/${s.agentSignal.kind}/${discrete}`),
+    })
+    try {
+      sm.onTmuxMetadata({ paneDead: false, paneTitle: '⠋ Thinking', hookStateRaw: 'needs_attention:Confirm' })
+      sm.onOutputBytes(enc.encode('\x1b]9;4;1;25\x07'))
+      sm.onTmuxMetadata({ paneTitle: 'Task', hookStateRaw: 'invalid' })
+      sm.onScreenCapture(['• Working (esc to interrupt)'])
+      sm.flushPendingTransition()
+      assert.deepEqual(events, ['running/unknown/true', 'running/unknown/false', 'running/needs_attention/true'])
+      assert.equal(sm.snapshot.agentSignal.source, 'hook')
+      assert.equal(sm.isOscProgressActive(), false)
+
+      sm.onTmuxMetadata({ hookStateRaw: '' })
+      sm.onOutputBytes(enc.encode('\x07'))
+      sm.onTmuxMetadata({ paneTitle: '⠙ Thinking' })
+      sm.flushPendingTransition()
+      assert.equal(sm.snapshot.agentSignal.source, 'osc_bell')
+      sm.onTmuxMetadata({ paneTitle: '⠙ Thinking' })
+      sm.onTmuxMetadata({ paneTitle: 'Done' })
+      sm.onScreenCapture(['> Ready'])
+      assert.ok(sm.isPendingIdleActive())
+      sm.onTmuxMetadata({ paneDead: true, exitCode: 7, hookStateRaw: 'working' })
+      sm.onTmuxMetadata({ paneDead: false, paneTitle: 'Task' })
+      sm.flushPendingTransition()
+      assert.equal(sm.isPendingIdleActive(), false)
+      assert.deepEqual(events.slice(-4), ['running/working/true', 'running/working/false', 'exited/unknown/true', 'exited/unknown/false'])
+      assert.equal(sm.snapshot.exitCode, 7)
+    } finally { sm.dispose() }
+  })
+
   it('classifies agy/claude/codex/generic screens (incl. swarm dock, mobile narrow, chat-history isolation, hot policy) and shells/ps trees', () => {
     // 1. agy spinners, tall screen, swarm dock & mobile narrow vs settled & chat-history isolation
     const HR = '─'.repeat(50)
@@ -622,6 +655,8 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(detectAgentKindFromProcessArgs('node /workspace/my-app/server.js'), null)
     assert.deepEqual(extractDirectChildProcessInfo('  100 1 -zsh\n  200 100 node /root/.pi/node_modules/.bin/pi --model foo\n  300 200 git status\n', 100), { processName: 'pi', detectedAgent: null })
     assert.deepEqual(extractDirectChildProcessInfo('  100 1 /bin/bash\n  210 100 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n  310 210 rg x\n', 100), { processName: 'claude', detectedAgent: 'claude' })
+
+    assert.deepEqual(extractDirectChildProcessInfo('200 100 git status\n201 200 agy\n202 100 codex\n203 100 claude', 100), { processName: 'codex', detectedAgent: 'codex' })
 
     // Shell mode transitions: zsh -> vim -> zsh
     const smSh = new TerminalStateMachine({ presetId: 'shell', debounceMs: 0, pendingIdleMs: 0 })
@@ -1784,6 +1819,26 @@ describe('builtin:terminal review regression hardening', () => {
     })
   })
 
+  it('publishes offline before reconnecting, retires pending commands and cancels retries on detach', async () => {
+    const node = makeFakeTmuxProvider({ onCommand: cmd => cmd.startsWith('capture-pane') })
+    await node.withActor({ reconnectBackoffMs: [100] }, async (actor, pipe) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const client = new FakeChannelClient()
+        actor.attachClient(client)
+        const capture = actor.captureVisibleScreenLines()
+        pipe.emitTransportDrop()
+        await assert.rejects(capture, isHelmxErr('node_pipe_closed', 503))
+        assert.partialDeepStrictEqual(client.jsonMessages.at(-2), { type: 'runtime', detail: { processState: 'offline' } })
+        assert.deepEqual(client.jsonMessages.at(-1), { type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
+        assert.equal(pipe.stdout.listenerCount('data'), 0)
+        actor.detach()
+        await vi.advanceTimersByTimeAsync(500)
+        assert.equal(node.openCalls.length, 1)
+      } finally { vi.useRealTimers() }
+    })
+  })
+
   it('reconnects while an earlier attach is stalled and retires the late pipe', async () => {
     const stale = barrier()
     let attempt = 0
@@ -1824,6 +1879,32 @@ describe('builtin:terminal review regression hardening', () => {
         assert.equal(manager.nodeBusyReason('local'), undefined)
         assert.ok(!manager.inUse().some(item => item.kind === 'terminal_wait'))
       } finally { query.resume() }
+    })
+  })
+
+  it('hides a closing session before remote I/O without reserving its title or request ID', async () => {
+    const listing = barrier()
+    const node = lifecycleNode(0, { 'list-sessions': listing.block })
+    await withManager(node.provider, node.options, async ({ manager, summaryDoc, launchDoc }) => {
+      const input = { nodeId: 'node-1', cwd: '/work', requestId: 'reuse' }
+      const { item } = await manager.create(input)
+      const wait = manager.wait({ id: item.id, matchText: 'never' })
+      const close = manager.close({ id: item.id })
+      try {
+        await listing.wait()
+        assert.equal((await wait).status, 'cancelled')
+        assert.deepEqual(manager.list().items, [])
+        assert.deepEqual(summaryDoc.get().terminals, [])
+        assert.deepEqual(manager.inUse(), [])
+        assert.equal(manager.resolveWorkspace(item.id), undefined)
+        assert.throws(() => manager.authorizeTerminalChannel(item.id), isHelmxErr('not_found', 404))
+        assert.ok(manager.getSessionIds().has(item.id))
+        const replacement = await manager.create(input)
+        assert.equal(replacement.deduplicated, false)
+        assert.equal(replacement.item.title, item.title)
+      } finally { listing.resume() }
+      assert.equal((await close).tombstoned, false)
+      assert.deepEqual(Object.keys(launchDoc.get().sessions), manager.list().items.map(s => s.id))
     })
   })
 

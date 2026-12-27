@@ -113,8 +113,6 @@ const SCRIPT_WRAPPER_EXECUTABLES: ReadonlySet<string> = new Set([
 ])
 
 function extractProcessNameFromCommandLine(rawArgs: string): string | null {
-  const agent = detectAgentKindFromProcessArgs(rawArgs)
-  if (agent !== null) return agent
   const tokens = rawArgs.trim().split(/\s+/).filter(Boolean)
   if (tokens.length === 0) return null
   const firstRaw = normalizeCommandName(tokens[0]).replace(/\.(?:m?c?js|ts|py|sh|exe)$/, '')
@@ -144,17 +142,15 @@ function extractProcessNameFromCommandLine(rawArgs: string): string | null {
 
 export function extractDirectChildProcessInfo(psOutput: string, shellPid: number): DirectChildProcessInfo {
   if (!Number.isSafeInteger(shellPid) || shellPid <= 0 || psOutput.trim().length === 0) return { processName: null, detectedAgent: null }
-  let detectedAgent: DetectedAgentKind | null = null
   let firstProcessName: string | null = null
   for (const rawLine of psOutput.split(/\r?\n/)) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(rawLine)
     if (!m || Number(m[2]) !== shellPid || !m[3]) continue
     const agent = detectAgentKindFromProcessArgs(m[3])
-    if (agent && !detectedAgent) detectedAgent = agent
-    const proc = extractProcessNameFromCommandLine(m[3])
-    if (proc && !firstProcessName) firstProcessName = proc
+    if (agent) return { processName: agent, detectedAgent: agent }
+    firstProcessName ??= extractProcessNameFromCommandLine(m[3])
   }
-  return { processName: detectedAgent ?? firstProcessName, detectedAgent }
+  return { processName: firstProcessName, detectedAgent: null }
 }
 
 export function detectAgentKindFromProcessArgs(rawArgs: string | undefined): DetectedAgentKind | null {
@@ -456,6 +452,10 @@ function samePolicy(a: TerminalPresetPolicy | null, b: TerminalPresetPolicy | nu
     arraysEqual(a.workingPatterns ?? [], b.workingPatterns ?? [])
 }
 
+export function unknownAgentSignal(updatedAt: number): TerminalAgentSignal {
+  return { kind: 'unknown', source: 'none', confidence: 'low', updatedAt }
+}
+
 const RESUMABLE_PROCESS_STATES: ReadonlySet<TerminalProcessState> = new Set(['starting', 'offline', 'error'])
 type SmTimerSlot = 'debounce' | 'sendGrace' | 'oscProgress'
 
@@ -513,7 +513,7 @@ export class TerminalStateMachine {
     this.#onPendingIdleChange = options.onPendingIdleChange
     this.#state = {
       processState: 'starting', unreadAttention: false,
-      agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() },
+      agentSignal: unknownAgentSignal(this.#now()),
     }
   }
 
@@ -603,7 +603,7 @@ export class TerminalStateMachine {
     this.#backgroundWorkActive = active
     const now = this.#now()
     if (active) {
-      this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
+      this.#discardIdleCandidate()
       if (this.#pendingSignal?.kind === 'idle_hint') this.#clearDebounce()
       if (!this.#hasHookState && this.signalKind !== 'working' && this.signalKind !== 'needs_attention') {
         this.#applySignal({ kind: 'working', source: 'tmux_meta', confidence: 'medium', updatedAt: now })
@@ -611,7 +611,7 @@ export class TerminalStateMachine {
       return
     }
     if (!this.#hasHookState && this.signalKind === 'working') {
-      this.#handoffToIdle({ kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: now }, now, { requireMinDuration: true })
+      this.#handoffToIdle({ kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: now }, { requireMinDuration: true })
     }
   }
 
@@ -627,7 +627,7 @@ export class TerminalStateMachine {
       if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) this.#state.unreadAttention = true
       if (prevProcess === 'running' && (nextState === 'exited' || nextState === 'error')) this.#state.lastActivityAt = this.#now()
       if (nextState === 'exited' && this.signalKind === 'working') {
-        this.#state.agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#now() }
+        this.#state.agentSignal = unknownAgentSignal(this.#now())
       }
     }
     this.#emit(prevProcess !== this.#state.processState || prevUnread !== this.#state.unreadAttention || prevKind !== this.signalKind)
@@ -642,16 +642,12 @@ export class TerminalStateMachine {
     for (const ev of notifications) {
       if (ev.protocol === 'osc9_4') {
         if (ev.progressState === 1 || ev.progressState === 3) {
-          this.#armOscProgress(); this.#hasOscAttention = false; this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
+          this.#armOscProgress(); this.#hasOscAttention = false; this.#discardIdleCandidate()
           this.#scheduleSignalCandidate({ kind: 'working', source: 'osc_bell', confidence: 'medium', ...(ev.summary !== undefined ? { summary: ev.summary } : {}), updatedAt: now })
         } else if (ev.progressState === 2) {
           this.#raiseOscAttention(ev.summary, now)
         } else if (ev.progressState === 0) {
-          const wasActive = this.#oscProgressActive
-          this.#clearOscProgress()
-          if (wasActive && !this.#backgroundWorkActive && this.signalKind === 'working' && this.#state.agentSignal.source === 'osc_bell') {
-            this.#handoffToIdle({ kind: 'idle_hint', source: 'osc_bell', confidence: 'medium', updatedAt: now }, now)
-          }
+          this.#finishOscProgress(now)
         }
         continue
       }
@@ -672,7 +668,7 @@ export class TerminalStateMachine {
     if (options?.submitted === true && this.#state.processState === 'running') this.#armSendGrace(now)
     if (this.#state.processState === 'running' && this.signalKind === 'needs_attention' && !this.#hasHookState) {
       this.#clearDebounce(); this.#clearPendingIdle()
-      this.#state.agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: now }
+      this.#state.agentSignal = unknownAgentSignal(now)
       discreteChanged = true
     }
     if (discreteChanged || options?.submitted === true) this.#emit(discreteChanged)
@@ -695,51 +691,50 @@ export class TerminalStateMachine {
     if (meta.paneDead === true) { this.setProcessState('exited', { exitCode: meta.exitCode ?? null }); return }
     if (meta.paneDead === false && RESUMABLE_PROCESS_STATES.has(this.#state.processState)) this.setProcessState('running', { exitCode: null })
 
-    if (meta.hookStateRaw !== undefined) {
-      const trimmedHook = meta.hookStateRaw.trim()
-      if (trimmedHook) {
-        const parsed = parseHookStatePayload(trimmedHook)
-        if (parsed) {
-          this.#hasHookState = true; this.#hasOscAttention = false; this.#clearPendingIdle()
-          if (parsed.kind === 'working') { this.#hadActiveWork = true; this.#clearSendGrace() }
-          this.#scheduleSignalCandidate({ kind: parsed.kind, source: 'hook', confidence: 'high', ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}), updatedAt: now })
-          return
-        }
-      } else if (this.#hasHookState) this.#hasHookState = false
-    }
-    if (this.#hasHookState || this.#state.processState !== 'running') { if (metaChanged) this.#emit(false); return }
-
-    const agent = this.activeAgentKind
-    if (agent === null && !this.isHeuristicAgentActive()) {
-      if (this.#hasOscAttention) { if (metaChanged) this.#emit(false); return }
-      const fg = this.#state.foregroundCommand?.trim() ?? ''
-      if (!fg || isInteractiveShellCommand(fg)) {
-        if (this.#backgroundWorkActive) { if (metaChanged) this.#emit(false); return }
-        this.#clearPendingIdle()
-        this.#scheduleSignalCandidate({ kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: now })
-      } else {
-        if (this.#oscProgressActive) { if (metaChanged) this.#emit(false); return }
-        this.#hadActiveWork = true; this.#clearSendGrace(); this.#clearPendingIdle()
-        const summary = sanitizeSignalSummary(fg)
-        this.#scheduleSignalCandidate({ kind: 'unknown', source: 'tmux_meta', confidence: 'low', ...(summary !== undefined ? { summary } : {}), updatedAt: now })
-      }
-      return
-    }
-
-    const title = this.#state.paneTitle ?? ''
-    if (agent === 'codex' && title.includes('Action Required')) {
+    // Only an explicitly empty option releases a hook. Partial or malformed metadata leaves it in control.
+    const hook = parseHookStatePayload(meta.hookStateRaw)
+    if (hook) {
+      this.#hasHookState = true
+      this.#hasOscAttention = false
       this.#clearPendingIdle()
-      const summary = sanitizeSignalSummary(title)
-      this.#scheduleSignalCandidate({ kind: 'needs_attention', source: 'tmux_meta', confidence: 'medium', ...(summary !== undefined ? { summary } : {}), updatedAt: now })
+      if (hook.kind === 'working') this.#recordWork()
+      const { kind, summary } = hook
+      return this.#scheduleSignalCandidate({ kind, source: 'hook', confidence: 'high', ...(summary ? { summary } : {}), updatedAt: now })
+    }
+    if (meta.hookStateRaw?.trim() === '') this.#hasHookState = false
+    const candidate = this.#metadataSignal(now)
+    if (!candidate) {
+      if (metaChanged) this.#emit(false)
       return
     }
-    if (GENERIC_TITLE_WORKING_RE.test(title) || (agent === 'codex' && CODEX_TITLE_SPINNER_RE.test(title))) {
-      this.#hasOscAttention = false; this.#hadActiveWork = true; this.#clearSendGrace(); this.#clearPendingIdle()
-      const summary = sanitizeSignalSummary(title)
-      this.#scheduleSignalCandidate({ kind: 'working', source: 'tmux_meta', confidence: 'medium', ...(summary !== undefined ? { summary } : {}), updatedAt: now })
-      return
+    if (candidate.kind === 'working') this.#hasOscAttention = false
+    // A non-shell command is activity even when we cannot classify it as an agent.
+    if (candidate.kind === 'working' || candidate.kind === 'unknown') this.#recordWork()
+    this.#clearPendingIdle()
+    this.#scheduleSignalCandidate(candidate)
+  }
+
+  #metadataSignal(updatedAt: number): TerminalAgentSignal | undefined {
+    if (this.#hasHookState || this.processState !== 'running') return
+    const source = 'tmux_meta'
+    if (!this.isHeuristicAgentActive()) {
+      if (this.#hasOscAttention) return
+      const fg = this.#state.foregroundCommand?.trim()
+      if (!fg || isInteractiveShellCommand(fg)) {
+        if (!this.#backgroundWorkActive) return { kind: 'idle_hint', source, confidence: 'medium', updatedAt }
+        return
+      }
+      if (this.#oscProgressActive) return
+      const summary = sanitizeSignalSummary(fg)
+      return { kind: 'unknown', source, confidence: 'low', ...(summary ? { summary } : {}), updatedAt }
     }
-    if (metaChanged) this.#emit(false)
+    const title = this.#state.paneTitle ?? ''
+    const codex = this.activeAgentKind === 'codex'
+    const attention = codex && title.includes('Action Required')
+    const working = GENERIC_TITLE_WORKING_RE.test(title) || (codex && CODEX_TITLE_SPINNER_RE.test(title))
+    if (!attention && !working) return
+    const summary = sanitizeSignalSummary(title)
+    return { kind: attention ? 'needs_attention' : 'working', source, confidence: 'medium', ...(summary ? { summary } : {}), updatedAt }
   }
 
   onScreenCapture(screenLines: readonly string[]): void {
@@ -758,24 +753,18 @@ export class TerminalStateMachine {
     }
     const cls = classifyAgentScreen(agent, input)
     if (cls.skipUpdate) return
-    if (this.#hasOscAttention) {
-      if (cls.kind === 'working') this.#hasOscAttention = false
-      else if (cls.kind === 'idle_hint') return
-    }
-    const candidate: TerminalAgentSignal = { ...cls, updatedAt: now }
-    if (candidate.kind === 'working' || candidate.kind === 'needs_attention') {
-      if (candidate.kind === 'working') {
-        this.#hadActiveWork = true
-        this.#clearSendGrace()
-      } else this.#clearOscProgress()
+    const candidate = { ...cls, updatedAt: now }
+    if (cls.kind === 'idle_hint') {
+      if (this.#hasOscAttention || this.#backgroundWorkActive || this.#oscProgressActive) return
+      if (this.signalKind === 'working') return this.#confirmPendingIdleCapture(candidate)
       this.#clearPendingIdle()
-      this.#deferredIdleCandidate = undefined
-      return this.#scheduleSignalCandidate(candidate)
+    } else {
+      if (cls.kind === 'working') {
+        this.#hasOscAttention = false
+        this.#recordWork()
+      } else this.#clearOscProgress()
+      this.#discardIdleCandidate()
     }
-    if (this.#backgroundWorkActive || this.#oscProgressActive) return
-    if (this.signalKind === 'working') { this.#clearDebounce(); this.#confirmPendingIdleCapture(candidate, now); return }
-    if (this.#pendingSignal?.kind === 'working') this.#clearDebounce()
-    this.#clearPendingIdle()
     this.#scheduleSignalCandidate(candidate)
   }
 
@@ -800,14 +789,23 @@ export class TerminalStateMachine {
     return elapsed >= 0 && elapsed <= this.#belEchoSuppressMs
   }
 
+  #recordWork(): void {
+    this.#hadActiveWork = true
+    this.#clearSendGrace()
+  }
+
+  #discardIdleCandidate(): void {
+    this.#clearPendingIdle()
+    this.#deferredIdleCandidate = undefined
+  }
 
   #raiseOscAttention(summary: string | undefined, now: number): void {
-    this.#clearOscProgress(); this.#hasOscAttention = true; this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
+    this.#clearOscProgress(); this.#hasOscAttention = true; this.#discardIdleCandidate()
     this.#scheduleSignalCandidate({ kind: 'needs_attention', source: 'osc_bell', confidence: 'medium', ...(summary !== undefined ? { summary } : {}), updatedAt: now })
   }
 
-  #handoffToIdle(idleCandidate: TerminalAgentSignal, now: number, options?: { requireMinDuration?: boolean }): void {
-    if (this.isHeuristicAgentActive()) { this.#clearDebounce(); this.#confirmPendingIdleCapture(idleCandidate, now, options); return }
+  #handoffToIdle(idleCandidate: TerminalAgentSignal, options?: { requireMinDuration?: boolean }): void {
+    if (this.isHeuristicAgentActive()) return this.#confirmPendingIdleCapture(idleCandidate, options)
     const fg = this.#state.foregroundCommand?.trim() ?? ''
     if (!fg || isInteractiveShellCommand(fg)) this.#scheduleSignalCandidate(idleCandidate)
   }
@@ -815,14 +813,16 @@ export class TerminalStateMachine {
   #armOscProgress(): void {
     this.#clearOscProgress(); this.#oscProgressActive = true
     if (this.#oscProgressTtlMs <= 0) return
-    this.#timers.schedule('oscProgress', this.#oscProgressTtlMs, () => {
-      this.#oscProgressActive = false
-      if (!this.#disposed && !this.#hasHookState && !this.#backgroundWorkActive && this.signalKind === 'working' && this.#state.agentSignal.source === 'osc_bell') {
-        const now = this.#now()
-        this.#handoffToIdle({ kind: 'idle_hint', source: 'osc_bell', confidence: 'low', updatedAt: now }, now)
-      }
-    })
+    this.#timers.schedule('oscProgress', this.#oscProgressTtlMs, () => this.#finishOscProgress())
   }
+
+  #finishOscProgress(explicitEndAt?: number): void {
+    if (!this.#oscProgressActive) return
+    this.#clearOscProgress()
+    if (this.#disposed || this.#hasHookState || this.#backgroundWorkActive || this.signalKind !== 'working' || this.#state.agentSignal.source !== 'osc_bell') return
+    this.#handoffToIdle({ kind: 'idle_hint', source: 'osc_bell', confidence: explicitEndAt === undefined ? 'low' : 'medium', updatedAt: explicitEndAt ?? this.#now() })
+  }
+
   #clearOscProgress(): void { this.#oscProgressActive = false; this.#timers.cancel('oscProgress') }
 
   #armSendGrace(now: number): void {
@@ -833,7 +833,9 @@ export class TerminalStateMachine {
   }
   #clearSendGrace(): void { this.#sendGraceUntil = 0; this.#timers.cancel('sendGrace') }
 
-  #confirmPendingIdleCapture(candidate: TerminalAgentSignal, now: number, options?: { requireMinDuration?: boolean }): void {
+  #confirmPendingIdleCapture(candidate: TerminalAgentSignal, options?: { requireMinDuration?: boolean }): void {
+    this.#clearDebounce()
+    const now = candidate.updatedAt
     if (this.#backgroundWorkActive) { this.#clearPendingIdle(); return }
     const immediate = this.#pendingIdleMs <= 0 || this.#pendingIdleConfirmationsRequired <= 1
     if (!immediate) {
@@ -863,20 +865,19 @@ export class TerminalStateMachine {
   #scheduleSignalCandidate(candidate: TerminalAgentSignal): void {
     if (this.#disposed) return
     if (this.#pendingSignal && SIGNAL_SOURCE_PRIORITY[candidate.source] < SIGNAL_SOURCE_PRIORITY[this.#pendingSignal.source]) return
-    if (!this.#pendingSignal && this.signalKind === candidate.kind && this.#state.agentSignal.source === candidate.source && this.#state.agentSignal.confidence === candidate.confidence && this.#state.agentSignal.summary === candidate.summary) return
+    const current = this.#state.agentSignal
+    if (!this.#pendingSignal && current.kind === candidate.kind && current.source === candidate.source &&
+      current.confidence === candidate.confidence && current.summary === candidate.summary) return
     if (candidate.kind === 'working' || this.#debounceMs <= 0) { this.#clearDebounce(); this.#applySignal(candidate); return }
     this.#pendingSignal = candidate
-    this.#timers.schedule('debounce', this.#debounceMs, () => {
-      const next = this.#pendingSignal; this.#pendingSignal = undefined
-      if (next) this.#applySignal(next)
-    })
+    this.#timers.schedule('debounce', this.#debounceMs, () => this.flushPendingTransition())
   }
 
   #applySignal(next: TerminalAgentSignal): void {
     if (this.#disposed) return
     const prevKind = this.signalKind, prevUnread = this.#state.unreadAttention
     this.#state.agentSignal = next
-    if (next.kind === 'working') { this.#hadActiveWork = true; this.#clearSendGrace(); this.#state.unreadAttention = false }
+    if (next.kind === 'working') { this.#recordWork(); this.#state.unreadAttention = false }
     const enteredWorking = next.kind === 'working' && prevKind !== 'working'
     const enteredAttention = next.kind === 'needs_attention' && prevKind !== 'needs_attention'
     const completedWork = next.kind === 'idle_hint' && (prevKind === 'working' || (prevKind === 'unknown' && this.#hadActiveWork))
