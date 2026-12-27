@@ -42,13 +42,14 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
   const presetChanged = presetId !== boundPresetId
   const authorize = creating || presetChanged || reauthorize || payloadChanged
   const preset = presets.data?.find(item => item.id === presetId)
-  const eligiblePreset = preset !== undefined && !preset.confirms && !preset.unavailable
+  const eligiblePreset = preset !== undefined && !preset.confirms && !preset.unavailable && preset.cwd !== undefined
   const needsPayloadCheck = !isCron && passPayload && authorize
   const payload = useWorkflowQuery('list', needsPayloadCheck && eligiblePreset ? {} : undefined, revision, parsePayloadWorkflows)
   const acceptsWebhook = payload.data?.some(workflow => workflow.name === preset?.workflowName && workflow.acceptsWebhook) === true
   const presetOptions = (presets.data ?? []).map(item => ({
-    value: item.id, label: workflowPresetLabel(item), disabled: item.confirms || item.unavailable,
-    meta: item.confirms ? t(C.presetRequiresConfirmation) : item.unavailable ? t(C.presetUnavailable) : undefined,
+    value: item.id, label: workflowPresetLabel(item), disabled: item.confirms || item.unavailable || item.cwd === undefined,
+    meta: item.confirms ? t(C.presetRequiresConfirmation)
+      : item.unavailable ? t(C.presetUnavailable) : item.cwd === undefined ? t(C.presetNeedsDirectory) : undefined,
   }))
   const catalogReady = !presets.loading && !presets.error && presets.data !== undefined
   const presetMissing = catalogReady && boundPresetId !== undefined && !presets.data?.some(item => item.id === boundPresetId)
@@ -108,6 +109,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
           <Select searchable inline={inline} value={presetId} onChange={e => { setPresetId(e.target.value); setReauthorize(false) }} options={presetOptions}
             placeholder={t(C.choosePreset)} disabled={!presets.data || actions.pending} />
         </Field>
+        {preset?.cwd && <p className="tg-note mono">{preset.nodeId} · {preset.cwd}</p>}
         {presets.loading && !presets.data && <LoadingState label={t(C.presetsLoading)} />}
         {presets.error && (
           <Callout tone="err">

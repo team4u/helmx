@@ -8,16 +8,9 @@ import type { CronJob } from '../cron/contracts.js'
 import { TRIGGERS_COPY, triggerModeIsolated, triggerTargetConversation, triggerTargetProfile } from './copy.ts'
 
 export type { TriggerSessionMode }
-export type TriggerNotify = 'auto' | 'always' | 'never'
-export interface WorkflowTriggerBinding {
-  workflowPresetId?: string
-  workflowFingerprint?: string
-  notify?: TriggerNotify
-}
-
-// Public trigger action/doc fields until the server contracts land.
-export type CronJobRow = Omit<CronJob, 'rev' | 'text'> & WorkflowTriggerBinding & { text?: string }
-export type WebhookRow = Omit<WebhookMeta, 'rev'> & WorkflowTriggerBinding & { passPayload?: boolean; lastError?: string }
+export type TriggerNotify = NonNullable<NormalizedTriggerTarget['notify']>
+export type CronJobRow = Omit<CronJob, 'rev'>
+export type WebhookRow = Omit<WebhookMeta, 'rev'>
 export type TriggersManagerTab = TriggerKind
 export interface TriggerDetailSelection { kind: TriggersManagerTab; id: string }
 
@@ -32,7 +25,7 @@ export function parseTriggerSelection(raw: string | undefined): TriggerDetailSel
 }
 
 export function formatTriggerTargetSummary(
-  row: NormalizedTriggerTarget & WorkflowTriggerBinding,
+  row: NormalizedTriggerTarget,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
   presetLabel?: string,
 ): string {

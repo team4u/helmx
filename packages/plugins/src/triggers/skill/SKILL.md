@@ -10,7 +10,7 @@ Use `builtin:triggers` to schedule recurring prompts or directly run saved workf
 
 ## Direct workflow targets
 
-- Use `workflowPresetId` for a standalone run of a saved workflow preset. List presets with `builtin:workflow.preset_list`. Pick a preset with startup confirmation disabled and verify its execution target and arguments. Omit conversation settings and cron `text`.
+- Use `workflowPresetId` for a standalone run of a saved workflow preset. List presets with `builtin:workflow.preset_list`. Pick a preset with an absolute working directory and startup confirmation disabled. Check its execution target and arguments. Omit conversation settings and cron `text`.
 - `notify` supports `auto` (default: failures, aborts and successful results with `notify: true`), `always`, and `never`. Pending approvals still notify. Set `passPayload: true` on a webhook only when the workflow declares `meta.inputSchema.properties.webhook`; its signed JSON becomes `args.webhook`.
 - Resubmitting `workflowPresetId` binds the current executable definition and preset settings. Review execution changes with the user before rebinding an existing schedule or endpoint.
 - `cron_trigger` returns `runId` for a workflow target. Use `builtin:workflow.runs` with `triggerKind` and `triggerId` to see run history, then `builtin:workflow.inspect` with `runId` for details. A successful trigger starts the run. The run status records its final outcome.

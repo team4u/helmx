@@ -20,7 +20,7 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
   const isCron = model.activeTab === 'cron'
   const signal = useWorkflowRunsSignal()
   const hasWorkflowBindings = [...model.jobs, ...model.hooks].some(item => item.workflowPresetId !== undefined)
-  const presets = useWorkflowQuery('preset_list', hasWorkflowBindings || model.editor ? {} : undefined, signal?.rev, parseTriggerPresets)
+  const presets = useWorkflowQuery('preset_list', hasWorkflowBindings || model.editor ? {} : undefined, `${signal?.rev ?? ''}:${model.editor ? model.editorKey : ''}`, parseTriggerPresets)
   const presetLabels = new Map(presets.data?.map(preset => [preset.id, workflowPresetLabel(preset)]))
   const createLabel = t(isCron ? TRIGGERS_COPY.newCron : TRIGGERS_COPY.newWebhook)
 

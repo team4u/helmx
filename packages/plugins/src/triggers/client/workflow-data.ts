@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import { asRecord, parseStrictArray, readNonEmptyString, usePluginContext, usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
+import type { WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { TRIGGERS_COPY as C } from './copy.ts'
 
 const WORKFLOW_PLUGIN_ID = 'builtin:workflow'
@@ -8,14 +9,14 @@ export const WORKFLOW_RUN_PAGE_SIZE = 20
 export const workflowRunTarget = (id: string) => `screen:${WORKFLOW_PLUGIN_ID}/library?tab=runs&run=${encodeURIComponent(id)}`
 
 export function useWorkflowRunsSignal() {
-  return usePluginDoc<{ rev: number; activityItems?: { id: string; statusTone: string }[] }>('runs-signal', WORKFLOW_PLUGIN_ID)
+  return usePluginDoc<WorkflowRunsSignalDocState>('runs-signal', WORKFLOW_PLUGIN_ID)
 }
 
 type WorkflowQueryAction = 'preset_list' | 'runs' | 'list'
 const QUERY_ERROR = { preset_list: C.presetsError, runs: C.runsError, list: C.payloadCheckError }
 
 export function useWorkflowQuery<T>(
-  action: WorkflowQueryAction, input: object | undefined, revision: number | undefined, parse: (raw: unknown) => T | undefined,
+  action: WorkflowQueryAction, input: object | undefined, revision: string | number | undefined, parse: (raw: unknown) => T | undefined,
 ) {
   const { callAction } = usePluginContext()
   const t = usePluginTranslator()
@@ -60,7 +61,13 @@ export function parseTriggerPresets(raw: unknown) {
     const workflowName = readNonEmptyString(preset, 'workflowName')
     if (!id || !name || !workflowName) return undefined
     const health = asRecord(preset['health'])?.['status']
-    return { id, name, workflowName, confirms: preset['confirmBeforeRun'] === true, unavailable: health === 'missing_workflow' || health === 'metadata_error' }
+    return {
+      id, name, workflowName,
+      cwd: readNonEmptyString(preset, 'cwd'),
+      nodeId: readNonEmptyString(preset, 'nodeId') ?? 'local',
+      confirms: preset['confirmBeforeRun'] === true,
+      unavailable: health === 'missing_workflow' || health === 'metadata_error',
+    }
   })
 }
 

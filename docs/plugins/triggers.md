@@ -43,7 +43,7 @@ helmx webhook create \
 
 ### 3. 直接运行工作流预设
 
-先在工作流库保存工作流和快捷预设。预设配置运行节点、目录、角色和参数，可使用相对日期。选择可独立运行且无需启动确认的预设。
+先在工作流库保存工作流和快捷预设。选择已指定绝对工作目录且无需启动确认的预设。省略节点和角色时，分别使用 Hub 的 `local` 节点和 `assistant` 角色。预设可保存运行参数和相对日期规则。
 
 ```bash
 helmx cron create --id daily-ci --schedule '0 9 * * *' --timezone Asia/Shanghai \
@@ -54,7 +54,7 @@ helmx workflows runs --trigger-kind cron --trigger-id daily-ci --json
 ```
 
 - **绑定与更新**。保存 `workflowPresetId` 会绑定当前预设的执行配置和工作流源码。影响执行的内容变更后，触发器会提示重新绑定。核对改动后在管理页重新保存绑定，或通过 `cron update` / `webhook update` 再次提交 `--workflow-preset-id`。仅修改通知设置无需重新绑定。
-- **Webhook 载荷**。默认使用预设参数，签名请求正文只用来触发。设置 `--pass-payload` 后，正文必须是有效 JSON，并按工作流显式声明的 `meta.inputSchema.properties.webhook` 校验后作为 `args.webhook` 传入。预设自身应省略 `webhook` 参数，并提供其余运行所需参数。外部请求无需携带节点、目录和其他预设参数。
+- **Webhook 载荷**。默认使用预设参数，签名请求正文只用来触发。设置 `--pass-payload` 后，正文必须是有效 JSON，并按工作流显式声明的 `meta.inputSchema.properties.webhook` 校验后作为 `args.webhook` 传入。预设自身应省略 `webhook` 参数，并提供其余运行所需参数。若 Schema 把 `webhook` 声明为必填项，需提供合法默认值，让预设能独立校验。外部请求无需携带节点、目录和其他预设参数。
 - **通知**。`auto`（默认）只提醒失败、中止和主动提醒。工作流成功时返回 `{ notify: true, message: '检测到异常' }` 可主动提醒。`always` 提醒所有结算，`never` 静默。等待审批会照常提醒。通知可打开对应工作流运行详情。
 - **运行追踪**。工作流 Webhook 返回 `202` 和 `{ accepted: true, runId }`，表示已启动或已接收过该投递。到工作流运行记录查看最终结果。有效窗口内，同一端点版本、同一投递 ID 返回原运行 ID，Hub 重启后也可查回。不同投递 ID 可以并发。Cron 上一次工作流在途时跳过计划触发并记录原因，「立即触发」会返回在途错误。
 

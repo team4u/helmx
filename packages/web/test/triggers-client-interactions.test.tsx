@@ -225,8 +225,8 @@ describe('triggers-client-interactions', () => {
 const workflowPluginId = 'builtin:workflow'
 const workflowOptions = { pluginId: workflowPluginId }
 const presets = [
-  { id: 'daily-preset', name: 'Daily shortcuts', workflowName: 'daily' },
-  { id: 'webhook-preset', name: 'CI report', workflowName: 'ci-report' },
+  { id: 'daily-preset', name: 'Daily shortcuts', workflowName: 'daily', cwd: '/workspace' },
+  { id: 'webhook-preset', name: 'CI report', workflowName: 'ci-report', cwd: '/workspace' },
   { id: 'manual-preset', name: 'Manual approval', workflowName: 'daily', confirmBeforeRun: true },
 ]
 const workflowTriggers = {
@@ -408,11 +408,11 @@ describe('workflow trigger bindings', () => {
       })
       assert.match(dialog.textContent ?? '', /Completed/)
       await actClick(buttonByText(dialog, 'Next'))
-      assert.deepEqual(spy.actionCalls.at(-1)?.input, { triggerKind: 'cron', triggerId: 'report', limit: 20, offset: 20 })
+      assert.deepEqual(spy.actionCalls.findLast(call => call.actionId === 'runs')?.input, { triggerKind: 'cron', triggerId: 'report', limit: 20, offset: 20 })
       setParams({ tab: 'webhook', trigger: 'webhook:report' })
       await act(async () => { lateCron.resolve({ runs: [{ id: 'wf_old', name: 'Old cron run', status: 'failed', createdAt: 1 }], total: 21, hasMore: false }) })
       dialog = currentDialog(host)
-      assert.deepEqual(spy.actionCalls.at(-1)?.input, { triggerKind: 'webhook', triggerId: 'report', limit: 20, offset: 0 })
+      assert.deepEqual(spy.actionCalls.findLast(call => call.actionId === 'runs')?.input, { triggerKind: 'webhook', triggerId: 'report', limit: 20, offset: 0 })
       assert.doesNotMatch(dialog.textContent ?? '', /Old cron run/)
       await actClick(mustQuery(dialog, '[data-workflow-run-id="wf_webhook"] .helmx-list-row-trigger'))
       assert.equal(spy.openScreenCalls.at(-1)?.target, 'screen:builtin:workflow/library?tab=runs&run=wf_webhook')
