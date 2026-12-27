@@ -10,7 +10,7 @@ import {
   createMarkdownEditorLoader, isGitHubAlertKind, isMarkdownFenceClose, matchMarkdownFenceOpen,
   preloadMarkdownEditorRuntime, resolveHighlightLanguage, splitHighlightedHtmlLines,
   type MarkdownEditorHandle, type MarkdownEditorKeyContext, type MarkdownEditorRuntime,
-  type MarkdownHardBreakStyle, type MarkdownWysiwygEditorInstance,
+  type MarkdownWysiwygEditorInstance, type MarkdownWysiwygEditorOptions,
 } from '../src/index.js'
 import { extractCodeHighlightSpans } from '../src/primitives/markdown-editor/code-highlight.js'
 import { extractSlashCommandQuery, filterMarkdownSlashCommands, hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/config.js'
@@ -31,12 +31,12 @@ const preloadLoader = () => createMarkdownEditorLoader(() => preloadMarkdownEdit
 const actAsync = (fn: () => void) => actRender(async () => { fn(); await Promise.resolve() })
 const countHtmlAtoms = (m: HTMLElement) => qa(m, '[data-type="html"]').length
 
-interface ProbeOpts { documentShortcuts?: boolean; promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle; hasCodeBlockPreview?: (lang: string) => boolean }
+type ProbeOpts = Partial<Omit<MarkdownWysiwygEditorOptions, 'container' | 'initialMarkdown'>>
 
 async function withWysiwygRuntime<T>(markdown: string, options: ProbeOpts, probe: (ed: MarkdownWysiwygEditorInstance, m: HTMLElement) => T | Promise<T>): Promise<T> {
   const runtime = await preloadMarkdownEditorRuntime()
   const container = document.body.appendChild(document.createElement('div'))
-  const ed = await runtime.createMarkdownWysiwygEditor({ container, initialMarkdown: markdown, ...options, onUserMarkdownChange: () => {} })
+  const ed = await runtime.createMarkdownWysiwygEditor({ container, initialMarkdown: markdown, onUserMarkdownChange: () => {}, ...options })
   try { return await probe(ed, container) } finally { ed.destroy(); container.remove() }
 }
 const roundTrip = (md: string, opts: ProbeOpts = {}) => withWysiwygRuntime(md, opts, (ed) => ed.getMarkdown())
@@ -398,6 +398,77 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       await actRender(() => setLocale('zh-CN'))
       await waitForCondition(() => q(host, '.helmx-md-alert-marker')?.getAttribute('data-alert-label') === '说明')
     }, '.helmx-md-alert-marker', editor => <Locale>{editor}</Locale>)
+  })
+
+  test('aborting before or during creation leaves no mount, callbacks or live commands', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const container = document.body.appendChild(document.createElement('div'))
+    try {
+      for (const before of [true, false]) {
+        const controller = new AbortController()
+        const events: string[] = []
+        if (before) controller.abort()
+        const pending = runtime.createMarkdownWysiwygEditor({
+          container, signal: controller.signal, initialMarkdown: '![image](./asset.png)',
+          onUserMarkdownChange: text => events.push(text), onSelectionChange: () => events.push('selection'),
+          resolveImageSrc: async () => { events.push('image'); return null },
+        })
+        controller.abort()
+        const editor = await pending
+        editor.insertText('ignored')
+        editor.applyMarkdownEdit('ignored')
+        editor.replaceAllPlainText('ignored')
+        assert.equal(editor.getMarkdown(), '![image](./asset.png)')
+        assert.equal(editor.addTableRowAfter(), false)
+        assert.deepEqual(events, [])
+        assert.equal(container.childElementCount, 0)
+        editor.destroy()
+      }
+    } finally { container.remove() }
+  })
+
+  test('task list conversion publishes only the final document and selection, and undoes in one step', async () => {
+    for (const [initial, expected] of [['item', '- [ ] item'], ['- item', '- [ ] item'], ['1. item', '1. [ ] item']] as const) {
+      const changes: string[] = [], selections: boolean[] = []
+      await withWysiwygRuntime(initial, {
+        onUserMarkdownChange: text => changes.push(text),
+        onSelectionChange: state => selections.push(state.taskList),
+      }, editor => {
+        selections.length = 0
+        editor.toggleTaskList()
+        assert.deepEqual(changes, [expected])
+        assert.deepEqual(selections, [true])
+        editor.undo()
+        assert.equal(editor.getMarkdown(), initial)
+        assert.deepEqual(selections, [true, false])
+      })
+    }
+  })
+
+  test('changing the outer list style leaves nested tasks intact and preserves the caret', () =>
+    withWysiwygRuntime('1. first\n   - [x] child\n2. second', {}, (editor, host) => {
+      editor.focus('end')
+      const original = editor.getMarkdown()
+      editor.toggleBulletList()
+      assert.equal(editor.getMarkdown(), '- first\n  - [x] child\n- second')
+      assert.equal(editor.getActiveState().bulletList, true)
+      assert.ok(editor.getCursorContext().isAtDocEnd && q(host, 'ul ul li[data-checked="true"]'))
+      editor.undo()
+      assert.equal(editor.getMarkdown(), original)
+      assert.equal(editor.getActiveState().orderedList, true)
+    }),
+  )
+
+  test('stored mark commands update toolbar state without an edit or duplicate selection notifications', async () => {
+    const bold: boolean[] = [], edits: string[] = []
+    await withWysiwygRuntime('text', {
+      onUserMarkdownChange: text => edits.push(text), onSelectionChange: state => bold.push(state.bold),
+    }, editor => {
+      editor.toggleBold()
+      editor.toggleBold()
+      assert.deepEqual(bold, [false, true, false])
+      assert.deepEqual(edits, [])
+    })
   })
 
   test('abort and repeated destroy release a mounted editor and its image once', async () => {
@@ -1327,6 +1398,83 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       assert.ok(document.activeElement === pm)
     }))
 
+  test('edits made before load and during creation reach the visual body with the latest metadata', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const loading = deferred<MarkdownEditorRuntime>(), creating = deferred<string>(), release = deferred()
+    const loader = createMarkdownEditorLoader(() => loading.promise)
+    const header = '---\ntitle: Hello\n---\n\n'
+    await withStatefulEditor(header + 'Body', { loader }, async ({ host, ref, getVal, ins }) => {
+      await ins(' first')
+      await actAsync(() => loading.resolve({
+        async createMarkdownWysiwygEditor(options) {
+          creating.resolve(options.initialMarkdown)
+          await release.promise
+          return runtime.createMarkdownWysiwygEditor(options)
+        },
+      }))
+      const initial = await creating.promise
+      await actRender(() => ref.current!.insertLink({ text: 'next', href: 'next.md', replaceBefore: 5 }))
+      await actAsync(release.resolve)
+      await waitNoQ(host, '.helmx-md-loading')
+      assert.equal(initial, 'Body first')
+      assert.equal(getVal(), header + 'Body [next](next.md)')
+      assert.equal(ref.current!.getMarkdown(), getVal())
+      assert.equal(q(host, '.helmx-md-prosemirror a')?.textContent, 'next')
+    }, '.helmx-md-loading')
+  })
+
+  test('replacing an identical body still removes metadata from the controlled value', () =>
+    withStatefulEditor('---\ntitle: Hello\n---\n\nBody', {}, async ({ host, ref, getVal }) => {
+      await actRender(() => ref.current!.replaceAllPlainText('Body'))
+      assert.equal(getVal(), 'Body')
+      assert.equal(ref.current!.getMarkdown(), getVal())
+      assert.ok(!q(host, '.helmx-md-frontmatter'))
+    }),
+  )
+
+  test('batched Source commands use the pending caret and publish only the final cursor context', () => {
+    const contexts: string[] = []
+    return withStatefulEditor('a b', { defaultMode: 'source', onCursorContextChange: ctx => contexts.push(ctx.textBeforeCursor) }, async ({ host, ref, getVal }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      ta.setSelectionRange(1, 1)
+      await actRender(() => {
+        ref.current!.insertText('1')
+        ref.current!.insertText('2')
+      })
+      assert.equal(getVal(), 'a12 b')
+      assert.equal(ta.selectionStart, 3)
+      assert.ok(contexts.includes('a12') && !contexts.includes('a1'))
+    }, '.helmx-md-source-textarea')
+  })
+
+  test('retry after creation failure uses the edited Source value and drops stale focus and callbacks', async () => {
+    const runtime = await preloadMarkdownEditorRuntime()
+    const failure = deferred<MarkdownWysiwygEditorInstance>()
+    const started = deferred<MarkdownWysiwygEditorOptions>()
+    let attempts = 0, ready = 0
+    const loader = createMarkdownEditorLoader(async () => ({
+      async createMarkdownWysiwygEditor(options) {
+        if (++attempts > 1) return runtime.createMarkdownWysiwygEditor(options)
+        started.resolve(options)
+        return failure.promise
+      },
+    }))
+    await withStatefulEditor('old', { loader, onReady: () => { ready++ } }, async ({ host, ref, getVal }) => {
+      const stale = await started.promise
+      await actRender(() => ref.current!.focus('end'))
+      await actAsync(() => failure.reject(new Error('creation failed')))
+      await waitQ(host, '.helmx-md-source-textarea')
+      assert.ok(stale.signal?.aborted && host.textContent?.includes('creation failed'))
+      await actType(q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!, '# New')
+      await actClick(buttonByText(host, 'WYSIWYG'))
+      await waitQ(host, '.helmx-md-prosemirror h1')
+      stale.onUserMarkdownChange('stale')
+      assert.deepEqual([attempts, ready, getVal(), ref.current!.getMarkdown()], [2, 1, '# New', '# New'])
+      assert.ok(document.activeElement !== q(host, '.helmx-md-prosemirror'))
+      assert.ok(!host.textContent?.includes('creation failed'))
+    }, '.helmx-md-loading')
+  })
+
   test('metadata keeps unfinished lines across runtime load and editor creation', async () => {
     const runtime = await preloadMarkdownEditorRuntime()
     const loading = deferred<MarkdownEditorRuntime>(), creating = deferred(), release = deferred()
@@ -1391,7 +1539,7 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
 
   test('a late editor from a replaced loader cannot publish changes or displace the live instance', async () => {
     const runtime = await preloadMarkdownEditorRuntime()
-    const created = deferred<Parameters<MarkdownEditorRuntime['createMarkdownWysiwygEditor']>[0]>()
+    const created = deferred<MarkdownWysiwygEditorOptions>()
     const release = deferred()
     const events: string[] = []
     const slow = createMarkdownEditorLoader(async () => ({

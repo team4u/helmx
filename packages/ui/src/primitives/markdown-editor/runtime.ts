@@ -8,18 +8,16 @@ import {
   parserCtx, remarkPluginsCtx, remarkStringifyOptionsCtx, rootCtx, schemaCtx, serializerCtx, type CmdKey,
 } from '@milkdown/core'
 import {
-  blockquoteSchema, bulletListSchema, codeBlockSchema, commonmark, createCodeBlockCommand,
-  hardbreakAttr, hardbreakSchema, imageSchema, insertHrCommand, linkSchema, listItemSchema,
-  orderedListSchema, paragraphSchema, remarkPreserveEmptyLinePlugin, toggleEmphasisCommand,
-  toggleInlineCodeCommand, toggleStrongCommand, wrapInBlockquoteCommand, wrapInBulletListCommand,
-  wrapInHeadingCommand, wrapInOrderedListCommand,
+  blockquoteSchema, codeBlockSchema, commonmark, createCodeBlockCommand,
+  hardbreakAttr, hardbreakSchema, imageSchema, insertHrCommand, linkSchema,
+  paragraphSchema, remarkPreserveEmptyLinePlugin, toggleEmphasisCommand,
+  toggleInlineCodeCommand, toggleStrongCommand, wrapInBlockquoteCommand, wrapInHeadingCommand,
 } from '@milkdown/preset-commonmark'
 import { addRowWithAlignment, extendListItemSchemaForTask, gfm, insertTableCommand, toggleStrikethroughCommand } from '@milkdown/preset-gfm'
 import { history, redoCommand, undoCommand } from '@milkdown/plugin-history'
 import { $prose } from '@milkdown/utils'
 import { lift, setBlockType } from '@milkdown/prose/commands'
 import { Fragment, Slice, type Mark, type MarkType, type Node as ProseNode, type ResolvedPos, type Schema } from '@milkdown/prose/model'
-import { liftListItem } from '@milkdown/prose/schema-list'
 import { type EditorState, Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
 import { addColumnAfter, addColumnBefore, deleteColumn, deleteRow, deleteTable as pmDeleteTable, isInTable, selectedRect } from '@milkdown/prose/tables'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
@@ -38,7 +36,7 @@ import { buildCodeBlockHighlightDecorations } from './code-highlight.js'
 import { createResolvedImageNodeView } from './image-node-view.js'
 import { GITHUB_ALERT_PREFIX_RE } from '../markdown-syntax.js'
 import { EMPTY_ACTIVE_STATE, EMPTY_FIND_MATCH_STATE } from './config.js'
-import { LIST_NODE_NAMES, findEnclosingNodeDepth, handleBlockKey, insertParagraphBesideCode, toggleTaskItem, wrapSelection } from './block-commands.js'
+import { LIST_NODE_NAMES, enclosingList, findEnclosingNodeDepth, handleBlockKey, insertParagraphBesideCode, toggleList, toggleTaskItem, wrapSelection } from './block-commands.js'
 import { resolveEditorKeyIntent } from './keymap.js'
 import {
   hasSemanticRichHtml, isSingleHttpUrl, looksLikeMarkdownText, postProcessSerializedMarkdown,
@@ -87,12 +85,6 @@ const GITHUB_ALERT_CLASSES: Readonly<Record<GitHubAlertKind, string>> = {
   note: 'helmx-md-alert helmx-md-alert--note', tip: 'helmx-md-alert helmx-md-alert--tip',
   important: 'helmx-md-alert helmx-md-alert--important', warning: 'helmx-md-alert helmx-md-alert--warning',
   caution: 'helmx-md-alert helmx-md-alert--caution',
-}
-
-type ListWrapKind = 'bulletList' | 'orderedList' | 'taskList' | 'blockquote'
-const LIST_WRAP_COMMANDS: Record<ListWrapKind, { key: CmdKey<unknown> }> = {
-  bulletList: wrapInBulletListCommand, orderedList: wrapInOrderedListCommand,
-  taskList: wrapInBulletListCommand, blockquote: wrapInBlockquoteCommand,
 }
 
 export const EMPTY_CURSOR_CONTEXT: MarkdownEditorCursorContext = Object.freeze({
@@ -243,7 +235,7 @@ function computeActiveState(state: EditorState | undefined): MarkdownEditorActiv
   if (!state?.selection) return EMPTY_ACTIVE_STATE
   const { $from } = state.selection
   let headingLevel: 0 | 1 | 2 | 3 = 0
-  let codeBlock = false, codeBlockLanguage = '', blockquote = false, bulletList = false, orderedList = false, taskList = false, sawList = false
+  let codeBlock = false, codeBlockLanguage = '', blockquote = false
 
   for (let d = $from.depth; d >= 1; d -= 1) {
     const node = $from.node(d)
@@ -255,18 +247,14 @@ function computeActiveState(state: EditorState | undefined): MarkdownEditorActiv
       codeBlock = true
       codeBlockLanguage = typeof node.attrs.language === 'string' ? node.attrs.language : ''
     } else if (name === 'blockquote') blockquote = true
-    else if (name === 'list_item' && !sawList) { if (node.attrs.checked != null) taskList = true }
-    else if ((name === 'bullet_list' || name === 'ordered_list') && !sawList) {
-      sawList = true
-      if (name === 'ordered_list') orderedList = true
-      else if (!taskList) bulletList = true
-    }
   }
+  const list = enclosingList($from)
   const { marks } = state.schema
   return {
     headingLevel, bold: isMarkActive(state, marks.strong), italic: isMarkActive(state, marks.emphasis),
     strike: isMarkActive(state, marks.strike_through), inlineCode: isMarkActive(state, marks.inlineCode),
-    codeBlock, codeBlockLanguage, bulletList, orderedList, taskList, blockquote,
+    codeBlock, codeBlockLanguage, blockquote,
+    bulletList: !!list && !list.ordered && !list.task, orderedList: !!list?.ordered, taskList: !!list?.task,
     linkHref: getActiveLinkHref(state, marks.link), table: computeTableState(state),
   }
 }
@@ -305,8 +293,7 @@ function resolveDeleteStartPos(doc: ProseNode, cursorPos: number, deleteChars: n
   return Math.max(1, low - 1)
 }
 
-function buildPlainTextSlice(pmSchema: Schema, rawText: string, newlineAsHardbreak: boolean): Slice {
-  const normalized = rawText.replace(/\r\n?/g, '\n')
+function buildPlainTextSlice(pmSchema: Schema, normalized: string, newlineAsHardbreak: boolean): Slice {
   const paraType = pmSchema.nodes.paragraph
   const hbType = pmSchema.nodes.hardbreak
   if (!paraType) return new Slice(Fragment.from(pmSchema.text(normalized)), 0, 0)
@@ -492,29 +479,6 @@ function syncDomAttributes(dom: HTMLElement, p: { isEmpty: boolean; placeholder?
   for (const [k, v] of map) if (v !== undefined) dom.setAttribute(k, v); else dom.removeAttribute(k)
 }
 
-function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEditorInstance {
-  const noop = (): void => {}, retFalse = () => false, retEmptyFind = () => EMPTY_FIND_MATCH_STATE
-  return {
-    toggleHeading: noop, toggleBold: noop, toggleItalic: noop, toggleStrike: noop, toggleInlineCode: noop,
-    insertCodeBlock: noop, insertCodeBlockWithLanguagePicker: noop, exitCodeBlock: retFalse, setCodeBlockLanguage: noop,
-    toggleBulletList: noop, toggleOrderedList: noop, toggleTaskList: noop, toggleTaskItemChecked: retFalse,
-    toggleBlockquote: noop, insertAlert: noop, insertHr: noop, setLink: noop,
-    getLinkContext: () => EMPTY_LINK_CONTEXT, getSelectedText: () => '',
-    setFindQuery: retEmptyFind, findNextMatch: retEmptyFind, findPrevMatch: retEmptyFind,
-    replaceCurrentMatch: retEmptyFind, replaceAllMatches: () => ({ replaced: 0, state: EMPTY_FIND_MATCH_STATE }),
-    clearFind: noop, insertImage: noop, insertLink: noop, insertTable: noop,
-    addTableRowBefore: retFalse, addTableRowAfter: retFalse, deleteTableRow: retFalse,
-    addTableColBefore: retFalse, addTableColAfter: retFalse, deleteTableCol: retFalse,
-    setTableColumnAlignment: retFalse, deleteTable: retFalse,
-    undo: noop, redo: noop, setEditable: noop, setPlaceholder: noop,
-    setHighlightTemplateSlots: noop, setCodeBlockLabels: noop, setAlertLabels: noop, refreshCodeBlockPreviews: noop,
-    setControlAttributes: noop, setMarkdown: noop, applyMarkdownEdit: noop,
-    getCursorContext: () => EMPTY_CURSOR_CONTEXT, replaceBeforeCursor: noop, insertText: noop,
-    replaceAllPlainText: noop, focus: noop, focusTrailingParagraph: retFalse, focusAtPoint: retFalse, selectDomRange: retFalse,
-    getActiveState: () => EMPTY_ACTIVE_STATE, getMarkdown: () => initialMarkdown, destroy: noop,
-  }
-}
-
 function replaceRangeWithLinkText(view: EditorView, from: number, to: number, label: string, marks: readonly Mark[]): void {
   const tr = view.state.tr.replaceWith(from, to, view.state.schema.text(label, marks))
   view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from + label.length)).setStoredMarks([]).scrollIntoView())
@@ -523,8 +487,6 @@ function replaceRangeWithLinkText(view: EditorView, from: number, to: number, la
 // ---- Main factory ----
 
 export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditorOptions): Promise<MarkdownWysiwygEditorInstance> {
-  if (options.signal?.aborted) return createNoopDestroyedInstance(options.initialMarkdown)
-
   const promptSafe = options.promptSafe === true
   const hardBreakStyle: MarkdownHardBreakStyle = options.hardBreakStyle ?? 'backslash'
   let destroyed = false, suppressUserChange = false
@@ -545,7 +507,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
   let plainPasteRequestedUntil = 0
   let lastEmittedFindState: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
   let editor: Editor | null = null
-  let liveInstance: MarkdownWysiwygEditorInstance | null = null
+  let cancelWarmup: (() => void) | undefined
 
   const activeNodeViewCleanups = new Set<() => void>()
   const activeCodeBlockControllers = new Set<CodeBlockNodeViewController>()
@@ -579,25 +541,8 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
     activeCodeBlockControllers.clear()
     for (const fn of [...activeNodeViewCleanups]) try { fn() } catch { /* ignore */ }
     activeNodeViewCleanups.clear()
-    if (previewSlotsById.size > 0) { previewSlotsById.clear(); options.onCodeBlockPreviewSlotsChange?.([]) }
+    previewSlotsById.clear()
   }
-
-  const mountEl = options.container.ownerDocument.createElement('div')
-  mountEl.className = 'helmx-md-mount'
-  options.container.appendChild(mountEl)
-
-  const cleanupMountedEditor = async (): Promise<void> => {
-    if (destroyed) return
-    destroyed = true
-    liveInstance = null
-    options.signal?.removeEventListener('abort', destroy)
-    const target = editor
-    editor = null
-    flushNodeViewCleanups()
-    mountEl.remove()
-    if (target) await target.destroy(true).finally(() => mountEl.remove())
-  }
-  const destroy = (): void => { void cleanupMountedEditor().catch(() => {}) }
 
   // Incremental serialization: ProseMirror structural sharing keeps untouched top-level blocks identical
   // across transactions, so per-keystroke serialization only re-stringifies the edited block (and its
@@ -727,9 +672,21 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
     return true
   }
 
+  // Selection callbacks, completions and the next keydown often inspect the very same
+  // immutable state. Avoid scanning both halves of a long document for every consumer.
+  const cursorContexts = new WeakMap<EditorState, MarkdownEditorCursorContext>()
+  function cursorContext(state: EditorState) {
+    let context = cursorContexts.get(state)
+    if (!context) {
+      context = computeCursorContext(state)
+      cursorContexts.set(state, context)
+    }
+    return { ...context }
+  }
+
   const notifySelection = (view: EditorView): void => {
     options.onSelectionChange?.(computeActiveState(view.state))
-    options.onCursorContextChange?.(computeCursorContext(view.state))
+    if (!inactive()) options.onCursorContextChange?.(cursorContext(view.state))
   }
 
   const interactionPlugin = $prose(() => new Plugin({
@@ -738,16 +695,17 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       syncViewDomAttributes(initialView)
       return {
         update(view, prevState) {
-          if (inactive()) return
+          if (!editor || inactive()) return
           const docChanged = !prevState.doc.eq(view.state.doc)
           const selChanged = !prevState.selection.eq(view.state.selection)
           if (docChanged) syncViewDomAttributes(view)
           if (docChanged || selChanged) {
             for (const c of activeCodeBlockControllers) c.syncSelection(view.state)
-            notifySelection(view)
           }
+          if (docChanged || selChanged || prevState.storedMarks !== view.state.storedMarks) notifySelection(view)
+          if (inactive()) return
           emitFindMatchState(toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state)))
-          if (liveInstance && !suppressUserChange && docChanged) options.onUserMarkdownChange(serializeDoc(view.state.doc))
+          if (!inactive() && !suppressUserChange && docChanged) options.onUserMarkdownChange(serializeDoc(view.state.doc))
         },
       }
     },
@@ -756,14 +714,15 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         code_block: (node, view, getPos) => createCodeBlockNodeView({
           initialNode: node, view, getPos, ownerDocument: options.container.ownerDocument,
           isEditable: () => editable, getLabels: () => codeBlockLabels,
-          hasPreview: (lang) => options.hasCodeBlockPreview?.(lang) === true,
+          hasPreview: (lang) => !inactive() && options.hasCodeBlockPreview?.(lang) === true,
           upsertPreviewSlot, removePreviewSlot, onRequestLanguagePicker: options.onRequestCodeLanguagePicker,
           onRegisterController: (ctrl) => { activeCodeBlockControllers.add(ctrl); return () => activeCodeBlockControllers.delete(ctrl) },
         }),
         table: (node: ProseNode) => createTableNodeView(node, options.container.ownerDocument),
         ...(options.resolveImageSrc !== undefined ? {
           image: (node: ProseNode) => createResolvedImageNodeView(
-            node, options.container.ownerDocument, options.resolveImageSrc!,
+            node, options.container.ownerDocument,
+            (src, signal) => inactive() ? Promise.resolve(null) : options.resolveImageSrc!(src, signal),
             (fn) => { activeNodeViewCleanups.add(fn); return () => activeNodeViewCleanups.delete(fn) },
           ),
         } : {}),
@@ -773,7 +732,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       handleKeyDown: (view, event) => {
         const hasMod = event.ctrlKey || event.metaKey || event.altKey
         if (inactive() || event.isComposing || (event.keyCode === 229 && !hasMod)) return false
-        if (options.onKeyDown && (options.onKeyDown(event, computeCursorContext(view.state)) === true || event.defaultPrevented)) return true
+        if (options.onKeyDown && (options.onKeyDown(event, cursorContext(view.state)) === true || event.defaultPrevented)) return true
 
         const intent = resolveEditorKeyIntent(event)
         if (intent === 'save' && options.onSave) {
@@ -787,7 +746,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         if (intent === 'plain-paste') plainPasteRequestedUntil = Date.now() + 200
         if (intent === 'link' && findEnclosingNodeDepth(view.state, 'code_block') === -1
           && options.onRequestLinkPopover && options.onRequestLinkPopover() !== false) return consumeKey(event)
-        if (handleBlockKey(view, event, !!options.documentShortcuts, liveInstance?.addTableRowAfter)) return consumeKey(event)
+        if (handleBlockKey(view, event, !!options.documentShortcuts, instance.addTableRowAfter)) return consumeKey(event)
         if (hardBreakStyle === 'newline' && event.key === 'Enter' && event.shiftKey && !hasMod) {
           event.preventDefault()
           const { hardbreak } = view.state.schema.nodes
@@ -821,6 +780,24 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       },
     },
   }))
+
+  const instance = createInstance()
+  if (inactive()) { destroyed = true; return instance }
+  const mountEl = options.container.ownerDocument.createElement('div')
+  mountEl.className = 'helmx-md-mount'
+  const detach = () => mountEl.remove()
+
+  function destroy() {
+    if (destroyed) return
+    destroyed = true
+    options.signal?.removeEventListener('abort', destroy)
+    cancelWarmup?.()
+    const target = editor
+    editor = null
+    detach()
+    flushNodeViewCleanups()
+    void target?.destroy(true).catch(() => {})
+  }
 
   try {
     const preparedInitial = prepareMarkdownForParse(options.initialMarkdown)
@@ -864,41 +841,50 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       .use(findDecorationPlugin)
       .use(interactionPlugin)
 
-    editor = candidate
-    await candidate.create()
-    activeSlotRestoreMap = new Map()
-
-    // Milkdown can only be destroyed after create() settles. During creation callbacks check the signal directly.
-    if (options.signal?.aborted) {
-      await cleanupMountedEditor()
-      return createNoopDestroyedInstance(options.initialMarkdown)
+    // Milkdown polls indefinitely if destroy() runs before a successful create(). Detach
+    // immediately on abort, then release the editor once creation has actually settled.
+    options.container.appendChild(mountEl)
+    options.signal?.addEventListener('abort', detach, { once: true })
+    try {
+      editor = await candidate.create()
+    } finally {
+      options.signal?.removeEventListener('abort', detach)
+      activeSlotRestoreMap.clear()
     }
+    if (inactive()) { destroy(); return instance }
     options.signal?.addEventListener('abort', destroy, { once: true })
-    candidate.action((ctx) => {
-      const view = ctx.get(editorViewCtx)
-      if (!(view.state.selection instanceof TextSelection)) {
-        const preferred = resolvePreferredTextSelection(view.state.doc, 'start')
-        if (!preferred.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(preferred).setMeta('addToHistory', false))
-      }
-    })
+    const view = candidate.action(ctx => ctx.get(editorViewCtx))
+    const selection = view.state.selection
+    const preferred = selection instanceof TextSelection ? selection : resolvePreferredTextSelection(view.state.doc, 'start')
+    if (preferred.eq(selection)) notifySelection(view)
+    else view.dispatch(view.state.tr.setSelection(preferred).setMeta('addToHistory', false))
+    if (inactive()) return instance
 
-    type ActionCtx = Parameters<Parameters<Editor['action']>[0]>[0]
-    const withView = <T>(fn: (view: EditorView) => T): T | undefined =>
-      editor?.action((ctx) => fn(ctx.get(editorViewCtx)))
     // Warm the block cache while idle so the first keystroke only re-stringifies its own block.
-    const warmBlockCache = (): void => { withView(view => serializeDoc(view.state.doc)) }
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => warmBlockCache(), { timeout: 2000 })
-    else setTimeout(warmBlockCache, 0)
-    const runAction = <T>(fn: (view: EditorView, ctx: ActionCtx) => T, focusFirst = true): T | undefined => {
-      if (!editor) return
-      const result = editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx)
-        if (focusFirst) view.focus()
+    const warm = () => { if (!inactive()) serializeDoc(view.state.doc) }
+    if (typeof requestIdleCallback === 'function' && typeof cancelIdleCallback === 'function') {
+      const id = requestIdleCallback(warm, { timeout: 2000 })
+      cancelWarmup = () => cancelIdleCallback(id)
+    } else {
+      const id = setTimeout(warm, 0)
+      cancelWarmup = () => clearTimeout(id)
+    }
+    return instance
+  } catch (err) {
+    destroy()
+    throw err
+  }
+
+  // Commands share the same nullable editor before mount, on cancellation and after destroy.
+  function createInstance(): MarkdownWysiwygEditorInstance {
+    type ActionCtx = Parameters<Parameters<Editor['action']>[0]>[0]
+    const withView = <T>(fn: (view: EditorView, ctx: ActionCtx) => T): T | undefined =>
+      editor?.action(ctx => fn(ctx.get(editorViewCtx), ctx))
+    const runAction = <T>(fn: (view: EditorView, ctx: ActionCtx) => T): T | undefined =>
+      withView((view, ctx) => {
+        view.focus()
         return fn(view, ctx)
       })
-      withView(notifySelection)
-      return result
-    }
     const runCmd = <T,>(key: CmdKey<T>, payload?: T): void => runAction((_v, ctx) => { ctx.get(commandsCtx).call(key, payload) })
     const runTable = (fn: (view: EditorView, ctx: ActionCtx) => boolean): boolean =>
       runAction((view, ctx) => isInTable(view.state) && fn(view, ctx)) ?? false
@@ -956,61 +942,12 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         return { replaced: last - first + 1, state: findResult(view, !all) }
       }) ?? empty
     }
-    const setTaskChecked = (view: EditorView, checked: boolean | null): void => {
-      const d = findEnclosingNodeDepth(view.state, 'list_item')
-      if (d !== -1) view.dispatch(view.state.tr.setNodeAttribute(view.state.selection.$from.before(d), 'checked', checked))
-    }
-    const toggleListOrQuote = (kind: ListWrapKind): void => {
-      const wrapKey = LIST_WRAP_COMMANDS[kind].key
-      runAction((view, ctx) => {
-        if (kind === 'blockquote') {
-          if (findEnclosingNodeDepth(view.state, 'blockquote') !== -1) lift(view.state, view.dispatch)
-          else ctx.get(commandsCtx).call(wrapKey)
-          return
-        }
-        const cur = computeActiveState(view.state)
-        const listItemType = listItemSchema.type(ctx)
-        if (kind === 'bulletList') {
-          if (cur.bulletList) liftListItem(listItemType)(view.state, view.dispatch)
-          else if (cur.taskList) setTaskChecked(view, null)
-          else if (cur.orderedList) {
-            const d = findEnclosingNodeDepth(view.state, 'ordered_list')
-            if (d !== -1) view.dispatch(view.state.tr.setNodeMarkup(view.state.selection.$from.before(d), bulletListSchema.type(ctx)))
-          } else ctx.get(commandsCtx).call(wrapKey)
-          return
-        }
-        if (kind === 'orderedList') {
-          if (cur.orderedList) liftListItem(listItemType)(view.state, view.dispatch)
-          else if (cur.bulletList || cur.taskList) {
-            const d = findEnclosingNodeDepth(view.state, 'bullet_list')
-            if (d !== -1) {
-              const pos = view.state.selection.$from.before(d)
-              let tr = view.state.tr.setNodeMarkup(pos, orderedListSchema.type(ctx))
-              tr.doc.nodeAt(pos)?.forEach((child, offset) => {
-                if (child.type.name === 'list_item' && child.attrs.checked !== null) tr = tr.setNodeAttribute(pos + 1 + offset, 'checked', null)
-              })
-              view.dispatch(tr)
-            }
-          } else ctx.get(commandsCtx).call(wrapKey)
-          return
-        }
-        if (cur.taskList) { if (!liftListItem(listItemType)(view.state, view.dispatch)) setTaskChecked(view, null); return }
-        if (cur.orderedList) {
-          const d = findEnclosingNodeDepth(view.state, 'ordered_list')
-          if (d !== -1) view.dispatch(view.state.tr.setNodeMarkup(view.state.selection.$from.before(d), bulletListSchema.type(ctx)))
-          setTaskChecked(view, false)
-        } else if (cur.bulletList || ctx.get(commandsCtx).call(wrapKey)) setTaskChecked(view, false)
-      })
-    }
-
     const replaceDocFromMarkdown = (nextMarkdown: string, mode: 'sync' | 'edit', preserveSelection = false): void => {
-      if (!editor) return
-      preserveTrailingNewline = nextMarkdown.endsWith('\n')
-      lastSerializedDoc = null
-      if (mode === 'sync') lastSerialized = nextMarkdown
-      const changedInView = editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx)
+      const changedInView = withView((view, ctx) => {
         const nextDoc = parseNextDoc(ctx.get(parserCtx), nextMarkdown)
+        preserveTrailingNewline = nextMarkdown.endsWith('\n')
+        lastSerializedDoc = null
+        if (mode === 'sync') lastSerialized = nextMarkdown
         if (view.state.doc.eq(nextDoc)) { syncViewDomAttributes(view); return false }
         const prevFrom = view.state.selection.from
         const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content)
@@ -1024,11 +961,10 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         }
         return true
       })
-      if (mode === 'edit' && !changedInView && nextMarkdown !== lastSerialized) {
+      if (mode === 'edit' && changedInView === false && nextMarkdown !== lastSerialized) {
         lastSerialized = nextMarkdown
         options.onUserMarkdownChange(nextMarkdown)
       }
-      withView(notifySelection)
     }
 
     const focusView = (view: EditorView, selection?: Selection) => {
@@ -1037,25 +973,23 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       view.focus()
     }
     const focusSelection = (resolve: (view: EditorView) => Selection | null) => {
-      const focused = withView((view) => {
+      return withView((view) => {
         const selection = resolve(view)
         if (!selection) return false
         // No `scrollIntoView()`: callers restore the viewport themselves after an async focus hand-off.
         focusView(view, selection)
         return true
-      })
-      if (focused) withView(notifySelection)
-      return focused ?? false
+      }) ?? false
     }
 
-    const replaceBeforeCursor = (deleteChars: number, fragment: string) => runAction(view => {
+    const replaceBeforeCursor = (deleteChars: number, fragment: string) => withView(view => {
       const { doc, selection } = view.state
       const from = resolveDeleteStartPos(doc, selection.from, Math.max(0, deleteChars))
       replaceRangeWithPlainFragment(view, from, selection.to, fragment, hardBreakStyle)
       view.focus()
-    }, false)
+    })
 
-    const instance: MarkdownWysiwygEditorInstance = {
+    return {
       toggleHeading: (level) => runAction((view, ctx) => {
         if (computeActiveState(view.state).headingLevel === level) setBlockType(paragraphSchema.type(ctx))(view.state, view.dispatch)
         else ctx.get(commandsCtx).call(wrapInHeadingCommand.key, level)
@@ -1082,7 +1016,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         }
       }),
       exitCodeBlock: () => runAction(view => editable && insertParagraphBesideCode(view, findEnclosingNodeDepth(view.state, 'code_block'), 'after')) ?? false,
-      setCodeBlockLanguage: (pos, language) => runAction((view) => {
+      setCodeBlockLanguage: (pos, language) => withView((view) => {
         const { state } = view
         let targetPos: number | null = pos !== undefined && pos >= 0 && pos < state.doc.content.size && state.doc.nodeAt(pos)?.type.name === 'code_block' ? pos : null
         if (targetPos === null) {
@@ -1096,12 +1030,15 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         if (state.selection.from < targetPos + 1 || state.selection.to > contentEnd) tr = tr.setSelection(TextSelection.create(tr.doc, contentEnd))
         view.dispatch(tr)
         view.focus()
-      }, false),
-      toggleBulletList: () => toggleListOrQuote('bulletList'),
-      toggleOrderedList: () => toggleListOrQuote('orderedList'),
-      toggleTaskList: () => toggleListOrQuote('taskList'),
+      }),
+      toggleBulletList: () => runAction(view => toggleList(view, 'bullet')),
+      toggleOrderedList: () => runAction(view => toggleList(view, 'ordered')),
+      toggleTaskList: () => runAction(view => toggleList(view, 'task')),
       toggleTaskItemChecked: () => runAction(view => editable && toggleTaskItem(view)) ?? false,
-      toggleBlockquote: () => toggleListOrQuote('blockquote'),
+      toggleBlockquote: () => runAction((view, ctx) => {
+        if (findEnclosingNodeDepth(view.state, 'blockquote') !== -1) lift(view.state, view.dispatch)
+        else ctx.get(commandsCtx).call(wrapInBlockquoteCommand.key)
+      }),
       insertAlert: (kind) => runAction((view, ctx) => {
         const { state } = view
         const paraType = paragraphSchema.type(ctx)
@@ -1223,28 +1160,24 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       setControlAttributes: (nextAttrs) => { controlAttrs = { ...nextAttrs }; withView(syncViewDomAttributes) },
       setMarkdown: (nextMarkdown, setOptions?: MarkdownSetOptions) => replaceDocFromMarkdown(nextMarkdown, 'sync', setOptions?.preserveSelection === true),
       applyMarkdownEdit: (nextMarkdown) => replaceDocFromMarkdown(nextMarkdown, 'edit'),
-      getCursorContext: () => withView((view) => computeCursorContext(view.state)) ?? EMPTY_CURSOR_CONTEXT,
+      getCursorContext: () => withView((view) => cursorContext(view.state)) ?? EMPTY_CURSOR_CONTEXT,
       replaceBeforeCursor,
       insertText: fragment => { if (fragment) replaceBeforeCursor(0, fragment) },
-      replaceAllPlainText: (nextText) => {
+      replaceAllPlainText: nextText => withView(view => {
         const normalized = nextText.replace(/\r\n?/g, '\n')
         preserveTrailingNewline = normalized.endsWith('\n')
         lastSerializedDoc = null
-        runAction((view) => {
-          const paraType = view.state.schema.nodes.paragraph
-          if (!paraType) return
-          const content = normalized === '' ? Fragment.from(paraType.create()) : buildPlainTextSlice(view.state.schema, normalized, hardBreakStyle === 'newline').content
-          const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, content)
-          view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)).scrollIntoView())
-          view.focus()
-        }, false)
-      },
+        const content = buildPlainTextSlice(view.state.schema, normalized, hardBreakStyle === 'newline').content
+        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, content)
+        view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)).scrollIntoView())
+        view.focus()
+      }),
       focus: (pos) => withView((view) => {
         focusView(view, pos === 'start' || pos === 'end' ? resolvePreferredTextSelection(view.state.doc, pos) : undefined)
       }),
       focusTrailingParagraph: () => {
         if (!editable) return false
-        const handled = withView((view) => {
+        return withView((view) => {
           const { doc, schema } = view.state
           const last = doc.lastChild
           const paraType = schema.nodes.paragraph
@@ -1254,9 +1187,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
           view.dispatch(tr.setSelection(TextSelection.create(tr.doc, endPos + 1)).scrollIntoView())
           view.focus()
           return true
-        })
-        if (handled) withView(notifySelection)
-        return handled ?? false
+        }) ?? false
       },
       focusAtPoint: (point, focusOptions) => focusSelection((view) => {
         const r = view.dom.getBoundingClientRect()
@@ -1287,13 +1218,6 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       getMarkdown: () => withView((view) => serializeDoc(view.state.doc)) ?? lastSerialized,
       destroy,
     }
-
-    liveInstance = instance
-    withView(notifySelection)
-    return instance
-  } catch (err) {
-    destroy()
-    throw err
   }
 }
 
