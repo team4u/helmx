@@ -99,7 +99,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
     return { label: detailsLabel, run: details }
   }
   const { label, run } = primaryAction()
-  const tone = attention ? attention.failed ? 'err' : 'warn' : status.tone
+  const tone = change?.signal === 'failed' || attention?.failed || status.tone === 'err' ? 'err' : attention ? 'warn' : status.tone
   const unread = (topic || trackCompletion) && (peer.unread || facts?.hasUnread)
   const background = work?.runIds?.length && progressStatus.tone !== 'accent' || topic && facts?.hasRunning && (peer.status !== 'working' || peer.quiet)
   const light = tone === 'err' ? 'failed' : tone === 'warn' ? 'blocked' : tone === 'accent' ? background ? 'background' : 'working' : unread ? 'done' : undefined
@@ -108,16 +108,16 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const unreadLabel = light === 'done' ? t('Unread completion', '未读完成') : undefined
   const warning = delivery === 'stored' && deliveryLabel({ delivery }, t)
   const returned = showConclusion && (conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回'))
-  const hint = [warning, handoff && relationLabel, provenance, returned, (change?.signal !== 'working' || !progress) && summary].filter(Boolean).join(' · ')
+  const hint = [warning, incoming && item && !local ? relationLabel : handoff && relationLabel, provenance, returned, (change?.signal !== 'working' || !progress) && summary].filter(Boolean).join(' · ')
   const original = incoming && peer.id === source && peer.id !== conversation.id ? relation.sourceEntryId : undefined
-  const shortcut = phase === 'blocked' || phase === 'uncertain' || phase === 'review' || change?.signal === 'blocked' || change?.signal === 'failed' || phase === 'completed' || showConclusion
+  const shortcut = !!item?.notification || phase === 'blocked' || phase === 'uncertain' || phase === 'review' || change?.signal === 'blocked' || change?.signal === 'failed' || phase === 'completed' || showConclusion
   return <>
     {change ? change.outlet && createPortal(<PluginScope>
       <div className="collab-change" role="article" aria-label={name} data-signal={change.signal} data-phase={phase}>
         <Button variant="inline" className="collab-change-open" title={relationLabel} aria-label={`${relationLabel} · ${name}`} aria-haspopup="dialog" onClick={previewChat}>
           <HelmxIcon name={icon} size={14} /><span>{name === peer.title ? kind : name}</span>
         </Button>
-        <span className="collab-state">{state}{change.signal === 'done' && <StatusLight tone="done" aria-label={unreadLabel} title={unreadLabel} />}</span>
+        <span className="collab-state">{state}{change.signal === 'done' && unreadLabel && <StatusLight tone="done" aria-label={unreadLabel} title={unreadLabel} />}</span>
         {original && <Button size="sm" variant="inline" aria-haspopup="dialog" onClick={() => setPreview({ id: peer.id, entryId: original, view: 'chat' })}>{t('Original question', '原问题')}</Button>}
         {shortcut && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
         {hint && <span className="collab-change-summary" title={hint}>{hint}</span>}

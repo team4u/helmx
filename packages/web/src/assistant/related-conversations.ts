@@ -33,7 +33,7 @@ export interface ChangeCard {
   at: number
 }
 
-const priority = { blocked: 4, failed: 3, done: 2, working: 1 }
+const priority = { failed: 4, blocked: 3, working: 2, done: 1 }
 export function changeGroups(items: ActivityItem[], relations: readonly ConversationRelation[], summaries: ReadonlyMap<number, ConversationSummary>,
   t: WebMessageTranslator, previous: ReadonlyMap<number, number>, include?: readonly ConversationSummary[], followUp?: ReadonlyMap<number, ConversationTracking>) {
   const cards = new Map<number, ChangeCard>()
@@ -69,10 +69,11 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   }
   for (const item of items) {
     const match = item.work && work.get(item.work.key)
-    const signal = item.ask || item.kind === 'blocked' || item.kind === 'question' ? 'blocked'
-      : item.kind === 'running' ? 'working' : item.kind === 'error' ? 'failed' : item.kind === 'done' ? 'done' : undefined
+    const signal = item.kind === 'error' || item.work?.executionFailed || item.source.status === 'error' && !item.work ? 'failed'
+      : item.ask || item.kind === 'blocked' || item.kind === 'question' ? 'blocked'
+      : item.kind === 'running' ? 'working' : item.kind === 'done' ? 'done' : undefined
     const card = add(match?.root ?? item.root, signal, item.kind === 'following' ? 'open' : undefined, item.at)
-    if (item.kind === 'running') card.live = item.source
+    if (item.kind === 'running' && (!match || match.root.id === item.root.id)) card.live = item.source
     // Relation details already expose their own phase, summary and actions. Preserve native receipts and exact requests.
     if (item.kind === 'done' && completed.has(item.source.id)) continue
     if (item.kind === 'running' && card.related && item.source.id === card.root.id && !item.work && item.source.status === 'working') continue
@@ -82,8 +83,9 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   const rank = (id: number) => previous.get(id) ?? Infinity
   const ordered = [...cards.values()].sort((a, b) => Number(!!b.items[0]?.ask) - Number(!!a.items[0]?.ask)
     || rank(a.root.id) - rank(b.root.id) || b.at - a.at || b.root.id - a.root.id)
-  const groups = groupByStatus(ordered.filter(card => !sourceIds.has(card.root.id)), t, tracking)
-  for (const group of groups) if (group.key === 'bucket:quiet') group.label = t('shell.sidebar.recent')
-  if (sourceIds.size) groups.unshift({ key: 'source', kind: 'linked', label: t('shell.related.sources'), cards: ordered.filter(card => sourceIds.has(card.root.id)) })
+  const groups = groupByStatus(ordered.filter(card => !sourceIds.has(card.root.id)), t, tracking).map(({ key, label, cards }) => ({
+    key, label: key === 'bucket:quiet' ? t('shell.sidebar.recent') : label, cards,
+  }))
+  if (sourceIds.size) groups.unshift({ key: 'source', label: t('shell.related.sources'), cards: ordered.filter(card => sourceIds.has(card.root.id)) })
   return groups
 }

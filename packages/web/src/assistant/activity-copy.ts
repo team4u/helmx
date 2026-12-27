@@ -1,7 +1,7 @@
 import { useWebLocale } from '../i18n/use-web-locale.js'
 
 const zh = {
-  changes: '关联', here: '本会话关联', projectScope: '整个项目', all: '全局', preview: '预览会话',
+  attention: '需要处理', changes: '关联', here: '本会话关联', projectScope: '整个项目', all: '全局', preview: '预览会话',
   changesSummary: (pending: number, count: number) => `${pending} 条待答，共 ${count} 条变化`,
   unavailable: '执行会话不可用', interrupted: '工作中断',
   quiet: '暂无关联会话或待办。',
@@ -12,7 +12,7 @@ const zh = {
   read: '标为已读', recommended: '建议', directoryError: '无法加载项目目录',
 }
 const en: typeof zh = {
-  changes: 'Related', here: 'This conversation', projectScope: 'Project', all: 'Global', preview: 'Preview conversation',
+  attention: 'Needs attention', changes: 'Related', here: 'This conversation', projectScope: 'Project', all: 'Global', preview: 'Preview conversation',
   changesSummary: (pending, count) => `${pending} pending, ${count} ${count === 1 ? 'change' : 'changes'} in total`,
   unavailable: 'Execution conversation unavailable', interrupted: 'Work interrupted',
   quiet: 'No related conversations or requests.',

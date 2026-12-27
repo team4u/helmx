@@ -11,8 +11,8 @@ export function branchKey({ relation }: Branch) {
 
 function discussionSignal(peer: ConversationSummary, facts?: ConversationAttention): RowSignal | undefined {
   const status = topicState(peer, facts)
+  if (peer.status === 'error' || facts?.hasError) return 'failed'
   if (facts?.targets[0]?.reason === 'question' || peer.pendingAskCount) return 'blocked'
-  if (status === 'error' || facts?.hasError) return 'failed'
   if (status === 'blocked' || facts?.hasWaiting || facts?.targets.length) return 'blocked'
   if (status === 'working') return 'working'
   if (peer.unread || facts?.hasUnread) return 'done'
@@ -35,9 +35,8 @@ export function classify(branch: Branch, attention: Attention, current: Conversa
   const ask = !!work.ask || target?.reason === 'question' || (matches && !!worker.pendingAskCount)
   const closed = work.phase === 'completed' || work.phase === 'cancelled'
   let signal: RowSignal | undefined
-  if (ask) signal = 'blocked'
-  else if (task?.status === 'failed' || work.executionFailed || target?.reason === 'error' || (matches && worker.status === 'error')) signal = 'failed'
-  else if (target || (matches && worker.status === 'blocked') || work.requiresUser) signal = 'blocked'
+  if (task?.status === 'failed' || work.executionFailed || target?.reason === 'error' || (matches && worker.status === 'error')) signal = 'failed'
+  else if (ask || target || (matches && worker.status === 'blocked') || work.requiresUser) signal = 'blocked'
   else if (work.phase === 'active' && (work.runIds?.length || (matches && worker.status === 'working' && !worker.quiet))) signal = 'working'
   else if (work.phase === 'completed' && !incoming && !work.local && peer.id === work.targetConversationId
     && peer.unread && !!work.completionSeq && work.completionSeq === peer.completionSeq) signal = 'done'

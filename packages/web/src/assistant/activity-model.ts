@@ -126,7 +126,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
       items.push(item)
       continue
     }
-    const running = !row.crossScope && matchingWork(byTarget.get(root.id), 'running', root) === entry
+    const running = !row.crossScope && row.submissionId !== undefined && row.submissionId === root.runSubmissionId && matchingWork(byTarget.get(root.id), 'running', root) === entry
     const kind = running ? 'running' : row.executionFailed ? 'error' : needsWorkAttention(row) ? 'blocked' : 'following'
     const progressKey = running ? `${root.id}:${root.runStartedAt ?? 0}:${root.completionSeq}` : kind === 'following' ? workProgressKey(row) : undefined
     items.push({

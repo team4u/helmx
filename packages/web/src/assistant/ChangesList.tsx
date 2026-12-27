@@ -39,7 +39,8 @@ function ChangesCard({ card, actions }: { card: ChangeCard; actions: Actions }) 
     triggerProps={{ title: `${copy.preview} · ${title}`, 'aria-haspopup': 'dialog' }}
     onActivate={() => onPreview(root.id)} onSplitOpen={() => open(true)}
     actions={<IconButton size="sm" variant="ghost" icon="arrow-up-right" label={`${copy.open} · #${root.id}`} onClick={() => open(false)} />}
-    status={status && <ConversationStatusLight conv={{ status, pendingAskCount: 0 }} />}
+    status={status && <ConversationStatusLight conv={{ status, pendingAskCount: 0 }}
+      aggregate={signal === 'blocked' ? { needsAttention: true } : undefined} />}
     subtitle={active ? <ConversationLiveSummary conversationId={live.id} /> : undefined}>
     {!!items.length && <List className="assistant-list" label={title}>
       <VirtualRows count={items.length} pinnedIndices={pinned ? [items.findIndex(item => item.key === pinned)] : undefined}

@@ -259,7 +259,7 @@ test('mobile changes show live work phases alongside one copy of the existing ru
     await actClick(changes(host))
     assert.ok(dialog().querySelector('form.ask-dock'))
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 4)
-    assert.deepEqual(Array.from(dialog().querySelectorAll('h3'), el => el.textContent), ['Needs attention 3', 'Running 1'])
+    assert.deepEqual(Array.from(dialog().querySelectorAll('h3'), el => el.textContent), ['Needs attention 2', 'Running 1', 'Following 1'])
     assert.match(dialog().textContent!, /Guide.*Awaiting review/)
     assert.match(dialog().textContent!, /Device.*Blocked/)
     await actClick(buttonByText(dialog(), 'Mark as read'))
@@ -446,7 +446,7 @@ test('ordinary unread results keep their preview, anchor and receipt apart from 
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 7)
-    assert.match(dialog().textContent!, /Needs attention 1.*Blocked.*Needs verification.*Ordinary reply.*Awaiting review/)
+    assert.match(dialog().textContent!, /Unread completed 1.*Ordinary reply.*Blocked.*Awaiting review.*Needs verification/)
     for (const row of work) {
       const trigger = buttonByText(dialog(), new RegExp(row.title))
       await actClick(trigger)
@@ -499,7 +499,7 @@ test('an expanded review stays on its work when a later unrelated completion arr
     await actClick(buttonByText(dialog(), /Quoted price/))
     assert.ok(buttonByText(dialog(), 'View original'))
     act(() => complete(41, 'Different job'))
-    assert.match(dialog().textContent!, /Needs attention 1.*Different job/)
+    assert.match(dialog().textContent!, /Unread completed 1.*Different job/)
     const expanded = mustQuery(dialog(), '[aria-pressed="true"]').closest('[role="listitem"]')!
     assert.match(expanded.textContent!, /Quote/)
     assert.doesNotMatch(expanded.textContent!, /Different job|View original/)
@@ -561,7 +561,7 @@ test('a handoff stays actionable after the worker’s exact result is marked rea
   store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: true, lastEntryId: 40 })], pendingAsks: [] }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
-    assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner.*Completed 1/)
+    assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner.*Completed/)
     assert.doesNotMatch(dialog().textContent!, /Awaiting review/)
     act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: false, lastEntryId: 40 })] })))
     assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner/)
@@ -575,6 +575,6 @@ test('cross-project execution failures reach the owner, ordinary blocker reports
   store.updateLive(s => ({ ...s, pendingAsks: [] }))
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
     await actClick(changes(host))
-    assert.match(dialog().textContent!, /Needs attention 1.*Failed.*Turn failed.*Following 1.*Owner checking/)
+    assert.match(dialog().textContent!, /Needs attention 1.*Failed.*Turn failed.*Blocked.*Owner checking/)
   })
 })

@@ -57,7 +57,7 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
   for (const work of items) {
     const { sourceConversationId: source, targetConversationId: target, scope, ownerConversationId: owner } = work
     if (current.id !== source && current.id !== target && current.id !== owner) continue
-    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id)
+    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id && !g.archived)
       || members.directory.byConversation[target] !== scope.id
       || (current.id === source && members.directory.byConversation[source] !== scope.id))) continue
     const project = destination(work.targetScope, target, members)
@@ -73,12 +73,12 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     if (worker && isConversationArchived(worker)) continue
     const expected = scope ?? (incoming ? work.sourceScope : work.targetScope)
     const inScope = expected ? !!destination(expected, peerId, members) : !members?.directory.byConversation[peerId]
-    const peer = inScope ? get(peerId) : undefined
-    if (incoming && (!peer || peer.parentConversationId !== undefined || isConversationArchived(peer) || (!expected && peer.hasGroupMembership))) {
-      if (owner !== current.id) continue
-    }
+    const candidate = inScope ? get(peerId) : undefined
+    const peer = candidate?.id === peerId && candidate.parentConversationId === undefined && !isConversationArchived(candidate)
+      && (expected || !candidate.hasGroupMembership) ? candidate : undefined
+    if (incoming && !peer && owner !== current.id) continue
     result.push({ relation: work, work, incoming, project: project?.label,
-      peer: peer?.id === peerId && peer.parentConversationId === undefined && !isConversationArchived(peer) ? peer : current })
+      peer: peer ?? current })
   }
   return result
 }

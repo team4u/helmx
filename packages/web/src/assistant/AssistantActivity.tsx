@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, SegmentedControl, HelmxIcon, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
+import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, SegmentedControl, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
@@ -58,7 +58,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const wide = !conversation || (selectable && range === 'wide')
   const relatedIds = useMemo(() => {
     const include = conversationRootFilter(scope?.project, sources.directories)
-    return new Set(relations.filter(row => !row.work && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
+    return new Set(relations.filter(row => (!row.work || row.source) && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
   }, [relations, scope?.project, sources.directories])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq ? [[row.conversationId, row.completionSeq] as const] : [])), [relations])
   const local = useActivity(sources, relatedIds, completed)
@@ -168,7 +168,7 @@ function Changes({ sources, related }: { sources: ConversationActivity; related?
   const label = sources.global ? copy.global : sources.scope?.project ? copy.project : copy.related
   const summary = `${label} · ${copy.changesSummary(pending, count)}`
   return <>
-    <Button className="conversation-changes-trigger" size="sm" icon={<HelmxIcon name="history" size={12} />} title={summary} aria-description={summary}
+    <Button className="conversation-changes-trigger" size="sm" icon="link" title={summary} aria-description={summary}
       aria-label={count ? `${label} ${count}` : label} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
       <span className="pane-action-label">{copy.changes}</span>
       {count > 0 && <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>}

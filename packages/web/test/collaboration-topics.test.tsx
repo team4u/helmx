@@ -52,12 +52,12 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
         const items = state.tasks.map(row => {
-          const d = row as Omit<typeof task, 'reports'> & { phase?: string; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
+          const d = row as Omit<typeof task, 'reports'> & { phase?: string; executionFailed?: true; requiresUser?: true; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
           const r = d.reports.at(-1)
           const phase = d.phase ?? ({ result: 'review', blocked: 'blocked', failed: 'blocked', closed: 'cancelled' }[d.status] ?? 'active')
           return { sourceConversationId: d.sourceConversationId, sourceEntryId: d.sourceEntryId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
             ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations, phase, workId: d.dispatchId,
-            runIds: d.runIds, completionSeq: d.completionSeq, submissionId: d.submissionId, delivery: r?.delivery, reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
+            executionFailed: d.executionFailed, requiresUser: d.requiresUser, runIds: d.runIds, completionSeq: d.completionSeq, submissionId: d.submissionId, delivery: r?.delivery, reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
         })
         const offset = Number(input.offset ?? 0)
@@ -465,7 +465,7 @@ test('one worker can have a live submission, a queued request, paused and waitin
     assert.deepEqual(rows(container).filter(row => tone(row) === 'working').map(row => row.getAttribute('aria-label')), ['Live', 'Background'])
     for (const name of ['Queue', 'Pause', 'Wait', 'Read']) assert.equal(tone(container.querySelector(`[role=article][aria-label="${name}"]`)!), undefined)
     assert.equal(tone(rowFor(container, 'Broken')), 'failed')
-    assert.equal(tone(rowFor(container, 'Review')), 'blocked')
+    assert.equal(tone(rowFor(container, 'Review')), undefined)
     assert.equal(tone(rowFor(container, 'Unread')), 'done')
     assert.equal(rows(container).filter(row => row.textContent?.includes('进行中')).length, 2)
     assert.equal(rows(container).length, 10)
@@ -503,10 +503,10 @@ test('all results remain reachable, cross-scope requests never read an unrelated
   await h.withMount(relatedView(facts, true), async ({ container }) => {
     const toggle = buttonByText(container, '已解决')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
-    assert.match(rowFor(container, '[11]').textContent!, /回报待投递/)
     await actClick(toggle)
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-    assert.equal(rows(container, 'resolved').length, 3)
+    assert.equal(rows(container, 'resolved').length, 8)
+    assert.equal(tone(rowFor(container, '[11]')), undefined)
     for (const n of [7, 2, 5, 3, 10, 11, 12, 14, 15]) assert.ok(rowFor(container, `[${n}]`))
     await actClick(toggle)
     assert.equal(rows(container, 'resolved').length, 0)
@@ -792,7 +792,7 @@ test('changes merges local and delegated work by ID, keeping pending review visi
   const pending = { ...result(1), phase: 'review', title: '待复核的交付' }
   const h = fixture([], [local, pending, result(4), result(5), result(6), local])
   await h.withMount(relatedView(new Map([[4, quiet]])), async ({ container }) => {
-    assert.deepEqual(sections(container), ['需处理1', '跟进中1'])
+    assert.deepEqual(sections(container), ['跟进中2'])
     assert.match(container.textContent!, /核对账单.*已暂停/)
     assert.match(container.textContent!, /待复核的交付.*查看结果/)
     await actClick(buttonByText(container, /核对账单/))
@@ -990,5 +990,48 @@ test('header counts exact unread receipts for non-inline work and drops archived
     await h.updateConversation({ ...worker, tags: ['helmx:archived'] })
     assert.deepEqual(receipts, [])
     assert.equal(rows(container).length, 0)
+  })
+})
+
+test('verified sources precede status groups, merge work and discussion, and retain each original after acceptance', async () => {
+  const received = { ...result(20), targetConversationId: 1, sourceConversationId: 3, ownerConversationId: 4, title: 'First request', sourceEntryId: 88 }
+  const second = { ...received, title: 'Second request', dispatchId: 'another', sourceEntryId: 89 }
+  const h = fixture([incoming, { ...incoming, sourceConversationId: 5 }, topic], [received, second])
+  await h.withMount(relatedView(), async ({ container }) => {
+    assert.deepEqual(sections(container), ['来源会话2', '进行中1'])
+    const sources = container.querySelector('[data-section=source]')!
+    assert.equal(sources.querySelectorAll('article').length, 2)
+    assert.equal(container.querySelectorAll('article[data-conversation-id="3"]').length, 1)
+    assert.match(sources.textContent!, /收到委托 #3 · 负责人 #4/)
+    for (const [name, entry] of [['First request', 88], ['Second request', 89], ['Upstream', 5]] as const) {
+      const row = rowFor(sources, name)
+      await actClick(buttonByText(row, '原问题'))
+      assert.ok(dialog().querySelector(`[data-reader="3"][data-entry="${entry}"]`))
+      await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    }
+    await h.updateConversation(makeConversation(3, { tags: ['helmx:archived'] }))
+    assert.deepEqual(sections(container), ['来源会话1', '进行中1'])
+    assert.doesNotMatch(container.textContent!, /First request|Second request/)
+    await act(async () => h.setConversationSummary(undefined, 5))
+    assert.deepEqual(sections(container), ['进行中1'])
+  })
+})
+
+test('internal notifications, owner blockers and reviews stay neutral while a failure outranks an actionable approval', async () => {
+  const report = { ...result(9, 2, 'pending').reports[0], error: 'Offline', kind: 'blocked' }
+  const blocker = { ...task, status: 'blocked', phase: 'blocked', title: 'Blocked', reports: [report] }
+  const h = fixture([], [blocker, { ...result(8, 2), title: 'Review', phase: 'review' }, { ...task, phase: 'uncertain', title: 'Checking', dispatchId: 'uncertain' }])
+  await h.withMount(relatedView(), async ({ container }) => {
+    assert.deepEqual(sections(container), ['跟进中1'])
+    assert.ok(!container.querySelector('[data-tone=blocked],[data-tone=failed]'))
+    assert.ok(buttonByText(rowFor(container, 'Blocked'), '查看原因'))
+    assert.ok(buttonByText(rowFor(container, 'Review'), '查看结果'))
+    const approval = makeAsk({ id: 'review-now', kind: 'approval', conversationId: 2, title: 'Approve?' })
+    h.store.updateLive(s => ({ ...s, pendingAsks: [approval] }))
+    h.state.tasks = [{ ...blocker, executionFailed: true }, { ...task, phase: 'waiting', dispatchId: 'ask-task', ask: { askId: approval.id, conversationId: 2 } }]
+    await h.revise()
+    assert.deepEqual(sections(container), ['需处理1'])
+    assert.ok(container.querySelector('.overview-card-status-slot [data-tone=failed]'))
+    assert.ok(buttonByText(container, '前往审批'))
   })
 })

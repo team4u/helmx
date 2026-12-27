@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { usePersistedState } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isPageActive } from '../lib/browser-notification.js'
@@ -23,13 +23,13 @@ export function useActivity(activity: ConversationActivity, related?: ReadonlySe
   const conversationId = activity.scope?.id
   const scope = useMemo(() => related && activity.scope ? { ...activity.scope, project: undefined } : global ? undefined : activity.scope,
     [related, global, activity.scope])
-  const direct = (row: { ownerConversationId?: number; targetConversationId: number; sourceConversationId: number }) =>
-    conversationId === row.ownerConversationId || conversationId === row.targetConversationId || conversationId === row.sourceConversationId
+  const direct = useCallback((row: { ownerConversationId?: number; targetConversationId: number; sourceConversationId: number }) =>
+    conversationId === row.ownerConversationId || conversationId === row.targetConversationId || conversationId === row.sourceConversationId, [conversationId])
   const [keys, setKeys] = usePersistedState<string[]>('assistant-seen-runs', [], { tier: 'local', parse: parseSeen })
   const seen = useMemo(() => new Set(keys), [keys])
   const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, related, completed, viewed, seen,
     work: related ? work.filter(row => direct({ ...row, targetConversationId: row.target.id })) : work }),
-    [scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed, seen, related, completed, conversationId])
+    [scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed, seen, related, completed, direct])
   // Only reading the actual conversation or explicitly marking it read acknowledges a run.
   useEffect(() => {
     if (conversationId === undefined || !viewed.has(conversationId) || !isPageActive()) return

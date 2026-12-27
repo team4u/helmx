@@ -210,7 +210,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(store.getRightOpen())
   })
 
-  test('ConversationPaneActions keeps changes, workbench and [N] without an outline, and leads the more menu with New topic', async () => {
+  test('ConversationPaneActions keeps Related, workbench and [N] without an outline, and leads the more menu with New topic', async () => {
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeMobileStore({ conversations: [conv] })
     let workbenchCount = 0
