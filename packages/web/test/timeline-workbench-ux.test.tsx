@@ -215,7 +215,7 @@ describe('timeline-workbench-ux', () => {
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42, isSplit: true }))
     assert.ok(ui.host.querySelector('.right-conv-surface-bar') === null && ui.host.querySelector('.split-close-btn') === null)
     const actionsEl = ui.host.querySelector('.pane-actions')!
-    assert.ok(actionsEl.querySelector('button[aria-label*="changes" i]'))
+    assert.ok(actionsEl.querySelector('button[aria-label*="Related" i]'))
     assert.ok([...actionsEl.querySelectorAll('button[aria-label]')].every((b) => b.getAttribute('aria-label') !== 'Workbench'))
 
     // 父会话回退；分叉来源只保留在标题浮层（含 en/zh-CN、已删除源有无 entryId）
@@ -228,7 +228,7 @@ describe('timeline-workbench-ux', () => {
       primaryTarget: { kind: 'conversation', conversationId: 48 },
     })
     await ui.render(storeRel, e(ConversationPane, { key: 'child', conversationId: 42 }))
-    assert.ok(!ui.host.querySelector('.pane-actions button[aria-label*="changes" i]'))
+    assert.ok(!ui.host.querySelector('.pane-actions button[aria-label*="Related" i]'))
     const parentBtn = ui.host.querySelector<HTMLButtonElement>('.pane-parent-link')!
     assert.ok(parentBtn.textContent?.includes('原始探索'))
     await actClick(parentBtn)
