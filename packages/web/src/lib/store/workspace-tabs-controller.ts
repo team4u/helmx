@@ -17,16 +17,11 @@ import {
   activateWorkspaceTab,
   applyWorkspaceTabDynamicMeta,
   closeWorkspaceTabSet,
-  collectAuthoritativeScreenItemIds,
   collectMissingWorkspaceTabStatusDocs,
   collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
   hasPersistedWorkspaceTabsChanged,
-  isPluginRightStageFramePruned,
-  isRightStageFramePruned,
-  isRightStageFrameSoftPruned,
   isWorkspaceTabKeyPruned,
-  isWorkspaceTabKeySoftPruned,
   isWorkspaceTargetPruned,
   pinWorkspaceTab,
   updateScreenPreviews,
@@ -81,25 +76,14 @@ import {
 } from '../workspace-scene-model.js'
 import { currentPlacement, rightLayout, transferToRight, transitionPrimary, type Ownership, type PrimaryOpenIntent } from '../workspace-transition.js'
 import type { NavigationChange } from './types.js'
+import { WorkspaceTabCatalogTracker } from './workspace-tab-catalog.js'
 import { shallowEqualObj, type HelmxZustandState } from './zustand-state.js'
-
-function extractScreenCoord(key: string): string | null {
-  if (!key.startsWith('screen:')) return null
-  const q = key.indexOf('?')
-  return (q === -1 ? key : key.slice(0, q)).slice('screen:'.length)
-}
 
 function migrateMapKey<V>(map: Map<string, V>, oldKey: string, newKey: string): void {
   const v = map.get(oldKey)
   if (v === undefined) return
   if (!map.has(newKey)) map.set(newKey, v)
   map.delete(oldKey)
-}
-
-function removedIds<T>(previous: ReadonlySet<T>, current: ReadonlySet<T>): Set<T> {
-  const removed = new Set<T>()
-  for (const id of previous) if (!current.has(id)) removed.add(id)
-  return removed
 }
 
 const sameList = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((value, i) => value === b[i])
@@ -118,12 +102,12 @@ class TabSideTables {
   readonly inFlight = { primary: new Map<string, { edited: boolean }>(), split: new Map<string, { edited: boolean }>() }
   readonly preCatalogUnpinnedScreens = new Set<string>()
   readonly bootSceneKeys = new Set<string>()
-  readonly sessionNavigatedKeys = new Set<string>()
+  readonly catalog = new WorkspaceTabCatalogTracker()
 
   rekey(rekeyed: ReadonlyMap<string, string>): void {
     for (const [oldKey, newKey] of rekeyed) {
       if (this.bootSceneKeys.delete(oldKey)) this.bootSceneKeys.add(newKey)
-      if (this.sessionNavigatedKeys.delete(oldKey)) this.sessionNavigatedKeys.add(newKey)
+      this.catalog.rekey(oldKey, newKey)
       migrateMapKey(this.owner.memory, oldKey, newKey)
       migrateMapKey(this.dynamicMeta, oldKey, newKey)
       migrateMapKey(this.closeGuards.primary, oldKey, newKey)
@@ -133,14 +117,10 @@ class TabSideTables {
 
 export class StoreWorkspaceTabsController {
   private tabs: TabSideTables
-  private knownScreens = new Map<string, { ids: ReadonlySet<string> }>()
   private disposed = false
   private hydratedFromStorage = false
-  private hydratedPluginsReconciled = false
   private conversationsLoaded = false
   private pluginsLoaded = false
-  private knownConversationIds: Set<number> | undefined
-  private knownProfileIds: Set<string> | undefined
   private pendingOpen: { target: ResolvedTarget; intent: Pick<PrimaryOpenIntent, 'mode' | 'replaceTarget'> } | null = null
   private readonly unsubscribes: Array<() => void>
   private reconciling = false
@@ -384,58 +364,39 @@ export class StoreWorkspaceTabsController {
   }
 
   private applyPrimaryOpen(target: ResolvedTarget, intent: PrimaryOpenIntent, catalog: WorkspaceTabsCatalog, opts: { fresh: boolean }): void {
-    const nav = this.state.nav
-    const prevPrimary = nav.primaryTarget
-    const incomingTabKey = this.tabKeyOf(target)
-    const primaryChanged = !isSameResolvedTarget(prevPrimary, target)
-    const state = this.workspace
-    if (opts.fresh && !primaryChanged && !intent.replaceTarget && intent.mode === 'pinned') {
-      this.tabs.preCatalogUnpinnedScreens.delete(incomingTabKey)
-      this.commitPrimary(target, intent, pinWorkspaceTab(state, incomingTabKey))
-      return
-    }
-    const pruned = isWorkspaceTabKeyPruned(incomingTabKey, catalog)
-
-    // A first send passes its source tab explicitly. New IDs can also arrive from other windows.
     const { replaceTarget, mode } = intent
-    const replaceTabKey = replaceTarget === undefined ? undefined : this.tabKeyOf(replaceTarget)
+    const key = this.tabKeyOf(target)
+    const changed = !isSameResolvedTarget(this.state.nav.primaryTarget, target)
+    const state = this.workspace
+    if (opts.fresh && !changed && !replaceTarget && mode === 'pinned') {
+      this.tabs.preCatalogUnpinnedScreens.delete(key)
+      return this.commitPrimary(target, intent, pinWorkspaceTab(state, key))
+    }
+    if (changed || opts.fresh) this.tabs.catalog.protectNavigation(key)
 
-    if (primaryChanged || opts.fresh) {
-      const coord = extractScreenCoord(incomingTabKey)
-      if ((incomingTabKey.startsWith('agent:') && this.knownProfileIds === undefined) || (coord !== null && !this.knownScreens.has(coord))) {
-        this.tabs.sessionNavigatedKeys.add(incomingTabKey)
-      }
+    // A first send names its source explicitly. A new ID alone may come from another window.
+    const replaceTabKey = replaceTarget && this.tabKeyOf(replaceTarget)
+    if (isWorkspaceTabKeyPruned(key, catalog)) {
+      if (changed && (replaceTarget || mode)) this.pendingOpen = { target, intent: { mode, replaceTarget } }
+      return this.commitPrimary(target, intent, state, replaceTabKey)
+    }
+    this.pendingOpen = null
+    const { screens } = catalog.groupedUi
+    const sync = changed || state.strip.activeKey !== key || mode === 'pinned'
+    if (mode === 'pinned') this.tabs.preCatalogUnpinnedScreens.delete(key)
+    else if (sync && !screens.length && target.kind === 'screen' && !state.strip.tabs.some(tab => tab.key === key)) {
+      this.tabs.preCatalogUnpinnedScreens.add(key)
     }
 
-    let next = state
-    if (pruned) {
-      if (primaryChanged && (replaceTabKey !== undefined || mode !== undefined)) {
-        this.pendingOpen = { target, intent: { mode, replaceTarget } }
-      }
-    } else {
-      this.pendingOpen = null
-      if (primaryChanged || state.strip.activeKey === '' || state.strip.activeKey !== incomingTabKey || mode === 'pinned') {
-        if (mode === 'pinned') this.tabs.preCatalogUnpinnedScreens.delete(incomingTabKey)
-        else if (catalog.groupedUi.screens.length === 0 && target.kind === 'screen' && !state.strip.tabs.some((t) => t.key === incomingTabKey)) {
-          this.tabs.preCatalogUnpinnedScreens.add(incomingTabKey)
-        }
-        next = syncWorkspacePrimaryTarget(state, target, catalog, {
-          replaceTabKey, mode,
-          dynamicMetaByKey: this.tabs.dynamicMeta,
-          dirtyStandbyTabKeys: this.collectDirtyStandbyTabKeys(state, target),
-        })
-      }
+    if (replaceTarget?.kind === 'screen' && target.kind === 'screen' && replaceTabKey !== key &&
+        replaceTarget.pluginId === target.pluginId && replaceTarget.screenId === target.screenId &&
+        (this.tabs.dynamicMeta.get(key)?.dirty || this.isRightTabDirty(rightStageFrameKey(annotateRightStageFrame(target, screens))))) {
+      return this.notifyDirtyRightFrameBlocked()
     }
-
-    if (!pruned && replaceTabKey && replaceTabKey !== incomingTabKey && target.kind === 'screen' && replaceTarget?.kind === 'screen' &&
-      replaceTarget.pluginId === target.pluginId && replaceTarget.screenId === target.screenId) {
-      const newDraft = this.tabs.dynamicMeta.get(incomingTabKey)?.dirty
-      if (newDraft || this.isRightTabDirty(rightStageFrameKey(annotateRightStageFrame(target, catalog.groupedUi.screens)))) {
-        this.notifyDirtyRightFrameBlocked()
-        return
-      }
-    }
-
+    const next = sync ? syncWorkspacePrimaryTarget(state, target, catalog, {
+      replaceTabKey, mode, dynamicMetaByKey: this.tabs.dynamicMeta,
+      dirtyStandbyTabKeys: this.dirtyStandbys(state, target).includingTarget,
+    }) : state
     this.commitPrimary(target, intent, next, replaceTabKey)
   }
 
@@ -470,7 +431,7 @@ export class StoreWorkspaceTabsController {
   pruneDeletedConversation = (conversationId: number): void => {
     this.store.runInBatch(() => {
       this.evictConversationState(conversationId)
-      this.knownConversationIds?.delete(conversationId)
+      this.tabs.catalog.forgetConversation(conversationId)
       this.pruneConversationFromRightStages(conversationId)
       const cur = this.workspace
       const recentlyClosed = cur.recentlyClosed.filter(entry => entry.key !== `c/${conversationId}`)
@@ -527,55 +488,23 @@ export class StoreWorkspaceTabsController {
     return map
   }
 
-  private collectDirtyStandbyTabKeys(state: WorkspaceTabsControllerState, extraTarget?: ResolvedTarget): ReadonlySet<string> {
-    const dirty = new Set<string>()
-    const check = (t: ResolvedTarget | null | undefined): void => {
-      if (t?.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ panel: 'primary', ...t }))) {
-        dirty.add(this.tabKeyOf(t))
-      }
+  private dirtyStandbys(state: WorkspaceTabsControllerState, target?: ResolvedTarget) {
+    const open = new Set<string>()
+    const isDirty = (t: ResolvedTarget | null) => t?.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ panel: 'primary', ...t }))
+    for (const { key } of state.strip.tabs) {
+      if (key.startsWith('agent:') && isDirty(resolveWorkspaceTabTarget(state, key))) open.add(key)
     }
-    for (const tab of state.strip.tabs) if (tab.key.startsWith('agent:')) check(resolveWorkspaceTabTarget(state, tab.key))
-    check(extraTarget)
-    return dirty
+    // A different environment can share the same slot. Protect the incoming draft
+    // during navigation and pruning, but auto-pin only the draft actually open.
+    const includingTarget = target && isDirty(target) ? new Set(open).add(this.tabKeyOf(target)) : open
+    return { open, includingTarget }
   }
 
-  private applyAutoPinDirty(state: WorkspaceTabsControllerState): WorkspaceTabsControllerState {
-    const summary = getComposerDirtySummary()
-    const dirtyKeys = [...(summary.anyDirty ? summary.conversationIds.map((id) => `c/${id}`) : []), ...this.collectDirtyStandbyTabKeys(state)]
+  private applyAutoPinDirty(state: WorkspaceTabsControllerState, standby = this.dirtyStandbys(state).open): WorkspaceTabsControllerState {
     let next = state
-    for (const key of dirtyKeys) next = pinWorkspaceTab(next, key)
+    for (const id of getComposerDirtySummary().conversationIds) next = pinWorkspaceTab(next, `c/${id}`)
+    for (const key of standby) next = pinWorkspaceTab(next, key)
     return next
-  }
-
-  private buildSoftPruneContext(catalog: WorkspaceTabsCatalog, dirtyKeys: ReadonlySet<string>) {
-    const authoritativeScreenItems = collectAuthoritativeScreenItemIds(this.screens, catalog.pluginDocs)
-    const hydratedScreenCoords = new Set<string>()
-    const removedScreenItemIds = new Map<string, Set<string>>()
-    for (const [coord, info] of authoritativeScreenItems) {
-      const previous = this.knownScreens.get(coord)
-      if (!previous) hydratedScreenCoords.add(coord)
-      else {
-        const removed = removedIds(previous.ids, info.ids)
-        if (removed.size) removedScreenItemIds.set(coord, removed)
-      }
-    }
-    this.knownScreens = authoritativeScreenItems
-    const hydratedProfiles = !!catalog.profilesReady && !this.knownProfileIds
-    const profiles = catalog.profilesReady ? new Set(catalog.profiles.map((p) => p.id)) : undefined
-    const deletedProfileIds = profiles && this.knownProfileIds ? removedIds(this.knownProfileIds, profiles) : new Set<string>()
-    if (profiles) this.knownProfileIds = profiles
-
-    // Navigation before hydration protects this pass only.
-    const protectedHydrationKeys = new Set(this.tabs.sessionNavigatedKeys)
-    for (const key of protectedHydrationKeys) {
-      if (key.startsWith('agent:') ? hydratedProfiles : hydratedScreenCoords.has(extractScreenCoord(key) ?? '')) {
-        this.tabs.sessionNavigatedKeys.delete(key)
-      }
-    }
-    return {
-      authoritativeScreenItems, hydratedScreenCoords, removedScreenItemIds,
-      hydratedProfiles, deletedProfileIds, dirtyKeys, protectedHydrationKeys,
-    }
   }
 
   buildSpaceTargetInput(catalog?: WorkspaceTabsCatalog): SpaceTargetInput {
@@ -602,38 +531,7 @@ export class StoreWorkspaceTabsController {
     }
     const standby = this.resolveStandbyTarget(primary, catalog)
     if (standby && !isSameResolvedTarget(standby, primary)) return standby
-    const fallback = defaultSpaceTarget('conversations', this.buildSpaceTargetInput(catalog))
-    return fallback && !isSameResolvedTarget(fallback, primary) ? fallback : null
-  }
-
-  private reconcileSceneCatalog(
-    catalog: WorkspaceTabsCatalog, conversationsChanged: boolean, pluginsChanged: boolean,
-    soft: ReturnType<StoreWorkspaceTabsController['buildSoftPruneContext']>,
-  ): void {
-    const first = catalog.conversationsLoaded && !this.knownConversationIds
-    const checkConvs = first || (catalog.conversationsLoaded && conversationsChanged)
-    const checkPlugins = catalog.pluginsLoaded && (!this.hydratedPluginsReconciled || pluginsChanged)
-    const checkSoft = soft.hydratedProfiles || soft.deletedProfileIds.size || soft.hydratedScreenCoords.size || soft.removedScreenItemIds.size
-    if (!checkConvs && !checkPlugins && !checkSoft) return
-    if (checkPlugins) this.hydratedPluginsReconciled = true
-    let deleted = new Set<number>()
-    if (checkConvs) {
-      const ids = new Set(catalog.conversations.map((c) => c.id))
-      if (this.knownConversationIds) deleted = removedIds(this.knownConversationIds, ids)
-      for (const id of deleted) this.evictConversationState(id)
-      this.knownConversationIds = ids
-    }
-    const prune = (frame: RightStageFrame): boolean => {
-      if (checkPlugins && isPluginRightStageFramePruned(frame, catalog)) return true
-      if (checkSoft && isRightStageFrameSoftPruned(frame, catalog, soft)) return true
-      if (first) return isRightStageFramePruned(frame, catalog)
-      const id = rightStageFrameConversationId(frame)
-      return id !== undefined && deleted.has(id)
-    }
-    this.mapStages(stage => pruneRightStageFrames(stage, prune), key => {
-      if (key.startsWith('c/')) return first ? isWorkspaceTabKeyPruned(key, catalog) : deleted.has(Number(key.slice(2)))
-      return (checkPlugins && isWorkspaceTabKeyPruned(key, catalog)) || (!!checkSoft && isWorkspaceTabKeySoftPruned(key, catalog, soft))
-    })
+    return defaultSpaceTarget('conversations', this.buildSpaceTargetInput(catalog))
   }
 
   // The snapshot and group directories can arrive after the hash or a restored scene.
@@ -740,25 +638,23 @@ export class StoreWorkspaceTabsController {
         }
       }
 
-      if (catalog.groupedUi.screens.length > 0 && this.tabs.preCatalogUnpinnedScreens.size > 0) {
+      if (screens.length && this.tabs.preCatalogUnpinnedScreens.size) {
         next = updateScreenPreviews(next, screens, catalog.groupedUi.sidebarItems, catalog.sidebarViews, this.tabs.preCatalogUnpinnedScreens)
         this.tabs.preCatalogUnpinnedScreens.clear()
       }
 
-      if (uiPrefsChanged && catalog.groupedUi.screens.length > 0) {
+      if (uiPrefsChanged && screens.length) {
         next = updateScreenPreviews(next, screens, catalog.groupedUi.sidebarItems, catalog.sidebarViews)
       }
 
       this.setWorkspaceTabs(next)
 
       const landing = this.store.getHomeLandingPending()
-      if (landing) this.pendingOpen = null
       const primaryTarget = this.state.nav.primaryTarget
-      const primaryKey = targetToWorkspaceTabKey(primaryTarget, catalog.groupedUi.screens)
+      const primaryKey = this.tabKeyOf(primaryTarget)
       const primaryPruned = isWorkspaceTabKeyPruned(primaryKey, catalog)
-      const primaryChangedInBatch = !isSameResolvedTarget(prev.nav.primaryTarget, current.nav.primaryTarget)
 
-      if (this.pendingOpen && this.tabKeyOf(this.pendingOpen.target) !== primaryKey) this.pendingOpen = null
+      if (landing || (this.pendingOpen && this.tabKeyOf(this.pendingOpen.target) !== primaryKey)) this.pendingOpen = null
       if (!landing && !primaryPruned && (this.pendingOpen || next.strip.activeKey !== primaryKey)) {
         const pending = this.pendingOpen
         this.applyPrimaryOpen(primaryTarget, { ...pending?.intent, focus: false }, catalog, { fresh: !pending && !this.tabs.bootSceneKeys.has(primaryKey) })
@@ -766,34 +662,31 @@ export class StoreWorkspaceTabsController {
       }
 
       const prePrunePrimaryTab = next.strip.tabs.find((t) => t.key === primaryKey)
-      const prevHadPrimary = prePrunePrimaryTab !== undefined
-      const isUnseenInitialConvDeepLink = this.knownConversationIds === undefined && primaryTarget.kind === 'conversation'
-
-      const softPrune = this.buildSoftPruneContext(catalog, this.collectDirtyStandbyTabKeys(next, landing ? undefined : primaryTarget))
-      const primarySoftPruned =
-        !landing && prevHadPrimary && !primaryPruned &&
-        isWorkspaceTabKeySoftPruned(primaryKey, catalog, softPrune, { isTabDirty: prePrunePrimaryTab.dirty === true })
-
-      this.reconcileSceneCatalog(catalog, conversationsChanged, pluginsChanged, softPrune)
-      next = this.applyAutoPinDirty(reconcileWorkspaceTabsCatalog(next, catalog, this.tabs.dynamicMeta, softPrune))
+      const dirty = this.dirtyStandbys(next, landing ? undefined : primaryTarget)
+      const { soft, stages, deleted, firstConversations } = this.tabs.catalog.update(catalog, pluginsChanged, dirty.includingTarget)
+      for (const id of deleted) this.evictConversationState(id)
+      if (stages) this.mapStages(stage => pruneRightStageFrames(stage, stages.pruneFrame), stages.pruneOwner)
+      next = reconcileWorkspaceTabsCatalog(next, catalog, this.tabs.dynamicMeta, soft)
+      next = this.applyAutoPinDirty(next, dirty.open)
       this.setWorkspaceTabs(next)
 
       if (landing) return
       const extraDocKeys = next.recentlyClosed.map((entry) => entry.key)
-      const addScreen = (frame: RightStageFrame) => {
+      for (const frame of this.state.nav.rightStage.tabs) {
         if (frame.kind === 'screen') extraDocKeys.push(this.tabKeyOf(frame))
       }
-      for (const frame of this.state.nav.rightStage.tabs) addScreen(frame)
       missingStatusDocs = collectMissingWorkspaceTabStatusDocs(next.strip.tabs, catalog.groupedUi.screens, catalog.pluginDocs, catalog.groupedUi.sidebarItems, extraDocKeys)
 
-      if (next.strip.tabs.some((tab) => tab.key === primaryKey)) return
-      if (!primarySoftPruned && (primaryChangedInBatch || !prevHadPrimary || isUnseenInitialConvDeepLink)) return
-      const neighbor = resolveWorkspaceTabTarget(next, next.strip.activeKey)
-      const fallback = !next.strip.activeKey
-        ? neighbor ?? this.resolveSolePrunedTabFallback(primaryTarget, catalog)
-        : neighbor && !isSameResolvedTarget(neighbor, primaryTarget) ? neighbor : null
-      if (primarySoftPruned) autoClosedNoticeTitle = catalog.t('shell.tabs.autoClosedMissing', { label: prePrunePrimaryTab.label || primaryKey })
-      if (fallback) this.store.navActions.openTarget(fallback, { history: 'replace', focus: false })
+      // Use the actual result of pruning. An otherwise valid tab can disappear
+      // only when its directory reports the item missing.
+      if (!prePrunePrimaryTab || next.strip.tabs.some(tab => tab.key === primaryKey)) return
+      if (primaryPruned && (!isSameResolvedTarget(prev.nav.primaryTarget, current.nav.primaryTarget) ||
+          (firstConversations && primaryTarget.kind === 'conversation'))) return
+      if (!primaryPruned) autoClosedNoticeTitle = catalog.t('shell.tabs.autoClosedMissing', { label: prePrunePrimaryTab.label || primaryKey })
+      const fallback = next.strip.activeKey
+        ? resolveWorkspaceTabTarget(next, next.strip.activeKey)
+        : this.resolveSolePrunedTabFallback(primaryTarget, catalog)
+      if (fallback && !isSameResolvedTarget(fallback, primaryTarget)) this.store.navActions.openTarget(fallback, { history: 'replace', focus: false })
     } finally {
       this.reconciling = false
       if (autoClosedNoticeTitle !== null) this.store.pushNotice({ type: 'notification', level: 'info', title: autoClosedNoticeTitle })
@@ -1072,17 +965,14 @@ export class StoreWorkspaceTabsController {
 
   resetOnLogoutStorage(): void {
     this.bootSceneSnapshot = undefined
-    this.hydratedFromStorage = this.hydratedPluginsReconciled = false
+    this.hydratedFromStorage = false
     this.conversationsLoaded = this.pluginsLoaded = this.rightMemoryChanged = false
-    this.knownConversationIds = undefined
     this.clearCatalogTracking()
   }
 
   private clearCatalogTracking(): void {
     this.pendingOpen = null
     this.tabs = new TabSideTables()
-    this.knownScreens.clear()
-    this.knownProfileIds = undefined
   }
 
   resetOnLogoutState(): void {

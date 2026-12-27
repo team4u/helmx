@@ -8,7 +8,7 @@ import type { OmniboxItem, OmniboxItemAffinity, OmniboxTabGroupBucket } from '..
 import {
   buildWorkspaceTabGroups,
   buildWorkspaceTabMruKeys,
-  isWorkspaceTabKeyPruned,
+  reopenableWorkspaceTabs,
   parseWorkspaceTabKeyToTarget,
   resolveWorkspaceTabGroup,
   resolveWorkspaceTabGroupedSubtitle,
@@ -139,8 +139,7 @@ export function buildWorkspaceClosedTabItems(ctx: OmniboxDomainBuildContext): Om
   if (!workspace?.recentlyClosed.length) return []
   const catalog = buildCatalog(ctx)
   const openKeys = new Set(workspace.strip.tabs.map((tab) => tab.key))
-  return workspace.recentlyClosed
-    .filter(({ key }) => !openKeys.has(key) && !isWorkspaceTabKeyPruned(key, catalog))
+  return reopenableWorkspaceTabs(workspace.recentlyClosed, openKeys, catalog)
     .slice(0, MAX_OMNIBOX_CLOSED_TABS)
     .map((entry) => tabItem(catalog, entry, entry.target ?? parseWorkspaceTabKeyToTarget(entry.key)))
 }
