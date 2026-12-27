@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useMemo, useRef, useState } from 'react'
 import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, SegmentedControl, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
@@ -6,28 +6,15 @@ import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ConversationPreview, PluginSlot } from '@helmx/plugin-client'
 import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationSummary, useHelmxExternalStore } from '../lib/store-context.js'
-import { conversationRootFilter } from '../overview/conversation-groups.js'
+import { conversationRootFilter, conversationScopeKey } from '../overview/conversation-groups.js'
 import { ConversationSection } from '../overview/ConversationCard.js'
-import { ChangesList } from './ChangesList.js'
+import { RelatedConversations } from './RelatedConversations.js'
 import { useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
-import { useActivity, useMarkRead, type Activity } from './use-activity.js'
+import { useActivity, type Activity } from './use-activity.js'
 import './assistant-activity.css'
-
-// A batch of read receipts can move dozens of results through the first screen.
-// Keep showing current summaries while waiting for the visible set to settle.
-function usePreviewIds(items: ActivityItem[]) {
-  const next = items.map(item => item.source.id).join(',')
-  const [current, setCurrent] = useState(next)
-  useEffect(() => {
-    if (next === current) return
-    const timer = setTimeout(() => setCurrent(next), 250)
-    return () => clearTimeout(timer)
-  }, [current, next])
-  return useMemo(() => new Set(current.split(',').map(Number)), [current])
-}
 
 function isPending(item: ActivityItem) {
   return item.ask?.status === 'pending'
@@ -53,7 +40,7 @@ function usePendingRows(items: ActivityItem[]) {
 function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: ConversationActivity; close: () => void }) {
   const { scope } = sources
   const conversation = scope?.conversation
-  const { relations, outlets, registerChanges, attach } = useRelationOutlets()
+  const { relations, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
   const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
   const [range, setRange] = useState<'related' | 'wide'>('related')
   const selectable = !!conversation && (sources.global || !!scope.project)
@@ -87,7 +74,8 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const { items, unavailable, directoryIssue } = activity
-  const read = useMarkRead(activity)
+  const project = activity.scope?.project
+  const scopeKey = project && conversationScopeKey(project.directory, project.group?.id)
   const title = wide && scope?.project?.group ? `${copy.changes} · ${scope.project.group.label}` : copy.changes
   const tabs = selectable && <SegmentedControl<'related' | 'wide'> size="sm" aria-label={copy.changes} value={wide ? 'wide' : 'related'} onValueChange={setRange}
     items={[{ value: 'related', label: `${copy.here} ${local.count}` }, { value: 'wide', label: `${sources.global ? copy.all : copy.projectScope} ${broad.count}` }]} />
@@ -113,7 +101,6 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     next?.focus({ preventScroll: true })
   }, [items, pinned])
   const ordered = useMemo(() => pending.concat(items.filter(item => !isPending(item))), [items, pending])
-  const previews = usePreviewIds(items.filter(item => item.kind === 'done').slice(0, 4))
   const body = <div className="assistant-changes" ref={bodyRef} onFocusCapture={event => {
     focused.current = event.target
     setPinned(event.target.closest<HTMLElement>('[data-request-key]')?.dataset.requestKey)
@@ -121,13 +108,12 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {tabs}
     {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
       slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
-        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
-    {read.error && <p role="alert">{read.error}</p>}
+        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
-    <ChangesList key={wide ? 'wide' : 'related'} items={ordered} currentId={wide ? undefined : conversation?.id}
+    <RelatedConversations key={wide ? 'wide' : 'related'} items={ordered} scopeKey={scopeKey} currentId={wide ? undefined : conversation?.id}
       showEmpty={!directoryIssue && !unavailable.length} relations={wide ? [] : relations} sources={sources} include={include}
-      actions={{ read, onLeave: close, onPreview: show, previews, expanded, pinned, onExpand: setExpanded, attach }} />
+      actions={{ attachActions, onLeave: close, onPreview: show, expanded, pinned, onExpand: setExpanded, attach }} />
     {!!unavailable.length && <ConversationSection title={copy.unavailable} count={unavailable.length} className="overview-section-next">
       <List label={copy.unavailable} density="compact">
         <VirtualRows count={unavailable.length} getKey={i => unavailable[i]!.key} estimateSize={() => 60} anchorKey={copy.unavailable}

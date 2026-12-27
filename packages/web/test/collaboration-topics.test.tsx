@@ -7,7 +7,7 @@ import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
 import { ConversationAttentionContext, type ConversationAttention } from '@helmx/plugin-client'
 import { UiStateProvider } from '@helmx/ui'
-import { ChangesList } from '../src/assistant/ChangesList.js'
+import { RelatedConversations } from '../src/assistant/RelatedConversations.js'
 import { useRelationOutlets } from '../src/assistant/related-conversations.js'
 import { OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
@@ -394,12 +394,12 @@ test('changing unrelated directory entries preserves the open editor, while logo
 const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false }
 const question: ConversationAttention = { ...quiet, hasWaiting: true, targets: [{ reason: 'question', since: 110, conversationId: 22, askId: 'ask' }] }
 function Related({ mobile = false, onNavigate, representedAsks }: Pick<ConversationThreadsSlotProps, 'representedAsks'> & { mobile?: boolean; onNavigate?: () => void }) {
-  const { relations, outlets, registerChanges, attach } = useRelationOutlets()
+  const { relations, outlets, registerChanges, attach, attachActions, cardActions } = useRelationOutlets()
   const sources = useConversationActivity(root.id)
   const { items } = useActivity(sources, new Set(relations.filter(r => !r.restricted).map(r => r.conversationId)))
   return <>
-    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} />
-    <ChangesList sources={sources} currentId={root.id} items={items} relations={relations} actions={{ read: { pending: undefined, error: '', async mark() {} }, attach, onExpand() {}, onPreview() {}, previews: new Set(), onLeave() {} }} />
+    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} cardActions={cardActions} />
+    <RelatedConversations sources={sources} currentId={root.id} items={items} relations={relations} actions={{ attachActions, attach, onExpand() {}, onPreview() {}, onLeave() {} }} />
   </>
 }
 function relatedView(facts?: ReadonlyMap<number, ConversationAttention>, mobile = false, onNavigate?: () => void) {
@@ -1101,8 +1101,8 @@ test('verified sources precede status groups, merge work and discussion, and ret
   const h = fixture([incoming, { ...incoming, sourceConversationId: 5 }, topic], [received, second])
   await h.withMount(relatedView(), async ({ container }) => {
     assert.deepEqual(sections(container), ['来源会话2', '进行中1'])
-    const sources = container.querySelector('[data-section=source]')!
-    assert.equal(sources.querySelectorAll('article').length, 2)
+    const sources = container.querySelector('[data-conversation-id="3"]')!
+    assert.equal(container.querySelectorAll('[data-section=source] article').length, 2)
     assert.equal(container.querySelectorAll('article[data-conversation-id="3"]').length, 1)
     assert.match(sources.textContent!, /负责人 #4/)
     assert.ok(sources.querySelector('[aria-label^="收到委托 #3"]'))

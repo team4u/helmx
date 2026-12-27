@@ -18,10 +18,10 @@ export function ConversationActivityLine({ conversationId, status, className, ma
   if (awaitingApproval) {
     return <ConversationActivityLineView activity={{ kind: 'blocked', text: ask ? resolveLocalizedText(ask.title, locale) : undefined }} className={className} />
   }
-  return <WorkingConversationActivityLine key={conversationId} conversationId={conversationId} className={className} maxLines={maxLines} />
+  return <WorkingConversationActivityLine key={conversationId} doing={summary?.doing} conversationId={conversationId} className={className} maxLines={maxLines} />
 }
 
-function WorkingConversationActivityLine({ conversationId, className, maxLines = 1 }: Omit<ConversationActivityLineProps, 'status'>) {
+function WorkingConversationActivityLine({ conversationId, className, maxLines = 1, doing }: Omit<ConversationActivityLineProps, 'status'> & { doing?: string }) {
   // The line projects live activity and can reuse entries cached by the full conversation view.
   const detail = useHelmxSelector((state) => state.live.conversationDetails[conversationId])
   const loadError = useLoadError(`conversation:${conversationId}`)
@@ -30,7 +30,10 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   const { t } = useWebLocale()
   const diagnostic = loadError ? t('conv.pane.loadFailed', { id: conversationId, error: loadError }) : undefined
   const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines), [turn, live, maxLines])
-  if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} />
+  // A summary can arrive before its live stream. Keep the same activity line through that transition.
+  const current = !live && activity.current.kind === 'generating' && !activity.current.text && doing && doing !== 'thinking...'
+    ? { ...activity.current, text: doing } : activity.current
+  if (maxLines === 1) return <ConversationActivityLineView activity={current} className={className} diagnostic={diagnostic} />
   return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
 }
 

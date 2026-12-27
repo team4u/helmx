@@ -1,21 +1,14 @@
-import { ConversationCard, ConversationLiveSummary, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
-import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
+import { ConversationList } from './ConversationList.js'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
-  EmptyState, HelmxIcon, IconButton, List, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar,
+  EmptyState, HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar,
   isImeComposingEvent,
   SearchBox, SegmentedControl, Select, TabCount, Tooltip, ToggleChip,
-  TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
-  TriageCard, TriageCardGrid, TriageProjectPill,
-  VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger,
+  TriageCardGrid,
 } from '@helmx/ui'
-import { AskReminder } from '../conversation/ask-dock/AskReminder.js'
 import { conversationScopeKey } from './conversation-groups.js'
-import { ConversationAncestorPath } from './ConversationAncestorPath.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
-import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
 import { useArchivedOverview } from './use-archived-overview.js'
@@ -23,320 +16,25 @@ import { useConversationGrouping, type ScopeIssue } from './use-conversation-gro
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { serverNow } from '../lib/server-clock.js'
-import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import {
-  useAuthConnection, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets,
+  useAuthConnection, useConversations, useGroupedUi, useLocationTargets,
   useHelmxSelector, usePluginCatalogReady, usePlugins, useProfilesSlice, useStoreActions,
 } from '../lib/store-context.js'
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
-import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
-import { buildNewTopicCandidates, isConversationBulkSelectable } from '../shell/sidebar-model.js'
+import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { useActivityBackground, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
-import { useExpandedCards, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
-import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
+import { useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
-import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
-  OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
-  buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewActiveFilters, buildOverviewCards,
-  clearErrorBatchNotice, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
-  isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
-  markReadBatchNotice, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
-  overviewProjectKey, overviewProjectLabel, overviewRowId,
-  overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
-  resolveOverviewCardTiming, resolveUnreadFinalResultTarget, unreadResultTarget, unreadResultTargets,
-  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardGroup,
-  type OverviewDescendant, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
+  batchModeToggleLabel, buildOverviewActiveFilters, buildOverviewCards,
+  conversationSections, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
+  overviewProjectLabel, overviewRowId,
+  overviewShouldShowSectionHeaders, parseOverviewFilterParams, unreadResultTargets,
+  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps { isSplit?: boolean }
-
-const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
-interface OverviewSection extends VirtualGridSection<OverviewCard> {
-  group?: Omit<OverviewCardGroup, 'cards'>
-  /** Includes matches on pages that have not been fetched yet. */
-  rows: readonly Pick<OverviewCard, 'root' | 'childMatch'>[]
-}
-
-const batchDisabled = (card: OverviewCard) => !!card.childMatch || !isConversationBulkSelectable(card.root)
-const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewCard, OverviewSection>) => {
-  const heading = first && section.key !== 'flat' ? 42 : 0
-  return heading + items.reduce((height, card) => Math.max(height, card.childMatch ? 90 : card.bucket === 'needs_attention' ? 170 : card.bucket === 'unread_done' ? 120 : 90), 0)
-}
-
-function OverviewAskList({ asks, split }: { asks: readonly AskSpec[]; split: boolean }) {
-  const { t } = useWebLocale()
-  const [all, setAll] = useState(false)
-  return <List density="compact" className="ask-reminders">
-    {(all ? asks : asks.slice(0, 1)).map(ask => <AskReminder key={ask.id} ask={ask} split={split} />)}
-    {asks.length > 1 && <Button variant="inline" size="xs" onClick={() => setAll(!all)} aria-expanded={all}>
-      {all ? t('shell.overview.collapsePendingAsks') : t('shell.overview.morePendingAsks', { count: asks.length - 1 })}
-    </Button>}
-  </List>
-}
-
-interface OverviewCardCtx {
-  isSplit: boolean
-  batchMode: boolean
-  viewedConversationIds: ReadonlySet<number>
-  getDetail?: (id: number) => ConversationDetail | undefined
-  onOpenConversation: (id: number) => void
-  onOpenTarget: (req: ConversationOpenRequest) => void
-  onOpenSplit: (id: number) => void
-  onSelectProject: (projectKey: string) => void
-  onClearErrors: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
-  onMarkRead: (conv: ConversationSummary) => Promise<void>
-  onToggleSelect: (id: number, shiftKey?: boolean) => void
-  onToggleExpanded: (rootId: number) => void
-}
-
-function OverviewLiveDurationReadout({
-  waitingSince, runningSince, priorRunDurationMs, leadingSeparator, trailingSeparator,
-}: {
-  waitingSince?: number; runningSince?: number; priorRunDurationMs?: number; leadingSeparator: boolean; trailingSeparator: boolean
-}): ReactNode {
-  const { t } = useWebLocale()
-  const since = waitingSince ?? runningSince
-  const nowMs = useSharedNowMs(since !== undefined)
-  if (since === undefined || nowMs === undefined) return null
-  const elapsedMs = Math.max(0, nowMs - since)
-  const formatted = formatStopwatchMs(elapsedMs)
-  const isWaiting = waitingSince !== undefined
-  const isLong = isWaiting ? isOverviewLongWaiting(elapsedMs) : isOverviewLongRunning(elapsedMs)
-  const startedLabel = formatFullTimestamp(since)
-  const tips = [
-    startedLabel && t(isWaiting ? 'shell.overview.waitingSince' : 'shell.overview.startedAt', { time: startedLabel }),
-    !isWaiting && typeof priorRunDurationMs === 'number' && priorRunDurationMs > 0 && t('shell.overview.priorTotalRun', { duration: formatDurationMs(priorRunDurationMs) }),
-    !isWaiting && isLong && t('shell.overview.longTaskHint'),
-  ].filter(Boolean)
-  return (
-    <>
-      {leadingSeparator && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
-      <span
-        className={isWaiting ? `overview-card-sub-time overview-card-sub-time-warn${isLong ? ' overview-card-sub-time-long-warn' : ''} mono tabular-nums` : `overview-card-sub-time${isLong ? ' overview-card-sub-time-long' : ''} mono tabular-nums`}
-        data-long={isLong ? 'true' : undefined}
-        title={tips.length ? tips.join('\n') : undefined}
-      >
-        {t(isWaiting ? 'shell.overview.waited' : 'shell.overview.runningElapsed', { duration: formatted })}
-      </span>
-      {trailingSeparator && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
-    </>
-  )
-}
-
-function OverviewErrorActions({ errors, conversationId, ctx }: {
-  errors: readonly ConversationSummary[]; conversationId: number; ctx: OverviewCardCtx
-}) {
-  const { t } = useWebLocale()
-  const [pending, setPending] = useState(false)
-  const dismiss = async () => {
-    if (pending) return
-    setPending(true)
-    try { await ctx.onClearErrors(errors) } finally { setPending(false) }
-  }
-  return <div className="overview-card-inline-actions overview-card-error-actions" onClick={event => event.stopPropagation()}>
-    {errors.slice(0, 3).map(error => (
-      <Button key={error.id} variant="secondary" size="xs" icon="arrow-up-right" className="overview-error-jump-btn" title={error.lastError?.trim() || undefined}
-        onClick={() => ctx.onOpenTarget(resolveErrorJumpTarget(error, ctx.getDetail?.(error.id)))}>
-        {error.id === conversationId ? t('shell.overview.jumpToError') : t('shell.overview.jumpToErrorMember', { id: error.id })}
-      </Button>
-    ))}
-    <Button variant="ghost" size="xs" pending={pending} className="overview-error-clear-btn" onClick={dismiss}>{t('shell.overview.dismissError')}</Button>
-  </div>
-}
-
-function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
-  hit: OverviewDescendant; asks: readonly AskSpec[]; tabIndex: number; ctx: OverviewCardCtx
-}) {
-  const { t } = useWebLocale()
-  const { batchMode } = ctx
-  const pathId = useId()
-  const menu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
-  const { conv, titleText, status } = buildConversationDescendantModel(hit, ctx.viewedConversationIds, t)
-  const failed = conv.status === 'error'
-  const attention = failed || asks.length > 0
-  return (
-    <TriageCard
-      className="overview-card"
-      tone={attention ? 'attention' : 'default'}
-      attentionClassName="overview-card-attention"
-      attention={failed ? conv.lastError?.trim() : undefined}
-      disabled={batchMode}
-      onActivate={() => ctx.onOpenConversation(conv.id)}
-      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(conv.id)}
-      headClassName="overview-card-head"
-      triggerClassName="overview-card-open"
-      triggerProps={{ tabIndex, 'aria-describedby': pathId, title: batchMode ? t('shell.overview.batchChild') : t('shell.attention.openConversation', { id: conv.id }) }}
-      leading={<span className="overview-card-id mono tabular-nums">#{conv.id}</span>}
-      title={titleText}
-      titleClassName="overview-card-title"
-      headMetaClassName="overview-card-head-meta"
-      statusSlotClassName="overview-card-status-slot"
-      status={status.hasLight ? <ConversationStatusLight conv={conv} background={status.background} showDone={status.showDone} /> : undefined}
-      actionsClassName="overview-card-actions"
-      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
-      subtitleClassName="overview-card-sub"
-      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} />}
-      {...menu.triggerProps}
-    >
-      {!batchMode && failed && <OverviewErrorActions errors={[conv]} conversationId={conv.id} ctx={ctx} />}
-      {!batchMode && asks.length > 0 && <OverviewAskList asks={asks} split={ctx.isSplit} />}
-    </TriageCard>
-  )
-}
-
-const OverviewCardView = memo(function OverviewCardView({
-  card, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx,
-}: {
-  card: OverviewCard
-  tabIndex: number
-  workLabel?: string
-  cardPendingAsks?: ReadonlyArray<AskSpec>
-  projectLabel?: string
-  hideProject?: boolean
-  selected?: boolean
-  expanded?: boolean
-  ctx: OverviewCardCtx
-}): ReactNode {
-  const { t } = useWebLocale()
-  const attentionId = useId()
-  const [markingRead, setMarkingRead] = useState(false)
-  const { batchMode, viewedConversationIds, getDetail } = ctx
-
-  const needsAttention = card.bucket === 'needs_attention'
-  const result = unreadResultTarget(card)
-  const resultLink = result && resolveUnreadFinalResultTarget(result, getDetail?.(result.id))
-  const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
-  const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
-    (card.hasWaiting && !cardPendingAsks.length && !status.hasLight && t('shell.overview.waitingForYou')))
-  const staticTiming = waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
-  const projectKey = overviewProjectKey(card.root)
-  const showProjectTag = !hideProject && projectKey !== '' && Boolean(projectLabel)
-
-  const leadingParts: ReactNode[] = []
-  if (card.profileLabel) leadingParts.push(<span key="profile" className="overview-card-sub-profile">{card.profileLabel}</span>)
-  if (remoteNodeId !== null) {
-    leadingParts.push(<span key="node" className="overview-card-sub-node mono" title={t('shell.node.title', { id: remoteNodeId })}>@{remoteNodeId}</span>)
-  }
-  if (staticTiming?.settledRunMs !== undefined) {
-    const cAt = formatFullTimestamp(card.root.createdAt)
-    const uAt = formatFullTimestamp(card.root.updatedAt)
-    const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), uAt && t('shell.overview.updatedAt', { time: uAt })].filter(Boolean).join('\n')
-    leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
-  }
-  const trailingSummary = needsAttention ? null : workLabel && card.bucket !== 'running' ? workLabel : card.activeSource && isVisibleRun(card.activeSource) ? (
-    <ConversationLiveSummary conversationId={card.activeSource.id} />
-  ) : card.summaryText ? <span className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
-  const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
-    <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
-  ) : null
-
-  const toggleCardSelect = (shiftKey: boolean) => { if (selectable) ctx.onToggleSelect(card.root.id, shiftKey) }
-  const openPrimary = () => {
-    if (card.directOpen) return ctx.onOpenConversation(card.targetConversationId)
-    if (result) return ctx.onOpenTarget(resolveUnreadFinalResultTarget(result, getDetail?.(result.id)))
-    if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
-      const err = card.errorMembers[0]!
-      return ctx.onOpenTarget(resolveErrorJumpTarget(err, getDetail?.(err.id)))
-    }
-    ctx.onOpenConversation(card.targetConversationId)
-  }
-  const buttonLabel = batchMode ? batchToggleLabel(titleText, t) : t('shell.attention.openConversation', { id: card.targetConversationId })
-  const descendants = card.directDescendants
-  const collapseByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
-  const shownDescendants = expanded ? descendants : collapseByDefault ? [] : descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT)
-  const hiddenCount = Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT)
-  const showDescToggle = collapseByDefault ? descendants.length > 0 : hiddenCount > 0
-  const descToggleLabel = expanded
-    ? t('shell.overview.collapseDescendants')
-    : collapseByDefault
-      ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
-      : t('shell.overview.moreDescendants', { count: hiddenCount })
-
-  const markRead = async () => {
-    if (markingRead || !result) return
-    setMarkingRead(true)
-    try { await ctx.onMarkRead(result) } finally { setMarkingRead(false) }
-  }
-  const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
-  const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
-  const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
-
-  return (
-    <ConversationCard conversationId={card.root.id} bucket={card.bucket}
-      selected={selected}
-      data-batch={batchMode || undefined}
-      onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary()}
-      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
-      batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect} /> : undefined}
-      triggerProps={{ tabIndex, title: buttonLabel, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
-      title={titleText}
-      headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
-      headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
-      status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
-      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}
-      attentionId={reason ? attentionId : undefined}
-      attentionProps={reason ? { title: reason } : undefined}
-      attention={reason || undefined}
-      subtitle={
-        hasSubtitle ? (
-          <>
-            {leadingParts.flatMap((part, idx) => (idx === 0 ? [part] : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part]))}
-            {liveTimerNode}
-            {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
-            {trailingSummary}
-            {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
-          </>
-        ) : undefined
-      }
-      context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={() => ctx.onSelectProject(projectKey)} /> : undefined}
-      {...contextMenu.triggerProps}
-    >
-      {needsAttention && card.hasError && !batchMode && <OverviewErrorActions errors={card.errorMembers} conversationId={card.root.id} ctx={ctx} />}
-      {result && !batchMode && <ConversationReadActions pending={markingRead} onMark={markRead}
-        hasResult={resultLink?.hasAssistantResult}
-        onJump={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(result, getDetail?.(result.id)))} />}
-      {card.bucket !== 'archived' && cardPendingAsks.length > 0 && !batchMode && (
-        <OverviewAskList asks={cardPendingAsks} split={ctx.isSplit} />
-      )}
-      <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} slotProps={{ rootConversation: card.root, memberIds: card.memberIds }} className="overview-card-meta-slot" />
-      {descendants.length > 0 && (
-        <div className="overview-chips">
-          {shownDescendants.map((descendant) => {
-            const dm = buildConversationDescendantModel(descendant, viewedConversationIds, t)
-            const subCount = descendant.subtreeDescendantCount ?? 0
-            return (
-              <button
-                key={descendant.conv.id}
-                type="button"
-                className="overview-chip"
-                title={t('shell.attention.openConversation', { id: descendant.conv.id })}
-                onClick={(e) => { e.stopPropagation(); if (batchMode) toggleCardSelect(e.shiftKey); else ctx.onOpenConversation(descendant.conv.id) }}
-              >
-                <span className="overview-chip-label">{dm.titleText}</span>
-                {subCount > 0 && <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: subCount })}>{subCount}</span>}
-                {dm.anchor && <ElapsedTimer since={dm.anchor.since} className={`overview-chip-elapsed mono tabular-nums${dm.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`} />}
-                <ConversationStatusLight conv={dm.status.conv} background={dm.status.background} aggregate={dm.status.aggregate} showDone={dm.status.showDone} />
-              </button>
-            )
-          })}
-          {showDescToggle && (
-            <button
-              type="button"
-              className={`overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`}
-              aria-expanded={expanded}
-              title={descToggleLabel}
-              onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
-            >
-              {descToggleLabel}
-            </button>
-          )}
-        </div>
-      )}
-    </ConversationCard>
-  )
-})
 
 function useGroupingDay(active: boolean) {
   const [day, setDay] = useState<number>()
@@ -404,8 +102,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   grouping: ReturnType<typeof useConversationGrouping<OverviewGroupBy>>
 }): ReactNode {
   const { locale, t } = useWebLocale()
-  const externalStore = useHelmxExternalStore()
-  const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
+  const { openTarget, openRightConversation, setScreenParams } = useStoreActions()
   const { background } = useActivityBackground()
   const viewedConversationIds = useViewedConversations(useReadingTargets(true))
   const conversations = useConversations()
@@ -413,10 +110,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const groupedUi = useGroupedUi()
   const { profiles, assetsLoaded } = useProfilesSlice()
   const { sseConnected } = useAuthConnection()
-  const [markingAllRead, setMarkingAllRead] = useState(false)
-  const { expandedCardIds, toggleCardExpanded } = useExpandedCards(isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards')
-  const sectionIdPrefix = useId()
-
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter } = routeFilters
   const { directories, groupingDirectory, groupBy, scope, independent, includeRoot } = grouping
   const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
@@ -505,27 +198,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
   const groupingDay = useGroupingDay(groupBy === 'date')
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
-  const sections = useMemo(() => {
-    const list: OverviewSection[] = []
-    if (!showSectionHeaders) {
-      if (isArchivedView || humanVisibleCards.length) list.push({ key: 'flat', items: humanVisibleCards, rows: isArchivedView ? archivePage.matching : humanVisibleCards })
-    } else if (isArchivedView) {
-      const loaded = new Map(humanVisibleCards.map(card => [overviewRowId(card), card]))
-      for (const group of groupOverviewCards(archivePage.matching, groupBy, t, { directory: groupingDirectory, nowMs: groupingDay })) {
-        const items = group.cards.map(row => loaded.get(overviewRowId(row))).filter(card => card !== undefined)
-        list.push({ key: group.key, group, items, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
-      }
-    } else {
-      for (const group of groupOverviewCards(humanVisibleCards, groupBy, t, { directory: groupingDirectory, nowMs: groupingDay, tracking })) {
-        list.push({ key: group.key, group, items: group.cards, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
-      }
-    }
-    if (partitionAutomatedCards.length > 0) {
-      const key = 'partition:automated'
-      list.push({ key, items: partitionAutomatedCards, rows: partitionAutomatedCards, collapsed: activeCollapsedKeys.has(key) })
-    }
-    return list
-  }, [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, tracking, partitionAutomatedCards, activeCollapsedKeys])
+  const sections = useMemo(() => conversationSections(humanVisibleCards, t, {
+    flat: !showSectionHeaders, archive: isArchivedView ? archivePage.matching : undefined, automated: partitionAutomatedCards,
+    groupBy, directory: groupingDirectory, nowMs: groupingDay, tracking, collapsed: activeCollapsedKeys,
+  }), [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, tracking, partitionAutomatedCards, activeCollapsedKeys])
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
@@ -568,22 +244,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     [openTarget, isSplit],
   )
   const handleSelectProject = useCallback((pk: string) => applyFilterParam({ project: projectFilter === pk ? undefined : pk }), [applyFilterParam, projectFilter])
-  const handleClearErrors = useCallback(async (members: ReadonlyArray<ConversationSummary>) => {
-    const outcome = await acknowledgeConversationErrors(members)
-    if (outcome.rejected > 0) pushNotice(clearErrorBatchNotice(outcome, t))
-  }, [pushNotice, t])
-  const handleMarkOneRead = useCallback(async (conv: ConversationSummary) => {
-    const outcome = await markConversationsRead([conv], batch.checkScope)
-    if (outcome.rejected > 0) pushNotice(markReadBatchNotice(outcome, t))
-  }, [pushNotice, t, batch.checkScope])
-  const handleMarkAllRead = useCallback(async () => {
-    if (markingAllRead || readTargets.length === 0) return
-    setMarkingAllRead(true)
-    try {
-      const outcome = await markConversationsRead(readTargets, batch.checkScope)
-      if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
-    } finally { setMarkingAllRead(false) }
-  }, [markingAllRead, readTargets, pushNotice, t, batch.checkScope])
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
@@ -591,37 +251,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     : isArchivedView
       ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: bucketCounts.archived, total: sourcePoolTotal }) : t('shell.overview.statsArchived', { count: bucketCounts.archived })
       : anyFilterActive ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal }) : t('shell.overview.stats', { count: visibleCards.length })
-
-  const cardCtx = useMemo<OverviewCardCtx>(() => ({
-    batchMode: batch.batchMode, viewedConversationIds, getDetail: externalStore?.getConversationDetail,
-    isSplit, onOpenConversation: openConversation, onOpenTarget: openTargetRequest, onOpenSplit: openRightConversation,
-    onSelectProject: handleSelectProject, onClearErrors: handleClearErrors, onMarkRead: handleMarkOneRead,
-    onToggleSelect: batch.toggleSelect, onToggleExpanded: toggleCardExpanded,
-  }), [isSplit, batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
-
-  const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
-    const id = overviewRowId(card)
-    // Search renders matching descendants separately. Keep their requests off the parent card.
-    const asks = pendingAsksByConv.size === 0 ? EMPTY_PENDING_ASKS
-      : (searchDraft.trim() ? [id] : card.memberIds).flatMap(member => pendingAsksByConv.get(member) ?? [])
-        .filter(ask => ask.status === 'pending').sort((a, b) => a.createdAt - b.createdAt)
-    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} />
-    const pk = overviewProjectKey(card.root)
-    return (
-      <OverviewCardView
-        key={card.root.id}
-        card={card}
-        tabIndex={card === tabStop ? 0 : -1}
-        workLabel={isArchivedView ? undefined : workLabels.get(card.root.id)}
-        cardPendingAsks={asks}
-        projectLabel={pk ? (projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
-        hideProject={groupBy === 'project' || projectFilter !== ''}
-        selected={batch.selectedIds.has(card.root.id)}
-        expanded={expandedCardIds.has(card.root.id)}
-        ctx={cardCtx}
-      />
-    )
-  })
 
   const projectSelectOptions = useMemo(() => {
     const base = Array.from(projectLabelByKey, ([value, label]) => ({ value, label }))
@@ -645,68 +274,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const showProfileFilter = available.profile || profileFilter !== ''
   const showNodeFilter = available.node || nodeFilter !== ''
   const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
-
-  const markAllReadButton = readTargets.length > 0 && !batch.batchMode ? (
-    <MarkAllReadButton count={readTargets.length} pending={markingAllRead} onMark={handleMarkAllRead} />
-  ) : null
-
-  const renderRow = ({ section, first, items }: VirtualGridRow<OverviewCard, OverviewSection>, tabStop: OverviewCard | undefined, index: number) => {
-    const { group, key } = section
-    const grid = (
-      <TriageCardGrid
-        className={first ? 'overview-grid' : 'overview-grid overview-grid-next'}
-        keyboardNav={false}
-        role={!first && key !== 'flat' ? 'group' : undefined}
-        aria-label={!first && key !== 'flat' ? group?.label ?? t('shell.overview.automationPartition') : undefined}
-      >
-        {renderCards(items, tabStop)}
-      </TriageCardGrid>
-    )
-    if (!first || key === 'flat') return grid
-    const automation = group === undefined
-    const label = group?.label ?? t('shell.overview.automationPartition')
-    const groupIds = batch.batchMode && !section.collapsed ? section.rows.map(overviewRowId).filter(id => batch.selectable.has(id)) : []
-    const allSelected = groupIds.length > 0 && groupIds.every(id => batch.selectedIds.has(id))
-    const groupCheck = groupIds.length > 0 && (
-      <IconButton
-        size="xs" className="overview-group-batch-check" disabled={batch.busy}
-        icon={<HelmxIcon name={allSelected ? 'check-square' : 'square'} size={12} />}
-        aria-label={t(allSelected ? 'shell.overview.deselectGroup' : 'shell.overview.selectGroup', { label })}
-        aria-pressed={allSelected} onClick={() => batch.setRangeSelected(groupIds, !allSelected)}
-      />
-    )
-    const className = automation ? 'overview-automation-partition' : group.kind === 'bucket' ? '' : `overview-section-${group.kind}`
-    return (
-      <ConversationSection bucket={group?.bucket} className={`${className}${index > 0 ? ' overview-section-next' : ''}`}
-        data-group-key={key}
-        headingId={`${sectionIdPrefix}-${key}`}
-        open={!section.collapsed}
-        onOpenChange={() => toggleGroupCollapsed(key)}
-        leading={
-          automation ? <HelmxIcon name="cpu" size={12} className="overview-section-icon" />
-          : group.kind === 'date' ? <HelmxIcon name="clock" size={12} className="overview-section-icon" />
-          : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
-          : group.kind === 'linked' ? <HelmxIcon name={groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />
-          : group.kind === 'project' ? <HelmxIcon name="folder" size={12} className="overview-section-icon" />
-          : group.kind === 'node' ? <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
-          : undefined
-        }
-        title={label}
-        titleClassName={group?.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-        count={section.rows.length}
-        titleExtra={batch.batchMode ? groupCheck : automation ? (
-          <>
-            {showSectionHeaders && markAllReadButton && !sections.some(s => s.group?.bucket === 'unread_done') && markAllReadButton}
-            <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={() => applyFilterParam({ source: 'automated' })}>
-              {t('shell.overview.viewAllAutomated')}
-            </Button>
-          </>
-        ) : group.bucket === 'unread_done' ? markAllReadButton : undefined}
-      >
-        {grid}
-      </ConversationSection>
-    )
-  }
 
   return (
     <ConversationRowMenuHost roots={renderedRoots} isSplit={isSplit}>
@@ -909,23 +476,11 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           )}
         </TriageCardGrid>
       ) : (
-        <>
-          {!showSectionHeaders && bucketFilter === 'unread_done' && markAllReadButton && <div className="overview-unread-bar">{markAllReadButton}</div>}
-          <VirtualGrid<OverviewCard, OverviewSection>
-            className="overview-sections"
-            sections={sections}
-            getItemKey={overviewRowId}
-            isDisabled={batch.batchMode ? batchDisabled : undefined}
-            anchorKey={JSON.stringify([overviewParams, searchDraft])}
-            minColumnWidth={360}
-            columnGap={12}
-            cardSelector={TRIAGE_CARD_SELECTOR}
-            triggerSelector={TRIAGE_CARD_TRIGGER_SELECTOR}
-            actionSelector={TRIAGE_CARD_ACTION_SELECTOR}
-            estimateSize={estimateOverviewRow}
-            renderRow={renderRow}
-          />
-        </>
+        <ConversationList sections={sections} toggleGroup={toggleGroupCollapsed} anchorKey={JSON.stringify([overviewParams, searchDraft])}
+          viewed={viewedConversationIds} isSplit={isSplit} onOpen={openConversation} onTarget={openTargetRequest} onSplit={openRightConversation}
+          scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectLabelByKey, onSelectProject: handleSelectProject,
+            showAutomated: () => applyFilterParam({ source: 'automated' }), hideProject: groupBy === 'project' || !!projectFilter,
+            searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv }} />
       )}
       {isArchivedView && archivePage.hasMore && dataReady && (
         <div className="overview-empty">

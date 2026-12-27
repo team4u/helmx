@@ -535,13 +535,13 @@ test('related read actions apply to one card or only the eligible cards in the c
     await actClick(mustQuery(host, 'button'))
     const sheet = mustQuery(document, '.helmx-mobile-sheet')
     const group = mustQuery(sheet, '[data-section="bucket:unread_done"]')
-    assert.equal(group.querySelectorAll('.overview-unread-mark-btn').length, 3)
+    assert.equal(sheet.querySelectorAll('[data-section="bucket:unread_done"] .overview-unread-mark-btn').length, 3)
     assert.ok(buttonByText(group, 'Mark all read (3)'))
     assert.ok(!mustQuery(sheet, '[data-section="bucket:needs_attention"]').querySelector('.overview-mark-all-read-btn'))
-    await actClick(buttonByText(mustQuery(group, '[data-conversation-id="1"]'), 'Mark read'))
+    await actClick(buttonByText(mustQuery(sheet, '[data-conversation-id="1"]'), 'Mark read'))
     assert.deepEqual(patch.mock.calls, [[1, { unread: false, expectedStateSeq: 21 }]])
     await actClick(mustQuery(group, '.screen-section-toggle'))
-    assert.ok(!group.querySelector('article'))
+    assert.ok(!sheet.querySelector('[data-section="bucket:unread_done"] article'))
     await actClick(buttonByText(group, 'Mark all read (2)'))
     assert.deepEqual(patch.mock.calls.slice(1).sort(([a], [b]) => a - b), [
       [2, { unread: false, expectedStateSeq: 22 }], [3, { unread: false, expectedStateSeq: 23 }],
@@ -712,7 +712,7 @@ test('a late project receipt cannot change a new result or the active related ra
 })
 
 test('only a few compact replies are fetched, never stale tool text, and a result links to its entry', async () => {
-  const conversations = Array.from({ length: 40 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 30, updatedAt: 99 - i }))
+  const conversations = Array.from({ length: 40 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 30, createdAt: 90 - i, updatedAt: 99 - i }))
   const store = makeTestStore({ conversations })
   const call = vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConversationDetail({ entries: [makeAssistantEntry('Finished audit', { id: 30 })] }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
@@ -774,7 +774,7 @@ test('an independent child only sees its own execution subtree, even when siblin
 })
 
 test('a burst of read receipts does not fetch every result passing through the front page', async () => {
-  const conversations = Array.from({ length: 30 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 18, updatedAt: 40 - i }))
+  const conversations = Array.from({ length: 30 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 18, createdAt: 35 - i, updatedAt: 40 - i }))
   const store = makeTestStore({ conversations })
   const call = vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConversationDetail({ entries: [makeAssistantEntry('Report', { id: 18 })] }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {

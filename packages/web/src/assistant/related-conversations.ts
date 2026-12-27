@@ -4,7 +4,7 @@ import type { ConversationActivity } from '../overview/use-conversation-activity
 import { useCallback, useMemo, useState } from 'react'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { conversationCardState, groupByStatus, type OverviewCardBucket } from '../overview/overview-model.js'
+import { cardFromTree, compareOverviewCards, projectViewedOverviewCards } from '../overview/overview-model.js'
 import { childActivity, type ActivityItem } from './activity-model.js'
 
 export function useRelationOutlets() {
@@ -14,6 +14,12 @@ export function useRelationOutlets() {
     return () => setSources(list => list.filter(rows => rows !== items))
   }, [])
   const relations = useMemo(() => sources.flat(), [sources])
+  const [outlets, attach] = useOutlets()
+  const [cardActions, attachActions] = useOutlets()
+  return { relations, registerChanges, outlets, attach, cardActions, attachActions }
+}
+
+function useOutlets() {
   const [outlets, setOutlets] = useState<ReadonlyMap<number, HTMLElement>>(new Map())
   const attach = useCallback((id: number, node: HTMLElement | null) => {
     setOutlets(previous => {
@@ -23,38 +29,36 @@ export function useRelationOutlets() {
       return next
     })
   }, [])
-  return { relations, registerChanges, outlets, attach }
+  return [outlets, attach] as const
 }
 
-interface Details {
+export interface RelatedDetails {
   root: ConversationSummary
   items: ActivityItem[]
+  requests: (ActivityItem & { ask: NonNullable<ActivityItem['ask']> })[]
   result?: ActivityItem
   hasWork?: boolean
   resultShown?: boolean
   related: boolean
   visible: boolean
-  at: number
 }
-export type ChangeCard = Details & ReturnType<typeof conversationCardState>
 
-export function changeGroups(items: ActivityItem[], relations: readonly ConversationRelation[],
-  t: WebMessageTranslator, previous: ReadonlyMap<number, number>, sources: ConversationActivity, include?: readonly ConversationSummary[], currentId?: number) {
+export function relatedConversations(items: ActivityItem[], relations: readonly ConversationRelation[],
+  t: WebMessageTranslator, sources: ConversationActivity, include?: readonly ConversationSummary[], currentId?: number) {
   const { tracking, viewed, asks } = sources
   const roots = sources.byRoot
-  const cards = new Map<number, Details>()
-  const work = new Map<string, Details>()
+  const cards = new Map<number, RelatedDetails>()
+  const work = new Map<string, RelatedDetails>()
   const sourceIds = new Set<number>()
   const attention = new Set<number>()
   const failures = new Set<number>()
   const requests = new Set<number>()
-  function add(root: ConversationSummary, at: number, visible: boolean) {
+  function add(root: ConversationSummary, visible: boolean) {
     let card = cards.get(root.id)
     if (!card) {
-      card = { root, items: [], related: false, visible, at }
+      card = { root, items: [], requests: [], related: false, visible }
       cards.set(root.id, card)
     }
-    card.at = Math.max(at, card.at)
     card.visible ||= visible
     return card
   }
@@ -69,7 +73,7 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   for (const row of relations) {
     const root = roots.get(row.conversationId)?.root
     if (!root || root.id === currentId && !row.work) continue
-    const card = add(root, row.updatedAt, !row.restricted)
+    const card = add(root, !row.restricted)
     card.related = true
     if (row.completionSeq && row.completionSeq === root.completionSeq) card.resultShown = true
     if (row.source && root.id !== currentId) sourceIds.add(root.id)
@@ -85,38 +89,38 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
     const match = item.kind !== 'done' && !childRequest && item.work ? work.get(item.work.key) : undefined
     const target = childRequest ? item.source : item.root
     // A receipt grants no additional access to the worker’s tree.
-    const card = match ?? cards.get(target.id) ?? add(target, item.at, !item.work?.crossScope)
+    const card = match ?? cards.get(target.id) ?? add(target, !item.work?.crossScope)
     if (!card.visible && item.work && item.work.target.id === card.root.id) workFacts(card.root.id, item.work)
+    if (item.ask) {
+      card.requests.push({ ...item, ask: item.ask })
+      continue
+    }
     if (item.kind === 'done') {
       // A plugin may show the result, but the completion belongs to its original conversation.
       card.result = item
       if (!item.work || card.hasWork) continue
     }
     if (card.related && item.source.id === card.root.id && (item.kind === 'running' || card.hasWork && item.kind === 'following')) continue
-    if (!match || item.ask) card.items.push(item)
+    // The list already renders native execution, failures and requests. Only work and actionable blockers add context.
+    if (!match && (item.work || item.kind === 'blocked' || item.kind === 'following')) card.items.push(item)
   }
-  for (const root of include ?? []) add(root, root.updatedAt, true)
+  for (const root of include ?? []) add(root, true)
   // Keep local work outlets mounted without presenting the current chat as a peer.
   const local = currentId === undefined ? undefined : cards.get(currentId)
   if (local) cards.delete(local.root.id)
-  const rank = (id: number) => previous.get(id) ?? Infinity
-  const ordered = [...cards.values()].map(details => {
-    const { root, visible, result } = details
-    // Downstream executions are selected individually. A restricted link carries no ambient session state.
+  const selected = [...cards.values()].map(({ root, visible, result }) => {
     const tree = visible ? roots.get(root.id) ?? childActivity(root, sources)
       : projectAttentionTree(restrictedTree(root, !!result, requests.has(root.id)), { attention, failures })
-    return { ...details, ...conversationCardState(tree, viewed) }
-  }).sort((a, b) => Number(!!b.items[0]?.ask) - Number(!!a.items[0]?.ask)
-    || rank(a.root.id) - rank(b.root.id) || b.at - a.at || b.root.id - a.root.id)
+    return cardFromTree(tree, sources.background, '', t)
+  })
   const visibleTracking = { get: (id: number) => cards.get(id)?.visible ? tracking.get(id) : undefined }
-  const groups: { key: string; bucket?: OverviewCardBucket; label: string; cards: ChangeCard[] }[] = groupByStatus(ordered.filter(card => !sourceIds.has(card.root.id)), t, visibleTracking)
-  if (sourceIds.size) groups.unshift({ key: 'source', label: t('shell.related.sources'), cards: ordered.filter(card => sourceIds.has(card.root.id)) })
-  return { groups, local }
+  return { details: cards, cards: projectViewedOverviewCards(selected.sort(compareOverviewCards), viewed), sources: sourceIds, tracking: visibleTracking, local }
 }
 
 const emptyBackground = new Map()
 function restrictedTree(root: ConversationSummary, resultShown: boolean, requested: boolean) {
   const peer: ConversationSummary = { ...root, status: resultShown ? 'done' : 'idle', unread: resultShown && root.unread,
-    pendingAskCount: Number(requested), contextUsage: undefined, lastError: undefined, doing: undefined }
+    pendingAskCount: Number(requested), contextUsage: undefined, lastError: undefined, doing: undefined,
+    pinned: false, runStartedAt: undefined, pendingAskSince: undefined, runDurationMs: undefined }
   return aggregateAttentionTree(peer, [peer], emptyBackground)
 }

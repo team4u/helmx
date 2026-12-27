@@ -440,10 +440,11 @@ test('progress belongs only to a unique matching submission on the target, never
   update(3, 21)
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
-    const progress = () => buttonByText(dialog(), /Checking stock/).textContent!
+    const progress = () => mustQuery(dialog(), '.conv-activity-line').textContent!
     const separate = () => {
-      assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 3)
-      assert.doesNotMatch(progress(), /Quote|Packing/)
+      assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
+      assert.match(progress(), /Checking stock/)
+      assert.doesNotMatch(buttonByText(dialog(), /Quote/).textContent!, /Checking stock/)
       assert.match(dialog().textContent!, /Packing.*Open/)
       assert.match(dialog().textContent!, /Quote.*Open/)
     }
@@ -458,7 +459,7 @@ test('progress belongs only to a unique matching submission on the target, never
     act(() => update(2, 21, { ...newer, submissionId: 21 }))
     separate()
     act(() => update(2, 21))
-    assert.match(progress(), /Quote/)
+    assert.match(buttonByText(dialog(), /Quote/).textContent!, /Checking stock/)
     assert.doesNotMatch(progress(), /Packing/)
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
     assert.match(dialog().textContent!, /Packing.*Open/)
@@ -548,15 +549,16 @@ test('unrelated native blockers, errors and pending approvals keep their own det
   store.updateLive(s => ({ ...s, conversations: [makeConversation(1), worker], pendingAsks: [] }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
-    const unbound = () => {
-      assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
+    const unbound = (count = 1) => {
+      assert.equal(dialog().querySelectorAll('.assistant-list [role="listitem"]').length, count)
       assert.doesNotMatch(buttonByText(dialog(), /Quote/).textContent!, /Waiting for access|Access denied|Send quote/)
     }
-    unbound()
+    unbound(2)
     assert.match(dialog().textContent!, /Waiting for access/)
     act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'error', lastError: 'Access denied' })] })))
     unbound()
-    assert.match(dialog().textContent!, /Access denied/)
+    assert.ok(dialog().querySelector('.overview-error-clear-btn'))
+    assert.equal(dialog().textContent!.split('Access denied').length, 2)
     act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), { ...worker, runSubmissionId: 21 }],
       pendingAsks: [{ ...approval, conversationId: 2 }],
     })))

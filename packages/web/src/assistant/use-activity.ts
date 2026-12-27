@@ -1,10 +1,5 @@
-import { useCallback, useMemo, useState } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
-import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useCallback, useMemo } from 'react'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
-import { conversationScopeKey } from '../overview/conversation-groups.js'
-import { markConversationsRead } from '../overview/overview-actions-model.js'
-import { useConversationScopeCheck } from '../overview/use-conversation-grouping.js'
 import { collectChanges } from './activity-model.js'
 
 export function useActivity(activity: ConversationActivity, related?: ReadonlySet<number>, completed?: ReadonlyMap<number, number>) {
@@ -24,23 +19,3 @@ export function useActivity(activity: ConversationActivity, related?: ReadonlySe
 }
 
 export type Activity = ReturnType<typeof useActivity>
-
-export function useMarkRead({ scope }: Activity) {
-  const { t } = useWebLocale()
-  const project = scope?.project
-  const scopeKey = project && conversationScopeKey(project.directory, project.group?.id)
-  const check = useConversationScopeCheck(scopeKey)
-  const range = scopeKey ?? scope?.id
-  const [state, setState] = useState<{ range: typeof range; pending?: string | number; error: string }>({ range, error: '' })
-  if (state.range !== range) setState({ range, error: '' })
-  async function mark(id: string | number, targets: readonly ConversationSummary[]) {
-    if (state.pending !== undefined) return
-    const request = { range, pending: id, error: '' }
-    setState(request)
-    const outcome = await markConversationsRead(targets, check)
-    const error = outcome.rejected ? outcome.firstError || t('shell.overview.markReadFailedTitle') : ''
-    // A late response belongs only to the request that is still displayed.
-    setState(current => current === request ? { range, error } : current)
-  }
-  return { pending: state.pending, error: state.error, mark }
-}

@@ -4,7 +4,7 @@ import { buildTimelineItems } from '../conversation/timeline-model.js'
 import { resolveUnreadFinalResultTarget } from '../overview/overview-actions-model.js'
 import type { ActivityItem } from './activity-model.js'
 
-export function resultPreview({ source, work }: ActivityItem, tail: ConversationEntry[]) {
+export function resultPreview({ source, work }: Pick<ActivityItem, 'source' | 'work'>, tail: ConversationEntry[]) {
   // Never substitute another reply from the tail for a cited result.
   const entries = work ? tail.filter(entry => entry.id === work.resultEntryId) : tail
   const target = resolveUnreadFinalResultTarget(source, { entries })
