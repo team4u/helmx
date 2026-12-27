@@ -5,6 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { Profile, PromptTemplate } from '@helmx/protocol'
 import { UiLocaleProvider } from '@helmx/ui'
+import { profilesApi } from '../src/profiles/profile-center-model.js'
 import { ProfileDetailDialog } from '../src/profiles/ProfileDetailDialog.js'
 import { ProfileStartersCard } from '../src/profiles/profile-detail/ProfileStartersCard.js'
 import { ProfileSystemPromptCard } from '../src/profiles/profile-detail/ProfileSystemPromptCard.js'
@@ -30,6 +31,10 @@ function pastePlainText(target: HTMLElement, text: string): void {
   })
   target.dispatchEvent(ev)
 }
+
+const profileDrawerEl = (profile: Profile) => <ProfileDetailDialog profile={profile} open inline onClose={() => {}} />
+
+const resourceDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
 
 const templateDrawerEl = (template: PromptTemplate) =>
   e(TemplateDetailDialog, { template, isNew: false, open: true, inline: true, onClose: () => {} })
@@ -122,42 +127,89 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     )
   })
 
+  test('profile PUT keeps refreshed resources on rename and preserves a local clear across refreshes', async () => {
+    const profile: Profile = { id: 'builder', name: 'Builder' }
+    const resources: NonNullable<Profile['resources']> = [
+      { kind: 'workspace', id: 'src', name: 'Source', nodeId: 'local', cwd: '/src' },
+      { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' },
+      { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide' } },
+    ]
+    const saved: Profile[] = []
+    await withFetchStub(async (_input, init) => {
+      if (init?.method === 'PUT') saved.push(JSON.parse(String(init.body)))
+      return jsonResponse({ ...(saved.at(-1) ?? profile), system: 'Detail only' })
+    }, () => withTestStore(profileDrawerEl(profile), {}, async ({ host, rerender }) => {
+      const system = () => host.querySelector('#profile-form-system')?.textContent
+      await waitForCondition(() => system() === 'Detail only')
+      await rerender(profileDrawerEl({ ...profile, resources }))
+      assert.equal(system(), 'Detail only')
+      await actType(host.querySelector<HTMLInputElement>('#profile-form-name'), 'Renamed')
+      await actClick(buttonByText(host, 'Save profile'))
+      assert.deepEqual([saved[0]?.name, saved[0]?.resources], ['Renamed', resources])
+      assert.ok(!('system' in saved[0]!))
+
+      await rerender(profileDrawerEl({ ...saved[0]!, resources: resources.slice(2) }))
+      await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
+      await actClick(buttonByText(resourceDialog(), 'Remove resource'))
+      await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
+      await rerender(profileDrawerEl({ ...saved[0]!, resources: resources.slice(1) }))
+      await actClick(buttonByText(host, 'Save profile'))
+      assert.deepEqual(saved[1]?.resources, [])
+    }))
+  })
+
+  test('late profile detail fills the prompt without reverting refreshed resources or marking them dirty', async () => {
+    const file = { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' } as const
+    const profile: Profile = { id: 'builder', resources: [file] }
+    const updated: Profile = { ...profile, resources: [{ ...file, name: 'Updated' }] }
+    const gate = deferred<Profile>()
+    await withApiStubs(profilesApi, { get: () => gate.promise }, () =>
+      withTestStore(profileDrawerEl(profile), {}, async ({ host, rerender }) => {
+        await rerender(profileDrawerEl(updated))
+        await act(async () => { gate.resolve({ ...profile, system: 'Detail only' }) })
+        assert.ok(host.querySelector('button[aria-label="Edit Updated"]'))
+        assert.equal(host.querySelector('#profile-form-system')?.textContent, 'Detail only')
+        await actClick(buttonByText(host, 'Cancel'))
+        assert.ok(host.querySelector('[role="alertdialog"]') === null)
+      }))
+  })
+
   test('profile resource edits are staged until profile save, even without Projects or Notes', async () => {
     const profile: Profile = { id: 'builder', nodeId: 'local', cwd: '/default', restrictToCwd: true, resources: [
       { kind: 'workspace', id: 'docs', name: 'Docs', nodeId: 'local', cwd: '/docs' },
       { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide', icon: 'book' } },
     ] }
     const saved: Profile[] = []
-    const store = makeTestStore({ profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }] })
-    const dialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
     await withFetchStub(async (_input, init) => {
       if (init?.method === 'PUT') saved.push(JSON.parse(String(init.body)))
       return jsonResponse(saved.at(-1) ?? profile)
-    }, () => withMountedRoot(
-      <HostStoreProviders value={store}><ProfileDetailDialog profile={profile} open inline onClose={() => {}} /></HostStoreProviders>,
-      async ({ host }) => {
+    }, () => withTestStore(
+      profileDrawerEl(profile),
+      { profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }] },
+      async ({ host, rerender }) => {
         await flushMicrotasks()
         for (const kind of ['workspace', 'file']) {
           await actClick(buttonByText(host, 'Add resource'))
-          if (kind === 'file') await actClick(buttonByText(dialog(), 'File'))
-          await actClick(dialog().querySelector('[role="combobox"]'))
+          if (kind === 'file') await actClick(buttonByText(resourceDialog(), 'File'))
+          await actClick(resourceDialog().querySelector('[role="combobox"]'))
           await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'build'))
-          const [path, name] = dialog().querySelectorAll('input')
+          const [path, name] = resourceDialog().querySelectorAll('input')
           await actType(path!, kind === 'file' ? '/src/readme.md' : '/src')
           await actType(name!, 'doCS')
-          assert.ok(buttonByText(dialog(), 'Apply').disabled)
+          assert.ok(buttonByText(resourceDialog(), 'Apply').disabled)
           await actType(name!, '')
           await actKey(name!, 'Enter', { ctrlKey: true })
           await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
         }
         await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
-        assert.match(dialog().textContent!, /Reference picker unavailable/)
-        await actType(dialog().querySelector('input'), 'Handbook')
-        await actClick(buttonByText(dialog(), 'Apply'))
+        assert.match(resourceDialog().textContent!, /Reference picker unavailable/)
+        await actType(resourceDialog().querySelector('input'), 'Handbook')
+        await actClick(buttonByText(resourceDialog(), 'Apply'))
         await actClick(host.querySelector('button[aria-label="Edit Docs"]'))
-        await actClick(buttonByText(dialog(), 'Remove resource'))
+        await actClick(buttonByText(resourceDialog(), 'Remove resource'))
         await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
         assert.equal(saved.length, 0)
+        await rerender(profileDrawerEl({ ...profile, resources: [] }))
         await actClick(buttonByText(host, 'Save profile'))
         await waitForCondition(() => saved.length === 1)
         const body = saved[0]!
