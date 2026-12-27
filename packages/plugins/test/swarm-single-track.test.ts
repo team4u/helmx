@@ -255,12 +255,13 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     indexDoc: { workers: [{ conversationId: 42, coordinatorConversationId: 10, profileId: 'assistant', groupId: 'grp_st', name: 'coder', createdAt: 1000 }], groups: [validBoard.group] },
     sessionDocs: new Map([[`${SWARM_PLUGIN_ID}/${BOARD_STATE_DOC_NAME}/10`, validBoard]]),
   })
-  const openedConvDrawers: number[] = []
+  const previews: number[] = []
+  const splits: number[] = []
   const openedWorkbenches: Array<{ panelId: string; params?: Record<string, unknown> }> = []
   const clientCtx = makeSwarmClientCtx({
     conversationId: 10, theme: 'light',
     callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts } : {}),
-    openConversationInSplit: (id) => { openedConvDrawers.push(id) },
+    openConversationInSplit: (id) => { splits.push(id) },
     openWorkbench: (panelId, params) => { if (panelId !== undefined) openedWorkbenches.push({ panelId, ...(params ? { params } : {}) }) },
   })
   const host = document.createElement('div')
@@ -270,7 +271,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     root.render(React.createElement(
       HelmxPluginClient.PluginClientHostContext.Provider, { value: hostPort },
       React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: clientCtx },
-        React.createElement('div', null,
+        React.createElement(HelmxPluginClient.ConversationPreviewContext.Provider, { value: { open: id => { previews.push(id) } } },
           React.createElement(SwarmWorkbenchPanel, { conversation: convs[0]! }),
           React.createElement(SwarmActiveTray, { conversation: convs[0]! }),
           React.createElement('div', { 'data-testid': 'tool-detail-wrap' }, React.createElement(SwarmToolDetail, {
@@ -289,12 +290,12 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     assert.ok(btn !== null, `missing button ${selector}`)
     await React.act(async () => { btn.click() })
   }
-  await clickBtn('.sw-panel-member-item button[aria-label*="Open @coder"]')
+  await clickBtn('.sw-panel-member-item button[aria-label*="Preview @coder"]')
   assert.ok(host.querySelector('[data-testid="tool-detail-wrap"] .helmx-badge-accent') === null)
   await clickBtn('[data-testid="tool-detail-wrap"] .helmx-tool-detail-section-actions button')
   await clickBtn('.sw-tray-bar button[aria-expanded]')
-  await clickBtn('.sw-tray-row button[aria-label*="Open @coder"], button.sw-tray-row[aria-label*="Open @coder"]')
-  assert.deepEqual([openedConvDrawers, openedWorkbenches.length], [[42, 42, 42], 0])
+  await clickBtn('.sw-tray-row button[aria-label*="Preview @coder"], button.sw-tray-row[aria-label*="Preview @coder"]')
+  assert.deepEqual([previews, splits, openedWorkbenches.length], [[42, 42], [42], 0])
   await React.act(async () => { root.unmount() })
 })
 

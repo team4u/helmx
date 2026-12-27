@@ -183,7 +183,8 @@ test('delegate requires confirmation, deduplicates pending and retried requests 
     assert.deepEqual(h.logs.actions.at(-1), call)
     assert.ok(dialog().querySelector('[data-peer="42"]'))
     await actClick(mustQuery(dialog(), '[aria-label="打开会话"]'))
-    assert.deepEqual(h.logs.splitScreens, ['conversation:42'])
+    assert.deepEqual(h.logs.screens, ['conversation:42'])
+    assert.deepEqual(h.logs.splitScreens, [])
   })
 })
 
