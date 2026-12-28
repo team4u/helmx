@@ -75,9 +75,7 @@ function makeStoreWithSpy(conversations: ConversationSummary[]) {
   stubStoreActions(store, {
     setActiveModal: (modal) => { opened.push(modal); realModal(modal) },
     openFilePreview: (opts) => {
-      if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
-        opened.push({ kind: 'workspace-file', conversationId: opts.conversationId, path: opts.path, ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) })
-      }
+      opened.push({ kind: 'workspace-file', conversationId: opts.conversationId, path: opts.path, ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) })
       realOpenFile(opts)
     },
   })
