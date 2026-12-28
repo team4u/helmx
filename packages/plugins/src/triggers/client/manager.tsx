@@ -4,7 +4,7 @@
 import './styles.css'
 import type { ReactNode } from 'react'
 import { Button, Callout, ConfirmDialog, Screen, ScreenToolbar, SearchBox, SegmentedControl, TabCount } from '@helmx/ui'
-import { usePluginTranslator } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginTranslator } from '@helmx/plugin-client'
 import { TriggerRoster } from './list.tsx'
 import { TriggerDetailDialog } from './detail-dialog.tsx'
 import { useTriggersManagerModel, type TriggersManagerScreenProps } from './useTriggersManagerModel.ts'
@@ -18,6 +18,7 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
   const t = usePluginTranslator()
   const { actions, locale } = model
   const isCron = model.activeTab === 'cron'
+  const config = isCron ? model.crons : model.webhooks
   const signal = useWorkflowRunsSignal()
   const hasWorkflowBindings = [...model.jobs, ...model.hooks].some(item => item.workflowPresetId !== undefined)
   const presets = useWorkflowQuery('preset_list', hasWorkflowBindings || model.editor ? {} : undefined, `${signal?.rev ?? ''}:${model.editor ? model.editorKey : ''}`, parseTriggerPresets)
@@ -56,18 +57,22 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
     >
       {!model.dialogVisible && !model.editor && actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
 
-      <TriggerRoster
-        {...(isCron
-          ? { kind: 'cron', rows: model.filteredJobs, loading: model.cronsLoading, hasItems: !!model.jobs.length, selectedId: model.selectedCron?.id }
-          : { kind: 'webhook', rows: model.filteredHooks, loading: model.webhooksLoading, hasItems: !!model.hooks.length, selectedId: model.selectedWebhook?.id })}
-        runs={model.runs} busy={actions.pending} pendingKey={actions.pendingKey} presetLabels={presetLabels}
-        onTrigger={model.triggerNow} onRequestDelete={model.requestDelete}
-        onOpen={model.openTrigger} onResetQuery={() => model.setQuery('')}
-      />
+      {model.hasConversationTriggers && <PluginQueryState query={model.summaryQuery} />}
+      {config.status === 'error' ? <PluginQueryState query={config} /> : (
+        <TriggerRoster
+          {...(isCron
+            ? { kind: 'cron', rows: model.filteredJobs, hasItems: !!model.jobs.length, selectedId: model.selectedCron?.id }
+            : { kind: 'webhook', rows: model.filteredHooks, hasItems: !!model.hooks.length, selectedId: model.selectedWebhook?.id })}
+          loading={config.data === undefined} summaries={model.summaries} summariesReady={model.summaryQuery.data !== undefined}
+          busy={actions.pending} pendingKey={actions.pendingKey} presetLabels={presetLabels}
+          onTrigger={model.triggerNow} onRequestDelete={model.requestDelete}
+          onOpen={model.openTrigger} onResetQuery={() => model.setQuery('')}
+        />
+      )}
 
       {model.dialogVisible && (
         <TriggerDetailDialog
-          cronJob={model.selectedCron} webhook={model.selectedWebhook} runs={model.selectedRuns}
+          cronJob={model.selectedCron} webhook={model.selectedWebhook} manualRevision={model.manualRevision}
           inline={props.inlineDialog} busy={actions.pending} pendingKey={actions.pendingKey} error={actions.error}
           notice={model.triggerNotice} triggeredRunId={model.triggeredRunId} presetLabels={presetLabels}
           onTrigger={(id) => model.triggerNow(id, true)} onToggleCron={model.toggleCron} onEdit={model.editTrigger}

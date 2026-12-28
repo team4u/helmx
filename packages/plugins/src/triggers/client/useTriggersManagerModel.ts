@@ -16,7 +16,7 @@ export type WorkflowTriggerEditor = { kind: 'cron'; job?: CronJobRow } | { kind:
 export type TriggersManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
 
 export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
-  const { ctx, locale, actions, jobs, hooks, runs, trigger, cronsLoading, webhooksLoading } = useTriggerData()
+  const { ctx, locale, actions, jobs, hooks, crons, webhooks, summaries, summaryQuery, hasConversationTriggers, manualRevision, trigger } = useTriggerData()
 
   const hosted = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TriggersManagerTab>('cron')
@@ -37,8 +37,8 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
       const parsed = parseTriggerSelection(raw.startsWith('edit:') ? raw.slice(5) : raw)
       if (!parsed) return false
       return parsed.kind === 'cron'
-        ? cronsLoading || jobs.some((job) => job.id === parsed.id)
-        : webhooksLoading || hooks.some((hook) => hook.id === parsed.id)
+        ? crons.data === undefined || jobs.some((job) => job.id === parsed.id)
+        : webhooks.data === undefined || hooks.some((hook) => hook.id === parsed.id)
     },
     scope: props,
   })
@@ -106,9 +106,9 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   }
 
   return {
-    ctx, actions, locale, cronsLoading, webhooksLoading,
-    jobs, hooks, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
-    selectedCron, selectedWebhook, dialogVisible, selectedRuns: dialog.itemId ? runs.get(dialog.itemId) : undefined,
+    ctx, actions, locale, crons, webhooks,
+    jobs, hooks, summaries, summaryQuery, hasConversationTriggers, manualRevision, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
+    selectedCron, selectedWebhook, dialogVisible,
     editor, editorKey: dialog.itemId,
     openEditor: (kind: TriggersManagerTab) => openItem(`new-${kind}`),
     editTrigger: (target: TriggerDetailSelection) => openItem(`edit:${encodeTriggerSelection(target)}`),

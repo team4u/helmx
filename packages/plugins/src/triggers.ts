@@ -15,6 +15,7 @@ import {
 } from './triggers/contracts.js'
 import { createDeliveryDispatch, findActiveTriggerRun, pruneIsolatedRuns } from './triggers/delivery.js'
 import { registerWebhook } from './triggers/webhook.js'
+import { registerTriggerRunSummaries } from './triggers/run-summaries.js'
 import { registerCron, type CronJob } from './triggers/cron.js'
 
 const TRIGGERS_SCREEN_ID = 'manager'
@@ -40,6 +41,8 @@ export function createTriggersPlugin(): PluginDefinition {
         findActiveRun: (jobId) => findActiveTriggerRun(ctx.host, 'cron', jobId),
         profiles: ctx.host.profiles,
       })
+
+      registerTriggerRunSummaries(ctx, { cron: crons.listJobs, webhook: () => webhooks.listWebhooks().webhooks })
 
       ctx.hook.onTurnSettled(async ({ outcome, conversation: conv }) => {
         if (

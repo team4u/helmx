@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { TriggerRunSummary } from '../run-summaries.js'
 import { Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, LoadingState, Stack, StatusLight, formatTime } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
-  alertingRunStatus, encodeTriggerSelection, formatTriggerTargetSummary, triggerDeleteKey,
+  encodeTriggerSelection, formatTriggerTargetSummary, triggerDeleteKey,
   triggerHealthTone, triggerRunStatusLabel, type CronJobRow, type TriggerDetailSelection, type WebhookRow,
 } from './models.ts'
 import { TRIGGERS_COPY as C, triggersProfileLastRun } from './copy.ts'
@@ -14,7 +14,8 @@ const ROSTER_COPY = {
 } as const
 
 interface RowActions {
-  runs: ReadonlyMap<string, ReadonlyArray<ConversationSummary>>
+  summaries: ReadonlyMap<string, TriggerRunSummary>
+  summariesReady: boolean
   busy: boolean
   pendingKey: string | undefined
   onTrigger: (id: string) => void
@@ -27,7 +28,7 @@ interface Management {
   onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
-function TriggerRows({ jobs, hooks, runs, busy, pendingKey, onTrigger, onOpen, manager }: RowActions & {
+function TriggerRows({ jobs, hooks, summaries, summariesReady, busy, pendingKey, onTrigger, onOpen, manager }: RowActions & {
   jobs?: readonly CronJobRow[]
   hooks?: readonly WebhookRow[]
   manager?: Management
@@ -39,9 +40,7 @@ function TriggerRows({ jobs, hooks, runs, busy, pendingKey, onTrigger, onOpen, m
     const target = { kind, id }
     const key = encodeTriggerSelection(target)
     const workflowPresetId = item.workflowPresetId
-    const history = workflowPresetId ? [] : runs.get(key) ?? []
-    const alerting = alertingRunStatus(history)
-    const latest = history[0]
+    const { alerting, latest } = (workflowPresetId ? undefined : summaries.get(key)) ?? {}
     const job = kind === 'cron' ? item : undefined
     const enabled = kind === 'cron' ? item.enabled : item.hasSecret
     const label = t(enabled ? C.enabled : job ? C.disabled : C.secretMissing)
@@ -76,7 +75,7 @@ function TriggerRows({ jobs, hooks, runs, busy, pendingKey, onTrigger, onOpen, m
         trailing={manager && trigger ? <Stack direction="horizontal" align="center" gap="sm">{timestamp}{trigger}</Stack> : trigger ?? timestamp}
         status={alerting ? <StatusLight tone={triggerHealthTone(alerting)} label={triggerRunStatusLabel(alerting, locale)} />
           : error && (workflowPresetId || !manager) ? <StatusLight tone="failed" label={t(C.statusError)} />
-            : (job || !manager || workflowPresetId) && <StatusLight tone={enabled ? 'done' : 'pending'} label={label} />}
+            : (workflowPresetId || (summariesReady && (job || !manager))) && <StatusLight tone={enabled ? 'done' : 'pending'} label={label} />}
         actions={manager && (
           <IconButton icon="trash-2" size="xs" variant="ghost" className="tg-row-delete-btn"
             label={`${t(C.delete)} ${id}`} disabled={busy} pending={pendingKey === triggerDeleteKey(target)}

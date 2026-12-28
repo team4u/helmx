@@ -41,20 +41,27 @@ const SAMPLE_RUNS: ConversationSummary[] = [
 ]
 
 const makeSpyCtx = (failAction?: string) =>
-  makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', callAction: async (id) => { if (failAction === id) throw new Error('hub unreachable'); return {} } })
+  makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', callAction: async (id, input, options) => {
+    if (failAction === id) throw new Error('hub unreachable')
+    if (id === 'run_summaries') return { summaries: SAMPLE_RUNS.map(run => ({ tag: run.tags[1], latest: run, alerting: run.status })) }
+    if (options?.pluginId === 'core:conversations' && id === 'list') {
+      return { conversations: SAMPLE_RUNS.filter(run => run.tags.includes((input as { tag: string }).tag)) }
+    }
+    return {}
+  } })
 
 const withModel = createBuiltinModelHarness('manager', (props) => loaded.useTriggersManagerModel(props))
-const sample = { docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS }
+const sample = { docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: [] }
 
 describe('triggers-manager-model', () => {
   test('model: per-doc loading, bidirectional tab routing, search filtering & selection push/replace', async () => {
     const ctx = makeSpyCtx()
-    await withModel({ docs: {}, conversations: [] }, ctx, ({ model }) => assert.deepEqual([model.cronsLoading, model.webhooksLoading, model.activeTab], [true, true, 'cron']))
+    await withModel({ docs: {}, conversations: [] }, ctx, ({ model }) => assert.deepEqual([model.crons.status, model.webhooks.status, model.activeTab], ['loading', 'loading', 'cron']))
 
-    await withModel({ docs: { crons: CRONS_DOC }, conversations: SAMPLE_RUNS }, ctx, ({ model }) => assert.deepEqual([model.cronsLoading, model.webhooksLoading, model.activeTab], [false, true, 'webhook']), { tab: 'webhook' })
+    await withModel({ docs: { crons: CRONS_DOC }, conversations: SAMPLE_RUNS }, ctx, ({ model }) => assert.deepEqual([model.crons.status, model.webhooks.status, model.activeTab], ['ready', 'loading', 'webhook']), { tab: 'webhook' })
 
     await withModel(sample, ctx, async (h) => {
-      assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.runs.size, h.model.dialogVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
+      assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.summaries.size, h.model.dialogVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
 
       act(() => h.model.setActiveTab('webhook'))
       assert.deepEqual(h.patches.at(-1), { patch: { tab: 'webhook' }, options: undefined })
@@ -72,7 +79,8 @@ describe('triggers-manager-model', () => {
       act(() => h.model.setQuery('CI'))
       assert.deepEqual([h.model.filteredJobs.length, h.model.filteredHooks.map((k) => k.id)], [0, ['ci']])
       act(() => h.model.setQuery('  '))
-      assert.deepEqual([h.model.filteredJobs.length, ctx.actionCalls.length], [2, 0])
+      assert.equal(h.model.filteredJobs.length, 2)
+      assert.ok(ctx.actionCalls.every(call => call.actionId === 'run_summaries'))
 
       act(() => h.model.openTrigger({ kind: 'cron', id: 'daily-report' }))
       assert.deepEqual(h.patches.at(-1), { patch: { trigger: 'cron:daily-report' }, options: { push: true } })
@@ -104,7 +112,7 @@ describe('triggers-manager-model', () => {
     await withModel(sample, ctx, async (h) => {
       assert.equal(h.model.dialogVisible, true)
       await runAndFlush(() => h.model.triggerNow('daily-report'))
-      assert.deepEqual(ctx.actionCalls, [{ actionId: 'cron_trigger', input: { id: 'daily-report' } }])
+      assert.deepEqual(ctx.actionCalls.filter(call => call.actionId !== 'run_summaries'), [{ actionId: 'cron_trigger', input: { id: 'daily-report' } }])
       assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Trigger submitted for cron job "daily-report".', 'info']])
 
       act(() => h.model.requestDelete({ kind: 'webhook', id: 'ci' }))
@@ -136,9 +144,9 @@ describe('triggers-manager-model', () => {
     const ctx = makeSpyCtx()
     let source!: TriggersManagerModel
     await withModel(sample, ctx, ({ model }) => { source = model })
-    const { jobs, hooks, runs } = source
+    const { jobs, hooks, summaries } = source
     const rosterProps = (kind: TriggerDetailSelection['kind'], overrides: Record<string, unknown> = {}) => ({
-      kind, loading: false, hasItems: true, runs, selectedId: undefined, busy: false, pendingKey: undefined,
+      kind, loading: false, hasItems: true, summaries, summariesReady: true, selectedId: undefined, busy: false, pendingKey: undefined,
       rows: kind === 'cron' ? jobs : hooks,
       onTrigger: () => assert.fail('unexpected trigger'), onRequestDelete: () => assert.fail('unexpected delete'),
       onOpen: () => assert.fail('unexpected open'), onResetQuery: () => assert.fail('unexpected reset'), ...overrides,
@@ -193,12 +201,12 @@ describe('triggers-manager-model', () => {
     const [requests, dTriggers]: [TriggerDetailSelection[], string[]] = [[], []]
     let closes = 0
     await withElement(sample, ctx, e(loaded.TriggerDetailDialog, {
-      cronJob: jobs[0]!, runs: runs.get('cron:daily-report'), inline: true, busy: false, pendingKey: undefined, error: 'cron_trigger failed: hub unreachable',
+      cronJob: jobs[0]!, inline: true, busy: false, pendingKey: undefined, error: 'cron_trigger failed: hub unreachable',
       onTrigger: (id: string) => dTriggers.push(id), onClose: () => { closes += 1 }, onRequestDelete: (t: TriggerDetailSelection) => requests.push(t),
     }), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.ok(drawer.querySelector('.helmx-modal-title')?.textContent === 'daily-report' && drawer.querySelector('pre')?.textContent === '生成日报')
-      for (const re of [/Enabled/, /0 9 \* \* \*/, /cron_trigger failed: hub unreachable/, /Recent runs \(1\)/, /upstream 502/]) assert.match(drawer.textContent ?? '', re)
+      for (const re of [/Enabled/, /0 9 \* \* \*/, /cron_trigger failed: hub unreachable/, /Recent runs/, /upstream 502/]) assert.match(drawer.textContent ?? '', re)
       await click(drawer.querySelector('.tg-run-open-btn'))
       assert.deepEqual(ctx.openScreenCalls.map((c) => c.target), ['conversation:901'])
       await click(mustQuery(drawer, '[data-run-id="901"] .helmx-list-row-trigger'))
@@ -210,12 +218,12 @@ describe('triggers-manager-model', () => {
     })
 
     await withElement(sample, ctx, e(loaded.TriggerDetailDialog, {
-      webhook: hooks[0]!, runs: runs.get('webhook:ci'), inline: true, busy: true, pendingKey: 'webhook-delete:ci', error: undefined,
+      webhook: hooks[0]!, inline: true, busy: true, pendingKey: 'webhook-delete:ci', error: undefined,
       onTrigger: () => assert.fail('no trigger'), onClose: () => assert.fail('no close'), onRequestDelete: () => assert.fail('busy'),
     }), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.equal(drawer.querySelector('.helmx-modal-title')?.textContent, 'ci')
-      for (const re of [/Webhook/, /Configured \(plaintext protected/, /Recent runs \(1\)/, /Webhook · ci · 09:05/]) assert.match(drawer.textContent ?? '', re)
+      for (const re of [/Webhook/, /Configured \(plaintext protected/, /Recent runs/, /Webhook · ci · 09:05/]) assert.match(drawer.textContent ?? '', re)
       assert.ok(queryByText(drawer, /^Trigger now$/, 'button') === null && buttonByText(drawer, /^Delete$/).disabled)
     })
   })

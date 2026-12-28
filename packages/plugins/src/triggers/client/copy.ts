@@ -64,6 +64,7 @@ export const TRIGGERS_COPY = {
   workflowUnavailable: { en: 'The Workflows plugin is unavailable. Enable it to manage bindings and view runs.', 'zh-CN': '工作流插件不可用。启用后可管理绑定并查看运行记录。' },
   presetsError: { en: 'Could not load workflow presets.', 'zh-CN': '无法读取工作流快捷预设。' },
   payloadCheckError: { en: 'Could not check the workflow input schema.', 'zh-CN': '无法检查工作流输入 Schema。' },
+  summariesError: { en: 'Could not load trigger run summaries.', 'zh-CN': '无法读取触发器运行摘要。' },
   runsError: { en: 'Could not load runs for this trigger.', 'zh-CN': '无法读取此触发器的运行记录。' },
   runsLoading: { en: 'Loading workflow runs…', 'zh-CN': '正在读取工作流运行记录…' },
   openWorkflowRun: { en: 'Open workflow run', 'zh-CN': '打开工作流运行详情' },

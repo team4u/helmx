@@ -41,6 +41,8 @@ Inside Agent turns, always call these actions via `run_action({ actionId, input 
 - `builtin:triggers.cron_delete` (`{ id }`) — delete a cron job. (CLI for terminals/scripts: `helmx cron delete`)
 - `builtin:triggers.cron_trigger` (`{ id }`) — manually deliver one trigger immediately (returns `{ triggered, conversationId }` or `{ triggered, runId }`). (CLI for terminals/scripts: `helmx cron trigger`)
 
+- `builtin:triggers.run_summaries` (`{ profileId? }`) — read the latest tagged top-level conversation run and highest alert (`error`, `blocked`, `working`) for each configured conversation trigger with runs. Includes archived runs. Pass `profileId` to scope to automated triggers assigned to that profile. For conversation run history, call `core:conversations.list` with the trigger tag, `level: "top"`, `sort: "createdAt"`, and a bounded `limit`. Pass `nextCursor` as `cursor` for older runs.
+
 ### Cron authoring rules
 
 - `schedule` is a standard 5-field periodic cron (`min hour day month weekday`, e.g. `"*/30 * * * *"`), not an arbitrary shell timer: each conversation delivery wraps `text` in `<external_event>`.
