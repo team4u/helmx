@@ -9,14 +9,14 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationSummary, PluginUiContribution, WorkbenchPanelSpec } from '@helmx/protocol'
+import { collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection, type ConversationSummary, type PluginUiContribution, type WorkbenchPanelSpec } from '@helmx/protocol'
+import { buildWorkbenchTabs } from '../src/conversation/workbench-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { conversationStatusTooltip, type ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import {
   backgroundAwareStatusTooltip,
-  collectBackgroundBadgeDocs,
   resolveConversationStatusLight,
   resolveConversationSubtreeBackground,
   resolveStandingStatusIndicator,
@@ -131,6 +131,57 @@ test('summarizeConversationBackgroundActivity: accent/neutral/warn, count=0, glo
     conversations: [conv({ id: 1, contextUsage: { tokens: 1200, compacting: true } }), conv({ id: 2, contextUsage: { tokens: 1200, compacting: true } })],
     pluginDocs: docs({ 1: badge(2, '2 Running'), 2: badge(1, 'Compacting context') }),
   }, { 1: '2 Running · Compacting context', 2: 'Compacting context' })
+})
+
+test('workbench tabs, Web background and Kernel projection share badge fallback and parsing', () => {
+  const pluginId = 'community:runner'
+  const panel = panelContrib(pluginId, {
+    badge: { doc: 'run-badges', byConversationField: 'byConversation', countField: 'total', toneField: 'tone' },
+    scope: { profileIds: ['code'] },
+    visibleFor: { doc: 'visibility', byConversationField: 'rooms' },
+  })
+  const conversations = Array.from({ length: 10 }, (_, index) => conv({ id: index + 1, profileId: index === 8 ? 'other' : 'code' }))
+  const pluginDocs = { [`${pluginId}/run-badges`]: {
+    total: 3, tone: 'accent', footerText: 'doc-level text', byConversation: {
+      1: { count: 0, tone: 'accent', footerText: { en: ' Running ', 'zh-CN': ' 执行中 ' } },
+      2: { count: '1', tone: 'warn', footerText: 'fall back the whole entry' },
+      3: { count: 0, tone: 'unknown', footerText: 'still a valid entry' },
+      4: { count: Number.MAX_SAFE_INTEGER + 1, tone: 'warn' },
+      5: [{ count: 1, tone: 'warn' }],
+      6: { count: 1, tone: 'accent', footerText: { en: 'Running', fr: 'En cours' } },
+      7: { count: -1, tone: 'warn' },
+      9: { count: 1, tone: 'accent' },
+      10: { count: 1, tone: 'warn' },
+    },
+  } }
+  const groupedUi = groupUiContributions([panel])
+  const background = summarize({ contributions: [panel], conversations, pluginDocs, locale: 'zh-CN' })
+  const projection = createPluginBackgroundActivityProjection({ contributions: [panel], pluginDocs })
+  const expectedActive = [1, 2, 4, 5, 6, 7, 8]
+  assert.deepEqual([...background.keys()], expectedActive)
+  assert.deepEqual(conversations.filter((candidate) => projection.has(candidate)).map(({ id }) => id), expectedActive)
+  assert.equal(background.get(1)?.summary, '执行中')
+  assert.equal(background.get(6)?.summary, '')
+  assert.equal(background.get(8)?.summary, '')
+
+  const badges = conversations.map(({ id }) => {
+    const tab = buildWorkbenchTabs({ groupedUi, pluginDocs, artifactCount: 0, conversationId: id, locale: 'zh-CN' })[1]!
+    return [tab.count, tab.tone, tab.footerText]
+  })
+  assert.deepEqual(badges, [
+    [0, 'accent', '执行中'], [3, 'accent', undefined], [0, 'neutral', 'still a valid entry'],
+    [3, 'accent', undefined], [3, 'accent', undefined], [1, 'accent', undefined],
+    [3, 'accent', undefined], [3, 'accent', undefined], [1, 'accent', undefined], [1, 'warn', undefined],
+  ])
+
+  const globalOnly = panelContrib(pluginId, { badge: { doc: 'run-badges', countField: 'total', toneField: 'tone' } })
+  const nonWorkbench: PluginUiContribution = { ...panel, surface: 'sidebar.item' }
+  const panels = collectBackgroundBadgePanels([panel, panel, globalOnly, nonWorkbench])
+  assert.deepEqual(collectBackgroundBadgeDocs(panels), [{ pluginId, doc: 'run-badges' }])
+  assert.deepEqual(collectBackgroundBadgeDocs(panels, [conversations[8]!]), [])
+  assert.equal(createPluginBackgroundActivityProjection({ contributions: [globalOnly, nonWorkbench], pluginDocs }).has(conversations[0]!), false)
+  assert.equal(createPluginBackgroundActivityProjection({ contributions: [], pluginDocs }).has(conversations[0]!), false)
+  assert.equal(createPluginBackgroundActivityProjection({ contributions: [panel], pluginDocs: {} }).has(conversations[0]!), false)
 })
 
 test('standing priority, tooltips, resolveConversationStatusLight, and subtree background aggregation', () => {

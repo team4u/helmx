@@ -1,7 +1,7 @@
+import type { BackgroundBadgeDocRef } from '@helmx/protocol/browser'
 import type { ModelCatalogDefaults } from '../api.js'
 import type { HelmxStoreValue } from '../types.js'
 import type { StoreBootLocation } from '../url-hash-model.js'
-import type { BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
 
 export type StoreListener = () => void

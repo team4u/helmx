@@ -1,8 +1,6 @@
-import type { ConversationSummary, HelmxLocale, WorkbenchPanelSpec } from '@helmx/protocol/browser'
+import { projectWorkbenchBackgroundBadges, type BackgroundBadgePanel, type ConversationSummary, type HelmxLocale } from '@helmx/protocol/browser'
 import type { StatusLightTone } from '@helmx/ui'
-import { resolveWorkbenchPanelBadge } from '../conversation/workbench-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { matchesUiScope, type QualifiedUiSpec } from '../lib/types.js'
 import { conversationStatusTooltip, conversationSubtreeIds, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 
 const SUMMARY_SEPARATOR = ' · '
@@ -13,11 +11,6 @@ const CONVERSATION_STATUS_LIGHT_TONES: Record<ConversationSummary['status'], Sta
   working: 'working',
   done: 'done',
   idle: null,
-}
-
-export interface BackgroundBadgeDocRef {
-  pluginId: string
-  doc: string
 }
 
 export interface StandingStatusIndicator {
@@ -60,46 +53,23 @@ function appendBackgroundSummary(result: Map<number, ConversationBackgroundActiv
 }
 
 export function summarizeConversationBackgroundActivity(input: {
-  panels: ReadonlyArray<QualifiedUiSpec<WorkbenchPanelSpec>>
+  panels: readonly BackgroundBadgePanel[]
   conversations: ReadonlyArray<ConversationSummary>
   pluginDocs: Record<string, unknown>
   locale?: HelmxLocale
   t: WebMessageTranslator
 }): Map<number, ConversationBackgroundActivity> {
   const result = new Map<number, ConversationBackgroundActivity>()
-  for (const panel of input.panels) {
-    const badge = panel.spec.badge
-    if (!badge?.byConversationField) continue
-    const docValue = input.pluginDocs[`${panel.pluginId}/${badge.doc}`]
+  for (const readBadge of projectWorkbenchBackgroundBadges(input.panels, input.pluginDocs, input.locale)) {
     for (const conv of input.conversations) {
-      if (!matchesUiScope(conv, panel.spec.scope)) continue
-      const resolved = resolveWorkbenchPanelBadge(badge, docValue, conv.id, input.locale)
-      if (resolved.tone === 'accent') appendBackgroundSummary(result, conv.id, resolved.footerText ?? '')
+      const badge = readBadge(conv)
+      if (badge !== undefined) appendBackgroundSummary(result, conv.id, badge.footerText ?? '')
     }
   }
   for (const conv of input.conversations) {
     if (conv.contextUsage?.compacting === true) appendBackgroundSummary(result, conv.id, input.t('shell.background.compacting'))
   }
   return result
-}
-
-export function collectBackgroundBadgeDocs(
-  panels: ReadonlyArray<QualifiedUiSpec<WorkbenchPanelSpec>>,
-  conversations: ReadonlyArray<ConversationSummary>,
-): BackgroundBadgeDocRef[] {
-  const seen = new Set<string>()
-  const refs: BackgroundBadgeDocRef[] = []
-  for (const panel of panels) {
-    const badge = panel.spec.badge
-    if (!badge?.byConversationField) continue
-    if (!conversations.some((c) => matchesUiScope(c, panel.spec.scope))) continue
-    const key = `${panel.pluginId}/${badge.doc}`
-    if (!seen.has(key)) {
-      seen.add(key)
-      refs.push({ pluginId: panel.pluginId, doc: badge.doc })
-    }
-  }
-  return refs
 }
 
 export function resolveStandingStatusIndicator(
