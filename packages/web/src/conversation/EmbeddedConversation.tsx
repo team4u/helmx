@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
 import { PaneShortcutContext, PluginClientContext, type ConversationDraftInput, type ConversationDraftProps } from '@helmx/plugin-client'
 import { Callout, LoadingState, ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext, useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -14,7 +14,9 @@ import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
 
 /** A pane inside a plugin owns its composer, shortcuts and header independently of the enclosing pane. */
-export function EmbeddedConversation({ conversationId, entryId, askId, staged }: { conversationId: number; entryId?: number; askId?: string; staged: boolean }) {
+export function EmbeddedConversation({ conversationId, entryId, askId, onAskSelect, staged }: {
+  conversationId: number; entryId?: number; askId?: string; onAskSelect?: ComponentProps<typeof ConversationPane>['onAskSelect']; staged: boolean
+}) {
   const id = useId()
   const store = useHelmxExternalStore()
   // Activity disconnects subscriptions on suspension, but the reader still needs its loaded history.
@@ -32,7 +34,7 @@ export function EmbeddedConversation({ conversationId, entryId, askId, staged }:
           <ScreenTopbarNavigationContext.Provider value={{}}>
             <ScreenTopbarTrailingContext.Provider value={null}>
               <ConversationDirtySinkContext.Provider value={null}>
-                <ConversationPane conversationId={conversationId} initialEntryId={entryId} initialAskId={askId} isSplit staged={staged} />
+                <ConversationPane conversationId={conversationId} initialEntryId={entryId} initialAskId={askId} onAskSelect={onAskSelect} isSplit staged={staged} />
               </ConversationDirtySinkContext.Provider>
             </ScreenTopbarTrailingContext.Provider>
           </ScreenTopbarNavigationContext.Provider>

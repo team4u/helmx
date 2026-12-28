@@ -225,7 +225,7 @@ export interface PluginClientRenderPort {
   conversationDraft: ComponentType<ConversationDraftProps>
   groupActivity: ComponentType<GroupActivityProps & { pluginId: string }>
   groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean; purpose?: GroupComposerPurpose }>
-  conversationPane: ComponentType<{ conversationId: number; entryId?: number; askId?: string; staged: boolean }>
+  conversationPane: ComponentType<{ conversationId: number; entryId?: number; askId?: string; onAskSelect?: (ask?: Pick<AskSpec, 'conversationId' | 'id'>) => void; staged: boolean }>
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>

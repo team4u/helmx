@@ -37,6 +37,8 @@ import { conversationScopeKey, projectOf, type ConversationDirectory } from './c
 import type { PendingRequests } from './tree-attention.js'
 
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
+const cardTrigger = (origin: HTMLElement) => origin.matches(TRIAGE_CARD_TRIGGER_SELECTOR)
+  ? origin : origin.querySelector<HTMLElement>(TRIAGE_CARD_TRIGGER_SELECTOR) ?? undefined
 const batchDisabled = (card: OverviewCard) => !!card.childMatch || !isConversationBulkSelectable(card.root)
 const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewCard, ConversationListSection>) => {
   const heading = first && section.key !== 'flat' ? 42 : 0
@@ -209,7 +211,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
       attentionClassName="overview-card-attention"
       attention={failed ? conv.lastError?.trim() : undefined}
       disabled={batchMode}
-      onActivate={event => ctx.onOpenTarget({ conversationId: conv.id }, event.currentTarget)}
+      onActivate={event => ctx.onOpenTarget({ conversationId: conv.id }, cardTrigger(event.currentTarget))}
       onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(conv.id)}
       headClassName="overview-card-head"
       triggerClassName="overview-card-open"
@@ -275,7 +277,8 @@ const OverviewCardView = memo(function OverviewCardView({
   const backgroundRun = running && !isVisibleRun(card.root)
   const aggregate = ctx.embedded ? status.aggregate : {
     errorCount: Number(!!(card.hasError || card.trackedFailure)),
-    waitingCount: Number(!!(card.hasWaiting || card.trackedAttention)),
+    waitingCount: Number(card.hasWaiting),
+    needsAttention: card.trackedAttention,
   }
   const hasStatusLight = status.hasLight || !ctx.embedded && (backgroundRun || !!aggregate?.waitingCount || !!aggregate?.errorCount)
   const staticTiming = !running && !extra?.restricted && waitingSince === undefined ? resolveOverviewCardTiming(card) : undefined
@@ -300,7 +303,7 @@ const OverviewCardView = memo(function OverviewCardView({
   ) : null
 
   const toggleCardSelect = (shiftKey: boolean) => { if (selectable) ctx.onToggleSelect?.(card.root.id, shiftKey) }
-  const openPrimary = (origin: HTMLElement) => {
+  const openPrimary = (origin?: HTMLElement) => {
     if (ctx.embedded) return ctx.embedded.preview(card.root.id)
     if (firstRequest) return ctx.onOpenTarget({ conversationId: firstRequest.conversationId, askId: firstRequest.id }, origin)
     if (card.directOpen) return ctx.onOpenTarget({ conversationId: card.targetConversationId }, origin)
@@ -361,8 +364,7 @@ const OverviewCardView = memo(function OverviewCardView({
     <ConversationCard conversationId={card.root.id} data-conversation-id={card.root.id} bucket={card.bucket}
       selected={selected}
       data-batch={batchMode || undefined}
-      onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary(event.currentTarget.matches(TRIAGE_CARD_TRIGGER_SELECTOR)
-        ? event.currentTarget : event.currentTarget.querySelector<HTMLElement>(TRIAGE_CARD_TRIGGER_SELECTOR) ?? event.currentTarget)}
+      onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary(cardTrigger(event.currentTarget))}
       onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect!} /> : undefined}
       triggerProps={{ tabIndex, title: buttonLabel, 'aria-haspopup': batchMode ? undefined : 'dialog', 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}

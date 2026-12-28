@@ -1,4 +1,4 @@
-import { useContext, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useRef, useState, type ReactNode } from 'react'
 import { IconButton, ModalDialog, SegmentedControl, type ModalDialogProps } from '@helmx/ui'
 import { ConversationPreviewContext, usePluginClientHost } from './host-port.js'
 import { useKeyedHostSubscription } from './internal/hooks.js'
@@ -38,6 +38,10 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   if (anchor.conversationId !== conversationId || anchor.entryId !== entryId || anchor.askId !== askId) {
     locate({ conversationId, entryId, askId, current: entryId, currentAsk: askId })
   }
+  const selectedAsk = useRef<{ paneId?: number; requestId?: string; ask?: { conversationId: number; id: string } }>(undefined)
+  const onAskSelect = useCallback((ask?: { conversationId: number; id: string }) => {
+    selectedAsk.current = { paneId: conversationId, requestId: anchor.currentAsk, ask }
+  }, [conversationId, anchor.currentAsk])
   const chatOnly = onViewChange === undefined
   const chat = view === 'chat'
   // Visiting files first should not load the conversation. Keep its composer mounted after first use.
@@ -49,8 +53,10 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     if (creating) return
     dismiss()
     const target = `conversation:${conversationId}${anchor.current ? `?entry=${anchor.current}` : ''}`
-    const pendingAsk = anchor.currentAsk !== undefined && host.getConversationPendingAsks(conversationId).some(ask => ask.id === anchor.currentAsk && ask.status === 'pending')
-      ? anchor.currentAsk : undefined
+    const selection = selectedAsk.current
+    const requested = anchor.currentAsk === undefined ? undefined : { conversationId, id: anchor.currentAsk }
+    const ask = selection && selection.paneId === conversationId && selection.requestId === anchor.currentAsk ? selection.ask : requested
+    const pendingAsk = ask && host.getConversationPendingAsks(ask.conversationId).some(item => item.id === ask.id && item.status === 'pending') ? ask.id : undefined
     if (split) host.openConversationInSplit(conversationId, anchor.current, pendingAsk)
     else host.openTarget(target, { askId: pendingAsk, tabMode: 'pinned', history: 'push' })
   }
@@ -77,7 +83,7 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
         onClose()
         parent.open(id, entry, origin, options)
       } }}>
-        <Pane key={conversationId} conversationId={conversationId} entryId={anchor.current} askId={anchor.currentAsk} staged={chat} />
+        <Pane key={conversationId} conversationId={conversationId} entryId={anchor.current} askId={anchor.currentAsk} onAskSelect={onAskSelect} staged={chat} />
       </ConversationPreviewContext.Provider>
     </div>}
     {!chat && <div className="conversation-preview-files" role="region" tabIndex={0} aria-label={filesLabel}>{artifacts}</div>}

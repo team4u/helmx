@@ -38,7 +38,7 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useHideKeyboardHints, useMediaQuery } from '../lib/use-media-query.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useAskDockPendingKey } from './ask-dock-model.js'
-import { AskDock } from './AskDock.js'
+import { AskDock, type AskDockProps } from './AskDock.js'
 import { ComposerCommandBanner, ComposerRecoveryBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
@@ -80,6 +80,7 @@ export interface ComposerProps {
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   initialAskId?: string
+  onAskSelect?: AskDockProps['onAskSelect']
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
   onDraftTargetChange?: (target: ComposerDraftTarget) => void
@@ -103,6 +104,7 @@ export const Composer = memo(function Composer({
   conversation,
   prefill,
   initialAskId,
+  onAskSelect,
   onEditingEntryIdChange,
   onSendingChange,
   onDraftTargetChange,
@@ -424,7 +426,7 @@ export const Composer = memo(function Composer({
                 references={sendState.references} hasAttachments={!!(sendState.attachments.length || sendState.uploadTasks.length)}
                 hasModelOverride={!!draftModel} registerMenuItems={canUseDraft && !isCommand ? registerMenuItems : undefined} />
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
-              <AskDock conversationId={conversation.id} initialAskId={initialAskId} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
+              <AskDock conversationId={conversation.id} initialAskId={initialAskId} onAskSelect={onAskSelect} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} resources={conversationProfile?.resources} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
               ) : envTelemetry.visible || hasEnvSlot ? (

@@ -27,6 +27,7 @@ import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
 import { createWorkbenchNavigation, resolveConversationSplit } from './workbench-navigation.js'
+import { selectAskDockPendingAsks } from '../conversation/ask-dock-model.js'
 
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
   let cachedLocale: HelmxLocale | undefined
@@ -39,7 +40,8 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   const resolveSplit = (prefer: boolean): boolean => prefer && !(store.getRightStage().tabs.length === 0 && isNarrowViewportForSplit())
   const openWithAsk = (open: () => void, conversationId?: number, askId?: string): void => {
     if (askId === undefined) return open()
-    if (conversationId === undefined || !store.getConversationPendingAsks(conversationId).some(ask => ask.id === askId && ask.status === 'pending')) {
+    const { pendingAsks, conversations } = store.getLiveState()
+    if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, conversations, conversationId).some(ask => ask.id === askId)) {
       store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
       return
     }

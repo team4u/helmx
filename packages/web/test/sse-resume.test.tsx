@@ -11,7 +11,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { actClick, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin, makeSnapshotFrame } from './helpers/fixtures.js'
+import { makeAssistantEntry, makeConversation, makePlugin, makeSnapshotFrame } from './helpers/fixtures.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import { isConfigOnlyPluginChange, patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import {
@@ -33,6 +33,7 @@ import { artifactsApi, conversationsApi, coreRpc, setStoredToken } from '../src/
 import { eventStreamResponse, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { withLiveStore, type mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
+import { overviewPreview } from './helpers/overview-harness.js'
 import type { HelmxSnapshot } from '@helmx/protocol/browser'
 
 const e = React.createElement
@@ -351,6 +352,36 @@ describe('sse-resume', () => {
         assert.equal(style.isConnected, false)
         assert.match(getSessionDocState(key).error ?? '', /Conversation 1 deleted/)
       } finally { off() }
+    })
+  })
+
+  test('refreshes an overview preview after a full reconnect and preserves unread status', async () => {
+    const [{ ConversationOverview }, { ConversationPreviews }] = await Promise.all([
+      import('../src/overview/ConversationOverview.js'),
+      import('../src/conversation/ConversationPreviews.js'),
+    ])
+    let seq = 1
+    let patches = 0
+    const current = () => conv(1, 'Running report', { unread: true, stateChangeSeq: seq, lastEntryId: seq })
+    const detail = () => ({ ...current(), entries: [makeAssistantEntry(`Report version ${seq}`, { id: seq })] })
+    await withSseHarness({
+      hash: '#/overview',
+      children: e(ConversationPreviews, { children: e(ConversationOverview) }),
+      onFetch: (path, init) => {
+        if (init?.method === 'PATCH' && path === '/api/conversations/1') patches++
+        if (path === '/api/conversations/1' || path.startsWith('/api/conversations/1?')) return jsonOk(detail())
+      },
+    }, async h => {
+      const first = await h.openSnapshot({ conversations: [current()] })
+      await actClick(h.host.querySelector('.overview-card-open'))
+      await h.waitFor(() => !!overviewPreview()?.textContent?.includes('Report version 1'))
+      seq++
+      const resumed = await h.reconnect(() => first.send(gapFrame()))
+      resumed.send(snapFrame({ bootId: 'b2', conversations: [current()] }))
+      await h.waitFor(s => s.kernelBootId === 'b2' && !!overviewPreview()?.textContent?.includes('Report version 2'))
+      assert.equal(window.location.hash, '#/overview')
+      assert.equal(patches, 0)
+      assert.equal(h.store().conversations[0]?.unread, true)
     })
   })
 

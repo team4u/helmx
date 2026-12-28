@@ -22,6 +22,7 @@ const snapshotOf = (conversations: Array<typeof CONV_ROOT>) => makeSnapshot({ bo
 
 function stubHomeFetch(opts: {
   snapshotPayload: object
+  snapshotReady?: Promise<void>
   profilesResponse?: () => Promise<unknown>
   modelsResponse?: () => Promise<unknown>
   authResponse?: () => Promise<unknown>
@@ -33,6 +34,7 @@ function stubHomeFetch(opts: {
     const path = String(input)
     if (path === '/api/auth/status') return jsonOk(await auth())
     if (path === '/api/events') {
+      await opts.snapshotReady
       return new Response(hangingEventStream((send) => send(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(opts.snapshotPayload)}\n\n`)), { signal: init?.signal }), { status: 200 })
     }
     if (path === '/api/profiles') return jsonOk(await profiles())
@@ -131,6 +133,34 @@ test.each([[860, '#/overview'], [861, '#/c/2']])('裸根入口在 %i px 落到 %
     await app.waitFor(allReady)
     await app.waitFor(() => window.location.hash === expected)
     assert.equal(window.history.length, history)
+  })
+})
+
+test('移动端等待首个快照时刷新裸根，仍恢复最近的会话现场', async t => {
+  const viewport = createViewport()
+  viewport.set(390)
+  t.onTestFinished(viewport.restore)
+  const snapshotPayload = snapshotOf([CONV_ROOT])
+  const restore = stubHomeFetch({ snapshotPayload })
+  resetEmptyHash()
+  window.history.replaceState(null, '', '#/c/1')
+  try {
+    await withProbeApp(async app => { await app.waitFor(allReady) })
+  } finally { restore() }
+
+  const gate = deferred<void>()
+  t.onTestFinished(() => gate.resolve())
+  t.onTestFinished(stubHomeFetch({ snapshotPayload, snapshotReady: gate.promise }))
+  window.history.replaceState(null, '', '#/')
+  await withProbeApp(async app => {
+    await app.waitFor(o => o.authenticated && o.profilesLoaded)
+    assert.equal(window.location.hash, '#/')
+  })
+  await withProbeApp(async app => {
+    await app.waitFor(o => o.authenticated && o.profilesLoaded)
+    await act(async () => gate.resolve())
+    await app.waitFor(allReady)
+    await app.waitFor(() => window.location.hash === '#/c/1')
   })
 })
 

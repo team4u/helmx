@@ -34,10 +34,19 @@ export function ConversationPreviews({ children }: { children: ReactNode }) {
       if (panel || store.getConversationDraftPanel(id)) {
         // Never mount another composer over the editor that owns this draft.
         if (sourceModal) store.actions.setActiveModal(null)
-        const split = panel === undefined ? resolveConversationSplit(store, id, false) : panel === 'split'
-        if (askId === undefined) store.actions.openTarget({ kind: 'conversation', conversationId: id, ...(entryId !== undefined && { entryId }) }, { split })
-        else if (split) host.openConversationInSplit(id, entryId, askId)
-        else host.openTarget(`conversation:${id}`, { askId })
+        if (panel) {
+          store.runInBatch(() => {
+            if (entryId === undefined) store.actions.setFocusedPanel(panel)
+            else store.actions.openTarget({ kind: 'conversation', conversationId: id, entryId }, {
+              split: panel === 'split', tabMode: panel === 'split' && nav.rightStage.activeKey === nav.rightStage.previewKey ? 'preview' : undefined,
+            })
+            if (askId !== undefined) store.patchNav({ requestedAsk: { conversationId: id, id: askId } })
+          })
+          return
+        }
+        const split = resolveConversationSplit(store, id, false)
+        if (split) host.openConversationInSplit(id, entryId, askId)
+        else host.openTarget(`conversation:${id}${entryId === undefined ? '' : `?entry=${entryId}`}`, { askId })
         return
       }
       setPreviews(list => [...list.filter(p => p.id !== id), { id, entryId, askId, origin, suspended: false, sourceModal }])

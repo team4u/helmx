@@ -13,7 +13,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
 import { makeAsk, makeAssistantEntry, makeConversationDetail } from './helpers/fixtures.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
@@ -34,12 +34,7 @@ const segTab = (scope: ParentNode, match: string, startsWith = false) =>
 const sectionGroupKeys = (scope: ParentNode) => [...scope.querySelectorAll<HTMLElement>('.overview-section')].map((el) => el.getAttribute('data-group-key'))
 const applyHash = async (store: ReturnType<typeof overviewStore>, hash: string) => { await runAct(() => store.navActions.applyExternalLocation(parseLocationHash(hash))); await overviewSettle() }
 const cardsCount = (root: ParentNode) => root.querySelectorAll('.overview-card').length
-const previewDialog = () => document.querySelector<HTMLElement>('[role="dialog"].conversation-preview')
 const expectPreview = (id: number) => assert.equal(previewDialog()?.querySelector('.text-muted.mono')?.textContent, `#${id}`)
-const closePreview = async () => {
-  await actClick(previewDialog()?.querySelector('button[aria-label="Close"], button[aria-label="关闭"]'))
-  await waitForCondition(() => !previewDialog())
-}
 
 test('contributed overview groups, URL scope and bucket totals track directory changes independently of cwd', async () => {
   const fixture = groupDirectoryFixture()
@@ -528,10 +523,13 @@ test('总览在手机弹层内选中指定子会话审批并保留原页', async
       await actClick(request)
       const openInWorkbench = () => previewDialog()?.querySelector('button[aria-label="Open in workbench"]')
       await waitForCondition(() => !!openInWorkbench())
+      const firstAsk = [...previewDialog()!.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.includes('Ask first'))
+      await actClick(firstAsk)
+      assert.match(previewDialog()?.querySelector('.ask-dock-panel:not([hidden])')?.textContent ?? '', /Ask first/)
       await actClick(openInWorkbench())
       assert.deepEqual(store.getPrimaryTarget(), target)
       assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 11 })
-      assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 11, id: 'second' })
+      assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 11, id: 'first' })
     }))
   } finally { media.restore() }
 })
@@ -655,6 +653,18 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
     await actClick(container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!)
     assert.deepEqual(splitStore.getNavSlice().rightTarget, { kind: 'agent', profileId: 'assistant' })
   }, true)
+})
+
+test('总览复用打开的工作台会话并保留定位和临时标签', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [conv({ id: 42 })] })
+  const target = { kind: 'conversation' as const, conversationId: 42, entryId: 77 }
+  store.actions.openTarget(target, { split: true, tabMode: 'preview' })
+  await withOverview(store, async ({ container }) => {
+    await actClick(cardById(container, 42)?.querySelector('.overview-card-open'))
+    assert.ok(!previewDialog())
+    assert.deepEqual(store.getRightTarget(), target)
+    assert.equal(store.getRightStage().previewKey, 'c:42')
+  })
 })
 
 test('ConversationOverview：窄容器搜索按需展开（点开聚焦、空检索词 Esc 收起、外部带入检索词直接展开且深链不抢焦点）', async () => {
@@ -894,10 +904,12 @@ test('总览同树命中可独立打开，标题路径、工作台、菜单和�
     assert.ok(!items.some(el => /Archive|Pin conversation/.test(el.textContent ?? '')))
     await clickMenuItem(items.find(el => el.textContent?.includes('Open in workbench'))!)
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 4 })
+    await runAct(() => (document.activeElement as HTMLElement | null)?.blur())
     await actClick(hit.querySelector('.conversation-ancestor-path'))
     expectPreview(3)
     assert.equal(store.getPrimaryTarget().kind, 'overview')
     await closePreview()
+    await waitForCondition(() => document.activeElement === hit.querySelector('.overview-card-open'))
     await applyHash(store, '#/overview?sp.q=期')
     assert.equal(cardsCount(container), 2)
     await setOverviewBatchMode(container, true)
