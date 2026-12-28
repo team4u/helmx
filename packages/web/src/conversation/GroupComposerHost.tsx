@@ -15,9 +15,10 @@ interface GroupEditorProps {
   draftScope: DraftScope
   isSplit: boolean
   purpose?: GroupComposerPurpose
+  onPendingDraftChange?: (pending: boolean) => void
 }
 
-export function GroupComposerHost({ draftScope, isSplit, purpose }: GroupEditorProps) {
+export function GroupComposerHost({ draftScope, isSplit, purpose, onPendingDraftChange }: GroupEditorProps) {
   const { t } = useWebLocale()
   const { sidebarItems } = useGroupedUi()
   const store = useHelmxExternalStore()
@@ -30,12 +31,12 @@ export function GroupComposerHost({ draftScope, isSplit, purpose }: GroupEditorP
   if (!store || !group || group.archived) return <Callout tone="warn">{t('shell.scope.loadFailed')}</Callout>
   const preferred = group.profileId ?? defaultTopicProfile(store)
   if (!preferred) return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
-  return <StandbyDraftPane key={group.id} purpose={purpose} draftScope={draftScope} profileId={preferred} nodeId={group.nodeId} cwd={group.cwd} isSplit={isSplit} />
+  return <StandbyDraftPane key={group.id} purpose={purpose} onPendingDraftChange={onPendingDraftChange} draftScope={draftScope} profileId={preferred} nodeId={group.nodeId} cwd={group.cwd} isSplit={isSplit} />
 }
 
 // Empty editors follow updated defaults. An in-progress draft keeps its original destination.
-function StandbyDraftPane({ isSplit, purpose, ...defaults }: {
-  isSplit: boolean; draftScope: DraftScope; purpose?: GroupComposerPurpose; profileId: string; nodeId?: string; cwd?: string
+function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults }: GroupEditorProps & {
+  profileId: string; nodeId?: string; cwd?: string
 }) {
   const { draftScope } = defaults
   // Keep only the address. The editor and the full standby page share the actual draft.
@@ -59,6 +60,12 @@ function StandbyDraftPane({ isSplit, purpose, ...defaults }: {
     if (empty && saved && !isStandbyDraftDirty(key)) clear()
     if (!empty && (!saved || (selection && saved !== selection))) save(selection ?? { profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
   }, [empty, target, key, saved, save, clear, selection])
+  // Membership can arrive before the submit response. Keep the retryable draft visible.
+  const pending = draft.sending || (draft.conversationId !== undefined && draft.error !== null)
+  useEffect(() => {
+    onPendingDraftChange?.(pending)
+    return () => onPendingDraftChange?.(false)
+  }, [onPendingDraftChange, pending])
   const onSendingChange = purpose?.onSendingChange
   useEffect(() => { onSendingChange?.(draft.sending) }, [draft.sending, onSendingChange])
   return <AgentStandbyPane {...target} isSplit={isSplit} embedded purpose={purpose && {

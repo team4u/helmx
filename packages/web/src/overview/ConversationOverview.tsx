@@ -7,12 +7,13 @@ import {
   SearchBox, SegmentedControl, Select, TabCount, Tooltip, ToggleChip,
   TriageCardGrid,
 } from '@helmx/ui'
-import { conversationScopeKey } from './conversation-groups.js'
+import { conversationGroupTarget, conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
 import { useArchivedOverview } from './use-archived-overview.js'
 import { useConversationGrouping, type ScopeIssue } from './use-conversation-grouping.js'
+import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { serverNow } from '../lib/server-clock.js'
@@ -112,7 +113,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const { sseConnected } = useAuthConnection()
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter } = routeFilters
   const { directories, groupingDirectory, groupBy, scope, independent, includeRoot } = grouping
+  const fixedGroup = fixedScope ? scope?.group : undefined
+  const directory = fixedGroup ? scope?.directory : undefined
   const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
+  const [firstTopicPending, setFirstTopicPending] = useState(false)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
@@ -205,6 +209,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
+  const hasGroupConversations = useMemo(() => !!directory && !!fixedGroup && Array.from(directory.byConversation.values()).includes(fixedGroup), [directory, fixedGroup])
+  const groupLinks = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly)
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
   const { profileOptions, nodeOptions, projectLabelByKey, available } = useMemo(
@@ -218,6 +224,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   )
   const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
+  const showFirstTopic = dataReady && fixedGroup && !fixedGroup.archived && !directory?.homeParams
+    && (!hasGroupConversations || firstTopicPending) && !anyFilterActive
   useEffect(() => {
     const pending = pendingToolbarFocusRef.current
     if (pending === null) return
@@ -282,10 +290,19 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       layout="contained"
       className={`conversation-overview${isSplit ? ' is-split' : ''}`}
       dataView="conversation-overview"
-      icon="layout-grid"
+      icon={directory?.icon ?? 'layout-grid'}
       title={title}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={!scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
+      actions={<>
+        {!!groupLinks?.length && directory && fixedGroup && <DropdownMenu>
+          <DropdownMenuTrigger asChild><IconButton size="sm" icon="more" label={t('shell.sidebar.groupActions', { label: fixedGroup.label })} /></DropdownMenuTrigger>
+          <DropdownMenuPortal><DropdownMenuContent align="end">
+            {groupLinks.map(link => <DropdownMenuItem key={link.label} icon={link.icon}
+              onSelect={() => openTarget(conversationGroupTarget(directory, fixedGroup.id, link.params), { split: isSplit })}>{link.label}</DropdownMenuItem>)}
+          </DropdownMenuContent></DropdownMenuPortal>
+        </DropdownMenu>}
+        {!showFirstTopic && !scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
+      </>}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"
@@ -464,6 +481,9 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           <div className="overview-empty overview-loading"><LoadingState label={t('shell.overview.loading')} iconSize={13} /></div>
         </TriageCardGrid>
+      ) : showFirstTopic && directory ? (
+        <GroupComposerHost draftScope={{ pluginId: directory.pluginId, id: fixedGroup.id }} isSplit={isSplit}
+          onPendingDraftChange={setFirstTopicPending} />
       ) : isArchivedView && archivePage.hasMore && !visibleCards.length ? null : visibleCards.length === 0 ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (

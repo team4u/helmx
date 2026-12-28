@@ -120,7 +120,7 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
     const screen = (side: FocusedPanel) => side === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
     const slot = agentSlot(target)
     const other = panel === 'primary' ? 'split' : 'primary'
-    const find = (side: FocusedPanel) => screen(side)?.kind === 'screen' ? embeddedTopicEditor(store, side, slot) : undefined
+    const find = (side: FocusedPanel) => embeddedTopicEditor(store, side, slot)
     const editor = () => find(panel) ?? find(other)
     const mounted = editor()
     if (mounted) {

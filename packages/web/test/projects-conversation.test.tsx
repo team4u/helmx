@@ -160,7 +160,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
     const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
     assert.match(sheet.textContent!, /Alpha/)
     assert.match(sheet.textContent!, /Recent artifacts/)
-    assert.ok(buttonByText(sheet, 'Project home'))
+    assert.ok(buttonByText(sheet, 'View all conversations'))
     assert.ok(buttonByText(sheet, 'Needs attention 1'))
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
     assert.ok(!store.getNavSlice().rightOpen)
@@ -262,13 +262,13 @@ test('more menu binds tracking and membership changes to its own conversation an
   })
 })
 
-const projectHome = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
+const resources = 'screen:builtin:projects/projects?projectId=alpha'
 const allConversations = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1'
 
 async function checkMembershipMenu(root: ParentNode) {
   await openMenu(root)
   assert.ok(menuItem('Move to another project') && menuItem('Remove from project'))
-  for (const label of ['Project home', 'View all conversations', 'Project conversation details']) assert.ok(!menuItem(label), label)
+  for (const label of ['View all conversations', 'Project conversation details']) assert.ok(!menuItem(label), label)
   await actKey(mustQuery(document.body, '[role="menu"]'), 'Escape')
   await waitForCondition(() => document.activeElement === more(root))
 }
@@ -290,34 +290,32 @@ test('mobile split opens project destinations from the sheet in the requesting p
     await checkMembershipMenu(host)
     const title = mustQuery(host, '.project-title-trigger')
     await actClick(title)
-    await actClick(button('Project home'))
-    for (const label of ['View all conversations', 'Project conversation details']) {
-      await actClick(title)
-      await openMenuAndClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project actions"]'), label)
-      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
-    }
-    assert.deepEqual(targets, [projectHome, allConversations, `${projectHome}&dialog=conversation-2`].map(target => [target, { split: true }]))
+    await actClick(button('View all conversations'))
+    await actClick(title)
+    await openMenuAndClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project actions"]'), 'Project conversation details')
+    assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+    assert.deepEqual(targets, [allConversations, `${resources}&dialog=conversation-2`].map(target => [target, { split: true }]))
   })
 })
 
-test('desktop preview links home directly and keeps only the two other destinations in its menu', async () => {
+test('desktop preview links the overview from the title and keeps details in its menu', async () => {
   const { store, targets } = setup()
   onTestFinished(store.retainConversationDetail(3))
   await withStoreRoot(store, <MarkdownView text="[Inspect](conversation:3)" />, async ({ host }) => {
-    for (const label of ['Project home', 'View all conversations', 'Project conversation details']) {
+    for (const label of ['View all conversations', 'Project conversation details']) {
       await actClick(mustQuery(host, 'a'))
       const preview = mustQuery(document.body, '.conversation-preview')
       const title = mustQuery<HTMLElement>(preview, '.project-title-trigger')
-      assert.equal(title.title, 'Alpha · Project home')
-      if (label === 'Project home') await actClick(title)
+      assert.equal(title.title, 'Alpha · View all conversations')
+      if (label === 'View all conversations') await actClick(title)
       else {
         await openMenu(preview)
-        assert.ok(!menuItem('Project home') && menuItem('Move to another project') && menuItem('Remove from project'))
+        assert.ok(!menuItem('View all conversations') && menuItem('Move to another project') && menuItem('Remove from project'))
         await clickMenuItem(menuItem(label))
       }
       assert.ok(!preview.isConnected)
     }
-    assert.deepEqual(targets, [projectHome, allConversations, `${projectHome}&dialog=conversation-3`].map(target => [target, { split: true }]))
+    assert.deepEqual(targets, [allConversations, `${resources}&dialog=conversation-3`].map(target => [target, { split: true }]))
   })
 })
 
@@ -329,10 +327,10 @@ test('mobile preview exposes the complete overview and dismisses both sheets whe
     const preview = mustQuery(document.body, '.conversation-preview')
     await checkMembershipMenu(preview)
     await actClick(mustQuery(preview, '.project-title-trigger'))
-    assert.ok(button('Project home'))
+    assert.ok(button('View all conversations'))
     await openMenuAndClick(mustQuery(document.body, '[aria-label="Project actions"]'), 'Project conversation details')
     assert.ok(!document.querySelector('[role="dialog"]'))
-    assert.deepEqual(targets, [[`${projectHome}&dialog=conversation-3`, undefined]])
+    assert.deepEqual(targets, [[`${resources}&dialog=conversation-3`, undefined]])
   })
 })
 

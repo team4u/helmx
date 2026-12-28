@@ -11,9 +11,10 @@ import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 ensureHappyDom()
 const scope = { pluginId: 'builtin:projects', id: 'alpha' }
 const dialog = () => mustQuery(document.body, '[role="dialog"]')
+const openResults = (container: ParentNode) => actClick(buttonByText(container, /^最近回报 \d+$/))
 const worktreeId = 'node:/repo/review #5'
 let Changes: ComponentType<Record<string, unknown>>
-let Results: ComponentType<{ scope: typeof scope; directoryDoc: string; compact: boolean; jump: (target: string) => void }>
+let Results: ComponentType<{ scope: typeof scope; directoryDoc: string; jump: (target: string) => void }>
 beforeAll(async () => {
   const client = await loadCollaborationClient('results.tsx')
   Results = client.RecentResults as typeof Results
@@ -30,7 +31,7 @@ const unrelated = { sourceConversationId: 6, targetConversationId: 3, scope: bet
 const local: Participants = { sourceConversationId: 1, targetConversationId: 2, ownerConversationId: 1, scope, ownerScope: scope }
 function fixture(routes?: Participants[]) {
   const jumps: string[] = []
-  const props = { scope, directoryDoc: 'directory', compact: false, jump: (target: string) => jumps.push(target) }
+  const props = { scope, directoryDoc: 'directory', jump: (target: string) => jumps.push(target) }
   const state = {
     revision: { revision: 1 }, directory: { revision: 1, byConversation: { 1: scope.id, 2: scope.id, 3: 'beta', 4: 'gamma', 6: 'beta' } },
     delay: undefined as Promise<void> | undefined, count: routes?.length ?? 11, delivery: 'pending', active: true,
@@ -75,14 +76,15 @@ function fixture(routes?: Participants[]) {
   return { ...h, jumps, props, state, refresh }
 }
 
-test('首页最多显示三条，详情读取完整结果并随投递状态刷新，所有定位经由 jump', async () => {
+test('打开回报后按页读取，详情读取完整结果并随投递状态刷新', async () => {
   const h = fixture()
   await h.withMount(<Results {...h.props} />, async ({ container }) => {
-    assert.deepEqual(h.logs.actions.map(a => a.input), [{ scope, orderBy: 'resultAt', preview: true, limit: 3 }])
-    assert.equal(container.querySelectorAll('[role="listitem"]').length, 3)
-    assert.match(container.textContent!, /最近回报11.*查看全部.*回报待投递.*回报已保存/)
-    assert.doesNotMatch(container.textContent!, /全文结束/)
-    await actClick(buttonByText(container, /结果 0。/))
+    assert.deepEqual(h.logs.actions.map(a => a.input), [{ scope, orderBy: 'resultAt', limit: 0 }])
+    await openResults(container)
+    assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 10)
+    assert.match(dialog().textContent!, /回报待投递.*回报已保存/)
+    assert.doesNotMatch(dialog().textContent!, /全文结束/)
+    await actClick(buttonByText(dialog(), /结果 0。/))
     assert.match(dialog().textContent!, /回报待投递.*Recipient busy.*结果 0。.*\n全文结束/)
     assert.doesNotMatch(dialog().textContent!, /已送达|查看改动/)
     h.state.delivery = 'delivered'
@@ -91,18 +93,19 @@ test('首页最多显示三条，详情读取完整结果并随投递状态刷�
     assert.doesNotMatch(dialog().textContent!, /Recipient busy/)
     await actClick(buttonByText(dialog(), '查看原文'))
     assert.ok(!document.querySelector('[role="dialog"]'))
-    await actClick(buttonByText(container, /结果 2。/))
+    await openResults(container)
+    await actClick(buttonByText(dialog(), /结果 2。/))
     assert.doesNotMatch(dialog().textContent!, /查看原文|已送达|查看改动/)
     await actClick(buttonByText(dialog(), '打开目标会话'))
     assert.deepEqual(h.jumps, ['conversation:2?entry=21', 'conversation:2'])
     assert.deepEqual(h.logs.screens, [])
     assert.ok(h.logs.actions.every(a => a.actionId === 'dispatches'))
-    await actClick(buttonByText(container, '查看全部'))
+    await openResults(container)
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 10)
   })
 })
 
-test('混合回报逐条核对发出、接收和交接方，预览和翻页均不展示无关或已迁出的结果', async () => {
+test('混合回报逐条核对发出、接收和交接方，翻页时排除无关或已迁出的结果', async () => {
   const outgoing = { sourceConversationId: 1, sourceScope: scope, targetConversationId: 3, targetScope: beta, ownerConversationId: 1, ownerScope: scope }
   const incoming = { sourceConversationId: 3, sourceScope: beta, targetConversationId: 2, targetScope: scope, ownerConversationId: 3, ownerScope: beta }
   const takeover = { ...unrelated, ownerConversationId: 1, ownerScope: scope }
@@ -113,9 +116,10 @@ test('混合回报逐条核对发出、接收和交接方，预览和翻页均�
     { ...incoming, targetScope: { ...scope, pluginId: 'unrelated' } }, unrelated, local,
   ])
   await h.withMount(<Results {...h.props} />, async ({ container }) => {
-    assert.match(container.textContent!, /结果 0。.*结果 2。/)
-    assert.doesNotMatch(container.textContent!, /结果 1。/)
-    await actClick(buttonByText(container, /结果 0。/))
+    await openResults(container)
+    assert.match(dialog().textContent!, /结果 0。.*结果 2。/)
+    assert.doesNotMatch(dialog().textContent!, /结果 1。/)
+    await actClick(buttonByText(dialog(), /结果 0。/))
     assert.match(dialog().textContent!, /结果 0。.*\n全文结束/)
     await actClick(buttonByText(dialog(), '返回回报列表'))
     assert.deepEqual(Array.from(dialog().querySelectorAll('[role="listitem"]'), row => row.textContent?.match(/结果 (\d+)。/)?.[1]), ['0', '2', '3', '7'])
@@ -134,17 +138,19 @@ test('发出项目按原发起人归属显示，交接项目只认当前负责�
   const routes: Participants[] = [sent, received, local]
   const h = fixture(routes)
   await h.withMount(<Results {...h.props} />, async ({ container }) => {
-    assert.match(container.textContent!, /结果 0。.*结果 1。/)
+    await openResults(container)
+    assert.match(dialog().textContent!, /结果 0。.*结果 1。/)
     await h.refresh({ 1: 'gamma', 6: 'gamma' })
-    assert.doesNotMatch(container.textContent!, /结果 0。/)
-    await actClick(buttonByText(container, /结果 1。/))
+    assert.doesNotMatch(dialog().textContent!, /结果 0。/)
+    await actClick(buttonByText(dialog(), /结果 1。/))
     assert.match(dialog().textContent!, /任务 1/)
     await h.refresh({ 2: 'gamma' })
     assert.ok(!document.querySelector('[role="dialog"]'))
     assert.doesNotMatch(document.body.textContent!, /结果 1。|任务 1/)
     await h.refresh({ 2: scope.id })
+    await openResults(container)
     routes[1] = { ...received, ownerConversationId: 5, ownerScope: undefined }
-    await actClick(buttonByText(container, /结果 1。/))
+    await actClick(buttonByText(dialog(), /结果 1。/))
     assert.ok(!document.querySelector('[role="dialog"]'))
     assert.doesNotMatch(document.body.textContent!, /任务 1|全文结束/)
   })
@@ -154,7 +160,7 @@ test('整页被过滤时仍可按原始游标翻到有效回报', async () => {
   const h = fixture([...Array<Participants>(10).fill(unrelated), local])
   await h.withMount(<Results {...h.props} />, async ({ container }) => {
     assert.doesNotMatch(container.textContent!, /结果 \d+。/)
-    await actClick(buttonByText(container, '查看全部'))
+    await openResults(container)
     assert.doesNotMatch(dialog().textContent!, /结果 \d+。/)
     await actClick(mustQuery(dialog(), '[aria-label="下一页"]'))
     assert.match(dialog().textContent!, /结果 10。/)
@@ -163,7 +169,7 @@ test('整页被过滤时仍可按原始游标翻到有效回报', async () => {
 
 test('紧凑入口只有计数按钮，列表按页读取，返回保留页码，总数减少后回首页，零时隐藏', async () => {
   const h = fixture()
-  await h.withMount(<Results {...h.props} compact />, async ({ container }) => {
+  await h.withMount(<Results {...h.props} />, async ({ container }) => {
     assert.equal(container.textContent, '最近回报 11')
     assert.equal(container.querySelectorAll('button').length, 1)
     await actClick(buttonByText(container, '最近回报 11'))
@@ -186,7 +192,8 @@ test('紧凑入口只有计数按钮，列表按页读取，返回保留页码�
 test('目录移出即时撤下详情，切换项目丢弃迟到结果，再次进入不复活弹窗', async () => {
   const h = fixture()
   await h.withMount(<Results {...h.props} />, async ({ container, rerender }) => {
-    await actClick(buttonByText(container, /结果 0。/))
+    await openResults(container)
+    await actClick(buttonByText(dialog(), /结果 0。/))
     const delayed = deferred<void>()
     h.state.delay = delayed.promise
     await h.refresh({ 2: 'other' })
@@ -198,7 +205,7 @@ test('目录移出即时撤下详情，切换项目丢弃迟到结果，再次�
     await act(async () => delayed.resolve())
     assert.equal(container.textContent, '')
     await rerender(<Results {...h.props} />)
-    assert.match(container.textContent!, /结果 0。/)
+    assert.match(container.textContent!, /最近回报 11/)
     assert.ok(!document.querySelector('[role="dialog"]'))
   })
 })
@@ -207,10 +214,12 @@ test('只在有证据的详情检查登记状态，改动入口只打开仍有�
   const h = fixture()
   await h.withMount(<Results {...h.props} />, async ({ container, rerender }) => {
     assert.equal(h.logs.actions.length, 1)
-    await actClick(buttonByText(container, /结果 1。/))
+    await openResults(container)
+    await actClick(buttonByText(dialog(), /结果 1。/))
     await actClick(buttonByText(dialog(), '查看改动'))
     assert.deepEqual(h.jumps, [`screen:builtin:changes/inspector?${new URLSearchParams({ wt: worktreeId })}`])
-    await actClick(buttonByText(container, /结果 1。/))
+    await openResults(container)
+    await actClick(buttonByText(dialog(), /结果 1。/))
     h.state.active = false
     await actClick(buttonByText(dialog(), '查看改动'))
     assert.equal(h.jumps.length, 1)
@@ -218,7 +227,8 @@ test('只在有证据的详情检查登记状态，改动入口只打开仍有�
     assert.doesNotMatch(dialog().textContent!, /查看改动/)
     await actClick(buttonByText(dialog(), '打开目标会话'))
     h.state.active = true
-    await actClick(buttonByText(container, /结果 1。/))
+    await openResults(container)
+    await actClick(buttonByText(dialog(), /结果 1。/))
     assert.match(dialog().textContent!, /查看改动/)
     const snapshot = { ...h.port.getPluginsSnapshot(), plugins: [] }
     h.port.getPluginsSnapshot = () => snapshot

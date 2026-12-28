@@ -88,7 +88,7 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   assert.equal(busy(2), false)
 })
 
-test('项目首页在状态分页前分别选择最新待处理和最近话题，详情可定位到后续页', async t => {
+test('项目引用预览在状态分页前分别选择最新待处理和最近话题，详情可定位到后续页', async t => {
   const f = await fixture(t)
   for (let id = 10; id < 120; id++) {
     f.memberIds.push(id)
@@ -120,7 +120,7 @@ test('搜索限定成员和实际后代，空项目不执行全局查询，命�
   assert.equal(f.queries.length, 1)
   const search = f.host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)[0]!.impl
   const hits = await search.search({ query: 'sources', limit: 2 }, new AbortController().signal)
-  assert.equal(hits[0]!.target, 'screen:builtin:projects/projects?projectId=p-1&tab=home')
+  assert.equal(hits[0]!.target, 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fp-1&fixed=1')
 })
 
 test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录、离线和停用的资源均明确拒绝', async (t) => {

@@ -195,13 +195,13 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   </>
 }
 
-export function ProjectResourceLinks({ open, home, count }: { open: () => void; home?: boolean; count?: number }) {
+export function ProjectResourceLinks({ open, preview, count }: { open: () => void; preview?: boolean; count?: number }) {
   const t = useText()
   const { slots } = usePluginClientHost()
   // Slot contributions change when a plugin is enabled or disabled.
   usePlugins()
   return <Stack direction="horizontal" wrap gap="sm">
-    <Button size="sm" icon="folder" onClick={open}>{home ? t('Shared resources', '共享资料') : t('Manage resources', '管理资料')}
+    <Button size="sm" icon="folder" onClick={open}>{preview ? t('Shared resources', '共享资料') : t('Manage resources', '管理资料')}
       {count !== undefined && <span className="tabular-nums">({count})</span>}
     </Button>
     {!!slots.collectItems('builtin:projects/memory', undefined).length &&

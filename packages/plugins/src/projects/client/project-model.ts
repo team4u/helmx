@@ -4,24 +4,17 @@ import { formatErrorMessage, isConversationArchived, useConversations, useEnviro
 import { isConsultation } from '../visibility.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 
-export const projectsTarget = 'screen:builtin:projects/projects'
-export const projectTarget = (id: string) => `${projectsTarget}?projectId=${encodeURIComponent(id)}`
-export const projectHomeTarget = (id: string, dialog?: 'settings' | 'attach' | `conversation-${number}`) =>
-  `${projectTarget(id)}&tab=home${dialog ? `&dialog=${dialog}` : ''}`
-export const projectResourcesTarget = (id: string) => `${projectTarget(id)}&tab=resources`
-export const projectConversationsTarget = (id: string, bucket?: 'needs_attention' | 'running') =>
-  `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1${bucket ? `&bucket=${bucket}&source=all` : ''}`
+import { projectConversationsTarget, projectResourcesTarget } from '../navigation.js'
+export { projectConversationsTarget, projectResourcesTarget, projectsTarget } from '../navigation.js'
 
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
 export type Text = (en: string, zh: string) => string
 
 export function projectNavigation(t: Text, projectId: string, conversationId: number, open: (target: string) => void) {
-  const home = { id: 'home', icon: 'home', label: t('Project home', '项目首页'), onSelect: () => open(projectHomeTarget(projectId)) } as const
-  const actions = [
-    { id: 'conversations', icon: 'list', label: t('View all conversations', '查看全部会话'), onSelect: () => open(projectConversationsTarget(projectId)) },
-    { id: 'details', icon: 'info', label: t('Project conversation details', '项目会话详情'), onSelect: () => open(projectHomeTarget(projectId, `conversation-${conversationId}`)) },
-  ] as const
-  return { home, actions }
+  return {
+    conversations: { id: 'conversations', icon: 'list', label: t('View all conversations', '查看全部会话'), onSelect: () => open(projectConversationsTarget(projectId)) },
+    details: { id: 'details', icon: 'info', label: t('Project conversation details', '项目会话详情'), onSelect: () => open(projectResourcesTarget(projectId, `conversation-${conversationId}`)) },
+  } as const
 }
 
 export function useText(): Text {

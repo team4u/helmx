@@ -10,7 +10,7 @@ import { DispatchPager } from './history.tsx'
 import { deliveryLabel, sameScope, usePeerSummary, useText } from './model.ts'
 
 type Props = {
-  scope: DraftScope; directoryDoc: string; compact: boolean; jump: (target: string) => void
+  scope: DraftScope; directoryDoc: string; jump: (target: string) => void
   route?: { item?: string; open: (item: string) => void; close: () => void }
 }
 type Directory = { revision: number; byConversation: Record<string, string> }
@@ -43,23 +43,23 @@ function readView(item?: string): View | undefined {
   if (match && Number.isSafeInteger(Number(match[1]))) return { targetConversationId: Number(match[1]), dispatchId: match[2]! }
 }
 
-function ResultsError({ query, compact }: { query: { error?: string; retry: () => void }; compact: boolean }) {
+function ResultsError({ query }: { query: { error?: string; retry: () => void } }) {
   const t = useText()
-  return compact ? <Button variant="ghost" size="sm" title={query.error} onClick={query.retry}>
-    {t('Retry recent results', '重试加载最近回报')}</Button> : <PluginQueryState query={query} />
+  return <Button variant="ghost" size="sm" title={query.error} onClick={query.retry}>
+    {t('Retry recent results', '重试加载最近回报')}</Button>
 }
 
-export function RecentResults({ scope, directoryDoc, compact, jump, route }: Props) {
+export function RecentResults({ scope, directoryDoc, jump, route }: Props) {
   const directory = usePluginDocState<Directory>(directoryDoc, scope.pluginId)
   const changes = usePluginDocState<{ revision: number }>('revision')
   const problem = directory.status !== 'ready' ? directory : changes.status !== 'ready' ? changes : undefined
-  if (problem?.error) return <ResultsError query={problem} compact={compact} />
+  if (problem?.error) return <ResultsError query={problem} />
   if (problem || !directory.data || !changes.data) return null
-  return <Results key={JSON.stringify([scope.pluginId, scope.id, directoryDoc])} scope={scope} compact={compact} jump={jump} route={route}
+  return <Results key={JSON.stringify([scope.pluginId, scope.id, directoryDoc])} scope={scope} jump={jump} route={route}
     members={directory.data.byConversation} revision={`${directory.data.revision}/${changes.data.revision}`} />
 }
 
-function Results({ scope, compact, jump, route, members, revision }: Omit<Props, 'directoryDoc'> & {
+function Results({ scope, jump, route, members, revision }: Omit<Props, 'directoryDoc'> & {
   members: Directory['byConversation']; revision: string
 }) {
   const t = useText()
@@ -71,22 +71,15 @@ function Results({ scope, compact, jump, route, members, revision }: Omit<Props,
     else setLocalView(next)
   }
   const close = route ? route.close : () => setLocalView(undefined)
-  const preview = usePluginQuery<DispatchList>('dispatches', { scope, orderBy: 'resultAt', ...(compact ? { limit: 0 } : { preview: true, limit: 3 }) }, { revision })
+  const preview = usePluginQuery<DispatchList>('dispatches', { scope, orderBy: 'resultAt', limit: 0 }, { revision })
   const total = preview.data?.total
   const dismiss = !!view && (total === 0 || !!preview.error)
   useEffect(() => { if (dismiss) close() }, [dismiss, close])
-  if (preview.error) return <ResultsError query={preview} compact={compact} />
+  if (preview.error) return <ResultsError query={preview} />
   if (!preview.data || !total) return null
   const visible = (task: Request) => visibleResult(task, scope, members)
-  const rows = preview.data.dispatches.filter(visible)
-  const more = total > preview.data.dispatches.length
-  const count = rows.length === preview.data.dispatches.length ? total : more ? undefined : rows.length
-  const open = () => setView('all')
   return <>
-    {(rows.length > 0 || more) && (compact ? <Button variant="ghost" size="sm" className="tabular-nums" onClick={open}>{title} {total}</Button>
-      : <ScreenSection title={title} count={count} rule titleExtra={<Button variant="inline" size="sm" onClick={open}>{t('View all', '查看全部')}</Button>}>
-        <ResultRows rows={rows} select={setView} />
-      </ScreenSection>)}
+    <Button variant="ghost" size="sm" className="tabular-nums" onClick={() => setView('all')}>{title} {total}</Button>
     {view && <ResultsDialog scope={scope} revision={revision} visible={visible} view={view} setView={setView}
       close={close} jump={target => { close(); jump(target) }} />}
   </>

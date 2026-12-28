@@ -17,7 +17,7 @@ export interface FocusInputShortcutPlan {
 
 export const isComposerKind = (kind?: string) => kind === 'conversation' || kind === 'agent' || kind === 'assistant'
 const isNonComposerRight = (f?: RightStageFrame) => f?.kind === 'workbench' || f?.kind === 'file' || f?.kind === 'artifact'
-const isClaimable = (kind?: string) => kind === 'screen' || kind === 'workbench'
+const isClaimable = (kind?: string) => kind === 'screen' || kind === 'workbench' || kind === 'overview'
 
 export const resolveFocusedPanel = (focusedPanel: FocusedPanel, rightOpen: boolean): FocusedPanel =>
   rightOpen && focusedPanel === 'split' ? 'split' : 'primary'

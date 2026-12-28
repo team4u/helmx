@@ -4,7 +4,7 @@ import {
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
   type RightStageFrame,
 } from './right-stage-model.js'
-import { decodeSegment, formatTargetValue, parseTargetValue } from './target-path-model.js'
+import { decodeSegment, formatTargetValue, overviewTabKey, parseTargetValue } from './target-path-model.js'
 import { isPrototypeParamKey, isSameResolvedTarget, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 
 export const SYMMETRIC_BACK_FALLBACK_MS = 120
@@ -279,7 +279,8 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 
 function primarySlotKey(target: ResolvedTarget): string {
   switch (target.kind) {
-    case 'conversation': case 'agent': case 'screen': case 'overview': case 'assistant': return formatTargetValue(target)
+    case 'conversation': case 'agent': case 'screen': case 'assistant': return formatTargetValue(target)
+    case 'overview': return overviewTabKey(target)
     default: return `settings/${target.kind}`
   }
 }

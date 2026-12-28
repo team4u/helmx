@@ -10,7 +10,7 @@ import { makeConversation, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
-const resources = 'screen:builtin:projects/projects?projectId=alpha&tab=resources'
+const resources = 'screen:builtin:projects/projects?projectId=alpha'
 let Artifacts: ComponentType<{ projectId: string; compact: boolean; onNavigate?: (navigate: () => void) => void }>
 let Quick: ComponentType<{ project: Project; onNavigate?: () => void }>
 beforeAll(async () => {

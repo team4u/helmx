@@ -47,6 +47,11 @@ export function parseAgentSlot(raw: string): AgentTarget | null {
   return isDraftScope(draftScope) ? { kind: 'agent', profileId, draftScope } : null
 }
 
+export function overviewTabKey({ params }: Extract<ResolvedTarget, { kind: 'overview' }>) {
+  return params?.fixed === '1' && params.scope?.startsWith('groups:')
+    ? `overview?scope=${encodeURIComponent(params.scope)}&fixed=1` : 'overview'
+}
+
 export function parseTargetValue(raw: string): ResolvedTarget | null {
   if (raw === 'assistant') return { kind: 'assistant' }
   if (raw === 'overview') return { kind: 'overview' }

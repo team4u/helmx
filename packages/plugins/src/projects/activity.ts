@@ -5,7 +5,8 @@ import {
 import { activityItemSchema, activityOptions, activityPageSchema, readActivity } from '../collaboration/activity.js'
 import { collectTrees } from '../collaboration/query-scope.js'
 import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
-import { membershipSchema, projectIdSchema, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, type ProjectActivity } from './contracts.js'
+import { membershipSchema, projectIdSchema, type ProjectActivity } from './contracts.js'
+import { projectConversationsTarget } from './navigation.js'
 import { isConsultation } from './visibility.js'
 import type { ProjectStore } from './store.js'
 
@@ -71,7 +72,7 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       query, limit, signal, items: store.list().filter((p) => !p.archivedAt), tieBreaker: (p) => p.id,
       fields: (p) => ({ primary: [p.name], secondary: [p.description, ...p.resources.map((r) => r.name)] }),
       toResult: (p, score) => ({ id: p.id, title: p.name, subtitle: compactOneLine(p.description), icon: 'folder', score,
-        target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}?projectId=${encodeURIComponent(p.id)}&tab=home` }),
+        target: projectConversationsTarget(p.id) }),
     }),
   })
 }

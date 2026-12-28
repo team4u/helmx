@@ -149,7 +149,7 @@ function claimScreenShortcut(ctx: ShortcutContext, action: 'toggle-plus-menu' | 
   const { claimablePanel } = resolveFocusInputShortcutPlan(ctx)
   if (!claimablePanel) return false
   const frame = claimablePanel === 'split' ? ctx.activeRight : ctx.primaryTarget
-  return frame?.kind === 'screen' && dispatchShortcut({ action, panel: claimablePanel }, true)
+  return (frame?.kind === 'screen' || frame?.kind === 'overview') && dispatchShortcut({ action, panel: claimablePanel }, true)
 }
 
 function togglePlusMenu(ctx: ShortcutContext): void {

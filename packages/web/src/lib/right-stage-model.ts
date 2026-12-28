@@ -6,7 +6,7 @@ import {
 } from '@helmx/ui'
 import { openWorkspaceItem, retainWorkspaceItems } from './workspace-strip.js'
 import { screenDocumentQuery } from './screen-document-key.js'
-import { agentSlot } from './target-path-model.js'
+import { agentSlot, overviewTabKey } from './target-path-model.js'
 import { normalizeTabMru } from './tab-mru.js'
 import {
   isPrototypeParamKey,
@@ -168,7 +168,7 @@ export function rightStageFrameKey(frame: RightStageFrame): string {
     case 'agent': return `a:${agentSlot(frame)}`
     case 'screen': return frame.rightStageKey ?? `views:${frame.pluginId}/${frame.screenId}`
     case 'assistant': return 'assistant'
-    case 'overview': return 'overview'
+    case 'overview': return overviewTabKey(frame)
     default: return `settings:${frame.kind}`
   }
 }

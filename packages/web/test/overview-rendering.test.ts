@@ -11,10 +11,10 @@ import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_DESCENDANT_LIMIT, patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
-import { parseLocationHash } from '../src/lib/url-hash-model.js'
+import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
-import { clickMenuItem } from './helpers/dom-interactions.js'
+import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -121,7 +121,7 @@ test('总览角色筛选直达根会话，错误入口和归档编号搜索仍�
   })
 })
 
-test('同一总览标签切换固定项目、独立与全局时重置选择和待提交的搜索，失效范围只允许显式退出', async () => {
+test('切换固定项目、独立与全局总览时重置选择和待提交的搜索，失效范围只允许显式退出', async () => {
   const fixture = groupDirectoryFixture()
   const store = overviewStore({
     ...fixture, primaryTarget: { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a' } },
@@ -160,6 +160,40 @@ test('同一总览标签切换固定项目、独立与全局时重置选择和�
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'independent', fixed: '1' } })
     await actClick(buttonByText(container, 'All conversations'))
     assert.ok(cardsCount(container) === 3)
+  })
+})
+
+test('项目总览独立保留标签与历史，空项目复用带项目范围的草稿', async () => {
+  const fixture = groupDirectoryFixture()
+  const roster = fixture.pluginDocs['demo:teams/roster']
+  const alpha = { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a' } } as const
+  const beta = { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/b' } } as const
+  Object.assign(fixture.uiContributions[0]!.spec.conversationGroups, { links: [{ icon: 'folder', label: 'Team resources' }] })
+  const store = overviewStore({ ...fixture, primaryTarget: alpha,
+    pluginDocs: { 'demo:teams/roster': { ...roster, byConversation: { 2: 'b' } } }, conversations: [conv({ id: 2 })],
+  })
+  const location = { primaryTarget: alpha, activeModal: null, rightFrame: null }
+  assert.ok(shouldPushLocationHistory(location, { ...location, primaryTarget: beta }))
+  assert.ok(!shouldPushLocationHistory(location, { ...location, primaryTarget: { ...alpha, params: { ...alpha.params, q: 'keyword' } } }))
+  await withOverview(store, async ({ container }) => {
+    const editor = () => container.querySelector<HTMLTextAreaElement>('.agent-standby-embedded textarea.composer-textarea')
+    assert.ok(editor())
+    const draft = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
+    await runAct(() => { updateStandbyDraft(draft, { text: 'First topic draft' }) })
+    assert.equal(editor()?.value, 'First topic draft')
+    await openMenuAndClick(container.querySelector('[aria-label="More actions for Alpha"]'), 'Team resources')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'demo:teams', screenId: 'list', params: { tab: 'all', teamId: 'a' } })
+    await runAct(() => store.actions.openTarget(beta))
+    assert.ok(cardById(container, 2) && !editor())
+    const projectTabs = store.getWorkspaceTabs().strip.tabs.filter(tab => tab.key.startsWith('overview?'))
+    assert.deepEqual(projectTabs.map(tab => tab.label), ['Alpha', 'Beta'])
+    await runAct(() => { store.actions.activateWorkspaceTab(projectTabs[0]!.key) })
+    assert.deepEqual(store.getPrimaryTarget(), alpha)
+    assert.equal(editor()?.value, 'First topic draft')
+    await runAct(() => store.updateLive(state => ({ ...state, pluginDocs: { 'demo:teams/roster': {
+      ...roster, revision: 3, byConversation: { 1: 'a', 2: 'b' },
+    } }, conversations: [conv({ id: 1 }), conv({ id: 2 })] })))
+    assert.ok(cardById(container, 1) && !editor())
   })
 })
 

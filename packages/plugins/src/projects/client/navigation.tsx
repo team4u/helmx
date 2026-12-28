@@ -42,29 +42,29 @@ function AssignmentPicker({ conversation, mobile, create, close }: {
   }}</ProjectAssignment>
 }
 
-function ProjectNavigation({ group, count, conversation, mobile, navigateHome, openScreen }: {
-  group: Group; count: number; navigateHome: boolean; openScreen: (target: string) => void
+function ProjectNavigation({ group, count, conversation, mobile, navigateToConversations, openScreen }: {
+  group: Group; count: number; navigateToConversations: boolean; openScreen: (target: string) => void
 } & Pick<ConversationHeaderSlotProps, 'conversation' | 'mobile'>) {
   const t = useText()
   const { active, toggle } = useWorkbenchNavigation('projects')
   const [sheet, setSheet] = useState(false)
   useEffect(() => { if (!mobile) setSheet(false) }, [mobile])
-  const home = navigateHome && projectNavigation(t, group.id, conversation.id, openScreen).home
-  const destination = home ? home.label : t('Project overview', '项目总览')
+  const overview = navigateToConversations && projectNavigation(t, group.id, conversation.id, openScreen).conversations
+  const destination = overview ? overview.label : t('Project overview', '项目总览')
   const label = `${group.label} · ${destination}`
   const hint = count ? t(`${label} · ${count} need attention`, `${label} · ${count} 项待处理`) : label
   const open = () => {
     if (mobile) { setSheet(true); return }
-    if (home) { home.onSelect(); return }
+    if (overview) { overview.onSelect(); return }
     toggle()
   }
   return <>
     <span className="project-title-prefix">
       <Button size="sm" variant="ghost" className="project-title-trigger" title={hint} aria-label={hint}
-        aria-expanded={navigateHome ? undefined : mobile ? sheet : active} aria-haspopup={mobile ? 'dialog' : undefined} onClick={open}>
+        aria-expanded={navigateToConversations ? undefined : mobile ? sheet : active} aria-haspopup={mobile ? 'dialog' : undefined} onClick={open}>
         <span className="truncate">{group.label}</span>
         {count > 0 && <span className="project-attention-count tabular-nums">{count}</span>}
-        <HelmxIcon name={navigateHome ? 'arrow-up-right' : 'chevron-down'} size={12} />
+        <HelmxIcon name={navigateToConversations ? 'arrow-up-right' : 'chevron-down'} size={12} />
       </Button>
       <span aria-hidden="true">/</span>
     </span>
@@ -83,7 +83,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
   const group = data?.groups.find(g => g.id === projectId)
   const pane = useContext(PaneShortcutContext)
   const { dismiss } = useContext(ConversationPreviewContext)
-  const navigateHome = !mobile && pane !== undefined
+  const navigateToConversations = !mobile && pane !== undefined
   const navigate = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const openScreen = useCallback((target: string) => { navigate(target); dismiss?.(); onNavigate?.() }, [navigate, dismiss, onNavigate])
   const [picker, setPicker] = useState<number>()
@@ -104,21 +104,21 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
     else if (!group && !data.groups.some(g => !g.archived)) {
       add('create', 'plus', t('New project', '新建项目'), () => openScreen(`${projectsTarget}?dialog=create`))
     } else {
-      if (group && (menuOnly || navigateHome)) {
-        const { home, actions } = projectNavigation(t, group.id, conversationId, openScreen)
-        if (menuOnly) items.push({ ...home, disabled: pending })
-        for (const action of actions) items.push({ ...action, disabled: pending })
+      if (group && (menuOnly || navigateToConversations)) {
+        const { conversations, details } = projectNavigation(t, group.id, conversationId, openScreen)
+        if (menuOnly) items.push({ ...conversations, disabled: pending })
+        items.push({ ...details, disabled: pending })
       }
       add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker(conversationId))
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }
     return registerMenuItems(items)
-  }, [menuOpen, menuOnly, navigateHome, registerMenuItems, conversationId, projectId, group, data, status, retry, pending, run, openScreen, locale])
+  }, [menuOpen, menuOnly, navigateToConversations, registerMenuItems, conversationId, projectId, group, data, status, retry, pending, run, openScreen, locale])
 
   return <>
     {!menuOnly && group && data && <GroupActivity groupId={group.id} directoryDoc="directory">{counts =>
       <ProjectNavigation key={group.id} conversation={conversation} group={group}
-        count={counts?.needsAttention ?? 0} navigateHome={navigateHome} openScreen={openScreen} mobile={mobile} />}
+        count={counts?.needsAttention ?? 0} navigateToConversations={navigateToConversations} openScreen={openScreen} mobile={mobile} />}
     </GroupActivity>}
     {picker === conversationId && <AssignmentPicker conversation={conversation}
       mobile={mobile} create={() => openScreen(`${projectsTarget}?dialog=create`)} close={() => setPicker(undefined)} />}

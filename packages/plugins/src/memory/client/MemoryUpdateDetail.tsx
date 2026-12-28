@@ -20,7 +20,7 @@ export function MemoryUpdateDetail({ status, isError, presentationMeta: meta, in
   const projectLink = projectId && plugins.some(p => p.id === 'builtin:projects' && p.enabled) ? (
     <Button variant="inline" size="xs" icon="arrow-right" onClick={() => {
       onClose()
-      ctx.openScreen(`screen:builtin:projects/projects?projectId=${encodeURIComponent(projectId)}&tab=resources`)
+      ctx.openScreen(`screen:builtin:projects/projects?projectId=${encodeURIComponent(projectId)}`)
     }}>{t(C.viewProject)}</Button>
   ) : null
   return (

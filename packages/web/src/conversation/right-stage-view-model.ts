@@ -14,6 +14,7 @@ import {
   rightStageFrameKey, type RightStageState,
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
+import { findScopedOverviewGroup } from '../overview/conversation-groups.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
 import { extractScreenTitleParamBasename, resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
@@ -145,19 +146,21 @@ export function resolveRightFrameParentInfo(frame: RightStageFrame | undefined, 
 }
 
 export function buildRightStageTabStripItems({
-  rightStage, conversations, background, trackedAttention, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, locale, t,
+  rightStage, conversations, background, trackedAttention, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, pluginDocs, locale, t,
 }: {
   rightStage: RightStageState; conversations: ReadonlyArray<ConversationSummary>; background?: ConversationBackgroundIndex
   trackedAttention?: ReadonlySet<number>
   activeConversationDetailTitle?: string; primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>; dirtyTabKeys?: ReadonlySet<string>; dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
-  groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>; locale: HelmxLocale; t: WebMessageTranslator
+  groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'> & Partial<Pick<GroupedUiSpecs, 'sidebarItems'>>
+  pluginDocs?: Readonly<Record<string, unknown>>; locale: HelmxLocale; t: WebMessageTranslator
 }): TabStripItem[] {
   return rightStage.tabs.map((frame) => {
     const key = rightStageFrameKey(frame)
     const isActive = key === rightStage.activeKey
     const dynamicMeta = frame.kind === 'screen' ? dynamicMetaByKey?.get(key) : undefined
-    const baseLabel = resolveRightFrameLabel({
+    const group = frame.kind === 'overview' && findScopedOverviewGroup(frame, groupedUi.sidebarItems ?? [], pluginDocs, locale)?.group
+    const baseLabel = group ? group.label : resolveRightFrameLabel({
       frame, conversations, activeConversationDetailTitle: isActive ? activeConversationDetailTitle : undefined,
       primaryConversationId, artifactNames, groupedUi, locale, t,
     })
@@ -173,7 +176,7 @@ export function buildRightStageTabStripItems({
     const statusLabel = status?.statusTone !== undefined ? status.statusLabel : dynamicTone !== undefined ? (dynamicMeta?.statusLabel?.trim() || undefined) : undefined
     const isDirty = dirtyTabKeys?.has(key) === true || dynamicMeta?.dirty === true
     return {
-      key, label, icon: dynamicMeta?.icon ?? resolveRightFrameIcon(frame, groupedUi),
+      key, label, icon: dynamicMeta?.icon ?? (group ? 'folder' : resolveRightFrameIcon(frame, groupedUi)),
       preview: rightStage.previewKey === key, title: dynamicMeta?.tooltip?.trim() || defaultTitle,
       ...(isDirty ? { dirty: true } : {}),
       ...(statusTone !== undefined ? { statusTone } : {}),

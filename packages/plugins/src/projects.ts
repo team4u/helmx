@@ -36,11 +36,11 @@ export function createProjectsPlugin(): PluginDefinition {
         target,
         conversationGroups: {
           doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC,
-          label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId', homeParams: { tab: 'home' },
+          label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId',
           links: [
-            { label: { en: 'Link conversation', 'zh-CN': '关联已有会话' }, icon: 'link', params: { tab: 'home', dialog: 'attach' } },
-            { label: { en: 'Project resources', 'zh-CN': '项目资料' }, icon: 'folder', params: { tab: 'resources' } },
-            { label: { en: 'Project settings', 'zh-CN': '项目设置' }, icon: 'settings', params: { tab: 'home', dialog: 'settings' } },
+            { label: { en: 'Link conversation', 'zh-CN': '关联已有会话' }, icon: 'link', params: { dialog: 'attach' }, activeOnly: true },
+            { label: { en: 'Project resources', 'zh-CN': '项目资料' }, icon: 'folder' },
+            { label: { en: 'Project settings', 'zh-CN': '项目设置' }, icon: 'settings', params: { dialog: 'settings' } },
           ],
         },
       })

@@ -123,7 +123,7 @@ describe('memory-client-interactions', () => {
       await rerender(e(MemoryUpdateDetail, props))
       await actClick(buttonByText(container, '查看项目记忆'))
       assert.ok(closed)
-      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=p1&tab=resources'])
+      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=p1'])
     })
     const disabled = createBuiltinHostHarness({
       pluginId: 'builtin:memory', plugins: [makePlugin({ id: 'builtin:projects', enabled: false })],

@@ -20,7 +20,7 @@ import {
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
   useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore, useHelmxSelector,
-  useLocationTargets, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
+  useLocationTargets, usePluginDocsSubset, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences,
 } from '../lib/store-context.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
@@ -423,11 +423,15 @@ export function RightStageShell({
   const screenDynamicMetaByKey = useRightTabMeta()
   const dirtyTabKeySet = useMemo(() => new Set([...screenDynamicMetaByKey].filter(([, meta]) => meta.dirty === true).map(([key]) => key)), [screenDynamicMetaByKey])
   const trackedAttention = useHelmxSelector(s => s.workspaceTabs.trackedAttention)
+  const directoryDocKeys = useMemo(() => rightStage.tabs.some(frame => frame.kind === 'overview' && frame.params?.fixed === '1')
+    ? groupedUi.sidebarItems.flatMap(({ pluginId, spec }) => spec.conversationGroups ? [`${pluginId}/${spec.conversationGroups.doc}`] : []) : [],
+  [rightStage.tabs, groupedUi.sidebarItems])
+  const pluginDocs = usePluginDocsSubset(directoryDocKeys)
   const tabItems = useMemo(() => buildRightStageTabStripItems({
     rightStage, conversations, trackedAttention, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
     primaryConversationId: activeConversationId, artifactNames,
-    dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, locale, t,
-  }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t])
+    dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t,
+  }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t])
 
   // Dirty frames are never evicted from keep-alive: their drafts only live in the mounted instance.
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES, dirtyTabKeySet), [rightStage, dirtyTabKeySet])

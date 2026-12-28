@@ -104,7 +104,7 @@ const ConversationGroupsSchema = s.object({
   membershipDoc: s.optional(CompleterDocName),
   label: GroupLabel, groupParam: ScreenParamKey,
   homeParams: s.optional(ScreenParamsSchema),
-  links: s.optional(s.array(s.object({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
+  links: s.optional(s.array(s.object({ label: GroupLabel, icon: SearchKeyword, params: s.optional(ScreenParamsSchema), activeOnly: s.optional(s.boolean()) }), { minItems: 1, maxItems: 8 })),
 })
 
 const SidebarBadgeSchema = s.object({

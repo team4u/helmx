@@ -60,19 +60,21 @@ function GroupRow({ directory, group, pinned, togglePin, navigation, onNavigate,
   const [menuOpen, setMenuOpen] = useState(false)
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.sidebar-directory-name', onOpen: () => setMenuOpen(false) })
   const key = conversationScopeKey(directory, group.id)
-  const open = (params = directory.homeParams) => { openTarget(conversationGroupTarget(directory, group.id, params)); onNavigate?.() }
-  const home = t('shell.sidebar.groupHome', { name: directory.label })
+  const open = (params?: Record<string, string>) => { openTarget(conversationGroupTarget(directory, group.id, params)); onNavigate?.() }
+  const openOverview = () => { openTarget(sidebarOverviewTarget(key)); onNavigate?.() }
+  const enter = directory.homeParams ? () => open(directory.homeParams) : openOverview
+  const home = directory.homeParams ? t('shell.sidebar.groupHome', { name: directory.label }) : t('shell.sidebar.viewAll')
   const title = [group.label, home, group.nodeId, group.cwd, attention?.tone && composeAttentionSummary(attention, t)].filter(Boolean).join(' · ')
   const more = t('shell.sidebar.groupActions', { label: group.label })
   const items = <>
-    <DropdownMenuItem icon={directory.icon} onSelect={() => open()}>{home}</DropdownMenuItem>
+    <DropdownMenuItem icon={directory.icon} onSelect={enter}>{home}</DropdownMenuItem>
     {!group.archived && <>
       <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => togglePin(key)}>
         {t(pinned ? 'shell.sidebar.unpinGroup' : 'shell.sidebar.pinGroup', { name: directory.label })}
       </DropdownMenuItem>
-      {directory.links?.map((link, i) => <DropdownMenuItem key={i} icon={link.icon} onSelect={() => open(link.params)}>{link.label}</DropdownMenuItem>)}
     </>}
-    {!heading && <DropdownMenuItem icon="layout-grid" onSelect={() => { openTarget(sidebarOverviewTarget(key)); onNavigate?.() }}>
+    {directory.links?.filter(link => !group.archived || !link.activeOnly).map(link => <DropdownMenuItem key={link.label} icon={link.icon} onSelect={() => open(link.params)}>{link.label}</DropdownMenuItem>)}
+    {!heading && directory.homeParams && <DropdownMenuItem icon="layout-grid" onSelect={openOverview}>
       {t('shell.sidebar.viewAll')}
     </DropdownMenuItem>}
   </>
@@ -80,7 +82,7 @@ function GroupRow({ directory, group, pinned, togglePin, navigation, onNavigate,
     {!heading && <IconButton size="sm" className="sidebar-directory-browse" icon="chevron-right" tabIndex={-1}
       label={t('shell.sidebar.browseGroup', { label: group.label })} onClick={() => navigation.select(key)} />}
     <button type="button" className="sidebar-directory-name" title={title} aria-current={!heading && navigation.destination === key ? 'page' : undefined}
-      onClick={() => { navigation.select(key); open() }}>
+      onClick={() => { navigation.select(key); enter() }}>
       {(heading || group.archived) && <HelmxIcon name={group.archived ? 'archive' : directory.icon} size={14} />}
       <span className="truncate">{group.label}</span>
     </button>

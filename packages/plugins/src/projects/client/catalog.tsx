@@ -2,7 +2,7 @@ import { PluginQueryState, usePluginQuery, type ScreenParamsScope, type UseScree
 import { Badge, Button, CardGrid, EmptyState, IconButton, Screen, ScreenToolbar, SearchBox, SelectCard, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime } from '@helmx/ui'
 import type { ProjectListResult } from '../actions.js'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
+import { projectConversationsTarget, useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
 
 function ProjectCard({ project, summary, updated, open }: {
   project: Project; summary?: ProjectSummary; updated: number; open: () => void
@@ -40,6 +40,7 @@ export function ProjectList({ scope, directory, dialog }: {
 }) {
   const t = useText()
   const { params, setParams } = scope
+  const openLink = useProjectLink()
   const summaries = useProjectSummaries(directory)
   const result = usePluginQuery<ProjectListResult>('list', { includeArchived: true }, { revision: directory?.revision })
   const projects = result.data?.projects ?? []
@@ -68,7 +69,7 @@ export function ProjectList({ scope, directory, dialog }: {
     <PluginQueryState query={result} />
     {result.data && (visible.length ? <CardGrid aria-label={label} gap="sm">{visible.map(p => <ProjectCard key={p.id} project={p} updated={updated(p)}
       summary={summaries.get(p.id) ?? (directory ? { count: 0, running: 0 } : undefined)}
-      open={() => setParams({ projectId: p.id, tab: undefined, q: undefined }, { push: true })} />)}</CardGrid>
+      open={() => openLink(projectConversationsTarget(p.id))} />)}</CardGrid>
       : <EmptyState prominent icon={filter ? 'search' : 'folder'} title={filter ? t('No matching projects', '没有匹配的项目')
         : archived ? t('No archived projects', '没有已归档的项目') : t('No projects yet', '还没有项目')}
         hint={!filter && !archived ? t('Create a project to keep related conversations and resources together.', '新建项目，集中管理相关会话和资料。') : undefined} />)}

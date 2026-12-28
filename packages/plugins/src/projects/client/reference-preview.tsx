@@ -2,11 +2,11 @@ import type { OpenScreenOptions, ReferencePreviewSlotProps } from '@helmx/protoc
 import { parseNavigationTarget, useConversationLink, usePluginDocState } from '@helmx/plugin-client'
 import { Button, Callout, KvGrid, PaneToolbar, Stack } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
-import { ProjectConversationActivity } from './activity.tsx'
+import { ProjectReferenceActivity } from './activity.tsx'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { ProjectDetailState, ProjectReadError } from './detail-state.tsx'
 import {
-  defaultProjectWorkspace, projectConversationsTarget, projectHomeTarget, projectResourcesTarget, projectsTarget,
+  defaultProjectWorkspace, projectConversationsTarget, projectResourcesTarget, projectsTarget,
   useProjectDetails, useProjectLink, useText,
 } from './project-model.ts'
 import { ProjectResourceLinks } from './resources.tsx'
@@ -35,13 +35,10 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
     <ProjectDetailState query={query} />
     <PaneToolbar density="compact" surface="transparent" border="none" label={t('Project navigation', '项目导航')}
       actions={<>
-        <Button size="sm" variant="ghost" icon="list" onClick={() => open(projectConversationsTarget(project.id))}>
-          {t('View all conversations', '查看全部会话')}
-        </Button>
         {canOpenInWorkbench && <Button size="sm" variant="ghost" icon="panel-right" onClick={onOpenInWorkbench}>
           {t('Open in workbench', '在工作台打开')}
         </Button>}
-        <Button size="sm" variant="primary" icon="arrow-up-right" onClick={() => open(projectHomeTarget(project.id))}>
+        <Button size="sm" variant="primary" icon="arrow-up-right" onClick={() => open(projectConversationsTarget(project.id))}>
           {t('Open project', '进入项目')}
         </Button>
       </>} />
@@ -54,9 +51,9 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
     ]} />
     {directory.error && <ProjectReadError message={t('Could not load project conversation counts.', '无法加载项目会话统计。')}
       detail={directory.error} retry={directory.retry} />}
-    <ProjectConversationActivity key={project.id} project={project} directory={directory.data} revision={`${revision}`}
-      preview navigation={{ open, jump }} />
-    <ProjectResourceLinks home count={project.resources.length} open={() => open(projectResourcesTarget(project.id))} />
+    <ProjectReferenceActivity key={project.id} project={project} directory={directory.data} revision={`${revision}`}
+      navigation={{ open, jump }} />
+    <ProjectResourceLinks preview count={project.resources.length} open={() => open(projectResourcesTarget(project.id))} />
     <ProjectArtifacts compact projectId={project.id} onNavigate={onClose} navigationOptions={pinned} />
   </Stack>
 }

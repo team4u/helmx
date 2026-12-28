@@ -38,8 +38,9 @@ import {
   type RightStageState,
 } from '../lib/right-stage-model.js'
 import { conversationIndex } from '../lib/conversation-index.js'
+import { findScopedOverviewGroup } from '../overview/conversation-groups.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { agentSlot, parseAgentSlot } from '../lib/target-path-model.js'
+import { agentSlot, overviewTabKey, parseAgentSlot } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
@@ -333,7 +334,7 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
     case 'conversation': return `c/${target.conversationId}`
     case 'agent': return `agent:${agentSlot(target)}`
     case 'assistant': return 'assistant'
-    case 'overview': return 'overview'
+    case 'overview': return overviewTabKey(target)
     case 'screen': {
       const base = screenBaseKey(target.pluginId, target.screenId)
       const query = screenDocumentQuery(target, findScreenEntry(screens, target.pluginId, target.screenId)?.spec.workspaceTabs)
@@ -349,6 +350,10 @@ export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null
   if (isPrototypeParamKey(key)) return null
   if (key === 'assistant') return { kind: 'assistant' }
   if (key === 'overview') return { kind: 'overview' }
+  if (key.startsWith('overview?')) {
+    const target = resolveTargetString(key, [])
+    return target?.kind === 'overview' && overviewTabKey(target) === key ? target : null
+  }
   if (key.startsWith('c/')) {
     const id = parseCanonicalId(key.slice(2))
     return id !== undefined ? { kind: 'conversation', conversationId: id } : null
@@ -564,8 +569,11 @@ export function buildWorkspaceTabItem(
     const label = catalog.t('shell.assistant.title')
     return { key, label, icon: 'orbit', title: label }
   }
-  if (key === 'overview') {
-    const label = catalog.t('shell.overview.title')
+  if (key === 'overview' || key.startsWith('overview?')) {
+    const target = parseWorkspaceTabKeyToTarget(key)
+    const group = target?.kind === 'overview' && findScopedOverviewGroup(target, catalog.groupedUi.sidebarItems, catalog.pluginDocs, catalog.locale)?.group
+    if (group) return { key, label: group.label, icon: 'folder', title: group.label }
+    const label = persistedLabel || catalog.t('shell.overview.title')
     return { key, label, icon: 'activity', title: label }
   }
   if (key.startsWith('screen:')) {

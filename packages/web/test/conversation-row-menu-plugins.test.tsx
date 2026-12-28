@@ -192,12 +192,12 @@ test('sidebar and split overview menus navigate to the selected row’s project 
   h.store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, [`${projects}/directory`]: {
     ...directory, byConversation: { 1: 'a', 2: 'b' },
   } } }))
-  const home = 'screen:builtin:projects/projects?projectId=b&tab=home'
-  const targets = [home, 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fb&fixed=1', `${home}&dialog=conversation-2`]
+  const resources = 'screen:builtin:projects/projects?projectId=b'
+  const targets = ['overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fb&fixed=1', `${resources}&dialog=conversation-2`]
   await withStoreRoot(h.store, h.view, async ({ host, rerender }) => {
     for (const split of [false, true]) {
       if (split) await rerender(<ConversationOverview isSplit />)
-      for (const label of ['Project home', 'View all conversations', 'Project conversation details']) {
+      for (const label of ['View all conversations', 'Project conversation details']) {
         if (split) {
           const card = [...host.querySelectorAll('.overview-card')].find(c => c.querySelector('.overview-card-id')?.textContent === '#2')
           assert.ok(card)

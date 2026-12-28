@@ -13,7 +13,7 @@ export interface ConversationDirectory {
   target: Extract<ResolvedTarget, { kind: 'screen' }>
   groupParam: string
   homeParams?: Record<string, string>
-  links?: Array<{ label: string; icon: string; params: Record<string, string> }>
+  links?: Array<{ label: string; icon: string; params?: Record<string, string>; activeOnly?: boolean }>
   groups: ReadonlyMap<string, ConversationGroup>
   byConversation: ReadonlyMap<number, ConversationGroup>
 }
@@ -62,6 +62,20 @@ export function resolveConversationScope(directories: readonly ConversationDirec
     if (key === prefix) return { directory }
     const group = directory.groups.get(key.slice(prefix.length))
     if (group) return { directory, group }
+  }
+}
+
+export function findScopedOverviewGroup(
+  target: Extract<ResolvedTarget, { kind: 'overview' }>, items: readonly QualifiedUiSpec<SidebarItemSpec>[],
+  docs: Readonly<Record<string, unknown>> | undefined, locale: HelmxLocale,
+): ConversationScope | undefined {
+  if (target.params?.fixed !== '1' || !target.params.scope?.startsWith('groups:')) return
+  for (const item of items) {
+    const doc = item.spec.conversationGroups?.doc
+    if (!doc) continue
+    const directory = readConversationDirectory(item, docs?.[`${item.pluginId}/${doc}`], locale)
+    const scope = directory && resolveConversationScope([directory], target.params.scope)
+    if (scope?.group) return scope
   }
 }
 

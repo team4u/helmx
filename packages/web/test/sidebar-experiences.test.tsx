@@ -343,6 +343,7 @@ test('按根树统计两侧提醒，右侧对照不改变新话题范围', async
   const alpha = groupRow(container, 'a')!
   assert.equal(alpha.querySelector('.sidebar-directory-pending')?.textContent, '2')
   await actClick(alpha.querySelector('.sidebar-directory-name'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1' } })
   await actClick(container.querySelector('.sidebar-new-topic-btn'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
   await act(async () => { store.actions.openRightConversation(2) })
@@ -465,7 +466,7 @@ test('完整项目目录展示跨范围状态，支持置顶、键盘筛选与�
   const click = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 12, clientY: 42 })
   await actEvent(name, click)
   assert.ok(click.defaultPrevented && row.matches('[data-context-menu-open="true"]'))
-  assert.ok(queryByRole(document, 'menuitem', { name: 'Team home' }))
+  assert.ok(queryByRole(document, 'menuitem', { name: 'View all conversations' }))
   await actKey(document.querySelector('[role="menu"]'), 'Escape')
   await flushMacrotask(0)
   assert.ok(document.activeElement === name)

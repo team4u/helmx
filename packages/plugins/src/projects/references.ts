@@ -1,3 +1,4 @@
+import { projectResourcesTarget } from './navigation.js'
 import {
   COMPOSER_COMPLETION_ITEM_SCHEMA, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, checkSchema,
   escapeXml, matchesConversationScope, matchesSearchQuery, s,
@@ -7,7 +8,7 @@ import {
 import { COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { isPersonalAssistant } from '../assistant.js'
 import { boundMentionContent } from '../mention-reference.js'
-import { PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, projectIdSchema, type Project } from './contracts.js'
+import { PROJECTS_PLUGIN_ID, projectIdSchema, type Project } from './contracts.js'
 import type { ProjectStore } from './store.js'
 
 type Directory = Pick<ProjectStore, 'list'>
@@ -91,7 +92,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
         const { projectId: id, name: label, description } = summary(ctx, project)
         const hint = [description, capabilities].filter(Boolean).join(' · ')
         const item = { id, label, hint, icon: 'folder' }
-        const target = `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}?projectId=${encodeURIComponent(id)}&tab=home`
+        const target = projectResourcesTarget(id)
         return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, id, label, icon: item.icon, target } }
       })
       return { items }
