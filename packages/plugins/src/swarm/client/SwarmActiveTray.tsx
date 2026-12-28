@@ -4,12 +4,12 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Badge, Button, DockTray, DockTrayRow, Tooltip, resolveLocalizedText } from '@helmx/ui'
-import { ConversationActivityLine, useConversations, useConversationPreview, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
+import { ConversationActivityLine, useConversationPreview, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
 import { buildSwarmTraySummary, type SwarmTrayItem } from './model-tray.ts'
 import { resolveGroupTimingView, resolveTrayMemberTimingView } from './model-timing.ts'
 import { parseBoardView, resolveConversationBoardLink, type BoardStateDoc } from './board-model.ts'
-import { useElapsedNowMs } from './hooks.ts'
+import { useBoardMemberSummaries, useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
 
 function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | undefined }): ReactNode {
@@ -26,12 +26,13 @@ function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | un
 }
 
 function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: number; groupId: string }): ReactNode {
-  const ctx = usePluginContext(), locale = usePluginLocale(), conversations = useConversations(), [expanded, setExpanded] = useState(false)
+  const ctx = usePluginContext(), locale = usePluginLocale(), [expanded, setExpanded] = useState(false)
   const rawBoard = usePluginSessionDoc<BoardStateDoc | null>('board-state', { conversationId })
   const board = useMemo(() => {
     const parsed = rawBoard !== undefined ? parseBoardView(rawBoard) : undefined
     return parsed && parsed.group.id === groupId && parsed.group.coordinatorConversationId === conversationId && parsed.group.status === 'active' ? parsed : undefined
   }, [rawBoard, conversationId, groupId])
+  const conversations = useBoardMemberSummaries(board)
   const summary = useMemo(() => (board ? buildSwarmTraySummary(board, conversations) : undefined), [board, conversations])
   const nowMs = useElapsedNowMs(Boolean(summary && summary.items.length > 0))
   if (!summary || summary.items.length === 0 || !board) return null

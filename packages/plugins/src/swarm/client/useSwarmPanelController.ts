@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { usePersistedState } from '@helmx/ui'
-import { useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
+import { useConversationSummaries, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
 import type { SwarmIndexDoc } from './models.ts'
 import {
   SWARM_INDEX_CLOSED_GROUPS_CAP, countClosedGroupsInIndex, isPlainObject, listCoordinatorGroupOptions,
@@ -14,7 +14,7 @@ import {
 import { buildSwarmPanelModel } from './model-panel.ts'
 import { resolveGroupTimingView } from './model-timing.ts'
 import {
-  useElapsedNowMs, useSwarmBoardPeekPost, useSwarmBoardPosts,
+  useBoardMemberSummaries, useElapsedNowMs, useSwarmBoardPeekPost, useSwarmBoardPosts,
   useSwarmBoardStatusFallback, useSwarmConversationGroupsFallback,
 } from './hooks.ts'
 import * as C from './copy.ts'
@@ -44,7 +44,9 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const conversationId = props?.conversation?.id ?? ctx.conversationId
-  const conversations = useConversations(), index = usePluginDoc<SwarmIndexDoc>('index')
+  const index = usePluginDoc<SwarmIndexDoc>('index')
+  const currentSummary = useConversationSummaries(props?.conversation || conversationId === undefined ? [] : [conversationId])
+  const currentState = conversationId === undefined ? undefined : currentSummary.byId.get(conversationId)
 
   const panelRef = useRef<HTMLDivElement | null>(null), peekAnchorRef = useRef<HTMLElement | null>(null)
   const mountedRef = useRef(true), activeConvRef = useRef<number | undefined>(conversationId), sessionEpochRef = useRef(0)
@@ -96,7 +98,8 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     setBusyAction(undefined); resetOverlays()
   }, [conversationId, resetOverlays])
 
-  const currentConv = props?.conversation ?? conversations.find((c) => c.id === conversationId)
+  const currentConv = props?.conversation ?? currentState?.summary
+  const checkingConversation = conversationId !== undefined && !currentConv && !currentState?.missing
   const hasArchivedTag = currentConv?.tags.includes('swarm-coordinator-archived') === true || currentConv?.tags.includes('swarm-worker-archived') === true
   const indexCoordinatorGroups = useMemo(() => listCoordinatorGroupOptions(conversationId, index), [conversationId, index])
   const isCoordinatorConv = currentConv?.tags.includes('swarm-coordinator') === true || currentConv?.tags.includes('swarm-coordinator-archived') === true || link?.coordinatorConversationId === conversationId || indexCoordinatorGroups.length > 0
@@ -163,6 +166,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   }) : [], [isCoordinatorConv, indexCoordinatorGroups, groupsFallback.groups, effectiveBoard?.group, selectedGroupId, conversationId])
   const showGroupSwitcher = isCoordinatorConv && (groupsFallback.loadOlder || groupsFallback.showLatest || groupOptions.length > 1 || (selectedGroupId !== undefined && selectedGroupId !== link?.groupId))
 
+  const conversations = useBoardMemberSummaries(effectiveBoard)
   const model = useMemo(() => (effectiveBoard ? buildSwarmPanelModel(effectiveBoard, conversations, { posts, recentLimit: historyExpanded ? null : SWARM_RECENT_LIMIT_COLLAPSED }) : undefined), [effectiveBoard, conversations, historyExpanded, posts])
 
   const selectGroup = (nextGroupId: string): void => {
@@ -268,6 +272,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   return {
     ctx, locale, conversationId, panelRef, peekAnchorRef, link, targetGroupId, resolvedGroupId,
     groupOptions, showGroupSwitcher, selectGroup, groupsFallback, hasArchivedTag, loading, loadError, isFallbackData,
+    checkingConversation, conversationError: currentState?.loadError, retryConversation: currentSummary.reload,
     fallback, peekReadState, effectiveBoard, model, nowMs, groupTiming, memberConvByName,
     readState: {
       ...readState, error: focusError ?? readState.error,

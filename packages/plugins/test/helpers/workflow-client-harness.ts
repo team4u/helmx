@@ -246,6 +246,7 @@ export interface WorkflowHostLog {
 export function createWorkflowHostHarness(init: {
   conversationId: number
   conversations?: ConversationSummary[]
+  coldSummaries?: ConversationSummary[]
   models?: SDKTypes.HostModelsSlice
   nodes?: NodeInfo[]
   profiles?: Profile[]
@@ -338,7 +339,7 @@ export function createWorkflowHostHarness(init: {
     getConversationSummary,
     subscribeConversationSummary: (_id: number, listener: () => void) => subscribeHost(listener),
     getConversationSummaryState: (id: number) => {
-      const summary = getConversationSummary(id)
+      const summary = getConversationSummary(id) ?? init.coldSummaries?.find(c => c.id === id)
       if (!summary) return undefined
       let state = summaryStates.get(summary)
       if (!state) summaryStates.set(summary, state = { summary })

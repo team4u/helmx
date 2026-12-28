@@ -53,12 +53,13 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   }
   const convs = [
     baseConv(50, ['swarm-coordinator']),
-    baseConv(51, ['swarm-worker']),
+    { ...baseConv(51, ['swarm-worker']), model: 'openai/gpt-5' },
     baseConv(60, ['swarm-coordinator']),
     baseConv(61, ['swarm-worker']),
   ]
   const hostPort = makeSwarmClientHostPort({
     convs,
+    snapshot: [],
     indexDoc,
     authenticated: false,
     sessionDocs: new Map([
@@ -109,6 +110,7 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   // 1) ExecutionCard renders with zero header abort; switching conversationId discards late rejection and clears busyAction
   await React.act(async () => { root.render(renderPanel(convs[0]!)) })
   assert.ok(host.querySelector('.helmx-exec-card') !== null, 'Swarm member must render via shared ExecutionCard')
+  assert.match(host.querySelector('.helmx-exec-card')!.textContent!, /gpt-5/)
   assert.ok(host.querySelector('.sw-panel-member-abort') === null, 'member card header must not render an Abort button')
   assert.ok(host.querySelector('.sw-panel-head-left .helmx-status-light') === null, 'header left must not render StatusLight')
   assert.equal(host.querySelectorAll('.sw-panel-head-left .badge').length, 1, 'header left renders progress badge only')

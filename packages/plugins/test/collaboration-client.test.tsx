@@ -28,8 +28,9 @@ const item = (id: string, overrides: Partial<WorkView> = {}): WorkView => ({
 const request = (work: WorkView): Request => ({ ...work, dispatchId: work.workId, createdAt: 1, text: work.summary, status: 'pending', reports: [] })
 const ref = (workId: string) => ({ pluginId, trackingDoc: 'tracking-index', workId })
 
-function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean } = {}) {
-  const conversations = createReactivePort([root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
+function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean } = {}) {
+  const conversations = createReactivePort(options.coldSummaries ? [] : [root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
+  const empty: ConversationSummary[] = []
   const docs = createKeyedReactivePort<string, unknown>([
     [`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [] }],
     [`${pluginId}/tracking-index`, { byConversation: {} }],
@@ -39,8 +40,10 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
   const asks = createKeyedReactivePort<number, AskSpec[]>()
   const summaryState = new WeakMap<ConversationSummary, { summary: ConversationSummary }>()
   const host = createProxyMock<PluginClientHostPort>({
-    getAuthenticated: () => true, getConversations: conversations.get, subscribeConversations: conversations.subscribe,
-    getConversationSummary: (id: number) => conversations.get().find(summary => summary.id === id),
+    getAuthenticated: () => true,
+    getConversations: options.coldSummaries ? () => empty : conversations.get,
+    subscribeConversations: options.coldSummaries ? () => assert.fail('Related work must subscribe by conversation ID') : conversations.subscribe,
+    getConversationSummary: (id: number) => options.coldSummaries ? undefined : conversations.get().find(summary => summary.id === id),
     getConversationSummaryState: (id: number) => {
       const summary = conversations.get().find(value => value.id === id)
       if (!summary) return undefined
@@ -87,6 +90,7 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
     return result
   }
   return { view, row, outlet, actions, cardActions, calls, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
+    publish: (summaries: ConversationSummary[]) => React.act(async () => { conversations.set(summaries) }),
     update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
 }
 
@@ -109,6 +113,19 @@ test('a matching work title adds only a details action and loads the selected wo
     assert.equal(h.actions.childElementCount, 0)
     assert.equal(h.row('核对手机与桌面的显示效果').textContent, '核对手机与桌面的显示效果')
     assert.ok(document.querySelector('[role=dialog]') === dialog)
+  })
+})
+
+test('related work loads scoped summaries without a global snapshot and keeps its details action', async () => {
+  const work = item('Review layouts')
+  const h = fixture([work], { coldSummaries: true, dispatches: [request(work)] })
+  await dom.withMountedRoot(h.view(), async ({ container }) => {
+    assert.match(container.textContent!, /Loading/)
+    assert.doesNotMatch(container.textContent!, /Conversation unavailable/)
+    await h.publish([root, worker])
+    assert.deepEqual(h.relations(), [{ conversationId: 2, updatedAt: 10, work: ref('Review layouts') }])
+    await dom.actClick(h.outlet.querySelector('[aria-label^="Delegated #2"]'))
+    assert.ok(document.querySelector('[role=dialog]'))
   })
 })
 

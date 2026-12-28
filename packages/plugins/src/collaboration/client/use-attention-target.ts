@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { questionLabel, truncateText, type ConversationAttention, type PluginClientHostPort, usePluginClientHost, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import type { WorkView } from '../work-view.ts'
-import { useText } from './model.ts'
+import { useConversationPaths, useText } from './model.ts'
 import { previewConversation } from './topic-model.ts'
 
 export function pendingAsk(host: PluginClientHostPort, id: number, askId: string) {
@@ -17,15 +17,14 @@ export function useAttentionTarget(worker: ConversationSummary, target: Conversa
   const host = usePluginClientHost()
   const id = target?.conversationId
   const askId = target?.askId
-  const subscribe = useCallback((notify: () => void) => id ? host.subscribeConversationSummary(id, notify) : () => {}, [host, id])
+  const { byId } = useConversationPaths(id === undefined ? [] : [{ id, root: worker.id }])
   const subscribeAsk = useCallback((notify: () => void) => id && askId ? host.subscribeConversationPendingAsks(id, notify) : () => {}, [host, id, askId])
-  const readSummary = () => id ? host.getConversationSummary(id) : undefined
   const readAsk = () => id && askId ? pendingAsk(host, id, askId) : undefined
-  const summary = useSyncExternalStore(subscribe, readSummary, readSummary)
   const ask = useSyncExternalStore(subscribeAsk, readAsk, readAsk)
   const { pluginId } = usePluginContext()
   if (work && target && 'reason' in target && ask?.ownerPluginId === pluginId) return
-  if (!target || !summary || summary.id !== id || !previewConversation(target.conversationId, worker, host.getConversationSummary)) return
+  const summary = target && previewConversation(target.conversationId, worker, id => byId.get(id)?.summary)
+  if (!target || !summary || summary.id !== id) return
   const reason = 'reason' in target ? target.reason : 'question'
   if (reason === 'question' && !ask) return
   const failed = reason === 'error'

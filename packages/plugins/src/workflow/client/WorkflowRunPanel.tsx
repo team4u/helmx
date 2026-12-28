@@ -3,7 +3,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { Badge, Button, EmptyState, ExecutionCard, IconButton, LoadingState, PaneToolbar } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
@@ -15,18 +15,19 @@ import { ExecutionNodeRow } from './ExecutionNodeRow.js'
 import { ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from './ExecutionPrimitives.js'
 import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
-  aggregateExecutionNodes, canReplayWorkflowRun, canResumeWorkflowRun, effectiveRunStatus,
-  resolveNodeStatusSnippet, resolveRunDisplayName, resolveRunModelSpecs, statusFromRun, toSyntheticWorkflowNode, type ExecutionNode,
+  aggregateExecutionNodes, canReplayWorkflowRun, canResumeWorkflowRun, effectiveRunStatus, executionConversationIds,
+  resolveNodeStatusSnippet, resolveRunDisplayName, resolveRunModelSpecs, runConversationIds, statusFromRun, toSyntheticWorkflowNode, type ExecutionNode,
 } from './models.js'
-import { launchExistingWorkflowRun, useConversationsById, useInspectedRun, usePersistedIdList, useResumeFailedRuns, useT, useWorkflowAction } from './hooks.js'
+import { launchExistingWorkflowRun, useInspectedRun, usePersistedIdList, useResumeFailedRuns, useT, useWorkflowAction, useWorkflowConversationSummaries } from './hooks.js'
 import { useWorkflowTaskQuery } from './pagination.js'
 
 function WorkflowRunCard(props: {
-  run: WorkflowRunSummary; childNodes: ReadonlyArray<ExecutionNode>; conversationsById: ReadonlyMap<number, ConversationSummary>
+  run: WorkflowRunSummary; childNodes: ReadonlyArray<ExecutionNode>
   open: boolean; onToggle: () => void; resultOpen: boolean; onToggleResult: () => void
 }): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT(), bodyId = useId()
-  const { run, childNodes, conversationsById, open, onToggle, resultOpen, onToggleResult } = props
+  const { run, childNodes, open, onToggle, resultOpen, onToggleResult } = props
+  const conversationsById = useWorkflowConversationSummaries([...runConversationIds(run), ...(open ? executionConversationIds(childNodes) : [])])
   const [nodeInspectRequested, setNodeInspectRequested] = useState(false)
   useEffect(() => { setNodeInspectRequested(false) }, [run.id])
 
@@ -106,9 +107,8 @@ function WorkflowRunCard(props: {
 export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
   const conversationId = props?.conversation?.id ?? ctx.conversationId
-  const { conversations, conversationsById } = useConversationsById()
   const requestedRunId = typeof props?.params?.['runId'] === 'string' && props.params['runId'] !== '' ? props.params['runId'] : undefined
-  const query = useWorkflowTaskQuery(conversationId, requestedRunId, conversations)
+  const query = useWorkflowTaskQuery(conversationId, requestedRunId)
   const head = query.pages?.[0]
   const focusKey = head?.focusRunId === requestedRunId ? head?.focusKey : undefined
   const scopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
@@ -177,7 +177,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
               return (
                 <div key={node.key} data-run-id={run?.id} ref={(el) => { if (el === null) nodeRefs.current.delete(itemKey); else nodeRefs.current.set(itemKey, el) }} className={`wf-workbench-item${isFocused ? ' wf-workbench-focused' : ''}`}>
                   {node.kind === 'workflow' && run ? (
-                    <WorkflowRunCard run={run} childNodes={node.children} conversationsById={conversationsById} open={isOpen} onToggle={toggleOpen} resultOpen={resultOpen.idSet.has(run.id)} onToggleResult={() => resultOpen.toggle(run.id)} />
+                    <WorkflowRunCard run={run} childNodes={node.children} open={isOpen} onToggle={toggleOpen} resultOpen={resultOpen.idSet.has(run.id)} onToggleResult={() => resultOpen.toggle(run.id)} />
                   ) : (
                     <ExecutionNodeRow node={toSyntheticWorkflowNode(node, { includeRunError: true })} run={run} parentConversationId={conversationId} childrenNodes={node.children} aggregateStatus={node.aggregated.status} standalone open={isOpen} onToggleOpen={toggleOpen} />
                   )}

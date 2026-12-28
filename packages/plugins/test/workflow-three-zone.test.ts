@@ -102,7 +102,7 @@ test('WorkflowActiveTray：将子树中的运行会话和审批会话交给宿�
 
   const hBlocked = createWorkflowHostHarness({
     conversationId: 1,
-    conversations: [rootConv, makeConvSummary(21, { parentConversationId: 1, status: 'working', title: '正在构建', doing: 'pnpm build' }), makeConvSummary(31, { parentConversationId: 21, status: 'blocked', title: '确认部署', pendingAskCount: 1 })],
+    conversations: [], coldSummaries: [makeConvSummary(21, { parentConversationId: 1, status: 'working', title: '正在构建', doing: 'pnpm build' }), makeConvSummary(31, { parentConversationId: 21, status: 'blocked', title: '确认部署', pendingAskCount: 1 })],
     conversationLives: { 21: liveBash(21, 'pnpm build') },
     pendingAsks: [{ id: 'ask-nested', conversationId: 31, title: '确认部署到生产环境', kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, status: 'pending', createdAt: 1 }],
     runsByConversation: { 1: [subRun('wf_p', 1, 21, { name: '运行子代理' }), subRun('wf_c', 21, 31, { name: '待审批' })] }, locale: 'en',

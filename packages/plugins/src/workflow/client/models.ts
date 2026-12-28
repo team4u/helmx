@@ -93,7 +93,7 @@ export function summarizeWorkflowTiming(run: WorkflowRunSummary, nowMs?: number)
 // 3. Tool call <-> Run / Subagent association
 export interface SubagentExecutionMeta { run?: WorkflowRunSummary; worktree?: { path: string; branch: string; id?: string; baseCommit?: string }; agentType?: string; executionId?: string; nodeId?: string; effectiveCwd?: string }
 
-const parseResumeConvId = (input: unknown): number | undefined => {
+export const parseResumeConvId = (input: unknown): number | undefined => {
   const raw = asPlainRecord(input)?.['resume']
   return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : undefined
 }
@@ -212,12 +212,21 @@ const isResumableStopped = (r: WorkflowRunSummary): boolean => r.resumedByRunId 
 export const canResumeWorkflowRun = (r: WorkflowRunSummary): boolean => r.kind !== 'subagent' && isResumableStopped(r)
 export const canResumeSubagentRun = (r: WorkflowRunSummary | undefined): boolean => r !== undefined && r.kind === 'subagent' && isResumableStopped(r)
 export const canReplayWorkflowRun = (r: WorkflowRunSummary): boolean => r.kind !== 'subagent' && r.status === 'completed'
+export function canAttachSubagentByCall(run: WorkflowRunSummary): boolean {
+  return run.kind === 'subagent' && !!run.parentToolCallId
+    && (run.nodes ?? []).every(node => node.conversationId === undefined && node.executionId === undefined)
+}
+
+export function runConversationIds(run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>): number[] {
+  return [run.carrierConversationId, ...(run.nodes ?? []).map(node => node.conversationId)].filter(id => id !== undefined)
+}
+
+export function executionConversationIds(nodes: readonly ExecutionNode[]): number[] {
+  return nodes.flatMap(node => [...(node.conversationId === undefined ? [] : [node.conversationId]), ...executionConversationIds(node.children)])
+}
+
 export function collectPendingAskConversations(run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>, byId: ReadonlyMap<number, ConversationSummary>, descendants?: ReadonlyArray<ExecutionNode>): ConversationSummary[] {
-  const ids = new Set<number>()
-  if (run.carrierConversationId !== undefined) ids.add(run.carrierConversationId)
-  for (const n of run.nodes ?? []) if (n.conversationId !== undefined) ids.add(n.conversationId)
-  const visit = (nodes: ReadonlyArray<ExecutionNode>) => { for (const n of nodes) { if (n.conversationId !== undefined) ids.add(n.conversationId); if (n.children.length) visit(n.children) } }
-  if (descendants?.length) visit(descendants)
+  const ids = new Set([...runConversationIds(run), ...executionConversationIds(descendants ?? [])])
   return [...ids].map((id) => byId.get(id)).filter((c): c is ConversationSummary => c !== undefined && c.pendingAskCount > 0).sort((a, b) => a.id - b.id)
 }
 
@@ -257,7 +266,7 @@ export interface ActiveTraySummary { items: ActiveTrayItem[]; activeCount: numbe
 const SPAWN_PREFIX = 'helmx/spawn-'
 export const managedSpawnBranchShortId = (branch: string): string | undefined => (branch.startsWith(SPAWN_PREFIX) ? branch.slice(SPAWN_PREFIX.length) || undefined : undefined)
 
-const isActiveNode = (n: ExecutionNode): boolean => isActiveExecutionStatus(n.status) || n.aggregated.running > 0 || n.aggregated.blocked > 0 || n.run?.status === 'running'
+export const isActiveNode = (n: ExecutionNode): boolean => isActiveExecutionStatus(n.status) || n.aggregated.running > 0 || n.aggregated.blocked > 0 || n.run?.status === 'running'
 const minDefined = (a: number | undefined, b: number | undefined): number | undefined => (a === undefined ? b : b === undefined ? a : Math.min(a, b))
 
 function earliestPendingAskOf(node: ExecutionNode): number | undefined {

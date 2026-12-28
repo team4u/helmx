@@ -834,9 +834,15 @@ test('a child preview stays on the selected descendant across attention changes 
     await h.updateConversation(makeConversation(21, { parentConversationId: 2 }))
     assert.ok(!dialog())
     await actClick(buttonByText(container, '查看原因'))
-    await act(async () => h.setConversationSummary(undefined, 22))
+    await act(async () => h.store.runInBatch(() => {
+      h.store.requestActions.conversationSummaries.observeFrame(22, 1, true)
+      h.setConversationSummary(undefined, 22)
+    }))
     assert.ok(!dialog())
-    await h.updateConversation(child)
+    await act(async () => h.store.runInBatch(() => {
+      h.store.requestActions.conversationSummaries.observeFrame(22, 2, false)
+      h.setConversationSummary(child)
+    }))
     assert.ok(!dialog())
   })
 })

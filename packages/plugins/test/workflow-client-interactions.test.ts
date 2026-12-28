@@ -27,7 +27,7 @@ test('子代理详情保留完整指令，并实时区分派工与实际运行',
     worktree: { path: '/repo/worktree', branch: 'helmx/spawn-detail' },
   })
   const run = makeRun({ id: 'wf_detail', kind: 'subagent', parentToolCallId: 'detail-bg', nodes: [node] })
-  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, child], runsByConversation: { 1: [run] }, locale: 'en', serverNowMs: 20000 })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [], coldSummaries: [child], runsByConversation: { 1: [run] }, locale: 'en', serverNowMs: 20000 })
   let closed = 0
   const onClose = () => { closed++ }
   const props = subProps('detail-bg', prompt, {
@@ -113,14 +113,16 @@ test('工具调用失败且未建立执行时，详情保留调用耗时，不�
 
 test('工作流详情展示已记录节点的进度，并按运行记录是否已投影选择导航', async () => {
   const run = makeRun({ id: 'wf_graph', createdAt: 1000, name: '图执行', kind: 'workflow', parentToolCallId: 'graph-detail', nodes: [
-    makeWorkflowNode({ id: 'read', status: 'done' }), makeWorkflowNode({ id: 'build', status: 'running', label: '构建任务' }),
+    makeWorkflowNode({ id: 'read', status: 'done' }), makeWorkflowNode({ id: 'build', status: 'running', label: '构建任务', conversationId: 11 }),
   ] })
-  const h = createWorkflowHostHarness({ conversationId: 1, runsByConversation: { 1: [run] }, locale: 'en', serverNowMs: 13000 })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [],
+    coldSummaries: [makeConvSummary(11, { parentConversationId: 1, status: 'blocked', pendingAskCount: 1 })],
+    runsByConversation: { 1: [run] }, locale: 'en', serverNowMs: 13000 })
   let closed = 0
   const props = { callId: 'graph-detail', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1, durationMs: 34, presentationMeta: { ok: true, background: true, runId: run.id, status: 'running' }, onClose: () => { closed++ } }
   await h.withMounted(e(WorkflowToolDetail, props), async ({ container }) => {
     assert.ok(container.textContent?.includes('图执行'))
-    assert.deepEqual(detailValues(container), { 'Dispatch status': 'Dispatched', 'Dispatch duration': '34ms', 'Execution status': 'Running', 'Execution duration': '12s', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
+    assert.deepEqual(detailValues(container), { 'Dispatch status': 'Dispatched', 'Dispatch duration': '34ms', 'Execution status': 'Awaiting approval', 'Execution duration': '12s', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
     assert.match(container.textContent ?? '', /readCompleted.*构建任务Running/s)
     h.setRuns(1, [{ ...run, status: 'aborted', settledAt: 5000, error: 'Cancelled by operator' }])
     assert.match(container.textContent ?? '', /Cancelled by operator/)

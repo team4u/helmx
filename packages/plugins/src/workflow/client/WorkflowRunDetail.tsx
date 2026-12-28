@@ -15,10 +15,10 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-type
 import { COPY, WORKFLOW_NOTIFY_COPY, libRunsConvBadge, nonResumableReasonLabel, replayMetaText, runDrawerPendingAskItem, runStatusLabel } from './copy.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
 import { AbortRunFooter, DetailBlock, MarkdownOrCode, ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from './ExecutionPrimitives.js'
-import { useT } from './hooks.js'
+import { useT, useWorkflowConversationSummaries } from './hooks.js'
 import {
   buildWorkflowPhaseSections, collectPendingAskConversations, extractWorkflowLogs, resolveRunDisplayName,
-  resolveRunDisplayStatus, resolveRunModelSpecs, statusFromRun, type ExecutionNode, type ExecutionStatus,
+  resolveRunDisplayStatus, resolveRunModelSpecs, runConversationIds, statusFromRun, type ExecutionNode, type ExecutionStatus,
 } from './models.js'
 import { firstLineOf, parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
 
@@ -284,7 +284,7 @@ export function WorkflowRunListRow({ run, effectiveStatus, selected = false, loc
 }
 
 export interface WorkflowRunListSectionProps {
-  conversationsById: ReadonlyMap<number, ConversationSummary>; listLabel: string; emptyState: ReactNode; noMatchState?: ReactNode
+  listLabel: string; emptyState: ReactNode; noMatchState?: ReactNode
   selectedRunId?: string; showSavedName?: boolean; onSelectRun: (run: WorkflowRunSummary) => void
   page: {
     runs: readonly WorkflowRunSummary[] | undefined; loading: boolean; error: string | undefined; reload: () => void
@@ -292,9 +292,10 @@ export interface WorkflowRunListSectionProps {
   }
 }
 
-export function WorkflowRunListSection({ page, conversationsById, listLabel, emptyState, noMatchState, selectedRunId, showSavedName = true, onSelectRun }: WorkflowRunListSectionProps): ReactNode {
+export function WorkflowRunListSection({ page, listLabel, emptyState, noMatchState, selectedRunId, showSavedName = true, onSelectRun }: WorkflowRunListSectionProps): ReactNode {
   const { locale, t } = useT()
   const { runs, loading, error, reload, hasMore, loadingMore, pending, loadMore } = page
+  const conversationsById = useWorkflowConversationSummaries(runs?.flatMap(run => run.status === 'running' ? runConversationIds(run) : []) ?? [])
   return (
     <>
       {loading && runs === undefined ? <LoadingState label={t(COPY.loading)} /> : null}

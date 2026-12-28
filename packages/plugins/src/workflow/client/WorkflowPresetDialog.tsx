@@ -17,7 +17,7 @@ import {
   type WorkflowDateRuleDraft,
 } from './date-rule-model.js'
 import { extractSchemaFormFields } from './models.js'
-import { PROFILE_DEFAULT_OPTION, resolveLaunchPayload, useConversationsById, useT, useWorkflowAction, useWorkflowArgsState } from './hooks.js'
+import { PROFILE_DEFAULT_OPTION, resolveLaunchPayload, useT, useWorkflowAction, useWorkflowArgsState } from './hooks.js'
 import { useWorkflowHistoryQuery } from './pagination.js'
 import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers.js'
 
@@ -65,7 +65,6 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
 
   const selectedWorkflow = useMemo(() => savedWorkflows.find((w) => w.name === draft.workflowName), [savedWorkflows, draft.workflowName])
   const argsState = useWorkflowArgsState(selectedWorkflow?.inputSchema, preset?.args ?? initialDraft?.args)
-  const { conversationsById } = useConversationsById()
 
   const resetIdentity = preset?.id ?? `new:${initialDraft?.workflowName ?? ''}:${initialDraft?.name ?? ''}`
   useEffect(() => {
@@ -179,7 +178,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
             </TabsList>
             <TabsContent value="config" className="wf-lib-tab-panel flex-col gap-3">{renderConfigForm()}</TabsContent>
             <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-              <WorkflowRunListSection page={presetRunsQuery} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />} showSavedName={false} onSelectRun={onOpenRun} />
+              <WorkflowRunListSection page={presetRunsQuery} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />} showSavedName={false} onSelectRun={onOpenRun} />
             </TabsContent>
           </Tabs>
         )}

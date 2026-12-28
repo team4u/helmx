@@ -1,11 +1,11 @@
 import { useMemo } from 'react'
-import { useConversation, useConversations, useTimelineToolCalls, isPosInt } from '@helmx/plugin-client'
+import { useConversation, useTimelineToolCalls, isPosInt } from '@helmx/plugin-client'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
 import type { SWITCH_MODEL_APPLIED_COPY } from './copy.js'
-import { useT, useWorkflowRunsDoc } from './hooks.js'
+import { useConversationsForDiscovery, useT, useWorkflowConversationSummaries, useWorkflowRunsDoc } from './hooks.js'
 import {
-  aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, effectiveRunStatus, extractToolMetaLabel,
-  isBackgroundWorkflowResultHandle, resolveNodeTitle, resolveRunDisplayName,
+  aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, canAttachSubagentByCall, effectiveRunStatus, executionConversationIds, extractToolMetaLabel,
+  isBackgroundWorkflowResultHandle, parseResumeConvId, resolveNodeTitle, resolveRunDisplayName,
   resolveSubagentConversationId, resolveSubagentExecutionMeta, resolveWorkflowRunForTool, resolveWorkflowToolFallbackLabel,
   statusFromRun,
 } from './models.js'
@@ -19,19 +19,24 @@ function workflowInput(props: ToolDetailProps, action: string) {
 }
 
 export function useSubagentToolTrace(props: ToolDetailProps) {
-  const { locale } = useT(), conversations = useConversations(), subagentCalls = useTimelineToolCalls('subagent')
+  const { locale } = useT(), subagentCalls = useTimelineToolCalls('subagent')
   const viewerConvId = props.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
 
   const presentationMeta = readToolPresentationMeta(props)
   const inputRec = workflowInput(props, 'subagent')
   const execInfo = useMemo(() => parseSubagentExecutionInfo(presentationMeta), [presentationMeta])
   const execMeta = useMemo(() => resolveSubagentExecutionMeta({ callId: props.callId, presentationMeta }, viewerConvId, runs), [props.callId, presentationMeta, viewerConvId, runs])
-  const relatedChildId = useMemo(() => resolveSubagentConversationId({ callId: props.callId, input: inputRec, presentationMeta }, viewerConvId, conversations), [props.callId, inputRec, presentationMeta, viewerConvId, conversations])
-
   const bgRun = execMeta.run
-  const childId = execInfo?.conversationId ?? bgRun?.nodes?.[0]?.conversationId ?? relatedChildId
-  const childConv = useConversation(childId, { includeDetail: false, includeLive: false })
-  const childSummary = useMemo(() => (childId !== undefined ? (conversations.find((c) => c.id === childId) ?? childConv.summary) : undefined), [childId, conversations, childConv.summary])
+  const recordedId = execInfo?.conversationId ?? bgRun?.nodes?.[0]?.conversationId
+  const canDiscover = recordedId === undefined && execInfo?.executionId === undefined && presentationMeta?.ok !== false
+  const resumeId = canDiscover ? parseResumeConvId(inputRec) : undefined
+  const conversations = useConversationsForDiscovery(canDiscover && resumeId === undefined && !!props.callId)
+  const call = { callId: props.callId, input: inputRec, presentationMeta }
+  const candidateId = recordedId ?? (isPosInt(resumeId) ? resumeId : resolveSubagentConversationId(call, viewerConvId, conversations))
+  const childConv = useConversation(candidateId, { includeDetail: false, includeLive: false })
+  const childId = resumeId === undefined ? candidateId
+    : resolveSubagentConversationId(call, viewerConvId, childConv.summary ? [childConv.summary] : [])
+  const childSummary = childId === undefined ? undefined : childConv.summary
   // Only the open detail needs to check for a later call targeting this child.
   const isLatest = useMemo(() => {
     if (childId === undefined) return true
@@ -50,16 +55,28 @@ export function useSubagentToolTrace(props: ToolDetailProps) {
 }
 
 export function useWorkflowToolTrace(props: ToolDetailProps) {
-  const { locale } = useT(), conversations = useConversations()
+  const { locale } = useT()
   const viewerConvId = props.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
   const presentationMeta = readToolPresentationMeta(props)
   const run = useMemo(() => resolveWorkflowRunForTool({ callId: props.callId, presentationMeta }, viewerConvId, runs), [props.callId, presentationMeta, viewerConvId, runs])
+  const running = run?.status === 'running'
+  // An unbound subagent run can attach a child subtree by parent tool call.
+  const discover = running && runs.some(canAttachSubagentByCall)
+  const discovery = useConversationsForDiscovery(discover)
+  const ids = useMemo(() => {
+    if (!running || discover) return []
+    const match = buildExecutionTree({ rootConversationId: viewerConvId, conversations: [], runs })
+      .find(node => node.kind === 'workflow' && node.run?.id === run.id)
+    return executionConversationIds(match?.children ?? [])
+  }, [running, discover, run, viewerConvId, runs])
+  const summaries = useWorkflowConversationSummaries(ids)
   const status = useMemo(() => {
     if (!run) return undefined
-    if (run.status !== 'running') return statusFromRun(run)
-    const matched = buildExecutionTree({ rootConversationId: viewerConvId, conversations, runs }).find((n) => n.kind === 'workflow' && n.run?.id === run.id)
+    if (!running) return statusFromRun(run)
+    const conversations = discover ? discovery : [...summaries.values()]
+    const matched = buildExecutionTree({ rootConversationId: viewerConvId, conversations, runs }).find(node => node.kind === 'workflow' && node.run?.id === run.id)
     return effectiveRunStatus(run, aggregateExecutionNodes(matched?.children ?? buildLeafNodesForRun(run)))
-  }, [run, viewerConvId, conversations, runs])
+  }, [run, running, viewerConvId, discover, discovery, summaries, runs])
 
   const background = isBackgroundWorkflowResultHandle(presentationMeta)
   const title = run ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(workflowInput(props, 'run_graph'), locale, presentationMeta)

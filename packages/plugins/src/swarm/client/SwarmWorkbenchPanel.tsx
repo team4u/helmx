@@ -19,6 +19,9 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
   const t = (text: LocalizedText): string => resolveLocalizedText(text, s.locale)
 
   if (s.conversationId === undefined || (!s.targetGroupId && !s.hasArchivedTag)) {
+    if (s.checkingConversation) return <div className="sw-panel flex-col">{s.conversationError
+      ? <Callout tone="err" title={s.conversationError}><Button size="xs" onClick={s.retryConversation}>{t(C.PANEL_RETRY)}</Button></Callout>
+      : <LoadingState label={t(C.PANEL_LOADING)} />}</div>
     return <div className="sw-panel flex-col"><EmptyState compact title={t(C.PANEL_EMPTY_TITLE)} hint={t(C.PANEL_EMPTY_HINT)} /></div>
   }
 

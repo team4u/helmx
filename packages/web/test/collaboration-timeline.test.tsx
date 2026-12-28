@@ -59,11 +59,10 @@ function fixture(canCompare = false) {
     revision = { generation, revision: revision.revision + gap, recent: [...revision.recent, id].slice(-64) }
     for (const listener of listeners) listener()
   })
-  const remove = async (id: number) => {
-    const get = h.port.getConversationSummary
-    h.port.getConversationSummary = current => current === id ? undefined : get(current)
-    await h.updateConversation(makeConversation(id))
-  }
+  const remove = (id: number) => act(async () => h.store.runInBatch(() => {
+    h.store.requestActions.conversationSummaries.observeFrame(id, 1, true)
+    h.setConversationSummary(undefined, id)
+  }))
   return { ...h, state, revise, remove, group }
 }
 

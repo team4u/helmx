@@ -363,14 +363,17 @@ export async function setupSwarmClientRuntime(cacheDir: string, entries: readonl
 const EMPTY_SESSION_STATE = { hasValue: false as const, deleted: false as const, connected: false as const }
 const EMPTY_ASKS: never[] = []
 
-export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; indexDoc: unknown; sessionDocs: ReadonlyMap<string, unknown>; authenticated?: boolean; renderWorktree?: (id: string, onNavigate: () => void) => React.ReactNode }) {
+export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; snapshot?: ConversationSummary[]; indexDoc: unknown; sessionDocs: ReadonlyMap<string, unknown>; authenticated?: boolean; renderWorktree?: (id: string, onNavigate: () => void) => React.ReactNode }) {
   const noopSub = () => () => {}
   const noopGet = () => undefined
   const cachedSessionDocs = new Map([...opts.sessionDocs.entries()].map(([k, value]) => [k, { value, hasValue: true as const, deleted: false as const, connected: true as const }]))
+  const snapshot = opts.snapshot ?? opts.convs
+  const summaryStates = new Map(opts.convs.map(summary => [summary.id, { summary }]))
   return createProxyMock(
     {
       getAuthenticated: () => opts.authenticated ?? true, getTheme: () => 'dark',
-      getConversations: () => opts.convs, getConversationSummary: (id: number) => opts.convs.find((c) => c.id === id),
+      getConversations: () => snapshot, getConversationSummary: (id: number) => snapshot.find((c) => c.id === id),
+      getConversationSummaryState: (id: number) => summaryStates.get(id),
       getConversationPendingAsks: () => EMPTY_ASKS,
       getPluginDocValue: (k: string) => (k === `${SWARM_PLUGIN_ID}/index` ? opts.indexDoc : undefined),
       ensurePluginDoc: async () => undefined, loadConversationDetail: async () => undefined,

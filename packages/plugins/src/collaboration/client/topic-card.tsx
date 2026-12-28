@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { ConversationPreview, PluginQueryState, PluginScope, truncateText, useConversationAttention, usePluginClientHost, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
+import { ConversationPreview, PluginQueryState, PluginScope, truncateText, useConversationAttention, usePluginContext, type ConversationPreviewProps } from '@helmx/plugin-client'
 import { ActionCard, Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
@@ -12,7 +12,7 @@ import { canReviewWork, phaseStatus, type WorkView } from './work-model.ts'
 import { WorkLookup } from './work-detail.tsx'
 import { WorkActions } from './work-actions.tsx'
 import { DispatchPager } from './history.tsx'
-import { deliveryLabel, useConversationLink, useText } from './model.ts'
+import { deliveryLabel, useConversationLink, useConversationPaths, useText } from './model.ts'
 import { discussionStatus } from './discussion-status.ts'
 import { shortWorkTitle, workRowStatus, workRowSummary, workTarget } from './related-work.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
@@ -35,9 +35,11 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
     pin(selected)
     return () => pin(undefined)
   }, [pin, selected])
-  const host = usePluginClientHost()
-  const current = preview && previewConversation(preview.id, peer, host.getConversationSummary)
-  if (preview && !current) setPreview(undefined)
+  const path = useConversationPaths(preview && preview.id !== conversation.id ? [{ id: preview.id, root: peer.id }] : [])
+  const current = preview && (preview.id === conversation.id ? conversation : previewConversation(preview.id, peer, id => path.byId.get(id)?.summary))
+  const awaitingPreview = [...path.ids].some(id => !path.byId.get(id)?.summary && !path.byId.get(id)?.missing)
+  const previewError = [...path.byId.values()].find(state => state.loadError)?.loadError
+  if (preview && !current && !awaitingPreview) setPreview(undefined)
   const close = useCallback(() => setPreview(undefined), [])
   const show = (id = peer.id) => setPreview({ id, view: 'chat' })
   const { sourceConversationId: source, targetConversationId: target } = relation
@@ -166,6 +168,9 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
     </article>}
     {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile}
       ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
+    {preview && !current && awaitingPreview && <ModalDialog open sheet={mobile} title={`#${preview.id}`} onClose={close}>
+      <PluginQueryState query={{ error: previewError, retry: path.reload }} />
+    </ModalDialog>}
     {preview && current && <BranchPreview current={current} work={work} conversationId={conversation.id} workReady={workReady} refreshWork={refreshWork} peer={peer} relation={relation} incoming={incoming} mobile={mobile} revision={revision}
       revise={editable ? () => { close(); setEditing(true) } : undefined} ready={ready} preview={preview} setPreview={setPreview} close={close} onNavigate={change?.onNavigate} jump={jump} attention={attention} topicStatus={topicStatus} />}
   </>

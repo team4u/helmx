@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
-import { isConversationArchived, PluginQueryState, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { isConversationArchived, PluginQueryState, useConversationSummaries, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
-import { useText } from './model.ts'
+import { useConversationPaths, useText } from './model.ts'
 import { branches, matchesAnchor, topicKey, workBranches, type Branch, type Directory, type Membership, type DiscussionTopic } from './topic-model.ts'
 import { groupAssignments, relatedRows } from './related-work.ts'
 import { pendingAsk } from './use-attention-target.ts'
@@ -27,12 +27,15 @@ export function TopicView(props: Props) {
   const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
   const { conversation, mode } = props
   const t = useText()
-  useConversations()
-  const current = host.getConversationSummary(conversation.id)
-  const unavailable = !authenticated || current?.id !== conversation.id || current.parentConversationId !== undefined
+  const summaries = useConversationSummaries(authenticated ? [conversation.id] : [])
+  const state = summaries.byId.get(conversation.id)
+  const current = state?.summary
+  const unavailable = !authenticated || state?.missing || (current && (current.id !== conversation.id || current.parentConversationId !== undefined))
   const issue = changes.status !== 'ready' ? changes : binding.status !== 'ready' ? binding : undefined
   let body: ReactNode
   if (unavailable) body = mode === 'changes' && <EmptyState compact title={t('Conversation unavailable', '会话不可用')} />
+  else if (!current) body = (mode === 'changes' || (mode === 'inline' && !props.entryIds && state?.loadError))
+    && <PluginQueryState query={{ error: state?.loadError, retry: summaries.reload }} />
   else if (issue || !changes.data) body = issue && (mode === 'changes' || (mode === 'inline' && !props.entryIds && issue.error))
     ? <PluginQueryState query={issue} /> : null
   else {
@@ -57,12 +60,13 @@ function HeaderAnchors({ items, register, topics, registerRelated, id }: {
   id: number; items: Branch<DiscussionTopic>[]; topics: Branch[]; registerRelated: Props['registerRelated']; register: Props['registerAnchors']
 }) {
   const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
-  const host = usePluginClientHost()
+  const receipts = projection.data?.completions?.[id] ?? []
+  const { byId } = useConversationSummaries(receipts.map(([target]) => target))
   const ids = JSON.stringify([...new Set(topics.filter(b => !b.restricted).map(b => b.peer.id))].sort((a, b) => a - b))
-  const completions = JSON.stringify(projection.data?.completions?.[id]?.filter(([target, seq]) => {
-    const worker = host.getConversationSummary(target)
+  const completions = JSON.stringify(receipts.filter(([target, seq]) => {
+    const worker = byId.get(target)?.summary
     return worker?.unread && worker.completionSeq === seq && seq > 0 && !isConversationArchived(worker)
-  }) ?? [])
+  }))
   useEffect(() => registerRelated?.(JSON.parse(ids), JSON.parse(completions)), [registerRelated, ids, completions])
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
@@ -80,12 +84,12 @@ const limit = 100
 function Topics(props: Context) {
   const { conversation, revision, mode, mobile, members, entryIds, callIds } = props
   const { id } = conversation
-  const host = usePluginClientHost()
   const query = useSharedQuery<TopicList>('topics', { conversationId: id, preview: true }, revision)
   const anchored = mode === 'inline' && (entryIds !== undefined || callIds !== undefined)
   const include = (row: DiscussionTopic) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
   const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
-  const topics = branches(related, id, members, host.getConversationSummary)
+  const { byId } = useConversationSummaries(related.map(row => row.sourceConversationId === id ? row.targetConversationId : row.sourceConversationId))
+  const topics = branches(related, id, members, peer => peer === id ? conversation : byId.get(peer)?.summary)
   const cards = topics.filter(b => !b.incoming)
   const editor = { ready: query.ready, refresh: query.retry, workReady: false, refreshWork: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
@@ -133,13 +137,20 @@ function useRegisteredChanges(rows: ReturnType<typeof relatedRows>, register: Pr
 function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { conversation, revision, members } = props
   const t = useText()
-  const host = usePluginClientHost()
   const query = useSharedQuery<WorkPage>('work', { conversationId: conversation.id, includeClosed: true, limit }, revision)
-  const work = workBranches(query.data?.items ?? [], conversation, members, host.getConversationSummary)
+  const items = query.data?.items ?? []
+  const { byId } = useConversationSummaries(items.flatMap(({ sourceConversationId, targetConversationId, local }) =>
+    conversation.id === targetConversationId && !local ? [sourceConversationId] : [targetConversationId]).filter(id => id !== conversation.id))
+  const getPeer = (id: number) => id === conversation.id ? conversation : byId.get(id)?.summary
+  const work = workBranches(items, conversation, members, getPeer)
+  const paths = useConversationPaths(work.flatMap(({ work, incoming, peer }) => {
+    const worker = incoming ? conversation : peer
+    return work.phase === 'waiting' && work.ask && worker.id === work.targetConversationId ? [{ id: work.ask.conversationId, root: worker.id }] : []
+  }))
   const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
   const { pluginId } = usePluginContext()
   const ready = read.ready && query.ready
-  const rows = relatedRows(topics, work, conversation, pluginId, ready, host.getConversationSummary, projection.data?.work)
+  const rows = relatedRows(topics, work, conversation, pluginId, ready, id => paths.byId.get(id)?.summary ?? getPeer(id), projection.data?.work)
   const { registerChanges, actionsOutlet, outlets, cardActions, resolvedCards, onNavigate, representedAsks } = props
   const [history, setHistory] = useState<{ id: number; transfers: boolean } | 'all'>()
   const groups = useRegisteredChanges(rows, registerChanges, conversation.id)

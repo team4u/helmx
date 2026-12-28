@@ -2,7 +2,7 @@
  * Data hooks for the builtin:swarm client (strict boundary parsing, cancellation-safe).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { formatErrorMessage, usePluginContext, usePluginLocale, useSharedNowMs, utf8ByteLength } from '@helmx/plugin-client'
+import { formatErrorMessage, useConversationSummaries, usePluginContext, usePluginLocale, useSharedNowMs, utf8ByteLength } from '@helmx/plugin-client'
 import {
   isPlainObject, parseBoardReadPage, parseBoardView, parseListGroupsResponse,
   type BoardPost, type BoardViewDoc, type SwarmGroupOption,
@@ -10,6 +10,14 @@ import {
 import { panelStatusInvalid } from './copy.ts'
 
 export { useSharedNowMs as useElapsedNowMs }
+
+export function useBoardMemberSummaries(board: BoardViewDoc | undefined) {
+  const ids = board?.members.flatMap(member =>
+    board.group.status === 'active' && member.lifecycle === 'active' || member.runDurationMs === undefined || member.turnCount === undefined
+      ? [member.conversationId] : []) ?? []
+  const { byId } = useConversationSummaries(ids)
+  return useMemo(() => [...byId.values()].flatMap(state => state.summary ? [state.summary] : []), [byId])
+}
 
 const BOARD_WINDOW_BYTES = 256 * 1024
 const BOARD_WINDOW_POSTS = 200

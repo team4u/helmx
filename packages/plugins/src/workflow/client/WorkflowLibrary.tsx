@@ -9,7 +9,7 @@ import {
   ListRow, LoadingState, PaneToolbar, Screen, ScreenSection, ScreenToolbar, SearchBox, SegmentedControl,
   Select, StatusLight, TabCount, Tabs, TabsContent, TabsList, TabsTrigger, formatBytes, formatTime, usePersistedState,
 } from '@helmx/ui'
-import { usePluginContext, useScreenDialog } from '@helmx/plugin-client'
+import { useConversationSummaries, usePluginContext, useScreenDialog } from '@helmx/plugin-client'
 import type { WorkflowNotifyPolicy, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { workflowReference } from '../reference-model.js'
 import { WorkflowLaunchForm, type RunTargetMode } from './WorkflowArgsForm.js'
@@ -24,7 +24,7 @@ import {
 } from './copy.js'
 import type { WorkflowDateRuleDraft } from './date-rule-model.js'
 import {
-  resolveLaunchPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
+  resolveLaunchPayload, useAsyncRequest, useLatestRef, useResumeFailedRuns, useT,
   useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunMutation, useWorkflowRunsSignal,
 } from './hooks.js'
 import { useWorkflowHistoryQuery } from './pagination.js'
@@ -90,8 +90,10 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
   }, { key: item.name, resetKey: item.name, keepLoadingOnReload: true })
   const detail = detailReq.data
   const argsState = useWorkflowArgsState(detail?.inputSchema ?? item.inputSchema)
-  const { conversationsById } = useConversationsById()
-  const currentConversation = ctx.conversationId !== undefined ? conversationsById.get(ctx.conversationId) : undefined
+  const current = useConversationSummaries(drawerTab === 'run' && ctx.conversationId !== undefined ? [ctx.conversationId] : [])
+  const currentState = ctx.conversationId === undefined ? undefined : current.byId.get(ctx.conversationId)
+  const currentConversation = currentState?.summary
+  const awaitingContext = ctx.conversationId !== undefined && !currentConversation && !currentState?.missing
   const runCtl = useWorkflowRunMutation('errors'), deleteCtl = useWorkflowAction(() => COPY.delete, false)
   const itemSchemaRef = useLatestRef(item.inputSchema), seedRef = useLatestRef(initialRunSeed), clearDelErrRef = useLatestRef(deleteCtl.clearError)
 
@@ -117,7 +119,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
     })
   }
   const handleBindNewConversation = () => {
-    if (bindPending) return
+    if (bindPending || awaitingContext) return
     setBindPending(true)
     setBindError(undefined)
     try {
@@ -197,15 +199,16 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
               {draft.mode === 'standalone' && item.metadataError === undefined ? (
                 <Button variant="secondary" size="md" icon="bookmark-plus" disabled={runCtl.pending} onClick={handleSaveAsPreset}>{t(COPY.libSaveAsPreset)}</Button>
               ) : null}
-              {draft.mode === 'conversation' ? (
-                <Button variant="primary" size="md" icon="message-square" data-action="bind-new-conversation" pending={bindPending} onClick={handleBindNewConversation}>{t(COPY.libBindConversationAction)}</Button>
-              ) : (
+              {draft.mode === 'conversation' ? (<>
+                <Button variant="primary" size="md" icon="message-square" data-action="bind-new-conversation" pending={bindPending || awaitingContext && !currentState?.loadError} disabled={awaitingContext} onClick={handleBindNewConversation}>{t(COPY.libBindConversationAction)}</Button>
+                {currentState?.loadError && <RetryableErrorCallout error={currentState.loadError} onRetry={current.reload} />}
+              </>) : (
                 <Button variant="primary" size="md" icon="play" data-action="run" pending={runCtl.pending} onClick={handleRun}>{t(COPY.run)}</Button>
               )}
             </div>
           </TabsContent>
           <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-            <WorkflowRunListSection page={defRunsQuery} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />} onSelectRun={onOpenRun} />
+            <WorkflowRunListSection page={defRunsQuery} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />} onSelectRun={onOpenRun} />
           </TabsContent>
           <TabsContent value="source" className="wf-lib-tab-panel flex-col gap-3">
             <KvGrid items={kvItems} />
@@ -241,7 +244,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const { locale, t } = useT()
   const { items, error, loading, reload } = useWorkflowLibrary()
   const signal = useWorkflowRunsSignal(), presetsQuery = useWorkflowPresets(signal?.rev ?? 0)
-  const { conversationsById } = useConversationsById()
 
   const activeTab = props.params['tab'] === 'runs' ? 'runs' : 'definitions'
   const queryParam = props.params['q'] ?? ''
@@ -544,7 +546,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             ) : undefined}
           />
           <WorkflowRunListSection
-            page={runsQuery} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)}
+            page={runsQuery} listLabel={t(COPY.libTabRuns)}
             emptyState={<EmptyState icon={<HelmxIcon name="workflow" size={20} />} title={t(COPY.libRunsEmptyTitle)} hint={t(COPY.libRunsEmptyHint)} />}
             noMatchState={queryDraft.trim() ? <EmptyState compact title={libRunsNoMatch(queryDraft.trim(), locale)} /> : undefined}
             selectedRunId={selectedRunId} onSelectRun={openRun}

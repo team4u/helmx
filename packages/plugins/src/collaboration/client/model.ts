@@ -1,22 +1,32 @@
-import { useCallback, useSyncExternalStore } from 'react'
 import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
-import { useConversation, usePluginClientHost, usePluginLocale } from '@helmx/plugin-client'
+import { useConversationSummaries, usePluginClientHost, usePluginLocale } from '@helmx/plugin-client'
 import type { DispatchList, ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
 
 export function usePeerSummary(id: number | undefined) {
-  return useConversation(id, { includeLive: false, includeDetail: false }).summary
+  const { byId } = useConversationSummaries(id === undefined ? [] : [id])
+  return id === undefined ? undefined : byId.get(id)?.summary
 }
 
 // Timeline and work details must not retain conversation history or pending questions.
 export function useRootSummary<T>(id: number | undefined, select: (summary: ConversationSummary) => T) {
+  const summary = usePeerSummary(id)
+  return summary && summary.id === id && summary.parentConversationId === undefined ? select(summary) : undefined
+}
+
+// Follow only the requested execution paths. Each summary can expose the next parent to read.
+export function useConversationPaths(paths: readonly { id: number; root: number }[]) {
   const host = usePluginClientHost()
-  const subscribe = useCallback((notify: () => void) => id ? host.subscribeConversationSummary(id, notify) : () => {}, [host, id])
-  const read = () => {
-    const summary = id ? host.getConversationSummary(id) : undefined
-    return summary && summary.id === id && summary.parentConversationId === undefined ? select(summary) : undefined
+  const ids = new Set<number>()
+  for (const { id, root } of paths) {
+    const visited = new Set<number>()
+    for (let next: number | undefined = id; next !== undefined && next !== root && !visited.has(next);) {
+      visited.add(next)
+      ids.add(next)
+      next = host.getConversationSummaryState(next)?.summary?.parentConversationId
+    }
   }
-  return useSyncExternalStore(subscribe, read, read)
+  return { ids, ...useConversationSummaries([...ids]) }
 }
 
 export function decodeActionResult(value: unknown): unknown {

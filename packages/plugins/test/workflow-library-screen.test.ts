@@ -333,7 +333,7 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
     makeWfRun('wf_blocked', 'release', { savedName: 'release', conversationId: 2, status: 'running', createdAt: 50, updatedAt: 90, nodes: [{ id: 'n_ask', kind: 'agent', status: 'running', conversationId: 41, label: '人工审批' }] }),
   ]
   await mountLibrary({
-    conversationId: 2, conversations: [makeConvSummary(2), makeConvSummary(41, { parentConversationId: 2, status: 'blocked', pendingAskCount: 1, title: '审批中节点' })],
+    conversationId: 2, coldSummaries: [makeConvSummary(2), makeConvSummary(41, { parentConversationId: 2, status: 'blocked', pendingAskCount: 1, title: '审批中节点' })],
     onAction: (_p, id, input) =>
       id === 'list' ? LIST_RAW : id === 'get' ? GET_RESULT
       : id === 'runs' ? (() => {
@@ -348,6 +348,8 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
     await actClick(buttonByText(ui.container, 'Runs'))
     await rerender()
     assert.deepEqual([props.params['tab'], [...ui.container.querySelectorAll('.helmx-list-row[data-run-id]')].map((el) => el.getAttribute('data-run-id'))], ['runs', ['wf_blocked', 'wf_running', 'wf_new_done', 'wf_old_fail']])
+    assert.deepEqual(h.port.getConversations(), [])
+    assert.ok(ui.container.querySelector('[data-run-id="wf_blocked"] .helmx-status-light[data-tone="blocked"]'))
     assert.match(ui.container.querySelector('.helmx-list-row[data-run-id="wf_running"]')?.textContent ?? '', /code-review\/workflows\/review\.js/)
 
     const filterBar = ui.container.querySelector('.wf-runs-filter-bar')!

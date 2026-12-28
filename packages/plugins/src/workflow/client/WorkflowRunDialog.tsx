@@ -13,8 +13,8 @@ import { COPY, actionFailedNotice, abortRequestedNotice, libRunsConvBadge, repla
 import { WorkflowTimingClock } from './ElapsedClock.js'
 import { AbortConfirmDialog, RetryableErrorCallout, StatusDot } from './ExecutionPrimitives.js'
 import { WorkflowRunDetail } from './WorkflowRunDetail.js'
-import { launchExistingWorkflowRun, useAsyncRequest, useConversationsById, useLatestRef, useT, useWorkflowRunMutation, useWorkflowRunsSignal } from './hooks.js'
-import { buildExecutionTree, canReplayWorkflowRun, canResumeWorkflowRun, resolveRunDisplayName, resolveRunDisplayStatus, type ExecutionNode } from './models.js'
+import { launchExistingWorkflowRun, useAsyncRequest, useLatestRef, useT, useWorkflowConversationSummaries, useWorkflowRunMutation, useWorkflowRunsSignal } from './hooks.js'
+import { buildExecutionTree, canReplayWorkflowRun, canResumeWorkflowRun, resolveRunDisplayName, resolveRunDisplayStatus, runConversationIds, type ExecutionNode } from './models.js'
 import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowArgsInput, parseWorkflowRunResult } from './parsers.js'
 
 export interface WorkflowRunDialogProps {
@@ -30,7 +30,7 @@ function extractCreatedConvId(raw: unknown): number | undefined {
 
 export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelectRun, onOpenWorkflow, onOpenPreset, onSaveAsPreset, onEditRerun, onMutated }: WorkflowRunDialogProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT(), ctxRef = useLatestRef(ctx)
-  const signal = useWorkflowRunsSignal(), { conversations, conversationsById } = useConversationsById()
+  const signal = useWorkflowRunsSignal()
 
   const runReq = useAsyncRequest<WorkflowRunSummary>(async () => {
     const parsed = parseWorkflowRunResult(await ctx.callAction('inspect', { runId }))
@@ -87,16 +87,17 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
 
   const actionCtl = useWorkflowRunMutation('callbacks')
   const ownerConvId = displayRun?.conversationId ?? displayRun?.carrierConversationId
+  const conversationsById = useWorkflowConversationSummaries(displayRun ? runConversationIds(displayRun) : [])
 
   const { childrenByNodeId, descendantNodes } = useMemo(() => {
     const map = new Map<string, ReadonlyArray<ExecutionNode>>(), descendants: ExecutionNode[] = []
     if (!displayRun || ownerConvId === undefined) return { childrenByNodeId: map, descendantNodes: descendants }
-    for (const root of buildExecutionTree({ rootConversationId: ownerConvId, conversations, runs: [displayRun] })) {
+    for (const root of buildExecutionTree({ rootConversationId: ownerConvId, conversations: [...conversationsById.values()], runs: [displayRun] })) {
       if (root.run?.id !== displayRun.id) continue
       for (const child of root.children) { descendants.push(child); if (child.runNode?.id !== undefined) map.set(child.runNode.id, child.children) }
     }
     return { childrenByNodeId: map, descendantNodes: descendants }
-  }, [displayRun, ownerConvId, conversations])
+  }, [displayRun, ownerConvId, conversationsById])
 
   const inspectedNodeById = useMemo(() => (hasFullInspect ? new Map<string, WorkflowNodeState>((inspectedRun?.nodes ?? []).map((n) => [n.id, n])) : undefined), [hasFullInspect, inspectedRun])
 

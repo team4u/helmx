@@ -4,10 +4,10 @@
  * - `useWorkflowRunsDoc`, `useWorkflowRunsSignal`, `useInspectedRun`, `useWorkflowLibrary`, `useWorkflowPresets`;
  * - `useWorkflowArgsState`, `useWorkflowTargetOptions`, `usePersistedIdList`, `useResumeFailedRuns`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react'
 import { resolveLocalizedText, useIsomorphicLayoutEffect, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
-  useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
+  isPosInt, useConversationSummaries, useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc,
   schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
@@ -83,10 +83,20 @@ export function resolveLaunchPayload(
   }
 }
 
-export function useConversationsById() {
-  const conversations = useConversations()
-  const conversationsById = useMemo(() => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])), [conversations])
-  return { conversations, conversationsById }
+export function useWorkflowConversationSummaries(ids: readonly number[]) {
+  const { byId } = useConversationSummaries(ids.filter(isPosInt))
+  return useMemo(() => new Map([...byId].flatMap(([id, state]) => state.summary ? [[id, state.summary] as const] : [])), [byId])
+}
+
+const noConversationSubscription = () => () => {}
+const emptyConversations: ConversationSummary[] = []
+const getEmptyConversations = () => emptyConversations
+
+/** A native tool call without a recorded child ID can only be matched by discovering its children. */
+export function useConversationsForDiscovery(enabled: boolean) {
+  const host = usePluginClientHost()
+  const read = enabled ? host.getConversations : getEmptyConversations
+  return useSyncExternalStore(enabled ? host.subscribeConversations : noConversationSubscription, read, read)
 }
 
 function sanitizePersistedIds(ids: readonly string[], max: number): string[] {

@@ -3,7 +3,7 @@ import { usePluginContext } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowRunStatus } from '../../contracts-types.js'
 import { type ExecutionNode, type WorkflowTaskNode } from '../execution-status.js'
-import { useLatestRef, useT, useWorkflowRunsSignal } from './hooks.js'
+import { useConversationsForDiscovery, useLatestRef, useT, useWorkflowRunsSignal } from './hooks.js'
 import { COPY } from './copy.js'
 import { asPlainRecord, parseWorkflowRunList } from './parsers.js'
 
@@ -139,8 +139,10 @@ function taskConversationKey(root: number | undefined, conversations: readonly C
   return JSON.stringify(items.map(item => [item.id, item.parentConversationId, item.parentToolCallId, item.status, item.pendingAskCount > 0]))
 }
 
-export function useWorkflowTaskQuery(conversationId: number | undefined, focusRunId: string | undefined, conversations: readonly ConversationSummary[]) {
+export function useWorkflowTaskQuery(conversationId: number | undefined, focusRunId: string | undefined) {
   const ctx = usePluginContext(), { t } = useT(), signal = useWorkflowRunsSignal()
+  // Newly attached descendants can change task membership before appearing on a loaded page.
+  const conversations = useConversationsForDiscovery(conversationId !== undefined)
   const conversationKey = useMemo(() => taskConversationKey(conversationId, conversations), [conversationId, conversations])
   return useWorkflowPages({
     key: String(conversationId), enabled: conversationId !== undefined,
