@@ -1,5 +1,6 @@
 import { matchesConversationScope, type ConversationScopeTarget } from './conversation.js'
 import { DEFAULT_HELMX_LOCALE, parseLocalizedText, resolveLocalizedText, type HelmxLocale } from './locale.js'
+import { parseCanonicalId } from './navigation-target.js'
 import { parsePluginUiContribution, type PluginUiContribution, type WorkbenchPanelBadgeSpec, type WorkbenchPanelSpec } from './ui.js'
 import { isJsonObject } from './utils.js'
 
@@ -60,7 +61,7 @@ export function collectBackgroundBadgePanels(contributions: readonly PluginUiCon
 
 function* conversationBadges(panels: readonly BackgroundBadgePanel[]) {
   for (const { pluginId, spec: { badge, scope } } of panels) {
-    if (badge?.byConversationField) yield { pluginId, badge, scope }
+    if (badge?.byConversationField) yield { pluginId, badge, scope, byConversationField: badge.byConversationField }
   }
 }
 
@@ -76,6 +77,24 @@ export function collectBackgroundBadgeDocs(
     refs.set(key, { pluginId, doc: badge.doc })
   }
   return [...refs.values()]
+}
+
+/** Discover active badge candidates without a conversation catalog. Full scope matching still requires the summaries. */
+export function collectBackgroundBadgeConversationIds(
+  panels: readonly BackgroundBadgePanel[], pluginDocs: Readonly<Record<string, unknown>>,
+): ReadonlySet<number> {
+  const ids = new Set<number>()
+  for (const { pluginId, badge, scope, byConversationField } of conversationBadges(panels)) {
+    const docValue = pluginDocs[`${pluginId}/${badge.doc}`]
+    if (!isJsonObject(docValue)) continue
+    const entries = docValue[byConversationField]
+    // A top-level accent fallback can discover cold conversations only when IDs are explicit.
+    const candidates = scope?.conversationIds ?? (isJsonObject(entries) ? Object.keys(entries).map(parseCanonicalId) : [])
+    for (const id of candidates) {
+      if (id !== undefined && Number.isSafeInteger(id) && id > 0 && resolveWorkbenchPanelBadge(badge, docValue, id).tone === 'accent') ids.add(id)
+    }
+  }
+  return ids
 }
 
 /** Readers follow panel order. Each reads one enabled panel's activity from an explicit public doc snapshot. */

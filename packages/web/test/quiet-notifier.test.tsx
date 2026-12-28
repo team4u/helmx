@@ -9,9 +9,9 @@ import * as React from 'react'
 import type { ConversationSummary, HelmxLocale, PluginUiContribution, ScreenSpec, WorkbenchPanelSpec } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { ensureHappyDom, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { applySnapshot } from '../src/lib/live-state.js'
+import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 import { browserNotificationClient, registerBrowserNotificationServiceWorker } from '../src/lib/browser-notification.js'
@@ -409,6 +409,43 @@ test('声明式屏条目后台通知：首载基线、blocked/failed/done 按 lo
     await h.rerender(tState('blocked', true)); await waitForCondition(() => notifications.length === 1); assert.equal(notifications[0]!.title, '终端 等待你的处理')
     await h.rerender(tState('done')); await h.rerender({ locale: 'zh-CN', conversations: [], uiContributions: [PANEL_CONTRIB] })
     await sleep(20); assert.equal(notifications.length, 1)
+  })
+})
+
+test('a cold tree can start and finish a notification cycle through workbench doc events', async () => {
+  await withQuietEnv({}, async ({ notifications, mount }) => {
+    const bootId = 'quiet-badge-sparse'
+    const pluginId = PANEL_CONTRIB.pluginId
+    const cold = conv(7, 'idle', { title: 'Background job' })
+    await withFetchJson([{
+      match: '/api/conversations', respond: (call: RecordedFetchCall) => {
+        assert.equal(new URLSearchParams(call.search).get('conversationIds'), '[7]')
+        return { conversations: [cold], watermark: { bootId, seq: 2 } }
+      },
+    }], async stub => {
+      const { store: getStore } = await mount({ conversations: [] })
+      const store = getStore()
+      await React.act(async () => {
+        store.sseCursor = { bootId, seq: 1 }
+        store.updateLive(live => applySnapshot(live, { bootId, seq: 1, conversationCoverage: 'sparse',
+          conversations: [], pendingAsks: [], plugins: [makePlugin({ id: pluginId })],
+          ui: [{ ...PANEL_CONTRIB, spec: { id: 'tasks', label: 'Workflows', scope: { conversationIds: [7] },
+            badge: { doc: 'run-badges', byConversationField: 'byConversation' } } satisfies WorkbenchPanelSpec }],
+          pluginDocs: [{ pluginId, name: 'run-badges', value: IDLE_BADGE }],
+        }))
+      })
+      const publish = (value: unknown) => React.act(async () => store.updateLive(live => applyEventFrame(live, {
+        seq: live.seq + 1, event: { type: 'plugin.doc.updated', doc: { pluginId, name: 'run-badges', value } },
+      })))
+      await publish(accentBadge(7)[BADGE_KEY])
+      await waitForCondition(() => store.requestActions.conversationSummaries.getConversationSummaryState(7)?.summary !== undefined)
+      assert.equal(notifications.length, 0)
+      await publish(IDLE_BADGE)
+      await waitForCondition(() => notifications.length === 1)
+      assert.deepEqual(notifications.map(n => [n.title, n.options.body, n.options.tag]), [[COMPLETED, '#7 Background job', 'helmx-conv-7']])
+      assert.equal(stub.calls.length, 1)
+      assert.equal(store.getConversations().length, 0)
+    })
   })
 })
 

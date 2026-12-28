@@ -15,7 +15,7 @@ import {
 } from './activity-model.js'
 import { collectEnabledPluginIds } from './conversation-status-model.js'
 import { collectViewedScreenTargets, resolveScreenActivityItems } from './screen-status-model.js'
-import { useActivityTrees, useActivityDocs, useActivityBackground, useReadingTargets, useViewedConversations } from './use-attention-indicator.js'
+import { useActivityTrees, useActivityDocs, useReadingTargets, useViewedConversations } from './use-attention-indicator.js'
 
 /** 全局活动聚合（纯函数 `buildGlobalActivitySummary` 的订阅外壳），供顶栏/底栏状态灯与命令面板 `activity` Scope 共用。 */
 export function useGlobalActivity(): GlobalActivitySummary {
@@ -29,8 +29,7 @@ export function useGlobalActivity(): GlobalActivitySummary {
   const viewedScreenTargets = useMemo(() => collectViewedScreenTargets(targets), [targets])
   const activityDocRefs = useMemo(() => collectGlobalActivityDocRefs(groupedUi.screens, plugins), [groupedUi.screens, plugins])
   const pluginDocs = useActivityDocs(activityDocRefs)
-  const { background } = useActivityBackground()
-  const { trees: attentionTrees, conversations } = useActivityTrees(background)
+  const { trees: attentionTrees, conversations, background } = useActivityTrees()
   const screenItems = useMemo(() => {
     const enabled = collectEnabledPluginIds(plugins)
     const screens = groupedUi.screens.filter(screen => enabled.has(screen.pluginId))
