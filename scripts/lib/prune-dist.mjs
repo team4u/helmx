@@ -51,6 +51,9 @@ function isExistingDir(dirPath) {
   }
 }
 
+export const isFlatPluginClientFile = (name) => name.endsWith('.tsx') || name.endsWith('.css');
+export const hasFlatPluginClient = (srcDir) => isExistingFile(path.join(srcDir, 'client.tsx'));
+
 function isPluginClientAssetPath(posixRel, preserveClients) {
   if (!preserveClients) return false;
   const parts = posixRel.split('/');
@@ -74,15 +77,15 @@ export function resolveTsBuildInfoFile(pkgRoot) {
 /** Decide whether a dist-relative path still matches a source file present in src. */
 function hasMatchingSource(srcDir, posixRel, preserveClients) {
   const parts = posixRel.split('/');
-  // packages/plugins: dist/<pluginName>/client/** mirrors src/<pluginName>/client/** exactly.
-  if (preserveClients && parts.length >= 3 && parts[1] === 'client') {
-    return isExistingFile(path.join(srcDir, ...parts));
-  }
-  // packages/plugins: dist/<pluginName>/dist-client/** holds precompiled client bundles managed
-  // by copy-plugin-clients.mjs; keep while src/<pluginName>/client exists so incremental builds
-  // reuse unchanged bundles (pruned when plugin client is deleted, wiped on --force/HELMX_CLEAN_DIST=1).
-  if (preserveClients && parts.length >= 3 && parts[1] === 'dist-client') {
-    return isExistingDir(path.join(srcDir, parts[0], 'client'));
+  // The client copy step stages flat entries and directory-based clients in the same dist layout.
+  if (isPluginClientAssetPath(posixRel, preserveClients)) {
+    const pluginSource = path.join(srcDir, parts[0]);
+    const hasClientDir = isExistingDir(path.join(pluginSource, 'client'));
+    const hasFlatClient = !hasClientDir && hasFlatPluginClient(pluginSource);
+    if (parts[1] === 'dist-client') return hasClientDir || hasFlatClient;
+    if (hasClientDir) return isExistingFile(path.join(srcDir, ...parts));
+    return hasFlatClient && parts.length === 3 && isFlatPluginClientFile(parts[2]) &&
+      isExistingFile(path.join(pluginSource, parts[2]));
   }
   for (const spec of TS_OUTPUT_SPECS) {
     if (!posixRel.endsWith(spec.ext)) continue;

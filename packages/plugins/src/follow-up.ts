@@ -1,0 +1,181 @@
+import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
+import { resolvePluginClientAssets } from './asset-paths.js'
+import { getConversationOrUndefined, ignoreConversationNotFound, isTopLevelHumanConversation } from './shared-helpers.js'
+import {
+  FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_CONFIG_SCHEMA, FOLLOW_UP_INPUT_SCHEMA, FOLLOW_UP_OUTPUT_SCHEMA, FOLLOW_UP_PLUGIN_ID,
+  type FollowUpConfig, type FollowUpInput, type FollowUpResult,
+} from './follow-up/contracts.js'
+import { buildFollowUpTranscript, FOLLOW_UP_SYSTEM_PROMPT, parseFollowUpSuggestions } from './follow-up/generator.js'
+
+export { FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_PLUGIN_ID, type FollowUpConfig, type FollowUpInput, type FollowUpResult } from './follow-up/contracts.js'
+
+const CLIENT = { module: 'client.tsx', export: 'FollowUpSuggestions' }
+const MAX_IN_FLIGHT = 8
+const CACHE_SIZE = 128
+const CACHE_TTL_MS = 5 * 60_000
+const EMPTY: FollowUpResult = { suggestions: [] }
+const INVALIDATED = Symbol('follow-up invalidated')
+
+interface Attempt {
+  conversationId: number
+  model: string
+  controller: AbortController
+  result: Promise<Outcome>
+  done: Promise<void>
+  waiters: number
+  settled: boolean
+}
+type Outcome = FollowUpResult | HelmxError | undefined
+
+function matchesAnswer(snapshot: ConversationSummary | undefined, input: FollowUpInput): snapshot is ConversationSummary {
+  return snapshot?.id === input.conversationId && isTopLevelHumanConversation(snapshot) && !snapshot.quiet &&
+    (snapshot.status === 'done' || snapshot.status === 'idle') && snapshot.pendingAskCount === 0 &&
+    snapshot.completionSeq === input.completionSeq && (snapshot.lastEntryId ?? 0) >= input.entryId &&
+    snapshot.contextUsage?.compacting !== true
+}
+
+async function untilAbort<T>(work: Promise<T>, signal: AbortSignal, reason: () => unknown): Promise<T> {
+  let onAbort!: () => void
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(reason())
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try { return await Promise.race([aborted, work]) }
+  finally { signal.removeEventListener('abort', onAbort) }
+}
+
+function unwrap(outcome: Outcome): FollowUpResult {
+  if (outcome instanceof HelmxError) throw outcome
+  return outcome ?? EMPTY
+}
+
+export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefinition {
+  return {
+    id: FOLLOW_UP_PLUGIN_ID,
+    name: { en: 'Follow-up Suggestions', 'zh-CN': '追问建议' },
+    description: {
+      en: 'Suggests questions about the latest answer using a dedicated text model.',
+      'zh-CN': '使用单独配置的文本模型，为最新回答生成追问建议。',
+    },
+    icon: 'message-circle',
+    version: '0.1.0',
+    ...resolvePluginClientAssets(FOLLOW_UP_PLUGIN_ID, 'follow-up', 'follow_up_client_missing', 'flat'),
+    definePlugin(ctx) {
+      ctx.configSchema(FOLLOW_UP_CONFIG_SCHEMA)
+      ctx.ui.slot({
+        id: 'follow-up-suggestions', target: 'builtin:conversation/answer-footer', client: CLIENT,
+        scope: { ownedBy: 'human', topLevelOnly: true },
+      })
+
+      const attempts = new Map<string, Attempt>()
+      const cache = new Map<number, { key: string; model: string; result: FollowUpResult | HelmxError; expiresAt: number }>()
+      let stopping = false
+      const configuredModel = () => {
+        const config = ctx.getConfig() as FollowUpConfig
+        return config.enabled === true ? config.model?.trim() || undefined : undefined
+      }
+      const remember = (id: number, key: string, model: string, result: FollowUpResult | HelmxError) => {
+        cache.delete(id)
+        cache.set(id, { key, model, result, expiresAt: Date.now() + CACHE_TTL_MS })
+        if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
+      }
+
+      ctx.host.onEvent('conversation.deleted', ({ conversationId }) => {
+        cache.delete(conversationId)
+        for (const attempt of attempts.values()) {
+          if (attempt.conversationId === conversationId) attempt.controller.abort(INVALIDATED)
+        }
+      })
+      ctx.host.onEvent('plugin.changed', ({ plugin }) => {
+        if (plugin.id !== FOLLOW_UP_PLUGIN_ID) return
+        const model = configuredModel()
+        for (const [id, item] of cache) if (item.model !== model) cache.delete(id)
+        for (const attempt of attempts.values()) if (attempt.model !== model) attempt.controller.abort(INVALIDATED)
+      })
+      ctx.service({
+        id: 'follow-up-generator',
+        liveTasks: () => Array.from(attempts.values(), attempt => `follow-up:${attempt.conversationId}`),
+        start: () => { stopping = false },
+        async stop() {
+          stopping = true
+          cache.clear()
+          for (const attempt of attempts.values()) attempt.controller.abort(INVALIDATED)
+          await Promise.all(Array.from(attempts.values(), attempt => attempt.done))
+        },
+      })
+
+      ctx.action<FollowUpInput, FollowUpResult>({
+        id: FOLLOW_UP_ACTION_GENERATE,
+        description: 'Suggest up to two questions about the latest visible answer in a human conversation.',
+        visibility: 'ui', exposeToPrompt: false, idempotent: true, readOnly: true,
+        inputSchema: FOLLOW_UP_INPUT_SCHEMA, outputSchema: FOLLOW_UP_OUTPUT_SCHEMA,
+        async handler(input, { conversationId, signal: caller }) {
+          const { conversationId: id } = input
+          if (conversationId !== undefined && conversationId !== id) {
+            throw new HelmxError('validation_error', 'The action conversation does not match conversationId.', 400)
+          }
+          const cancelled = () => new HelmxError('aborted', 'Follow-up request cancelled.', 499)
+          if (caller?.aborted) throw cancelled()
+          const model = configuredModel()
+          if (stopping || model === undefined) return EMPTY
+          const snapshot = getConversationOrUndefined(ctx.host, id)
+          if (!matchesAnswer(snapshot, input) || ctx.host.isConversationBusy(id)) return EMPTY
+          const stampMatches = (live: ConversationSummary | undefined) => matchesAnswer(live, input) &&
+            live.stateChangeSeq === snapshot.stateChangeSeq && live.lastEntryId === snapshot.lastEntryId
+          const stillCurrent = () => !stopping && configuredModel() === model &&
+            stampMatches(getConversationOrUndefined(ctx.host, id)) && !ctx.host.isConversationBusy(id)
+          const key = JSON.stringify([id, model, input.entryId, input.completionSeq, snapshot.stateChangeSeq, snapshot.lastEntryId])
+          const cached = cache.get(id)
+          if (cached?.model === model && cached.key === key && cached.expiresAt > Date.now()) return unwrap(cached.result)
+
+          let attempt = attempts.get(key)
+          if (!attempt) {
+            if (attempts.size >= MAX_IN_FLIGHT) throw new HelmxError('follow_up_busy', 'Follow-up generation is at capacity.', 429)
+            const controller = new AbortController()
+            const signal = controller.signal
+            const timeout = setTimeout(() => controller.abort(new HelmxError('follow_up_timeout', 'Follow-up generation timed out.', 504)), timeoutMs)
+            timeout.unref?.()
+            const work = Promise.resolve().then(async (): Promise<Outcome> => {
+              signal.throwIfAborted()
+              const detail = await ignoreConversationNotFound(() => ctx.host.getConversationDetail(id, { view: 'dialogue', turns: 3 }))
+              if (signal.aborted || !detail || !stampMatches(detail) || !stillCurrent()) return undefined
+              const redact = (text: string) => ctx.host.redact(text)
+              const text = buildFollowUpTranscript(detail, input.entryId, redact)
+              if (!text) return undefined
+              const raw = await ctx.host.completeText({ model, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, maxTokens: 256, signal })
+              if (signal.aborted || !stillCurrent()) return undefined
+              return { suggestions: parseFollowUpSuggestions(raw, redact) }
+            })
+            const result = untilAbort(work, signal, () => signal.reason).catch((error: unknown): Outcome => {
+              if (error === INVALIDATED) return undefined
+              if (signal.aborted && signal.reason instanceof HelmxError) return signal.reason
+              return new HelmxError('follow_up_generation_failed', 'The configured model could not generate follow-up suggestions.', 502,
+                error instanceof HelmxError ? { cause: error.code } : undefined)
+            }).then((outcome) => {
+              clearTimeout(timeout)
+              current.settled = true
+              if (outcome === undefined || !stillCurrent()) return undefined
+              remember(id, key, model, outcome)
+              return outcome
+            })
+            // Retain the live task until the provider actually releases it, even after the HTTP deadline.
+            const done = Promise.allSettled([work, result]).then(() => { attempts.delete(key) })
+            const current: Attempt = { conversationId: id, model, controller, waiters: 0, settled: false, result, done }
+            attempts.set(key, current)
+            attempt = current
+          }
+
+          attempt.waiters++
+          try {
+            const result = caller ? await untilAbort(attempt.result, caller, cancelled) : await attempt.result
+            return stillCurrent() ? unwrap(result) : EMPTY
+          } finally {
+            attempt.waiters--
+            if (attempt.waiters === 0 && !attempt.settled) attempt.controller.abort(INVALIDATED)
+          }
+        },
+      })
+    },
+  }
+}

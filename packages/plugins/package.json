@@ -106,6 +106,10 @@
       "types": "./dist/title/contracts.d.ts",
       "import": "./dist/title/contracts.js"
     },
+    "./follow-up": {
+      "types": "./dist/follow-up.d.ts",
+      "import": "./dist/follow-up.js"
+    },
     "./plan": {
       "types": "./dist/plan.d.ts",
       "import": "./dist/plan.js"

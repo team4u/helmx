@@ -64,6 +64,7 @@ export {
   type TitleGenerateResult,
   type TitlePluginOptions,
 } from './title.js';
+export * from './follow-up.js';
 export {
   createPlanPlugin,
   PLAN_PLUGIN_ID,

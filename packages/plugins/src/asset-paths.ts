@@ -91,18 +91,16 @@ export function resolvePluginClientAssets(
   pluginId: string,
   pluginDir: string,
   missingErrorCode: string,
+  sourceLayout: 'directory' | 'flat' = 'directory',
 ): PluginClientAssets {
   const here = dirname(fileURLToPath(import.meta.url))
   const localDistClient = join(here, pluginDir, PREBUILT_CLIENT_DIR_NAME)
   const prebuiltClientDir = entryExistsOnDisk(localDistClient) ? localDistClient : undefined
 
   const localClient = join(here, pluginDir, 'client')
-  const srcFallback = join(dirname(here), 'src', pluginDir, 'client')
-  const clientRoot = existsSync(localClient)
-    ? localClient
-    : existsSync(srcFallback)
-      ? srcFallback
-      : undefined
+  const sourceDir = join(dirname(here), 'src', pluginDir)
+  const srcFallback = sourceLayout === 'flat' ? sourceDir : join(sourceDir, 'client')
+  const clientRoot = existsSync(localClient) ? localClient : existsSync(srcFallback) ? srcFallback : undefined
 
   if (clientRoot === undefined && prebuiltClientDir === undefined) {
     throw new HelmxError(
