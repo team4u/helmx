@@ -7,7 +7,7 @@ import { errorText } from '../lib/error-text.js'
 import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { isConversationArchivable, isConversationBulkDeletable, resolveShiftRangeIds } from '../shell/sidebar-model.js'
-import { archiveBatchNotice, archiveUndo, patchConversationsArchivedDetailed } from '../shell/archive-ops.js'
+import { archiveBatchNotice, archiveUndo, archiveUndoContext, patchConversationsArchivedDetailed } from '../shell/archive-ops.js'
 import { useBatchConversationDelete } from '../shell/use-batch-conversation-delete.js'
 import { useConversationScopeCheck } from './use-conversation-grouping.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned, unreadResultTarget } from './overview-actions-model.js'
@@ -106,11 +106,11 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
       if (!await checkSelection()) return
       const error = checkScope?.(archivable.map(root => root.id))
       if (error) { pushNotice({ type: 'notification', level: 'error', title: error }); return }
-      const undoHistory = store?.archiveUndoHistory
-      for (const root of archivable) undoHistory?.track(root)
+      const undoContext = archiveUndoContext(store)
+      for (const root of archivable) undoContext.undoHistory?.track(root)
       const targetArchived = !archived
       const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived, { useExpectedStateSeq: true })
-      const undo = succeeded.length ? archiveUndo(succeeded, { targetArchived, undoHistory, getConversation: store?.getConversationSummary, pushNotice, t }) : undefined
+      const undo = succeeded.length ? archiveUndo(succeeded, { targetArchived, ...undoContext, pushNotice, t }) : undefined
       pushNotice(archiveBatchNotice(targetArchived, outcome, t, undo))
       batch.exitBatchMode()
     } finally { setArchiving(false) }

@@ -88,6 +88,44 @@ test('归档读取分组目录和组内游标，跨页全选、整组取消与�
   }))
 })
 
+test('归档总览批量恢复后按 ID 撤销冷会话', async () => {
+  const [root] = archived(1)
+  assert.ok(root)
+  let current = root
+  const watermark = { bootId: 'undo', seq: 1 }
+  const store = overviewStore({ conversations: [], kernelBootId: watermark.bootId, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  store.sseCursor = watermark
+  store.observeConversationSnapshot({ ...watermark, conversationCoverage: 'sparse' }, [])
+  let summaryReads = 0
+  await withFetchJson({
+    'POST /api/conversations/query': (call: RecordedFetchCall) => ({ ...archiveQueryFixture(store, query(call), [current]), ...watermark }),
+    'PATCH /api/conversations/1': (call: RecordedFetchCall) => {
+      const patch = call.json as { tags: string[]; expectedStateSeq: number }
+      assert.equal(patch.expectedStateSeq, current.stateChangeSeq)
+      current = { ...current, tags: patch.tags, stateChangeSeq: current.stateChangeSeq + 1 }
+      return current
+    },
+    'GET /api/conversations': (call: RecordedFetchCall) => {
+      const params = new URLSearchParams(call.search)
+      assert.equal(params.get('withWatermark'), 'true')
+      assert.deepEqual(JSON.parse(params.get('conversationIds')!), [1])
+      summaryReads++
+      return { conversations: [current], watermark }
+    },
+  }, () => withQueryOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    await actClick(buttonByText(container, 'Restore (1)'))
+    assert.deepEqual(current.tags, ['keep'])
+    const undo = store.getNotices().find(notice => notice.action)?.action
+    assert.ok(undo)
+    await act(async () => undo.onAction())
+    assert.equal(summaryReads, 1)
+    assert.ok(current.tags.includes(ARCHIVED_TAG))
+    assert.deepEqual(store.getConversations(), [])
+  }))
+})
+
 test('切换普通总览筛选时，旧选择在新卡片页返回前不能提交删除', async () => {
   const roots = [conv({ id: 1, profileId: 'assistant' }), conv({ id: 2, profileId: 'coder' })]
   const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { profile: 'assistant' } } })
