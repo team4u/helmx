@@ -186,7 +186,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
     await waitFor(() => hasLiveWork(wConv.id), { timeoutMs: 10_000 })
     const q = await env.kernel.conversations.submitInput(wConv.id, 'queued', { whenBusy: 'followUp' })
     assert.equal(q.status, 'accepted')
-    const ok = await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: Number(q.submissionId) })
+    const ok = await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: q.submissionId, requireDirectHuman: true })
     assert.deepEqual([ok.status, ok.body], [200, { status: 'withdrawn', input: { text: 'queued' } }])
     for (const [path, body, status] of [
       [`/api/conversations/${wConv.id}/withdraw`, { submissionId: 0 }, 400],

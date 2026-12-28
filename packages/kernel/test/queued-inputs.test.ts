@@ -13,6 +13,7 @@ import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError, type ConversationLive, type TurnSettledPayload } from '@helmx/protocol'
 import { MAX_INPUT_BYTES, MAX_INPUT_ENTRY_BYTES, MAX_QUEUED_INPUT_BYTES, MAX_QUEUED_INPUTS, submitDurableInput } from '../src/runtime/conversation-service/input-rewind.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
+import { boundLiveView } from '../src/runtime/events/live-view.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { collectSettled, findLive, holdNextTurn, registerHoldTool, openRawTracker, trackerOf, harnessOf } from './helpers/conv-fixture.js'
@@ -72,6 +73,16 @@ describe('deriveConversationLive queuedInputs', () => {
       }])
     }
   })
+
+  it('retains channel identity when the full queue metadata exceeds the wire budget', () => {
+    const identifier = '\u0001'.repeat(256)
+    const channel = { pluginId: 'ext:channel', externalMessageId: identifier, externalThreadId: identifier, senderName: identifier }
+    const input = { id: 'queued-1', submissionId: 1, createdAt: 1, origin: 'human', mode: 'followUp', text: identifier.repeat(8), channel } as const
+    const preview = boundLiveView({ conversationId: 1, updatedAt: 1, text: '', tools: [], queuedInputs: [input] }, (s) => s).queuedInputs![0]!
+    assert.equal(preview.truncated, true)
+    assert.deepEqual(preview.channel, { pluginId: channel.pluginId })
+    assert.ok(Buffer.byteLength(JSON.stringify(preview)) <= 8 * 1024)
+  })
 })
 
 describe('ConversationTracker & KernelRuntime queuedInputs', () => {
@@ -129,6 +140,54 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await k.conversations.waitForIdle(conv.id)
     await waitFor(() => (findLive(k, conv.id)?.queuedInputs?.length ?? 0) === 0, 5_000)
     assert.equal(await k.conversations.readQueuedInput(conv.id, admission.submissionId), undefined)
+  })
+
+  it('checks the actual input source for queued and placed submits, while retaining explicit delivery controls', async (t) => {
+    const { k, conv: { id }, turn, admission } = await heldConversation(t, 'helmx-queued-source-', 'queue source')
+    const service = k.conversations
+    const guarded = (submissionId: number) => ({ submissionId, requireDirectHuman: true })
+    const running = await admission
+    assert.equal(running.status, 'accepted')
+    const placed = await service.promoteQueuedInput(id, guarded(running.submissionId))
+    assert.equal(placed.status, 'already_placed')
+    assert.deepEqual(await service.withdrawQueuedInput(id, guarded(running.submissionId)), {
+      ...placed, input: { text: 'first turn question' },
+    })
+
+    const sendQueued = async (text: string, origin: 'human' | 'agent' | 'trigger') => {
+      const result = await service.submitInput(id, text, { origin, whenBusy: 'followUp' })
+      assert.equal(result.status, 'accepted')
+      return result.submissionId
+    }
+    const human = await sendQueued('direct draft', 'human')
+    const agent = await sendQueued('agent work to cancel', 'agent')
+    const trigger = await sendQueued('trigger to deliver', 'trigger')
+    const sdk = (await harnessOf(k).conversation(id as never, BACKGROUND_CONTEXT))!
+    const unstamped = await sdk.submit({ type: 'input', content: 'unstamped SDK input', whenBusy: 'followUp' }, BACKGROUND_CONTEXT)
+    const rejectSources = async (submissionId: number) => {
+      await assertRejectsCode(() => service.promoteQueuedInput(id, guarded(submissionId)), 'submission_source_mismatch', 409)
+      await assertRejectsCode(() => service.withdrawQueuedInput(id, guarded(submissionId)), 'submission_source_mismatch', 409)
+    }
+    for (const sub of [agent, trigger, unstamped.id]) await rejectSources(sub)
+    assert.equal((await unstamped.status(BACKGROUND_CONTEXT)).status, 'queued')
+    assert.equal(await unstamped.abort(BACKGROUND_CONTEXT), 'aborted')
+    for (const sub of [human, agent, trigger]) assert.equal((await service.readQueuedInput(id, sub))?.mode, 'followUp')
+    assert.deepEqual(await service.promoteQueuedInput(id, guarded(human)), { status: 'promoted' })
+    assert.deepEqual(await service.promoteQueuedInput(id, guarded(human)), { status: 'already_steer' })
+    assert.deepEqual(await service.withdrawQueuedInput(id, guarded(human)), { status: 'withdrawn', input: { text: 'direct draft' } })
+    const cancellation = await k.plugins.invokeAction('core:conversations', 'withdraw', { conversationId: id, submissionId: agent }, { conversationId: 1 }, { surface: 'run_action' })
+    assert.deepEqual(cancellation, { status: 'withdrawn', input: { text: 'agent work to cancel' } })
+
+    k.__faux.appendResponses([fauxAssistantMessage('trigger reply')])
+    turn.resolve('first reply')
+    await service.waitForInput(id, trigger)
+    await service.waitForIdle(id)
+    const late = await service.promoteQueuedInput(id, { submissionId: trigger })
+    assert.equal(late.status, 'settled')
+    assert.ok(late.entryId !== undefined)
+    const original = await service.getConversationEntry(id, late.entryId)
+    await rejectSources(trigger)
+    assert.deepEqual(await service.getConversationEntry(id, late.entryId), original)
   })
 
   it('counts raw SDK inputs and admits only one concurrent input into the last queue slot', async (t) => {

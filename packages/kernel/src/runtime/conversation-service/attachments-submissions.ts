@@ -9,6 +9,7 @@ import { FileNotFoundError } from '@helmx/env-io'
 import {
   HelmxError,
   MODEL_THINKING_LEVELS,
+  isDirectHumanInput,
   isPlainObject,
   redactJsonValue,
   type ArtifactMetadata,
@@ -17,6 +18,7 @@ import {
   type ConversationPromoteQueuedResponse,
   type ConversationQueuedInput,
   type ConversationSubmissionInfo,
+  type ConversationWithdrawRequest,
   type ConversationWithdrawResponse,
   type GuardedMutationExpectation,
   type HelmxHostCoreApi,
@@ -313,14 +315,14 @@ function withdrawnDraft(ctx: ConversationCtx, data: unknown): Pick<ConversationW
 }
 
 type QueuedMutation<R> = (
-  ctx: ConversationCtx, id: number, opts: { submissionId: number },
+  ctx: ConversationCtx, id: number, opts: ConversationWithdrawRequest,
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ) => Promise<R>
 
 function queuedMutation(action: 'withdrawal'): QueuedMutation<ConversationWithdrawResponse>
 function queuedMutation(action: 'promotion'): QueuedMutation<ConversationPromoteQueuedResponse>
 function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<ConversationWithdrawResponse | ConversationPromoteQueuedResponse> {
-  return async (ctx, id, { submissionId }, guard, assertBeforeCommit) => {
+  return async (ctx, id, { submissionId, requireDirectHuman }, guard, assertBeforeCommit) => {
     if (ctx.isClosed()) throw new HelmxError('runtime_closed', `kernel is closing; rejecting ${action}`, 503)
     assertQueuedSubmissionId(id, submissionId)
     if (guard !== undefined) ctx.assertMutationGuard(id, guard)
@@ -333,6 +335,11 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
     if (!current || !isSdkInputSubmissionFor(current, id, submissionId)) throw missing()
     const check = () => ctx.checkGuards(id, guard, assertBeforeCommit)
     check()
+    const checkSource = (entry: { kind?: unknown; data?: unknown } | undefined) => {
+      if (requireDirectHuman === true && (entry?.kind !== 'helmx.input' || !isDirectHumanInput(entry.data))) {
+        throw new HelmxError('submission_source_mismatch', `Submission ${submissionId} is not a direct human input`, 409, { conversationId: id, submissionId })
+      }
+    }
 
     // Ownership and placement can change between the public lookup and the serialized SDK commit.
     const subId = asSubmissionId(submissionId)
@@ -345,9 +352,11 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
       }
       if (record.status !== 'queued') {
         const status = record.status === 'placed' ? 'already_placed' : 'settled'
-        if (record.entry === undefined) return { status }
-        const draft = action === 'withdrawal' ? withdrawnDraft(ctx, (await tx.entry(record.entry))?.data) : {}
-        return { status, entryId: record.entry, ...draft }
+        const entry = record.entry !== undefined && (requireDirectHuman === true || action === 'withdrawal')
+          ? await tx.entry(record.entry) : undefined
+        checkSource(entry)
+        const draft = action === 'withdrawal' ? withdrawnDraft(ctx, entry?.data) : {}
+        return { status, ...(record.entry !== undefined ? { entryId: record.entry } : {}), ...draft }
       }
       if (action === 'promotion') check()
       let inbox = await tx.doc(InboxDoc, asConversationId(id))
@@ -358,6 +367,7 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
         index = inbox.items.findIndex(item => item.id === subId)
       }
       const item = inbox.items[index]
+      checkSource(item?.entry)
       if (action === 'withdrawal') {
         const draft = withdrawnDraft(ctx, item?.entry?.data)
         check()

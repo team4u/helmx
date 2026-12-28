@@ -1,7 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { omitUndefined, CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
+import { omitUndefined, CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type ConversationWithdrawRequest, type MaybePromise } from '@helmx/protocol'
 import {
   normalizeConversationCompactBody,
   normalizeConversationForkBody,
@@ -50,7 +50,7 @@ export type ConversationCommandsDeps = {
 }
 
 type MutationInput = { conversationId: number; expectedStateSeq?: number }
-type SelfMutationAction = 'continue' | 'abort' | 'reset' | 'delete'
+type SelfMutationAction = 'rewrite' | 'continue' | 'abort' | 'reset' | 'delete'
 
 const settleSubmission = (
   deps: ConversationCommandsDeps,
@@ -85,8 +85,11 @@ export function createConversationCommands(
   }
   const commitOptions = ({ assertExpectedStateSeq }: ConversationMutationAccess) =>
     assertExpectedStateSeq === undefined ? {} : { assertBeforeCommit: assertExpectedStateSeq }
-  const queued = ({ submissionId }: Record<string, unknown>) => ({ submissionId: submissionId as number })
-  const submitWith = (normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>) =>
+  const queued = fromValidated((body: ConversationWithdrawRequest) => body)
+  const submitWith = (
+    normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>,
+    selfAction?: SelfMutationAction,
+  ) =>
     mutate(({ wait, ...body }) => ({ wait, parsed: normalize(body) }), async (id, { wait, parsed }, access, caller) => {
       if (wait === true && caller.conversationId === id) {
         throw new HelmxError('self_wait_forbidden', `conversation ${id} cannot wait for its own input to finish`, 409, { conversationId: id })
@@ -98,7 +101,7 @@ export function createConversationCommands(
         ...(access.expectedStateSeq !== undefined ? { expectedStateSeq: access.expectedStateSeq } : {}),
       })
       return settleSubmission(deps, caller, id, admission, wait)
-    })
+    }, selfAction)
   const acknowledge = (command: CoreOperationCommand<MutationInput>): CoreOperationCommand<MutationInput> => async (input, caller) => {
     await command(input, caller)
     return { ok: true }
@@ -138,7 +141,7 @@ export function createConversationCommands(
       conversations.setConversationRuntimeModel(id, target, commitOptions(access))),
 
     'conversations.send': submitWith(fromValidated(normalizeInputBody)),
-    'conversations.rewrite': submitWith(fromValidated(normalizeRewriteBody)),
+    'conversations.rewrite': submitWith(fromValidated(normalizeRewriteBody), 'rewrite'),
 
     'conversations.continue': mutate(({ wait }) => wait === true, async (id, wait, access, caller) => {
       const admission = await conversations.continueConversation(id, commitOptions(access))

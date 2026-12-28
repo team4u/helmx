@@ -545,11 +545,11 @@ export interface HelmxHostConversationApi {
   /** Wait for this exact submission. Aborting the wait does not cancel execution. */
   waitForInput(conversationId: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult>
   deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions): Promise<void>
+  /** Submit as an agent. Human input is submitted through a registered human channel. */
   submitInputGuarded(
     conversationId: number,
     text: string,
     opts?: PluginInputContent & {
-      origin?: InputOrigin
       whenBusy?: WhenBusy
       whenIdle?: 'reject'
       meta?: Record<string, unknown>

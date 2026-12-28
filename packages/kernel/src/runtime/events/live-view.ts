@@ -27,11 +27,6 @@ function fitsJson(value: unknown, remaining: number): boolean {
   return visit(value, 0)
 }
 
-// 固定字段已确保很小，这里直接序列化计量。
-function fitsJsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value))
-}
-
 function clip(text: string, maxChars: number, redact: (text: string) => string): string {
   if (text.length <= maxChars) return text
   if (text.length > 1024 * 1024) return '…'
@@ -50,14 +45,18 @@ function previewMeta(meta: QueuedConversationInput['meta']): QueuedConversationI
 
 function queuePreview(input: QueuedConversationInput, redact: (text: string) => string): QueuedConversationInput {
   if (fitsJson(input, QUEUE_ITEM_BYTES)) return input
-  const { id, submissionId, createdAt, mode, origin, text, meta } = input
+  const { id, submissionId, createdAt, mode, origin, text, meta, channel } = input
   // The submission ID addresses the durable input even when the original input ID came from the SDK.
-  const base = { id: id.length <= 128 ? id : `submission:${submissionId}`, submissionId, createdAt, mode, origin, ...pickDefinedFields(input, 'quiet') }
-  const identityMeta = previewMeta(meta)
-  // 先计入固定字段，剩余预算才分给正文；超限预览必须显式标记，禁止被当成全文。
-  const fixed = { ...base, ...(identityMeta !== undefined ? { meta: identityMeta } : {}), truncated: true as const }
-  const remaining = QUEUE_ITEM_BYTES - fitsJsonBytes(fixed)
-  return { ...fixed, text: clip(text, Math.max(0, Math.min(1024, remaining)), redact) }
+  const preview = {
+    id: id.length <= 128 ? id : `submission:${submissionId}`, submissionId, createdAt, mode, origin,
+    ...pickDefinedFields(input, 'quiet'),
+    ...(channel !== undefined ? { channel: { pluginId: channel.pluginId } } : {}),
+    text: clip(text, 1024, redact), truncated: true as const,
+  }
+  const withMeta = { ...preview, meta: previewMeta(meta) }
+  const routed = withMeta.meta !== undefined && fitsJson(withMeta, QUEUE_ITEM_BYTES) ? withMeta : preview
+  const withChannel = { ...routed, channel }
+  return channel !== undefined && fitsJson(withChannel, QUEUE_ITEM_BYTES) ? withChannel : routed
 }
 
 /** Global live views carry bounded previews. History, submission actions and `conversations.queued_input` read the durable entry. */

@@ -102,8 +102,8 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
       method: 'POST', path, body: { submissionId: 33 },
     })
     assert.equal(explicit.status, status)
-    await jsonRequest(['conversations', verb, '--current', '--submission-id', '8'], {
-      method: 'POST', path, body: { submissionId: 8 },
+    await jsonRequest(['conversations', verb, '--current', '--submission-id', '8', '--require-direct-human'], {
+      method: 'POST', path, body: { submissionId: 8, requireDirectHuman: true },
     }, { extraEnv: { HELMX_CONVERSATION_ID: '6' } })
     await humanError(['conversations', verb, '6'], /missing required option --submission-id/)
     for (const bad of ['0', '1.5', '-2']) {
