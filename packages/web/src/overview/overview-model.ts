@@ -1,4 +1,4 @@
-import type { ConversationSummary, ConversationTracking, ConversationTreeRow } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_MAX_QUERY_LENGTH, type ConversationSummary, type ConversationTracking, type ConversationTreeRow } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { collectAttentionTrees, composeHonestTreeSummary, projectAttentionTree, type CardScope, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
 import { conversationSubtreeIds, isVisibleRun, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
@@ -74,6 +74,7 @@ export interface OverviewCard {
   errorMembers: readonly ConversationSummary[]
   waitingMembers: readonly ConversationSummary[]
   searchMatch?: true
+  serverDescendantCount?: number
 }
 
 interface OverviewCardTree {
@@ -643,6 +644,11 @@ export const overviewShouldShowSectionHeaders = (
     (f.groupBy === 'project' && (f.project ?? '') !== '')
   )
 
+export function limitOverviewSearch(query: string): string {
+  if (query.length <= CONVERSATION_TREE_MAX_QUERY_LENGTH) return query
+  return query.slice(0, CONVERSATION_TREE_MAX_QUERY_LENGTH).replace(/[\uD800-\uDBFF]$/u, '')
+}
+
 export function parseOverviewFilterParams(params: Record<string, string> | undefined): OverviewFilterState {
   if (!params) return OVERVIEW_DEFAULT_FILTER
   return {
@@ -651,27 +657,24 @@ export function parseOverviewFilterParams(params: Record<string, string> | undef
     nodeId: params.node ?? '',
     project: params.project ?? '',
     source: VALID_PARAM_SETS.source.has(params.source ?? '') ? (params.source as OverviewSourceFilter) : 'human',
-    query: params.q ?? '',
+    query: limitOverviewSearch(params.q ?? ''),
     groupBy: params.group && isOverviewGrouping(params.group) ? params.group : 'status',
   }
 }
 
-export function overviewFilterParamsRepair(params: Record<string, string> | undefined): Record<string, undefined> | null {
+export function overviewFilterParamsRepair(params: Record<string, string> | undefined): Record<string, string | undefined> | null {
   if (!params) return null
-  const deletions: Record<string, undefined> = {}
-  let needed = false
+  const repair: Record<string, string | undefined> = {}
   for (const key of Object.keys(params)) {
     const known = (OVERVIEW_FILTER_PARAM_KEYS as readonly string[]).includes(key)
     const value = params[key] ?? ''
     const invalid = key === 'fixed' ? value !== '1'
       : key === 'group' ? !isOverviewGrouping(value)
       : (key === 'bucket' || key === 'source') && !VALID_PARAM_SETS[key].has(value)
-    if (!known || invalid) {
-      deletions[key] = undefined
-      needed = true
-    }
+    if (!known || invalid) repair[key] = undefined
+    else if (key === 'q' && value.length > CONVERSATION_TREE_MAX_QUERY_LENGTH) repair.q = limitOverviewSearch(value)
   }
-  return needed ? deletions : null
+  return Object.keys(repair).length ? repair : null
 }
 
 const sidebarRecency = (a: OverviewCard, b: OverviewCard) =>

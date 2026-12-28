@@ -31,7 +31,7 @@ import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import {
   batchModeToggleLabel, buildOverviewActiveFilters, buildOverviewCards,
   conversationSections, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
-  overviewProjectLabel, overviewRowId,
+  limitOverviewSearch, overviewProjectLabel, overviewRowId,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, unreadResultTargets,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
@@ -166,7 +166,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }, [searchOpen, focusToolbarEntry])
 
   const applyFilterParam = useCallback((patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) => setScreenParams(patch, { split: isSplit }), [setScreenParams, isSplit])
-  const handleSearchChange = useCallback((next: string) => {
+  const handleSearchChange = useCallback((value: string) => {
+    const next = limitOverviewSearch(value)
     setSearchDraft(next)
     clearSearchTimer()
     if (fixedScope || !next) { applyFilterParam({ q: next || undefined }); return }
@@ -278,10 +279,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }, [clearAllFilters])
   const readTargets = useMemo(() => unreadResultTargets(visibleCards), [visibleCards])
   const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.filter(card => !card.childMatch).map(card => card.root)), [sections])
-  const batchRoots = useMemo(() => isArchivedView
-    ? sections.flatMap(section => section.collapsed ? [] : section.rows.filter(row => !row.childMatch).map(row => row.root))
-    : renderedRoots, [isArchivedView, sections, renderedRoots])
-  const batch = useOverviewBatch(batchRoots, readTargets, isArchivedView, overviewParams?.scope)
+  const batch = useOverviewBatch(renderedRoots, readTargets, isArchivedView ? archivePage.selection : undefined, overviewParams?.scope)
 
   const openTargetRequest = useCallback(
     (req: ConversationOpenRequest, origin?: HTMLElement) => previewConversation(req.conversationId, req.highlightEntryId, origin, { askId: req.askId }),
@@ -499,7 +497,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     >
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
-          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={!!batch.patching} extraActions={
+          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={batch.resolving || !!batch.patching}
+            canSelectMore={batch.haveMissingGroups} extraActions={
             <>
               {batch.pinTargets.length > 0 && (
                 <Button size="sm" icon={batch.pin ? 'pin' : 'pin-off'} disabled={batch.busy} pending={batch.patching === 'pin'} onClick={() => void batch.patch('pin')}>
@@ -513,6 +512,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
               )}
             </>
           } />
+          {batch.resolving && <LoadingState label={t('shell.overview.archiveSelectionLoading')} iconSize={13} />}
         </div>
       )}
 
@@ -547,7 +547,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           <Button size="sm" aria-disabled={archiveLoading || undefined} aria-busy={archiveLoading || undefined}
             onFocus={() => setArchiveMoreFocused(true)}
             onBlur={() => setArchiveMoreFocused(false)}
-            onClick={() => { if (!archiveLoading) loadArchive() }}>
+            onClick={() => { if (!archiveLoading) loadArchive(undefined, true) }}>
             {archiveError ? t('common.retry') : t('shell.overview.loadMoreArchived', { count: visibleCards.length, total: bucketCounts.archived })}
           </Button>
         </div>

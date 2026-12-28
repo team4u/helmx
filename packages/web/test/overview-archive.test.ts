@@ -1,14 +1,15 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { HelmxError, type ConversationTreeQuery } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_MAX_QUERY_LENGTH, HelmxError, type ConversationSummary, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { act } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
-import { actClick, buttonByText } from './helpers/dom-harness.js'
+import { patchOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
+import { actClick, actType, buttonByText, waitForCondition } from './helpers/dom-harness.js'
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import { archiveQueryFixture, conv, disposeOverviewTestEnv, groupDirectoryFixture, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { archiveQueryFixture, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, openDropdownTrigger, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -22,7 +23,16 @@ const more = (container: HTMLElement) => [...container.querySelectorAll<HTMLButt
 const query = (call: RecordedFetchCall) => call.json as ConversationTreeQuery
 const group = (container: HTMLElement, key: string) => container.querySelector(`[data-group-key="${key}"]`)!
 const heading = (container: HTMLElement, key: string) => group(container, key).querySelector<HTMLButtonElement>('.screen-section-toggle')!
-const cards = (container: HTMLElement) => [...container.querySelectorAll('.overview-card-id')].map(el => el.textContent)
+const cards = (container: ParentNode) => [...container.querySelectorAll('.overview-card-id')].map(el => el.textContent)
+const deleteDialog = () => document.querySelector('[role="alertdialog"]')!
+
+function serverQuery(store: ReturnType<typeof overviewStore>, input: ConversationTreeQuery, conversations: ConversationSummary[]) {
+  try { return archiveQueryFixture(store, input, conversations) }
+  catch (error) {
+    if (!(error instanceof HelmxError)) throw error
+    return Response.json({ error: { code: error.code, message: error.message } }, { status: error.status })
+  }
+}
 
 test('归档读取分组目录和组内游标，跨页全选、整组取消与批量恢复覆盖尚未加载的匹配根', async () => {
   const roots = archived(101)
@@ -49,6 +59,7 @@ test('归档读取分组目录和组内游标，跨页全选、整组取消与�
     assert.ok(group(container, 'profile:assistant').querySelector('.screen-section-head')?.textContent?.includes('101'))
     assert.deepEqual(cards(container), ['#105'])
     await setOverviewBatchMode(container, true)
+    assert.equal(requests.length, 2)
     await actClick(buttonByText(container, 'Select all'))
     assert.ok(buttonByText(container, 'Restore (102)'))
     await actClick(group(container, 'profile:assistant').querySelector('.overview-group-batch-check'))
@@ -334,4 +345,208 @@ test('主总览和固定工作台各自取页，刷新事件水位与 Hub 重启
     assert.deepEqual(cards(workbench), ['#201'])
     assert.ok(more(main)?.textContent?.includes('50/60'))
   }, true)))
+})
+
+
+test.each([false, true])('归档全选只纳入服务端直接命中的根，删除前复核版本（变更 %s）', async changed => {
+  const [first, second] = archived(2).map(root => ({ ...root, title: `Release ${root.id}` }))
+  const child = conv({ id: 3, title: 'Release child', parentConversationId: 1 })
+  const store = overviewStore({ conversations: [first!, second!, child], primaryTarget: { kind: 'overview', params: { bucket: 'archived', q: 'release' } } })
+  let server = [{ ...first!, title: 'Renamed' }, second!, child]
+  const requests: ConversationTreeQuery[] = []
+  const deletes: unknown[] = []
+  await withFetchJson({
+    'POST /api/conversations/query': (call: RecordedFetchCall) => {
+      const input = query(call)
+      requests.push(input)
+      return serverQuery(store, input, server)
+    },
+    'POST /api/conversations/bulk-delete': ({ json }: RecordedFetchCall) => {
+      deletes.push(json)
+      return { deleted: [2], failures: [] }
+    },
+  }, () => withOverview(store, async ({ container }) => {
+    assert.deepEqual(cards(container), ['#2', '#3'])
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    assert.ok(buttonByText(container, 'Restore (1)'))
+    assert.equal(requests.length, 2)
+    const version = requests[1]?.rowsRevision
+    assert.ok(version)
+    await actClick(buttonByText(container, 'Delete (1)'))
+    if (changed) server = [first!, { ...second!, title: 'Renamed' }, child]
+    await actClick(buttonByText(deleteDialog(), 'Delete conversation'))
+    assert.equal(requests[2]?.groupsOnly, true)
+    assert.equal(requests[2]?.rowsRevision, version)
+    assert.deepEqual(deletes, changed ? [] : [{ ids: [2], expectedArchived: true }])
+    if (changed) {
+      assert.deepEqual(cards(container), ['#1', '#3'])
+      assert.ok(buttonByText(container, 'Delete (0)')?.disabled)
+      assert.match(store.getNotices().at(-1)?.title ?? '', /Archive results changed/)
+    }
+  }))
+})
+
+test.each(['snapshot', 'delete', 'live'] as const)('同 boot 冷页处理 %s 的缺失证据', async evidence => {
+  const [cold, retained] = archived(2)
+  const bootId = 'same-boot'
+  const store = overviewStore({ kernelBootId: bootId, conversations: [retained!],
+    primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  store.observeConversationSnapshot({ bootId, seq: 1 }, [cold!, retained!])
+  const release = deferred<void>()
+  let server = [cold!, retained!]
+  let requested = 0
+  await withFetchJson({ 'POST /api/conversations/query': async (call: RecordedFetchCall) => {
+    const reply = archiveQueryFixture(store, query(call), server)
+    if (++requested === 2) {
+      await release.promise
+      return { ...reply, seq: 2 }
+    }
+    return { ...reply, seq: requested === 1 ? 2 : 3 }
+  } }, () => withOverview(store, async ({ container }) => {
+    assert.equal(requested, 2)
+    await act(async () => {
+      if (evidence === 'snapshot') store.observeConversationSnapshot({ bootId, seq: 3 }, [retained!])
+      if (evidence === 'delete') store.observeConversationDeletion(cold!.id, 3)
+      if (evidence !== 'live') server = [retained!]
+      store.updateLive(prev => ({ ...prev, seq: 3 }))
+      release.resolve()
+    })
+    assert.deepEqual(cards(container), evidence === 'live' ? ['#2', '#1'] : ['#2'])
+    assert.equal(requested, evidence === 'live' ? 2 : 4)
+  }))
+})
+
+test.each([false, true])('等量跨组换位校验成员版本，持续变化转为手动重试（持续 %s）', async churn => {
+  const roots = archived(2).map(root => ({ ...root, cwd: root.id === 1 ? '/work/a' : '/work/b' }))
+  const swapped = roots.map(root => ({ ...root, cwd: root.id === 1 ? '/work/b' : '/work/a' }))
+  const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived', group: 'project' } } })
+  let server = roots
+  let flipContinuation = churn
+  const requests: ConversationTreeQuery[] = []
+  let intersect: () => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(onIntersect: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      intersect = () => onIntersect([{ isIntersecting: true }])
+    }
+    observe() {}
+    disconnect() {}
+  })
+  try {
+    await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+      const input = query(call)
+      const last = requests.at(-1)
+      requests.push(input)
+      if (flipContinuation && input.groupKey && last?.groupKey) server = server === roots ? swapped : roots
+      return serverQuery(store, input, server)
+    } }, () => withOverview(store, async ({ container }) => {
+      assert.deepEqual(cards(container), ['#2'])
+      if (!churn) server = swapped
+      await act(async () => intersect())
+      assert.equal(requests.length, 5)
+      if (churn) {
+        // The first group loaded successfully on the retry. The next automatic continuation still shares its retry budget.
+        await act(async () => intersect())
+        assert.equal(requests.length, 6)
+        assert.ok(buttonByText(container, 'Retry'))
+        flipContinuation = false
+        await actClick(buttonByText(container, 'Retry'))
+      }
+      await actClick(more(container))
+      assert.deepEqual(cards(container), ['#2', '#1'])
+      assert.deepEqual(cards(group(container, 'project:/work/a')), server === swapped ? ['#2'] : ['#1'])
+      assert.deepEqual(cards(group(container, 'project:/work/b')), server === swapped ? ['#1'] : ['#2'])
+      assert.ok(!more(container))
+    }))
+  } finally { vi.unstubAllGlobals() }
+})
+
+test('归档子命中跨过旧游标时，重读后每个命中仍有入口', async () => {
+  const root = archived(1)[0]!
+  const children = Array.from({ length: 51 }, (_, i) => conv({ id: i + 2, parentConversationId: root.id, title: 'Release child' }))
+  const store = overviewStore({ conversations: [root, ...children], primaryTarget: { kind: 'overview', params: { bucket: 'archived', q: 'release' } } })
+  let server = [root, ...children]
+  const requests: ConversationTreeQuery[] = []
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    const input = query(call)
+    requests.push(input)
+    return serverQuery(store, input, server)
+  } }, () => withOverview(store, async ({ container }) => {
+    assert.equal(cards(container).length, 50)
+    assert.ok(!cards(container).includes('#2'))
+    server = server.map(conv => conv.id === 2 ? { ...conv, status: 'error' } : conv)
+    await actClick(more(container))
+    assert.ok(requests[2]?.after && requests[2].rowsRevision)
+    assert.equal(requests[2]?.rowsRevision, requests[1]?.rowsRevision)
+    assert.notEqual(requests[4]?.rowsRevision, requests[2]?.rowsRevision)
+    assert.equal(cards(container)[0], '#2')
+    await actClick(more(container))
+    assert.equal(new Set(cards(container)).size, 51)
+    assert.ok(!more(container))
+  }))
+})
+
+test('冷归档根的单条删除确认显示 HTTP 返回的级联数量', async () => {
+  const root = archived(1)[0]!
+  const child = conv({ id: 2, parentConversationId: root.id })
+  const store = overviewStore({ primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, query(call), [root, child]) },
+    () => withOverview(store, async ({ container }) => {
+      await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.overview-card-actions button')!)
+      await overviewSettle()
+      await actClick(dropdownMenuItems().find(item => item.textContent?.trim() === 'Delete conversation')!)
+      assert.match(deleteDialog().textContent ?? '', /Cascade deletes 1 derived sub-conversation/)
+      assert.equal(store.getConversationSummary(root.id), undefined)
+    }))
+})
+
+test('固定范围冷子命中打开工作台使用服务端根，已知父链优先', async () => {
+  const fixture = groupDirectoryFixture()
+  const [root, outside] = archived(2)
+  const child = conv({ id: 3, parentConversationId: root!.id })
+  const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', bucket: 'archived', q: '#3' }
+  const store = overviewStore({ ...fixture, conversations: [root!, outside!], primaryTarget: { kind: 'overview', params } })
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, query(call), [root!, outside!, child]) },
+    () => withOverview(store, async ({ container }) => {
+      const open = async () => {
+        await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.overview-card-actions button')!)
+        await overviewSettle()
+        await actClick(dropdownMenuItems().find(item => item.textContent?.includes('Open in workbench'))!)
+        await waitForCondition(() => dropdownMenuItems().length === 0)
+      }
+      await open()
+      assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 3 })
+      await act(async () => {
+        store.navActions.closeRightStage()
+        store.updateLive(prev => ({ ...prev, conversations: [...prev.conversations, { ...child, parentConversationId: outside!.id }] }))
+      })
+      await open()
+      assert.equal(store.getRightTarget(), null)
+      assert.match(store.getNotices().at(-1)?.title ?? '', /scope changed/)
+    }))
+})
+
+test('归档搜索输入和深链共用长度上限，截断保留完整字符', async () => {
+  const root = archived(1)[0]!
+  const store = overviewStore({ conversations: [root], primaryTarget: { kind: 'overview' } })
+  const requests: ConversationTreeQuery[] = []
+  const limit = CONVERSATION_TREE_MAX_QUERY_LENGTH
+  const prefix = 'x'.repeat(limit - 1)
+  patchOverviewSearchDebounceMs(0)
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    const input = query(call)
+    requests.push(input)
+    return archiveQueryFixture(store, input)
+  } }, () => withOverview(store, async ({ container }) => {
+    await apply(store, `&sp.q=${encodeURIComponent(`${prefix}🙂extra`)}`)
+    const input = container.querySelector<HTMLInputElement>('.overview-search-box input')!
+    assert.equal(input.value, prefix)
+    assert.equal(requests[0]?.q, prefix)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived', q: prefix } })
+    const expandingCase = 'İ'.repeat(limit)
+    await actType(input, `${expandingCase}extra`)
+    await waitForCondition(() => requests.at(-1)?.q === expandingCase)
+    assert.equal(input.value, expandingCase)
+    assert.ok(requests.every(request => (request.q?.length ?? 0) <= limit))
+  }))
 })

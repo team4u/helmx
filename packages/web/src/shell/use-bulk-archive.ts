@@ -15,6 +15,8 @@ export interface UseBulkArchiveOptions {
   renderedRoots: ReadonlyArray<ConversationSummary>
   targetArchived: boolean
   checkScope?: (ids: readonly number[]) => string | undefined
+  checkSelection?: () => Promise<boolean>
+  selectionVersion?: object
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   t: WebMessageTranslator
 }
@@ -25,6 +27,8 @@ export function useBulkArchive({
   renderedRoots,
   targetArchived,
   checkScope,
+  checkSelection,
+  selectionVersion,
   pushNotice,
   t,
 }: UseBulkArchiveOptions) {
@@ -41,7 +45,7 @@ export function useBulkArchive({
   const canSend = useCallback(() => externalStore?.getAuthSlice().sseConnected === true, [externalStore])
   const batch = useBatchConversationDelete({
     selectableIds, pushNotice, t, busy: archiving, expectedArchived: archivedView,
-    deleteDisabled, checkScope, canSend: needsConnection ? canSend : undefined,
+    deleteDisabled, checkScope, checkSelection, selectionVersion, canSend: needsConnection ? canSend : undefined,
   })
   const selected = useMemo(() => batch.selectedIds.size ? renderedRoots.filter(root => batch.selectedIds.has(root.id)) : [],
     [renderedRoots, batch.selectedIds])

@@ -138,6 +138,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
     })),
   )
 
+  store.observeConversationSnapshot(snap, nextLive.conversations)
   store.updateLive(() => nextLive)
   if (snap.uiPreferences !== undefined) {
     const parsed = parseUiPreferencesOrNull(snap.uiPreferences)
@@ -348,7 +349,10 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
   }
   if (frame.seq <= oldSeq) return
   if (changed) store.requestActions.conversationSummaries.observeFrame(changed.id, frame.seq, false)
-  if (deletedId !== undefined) store.requestActions.conversationSummaries.observeFrame(deletedId, frame.seq, true)
+  if (deletedId !== undefined) {
+    store.observeConversationDeletion(deletedId, frame.seq)
+    store.requestActions.conversationSummaries.observeFrame(deletedId, frame.seq, true)
+  }
   // A plugin.changed frame keeps the contribution array only for a config-only change.
   dispatchFrameSideEffects(event, deletedId, deletedSummary, archivedSummary, uiContributions === prevLive.uiContributions, ctx)
 }

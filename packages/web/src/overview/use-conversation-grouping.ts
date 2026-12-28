@@ -27,7 +27,7 @@ export function useConversationScopeCheck(scopeKey?: string) {
   return useMemo(() => {
     if (!scopeKey) return
     const error = t('shell.overview.scopeChanged')
-    return (ids: readonly number[]) => {
+    return (ids: readonly number[], knownRootId?: number) => {
       if (!store || !store.getAuthSlice().sseConnected) return t('shell.connection.cannotConnect')
       const sources = directorySources(store.getGroupedUi().sidebarItems, store.getPlugins())
       const independent = scopeKey === 'independent'
@@ -36,7 +36,7 @@ export function useConversationScopeCheck(scopeKey?: string) {
       if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
       const matches = conversationRootFilter(scope, directories)
       const { summaryById } = store.getState()
-      if (!matches || ids.some(id => !matches({ id: resolveNotificationRootId(summaryById, id) }))) return error
+      if (!matches || ids.some(id => !matches({ id: summaryById.has(id) ? resolveNotificationRootId(summaryById, id) : knownRootId ?? id }))) return error
     }
   }, [store, scopeKey, t])
 }
