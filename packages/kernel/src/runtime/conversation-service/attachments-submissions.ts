@@ -29,6 +29,7 @@ import { collectReachableConversationIds } from '../conversation-reachability.js
 import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
 import { clampThinkingLevelForModel, type ResolvedModelRef } from '../models.js'
+import { captureModelText, completeProtectedModel, getModelContentProtection } from '../model-content-protection.js'
 import {
   asConversationId,
   asSdkThinkingLevel,
@@ -508,18 +509,20 @@ export async function completeConversationText(
     : clampThinkingLevelForModel(models, ref, requestedLevel)
   const reasoning = model.reasoning ? asSdkThinkingLevel(level) : undefined
   input.signal?.throwIfAborted()
-  const message = await models.completeSimple(
-    model,
-    {
-      systemPrompt: ctx.stash.redact(input.systemPrompt),
-      messages: [{ role: 'user', content: ctx.stash.redact(input.text), timestamp: Date.now() }],
-    },
-    {
-      signal: input.signal,
-      ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
-      ...(reasoning !== undefined && reasoning !== 'off' ? { reasoning } : {}),
-    },
-  )
+  const protection = getModelContentProtection(() => ctx.contentProtection?.())
+  const redact = (text: string) => ctx.stash.redact(text)
+  const context: Parameters<typeof models.completeSimple>[1] = {
+    systemPrompt: protection ? input.systemPrompt : redact(input.systemPrompt),
+    messages: [{ role: 'user', content: protection ? input.text : redact(input.text), timestamp: Date.now() }],
+  }
+  const options = {
+    signal: input.signal,
+    ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
+    ...(reasoning !== undefined && reasoning !== 'off' ? { reasoning } : {}),
+  }
+  const message = protection
+    ? await completeProtectedModel(models, model, context, options, protection, { conversationId: input.conversationId }, redact)
+    : await models.completeSimple(model, context, options)
   input.signal?.throwIfAborted()
   if (message.stopReason !== 'stop') {
     throw new HelmxError(
@@ -533,5 +536,5 @@ export async function completeConversationText(
     .filter((part): part is { type: 'text'; text: string } => part.type === 'text' && typeof part.text === 'string')
     .map((part) => part.text)
     .join('')
-  return ctx.stash.redact(text)
+  return protection ? captureModelText(protection, input.conversationId, redact)(text) : redact(text)
 }

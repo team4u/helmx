@@ -14,13 +14,14 @@ import {
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
-import { DEFAULT_PROFILE_ID, HelmxError, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
+import { DEFAULT_PROFILE_ID, HelmxError, type ContentProtection, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
 import { ensureDataDir, resolveDataDir } from '../services/index.js'
 import type { ConversationTracker } from './conversations.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticSink } from './diagnostics.js'
 import { normalizePublicHubUrl } from './hub-access.js'
 import type { ResolvedModelRef } from './model-registry.js'
+import { createModelTaskScope } from './model-task-scope.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
 import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } from './models.js'
 import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
@@ -84,6 +85,7 @@ export interface BootstrappedKernelContext {
   setCompactionModelResolver(fn: () => CompactionModelResolution): void
   setCompactionSettingsResolver(fn: () => CompactionSettings): void
   setStreamObserver(observer: ModelStreamObserver): void
+  setContentProtection(get: () => ContentProtection | undefined): void
   setEnvResolver(fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>): void
   redactReport(fn: (text: string) => string): void
   bindPlatformHost(publish: PlatformPublish, assertWritable: () => void, addRedaction: (secret: string) => () => void): void
@@ -170,6 +172,13 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     const compactionCache = new WeakMap<Models, Models>()
     const streamObserverSlot: { current?: ModelStreamObserver } = {}
     const streamCache = new WeakMap<Models, Models>()
+    const modelTaskScope = createModelTaskScope(() => harness)
+    let getContentProtection: (() => ContentProtection | undefined) | undefined
+    const modelContent = {
+      get: () => getContentProtection?.(),
+      resolveScope: modelTaskScope.resolve,
+      redact: (text: string) => redactSlot.current(text),
+    }
     const envResolverSlot: { current: (t: HarnessEnvTarget, c: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined> } = { current: () => undefined }
 
     harness = await Harness.open(
@@ -177,11 +186,13 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       {
         models: () =>
           wrapModelsForStreamObservation(
-            wrapModelsForCompaction(modelsSlot.current, () => compactionSlot.current(), compactionCache),
+            wrapModelsForCompaction(modelsSlot.current, () => compactionSlot.current(), compactionCache, modelContent),
             () => streamObserverSlot.current,
-            (text) => redactSlot.current(text),
+            modelContent.redact,
             streamCache,
+            modelContent,
           ),
+        telemetry: modelTaskScope.telemetry,
         env: (target, context) => envResolverSlot.current(target, context),
         registry,
         settings: () => ({ followUpMode: 'all', steeringMode: 'all', compaction: compactionSettingsSlot.current() }),
@@ -229,6 +240,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       setCompactionModelResolver: (fn) => { compactionSlot.current = fn },
       setCompactionSettingsResolver: (fn) => { compactionSettingsSlot.current = fn },
       setStreamObserver: (o) => { streamObserverSlot.current = o },
+      setContentProtection: (get) => { getContentProtection = get },
       setEnvResolver: (fn) => { envResolverSlot.current = fn },
       redactReport: (fn) => { redactSlot.current = fn },
       bindPlatformHost: (publish, assertWritable, addRedaction) => {

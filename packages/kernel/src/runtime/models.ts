@@ -35,6 +35,10 @@ import {
 } from '@helmx/protocol'
 import { estimateTokens } from './context-usage.js'
 import type { KernelDiagnosticEmitter } from './diagnostics.js'
+import {
+  captureModelText, completeProtectedModel, getModelContentProtection, ModelContentProtectionError,
+  type HarnessModelProtection,
+} from './model-content-protection.js'
 
 export type { ModelCatalog, ModelCatalogEntry }
 
@@ -317,6 +321,7 @@ export function wrapModelsForCompaction(
   base: Models,
   resolveCompaction: () => CompactionModelResolution,
   cache?: WeakMap<Models, Models>,
+  content?: HarnessModelProtection & { redact(text: string): string },
 ): Models {
   const cached = cache?.get(base)
   if (cached) return cached
@@ -328,9 +333,19 @@ export function wrapModelsForCompaction(
           context: Parameters<Models['completeSimple']>[1],
           options?: Parameters<Models['completeSimple']>[2],
         ): Promise<AssistantMessage> => {
-          if (!isCompactionSummarizationCall(context, options)) return target.completeSimple(model, context, options)
+          const protection = getModelContentProtection(content?.get)
+          const scope = protection && content
+            ? await content.resolveScope(options).catch(() => { throw new ModelContentProtectionError() })
+            : undefined
+          const complete = (destination: Model<Api>, requestOptions: Parameters<Models['completeSimple']>[2]) =>
+            protection && content && scope
+              ? completeProtectedModel(target, destination, context, requestOptions, protection, scope, content.redact, normalizeModelQuotaError)
+              : target.completeSimple(destination, context, requestOptions)
+          const configurationError = (provider: string, modelId: string, message: string) => compactionError(model, provider, modelId,
+            protection && content && scope ? captureModelText(protection, scope.conversationId, content.redact)(message) : message)
+          if (!isCompactionSummarizationCall(context, options)) return complete(model, options)
           const { model: compactionRef, thinkingLevel: compactionThinking, resolveModelRef, modelThinkingLevel, isDisabled, emitDiagnostic } = resolveCompaction()
-          if (!compactionRef && !compactionThinking) return normalizeModelQuotaError(await target.completeSimple(model, context, options))
+          if (!compactionRef && !compactionThinking) return normalizeModelQuotaError(await complete(model, options))
           let targetModel = model
           let tierThinking: string | undefined
           let perModelDefault: string | undefined
@@ -347,23 +362,23 @@ export function wrapModelsForCompaction(
                 ref = parseModelRef(compactionRef)
               }
             } catch (err) {
-              return compactionError(model, model.provider, model.id, errorMessageOf(err))
+              return configurationError(model.provider, model.id, errorMessageOf(err))
             }
             if (executionMode === 'agent_turn') {
-              return compactionError(model, ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} uses executionMode 'agent_turn' and does not support stateless summarization`)
+              return configurationError(ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} uses executionMode 'agent_turn' and does not support stateless summarization`)
             }
             if (isDisabled(ref.provider, ref.modelId)) {
-              return compactionError(model, ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} is disabled`)
+              return configurationError(ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} is disabled`)
             }
             const resolved = target.getModel(ref.provider, ref.modelId)
             if (!resolved) {
-              return compactionError(model, ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} is not available`)
+              return configurationError(ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} is not available`)
             }
             targetModel = resolved
             if (compactionThinking === undefined) perModelDefault = modelThinkingLevel?.(ref.provider, ref.modelId)
           }
           const primaryOptions = compactionOptions(options, targetModel, compactionThinking ?? tierThinking ?? perModelDefault ?? options?.reasoning)
-          const primary = normalizeModelQuotaError(await target.completeSimple(targetModel, context, primaryOptions))
+          const primary = normalizeModelQuotaError(await complete(targetModel, primaryOptions))
           if (!compactionRef || targetModel.provider !== model.provider || targetModel.id === model.id || options?.signal?.aborted ||
             isDisabled(model.provider, model.id) || !isCompactionFallbackEligible(primary)) return primary
           try {
@@ -377,9 +392,11 @@ export function wrapModelsForCompaction(
             return primary
           }
           emitDiagnostic?.({ level: 'warn', source: 'models.compaction', message: `Compaction on ${from} failed. Trying the session model ${to} once`, error: primary.errorMessage })
-          const fallback = await target.completeSimple(model, context, fallbackOptions).catch((error: unknown) => (
-            compactionError(model, model.provider, model.id, errorMessageOf(error))
-          ))
+          const fallback = await complete(model, fallbackOptions).catch((error: unknown) => {
+            if (error instanceof ModelContentProtectionError) throw error
+            // Active protection already captured thrown provider errors at dispatch.
+            return compactionError(model, model.provider, model.id, errorMessageOf(error))
+          })
           if (options?.signal?.aborted || fallback.stopReason === 'aborted') return fallback
           if (fallback.stopReason === 'stop' && fallback.content.some((block) => block.type === 'text' && block.text.trim() !== '') &&
             fallback.content.every((block) => block.type !== 'toolCall')) {
