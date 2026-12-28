@@ -1,15 +1,14 @@
 /** Pure workbench tab, badge, artifact organization, and workspace-changes discovery logic. */
 import {
-  isJsonObject, DEFAULT_HELMX_LOCALE, isPlainObject, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
+  isJsonObject, isPlainObject, isPluginSummaryActive, resolveLocalizedText, resolveWorkbenchPanelBadge,
   type ArtifactKind, type PublicArtifactMetadata, type ConversationEntry, type ConversationSummary,
-  type HelmxLocale, type PluginSummary, type WorkbenchPanelBadgeSpec, type WorkbenchPanelSpec,
+  type HelmxLocale, type PluginSummary, type WorkbenchBadgeTone, type WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
 import { filterRewoundEntries } from './timeline-entries.js'
 import { parseInputAttachments } from './timeline-input.js'
 
-export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
 export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
 export const WORKBENCH_ARTIFACTS_TAB_ID = 'artifacts'
 
@@ -33,30 +32,6 @@ export interface ResolveWorkspaceChangesTabInput {
   readonly plugins: ReadonlyArray<PluginSummary> | undefined
   readonly conversation?: ConversationSummary | null
   readonly targetConversationId?: number
-}
-
-const toneValue = (tone: unknown): WorkbenchBadgeTone | undefined => (tone === 'warn' || tone === 'accent' || tone === 'neutral' ? tone : undefined)
-const safeCount = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined)
-
-export function resolveWorkbenchPanelBadge(
-  badge: WorkbenchPanelBadgeSpec | undefined, docValue: unknown, conversationId: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): { count: number; tone: WorkbenchBadgeTone; footerText?: string } {
-  if (badge === undefined || !isJsonObject(docValue)) return { count: 0, tone: 'neutral' }
-  if (badge.byConversationField !== undefined && conversationId !== undefined) {
-    const byConv = docValue[badge.byConversationField]
-    const entry = isJsonObject(byConv) ? byConv[String(conversationId)] : undefined
-    if (isJsonObject(entry)) {
-      const count = safeCount(entry['count'])
-      if (count !== undefined) {
-        const parsed = parseLocalizedText(entry['footerText'])
-        const footerText = parsed !== undefined ? resolveLocalizedText(parsed, locale).trim() || undefined : undefined
-        return { count, tone: toneValue(entry['tone']) ?? 'neutral', ...(footerText !== undefined ? { footerText } : {}) }
-      }
-    }
-  }
-  const count = badge.countField !== undefined ? safeCount(docValue[badge.countField]) : undefined
-  if (count === undefined) return { count: 0, tone: 'neutral' }
-  return { count, tone: (badge.toneField !== undefined ? toneValue(docValue[badge.toneField]) : undefined) ?? 'neutral' }
 }
 
 export function workbenchConversationMap(doc: unknown, field: string) {

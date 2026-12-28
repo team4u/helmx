@@ -7,7 +7,9 @@ import { createStore } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
 import {
   areUiPreferencesEqual,
+  collectBackgroundBadgeDocs,
   createDefaultUiPreferences,
+  type BackgroundBadgeDocRef,
   type PublicArtifactMetadata,
   type AskSpec,
   type ConversationSummary,
@@ -19,7 +21,7 @@ import {
 } from '@helmx/protocol/browser'
 import { buildSameTreeWorkspacesMap, type WorkspaceConversationNode } from '../../conversation/workspace-file-url.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
-import { collectBackgroundBadgeDocs, summarizeConversationBackgroundActivity, type BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
+import { summarizeConversationBackgroundActivity } from '../../shell/background-activity-model.js'
 import { publishBackgroundIndex } from '../../shell/conversation-status-model.js'
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../../shell/workspace-tabs-model.js'
