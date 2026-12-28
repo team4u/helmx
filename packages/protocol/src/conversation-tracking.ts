@@ -37,6 +37,23 @@ function isWork(row: unknown): row is TrackedConversationWork {
     && (!row.ownerScope || positive(row.ownerConversationId))
 }
 
+export function* conversationTrackingCandidates(docs: Iterable<unknown>): Generator<number> {
+  for (const doc of docs) {
+    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
+    for (const [key, tracking] of Object.entries(doc.byConversation)) {
+      if (tracking !== 'open') continue
+      const id = parseCanonicalId(key)
+      if (id !== undefined) yield id
+    }
+    if (!Array.isArray(doc.work)) continue
+    for (const work of doc.work) {
+      if (!isWork(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
+      yield work.targetConversationId
+      if (work.ownerConversationId !== undefined) yield work.ownerConversationId
+    }
+  }
+}
+
 export const needsConversationWorkAttention = (work: Pick<TrackedConversationWork, 'requiresUser'>) => work.requiresUser === true
 
 // The tracking document and project directory can arrive independently.

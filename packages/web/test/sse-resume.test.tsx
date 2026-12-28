@@ -40,7 +40,7 @@ import { eventStreamResponse, hangingEventStream, type ControlledEventStream } f
 import { withLiveStore, type mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
 import { archiveQueryResponse, overviewPreview } from './helpers/overview-harness.js'
-import type { ConversationTreeQuery, HelmxSnapshot } from '@helmx/protocol/browser'
+import { RECENT_CONVERSATION_ROOTS, type ConversationTreeQuery, type HelmxSnapshot } from '@helmx/protocol/browser'
 
 const e = React.createElement
 
@@ -1048,6 +1048,27 @@ describe('sse-resume', () => {
       URL.createObjectURL = origCreate
       URL.revokeObjectURL = origRevoke
     }
+  })
+
+  test('a long sparse stream evicts quiet summaries without inferring deletion', async () => {
+    let store!: HelmxExternalStore
+    function StoreProbe() { store = useHelmxExternalStore()!; return null }
+    const end = RECENT_CONVERSATION_ROOTS + 90
+    await withSseHarness({ hash: '#/overview', children: e(StoreProbe) }, async h => {
+      const stream = await h.openSnapshot({ conversationCoverage: 'sparse', conversations: [conv(1, 'Old root'), conv(2, 'Working child', {
+        parentConversationId: 1, status: 'working',
+      }), conv(3, 'Retained pinned', { pinned: true })] })
+      await actDo(() => {
+        for (let id = 4; id <= end; id++) stream.send(eventFrame(id - 2, { type: 'conversation.upsert', conversation: conv(id, `Quiet ${id}`) }))
+      })
+      await h.waitFor(() => store.getConversationSummary(end) !== undefined)
+      assert.equal(store.getConversations().length, RECENT_CONVERSATION_ROOTS + 3)
+      for (const id of [1, 2, 3]) assert.ok(store.getConversationSummary(id))
+      assert.equal(store.getConversationSummary(4), undefined)
+      assert.equal(store.isConversationQueryRowObsolete(4, { bootId: 'b1', seq: 1 }), false)
+      await actDo(() => stream.send(eventFrame(end - 1, { type: 'conversation.deleted', conversationId: 4 })))
+      await h.waitFor(() => store.isConversationQueryRowObsolete(4, { bootId: 'b1', seq: 1 }))
+    })
   })
 
   test('a sparse cold start restores the saved active tab and looks up only retained conversation IDs', async () => {

@@ -741,6 +741,12 @@ export class ConversationTracker {
   peekQueuedSteers(conversationId: number): readonly QueuedTurnSteer[] { return peekQueuedSteers(this.liveHost, conversationId) }
   onSteerAvailable(conversationId: number, listener: () => void): () => void { return onSteerAvailable(this.liveHost, conversationId, listener) }
 
+  hasSnapshotActivity(meta: Pick<ConvMeta, 'id' | 'failureAckTaskId'>): boolean {
+    const mirror = this.mirrors.get(meta.id)
+    return Boolean(mirror?.pendingAskCount || mirror?.inbox?.length || mirror?.live?.run ||
+      mirror?.live?.compactions?.length || isReportableRunFailure(meta, mirror?.live?.runFailure))
+  }
+
   private buildSummary(
     conversationId: number, meta: ConvMeta, status: ConversationStatus,
     pendingAskCount: number, doing: string | undefined, quiet?: boolean,

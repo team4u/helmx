@@ -35,7 +35,7 @@ import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { allowsLocalComposerInput } from './content-protection.js'
 import { errorText } from './error-text.js'
-import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
+import { clearPendingEntries, emptyLiveState, retainConversationWorkingSet, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
 import { DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE, type RightStageState } from './right-stage-model.js'
@@ -483,7 +483,10 @@ export class HelmxExternalStore {
 
   updateLive = (update: (state: LiveState) => LiveState): void => {
     const prev = this.getStateInternal()
-    const nextLive = update(prev.live)
+    const next = update(prev.live)
+    const sparse = this.conversationSnapshot !== undefined && this.conversationSnapshot.completeIds === undefined
+    const nextLive = sparse && next.conversations !== prev.live.conversations
+      ? retainConversationWorkingSet(next, this.collectConversationSnapshotTargets()) : next
     const derived = deriveNextLivePatch(prev, nextLive)
     if (!derived) return
     const prevDetails = prev.live.conversationDetails

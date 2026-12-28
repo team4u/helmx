@@ -1,7 +1,15 @@
 import { isQuiet } from './quiet-turn.js'
 import {
   applyConversationLiveDelta,
+  collectBackgroundBadgePanels,
+  conversationTrackingCandidates,
+  conversationWorkingSetTargets,
+  createPluginBackgroundActivityProjection,
+  OVERVIEW_CARD_META_SLOT,
+  parsePluginUiContribution,
+  RECENT_CONVERSATION_ROOTS,
   sameJsonValue,
+  selectConversationWorkingSet,
   isPluginSummaryActive,
   type AskSpec,
   type ConversationDetail,
@@ -33,7 +41,7 @@ import {
 } from '../conversation/entry-window-model.js'
 import { filterRewoundEntries } from '../conversation/timeline-entries.js'
 import { compactLiveProcess } from '../conversation/live-process-window.js'
-import { changeSummary, compareSummaries, conversationIndex } from './conversation-index.js'
+import { changeSummary, compareSummaries, conversationIndex, summaryChange } from './conversation-index.js'
 import { sameRecord } from './structural-equal.js'
 
 export { isPluginSummaryActive, type PluginActivityLike }
@@ -55,6 +63,30 @@ export interface LiveState {
 }
 
 const EMPTY_PENDING_OVERFLOW: ReadonlySet<number> = new Set()
+
+export function retainConversationWorkingSet(state: LiveState, retained: ReadonlySet<number>): LiveState {
+  if (state.conversations.length <= RECENT_CONVERSATION_ROOTS) return state
+  const byId = conversationIndex(state.conversations)
+  const trackingDocs = state.uiContributions.flatMap(raw => {
+    if (raw.surface !== 'plugin.slot') return []
+    const slot = parsePluginUiContribution(raw)
+    return slot?.surface === 'plugin.slot' && slot.spec.target === OVERVIEW_CARD_META_SLOT && slot.spec.trackingDoc
+      ? [state.pluginDocs[`${slot.pluginId}/${slot.spec.trackingDoc}`]] : []
+  })
+  const background = createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels(state.uiContributions), pluginDocs: state.pluginDocs })
+  const changed = summaryChange(state.conversations)?.after?.id
+  const ids = selectConversationWorkingSet({
+    ordered: state.conversations, read: id => byId.get(id), targets: conversationWorkingSetTargets(state.uiContributions),
+    required: [
+      ...retained, ...state.pendingAsks.map(ask => ask.conversationId), ...Object.keys(state.conversationLives).map(Number),
+      ...conversationTrackingCandidates(trackingDocs), ...(changed === undefined ? [] : [changed]),
+    ],
+    isActive: summary => summary.status === 'working' || summary.status === 'blocked' || summary.status === 'error' ||
+      summary.pendingAskCount > 0 || summary.contextUsage?.compacting === true || background.has(summary),
+    hasGroupMembership: summary => summary.hasGroupMembership === true,
+  })
+  return ids.size === state.conversations.length ? state : { ...state, conversations: state.conversations.filter(summary => ids.has(summary.id)) }
+}
 
 export const emptyLiveState = (): LiveState => ({
   seq: -1, conversations: [], conversationDetails: {}, pendingEntries: {}, pendingEntryOverflow: EMPTY_PENDING_OVERFLOW, conversationLives: {},

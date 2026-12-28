@@ -9,7 +9,7 @@ import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric } from '@helmx/envfabric'
 import { verifyBearerToken } from '@helmx/hub-http'
-import { HelmxError, type HelmxEventFrame, type HelmxTransientLiveFrame } from '@helmx/protocol'
+import { ARCHIVED_TAG, HelmxError, RECENT_CONVERSATION_ROOTS, type HelmxEventFrame, type HelmxSnapshot, type HelmxTransientLiveFrame } from '@helmx/protocol'
 import type { EventStreamHandle } from '../src/runtime/events.js'
 import { buildToolEnv } from '../src/runtime/tools.js'
 import { fauxToolMsg, assertRejectsCode, sleep, useTempDir, waitFor } from './helpers.js'
@@ -56,6 +56,41 @@ describe('submitInput opts.meta, managed process tokens & snapshot/docs', () => 
     await submitAndWait(k.conversations, 1, 'print hub url')
     assert.equal(await k.conversations.getLastAssistantText(1), 'done')
     throwsCode(() => k.setHubUrl(''), 'validation_error')
+  })
+
+  it('streams a sparse working set and leaves older quiet and archived summaries queryable by ID', async (t) => {
+    const k = await openTestRuntime(t)
+    const old = await k.conversations.createConversation({ title: 'Old quiet' })
+    const archive = await k.conversations.createConversation({ title: 'Old archive', tags: [ARCHIVED_TAG] })
+    const target = await k.conversations.createConversation({ title: 'Plugin target', tags: ['snapshot-alias'] })
+    const pinned = await k.conversations.createConversation({ title: 'Pinned root' })
+    await k.conversations.updateConversation(pinned.id, { pinned: true })
+    const unread = await k.conversations.createConversation({ title: 'Unread result' })
+    await k.conversations.updateConversation(unread.id, { unread: true })
+    const root = await k.conversations.createConversation({ title: 'Background root' })
+    const middle = await k.conversations.createConversation({ parentConversationId: root.id })
+    const leaf = await k.conversations.createConversation({ parentConversationId: middle.id })
+    for (let i = 0; i < RECENT_CONVERSATION_ROOTS + 3; i++) await k.conversations.createConversation({ title: `Recent ${i}` })
+    await k.plugins.register(makeTestPlugin('test:snapshot-activity', ctx => {
+      ctx.doc('badges', { byId: { [leaf.id]: { count: 1, tone: 'accent' } } }, { public: true })
+      ctx.ui.workbenchPanel({ id: 'progress', label: 'Progress', badge: { doc: 'badges', byConversationField: 'byId' } })
+      ctx.ui.sidebarItem({ id: 'shortcut', label: 'Plugin target', target: 'conversation:tag:snapshot-alias' })
+    }))
+    const sink = new RecordingEventSink()
+    const handle = k.events.openStream(sink)
+    try {
+      assert.ok(startStream(handle, sink))
+      const snapshot = sink.find('snapshot')?.data as HelmxSnapshot
+      assert.equal(snapshot.conversationCoverage, 'sparse')
+      const ids = new Set(snapshot.conversations.map(conversation => conversation.id))
+      assert.equal(ids.size, RECENT_CONVERSATION_ROOTS + 6)
+      for (const id of [pinned.id, unread.id, root.id, middle.id, leaf.id, target.id]) assert.ok(ids.has(id))
+      assert.equal(ids.has(old.id), false)
+      assert.equal(ids.has(archive.id), false)
+      const lookup = k.conversations.listConversationPage({ conversationIds: [old.id, archive.id], withWatermark: true })
+      assert.deepEqual(new Set(lookup.conversations.map(conversation => conversation.id)), new Set([old.id, archive.id]))
+      assert.deepEqual(lookup.watermark, { bootId: snapshot.bootId, seq: snapshot.seq })
+    } finally { handle.close() }
   })
 
   it('snapshot exposes UI contributions and public docs only; onEvent delivers and respects disposal', async (t) => {

@@ -9,7 +9,9 @@ import {
   DEFAULT_CONVERSATION_LIST_LIMIT,
   HelmxError,
   isConversationArchived,
+  selectConversationWorkingSet,
   splitSearchTerms,
+  type BackgroundBadgeCandidate,
   type ArtifactMetadata,
   type ConversationBulkDeleteResponse,
   type ConversationInputAdmission,
@@ -19,6 +21,7 @@ import {
   type ConversationModelOverrideCounts,
   type ConversationPatch,
   type ConversationSummary,
+  type conversationWorkingSetTargets,
   type GuardedMutationExpectation,
   type HelmxAgentReportOptions,
 } from '@helmx/protocol'
@@ -209,6 +212,21 @@ export class ConversationService {
   listConversations(filter?: ConversationListFilter): ConversationSummary[] {
     const ids = Array.from(this.matchingConversationMetas(filter), ({ id }) => id)
     return (filter?.limit !== undefined ? ids.slice(0, filter.limit) : ids).map((id) => this.ctx.summaryWithOwnership(id))
+  }
+
+  snapshotConversations(required: Iterable<number>, background: (candidate: BackgroundBadgeCandidate) => boolean,
+    targets: ReturnType<typeof conversationWorkingSetTargets>): ConversationSummary[] {
+    const { store, tracker, runtimeModelOverrides, hasGroupMembership } = this.ctx
+    const ids = selectConversationWorkingSet({
+      ordered: store.scanConvs('updatedAt'), read: id => store.getConv(id), required, targets,
+      isActive: meta => {
+        if (tracker.hasSnapshotActivity(meta)) return true
+        const override = runtimeModelOverrides.get(meta.id)
+        return background(override ? { ...meta, model: override.model } : meta)
+      },
+      hasGroupMembership: meta => hasGroupMembership(meta.id),
+    })
+    return Array.from(ids, id => this.ctx.summaryWithOwnership(id))
   }
 
   listConversationPage({ limit = DEFAULT_CONVERSATION_LIST_LIMIT, cursor, withWatermark, withRevision, ...filter }: ConversationListQuery): ConversationListPage {

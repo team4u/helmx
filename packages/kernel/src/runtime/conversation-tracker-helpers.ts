@@ -13,7 +13,7 @@ import type { ConvMeta } from './store.js'
 export const statusNow = (meta: ConvMeta, outcome: TurnOutcome): ConversationStatus =>
   outcome === 'failed' ? 'error' : outcome === 'aborted' ? 'idle' : meta.unread ? 'done' : 'idle'
 
-export const isReportableRunFailure = (meta: ConvMeta, failure: LiveStateShape['runFailure']): boolean =>
+export const isReportableRunFailure = (meta: Pick<ConvMeta, 'failureAckTaskId'>, failure: LiveStateShape['runFailure']): boolean =>
   failure !== undefined && failure.reason !== 'aborted' && meta.failureAckTaskId !== failure.taskId
 
 export const summaryKeyOf = (s: ConversationSummary): string =>

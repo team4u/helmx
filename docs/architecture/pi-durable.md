@@ -193,6 +193,8 @@ HTTP `GET /api/conversations/:id`、`core:conversations.get` 和 CLI `helmx conv
 
 - Hub 启动时生成唯一的 `bootId`。持久事件携带递增的 `seq`，回放环最多保留 1,024 帧和 4 MiB。
 - 客户端通过 `?afterSeq=<seq>&bootId=<id>` 续接。回放范围连续时，Hub 发送 `resumed` 和后续事件。新连接、跨启动周期或超出回放范围时，Hub 发送 `snapshot`。
+- `snapshot` 的 `conversationCoverage: sparse` 表示会话工作集。快照包含最近 64 个安静的人类根会话，以及置顶、未读、待处理、运行中、插件跟进、声明的导航目标和必要祖先。历史列表和总览通过带游标的查询读取。
+- 客户端可以淘汰工作集外的会话摘要。稀疏快照中缺失的保活会话由 `conversations.list` 按 ID 核验。回复必须来自同一 `bootId`，且 `seq` 至少达到快照水位。只有明确的删除事件或权威缺失才能回收对应的标签页和草稿。
 - `snapshot` 或 `resumed` 带有 `more: true` 时，后续 `snapshot.part` 携带同一 `seq` 和对应集合的数据。客户端收到 `snapshot.end` 后提交快照和序列水位，随后应用回放与实时事件。
 - HTTP 按读取速度编码快照和回放。SSE 和 NDJSON 共用 64 个流名额。实时待发队列默认预算为每连接 4 MiB。持续停读 30 秒时，Hub 回收订阅和缓冲。命令已经退出的 NDJSON 响应仍占用名额，直到输出读完、取消或超时。
 - 会话实时视图有独立的内容预算。过长的排队输入展示预览。撤回编辑从服务端取回完整草稿。

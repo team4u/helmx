@@ -108,7 +108,7 @@ export interface ConversationScope {
 export interface ConversationScopeTarget {
   id?: number
   profileId: string
-  tags: string[]
+  tags: readonly string[]
   model?: string
   ownedBy?: ConversationOwnership
   parentConversationId?: number

@@ -4,6 +4,8 @@
 import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator } from '@helmx/envfabric'
 import {
+  conversationTrackingCandidates,
+  conversationWorkingSetTargets,
   errorMessageOf,
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   FORK_INITIALIZER_CAPABILITY_ID,
@@ -131,17 +133,23 @@ export function assembleRuntimeServices(
 
   const events = new EventHub({
     initialSeq: store.eventSeqNow,
-    snapshot: () => ({
-      seq: store.eventSeqNow,
-      conversations: late.conversations.get().listConversations(),
-      pendingAsks: late.asks.get().listAsks('pending'),
-      plugins: runtime.plugins.list(),
-      ui: runtime.plugins.listUi(),
-      pluginDocs: runtime.plugins.listPublicDocs(),
-      conversationLives: late.tracker.get().listLiveViews(),
-      nodes: late.nodes.get().listNodesSync(),
-      uiPreferences: late.uiPreferences.get().getSnapshot(),
-    }),
+    snapshot: () => {
+      const ui = runtime.plugins.listUi()
+      const pendingAsks = late.asks.get().listAsks('pending')
+      const conversationLives = late.tracker.get().listLiveViews()
+      const required = [
+        ...pendingAsks.map(ask => ask.conversationId), ...conversationLives.map(live => live.conversationId),
+        ...conversationTrackingCandidates(conversationTreeTrackingDocs(runtime.plugins)),
+      ]
+      return {
+        seq: store.eventSeqNow, conversationCoverage: 'sparse', pendingAsks, conversationLives,
+        conversations: late.conversations.get().snapshotConversations(required, conversationTreeBackground(runtime.plugins), conversationWorkingSetTargets(ui)),
+        plugins: runtime.plugins.list(), ui,
+        pluginDocs: runtime.plugins.listPublicDocs(),
+        nodes: late.nodes.get().listNodesSync(),
+        uiPreferences: late.uiPreferences.get().getSnapshot(),
+      }
+    },
     persistSeq: (seq) => store.setEventSeq(seq),
     emitDiagnostic,
   })
