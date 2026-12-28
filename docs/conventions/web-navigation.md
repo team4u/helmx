@@ -139,7 +139,7 @@ flowchart LR
 1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
    - 主标签栏末尾提供全局活动、工作台与专注模式入口。桌面 PWA 与系统窗口控件共享首行，避让规则见 [Web 前端规范](./web-frontend.md)。
-   - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签（含显式关闭全部标签或未固定预览标签被顶替后）时落回该入口的干净默认页，不再维护独立旁路记忆；
+   - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签时使用入口的默认页。视图空间按目录顺序打开第一个可用的未固定视图。项目管理及资料页归视图空间，项目会话总览归会话空间。
    - **用户可自定义的活动栏外露视图与排序（服务端持久化）**：插件 `SidebarItemSpec.quickEntry` 作为默认外露建议，用户可在「视图」侧栏内联管理态（点击视图分组头图钉按钮，或在全部视图均已外露时点击始终保留的「视图」Activity Rail 按钮一步进入）通过 `<Switch>`、拖拽及 `↑/↓` 按钮自由控制任意插件视图是否外露至 Activity Rail 及排序（按 `${pluginId}/${screenId}` 1:1 归并去重）。偏好经 `GET/PUT /api/preferences/ui` 写入服务端 `<dataDir>/config.json`（`uiPreferences.sidebarViews`），由内核内存镜像随 SSE 首帧 `snapshot.uiPreferences` 与增量 `ui_preferences.changed` 实时多端同步，前端以单飞合并队列乐观提交、失败回滚，并同步本地冷启动防闪缓存与单页 `preview` 标签自动转正。
    - **全局活动**。桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`，沿用命令面板的搜索、预览和键盘导航。[activity-model.ts](../../packages/web/src/shell/activity-model.ts) 将任务分为需处理、已完成未读和运行中。查看摘要或并排显示其他会话不会自动标为已读。单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。窄屏活动入口和底栏标签按钮打开同一个切换器，入口决定初始范围。
 2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：

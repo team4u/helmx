@@ -74,6 +74,39 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
   assert.equal(store.getRightTarget(), null)
 })
 
+test('视图空间按目录顺序打开项目管理，项目总览归会话空间，切回时恢复最近视图', async () => {
+  const project = { kind: 'screen', pluginId: 'demo:groups', screenId: 'catalog' } as const
+  const triggers = { kind: 'screen', pluginId: 'demo:triggers', screenId: 'manager' } as const
+  const overview = { kind: 'overview', params: { scope: 'groups:demo:groups/directory/alpha', fixed: '1' } } as const
+  const store = makeTestStore({
+    primaryTarget: { kind: 'conversation', conversationId: 1 }, conversations: [conv({ id: 1 })],
+    uiContributions: [
+      { pluginId: triggers.pluginId, surface: 'sidebar.item', spec: { id: 'triggers', label: 'Triggers', order: 15, target: `screen:${triggers.pluginId}/${triggers.screenId}` } },
+      { pluginId: project.pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', order: 15, target: `screen:${project.pluginId}/${project.screenId}`, conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } },
+      { pluginId: triggers.pluginId, surface: 'screen', spec: { id: triggers.screenId, label: 'Triggers' } },
+      { pluginId: project.pluginId, surface: 'screen', spec: { id: project.screenId, label: 'Projects' } },
+    ],
+  })
+  await render(store, <Sidebar />)
+  const body = document.body
+  const views = getByRole(body, 'button', { name: 'Views space' })
+  const chats = getByRole(body, 'button', { name: 'Conversations space' })
+  await actClick(views)
+  assert.deepEqual(store.getPrimaryTarget(), project)
+  assert.equal(views.getAttribute('aria-current'), 'page')
+  assert.deepEqual([...body.querySelectorAll('.sidebar-views-unpinned .nav-item-label')].map(item => item.textContent), ['Projects', 'Triggers'])
+  assert.equal(getByRole(body, 'button', { name: 'Projects' }).getAttribute('aria-current'), 'page')
+  await act(async () => store.actions.openTarget(overview))
+  assert.equal(chats.getAttribute('aria-current'), 'page')
+  await actClick(views)
+  assert.deepEqual(store.getPrimaryTarget(), project)
+  await actClick(getByRole(body, 'button', { name: 'Triggers' }))
+  await actClick(chats)
+  assert.deepEqual(store.getPrimaryTarget(), overview)
+  await actClick(views)
+  assert.deepEqual(store.getPrimaryTarget(), triggers)
+})
+
 test('Sidebar 当前会话保留、独立筛选、全局总览入口与单/多角色新话题入口', async () => {
   const quietConvs = Array.from({ length: 11 }, (_, idx) =>
     conv({ id: idx + 100, title: `历史会话 ${idx + 100}`, profileId: idx === 0 ? 'coder' : 'assistant', createdAt: (idx + 100) * 1000, updatedAt: (idx + 100) * 1000 }))

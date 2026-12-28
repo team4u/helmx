@@ -55,7 +55,7 @@ test('defaultSpaceTarget & failed-plugin filtering: settings/views/conversations
     { pluginId: 'p2', surface: 'sidebar.item', spec: { id: 'second', label: '第二', target: 'screen:p2/second', order: 20 } },
     { pluginId: 'p1', surface: 'sidebar.item', spec: { id: 'first', label: '第一', target: 'screen:p1/first?tab=all', order: 10 } },
   ])
-  assert.deepEqual(defaultSpaceTarget('views', mkInput({ grouped })), { kind: 'screen', pluginId: 'p1', screenId: 'first', params: { tab: 'all' } })
+  assert.deepEqual(defaultSpaceTarget('views', mkInput({ grouped })), { kind: 'screen', pluginId: 'teams', screenId: 'home' })
   assert.equal(defaultSpaceTarget('views', mkInput()), null)
 
   const profiles = [prof('disabled-plugin-bot', { managedByPlugin: 'plugin:off' }), prof('assistant'), prof('reviewer')]

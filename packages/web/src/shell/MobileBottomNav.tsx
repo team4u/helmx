@@ -13,7 +13,7 @@ import {
   StatusLight,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
+import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useActiveModal,
   useGroupedUi,
@@ -71,7 +71,7 @@ export function MobileBottomNav({
   useEffect(() => { if (tabSwitcherOpen || activeModal !== null) setMenu(null) }, [tabSwitcherOpen, activeModal])
   useEffect(() => { if (!hasCreateMenu) setMenu((current) => current === 'new' ? null : current) }, [hasCreateMenu])
 
-  const activeTab = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems) ? 'conversations' : activeMobileBottomNavTab(primaryTarget)
+  const activeTab = activeMobileBottomNavTab(primaryTarget)
   const tabCount = workspaceTabs.strip.tabs.length
   const tabCountMeta = formatMobileNavTabCount(tabCount)
   const tabBgStatus = useMemo(
