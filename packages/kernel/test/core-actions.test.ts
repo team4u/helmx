@@ -232,12 +232,17 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const archive = await k.conversations.createConversation({ title: 'query-scope archived', tags: [ARCHIVED_TAG] })
     const archiveChild = await k.conversations.createConversation({ title: 'query-scope archive child', parentConversationId: archive.id })
     await k.conversations.createConversation({ title: 'query-scope hidden archive', tags: [ARCHIVED_TAG], ownedBy: 'helmx' })
+    let moveArchiveToLinkedGroup!: () => void
     await k.plugins.register(makeTestPlugin(pluginId, (ctx) => {
-      ctx.doc('index', {
+      const directory = ctx.doc('index', {
         revision: 1,
         groups: [{ id: 'nested/group', label: 'Linked Workspace' }, { id: 'old', label: 'Old Directory', archived: true }],
         byConversation: { [root.id]: 'nested/group', [archive.id]: 'old' },
       }, { public: true })
+      moveArchiveToLinkedGroup = () => {
+        const before = directory.get()
+        directory.set({ ...before, revision: before.revision + 1, byConversation: { ...before.byConversation, [archive.id]: 'nested/group' } })
+      }
       ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${pluginId}/directory`,
         conversationGroups: { doc: 'index', groupParam: 'group', label: 'Group' },
       })
@@ -263,6 +268,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const hit = await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })
     assert.equal(hit.page?.rows[0]?.childMatch?.id, archiveChild.id)
     assert.deepEqual(hit.coverage, { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] })
+    moveArchiveToLinkedGroup()
+    assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })).counts.archived, 0)
+    assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/nested/group`, q: `#${archiveChild.id}` })).counts.archived, 1)
     await k.plugins.disable(pluginId)
     await postErr(k, 'conversations', 'query', { scope: `${directoryKey}/old` }, 400, 'validation_error')
     assert.deepEqual((await query({ q: `#${root.id}` })).options.directories, [])
