@@ -173,7 +173,6 @@
 .msg-ai-process .conv-activity-item > * { min-width: 0; width: 100%; }
 .msg-ai-process .conv-activity-item .helmx-timeline-row { --timeline-row-start-inset: 4px; color: var(--fg-muted); }
 .msg-ai-process .conv-activity-item[data-running] :is(.helmx-timeline-row, .helmx-timeline-row-summary) { color: var(--fg); }
-.msg-ai-process .conv-activity-item[data-running] .helmx-timeline-row-icon { color: var(--accent); }
 .msg-ai-process .conv-activity-item[data-activity='output'] .helmx-timeline-row { --timeline-row-start-inset: 23px; }
 .msg-ai-process .conv-activity-item[data-activity='output'] .helmx-timeline-row-summary { font-size: var(--control-font-xs); }
 .msg-ai-process .conv-activity-item[data-activity='note'] .helmx-timeline-row-summary { font-family: var(--font-sans); }
