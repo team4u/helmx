@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Infer, READ_TOOL_TRUNCATION_SCHEMA } from '@helmx/protocol'
-import type { NormalizedTextEditOperation } from './text-edit.js'
+import { diffArrays } from 'diff'
+import type { NormalizedTextEditOperation, TextEditRange } from './text-edit.js'
 
 export const EDITABLE_PAGE_MAX_LINES = 2_000
 export const EDITABLE_PAGE_MAX_BYTES = 50 * 1024
@@ -26,6 +27,59 @@ export function splitRawLines(raw: string): string[] {
   const lines = raw.replace(/^\uFEFF/, '').split(/\r\n?|\n/)
   if (lines.length > 1 && lines.at(-1) === '') lines.pop()
   return lines
+}
+
+export interface EditableProjection {
+  text: string
+  protectedRanges: readonly TextEditRange[]
+}
+
+/** Capture can collapse several rows into one reference. Keep the original line coordinates, using only captured text for display. */
+export function projectEditableText(raw: string, captured: string): EditableProjection {
+  if (raw === captured) return { text: raw, protectedRanges: [] }
+  const original = splitRawLines(raw)
+  const visible = splitRawLines(captured)
+  const rawLength = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').length
+  if (original.length === visible.length) {
+    const protectedRanges: TextEditRange[] = []
+    let start = 0
+    for (let i = 0; i < original.length; i++) {
+      const end = Math.min(rawLength, start + original[i]!.length + 1)
+      if (original[i] !== visible[i]) {
+        const previous = protectedRanges.at(-1)
+        if (previous?.end === start) protectedRanges[protectedRanges.length - 1] = { start: previous.start, end }
+        else protectedRanges.push({ start, end })
+      }
+      start = end
+    }
+    return { text: captured, protectedRanges }
+  }
+  const changes = diffArrays(original, visible, { maxEditLength: 2_000, timeout: 250 })
+  const rows: string[] = []
+  const protectedRanges: TextEditRange[] = []
+  let offset = 0
+  let removed: string[] = [], added: string[] = []
+  const length = (lines: string[]) => lines.reduce((sum, line) => sum + line.length + 1, 0)
+  const flush = () => {
+    if (removed.length === 0) { added = []; return }
+    const end = Math.min(rawLength, offset + length(removed))
+    protectedRanges.push({ start: offset, end })
+    for (let i = 0; i < removed.length; i++) rows.push(added.length <= removed.length ? added[i] ?? '[PROTECTED]' : '[PROTECTED]')
+    offset = end
+    removed = []; added = []
+  }
+  for (const change of changes ?? [{ removed: true, value: original }]) {
+    if (change.removed) removed = change.value
+    else if (change.added) added = change.value
+    else {
+      flush()
+      for (const line of change.value) rows.push(line)
+      offset += length(change.value)
+    }
+  }
+  flush()
+  const trailingBreak = /[\r\n]$/.test(raw) || rows.at(-1) === '' && rows.length > 1
+  return { text: rows.join('\n') + (trailingBreak ? '\n' : ''), protectedRanges }
 }
 
 const prefix = (line: number) => `${line} | `
@@ -100,12 +154,13 @@ type EditSnapshotError =
 
 export function checkEditSnapshot(
   raw: string, nodeId: string, path: string, expected: string | undefined,
-  ops: readonly NormalizedTextEditOperation[], redact: (text: string) => string,
+  ops: readonly NormalizedTextEditOperation[], redact: (text: string) => string, projection?: EditableProjection,
 ): EditSnapshotError | undefined {
-  const revision = editableRevision(nodeId, path, raw, redact)
-  if (revision === undefined) return { code: 'unsafe_snapshot', message: 'Versioned editing requires unredacted UTF-8 text.' }
+  const revision = projection === undefined ? editableRevision(nodeId, path, raw, redact)
+    : raw.includes('\0') ? undefined : fileRevision(nodeId, path, raw)
+  if (revision === undefined) return { code: 'unsafe_snapshot', message: projection ? 'Versioned editing requires UTF-8 text without NUL bytes.' : 'Versioned editing requires unredacted UTF-8 text.' }
   if (revision !== expected) {
-    const lines = splitRawLines(raw)
+    const lines = splitRawLines(projection?.text ?? raw)
     const op = ops.find((item) => 'start' in item || 'before' in item || 'after' in item)
     const anchor = !op ? 1 : 'start' in op ? op.start : 'before' in op ? op.before : op.after
     const line = Math.min(lines.length, anchor)
@@ -119,7 +174,7 @@ export function checkEditSnapshot(
   let lines: string[] | undefined
   for (const op of ops) {
     if (!('start' in op) || 'oldText' in op) continue
-    lines ??= splitRawLines(raw)
+    lines ??= splitRawLines(projection?.text ?? raw)
     for (let line = op.start; line <= Math.min(op.end, lines.length); line++) {
       if (!lineFitsView(line, lines[line - 1]!)) {
         return { code: 'unsafe_snapshot', line, message: `Line ${line} exceeds the editable view. Use an exact text match.` }
