@@ -13,6 +13,7 @@ import { jsonOk, withFetchJson, withFetchStub, type RecordedFetchCall } from './
 import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { publishedReplyEntries, assistantEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { presentAssistantTurn, summarizeProcess } from '../src/conversation/turn-presentation.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
@@ -118,6 +119,35 @@ describe('conversation-entry-window', () => {
     const current = mergeConversationDetail(emptyLiveState(), { ...conv(), entries })
     const refreshed = mergeConversationDetail(current, { ...conv(), entries: [question, range(63)] }, { requestTailId: 63 })
     assert.deepEqual(refreshed.conversationDetails[1]!.entries, entries)
+  })
+
+  test('刷新期间的实时压缩不会让过程范围重叠并重复计数', async () => {
+    const question = makeUserEntry('go', { id: 1 })
+    const entries = Array.from({ length: 60 }, (_, i) => {
+      const id = 2 + i * 2
+      return [assistantEntry(id, [toolCall(`call${id}`, 'read', {})]), toolRes(id + 1, `call${id}`, 'read')]
+    }).flat()
+    const first = entries[0]!
+    // The server summarizes this round, while the live compactor keeps multi-message entries.
+    entries[0] = { ...first, model: [...first.model!, { role: 'assistant', content: [] }] }
+    const working = conv(1, { status: 'working' })
+    const store = makeTestStore({ conversations: [working] })
+    store.updateLive(s => mergeConversationDetail({ ...s, seq: 0 }, { ...working, entries: [question, ...entries.slice(0, 40)] }))
+    const gate = deferred<Response>()
+    await withFetchStub(() => gate.promise, async () => {
+      const request = store.actions.loadConversationDetail(1, true, { silent: true })
+      for (const entry of entries.slice(40)) {
+        store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: { type: 'conversation.entry', conversationId: 1, entry } },
+          { pendingDetailIds: store.requests.loadingDetailIds }))
+      }
+      const range = { id: 2, kind: 'helmx.process', data: { throughEntryId: 29, toolCount: 14, thinkingCount: 0 } }
+      gate.resolve(jsonOk({ ...working, entries: [question, range, ...entries.slice(28, 40)] }))
+      await request
+      const current = detailOf(store).entries
+      const turn = buildTimelineItems(current, { working: true }).findLast(item => item.kind === 'assistant')!
+      assert.equal(summarizeProcess(presentAssistantTurn(turn).process).toolCount, 60)
+      assert.equal(current.at(-1)?.id, 121)
+    })
   })
 
   test('a refresh that would trim the reading position keeps the current window and marks the gap', async () => {

@@ -27,6 +27,9 @@ import {
   SseParser,
 } from '../src/lib/live-state.js'
 import { ENTRY_WINDOW_MAX_BYTES, ENTRY_WINDOW_MAX_ENTRIES, ENTRY_WINDOW_TRIM_RATIO, PENDING_ENTRIES_LIMIT, readEntryWindow } from '../src/conversation/entry-window-model.js'
+import { recentProcessRows } from '../src/conversation/conversation-activity-model.js'
+import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { presentAssistantTurn, summarizeProcess } from '../src/conversation/turn-presentation.js'
 import { assetsApi, conversationsApi, coreRpc, getAuthTokenEpoch, normalizeModelCatalogInfo, setStoredToken } from '../src/lib/api.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore } from './helpers/fixtures.js'
@@ -39,6 +42,46 @@ const queuedLive: ConversationLive = {
   conversationId: 1, text: '', tools: [], updatedAt: 50,
   queuedInputs: [{ id: 'req-1', submissionId: 12, text: 'Steer的', mode: 'steer', origin: 'human', createdAt: 3 }],
 }
+
+test('切回执行中的会话和首次打开都能恢复四行，刷新保留期间收到的调用', () => {
+  const working = { ...conv, status: 'working' as const }
+  const input: ConversationEntry = { id: 1, kind: 'helmx.input', data: { text: 'go', origin: 'human' } }
+  const rounds = Array.from({ length: 10 }, (_, n): ConversationEntry[] => {
+    const callId = `call-${n}`
+    return [
+      { id: 2 + 2 * n, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+        ...(n < 5 ? [{ type: 'thinking', thinking: '思考' }] : []),
+        { type: 'toolCall', name: 'bash', id: callId, arguments: { command: `echo ${n}` } },
+      ] }] },
+      { id: 3 + 2 * n, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'bash', toolCallId: callId, content: 'ok' }] },
+    ]
+  }).flat()
+  const live: ConversationLive = { conversationId: 1, text: '', tools: [], updatedAt: 50,
+    generation: { taskId: 1, attempt: 1, message: { content: [{ type: 'thinking', thinking: '继续' }] } },
+  }
+  const state = applySnapshot(emptyLiveState(), { ...snapshot, conversations: [working] })
+  const initial = mergeConversationDetail(state, { ...working, entries: [input] })
+  const append = (current: typeof state, entries: ConversationEntry[]) => entries.reduce((next, entry) => applyConversationEntry(next, 1, entry), current)
+  const readActivity = (current: typeof state) => {
+    const turn = buildTimelineItems(current.conversationDetails[1]!.entries, { working: true, live }).findLast(item => item.kind === 'assistant')!
+    const { process } = presentAssistantTurn(turn)
+    const { toolCount, thinkingCount } = summarizeProcess(process)
+    const rows = recentProcessRows(process, 4).map(row => row.kind === 'tool' ? row.tool.callId : row.kind)
+    return { rows, toolCount, thinkingCount }
+  }
+  const before = append(initial, rounds.slice(0, 18))
+  const range: ConversationEntry = { id: 2, kind: 'helmx.process', data: { throughEntryId: 7, toolCount: 3, thinkingCount: 3 } }
+  const page = { ...working, entries: [input, range, ...rounds.slice(6, 18)] }
+  const activity = readActivity(before)
+  assert.deepEqual([activity.rows.length, activity.toolCount, activity.thinkingCount], [4, 9, 6])
+  assert.deepEqual(readActivity(mergeConversationDetail(before, page, { requestTailId: 19 })), activity)
+  assert.deepEqual(readActivity(mergeConversationDetail(state, page)), activity)
+
+  const advanced = append(before, rounds.slice(18))
+  const refreshed = mergeConversationDetail(advanced, page, { requestTailId: 19 })
+  assert.deepEqual(readActivity(refreshed), readActivity(advanced))
+  assert.deepEqual([readActivity(refreshed).rows.length, readActivity(refreshed).toolCount], [4, 10])
+})
 
 test('the shared worker DOM reset disposes Web stores and restores timing overrides', () => {
   const store = makeTestStore()
@@ -227,7 +270,7 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   sseUsage = mergeConversationDetail(sseUsage, { ...conv, entries: [], contextUsage: { tokens: 12_000 } })
   assert.deepEqual([sseUsage.conversations.find((c) => c.id === 1)?.contextUsage, sseUsage.conversationDetails[1]?.contextUsage], [{ tokens: 50_000 }, { tokens: 50_000 }])
 
-  // applyConversationEntry in-place replace, bufferIfMissing, clearPendingEntries, evictConversationDetails, full-entry preservation
+  // applyConversationEntry in-place replace, detailPending, clearPendingEntries, evictConversationDetails, full-entry preservation
   const trunc = { id: 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '预览' }], truncated: true }] }
   const full = { id: 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '完整原文'.repeat(50) }] }] }
   const stReplace = applyConversationEntry({ ...emptyLiveState(), conversationDetails: { 1: { ...conv, entries: [{ id: 1, kind: 'pi.user' }, trunc, { id: 3, kind: 'pi.assistant' }], nextCursor: 'cursor-1' } } }, 1, full)
@@ -240,9 +283,9 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   const stEmpty = emptyLiveState()
   const e7 = { id: 7, kind: 'pi.assistant' }
   assert.ok(applyConversationEntry(stEmpty, 5, e7) === stEmpty)
-  let stBuf = applyConversationEntry(stEmpty, 5, e7, { bufferIfMissing: true })
-  stBuf = applyConversationEntry(stBuf, 5, { id: 8, kind: 'pi.tool-result' }, { bufferIfMissing: true })
-  stBuf = applyConversationEntry(stBuf, 6, { id: 2, kind: 'pi.user' }, { bufferIfMissing: true })
+  let stBuf = applyConversationEntry(stEmpty, 5, e7, { detailPending: true })
+  stBuf = applyConversationEntry(stBuf, 5, { id: 8, kind: 'pi.tool-result' }, { detailPending: true })
+  stBuf = applyConversationEntry(stBuf, 6, { id: 2, kind: 'pi.user' }, { detailPending: true })
   stBuf = mergeConversationDetail(stBuf, { ...conv, id: 1, entries: [{ id: 1, kind: 'helmx.input' }] })
   stBuf = mergeConversationDetail(stBuf, { ...conv, id: 2, entries: [{ id: 2, kind: 'helmx.input' }] })
   assert.deepEqual(stBuf.pendingEntries[5]!.map((i) => i.id), [7, 8])
@@ -365,12 +408,12 @@ test('会话条目窗口：实时增长按回合裁头且游标精确、不可�
 
   // Pending buffer stays bounded while the detail request hangs; the merge then marks the live end as unloaded.
   let pend: ReturnType<typeof emptyLiveState> = { ...emptyLiveState(), seq: 0 }
-  for (let id = 1; id <= PENDING_ENTRIES_LIMIT + 5; id += 1) pend = applyConversationEntry(pend, 7, { id: id, kind: 'pi.assistant' }, { bufferIfMissing: true })
+  for (let id = 1; id <= PENDING_ENTRIES_LIMIT + 5; id += 1) pend = applyConversationEntry(pend, 7, { id: id, kind: 'pi.assistant' }, { detailPending: true })
   assert.deepEqual([pend.pendingEntries[7]!.length, pend.pendingEntryOverflow.has(7)], [PENDING_ENTRIES_LIMIT, true])
   const mergedPending = mergeConversationDetail(pend, { ...conv, id: 7, entries: [] })
   assert.deepEqual([mergedPending.conversationDetails[7]!.entries.length, readEntryWindow(mergedPending.conversationDetails[7]).newerTrimmed, mergedPending.pendingEntryOverflow.has(7)], [PENDING_ENTRIES_LIMIT, true, false])
   assert.ok(applyConversationEntry(mergedPending, 7, { id: 99999, kind: 'pi.assistant' }) === mergedPending)
-  pend = applyConversationEntry(pend, 8, { id: 1, kind: 'pi.assistant' }, { bufferIfMissing: true })
+  pend = applyConversationEntry(pend, 8, { id: 1, kind: 'pi.assistant' }, { detailPending: true })
   const cleared = clearPendingEntries(pend, 7)
   assert.deepEqual([cleared.pendingEntries[7], cleared.pendingEntryOverflow.has(7), cleared.pendingEntries[8]!.length], [undefined, false, 1])
   const evictedPending = evictConversationDetails(pend, [7])

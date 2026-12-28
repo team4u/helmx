@@ -77,6 +77,7 @@ export class ConversationService {
       store: options.store,
       stash: options.stash,
       getConversation: (id) => this.getConversation(id),
+      activeRunFirstEntryId: (id) => options.tracker.activeRunFirstEntryId(id),
       ensureContextUsage: (id) => options.tracker.ensureContextUsage(id),
     })
     this.grepConversation = this.detailOps.grepConversation.bind(this.detailOps)

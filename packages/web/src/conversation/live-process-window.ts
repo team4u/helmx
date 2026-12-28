@@ -1,11 +1,9 @@
-import { isJsonObject, omitUndefined, type ConversationEntry, type PluginUiContribution } from '@helmx/protocol/browser'
+import { RECENT_PROCESS_ENTRIES, isJsonObject, omitUndefined, type ConversationEntry, type PluginUiContribution } from '@helmx/protocol/browser'
 import { groupUiContributions } from '../lib/types.js'
 import { estimateEntryBytes } from './entry-window-model.js'
 import { isAssistantMessage, isFailedMsg, readPositiveTs } from './timeline-entries.js'
 import { buildToolViewIndex, matchTimelineRenderer, type ToolViewLookup } from './timeline-plugins.js'
 
-// Keep enough completed calls to fill the activity preview even while the next round is streaming.
-const RECENT_ENTRIES = 12
 const MAX_BUFFERED = 64
 const MAX_BYTES = 1024 * 1024
 
@@ -60,7 +58,7 @@ function isLiveStep(entry: ConversationEntry) {
 
 /** Past process pages are recoverable by range. Never retain a second copy of their data in the store. */
 export function compactLiveProcess(entries: ConversationEntry[], contributions: PluginUiContribution[]) {
-  const tail = entries.length - RECENT_ENTRIES
+  const tail = entries.length - RECENT_PROCESS_ENTRIES
   if (tail < 2) return entries
   let bytes = 0, count = 0, start = tail
   for (; start > 0; start--) {

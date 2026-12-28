@@ -45,6 +45,7 @@ interface ConversationDetailHost {
   readonly store: Pick<HelmxStore, 'rebuildFts'>
   readonly stash: Pick<SecretStash, 'redact'>
   readonly getConversation: (id: number) => ConversationSummary
+  readonly activeRunFirstEntryId: (id: number) => number | undefined
   readonly scheduleContextUsage?: (id: number) => void
   readonly ensureContextUsage?: (id: number) => Promise<void>
 }
@@ -102,8 +103,11 @@ export class ConversationDetailService {
         await index.update(conversation, this.host.storage)
         await index.extend(conversation, this.host.storage, options?.fromEntryId ?? anchorId ?? sdkCursor?.after ?? Infinity,
           view === 'outline' ? Infinity : view === 'process' ? 1 : options?.turns ?? 5)
-        const page = await readConversationPage(index, conversation, this.redacted(this.host.getConversation(id)), options!, sdkCursor,
-          cursor => this.encodeDetailCursor(id, cursor), text => this.host.stash.redact(text), FULL_DETAIL_MAX_BYTES, this.host.replySource)
+        const current = this.redacted(this.host.getConversation(id))
+        const activeRunFirstEntryId = view === 'dialogue' && !current.quiet ? this.host.activeRunFirstEntryId(id) : undefined
+        const page = await readConversationPage(index, conversation, current, options!, sdkCursor,
+          cursor => this.encodeDetailCursor(id, cursor), text => this.host.stash.redact(text), FULL_DETAIL_MAX_BYTES,
+          { describeSource: this.host.replySource, activeRunFirstEntryId })
         await index.checkVisibility(conversation, this.host.getConversation(id).lastEntryId)
         return page
       })
