@@ -63,6 +63,7 @@ import { conversationScopeKey, projectOf } from '../overview/conversation-groups
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
 import { trackingSources, useConversationTracking } from '../overview/use-conversation-tracking.js'
+import { trackingWithHistory, useTrackingHistory } from '../overview/use-tracking-history.js'
 import { SidebarFilterChips } from './SidebarFilterChips.js'
 import { useConversationFilters, useSidebarFilterPanel } from './use-conversation-filters.js'
 import { useSidebarPosition } from './use-sidebar-position.js'
@@ -739,6 +740,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     return { entries, renderedRoots, workingIds }
   }, [cardGroups, activeCollapsedKeys])
+  const { resolved } = useTrackingHistory(trackingDocs, workingIds)
   useEffect(() => { setSidebarWorkingSet(workingIds) }, [workingIds, setSidebarWorkingSet])
   useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
   const listWindow = useSidebarWindow(entries, rovingContainerRef, SIDEBAR_WORKING_SET_ROVING_SELECTOR)
@@ -930,7 +932,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
       <SidebarWorkingSetRootRow
         key={card.root.id}
         card={card}
-        tracking={tracking.get(card.root.id)}
+        tracking={trackingWithHistory(tracking.get(card.root.id), resolved, card.root.id)}
         workLabel={workLabels.get(card.root.id)}
         viewedConversationIds={card.root.unread ? effectiveViewedIds : EMPTY_VIEWED_IDS}
         active={rootPresence.active}

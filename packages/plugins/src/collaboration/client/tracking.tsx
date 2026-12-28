@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem, ConversationTrackingDoc, OverviewCardMetaSlotProps } from '@helmx/protocol/browser'
-import { usePluginAction, usePluginDocState, usePluginSessionDocState } from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginDocState, usePluginSessionDocState } from '@helmx/plugin-client'
 import { Badge, Button, Callout } from '@helmx/ui'
 import { DiscussionDialog } from './project-discussion.tsx'
 import type { Tracking } from '../contracts.ts'
@@ -35,9 +35,11 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
 }
 TrackingHeader.supportsMenuOnly = true
 
-export function TrackingBadge({ rootConversation, trackingGroup }: OverviewCardMetaSlotProps) {
+export function TrackingBadge({ rootConversation, trackingGroup, resolvedTrackingDocs }: OverviewCardMetaSlotProps) {
   const t = useText()
-  const tracking = usePluginDocState<ConversationTrackingDoc>('tracking-index').data?.byConversation[rootConversation.id]
+  const { pluginId } = usePluginContext()
+  const live = usePluginDocState<ConversationTrackingDoc>('tracking-index').data?.byConversation[rootConversation.id]
+  const tracking = live ?? (resolvedTrackingDocs?.has(`${pluginId}/tracking-index`) ? 'resolved' : undefined)
   if (!tracking || tracking === trackingGroup) return null
   return tracking === 'open' ? <Badge tone="accent">{t('Following', '跟进中')}</Badge> : <Badge>{t('Resolved', '已解决')}</Badge>
 }

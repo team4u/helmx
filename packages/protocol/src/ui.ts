@@ -206,8 +206,18 @@ export interface SettingsPanelSpec extends UiSpecBase, SurfaceFields<'settings.p
 }
 
 export type ConversationTracking = 'open' | 'resolved'
+export interface ConversationTrackingHistory {
+  sessionDoc: string
+  action: string
+  generation: string
+  revision: number
+}
+
 export interface ConversationTrackingDoc {
+  /** Includes open follow-ups and any resolved states needed to interpret live work. */
   byConversation: Record<number, ConversationTracking>
+  /** When present, read other resolved states by conversation ID. */
+  history?: ConversationTrackingHistory
   /** Per participant, the last accepted reply on each worker. Check against the worker’s live unread sequence. */
   completions?: Record<number, [number, number][]>
   /** Open follow-ups needing attention while idle. null denotes an unscoped request. */
@@ -486,6 +496,8 @@ export interface ConversationSelectionSlotProps {
 export interface OverviewCardMetaSlotProps {
   /** Tracking state already shown by the section heading. */
   trackingGroup?: ConversationTracking
+  /** Qualified tracking document keys whose resolved state for this root was read by ID. */
+  resolvedTrackingDocs?: ReadonlySet<string>
   rootConversation: ConversationSummary
   memberIds: ReadonlyArray<number>
 }

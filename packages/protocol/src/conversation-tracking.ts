@@ -1,6 +1,6 @@
 import type { ConversationSummary } from './conversation.js'
 import { parseCanonicalId } from './navigation-target.js'
-import { isConversationArchived, type ConversationTracking, type ConversationTrackingDoc, type DraftScope } from './ui.js'
+import { isConversationArchived, type ConversationTracking, type ConversationTrackingDoc, type ConversationTrackingHistory, type DraftScope } from './ui.js'
 import { isPlainObject } from './utils.js'
 
 export type TrackedConversationWork = NonNullable<ConversationTrackingDoc['work']>[number]
@@ -19,6 +19,15 @@ type SummaryLookup = Pick<ReadonlyMap<number, ConversationSummary>, 'get' | 'has
 const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
 const isScope = (value: unknown): value is DraftScope => isPlainObject(value) && text(value.pluginId) && text(value.id)
+
+export const CONVERSATION_TRACKING_LOOKUP_LIMIT = 100
+
+export function readConversationTrackingHistory(doc: Record<string, unknown>): ConversationTrackingHistory | undefined {
+  const history = doc.history
+  if (!isPlainObject(history) || !text(history.sessionDoc) || !text(history.action) || !text(history.generation) ||
+    typeof history.revision !== 'number' || !Number.isSafeInteger(history.revision) || history.revision < 0) return
+  return { sessionDoc: history.sessionDoc, action: history.action, generation: history.generation, revision: history.revision }
+}
 
 function isWork(row: unknown): row is TrackedConversationWork {
   if (!isPlainObject(row)) return false
@@ -92,6 +101,7 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
   const available = []
   for (const doc of docs) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) { complete = false; continue }
+    if (doc.history !== undefined && !readConversationTrackingHistory(doc)) complete = false
     available.push({ doc, byConversation: doc.byConversation })
     const scopes = isPlainObject(doc.attentionScopes) ? doc.attentionScopes : undefined
     for (const [key, value] of Object.entries(doc.byConversation)) {

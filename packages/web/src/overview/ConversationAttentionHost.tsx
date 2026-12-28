@@ -8,6 +8,7 @@ import { useAuthenticated, usePluginCatalogReady, useSseConnected } from '../lib
 import { unreadResultTarget } from './overview-actions-model.js'
 import { conversationRootFilter } from './conversation-groups.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from './use-conversation-activity.js'
+import { trackingWithHistory, useTrackingHistory, type ResolvedConversationTracking } from './use-tracking-history.js'
 
 type Snapshot = ReadonlyMap<number, ConversationAttention> | undefined
 
@@ -31,13 +32,18 @@ function branchStart(rootId: number, members: readonly ConversationSummary[], so
   }
 }
 
-function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed, pending, ready }: ConversationActivity, previous: Snapshot): Snapshot {
-  if (!ready || !scope?.conversation || scope.id !== scope.rootId || directoryIssue) return
+function scopedTrees({ scope, directories, directoryIssue, trees, ready }: ConversationActivity) {
+  if (!ready || !scope?.conversation || scope.id !== scope.rootId || directoryIssue) return []
   const include = conversationRootFilter(scope.project, directories)
+  return trees.filter(({ root }) => (!include || include(root)) && (scope.project || !root.hasGroupMembership))
+}
+
+function snapshot({ scope, tracking, viewed, pending }: ConversationActivity, trees: ReturnType<typeof scopedTrees>,
+  resolved: ResolvedConversationTracking, previous: Snapshot): Snapshot {
+  if (!scope) return
   const next = new Map<number, ConversationAttention>()
   let changed = false
   for (const tree of trees) {
-    if (include && !include(tree.root) || !scope.project && tree.root.hasGroupMembership) continue
     const { id } = tree.root
     const items = pending(tree)
     const targets = items.length ? items.flatMap(({ kind, source, ask, at, tracked }) => {
@@ -47,7 +53,7 @@ function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed,
       return since === undefined ? [] : { reason: kind, conversationId: source.id, askId: ask?.id, since }
     }) : empty
     const old = previous?.get(id)
-    const followUp = tracking.get(id)
+    const followUp = trackingWithHistory(tracking.get(id), resolved, id)
     const hasUnread = !!unreadResultTarget(tree, viewed)
     const hasWaiting = tree.hasWaiting || !!tree.trackedAttention
     if (old && old.hasRunning === tree.hasMachineActive && old.hasError === tree.hasError && old.hasWaiting === hasWaiting
@@ -68,13 +74,15 @@ export function ConversationAttentionHost({ conversationId, children }: { conver
   const authenticated = useAuthenticated()
   const connected = useSseConnected()
   const catalog = usePluginCatalogReady()
+  const trees = useMemo(() => scopedTrees(activity), [activity.scope, activity.directories, activity.directoryIssue, activity.trees, activity.ready])
+  const { resolved } = useTrackingHistory(activity.trackingDocs, catalog ? trees.map(({ root }) => root.id) : [])
   const store = useMemo(() => {
     const { getState, setState, subscribe } = createStore<Snapshot>(() => undefined)
     return { getSnapshot: getState, setState, subscribe }
   }, [conversationId])
   useLayoutEffect(() => {
-    store.setState(authenticated && connected && catalog ? snapshot(activity, store.getSnapshot()) : undefined, true)
-  }, [store, authenticated, connected, catalog, activity])
+    store.setState(authenticated && connected && catalog ? snapshot(activity, trees, resolved, store.getSnapshot()) : undefined, true)
+  }, [store, authenticated, connected, catalog, activity, trees, resolved])
   return <ConversationAttentionContext.Provider value={store}>
     <ConversationActivityContext.Provider value={activity}>{children}</ConversationActivityContext.Provider>
   </ConversationAttentionContext.Provider>
