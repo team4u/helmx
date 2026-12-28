@@ -44,7 +44,7 @@ test('historical edits retain their target and ordered attachments', () => {
   ] satisfies Partial<ComposerDraft>[]) assert.equal(sameComposerDraft(base, { ...base, ...change }), false)
 })
 
-test('SSR 行为：各来源消息都可复制和分叉，仅人类消息可编辑', () => {
+test('SSR 仅人类消息直接展示复制、分叉和编辑，外部消息使用详情行', () => {
   const entries: ConversationEntry[] = [
     { id: 1, kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } },
     { id: 2, kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } },
@@ -53,8 +53,9 @@ test('SSR 行为：各来源消息都可复制和分叉，仅人类消息可编�
   const conversation = makeConversation(1, { title: '测试会话', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', createdAt: 1, updatedAt: 1 })
   const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: { ...conversation, entries } } })
   const html = renderToString(React.createElement(HostStoreProviders, { value: store }, React.createElement(ConversationTimeline, { conversation, detailEntries: entries, onRequestEdit: () => {} })))
-  assert.ok(/人类提问/.test(html) && /From agent report/.test(html) && /From trigger/.test(html))
-  assert.equal([...html.matchAll(/aria-label="Copy"/g)].length, 3)
-  assert.equal([...html.matchAll(/aria-label="Fork a new conversation from this message"/g)].length, 3)
+  assert.ok(/人类提问/.test(html) && /Agent message/.test(html) && /Trigger/.test(html))
+  assert.equal([...html.matchAll(/aria-haspopup="dialog"/g)].length, 2)
+  assert.equal([...html.matchAll(/aria-label="Copy"/g)].length, 1)
+  assert.equal([...html.matchAll(/aria-label="Fork a new conversation from this message"/g)].length, 1)
   assert.equal([...html.matchAll(/aria-label="Edit and resend"/g)].length, 1)
 })

@@ -105,7 +105,7 @@ test('已送达的智能体消息和触发器详情可读取完整记录并复�
   const original = conversationsApi.getEntry
   conversationsApi.getEntry = (async (_conversationId, entryId) => {
     calls.push(entryId)
-    return { id: entryId, kind: 'helmx.input', data: { text: '完整的智能体消息', origin: 'agent' } }
+    return { id: entryId, kind: 'helmx.input', data: { text: '/skill:git-commit 完整的智能体消息', origin: 'agent' } }
   }) as typeof conversationsApi.getEntry
   try {
     await withMockClipboard(async ({ copied }) => {
@@ -117,6 +117,8 @@ test('已送达的智能体消息和触发器详情可读取完整记录并复�
         const modal = await findByRole(document.body, 'dialog', { name: 'Agent message' })
         await waitForCondition(() => modal.textContent?.includes('完整的智能体消息') === true)
         assert.deepEqual(calls, [8])
+        assert.match(modal.textContent ?? '', /\/skill:git-commit 完整的智能体消息/)
+        assert.ok(modal.querySelector('.msg-human-skill-chip') === null)
         assert.ok(getByRole(modal, 'button', { name: 'Fork a new conversation from this message' }))
         await actClick(getByRole(modal, 'button', { name: 'Copy' }))
         await actClick(getByRole(modal, 'button', { name: 'Next record' }))
@@ -124,7 +126,7 @@ test('已送达的智能体消息和触发器详情可读取完整记录并复�
         assert.match(triggerModal.textContent ?? '', /Build <passed> & archived/)
         assert.match(rows[1]!.textContent ?? '', /webhook:build · Build <passed>/)
         await actClick(getByRole(triggerModal, 'button', { name: 'Copy' }))
-        assert.deepEqual(copied, ['完整的智能体消息', trigger])
+        assert.deepEqual(copied, ['/skill:git-commit 完整的智能体消息', trigger])
       })
     })
   } finally { conversationsApi.getEntry = original }

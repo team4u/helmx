@@ -279,15 +279,15 @@ describe('WebUI conversation UX improvements', () => {
     const attRow = host.querySelector('.timeline-human-wrap[data-entry-id="12"]')!
     assert.ok(attRow.querySelector('.msg-human-pill') === null && attRow.querySelector('.msg-attachments-wrap') !== null && attRow.querySelector('.msg-hover-bar button[aria-label="Copy"]') === null)
 
-    // Highlight auto-expand, queued agent collapse preserved, focus-inside auto-expand (non-inert)
+    // Highlight and keyboard focus expand settled messages. Queued user inputs remain fully visible.
     const { host: clampHost } = await mountWithStore(e('div', null,
       humanRow({ kind: 'human', key: 'h1', entryId: 20, text: 'z'.repeat(950), origin: 'human', fallback: false }, conv, { isHighlighted: true }),
-      humanRow({ kind: 'human', key: 'q1', queuedSubmissionId: 1, inputId: 'sub-1', text: Array.from({ length: 12 }, (_, i) => `Agent report line ${i}`).join('\n'), origin: 'agent', queuedMode: 'followUp', fallback: false }, conv),
+      humanRow({ kind: 'human', key: 'q1', queuedSubmissionId: 1, inputId: 'sub-1', text: 'Queued user message '.repeat(70), origin: 'human', queuedMode: 'followUp', fallback: false }, conv),
       humanRow({ kind: 'human', key: 'h-focus', entryId: 30, text: `${'a'.repeat(920)}\n\n[Open Link](https://example.com/docs)`, origin: 'human', fallback: false }, conv),
     ))
     const rows = clampHost.querySelectorAll('.msg-human-row')
     assert.ok(rows[0]!.querySelector('.msg-human-body-clamped') === null && rows[0]!.querySelector('.msg-human-clamp-btn')?.getAttribute('aria-expanded') === 'true')
-    assert.ok(rows[1]!.querySelector('.msg-human-pill-collapsible') !== null && rows[1]!.querySelector('.msg-human-clamp-btn') === null)
+    assert.ok(rows[1]!.querySelector('.msg-human-pill-queued .msg-ai-body') !== null && rows[1]!.querySelector('.msg-human-clamp-btn') === null)
     const focusBody = rows[2]!.querySelector<HTMLElement>('.msg-human-body-wrap')!
     const focusClamp = rows[2]!.querySelector<HTMLButtonElement>('.msg-human-clamp-btn')!
     assert.ok(focusBody.classList.contains('msg-human-body-clamped') && !focusBody.hasAttribute('inert') && focusClamp.getAttribute('aria-expanded') === 'false')
@@ -417,7 +417,6 @@ describe('WebUI conversation UX improvements', () => {
         mkItem('h-skill-bare', 103, '/skill:git-commit'),
         mkItem('h-skill-unknown-id', 104, '/skill:unknown-skill do it'),
         mkItem('h-skill-mid', 105, '请看 /skill:git-commit'),
-        mkItem('h-agent-raw', 106, '/skill:git-commit automated report', { origin: 'agent' }),
         mkItem('h-skill-refs', 201, combinedText, { references: [wsRef, docRef] }),
         mkItem('h-ref-only', 202, '', { references: [docRef, staticRef] }),
         mkItem('h-external', 203, '[Docs](https://example.com/docs)\n\nCheck online'),
@@ -427,7 +426,7 @@ describe('WebUI conversation UX improvements', () => {
       await flushMicrotasks()
 
       const rows = m.host.querySelectorAll('.msg-human-row')
-      assert.equal(rows.length, 9)
+      assert.equal(rows.length, 8)
 
       // Row 0: single /skill chip + skill-preview modal + Copy/Edit raw text
       const chip0 = rows[0]!.querySelector<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')!
@@ -439,21 +438,20 @@ describe('WebUI conversation UX improvements', () => {
       await actClick(getByLabel(rows[0]!, '编辑并重发', { exact: true }))
       assert.deepEqual([copied[0], editReqs[0]], ['/skill:git-commit 请帮我检查 staged diff', { text: '/skill:git-commit 请帮我检查 staged diff', entryId: 101 }])
 
-      // Rows 1..5: multi, bare, unknown, mid-sentence, agent-raw
+      // Rows 1..4: multi, bare, unknown, mid-sentence
       assert.deepEqual([...rows[1]!.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')].map((c) => [c.textContent?.trim(), c.title]),
         [['Git Commit (git-commit)', '查看技能：/skill:git-commit'], ['Code Review (review)', '查看技能：/skill:review']])
       assert.equal(rows[1]!.querySelector('.msg-ai-body')?.textContent?.trim(), '请审查')
       assert.ok(rows[2]!.querySelectorAll('.msg-human-leading-chips button.msg-human-skill-chip').length === 1 && rows[2]!.querySelector('.msg-ai-body') === null)
       assert.deepEqual([rows[3]!.querySelector('.msg-human-skill-chip')?.textContent?.trim(), rows[3]!.querySelector('.msg-ai-body')?.textContent?.trim()], ['unknown-skill', 'do it'])
       assert.ok(rows[4]!.querySelector('button.msg-human-skill-chip') === null && rows[4]!.querySelector('.msg-ai-body')?.textContent?.trim() === '请看 /skill:git-commit')
-      assert.ok(rows[5]!.querySelector('button.msg-human-skill-chip') === null && rows[5]!.querySelector('.msg-ai-body')?.textContent?.trim() === '/skill:git-commit automated report')
 
-      // Row 6: skill + structured refs (workspace file preview + target split nav + Copy/Edit)
-      const chipsRow = rows[6]!.querySelector('.msg-human-leading-chips')!
+      // Row 5: skill + structured refs (workspace file preview + target split nav + Copy/Edit)
+      const chipsRow = rows[5]!.querySelector('.msg-human-leading-chips')!
       assert.equal(chipsRow.querySelector('button.msg-human-skill-chip')?.textContent?.trim(), 'Git Commit (git-commit)')
       const refChips = [...chipsRow.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
       assert.deepEqual(refChips.map((c) => [c.textContent?.trim(), c.getAttribute('title')]), [['App Entry', 'App Entry — src/app.ts'], ['Vault Overview', 'Vault Overview — Docs · topics/overview.md']])
-      assert.ok(rows[6]!.querySelector('.msg-ai-body .msg-human-skill-chip') === null && rows[6]!.querySelector('.msg-ai-body')?.textContent?.trim() === '请检查改动')
+      assert.ok(rows[5]!.querySelector('.msg-ai-body .msg-human-skill-chip') === null && rows[5]!.querySelector('.msg-ai-body')?.textContent?.trim() === '请检查改动')
 
       await withFetchStub(async () => new Response(new Blob(['export {}\n'], { type: 'text/plain; charset=utf-8' }), {
         status: 200, headers: { 'x-helmx-resolved-path': encodeURIComponent('/repo/src/app.ts'), 'x-helmx-inside-cwd': '1', 'x-helmx-workspace-path': encodeURIComponent('src/app.ts') },
@@ -463,15 +461,15 @@ describe('WebUI conversation UX improvements', () => {
       assert.deepEqual(filePreview, { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
-      await actClick(getByLabel(rows[6]!, '复制', { exact: true }))
-      await actClick(getByLabel(rows[6]!, '编辑并重发', { exact: true }))
+      await actClick(getByLabel(rows[5]!, '复制', { exact: true }))
+      await actClick(getByLabel(rows[5]!, '编辑并重发', { exact: true }))
       assert.deepEqual([copied[1], editReqs[1]], [combinedText, { text: combinedText, entryId: 201, references: [wsRef, docRef] }])
 
-      // Rows 7..8: ref-only + static ref, external link unaffected
-      assert.equal(rows[7]!.querySelector('button.msg-human-file-chip')?.textContent?.trim(), 'Vault Overview')
-      const stChip = rows[7]!.querySelector<HTMLElement>('span.msg-human-file-chip-static')!
-      assert.ok(stChip.textContent?.trim() === 'Static Ref' && stChip.getAttribute('title') === 'item-1' && rows[7]!.querySelector('.msg-ai-body') === null)
-      assert.ok(rows[8]!.querySelector('.msg-human-file-chip') === null && rows[8]!.querySelector('.msg-ai-body a[href="https://example.com/docs"]') !== null)
+      // Rows 6..7: ref-only + static ref, external link unaffected
+      assert.equal(rows[6]!.querySelector('button.msg-human-file-chip')?.textContent?.trim(), 'Vault Overview')
+      const stChip = rows[6]!.querySelector<HTMLElement>('span.msg-human-file-chip-static')!
+      assert.ok(stChip.textContent?.trim() === 'Static Ref' && stChip.getAttribute('title') === 'item-1' && rows[6]!.querySelector('.msg-ai-body') === null)
+      assert.ok(rows[7]!.querySelector('.msg-human-file-chip') === null && rows[7]!.querySelector('.msg-ai-body a[href="https://example.com/docs"]') !== null)
     })
   })
 })
