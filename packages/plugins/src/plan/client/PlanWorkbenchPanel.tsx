@@ -107,7 +107,7 @@ function PlanApprovedCard({ approved, locale, conversationId }: { approved: Plan
 
 function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversationId: number; onDirtyChange?: (dirty: boolean) => void }): ReactNode {
   const markdownFieldId = useId()
-  const { locale, t, docState, docView, hasActionOverride, effectiveView, captureBaseDoc, applyViewOverride, formatActionError, pending, toggle } =
+  const { locale, t, docState, docView, hasActionOverride, effectiveView, captureBaseDoc, applyViewOverride, formatActionError, pending, canToggle, toggle } =
     usePlanConversationToggle(conversationId)
 
   const [editing, setEditing] = useState<EditingDraftState | null>(null)
@@ -154,7 +154,7 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
         surface="transparent" border="none" className="plan-workbench-bar" label={t(PLAN_COPY.panelTitle)}
         start={<Badge tone={modeTone} className="nowrap">{planModeLabel(effectiveView.mode, effectiveView.awaitingApproval, locale)}</Badge>}
         actions={
-          <Button size="sm" variant={isPlanning ? 'secondary' : 'primary'} icon={isPlanning ? 'x' : 'list-tree'} pending={pending} disabled={pending} aria-label={t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)} onClick={toggle}>
+          <Button size="sm" variant={isPlanning ? 'secondary' : 'primary'} icon={isPlanning ? 'x' : 'list-tree'} pending={pending} disabled={pending || !canToggle} aria-label={t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)} onClick={toggle}>
             <span className="pane-action-label">{t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)}</span>
           </Button>
         }

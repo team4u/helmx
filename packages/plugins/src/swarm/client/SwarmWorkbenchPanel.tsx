@@ -80,7 +80,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
           {s.isFallbackData || isCoordinatorActive ? (
             <Stack direction="horizontal" gap="xs" align="center" className="sw-panel-head-actions">
               {s.isFallbackData ? <><Badge tone="neutral">{t(C.PANEL_FALLBACK_NOTE)}</Badge><Button variant="secondary" size="xs" icon="rotate-cw" onClick={s.fallback.reload}>{t(C.PANEL_REFRESH)}</Button></> : null}
-              {isCoordinatorActive ? <Button variant="secondary" size="xs" icon="check-circle" className="sw-panel-close-btn" disabled={s.busyAction !== undefined} onClick={s.openCloseDialog}>{t(C.PANEL_CLOSE_GROUP)}</Button> : null}
+              {isCoordinatorActive ? <Button variant="secondary" size="xs" icon="check-circle" className="sw-panel-close-btn" disabled={s.busyAction !== undefined || !s.canCloseGroup} onClick={s.openCloseDialog}>{t(C.PANEL_CLOSE_GROUP)}</Button> : null}
             </Stack>
           ) : null}
         </span>
@@ -109,7 +109,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       />
       {isCoordinatorActive ? (
         <SwarmCloseGroupDialog
-          locale={s.locale} open={s.closeDialogOpen} closing={s.busyAction === 'close_group'}
+          locale={s.locale} open={s.closeDialogOpen} closing={s.busyAction === 'close_group'} confirmDisabled={!s.canCloseGroup}
           keepWorktree={s.closeKeepWorktree} abortRunning={s.closeAbortRunning}
           hasActiveWorkingMembers={effectiveBoard.activeWorkingMembers.length > 0} error={s.closeError}
           onKeepWorktreeChange={s.setCloseKeepWorktree} onAbortRunningChange={s.setCloseAbortRunning}

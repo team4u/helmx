@@ -206,12 +206,16 @@ describe('session-docs', () => {
       [403, { error: { code: 'forbidden', message: '无权访问' } }, '无权访问'],
     ] as const) {
       let calls = 0
-      await withFetchStub(async () => { calls++; return jsonOk(body, status) }, async () => {
+      await withFetchStub(async () => ++calls === 1 ? openStream(snap(key, 1, 'previously available')).response : jsonOk(body, status), async () => {
         const off = subscribeSessionDoc(key, () => {})
+        await until(() => getSessionDocState(key).hasValue)
+        assert.equal(getSessionDocState(key).value, 'previously available')
+        retrySessionDoc(key)
         await until(() => getSessionDocState(key).error !== undefined)
         assert.ok(getSessionDocState(key).error!.includes(expectedMsg) && !getSessionDocState(key).hasValue)
+        assert.equal(getSessionDocState(key).value, undefined)
         await tick(45)
-        assert.equal(calls, 1)
+        assert.equal(calls, 2)
         off()
       })
     }
@@ -220,12 +224,15 @@ describe('session-docs', () => {
     let c401 = 0
     const unauth = listenUnauthorized()
     try {
-      await withFetchStub(async () => { c401++; return new Response(null, { status: 401 }) }, async () => {
+      await withFetchStub(async () => ++c401 === 1 ? openStream(snap(key, 1, 'previously available')).response : new Response(null, { status: 401 }), async () => {
         const off = subscribeSessionDoc(key, () => {})
+        await until(() => getSessionDocState(key).hasValue)
+        assert.equal(getSessionDocState(key).value, 'previously available')
+        retrySessionDoc(key)
         await until(() => unauth.events.length > 0)
-        assert.deepEqual([unauth.events.length, getSessionDocState(key).error], [1, undefined])
+        assert.deepEqual([unauth.events.length, getSessionDocState(key).error, getSessionDocState(key).value], [1, undefined, undefined])
         await tick(45)
-        assert.equal(c401, 1)
+        assert.equal(c401, 2)
         off()
       })
     } finally { unauth.dispose() }
@@ -469,17 +476,23 @@ describe('session-docs', () => {
       await tick(10)
       assert.equal(fetchCount, 1)
 
-      off1Again()
+      const connectedNotifyCount = notify1
       const rel2 = retainSessionDoc(k2)
       const off2 = subscribeSessionDoc(k2, () => {})
       await until(() => ctrls.length === 2, 200)
       const refBeforeDup = getSessionDocState(k1).value
       const cntBeforeDup = notify1
+      assert.equal(getSessionDocState(k1).connected, false, 'Replacement stream has not confirmed this document')
+      assert.equal(cntBeforeDup, connectedNotifyCount + 1)
       ctrls[1]!.push(snap(k1, 1, { steps: [{ title: 'A', status: 'done' }], version: 2 }))
       ctrls[1]!.push(snap(k2, 1, { version: 1 }))
       await until(() => getSessionDocState(k2).hasValue, 200)
-      assert.ok(ctrls[1]!.subs.length === 2 && getSessionDocState(k1).value === refBeforeDup && notify1 === cntBeforeDup)
+      assert.ok(ctrls[1]!.subs.length === 2 && getSessionDocState(k1).value === refBeforeDup && notify1 === cntBeforeDup + 1)
+      ctrls[1]!.push(snap(k1, 1, { steps: [{ title: 'A', status: 'done' }], version: 2 }))
+      await tick()
+      assert.equal(notify1, cntBeforeDup + 1)
 
+      off1Again()
       off2()
       const rel3 = retainSessionDoc(k3)
       const off3 = subscribeSessionDoc(k3, () => {})

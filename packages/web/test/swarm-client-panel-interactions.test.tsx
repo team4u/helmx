@@ -57,6 +57,27 @@ describe('swarm-client-panel-interactions', () => {
     })
   })
 
+  test('SwarmWorkbenchPanel：断线保留看板，结单等待当前看板并重新确认', async () => {
+    const board = boardViewFixture()
+    const refreshed = deferred<unknown>()
+    h.stubBoard(board)
+    await mountPanel(async ({ host, spy }) => {
+      await clickSel(host, '.sw-panel-close-btn')
+      assert.ok(document.body.querySelector('.sw-close-dialog-confirm'))
+
+      await act(async () => h.interruptBoardSubscription(50))
+      assert.match(host.textContent ?? '', /协同审改组/)
+      assert.ok(host.querySelector<HTMLButtonElement>('.sw-panel-close-btn')?.disabled)
+      assert.ok(document.body.querySelector('.sw-close-dialog-confirm') === null)
+      assert.ok(spy.actionCalls.some(call => call.actionId === 'board_status'))
+      assert.ok(spy.actionCalls.every(call => call.actionId !== 'close_group'))
+
+      await act(async () => refreshed.resolve(boardStatusFixture(board)))
+      assert.equal(host.querySelector<HTMLButtonElement>('.sw-panel-close-btn')?.disabled, false)
+      assert.ok(document.body.querySelector('.sw-close-dialog-confirm') === null)
+    }, { ctx: { callAction: async id => id === 'board_status' ? refreshed.promise : boardReadFixture(board) } })
+  })
+
   test('SwarmWorkbenchPanel：看板帖子正文按 Markdown 渲染，长帖折叠预览切片同样渲染且展开显示全文', async () => {
     const board = boardViewFixture()
     const posts = board['posts'] as Array<{ body: string }>

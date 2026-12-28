@@ -52,13 +52,14 @@ export interface PlanConversationToggleState {
   toggle: () => void
 }
 
-export function usePlanConversationToggle(conversationId: number): PlanConversationToggleState & ReturnType<typeof usePlanSessionView> {
+export function usePlanConversationToggle(conversationId: number): PlanConversationToggleState & ReturnType<typeof usePlanSessionView> & { canToggle: boolean } {
   const session = usePlanSessionView(conversationId)
   const { docState, captureBaseDoc, applyViewOverride, formatActionError } = session
   const toggleAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionToggle) })
 
+  const canToggle = docState.status === 'ready'
   const toggle = (): void => {
-    if (toggleAction.pending) return
+    if (!canToggle || toggleAction.pending) return
     const baseDoc = captureBaseDoc()
     void toggleAction.run('toggle', { conversationId }, { conversationId, onSuccess: (raw) => applyViewOverride(baseDoc, raw) })
   }
@@ -67,6 +68,7 @@ export function usePlanConversationToggle(conversationId: number): PlanConversat
     ...session,
     ...(docState.status === 'error' && docState.error ? { docError: docState.error } : {}),
     pending: toggleAction.pending,
+    canToggle,
     toggle,
   }
 }

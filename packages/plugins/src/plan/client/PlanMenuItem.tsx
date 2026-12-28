@@ -33,7 +33,7 @@ function PlanMenuItemView({ effectiveView, pending, toggle, disabled, onCloseMen
 
 function PlanMenuItemConversation({ id, ...menu }: Pick<ComposerMenuSlotProps, 'disabled' | 'onCloseMenu'> & { id: number }) {
   const state = usePlanConversationToggle(id)
-  return <PlanMenuItemView {...menu} {...state} />
+  return <PlanMenuItemView {...menu} {...state} disabled={menu.disabled || !state.canToggle} />
 }
 
 export function PlanMenuItem({ conversation, profileId, setDraftMeta, draftMeta, disabled, onCloseMenu }: ComposerMenuSlotProps): ReactNode {

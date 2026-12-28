@@ -22,13 +22,13 @@ function readPluginDoc(this: PluginClientDocsPort, key: string) {
   return (this.hasPluginDoc ? this.hasPluginDoc(key) : value !== undefined) ? value : MISSING_DOC
 }
 
-function useDocState<T>(loaded: boolean, value: unknown, error: string | undefined, retry: () => void): PluginDocState<T> {
+function useDocState<T>(ready: boolean, value: unknown, error: string | undefined, retry: () => void): PluginDocState<T> {
   return useMemo(() => ({
-    data: loaded ? value as T : undefined,
-    status: error !== undefined ? 'error' : loaded ? 'ready' : 'loading',
+    data: value as T | undefined,
+    status: error !== undefined ? 'error' : ready ? 'ready' : 'loading',
     ...(error !== undefined && { error }),
     retry,
-  }), [loaded, value, error, retry])
+  }), [ready, value, error, retry])
 }
 
 export function usePluginDocValueState<T = unknown>(pluginId: string, docName: string): PluginDocState<T> {
@@ -48,7 +48,7 @@ export function usePluginDocValueState<T = unknown>(pluginId: string, docName: s
     void (port.retryPluginDoc ?? port.ensurePluginDoc).call(port, pluginId, docName)
   }, [port, pluginId, docName])
 
-  return useDocState<T>(hasDoc, value, error, retry)
+  return useDocState<T>(hasDoc, hasDoc ? value : undefined, error, retry)
 }
 
 export const usePluginDocValue = <T = unknown>(pluginId: string, docName: string): T | undefined =>
@@ -103,7 +103,7 @@ export function usePluginSessionDocValue<T = unknown>(
   options?: { conversationId?: number; pluginId?: string },
 ): T | undefined {
   const state = usePluginSessionDocDiagnostics(docName, options)
-  return !state.hasValue || state.error !== undefined ? undefined : (state.value as T | undefined)
+  return state.hasValue ? (state.value as T | undefined) : undefined
 }
 
 export function usePluginSessionDocState<T = unknown>(
@@ -121,7 +121,7 @@ export function usePluginSessionDocState<T = unknown>(
     if (hasTarget) port.retrySessionDoc?.({ pluginId, docName, conversationId })
   }, [hasTarget, port, pluginId, docName, conversationId])
 
-  return useDocState<T>(!hasTarget || raw.hasValue, raw.error === undefined ? raw.value : undefined, raw.error, retry)
+  return useDocState<T>(!hasTarget || (raw.hasValue && raw.connected), raw.hasValue ? raw.value : undefined, raw.error, retry)
 }
 
 export const usePluginSessionDoc = <T = unknown>(

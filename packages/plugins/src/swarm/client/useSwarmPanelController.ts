@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { usePersistedState } from '@helmx/ui'
-import { useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
+import { useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
 import type { SwarmIndexDoc } from './models.ts'
 import {
   SWARM_INDEX_CLOSED_GROUPS_CAP, countClosedGroupsInIndex, isPlainObject, listCoordinatorGroupOptions,
@@ -104,18 +104,26 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const groupsFallback = useSwarmConversationGroupsFallback(conversationId, { enabled: isCoordinatorConv && index !== undefined && indexClosedCount >= SWARM_INDEX_CLOSED_GROUPS_CAP })
 
   const targetGroupId = selectedGroupId ?? link?.groupId
-  const rawBoard = usePluginSessionDoc<BoardStateDoc | null>('board-state', link ? { conversationId: link.coordinatorConversationId } : undefined)
-  const liveBoard = useMemo(() => {
+  const { data: rawBoard, status: boardStatus } = usePluginSessionDocState<BoardStateDoc | null>('board-state', link ? { conversationId: link.coordinatorConversationId } : undefined)
+  const cachedBoard = useMemo(() => {
     const parsed = rawBoard !== undefined ? parseBoardView(rawBoard) : undefined
     return parsed && (targetGroupId === undefined || parsed.group.id === targetGroupId) ? parsed : undefined
   }, [rawBoard, targetGroupId])
-  const needsFallback = (targetGroupId !== undefined || hasArchivedTag) && liveBoard === undefined
+  const liveBoard = boardStatus === 'ready' ? cachedBoard : undefined
+  const needsFallback = (targetGroupId !== undefined || hasArchivedTag) && (cachedBoard === undefined || boardStatus === 'error')
   const fallback = useSwarmBoardStatusFallback(targetGroupId, { conversationId, enabled: needsFallback, allowConversationLookup: hasArchivedTag && targetGroupId === undefined })
-  const matchedFallbackView = fallback.view !== undefined && (targetGroupId === undefined || fallback.view.group.id === targetGroupId) ? fallback.view : undefined
-  const board = liveBoard ?? matchedFallbackView
+  const matchedFallbackView = needsFallback && fallback.view !== undefined && (targetGroupId === undefined || fallback.view.group.id === targetGroupId) ? fallback.view : undefined
+  const board = liveBoard ?? matchedFallbackView ?? cachedBoard
   const loading = needsFallback && fallback.loading && !board
   const loadError = liveBoard ? undefined : fallback.error
-  const isFallbackData = !liveBoard && Boolean(board)
+  const isFallbackData = !liveBoard && Boolean(matchedFallbackView)
+  const canCloseGroup = liveBoard !== undefined || (matchedFallbackView !== undefined && !fallback.loading)
+  useEffect(() => {
+    if (!canCloseGroup && busyAction === undefined) {
+      setCloseDialogOpen(false)
+      setCloseError(undefined)
+    }
+  }, [canCloseGroup, busyAction])
   const resolvedGroupId = targetGroupId ?? board?.group.id
 
   const [archiveSelection, setArchiveSelection] = useState<{ groupId?: string; conversationId?: number; before?: number }>({})
@@ -206,7 +214,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const isGuardValid = (targetConvId: number, epoch: number): boolean => mountedRef.current && activeConvRef.current === targetConvId && sessionEpochRef.current === epoch
 
   const openCloseDialog = (): void => {
-    if (!effectiveBoard) return
+    if (!canCloseGroup || !effectiveBoard) return
     setCloseKeepWorktree(effectiveBoard.members.some((m) => m.lifecycle === 'active' && m.worktreeId !== undefined))
     setCloseAbortRunning(effectiveBoard.activeWorkingMembers.length > 0)
     setCloseError(undefined); setCloseDialogOpen(true)
@@ -214,11 +222,12 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const dismissCloseDialog = (): void => { if (busyAction !== 'close_group') { setCloseDialogOpen(false); setCloseError(undefined) } }
 
   const confirmCloseGroup = (): void => {
-    if (busyAction || !effectiveBoard || conversationId === undefined) return
+    if (busyAction || !canCloseGroup || !effectiveBoard || conversationId === undefined) return
     const targetConvId = conversationId, epoch = sessionEpochRef.current
     setBusyAction('close_group'); setCloseError(undefined)
     void ctx.callAction('close_group', {
-      groupId: effectiveBoard.group.id, ...(closeKeepWorktree ? { keepWorktree: true } : {}), ...(closeAbortRunning ? { abortRunning: true } : {}),
+      groupId: effectiveBoard.group.id, ...(closeKeepWorktree ? { keepWorktree: true } : {}),
+      ...(closeAbortRunning && effectiveBoard.activeWorkingMembers.length > 0 ? { abortRunning: true } : {}),
     }, { conversationId: targetConvId })
       .then((res) => {
         if (!isGuardValid(targetConvId, epoch)) return
@@ -270,7 +279,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     showArchive: (before?: number) => setArchiveSelection({ groupId: resolvedGroupId, conversationId, before }),
     historyExpanded, toggleHistory: () => { setFocus(undefined); setHistoryExpanded(v => !v) }, highlightedSeq, peekState, setPeekState, peekPost,
     returnSeq: returnPoint?.seq, setReturnPoint, busyAction, closeDialogOpen, closeKeepWorktree, setCloseKeepWorktree,
-    closeAbortRunning, setCloseAbortRunning, closeError, openCloseDialog, dismissCloseDialog, confirmCloseGroup,
+    closeAbortRunning, setCloseAbortRunning, canCloseGroup, closeError, openCloseDialog, dismissCloseDialog, confirmCloseGroup,
     handleOpenPeek, handleLocateFromPeek, handleJumpBack,
   }
 }

@@ -36,11 +36,11 @@ function PlanToolbarPill({
 function PlanToolbarButtonConversation({ conversationId }: { conversationId: number }): ReactNode {
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const { effectiveView, docError, pending, toggle } = usePlanConversationToggle(conversationId)
+  const { effectiveView, docError, pending, canToggle, toggle } = usePlanConversationToggle(conversationId)
   // `/handoff [@profile] <goal>`：参数由服务端解析；无目标的计划/上下文交接直通并跳转，有目标先出可编辑草稿，确认后才提交。
   const handoff = usePlanHandoff(conversationId)
 
-  useComposerCommand(PLAN_COMMAND_ID, () => { if (!pending) toggle() })
+  useComposerCommand(PLAN_COMMAND_ID, toggle)
   useComposerCommand(PLAN_HANDOFF_COMMAND_ID, handoff.handleCommand)
 
   const visual = resolvePlanVisualState(effectiveView)
@@ -54,7 +54,7 @@ function PlanToolbarButtonConversation({ conversationId }: { conversationId: num
           mode={effectiveView.mode} awaiting={effectiveView.awaitingApproval}
           label={t(awaiting ? PLAN_COPY.toolbarAwaiting : PLAN_COPY.toolbarPlanning)}
           title={docError ? `${baseTitle} (${docError})` : baseTitle}
-          pending={pending} onClick={toggle}
+          pending={pending} disabled={!canToggle} onClick={toggle}
         />
       )}
       <PlanHandoffDialog open={handoff.open} session={handoff.session} controller={handoff} locale={locale} />

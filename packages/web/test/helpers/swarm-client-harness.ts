@@ -141,6 +141,15 @@ export async function createSwarmDomHarness() {
       }
     }
   }
+  function interruptBoardSubscription(conversationId: number): void {
+    const key = `builtin:swarm/board-state/${conversationId}`
+    const current = sessionDocs[key]
+    if (!current) throw new Error(`No board subscription fixture for conversation ${conversationId}`)
+    const interrupted = { ...current, connected: false, error: 'Subscription interrupted' }
+    sessionDocs[key] = interrupted
+    for (const session of sessions) session.setSessionState(key, interrupted)
+  }
+
   const stubBoard = (board?: Record<string, unknown>, index = coordinatorIndexFixture(), extra?: SwarmStubOptions) => {
     stubbedPostsByGroup = new Map()
     if (board !== undefined) {
@@ -196,5 +205,5 @@ export async function createSwarmDomHarness() {
     resetDefaultStubs()
     resetHappyDom()
   })
-  return { rawModule, components, makeSpyCtx, setStubState, stubBoard, resetDefaultStubs, withMount }
+  return { rawModule, components, makeSpyCtx, setStubState, stubBoard, interruptBoardSubscription, resetDefaultStubs, withMount }
 }

@@ -190,8 +190,19 @@ describe('plan-client-interactions', () => {
         await act(async () => assert.equal(liveReg.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID).handled, true))
         assert.deepEqual(spy.actionCalls[0], toggleCall(10))
 
-        await act(async () => harness.setDocValue(10, { mode: 'planning', awaitingApproval: false }))
+        const planning = { mode: 'planning', awaitingApproval: false }
+        await act(async () => harness.setDocValue(10, planning))
         const btn = planningPill(host)
+        await act(async () => harness.setSessionState(`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/10`, {
+          value: planning, hasValue: true, deleted: false, connected: false, error: 'Subscription interrupted',
+        }))
+        assert.ok(host.contains(btn) && btn.disabled)
+        await actClick(btn)
+        await act(async () => { liveReg.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID) })
+        assert.equal(spy.actionCalls.length, 1)
+
+        await act(async () => harness.setDocValue(10, planning))
+        assert.equal(btn.disabled, false)
         await actClick(btn)
         assert.deepEqual(spy.actionCalls[1], toggleCall(10))
 
@@ -243,7 +254,7 @@ describe('plan-client-interactions', () => {
           await toggle()
           assert.deepEqual(spy.actionCalls.at(-1), toggleCall(conv.id))
         }
-      }, { registry })
+      }, { registry, harness: planHost({ [conv.id]: { mode: 'normal', awaitingApproval: false } }) })
       assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
     }
   })

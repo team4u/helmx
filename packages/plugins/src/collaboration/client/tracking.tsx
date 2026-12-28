@@ -26,7 +26,7 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
       id: 'track', label, icon: status === 'error' ? 'rotate-ccw' : status === 'loading' ? 'loader' : 'check-square',
       disabled: pending || status === 'loading', onSelect: status === 'ready' ? () => track(data === 'open' ? 'resolved' : 'open') : retry,
     }]
-    if (data) items.push({ id: 'untrack', label: clear, icon: 'x', disabled: pending, onSelect: () => track(null) })
+    if (status === 'ready' && data) items.push({ id: 'untrack', label: clear, icon: 'x', disabled: pending, onSelect: () => track(null) })
     items.push({ id: 'discuss', label: discussLabel, icon: 'git-branch', onSelect: () => setDiscuss(true) })
     return registerMenuItems(items)
   }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, discussLabel])

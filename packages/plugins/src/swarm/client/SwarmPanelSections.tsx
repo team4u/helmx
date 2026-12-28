@@ -197,13 +197,13 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
 }
 
 export interface SwarmCloseGroupDialogProps {
-  locale: HelmxLocale; open: boolean; closing: boolean; keepWorktree: boolean; abortRunning: boolean
+  locale: HelmxLocale; open: boolean; closing: boolean; confirmDisabled: boolean; keepWorktree: boolean; abortRunning: boolean
   hasActiveWorkingMembers: boolean; error: string | undefined
   onKeepWorktreeChange: (value: boolean) => void; onAbortRunningChange: (value: boolean) => void; onClose: () => void; onConfirm: () => void
 }
 
 export function SwarmCloseGroupDialog({
-  locale, open, closing, keepWorktree, abortRunning, hasActiveWorkingMembers, error,
+  locale, open, closing, confirmDisabled, keepWorktree, abortRunning, hasActiveWorkingMembers, error,
   onKeepWorktreeChange, onAbortRunningChange, onClose, onConfirm,
 }: SwarmCloseGroupDialogProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
@@ -211,7 +211,7 @@ export function SwarmCloseGroupDialog({
     <ModalDialog
       open={open} onClose={onClose} size="sm" title={t(C.PANEL_CLOSE_DIALOG_TITLE)} description={t(C.PANEL_CLOSE_DIALOG_DESC)}
       closeDisabled={closing} className="sw-close-dialog"
-      footer={<><Button variant="ghost" size="sm" disabled={closing} onClick={onClose}>{t(C.PANEL_CANCEL)}</Button><Button variant="primary" size="sm" pending={closing} className="sw-close-dialog-confirm" onClick={onConfirm}>{t(C.PANEL_CLOSE_CONFIRM)}</Button></>}
+      footer={<><Button variant="ghost" size="sm" disabled={closing} onClick={onClose}>{t(C.PANEL_CANCEL)}</Button><Button variant="primary" size="sm" pending={closing} disabled={confirmDisabled} className="sw-close-dialog-confirm" onClick={onConfirm}>{t(C.PANEL_CLOSE_CONFIRM)}</Button></>}
     >
       <Stack gap="sm">
         <Checkbox checked={keepWorktree} onChange={onKeepWorktreeChange} disabled={closing} label={t(C.PANEL_CLOSE_KEEP_WORKTREE)} />

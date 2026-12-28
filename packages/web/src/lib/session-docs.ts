@@ -155,6 +155,19 @@ function clearStreamTimers(): void {
   if (stream.retryTimer !== undefined) { clearTimeout(stream.retryTimer); stream.retryTimer = undefined }
 }
 
+function replaceStreamKeys(nextKeys: Set<string>): void {
+  const previousKeys = stream.streamKeys
+  stream.streamKeys = nextKeys
+  const disconnected: EntryState[] = []
+  for (const id of previousKeys) {
+    const entry = entries.get(id)
+    if (!entry?.connected) continue
+    entry.connected = false
+    disconnected.push(entry)
+  }
+  for (const entry of disconnected) notify(entry)
+}
+
 function abortMultiplexStream(): void {
   clearStreamTimers()
   stream.debounceMicrotaskPending = false
@@ -162,9 +175,9 @@ function abortMultiplexStream(): void {
   stream.controller = undefined
   stream.connEpoch++
   stream.activeSignature = ''
-  stream.streamKeys = new Set()
   stream.haltedSignature = undefined
   stream.retry = 0
+  replaceStreamKeys(new Set())
 }
 
 function scheduleStreamSync(): void {
@@ -191,15 +204,8 @@ function syncMultiplexStream(gen: number): void {
   stream.controller?.abort()
   stream.controller = undefined
   stream.connEpoch++
-  const nextKeys = new Set(items.map((i) => i.id))
-  for (const prevId of stream.streamKeys) {
-    if (!nextKeys.has(prevId)) {
-      const dropped = entries.get(prevId)
-      if (dropped) { dropped.connected = false; dropped.lastSeq = -1 }
-    }
-  }
   stream.activeSignature = signature
-  stream.streamKeys = nextKeys
+  replaceStreamKeys(new Set(items.map((i) => i.id)))
   connectMultiplexStream(items, signature, gen)
 }
 
@@ -207,14 +213,21 @@ function markEntryUnavailable(entry: EntryState, msg: string, permanent: boolean
   if (!isLiveHeld(entry)) return
   entry.error = `Conversation document subscription unavailable (${entryLabel(entry.key)}): ${msg}`
   entry.connected = false
-  if (permanent) entry.permanentError = true
+  if (permanent) {
+    entry.permanentError = true
+    entry.value = undefined
+    entry.hasValue = false
+    entry.deleted = false
+  }
   notify(entry)
 }
 
 function handleUnauthorizedStream(items: readonly SubscribedEntryItem[], signature: string): void {
   stream.haltedSignature = signature
-  for (const item of items) {
-    if (isLiveHeld(item.entry) && item.entry.connected) { item.entry.connected = false; notify(item.entry) }
+  for (const { entry } of items) {
+    if (!isLiveHeld(entry)) continue
+    Object.assign(entry, { connected: false, value: undefined, hasValue: false, deleted: false })
+    notify(entry)
   }
   notifyUnauthorizedResponse({ status: 401 })
 }
@@ -329,11 +342,6 @@ function connectMultiplexStream(items: SubscribedEntryItem[], signature: string,
           for (const item of items) {
             if (!isLiveHeld(item.entry)) continue
             pendingSnapshots.add(item.id)
-            const changed = item.entry.error !== undefined || !item.entry.connected
-            item.entry.error = undefined
-            item.entry.permanentError = undefined
-            item.entry.connected = true
-            if (changed) notify(item.entry)
           }
         },
         onMessage: (message) => {
@@ -371,16 +379,14 @@ function connectMultiplexStream(items: SubscribedEntryItem[], signature: string,
             notify(entry)
             return
           }
-          if (frame.action === 'snapshot') {
-            pendingSnapshots.delete(tupleId)
-            if (pendingSnapshots.size === 0) stream.retry = 0
-            entry.lastSeq = frame.seq as number
-            if (applyDoc(entry, doc)) notify(entry)
-            return
-          }
-          if ((frame.seq as number) <= entry.lastSeq) return
+          // Every valid frame carries the full document. An update or delete can establish the new epoch after an invalid snapshot.
+          const firstInEpoch = pendingSnapshots.delete(tupleId)
+          if (!firstInEpoch && frame.action !== 'snapshot' && (frame.seq as number) <= entry.lastSeq) return
+          if (firstInEpoch && pendingSnapshots.size === 0) stream.retry = 0
+          const wasConnected = entry.connected
+          entry.connected = true
           entry.lastSeq = frame.seq as number
-          if (applyDoc(entry, frame.action === 'deleted' ? { ...doc, deleted: true } : doc)) notify(entry)
+          if (applyDoc(entry, frame.action === 'deleted' ? { ...doc, deleted: true } : doc) || !wasConnected) notify(entry)
         },
       })
     } catch (error) {
@@ -414,7 +420,7 @@ function scheduleStreamReconnect(signature: string, gen: number): void {
     const nextSignature = items.map((i) => i.param).join('\0')
     if (nextSignature !== signature) { syncMultiplexStream(gen); return }
     stream.connEpoch++
-    stream.streamKeys = new Set(items.map((i) => i.id))
+    replaceStreamKeys(new Set(items.map((i) => i.id)))
     connectMultiplexStream(items, signature, gen)
   }, delay)
 }
@@ -485,8 +491,8 @@ function terminateEntry(entry: EntryState, kind: TerminationKind, message: strin
 export function resetSessionDocSubscriptions(): void {
   generation++
   activeTouchSeq = 0
-  abortMultiplexStream()
   for (const entry of [...entries.values()]) teardownEntry(entry)
+  abortMultiplexStream()
 }
 
 // A full catalog change must visit each subscription once. A deleted conversation takes
@@ -545,9 +551,7 @@ export function getSessionDocState(key: SessionDocKey): EntrySnapshot {
 export function retrySessionDoc(key: SessionDocKey): void {
   const entry = entries.get(keyString(key))
   if (!entry || !hasHolders(entry) || entry.terminated !== undefined) return
-  entry.error = undefined
   entry.permanentError = undefined
-  notify(entry)
   abortMultiplexStream()
   syncMultiplexStream(generation)
 }

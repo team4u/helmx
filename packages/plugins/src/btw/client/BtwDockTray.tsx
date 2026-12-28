@@ -156,7 +156,7 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
         <span className="truncate" role="status" title={summary?.status === 'error' ? summary.lastError ?? hintText : hintText}>{hintText}</span>
       </div>
       <div className="flex-row-sm shrink-0">
-        {canJoin ? <BtwJoinButton key={conversationId} conversationId={conversationId} crossProfileId={crossProfileId} disabled={busy} /> : null}
+        {canJoin ? <BtwJoinButton key={conversationId} conversationId={conversationId} crossProfileId={crossProfileId} disabled={busy || docState.status !== 'ready'} /> : null}
         <Button type="button" variant="secondary" size="xs" pending={keepCtl.pending} disabled={busy} onClick={() => { if (!busy) void keepCtl.run(BTW_ACTION_KEEP, { conversationId }, { conversationId }) }}>
           {t(BTW_COPY.keepBtn)}
         </Button>
@@ -168,8 +168,8 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
   )
 }
 
-function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId?: string; pointer: BtwSessionState; summary: ConversationSummary }): ReactNode {
-  const { parentConversationId, parentProfileId, pointer, summary } = props
+function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId?: string; pointer: BtwSessionState; summary: ConversationSummary; canAct: boolean }): ReactNode {
+  const { parentConversationId, parentProfileId, pointer, summary, canAct } = props
   const preview = useConversationPreview()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -192,6 +192,7 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
   const stopCtl = useBtwAction('stop')
   const dismissCtl = useBtwAction('dismiss')
   const activeCtl = isRunning ? stopCtl : dismissCtl
+  const actionDisabled = !canAct || activeCtl.pending
   const activeAction = isRunning ? BTW_ACTION_STOP : BTW_ACTION_DISMISS
   const interruption = btwInterruptionHint(pointer, summary)
   const snippet = isRunning ? undefined : deriveBtwTraySnippet(pointer, summary, locale)
@@ -215,8 +216,8 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
         actions={
           <IconButton
             type="button" variant="ghost" size="xs" icon={isRunning ? 'square' : 'x'} className="dock-tray-row-abort"
-            pending={activeCtl.pending} disabled={activeCtl.pending} label={t(isRunning ? BTW_COPY.stopLabel : BTW_COPY.dismissLabel)}
-            onClick={() => { if (!activeCtl.pending) void activeCtl.run(activeAction, { conversationId: parentConversationId }, { conversationId: parentConversationId }) }}
+            pending={activeCtl.pending} disabled={actionDisabled} label={t(isRunning ? BTW_COPY.stopLabel : BTW_COPY.dismissLabel)}
+            onClick={() => { if (!actionDisabled) void activeCtl.run(activeAction, { conversationId: parentConversationId }, { conversationId: parentConversationId }) }}
           />
         }
       />
@@ -230,10 +231,11 @@ function BtwParentDock({ conversationId, parentProfileId }: { conversationId: nu
   const conversations = useConversations()
   const btwConv = useConversation(pointer?.btwConversationId, { includeDetail: false, includeLive: false })
   const btwSummary = btwConv.summary ?? (pointer !== null ? conversations.find((c) => c.id === pointer.btwConversationId) : undefined)
-  useBtwCommand(conversationId, btwSummary && pointer?.btwConversationId)
+  const canAct = docState.status === 'ready'
+  useBtwCommand(conversationId, canAct && btwSummary ? pointer?.btwConversationId : undefined)
 
   if (pointer === null || !shouldShowBtwParentTray(btwSummary, pointer)) return null
-  return <BtwParentTrayRow parentConversationId={conversationId} parentProfileId={parentProfileId} pointer={pointer} summary={btwSummary!} />
+  return <BtwParentTrayRow parentConversationId={conversationId} parentProfileId={parentProfileId} pointer={pointer} summary={btwSummary!} canAct={canAct} />
 }
 
 export function BtwDockTray(props: Partial<ComposerScopeProps>): ReactNode {

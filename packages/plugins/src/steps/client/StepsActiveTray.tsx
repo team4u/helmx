@@ -41,8 +41,9 @@ function StepsActiveTrayInner({ conversationId, conversationStatus }: { conversa
   const frontlineText = stepsTrayFrontline(summary, locale)
   const toggleVerb = t(expanded ? STEPS_COPY.trayCollapse : STEPS_COPY.trayExpand)
 
+  const dismissDisabled = dismissAction.pending || docState.status !== 'ready'
   const handleDismiss = (): void => {
-    if (dismissAction.pending) return
+    if (dismissDisabled) return
     const baseDoc = rawDocRef.current
     const targetVersion = docView.version
     void dismissAction.run('dismiss', { conversationId }, {
@@ -74,7 +75,7 @@ function StepsActiveTrayInner({ conversationId, conversationStatus }: { conversa
         <IconButton
           variant="ghost" icon="x" size="xs" label={t(STEPS_COPY.trayDismiss)}
           className="dock-tray-workbench steps-tray-dismiss-btn"
-          pending={dismissAction.pending} disabled={dismissAction.pending} onClick={handleDismiss}
+          pending={dismissAction.pending} disabled={dismissDisabled} onClick={handleDismiss}
         />
       }
     >

@@ -94,11 +94,12 @@ describe('steps-client-interactions', () => {
 
     const harness = createStepsHarness()
     const convCtx = makeSpyCtx({ conversationId: 10, locale: 'zh-CN' })
-    harness.setDocValue(10, makeStepsView([
+    const initial = makeStepsView([
       { title: '阅读现有代码', status: 'done' },
       { title: '实现核心逻辑', status: 'in_progress' },
       { title: '执行全量验收', status: 'pending' },
-    ]))
+    ])
+    harness.setDocValue(10, initial)
 
     await withStepsHost(convCtx, e(StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', parentConversationId: 1 }) }), ({ host }) => {
       assert.equal(host.textContent, '')
@@ -116,6 +117,17 @@ describe('steps-client-interactions', () => {
         const toggleBtn = mustQuery<HTMLButtonElement>(host, '.dock-tray-bar-toggle')
         await actClick(toggleBtn)
         assert.ok(host.querySelector('.dock-tray-list') === null)
+
+        await act(async () => harness.setSessionState(`${STEPS_PLUGIN_ID}/${STEPS_SESSION_DOC}/10`, {
+          value: initial, hasValue: true, deleted: false, connected: false, error: 'Subscription interrupted',
+        }))
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+        assert.ok(host.contains(toggleBtn) && host.textContent?.includes('1/3'))
+        assert.equal(mustQuery<HTMLButtonElement>(host, '.steps-tray-dismiss-btn').disabled, true)
+
+        await act(async () => harness.setDocValue(10, initial))
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+        assert.equal(mustQuery<HTMLButtonElement>(host, '.steps-tray-dismiss-btn').disabled, false)
 
         await act(async () => harness.setDocValue(10, makeStepsView([
           { title: '阅读现有代码', status: 'done' }, { title: '实现核心逻辑', status: 'done' }, { title: '执行全量验收', status: 'in_progress' },

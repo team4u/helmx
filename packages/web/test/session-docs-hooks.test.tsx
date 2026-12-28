@@ -125,6 +125,65 @@ describe('session-docs-hooks', () => {
     )
   })
 
+  test('会话文档断线时保留快照，只在收到重连快照后恢复就绪', async () => {
+    const doc = { pluginId: 'builtin:workflow', name: 'runs', conversationId: 42 }
+    const initial = { version: 1 }
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
+    let state: PluginDocState<typeof initial> | undefined
+    let value: unknown
+    let connected: boolean | undefined
+
+    function Probe() {
+      state = usePluginSessionDocState('runs', 42)
+      value = usePluginSessionDocValue('runs', doc)
+      connected = usePluginSessionDocDiagnostics('runs', doc).connected
+      return null
+    }
+
+    await withFetchStub(
+      async () => sseFramesResponse(controllers.length === 0 ? [multiplexFrame('snapshot', 1, { ...doc, value: initial })] : [],
+        controller => controllers.push(controller)),
+      async () => withMountedRoot(e(TestStoreProvider, { value: makeTestStore() }, e(Probe)), async () => {
+        await waitAct(() => state?.status === 'ready')
+        const original = state?.data
+        assert.deepEqual(original, initial)
+        assert.equal(value, original)
+
+        await act(async () => controllers[0]!.close())
+        assert.deepEqual([state?.status, connected], ['error', false])
+        assert.match(state?.error ?? '', /subscription interrupted/)
+        assert.equal(state?.data, original)
+        assert.equal(value, original)
+
+        await act(async () => state!.retry())
+        assert.equal(controllers.length, 2)
+        assert.deepEqual([state?.status, connected], ['error', false])
+        assert.equal(state?.data, original)
+
+        const publish = async (frame: string) => act(async () => controllers[1]!.enqueue(encoder.encode(frame)))
+        await publish(multiplexFrame('snapshot', 1, { ...doc, value: initial }))
+        assert.deepEqual([state?.status, connected], ['ready', true])
+        assert.equal(state?.data, original)
+        assert.equal(value, original)
+
+        await publish(multiplexFrame('updated', 2, { ...doc, value: { version: 2 } }))
+        assert.deepEqual(state?.data, { version: 2 })
+        await act(async () => state!.retry())
+        assert.equal(controllers.length, 3)
+        assert.deepEqual([state?.status, connected, state?.data], ['loading', false, { version: 2 }])
+
+        await act(async () => controllers[2]!.enqueue(encoder.encode(multiplexFrame('snapshot', 1, doc))))
+        assert.equal(state?.status, 'error')
+        assert.match(state?.error ?? '', /missing the value field/)
+        assert.deepEqual(state?.data, { version: 2 })
+
+        await act(async () => controllers[2]!.enqueue(encoder.encode(multiplexFrame('deleted', 2, { ...doc, value: null, deleted: true }))))
+        assert.deepEqual([state?.status, connected, state?.data, value], ['ready', true, null, null])
+      }),
+      'probe-token',
+    )
+  })
+
   test('usePluginSessionDocState 三态 retry 链路 + KeepAliveBoundary 隐藏/唤醒零重连与卸载释放', async () => {
     let attempt = 0
     await withFetchStub(
