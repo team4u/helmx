@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
-import { scrollListItemIntoView, useArrowItemNavigation, isPlainNavKey } from './roving-nav.js'
-import { VirtualRows, type VirtualRowsHandle } from './VirtualRows.js'
+import { findVerticalScrollContainers, scrollListItemIntoView, useArrowItemNavigation, isPlainNavKey } from './roving-nav.js'
+import { VirtualRows, type VirtualRowsHandle, type VirtualRowsProps } from './VirtualRows.js'
 
 type Key = string | number
 
@@ -22,6 +22,10 @@ export interface VirtualGridProps<T, S extends VirtualGridSection<T> = VirtualGr
   sections: readonly S[]
   getItemKey: (item: T) => Key
   isDisabled?: (item: T) => boolean
+  /** Unloaded cells reserve their column with a data-virtual-cell-placeholder element. */
+  isLoaded?: (item: T) => boolean
+  onWindowChange?: (window: { visible: readonly T[]; pinned: readonly T[]; anchor?: T; offset: number }) => void
+  restorePosition?: { request: object; key: Key; sectionKey: string; offset: number; ready: boolean }
   minColumnWidth: number
   columnGap: number
   className?: string
@@ -39,7 +43,7 @@ interface Cell { row: number; column: number }
 
 /** One measured list for the entire grid, including short and collapsed sections. */
 export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSection<T>>({
-  sections, getItemKey, isDisabled, minColumnWidth, columnGap, className, anchorKey, cardSelector, triggerSelector,
+  sections, getItemKey, isDisabled, isLoaded, onWindowChange, restorePosition, minColumnWidth, columnGap, className, anchorKey, cardSelector, triggerSelector,
   actionSelector, pinnedKeys, estimateSize, renderRow,
 }: VirtualGridProps<T, S>): ReactNode {
   const stage = useRef<HTMLDivElement>(null)
@@ -83,21 +87,57 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
   const tabStop = useMemo(() => {
     const active = activeKey === undefined ? undefined : cells.get(activeKey)
     const item = active && rows[active.row]!.items[active.column]
-    if (item !== undefined && !isDisabled?.(item)) return item
+    if (item !== undefined && !isDisabled?.(item) && (!isLoaded || isLoaded(item))) return item
     for (const row of rows) {
-      const first = row.items.find(candidate => !isDisabled?.(candidate))
+      const first = row.items.find(candidate => !isDisabled?.(candidate) && (!isLoaded || isLoaded(candidate)))
       if (first !== undefined) return first
     }
-  }, [cells, rows, activeKey, isDisabled])
+  }, [cells, rows, activeKey, isDisabled, isLoaded])
   const pinnedIndices = useMemo(() => {
     const pins = new Set<number>()
     if (tabStop !== undefined) pins.add(cells.get(getItemKey(tabStop))!.row)
+    if (activeKey !== undefined && pendingFocus.current === activeKey) {
+      const cell = cells.get(activeKey)
+      if (cell) pins.add(cell.row)
+    }
     for (const key of pinnedKeys ?? []) {
       const cell = cells.get(key)
       if (cell) pins.add(cell.row)
     }
     return [...pins]
-  }, [cells, tabStop, pinnedKeys, getItemKey])
+  }, [cells, tabStop, activeKey, pinnedKeys, getItemKey])
+  const cellSelector = isLoaded ? `${cardSelector}, [data-virtual-cell-placeholder]` : cardSelector
+  const triggerAt = (row: number, column: number) => stage.current?.querySelector(`[data-grid-row="${row}"]`)
+    ?.querySelectorAll(cellSelector)[column]?.querySelector<HTMLElement>(triggerSelector)
+  const restoredRow = restorePosition && cells.get(restorePosition.key)?.row
+  const restoredHeading = restorePosition && rows.findIndex(row => row.section.key === restorePosition.sectionKey)
+  const restore = restorePosition?.ready ? {
+    request: restorePosition.request, index: restoredRow ?? restoredHeading ?? -1, offset: restoredRow === undefined ? 0 : restorePosition.offset,
+  } : undefined
+  const windowed = itemCount > 60 || !!restorePosition
+  const reportWindow = useCallback<NonNullable<VirtualRowsProps['onWindowChange']>>(({ start, end, pinned, offset }) => onWindowChange?.({
+    visible: rows.slice(start, end + 1).flatMap(row => row.items),
+    pinned: pinned.flatMap(index => rows[index]?.items ?? []), anchor: rows[start]?.items[0], offset,
+  }), [rows, onWindowChange])
+  useIsomorphicLayoutEffect(() => {
+    if (windowed || !onWindowChange) return
+    const node = stage.current!
+    const scroller = findVerticalScrollContainers(node)[0]
+    if (!scroller) return
+    const report = () => {
+      const top = scroller.getBoundingClientRect().top + scroller.clientTop
+      const visible = [...node.children].flatMap(child => {
+        const rect = child.getBoundingClientRect()
+        return rect.height > 0 && rect.bottom > top && rect.top < top + scroller.clientHeight ? [{ child, top: rect.top }] : []
+      })
+      const first = visible[0]
+      if (first) reportWindow({ start: Number(first.child.getAttribute('data-grid-row')),
+        end: Number(visible.at(-1)!.child.getAttribute('data-grid-row')), pinned: pinnedIndices, offset: Math.max(0, top - first.top) })
+    }
+    report()
+    scroller.addEventListener('scroll', report, { passive: true })
+    return () => scroller.removeEventListener('scroll', report)
+  }, [windowed, onWindowChange, reportWindow, pinnedIndices])
 
   useIsomorphicLayoutEffect(() => {
     // Changing the column count may move the focused card into a different React parent.
@@ -106,12 +146,12 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
     const restore = previous && !previous.isConnected && doc.activeElement === doc.body
     const key = pendingFocus.current ?? (restore ? activeKey : undefined)
     if (key === undefined) return
-    pendingFocus.current = undefined
     const cell = cells.get(key)
-    if (!cell) return
-    const row = stage.current?.querySelector(`[data-grid-row="${cell.row}"]`)
-    const trigger = row?.querySelectorAll<HTMLElement>(triggerSelector)[cell.column]
-    trigger?.focus({ preventScroll: true })
+    if (!cell) { pendingFocus.current = undefined; return }
+    const trigger = triggerAt(cell.row, cell.column)
+    if (!trigger) return
+    pendingFocus.current = undefined
+    trigger.focus({ preventScroll: true })
     scrollListItemIntoView(trigger)
   })
 
@@ -119,7 +159,7 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
   const actions = useArrowItemNavigation({ orientation: 'vertical', itemSelector: triggerSelector, rowSelector: cardSelector, rowActionSelector: actionSelector })
   const itemAt = (row: number, node: HTMLElement, target: EventTarget | null) => {
     const card = target instanceof Element && node.contains(target) ? target.closest(cardSelector) : null
-    const column = card ? Array.from(node.querySelectorAll(cardSelector)).indexOf(card) : -1
+    const column = card ? Array.from(node.querySelectorAll(cellSelector)).indexOf(card) : -1
     return rows[row]!.items[column]
   }
   const onKeyDown = (event: KeyboardEvent) => {
@@ -153,7 +193,7 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
         event.preventDefault()
         const next = getItemKey(items[nearest]!)
         api.current?.scrollToIndex(index)
-        if (next === activeKey) node.querySelectorAll<HTMLElement>(triggerSelector)[nearest]?.focus()
+        if (next === activeKey) triggerAt(index, nearest)?.focus()
         else {
           pendingFocus.current = next
           setActiveKey(next)
@@ -172,20 +212,29 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
   }, [onKeyDown])
 
   return (
-    <div ref={stage} data-virtual-grid="" className={className} onBlurCapture={() => { focusedTrigger.current = null }}>
+    <div ref={stage} data-virtual-grid="" className={className} onBlurCapture={event => {
+      focusedTrigger.current = null
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) pendingFocus.current = undefined
+    }}>
       <VirtualRows
         apiRef={api}
         count={rows.length}
-        threshold={itemCount > 60 ? 0 : undefined}
+        threshold={windowed ? 0 : undefined}
         anchorKey={anchorKey}
         getKey={getRowKey}
         pinnedIndices={pinnedIndices}
         estimateSize={index => estimateSize(rows[index]!)}
+        measureRow={isLoaded ? index => rows[index]!.items.every(isLoaded) : undefined}
+        restorePosition={restore}
+        onWindowChange={onWindowChange && reportWindow}
         renderRow={index => (
           <div data-grid-row={index} onFocusCapture={event => {
             const item = itemAt(index, event.currentTarget, event.target)
             focusedTrigger.current = event.target.closest(triggerSelector)
-            if (item !== undefined) setActiveKey(getItemKey(item))
+            if (item !== undefined) {
+              pendingFocus.current = undefined
+              setActiveKey(getItemKey(item))
+            }
           }}>
             {renderRow(rows[index]!, tabStop, index)}
           </div>

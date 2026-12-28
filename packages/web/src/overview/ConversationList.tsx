@@ -9,17 +9,19 @@ import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, IconButton, List, TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
-  VirtualGrid, VirtualRows, type VirtualRowsHandle, useIsomorphicLayoutEffect, type VirtualGridRow, useContextMenuTrigger,
+  VirtualGrid, VirtualRows, type VirtualRowsHandle, useIsomorphicLayoutEffect, type VirtualGridRow, type VirtualGridProps, useContextMenuTrigger,
 } from '@helmx/ui'
 import { AskReminder } from '../conversation/ask-dock/AskReminder.js'
 import { ConversationAncestorPath } from './ConversationAncestorPath.js'
 import { OverviewRunningActivity, OverviewRunningDescendants } from './OverviewRunningCard.js'
 import type { useOverviewBatch } from './use-overview-batch.js'
+import type { OverviewGridSlot, usePagedOverview } from './use-paged-overview.js'
+import { overviewCardHeight, type OverviewPosition } from './overview-window.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
-import { isConversationBulkSelectable } from '../shell/sidebar-model.js'
+import { isConversationBulkDeletable, isConversationBulkSelectable } from '../shell/sidebar-model.js'
 import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
@@ -39,10 +41,16 @@ import type { PendingRequests } from './tree-attention.js'
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const cardTrigger = (origin: HTMLElement) => origin.matches(TRIAGE_CARD_TRIGGER_SELECTOR)
   ? origin : origin.querySelector<HTMLElement>(TRIAGE_CARD_TRIGGER_SELECTOR) ?? undefined
-const batchDisabled = (card: OverviewCard) => !!card.childMatch || !isConversationBulkSelectable(card.root)
-const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewCard, ConversationListSection>) => {
+type GridSection = Omit<ConversationListSection, 'items'> & { items: readonly OverviewGridSlot[]; cards: readonly OverviewCard[] }
+const slotKey = (slot: OverviewGridSlot) => slot.key
+const slotLoaded = (slot: OverviewGridSlot) => !!slot.card
+const slotPosition = ({ groupKey, index, id }: OverviewGridSlot): OverviewPosition => ({ groupKey, index, id })
+const batchDisabled = ({ card, selection, id }: OverviewGridSlot) => card
+  ? !!card.childMatch || !isConversationBulkSelectable(card.root)
+  : id !== undefined && (!selection || !isConversationBulkDeletable(selection.root))
+const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewGridSlot, GridSection>) => {
   const heading = first && section.key !== 'flat' ? 42 : 0
-  return heading + items.reduce((height, card) => Math.max(height, card.childMatch ? 90 : card.bucket === 'needs_attention' ? 170 : card.bucket === 'running' ? 145 : card.bucket === 'unread_done' ? 120 : 90), 0)
+  return heading + items.reduce((height, slot) => Math.max(height, slot.estimate), 0)
 }
 
 type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
@@ -450,10 +458,13 @@ interface PageControls {
   searching: boolean
   workLabels?: ReadonlyMap<number, string>
   pendingAsksByConv: PendingRequests
+  onWindowChange: ReturnType<typeof usePagedOverview>['onWindowChange']
+  restored: ReturnType<typeof usePagedOverview>['restored']
+  restoring: boolean
 }
 
 export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isSplit = false, onTarget, onSplit, scopeKey, page, embedded }: {
-  sections: ConversationListSection[]; toggleGroup: (key: string) => void; anchorKey: string
+  sections: (ConversationListSection & { slots?: readonly OverviewGridSlot[] })[]; toggleGroup: (key: string) => void; anchorKey: string
   viewed: ReadonlySet<number>; isSplit?: boolean; onTarget: (request: ConversationOpenRequest, origin?: HTMLElement) => void
   onSplit: (id: number) => void; scopeKey?: string
 } & ({ page: PageControls; embedded?: never } | { page?: never; embedded: EmbeddedList })) {
@@ -497,7 +508,9 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     onToggleSelect: batch?.toggleSelect,
   }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, notifyScopeError, mark, pending, embedded])
   const pendingAsksByConv = page?.pendingAsksByConv
-  const renderCards = (list: ReadonlyArray<OverviewCard>, trackingGroup?: ConversationTracking, tabStop?: OverviewCard) => list.map((card) => {
+  const renderCards = (list: readonly OverviewGridSlot[], trackingGroup?: ConversationTracking, tabStop?: OverviewGridSlot) => list.map((slot) => {
+    const { card } = slot
+    if (!card) return <div key={slot.key} data-virtual-cell-placeholder="" aria-hidden="true" />
     const id = overviewRowId(card)
     // Search renders matching descendants separately. Keep their requests off the parent card.
     const asks = !pendingAsksByConv?.size ? EMPTY_PENDING_ASKS
@@ -508,13 +521,13 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     const owner = page?.projectDirectories.length ? projectOf(page.projectDirectories, card.root.id) : undefined
     const project = owner?.group && !extra?.restricted
       ? { key: conversationScopeKey(owner.directory, owner.group.id), label: owner.group.label } : undefined
-    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} rootId={card.root.id} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} project={project} />
+    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} rootId={card.root.id} asks={asks} tabIndex={slot === tabStop ? 0 : -1} ctx={cardCtx} project={project} />
     return (
       <OverviewCardView extra={extra}
         key={card.root.id}
         card={card}
         trackingGroup={trackingGroup}
-        tabIndex={card === tabStop ? 0 : -1}
+        tabIndex={slot === tabStop ? 0 : -1}
         workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
         cardPendingAsks={asks}
         project={project}
@@ -525,18 +538,18 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     )
   })
 
-  const readButton = (section: ConversationListSection) => {
+  const readButton = (section: GridSection) => {
     if (batch) {
       if (!section.unreadRootCount || batch.batchMode) return null
       return <MarkAllReadButton count={section.unreadRootCount} pending={batch.readingGroup === section.key}
-        disabled={batch.busy || pending !== undefined} onMark={() => void batch.markGroupRead(section)} />
+        disabled={batch.busy || pending !== undefined} onMark={() => void batch.markGroupRead(section.key)} />
     }
-    const targets = unreadResultTargets(section.items)
+    const targets = unreadResultTargets(section.cards)
     if (!targets.length) return null
     return <MarkAllReadButton count={targets.length} pending={pending === section.key} disabled={pending !== undefined}
       onMark={() => mark(section.key, targets)} />
   }
-  const renderRow = ({ section, first, items }: VirtualGridRow<OverviewCard, ConversationListSection>, tabStop: OverviewCard | undefined, index: number) => {
+  const renderRow = ({ section, first, items }: VirtualGridRow<OverviewGridSlot, GridSection>, tabStop: OverviewGridSlot | undefined, index: number) => {
     const { group, key } = section
     const grid = (
       <TriageCardGrid
@@ -591,15 +604,32 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     )
   }
 
-  const flat = sections.find(section => section.key === 'flat')
+  const gridSections = useMemo<GridSection[]>(() => sections.map(section => ({
+    ...section, cards: section.items, items: section.slots ?? section.items.map((card, index) => ({
+      groupKey: section.key, index, key: overviewRowId(card), estimate: overviewCardHeight(card.bucket, !!card.childMatch), card,
+    })),
+  })), [sections])
+  const restored = page?.restored
+  const restorePosition = restored && {
+    request: restored, key: `slot:${restored.groupKey}:${restored.index}`, sectionKey: restored.groupKey, offset: restored.offset, ready: !page?.restoring,
+  }
+  const onWindowChange = page?.onWindowChange
+  const reportWindow = useCallback<NonNullable<VirtualGridProps<OverviewGridSlot>['onWindowChange']>>(({ visible, pinned, anchor, offset }) => onWindowChange?.({
+    visible: visible.map(slotPosition), pinned: pinned.map(slotPosition),
+    anchor: anchor?.id === undefined ? undefined : { ...slotPosition(anchor), id: anchor.id, offset },
+  }), [onWindowChange])
+  const flat = gridSections.find(section => section.key === 'flat')
   const markFlat = flat && readButton(flat)
   return <>
     {error && <p role="alert">{error}</p>}
     {markFlat && <div className="overview-unread-bar">{markFlat}</div>}
-    <VirtualGrid<OverviewCard, ConversationListSection>
+    <VirtualGrid<OverviewGridSlot, GridSection>
       className="overview-sections"
-      sections={sections}
-      getItemKey={overviewRowId}
+      sections={gridSections}
+      getItemKey={slotKey}
+      isLoaded={page ? slotLoaded : undefined}
+      restorePosition={restorePosition}
+      onWindowChange={page && reportWindow}
       isDisabled={batch?.batchMode ? batchDisabled : undefined}
       anchorKey={anchorKey}
       minColumnWidth={360}
