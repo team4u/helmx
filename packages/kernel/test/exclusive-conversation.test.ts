@@ -40,7 +40,7 @@ test('exclusive reports retain input hooks, real AskDoc answers, one-turn model 
   throwsCode(() => other.manageConversation(id, exclusive), managed, 409)
   await rejectsCode(other.deliverAgentReport(id, 'same ID', report), managed, 409)
   await rejectsCode(conversations.deliverAgentReport(id, 'unstamped', report), managed, 409)
-  await rejectsCode(owner.submitInputGuarded(id, 'same ID', { ...report, origin: 'agent' }), managed, 409)
+  await rejectsCode(owner.submitInputGuarded(id, 'same ID', report), managed, 409)
   assert.deepEqual(seen, [])
   await rejectsCode(owner.deliverAgentReport(id, 'wrong ID', { ...report, requestId: 'wrong' }), 'input_blocked')
   faux.setResponses([fauxToolMsg('request_approval', {}), fauxAssistantMessage('answered')])

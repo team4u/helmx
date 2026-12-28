@@ -11,7 +11,7 @@ import {
 } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
-  HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isPlainObject, omitUndefined, pickDefinedFields,
+  HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isDirectHumanInput, isPlainObject, omitUndefined, pickDefinedFields,
   parseLeadingSkillInvocations, redactJsonValue, type ContextReference,
   type ConversationInput, type ConversationInputAdmission, type ConversationInputChannel,
   type ConversationSubmissionAccepted,
@@ -230,15 +230,16 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
 // Rewind / in-place rewrite
 // ------------------------------------------------------------------
 
-function assertEditableHumanInput(entry: { kind: string; data?: unknown } | undefined, conversationId: number, entryId: number): void {
+function assertEditableHumanInput(entry: EntryRecord | undefined, conversationId: number, entryId: number): void {
   if (!entry) throw new HelmxError('not_found', `entry ${entryId} does not exist in conversation ${conversationId}`, 404, { conversationId, entryId })
-  if (entry.kind === 'pi.user') return
-  if (entry.kind !== 'helmx.input') {
-    throw new HelmxError('entry_not_editable', `Only human input entries can be edited (entry ${entryId} has kind=${entry.kind})`, 400, { conversationId, entryId, kind: entry.kind })
+  if (entry.conversationId !== conversationId) {
+    throw new HelmxError('entry_before_fork_anchor', `Entry ${entryId} belongs to inherited fork history and cannot be overwritten in place`, 409, { conversationId, entryId })
   }
-  const origin = (entry.data as { origin?: unknown } | undefined)?.origin
-  if (origin !== 'human') {
-    throw new HelmxError('entry_not_editable', `Entry ${entryId} has origin '${String(origin)}'; only human inputs can be edited in place`, 409, { conversationId, entryId, origin: String(origin) })
+  if (entry.kind !== 'helmx.input') {
+    throw new HelmxError('entry_not_editable', `Only direct human input entries can be edited (entry ${entryId} has kind=${entry.kind})`, 400, { conversationId, entryId, kind: entry.kind })
+  }
+  if (!isDirectHumanInput(entry.data)) {
+    throw new HelmxError('entry_not_editable', `Entry ${entryId} is not a direct human input and cannot be edited in place`, 409, { conversationId, entryId })
   }
 }
 

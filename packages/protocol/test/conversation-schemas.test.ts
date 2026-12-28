@@ -69,6 +69,17 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     rejects(summaryCheck, makeSummary({ contextUsage: { tokens: 10, compacting: true, stray: 1 } as never }), 'extra contextUsage keys')
   })
 
+  it('requires explicit human origin without channel or quiet metadata for direct input', () => {
+    assert.equal(browserExports.isDirectHumanInput, rootExports.isDirectHumanInput)
+    const direct = makeInput()
+    assert.equal(rootExports.isDirectHumanInput(direct), true)
+    for (const input of [
+      undefined, null, {}, { ...direct, origin: undefined }, { ...direct, origin: 'agent' },
+      { ...direct, origin: 'trigger' }, { ...direct, channel: null }, { ...direct, channel: { pluginId: 'ext:chat' } },
+      { ...direct, quiet: true },
+    ]) assert.equal(rootExports.isDirectHumanInput(input), false)
+  })
+
   it('validates list, detail and single-entry outputs', () => {
     const { list, get, entry } = CONVERSATION_READ_OUTPUT_SCHEMAS
     const summary = makeSummary()

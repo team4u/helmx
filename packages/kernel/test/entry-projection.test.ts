@@ -179,12 +179,21 @@ test('public input keeps attachment and context references within the timeline b
   assert.deepEqual(preview['references'], references)
 
   const tooMany = Array.from({ length: 300 }, (_, i) => ({ ...attachments[0]!, id: `art-${i}`, name: '图'.repeat(75) }))
-  const overflow = projectPublicEntry({ ...entry, data: { ...data, attachments: tooMany } })!
+  const channel = { pluginId: 'ext:channel', externalMessageId: 'msg-1', senderName: 'Alice' }
+  const overflow = projectPublicEntry({ ...entry, data: { ...data, attachments: tooMany, channel } })!
   assert.ok(Buffer.byteLength(JSON.stringify(overflow)) <= MAX_PUBLIC_ENTRY_BYTES)
   const overflowData = overflow.data as Record<string, unknown>
   assert.equal(overflowData['truncated'], true)
   assert.equal(overflowData['attachments'], undefined)
   assert.deepEqual(overflowData['references'], references)
+  assert.deepEqual(overflowData['channel'], channel)
+
+  const largeChannel = { ...channel, senderName: '字'.repeat(MAX_PUBLIC_ENTRY_BYTES) }
+  for (const view of ['compact', 'full'] as const) {
+    const bounded = projectPublicEntry({ ...entry, data: { ...data, text, channel: largeChannel } }, view)!
+    assert.ok(Buffer.byteLength(JSON.stringify(bounded)) <= MAX_PUBLIC_ENTRY_BYTES)
+    assert.deepEqual((bounded.data as Record<string, unknown>)['channel'], { pluginId: channel.pluginId })
+  }
 })
 
 test('pageVisibleEntries hides pi.system inside paging loop so limit counts visible entries', async () => {

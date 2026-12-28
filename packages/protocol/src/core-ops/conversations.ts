@@ -150,7 +150,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     },
   }),
   defineCoreOp('conversations.rewrite', {
-    description: 'Replace an editable human input and its subsequent history in an idle conversation, then run the replacement. Requires the observed stateChangeSeq.',
+    description: 'Replace a direct human input and its subsequent history in an idle conversation, then run the replacement. Requires the observed stateChangeSeq. Inherited fork entries and self-rewrite are forbidden.',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationRewrite, { wait: WAIT }, ['expectedStateSeq']),
     outputSchema: SEND_OUTPUT,
     http: { ...CONV_PATH, status: 202, bodySchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationRewrite, { expectedStateSeq: NON_NEG_INT }, ['expectedStateSeq']) },

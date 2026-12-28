@@ -390,6 +390,7 @@
       "inputFields": [
         "conversationId",
         "expectedStateSeq",
+        "requireDirectHuman",
         "submissionId"
       ]
     },
@@ -558,6 +559,7 @@
       "inputFields": [
         "conversationId",
         "expectedStateSeq",
+        "requireDirectHuman",
         "submissionId"
       ]
     },
@@ -3532,6 +3534,7 @@
       "inputFields": [
         "conversationId",
         "expectedStateSeq",
+        "requireDirectHuman",
         "submissionId"
       ]
     },
@@ -3642,6 +3645,7 @@
       "inputFields": [
         "conversationId",
         "expectedStateSeq",
+        "requireDirectHuman",
         "submissionId"
       ]
     },

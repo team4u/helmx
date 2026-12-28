@@ -29,6 +29,7 @@ import {
 } from '../src/btw/client/models.ts'
 import { BTW_COPY, btwActionFailedNotice, btwTrayOpenAria } from '../src/btw/client/copy.ts'
 import { assertRejectsCode, makeConversationSummary } from './helpers/plugin-test-env.js'
+import { mixedSourceEntries } from './notes-evidence-samples.js'
 
 const makeConv = (id: number, over: Partial<ConversationSummary> = {}) =>
   makeConversationSummary({ id, title: `Conv #${id}`, cwd: '/repo', model: 'faux/faux-1', completionSeq: 1, createdAt: 1_000, updatedAt: 1_000, ...over })
@@ -51,6 +52,19 @@ function createFakeTimers() {
 }
 
 describe('btw-plugin pure helpers & client models', () => {
+  test('cross-profile context retains visible upstream messages and labels published background replies', () => {
+    const prompt = buildCrossProfileBtwPrompt({
+      parentConversationId: 1, parentProfileId: 'assistant', targetProfileId: 'reviewer',
+      parentEntries: mixedSourceEntries(), question: 'Check the evidence', redact: text => text,
+    })
+    for (const line of [
+      '[User]: Human requirement', '[Input]: Agent proposal', '[Input]: Scheduled check',
+      '[Parent @assistant]: Assistant observation', '[Public background reply: Work report & check]: Published result',
+    ]) assert.ok(prompt.includes(line), line)
+    assert.doesNotMatch(prompt, /INTERNAL|Tests passed/)
+    assert.ok(prompt.endsWith('\n\nCheck the evidence'))
+  })
+
   test('normalizers, query/title helpers, snapshot extraction, client models, and cross-profile builders', () => {
     assert.deepEqual([normalizeBtwTimeoutMs(undefined, 90_000), normalizeBtwTimeoutMs(100), normalizeBtwTimeoutMs(999_999)], [90_000, BTW_MIN_TIMEOUT_MS, BTW_MAX_TIMEOUT_MS])
     assert.deepEqual([normalizeBtwIdleTtlMs(undefined), normalizeBtwIdleTtlMs(1_000), normalizeBtwIdleTtlMs(999_999_999)], [BTW_DEFAULT_IDLE_TTL_MS, BTW_MIN_IDLE_TTL_MS, BTW_MAX_IDLE_TTL_MS])

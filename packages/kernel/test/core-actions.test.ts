@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   assertSchemaCompilable,
@@ -26,7 +27,7 @@ import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-conf
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { pauseInput, pauseLookup } from './helpers/conv-fixture.js'
+import { harnessOf, pauseInput, pauseLookup } from './helpers/conv-fixture.js'
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -971,6 +972,49 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await assert.rejects(() => k.conversations.getConversationEntry(target.id, priorInputId), { code: 'not_found' })
     await k.plugins.register({ id: 'test:handle-submission', definePlugin(ctx) { ctx.hook.onInput(() => ({ action: 'handled' })) } })
     assert.deepEqual(await postOk(k, 'conversations', 'send', { conversationId: target.id, text: 'handled', wait: true }), { status: 'handled' })
+  })
+
+  it('rewrites direct inputs owned by the target conversation, including earlier turns after a fork', async (t) => {
+    const k = await useCoreRuntime(t)
+    const service = k.conversations
+    const parent = await service.createConversation({ title: 'Fork source' })
+    k.__faux.setResponses(Array.from({ length: 7 }, () => fauxAssistantMessage('reply')))
+    const send = async (id: number, text: string) => {
+      await submitAndWait(service, id, text)
+      const detail = await service.getConversationDetail(id, { view: 'full' })
+      return detail.entries.findLast((e) => e.kind === 'helmx.input')!
+    }
+    const beforeAnchor = await send(parent.id, 'inherited earlier turn')
+    const anchor = await send(parent.id, 'inherited anchor')
+    const fork = await service.forkConversation(parent.id, { entryId: anchor.id })
+    assert.deepEqual(fork.forkedFrom, { conversationId: parent.id, entryId: anchor.id })
+    const rewrite = (entryId: number, text: string) => ({
+      conversationId: fork.id, entryId, text, expectedStateSeq: service.getConversation(fork.id).stateChangeSeq,
+    })
+    for (const entry of [beforeAnchor, anchor]) {
+      assert.equal((await service.getConversationEntry(fork.id, entry.id)).id, entry.id)
+      await postErr(k, 'conversations', 'rewrite', rewrite(entry.id, 'refused'), 409, 'entry_before_fork_anchor')
+      assert.deepEqual(await service.getConversationEntry(fork.id, entry.id), entry)
+    }
+
+    const raw = (await harnessOf(k).conversation(fork.id as never, BACKGROUND_CONTEXT))!
+    await raw.submit({ type: 'input', content: 'unstamped SDK input' }, BACKGROUND_CONTEXT)
+    await service.waitForIdle(fork.id)
+    const unstamped = (await service.getConversationDetail(fork.id, { view: 'full' })).entries.find((e) => e.kind === 'pi.user')!
+    assert.ok(unstamped)
+    await postErr(k, 'conversations', 'rewrite', rewrite(unstamped.id, 'refused'), 400, 'entry_not_editable')
+
+    const earlier = await send(fork.id, 'first local input')
+    const later = await send(fork.id, 'later local input')
+    assert.ok(earlier.id > anchor.id && later.id > earlier.id)
+    await postErr(k, 'conversations', 'rewrite', rewrite(earlier.id, 'self overwrite'), 409, 'self_mutation_forbidden', fork.id)
+    const replacement = await postOk(k, 'conversations', 'rewrite', { ...rewrite(earlier.id, 'cross-session replacement'), wait: true }, parent.id)
+    assert.equal(replacement.status, 'completed')
+    const history = await service.getConversationDetail(fork.id, { view: 'full' })
+    assert.ok(history.entries.some((e) => e.id === anchor.id))
+    assert.ok(history.entries.every((e) => e.id !== earlier.id && e.id !== later.id))
+    assert.equal((history.entries.findLast((e) => e.kind === 'helmx.input')!.data as { origin: string }).origin, 'agent')
+    assert.deepEqual(await service.getConversationEntry(parent.id, anchor.id), anchor)
   })
 
   it('core:conversations.grep redacts secrets, honors reset/pagination, and resolves core:conversation pointer refs', async (t) => {

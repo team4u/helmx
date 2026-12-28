@@ -2,7 +2,7 @@
  * RuntimeHostBackend: adapts `KernelRuntime` to `PluginHostBackend` plus durable plugin doc/kv/session-doc stores.
  */
 import { FileNotFoundError, atomicWriteFile, withFileLock } from '@helmx/env-io'
-import { HelmxError, isValidProfileId, type HelmxHostAssetSources, type SkillSummary } from '@helmx/protocol'
+import { HelmxError, isValidProfileId, pickDefinedFields, type HelmxHostAssetSources, type SkillSummary } from '@helmx/protocol'
 import { join } from 'node:path'
 import type { PluginSecretStore } from '../platform-ports.js'
 import type { PluginDocStore, PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
@@ -64,7 +64,10 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
 
     waitForInput: (id, submissionId, signal) => conversations.waitForInput(id, submissionId, signal),
     deliverAgentReport: async (id, text, opts, pluginId) => { await conversations.deliverAgentReport(id, text, opts, pluginId) },
-    submitInputGuarded: async (id, text, opts, guard) => { await conversations.submitInputGuarded(id, text, opts, guard) },
+    submitInputGuarded: async (id, text, opts, guard) => {
+      const input = pickDefinedFields(opts ?? {}, 'attachments', 'references', 'model', 'thinkingLevel', 'whenBusy', 'whenIdle', 'meta', 'requestId')
+      await conversations.submitInputGuarded(id, text, { ...input, origin: 'agent' }, guard)
+    },
     createConversation: (init) => conversations.createConversation(init),
     forkConversation: (id, opts) => conversations.forkConversation(id, opts),
     listConversations: (filter) => conversations.listConversations(filter),

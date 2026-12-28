@@ -1,33 +1,69 @@
 /**
  * Shared bounded conversation-evidence selection for LLM distillation (`/capture` notes, `/handoff` drafts).
  *
- * Pure and plugin-agnostic (only `@helmx/protocol` types): turns a chronological page of visible
- * `ConversationEntry` into redacted, locatable evidence units under a budget, so every distiller sees the
+ * Pure and plugin-agnostic: turns chronological `ConversationEntry` records into redacted, locatable evidence
+ * units under a budget, so every distiller sees the
  * same honest slice of the post-`/clear` history:
- * - cuts at the latest `pi.reset`, drops turns hidden by in-place overwrite (`helmx.rewind`) and `pi.system`;
+ * - cuts at the latest `pi.reset`, drops rewound and host-marked quiet entries, and keeps published reply text;
  * - never emits thinking blocks or full tool logs (tool call + result merged by `toolCallId`, clipped head+tail,
  *   rendered where the result appears so entry anchors stay chronological);
- * - selects per user turn (block): the latest block (latest user constraint) always survives, tools inside a block
+ * - selects per input turn (block): the latest input block always survives, tools inside a block
  *   are bounded by a per-turn allowance (most recent first, the rest fold into one gap), then head (early
  *   constraints), tail (late corrections/reversals win over earlier claims) and middle blocks fill the budget;
  *   omission markers are few and part of the budget, so the rendered selection never exceeds `maxChars`;
  * - flags a pending/failed tail (open calls, abandoned calls, announcements that are not final replies) so an
  *   unanswered question is never distilled as a conclusion.
  */
-import { redactJsonValue, type ConversationEntry } from '@helmx/protocol'
+import { isPlainObject, parseInputOrigin, redactJsonValue, type ConversationEntry, type InputOrigin } from '@helmx/protocol'
 
-export type ConversationEvidenceRole = 'user' | 'assistant' | 'tool'
+type EvidenceInputRole = 'user' | Exclude<InputOrigin, 'human'> | 'input'
+export type ConversationEvidenceRole = EvidenceInputRole | 'assistant' | 'tool'
+
+export function evidenceInputRole(entry: ConversationEntry): EvidenceInputRole {
+  const origin = (entry.kind === 'helmx.input' || entry.kind === 'pi.user') && isPlainObject(entry.data)
+    ? parseInputOrigin(entry.data.origin)
+    : undefined
+  return origin === 'human' ? 'user' : origin ?? 'input'
+}
+
+export const isVisibleEvidenceEntry = (entry: ConversationEntry): boolean =>
+  entry.quiet !== true || (entry.kind === 'pi.assistant' && entry.replySource !== undefined)
+
+export function evidenceEntryModel(entry: ConversationEntry): ReadonlyArray<unknown> {
+  const model = Array.isArray(entry.model) ? entry.model : []
+  // A published answer can share a record with internal model messages.
+  return entry.replySource === undefined ? model : model.filter(msg => isPlainObject(msg) && msg.role === 'assistant' && msg.helmxQuiet !== true)
+}
+
+export function evidenceReplySource(entry: ConversationEntry, redact: (text: string) => string): string | undefined {
+  if (entry.kind === 'pi.assistant' && entry.replySource !== undefined) {
+    return redact(entry.replySource.label).replace(/\s+/g, ' ').trim()
+  }
+}
+
+export function formatEvidenceSpeaker(role: Exclude<ConversationEvidenceRole, 'tool'>, replySource?: string): string {
+  const label = role.charAt(0).toUpperCase() + role.slice(1)
+  return replySource === undefined ? label : `${label} (public background reply: ${replySource})`
+}
+
+export const describeEvidenceInput = (role: EvidenceInputRole): string =>
+  role === 'user' ? 'user message' : role === 'input' ? 'input' : `${role} input`
+
+const isInputUnit = (unit: ConversationEvidenceUnit): unit is ConversationEvidenceUnit & { role: EvidenceInputRole } =>
+  unit.role !== 'assistant' && unit.role !== 'tool'
 
 export interface ConversationEvidenceUnit {
   /** 0-based ordinal among all extracted post-reset units (chronological; `gaps` refer to it). */
   index: number
-  /** 1-based user-turn ordinal the unit belongs to. */
+  /** 1-based input-turn ordinal the unit belongs to. */
   turn: number
   /** Anchor entry: the result entry for a merged tool unit, otherwise the entry the text came from. */
   entryId?: number
   /** Entry that issued the tool call (merged units only). */
   callEntryId?: number
   role: ConversationEvidenceRole
+  /** Host-provided label of a published background reply. */
+  replySource?: string
   text: string
   toolName?: string
   isError?: boolean
@@ -48,7 +84,7 @@ export interface ConversationEvidenceUnit {
 export interface ConversationEvidenceGap { beforeIndex: number; count: number }
 
 export type ConversationEvidencePending =
-  | { kind: 'unanswered_input' }
+  | { kind: 'unanswered_input'; role: EvidenceInputRole }
   | { kind: 'pending_tool_call'; toolName: string }
 
 export interface ConversationEvidenceSelection {
@@ -71,9 +107,9 @@ export interface SelectConversationEvidenceOptions {
   redact: (text: string) => string
   /** Total budget for the rendered selection: canonical headers + texts + separators + omission markers (default 48_000). */
   maxChars?: number
-  /** Keep only the most recent N user turns (default: all). */
+  /** Keep only the most recent N input turns (default: all). */
   maxTurns?: number
-  /** Merge tool calls with their results as `tool` units (default false: user/assistant text only). */
+  /** Merge tool calls with their results as `tool` units (default false: input and assistant text only). */
   includeToolEvidence?: boolean
   unitMaxChars?: number
   toolUnitMaxChars?: number
@@ -178,10 +214,10 @@ function stringifyToolArgs(args: unknown, redact: (text: string) => string): str
 const safeName = (raw: unknown, redact: (text: string) => string): string => (typeof raw === 'string' && raw !== '' ? redact(raw) : '(unknown tool)')
 
 /** Canonical one-line header every consumer renders (and the budget accounts for) so `entry` anchors stay locatable. */
-export function formatEvidenceUnitHeader(u: Pick<ConversationEvidenceUnit, 'turn' | 'role' | 'toolName' | 'isError' | 'pending' | 'abandoned' | 'truncated' | 'failed' | 'entryId'>): string {
+export function formatEvidenceUnitHeader(u: Pick<ConversationEvidenceUnit, 'turn' | 'role' | 'toolName' | 'isError' | 'pending' | 'abandoned' | 'truncated' | 'failed' | 'entryId' | 'replySource'>): string {
   const label = u.role === 'tool'
     ? `Tool ${u.toolName ?? '(unknown)'}${u.pending === true ? ' (no result yet)' : u.abandoned === true ? ' (abandoned)' : u.isError === true ? ' (error)' : ' (ok)'}${u.truncated === true ? ' [truncated]' : ''}`
-    : u.role === 'user' ? 'User' : u.failed === true ? 'Assistant (failed turn)' : 'Assistant'
+    : u.failed === true ? 'Assistant (failed turn)' : formatEvidenceSpeaker(u.role, u.replySource)
   return `[Turn ${u.turn} - ${label}${u.entryId !== undefined ? ` | entry ${u.entryId}` : ''}]`
 }
 
@@ -226,12 +262,11 @@ function extractEvidenceUnits(options: {
   }
   const turnOf = (): number => Math.max(1, turn)
 
-  const addUser = (entryId: number | undefined, text: string): void => {
-    turn += 1
-    add({ turn, ...(entryId !== undefined ? { entryId } : {}), role: 'user', ...clippedUnit(text, unitCap, measure, 0.7) })
-  }
-  const addSteer = (entryId: number | undefined, text: string): void => {
-    add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'user', ...clippedUnit(text, unitCap, measure, 0.7) })
+  const addInput = (entryId: number | undefined, role: EvidenceInputRole, raw: string, startsTurn: boolean): void => {
+    const text = collapseMessageWhitespace(redact(raw))
+    if (text === '') return
+    if (startsTurn) turn += 1
+    add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role, ...clippedUnit(text, unitCap, measure, 0.7) })
   }
   const addToolResult = (entryId: number | undefined, msg: Record<string, unknown>): void => {
     const callId = typeof msg['toolCallId'] === 'string' && msg['toolCallId'] !== '' ? msg['toolCallId'] : undefined
@@ -272,25 +307,33 @@ function extractEvidenceUnits(options: {
     const entry = entries[i]!
     if (entry.kind === 'pi.reset' || entry.kind === 'helmx.rewind' || entry.kind === 'pi.system') continue
     const entryId = parseNumericEntryId(entry.id)
-    if (rewound(entryId)) continue
+    if (rewound(entryId) || !isVisibleEvidenceEntry(entry)) continue
     if (entry.kind === 'pi.compaction') { compactions += 1; continue }
 
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
       const dataText = isObj(entry.data) && typeof entry.data['text'] === 'string' ? entry.data['text'] : ''
       const model = Array.isArray(entry.model) ? entry.model : []
       const fallback = model.map((m) => (isObj(m) && m['role'] === 'user' ? textContentText(m['content']) : '')).join('\n')
-      const text = collapseMessageWhitespace(redact(dataText || fallback))
-      if (text !== '') addUser(entryId, text)
+      addInput(entryId, evidenceInputRole(entry), dataText || fallback, true)
       continue
     }
     if (entry.kind !== 'pi.assistant' && entry.kind !== 'pi.tool-result') continue
-    const model = Array.isArray(entry.model) ? entry.model : []
+    const model = evidenceEntryModel(entry)
+    const replySource = evidenceReplySource(entry, redact)
+    if (replySource !== undefined) {
+      const label = clipMeasured(replySource, Math.floor(unitCap / 3), measure, 1).text.replace(/\n/g, ' ')
+      for (const msg of model) {
+        if (!isObj(msg) || msg['role'] !== 'assistant' || msg['stopReason'] === 'error' || msg['stopReason'] === 'aborted') continue
+        const text = collapseMessageWhitespace(redact(textContentText(msg['content'])))
+        if (text !== '') add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'assistant', replySource: label, ...clippedUnit(text, unitCap, measure, 0.7) })
+      }
+      continue
+    }
     for (const msg of model) {
       if (!isObj(msg)) continue
       const role = msg['role']
       if (role === 'user') {
-        const text = collapseMessageWhitespace(redact(textContentText(msg['content'])))
-        if (text !== '') addSteer(entryId, text)
+        addInput(entryId, 'input', textContentText(msg['content']), false)
         continue
       }
       if (role === 'toolResult' || role === 'tool') {
@@ -346,15 +389,12 @@ function extractEvidenceUnits(options: {
   units.forEach((u, i) => { u.index = i })
 
   // Pending state: calls still open at the very end (parallel calls, with or without tool evidence, across
-  // in-place steers), else a latest user input that never got a real final reply (failed placeholders and
-  // pre-call announcements are not replies).
+  // in-place steers), else the latest input without a final reply. Published background replies answer their own turns.
   const unanswered = [...activeCalls.values()].at(-1)
   if (unanswered !== undefined) return { units, compactions, turns: turn, pending: { kind: 'pending_tool_call', toolName: unanswered } }
-  let lastUser = -1
-  for (let i = units.length - 1; i >= 0; i -= 1) if (units[i]!.role === 'user') { lastUser = i; break }
-  const tail = units.slice(lastUser + 1)
-  if (lastUser !== -1 && !tail.some((u) => u.role === 'assistant' && u.failed !== true && u.interim !== true)) {
-    return { units, compactions, turns: turn, pending: { kind: 'unanswered_input' } }
+  const lastInput = units.findLast(isInputUnit)
+  if (lastInput !== undefined && !units.slice(lastInput.index + 1).some((u) => u.role === 'assistant' && u.failed !== true && u.interim !== true && u.replySource === undefined)) {
+    return { units, compactions, turns: turn, pending: { kind: 'unanswered_input', role: lastInput.role } }
   }
   return { units, compactions, turns: turn }
 }
@@ -428,7 +468,7 @@ function selectedRuns(selected: ReadonlySet<number>): Array<{ start: number; end
 /**
  * Trim until the rendered size fits: drop the middle run closest to the center of the window (never the head
  * or tail run), else give up tools before dialogue from the inner end of the head/tail runs; units in `keep`
- * (the latest user constraint) are never dropped.
+ * (the latest input) are never dropped.
  */
 function trimToRenderedBudget(
   units: ReadonlyArray<ConversationEvidenceUnit>, selected: Set<number>, budget: number, keep: ReadonlySet<number>,
@@ -478,9 +518,9 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   // omission markers between runs (see `renderedSize`); a small reserve keeps room for those markers.
   const cost = (u: ConversationEvidenceUnit): number => measure(formatEvidenceUnitHeader(u)) + measure(u.text) + 3
   const limit = budget - Math.min(GAP_RESERVE_MAX_CHARS, Math.floor(budget / 10))
-  // `maxTurns` is anchored at the latest user turn (not at the last unit: a late result of an older call renders last).
+  // Anchor `maxTurns` at the latest input turn: a late result of an older call can render last.
   const inWindow = (u: ConversationEvidenceUnit): boolean => maxTurns === undefined || u.turn > turns - Math.max(1, Math.floor(maxTurns))
-  // Selection works per user turn (block): the latest block always survives (latest user constraint first), tools
+  // Selection works per input turn (block): the latest block always survives (latest input first), tools
   // inside a block are bounded by a per-block allowance (most recent first, the rest fold into one gap), then
   // head / tail / middle blocks fill the budget. Omissions stay few explicit markers and the rendered selection
   // never exceeds `maxChars`.
@@ -488,7 +528,7 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   // Never below one full capped tool unit, so a block with verification evidence keeps its most recent result.
   const toolAllowance = Math.max(toolCap + 64, Math.floor(budget * BLOCK_TOOL_SHARE))
   const selected = new Set<number>()
-  /** Only the latest user constraint is untouchable; everything else yields to the budget. */
+  /** The latest input is reserved within its block. */
   const keep = new Set<number>()
   let used = 0
   const clipUnitTo = (u: ConversationEvidenceUnit, room: number): void => {
@@ -497,16 +537,16 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   }
   const latest = blocks[blocks.length - 1]
   if (latest !== undefined) {
-    // Latest block, tail-first: the latest user unit is reserved (at most half the limit, clipped beyond that),
+    // Latest block, tail-first: the latest input unit is reserved (at most half the limit, clipped beyond that),
     // then units from the end while they fit — tools within the per-turn allowance, dialogue within the limit,
     // a real final reply is clipped into the remaining room, an interim announcement that does not fit stops the walk.
     const blockUnits = [...latest.dialogue, ...latest.tools].sort((a, b) => a.index - b.index)
-    const latestUser = [...latest.dialogue].reverse().find((u) => u.role === 'user')
-    if (latestUser !== undefined) {
-      if (cost(latestUser) > Math.floor(limit / 2)) clipUnitTo(latestUser, Math.floor(limit / 2))
-      selected.add(latestUser.index)
-      keep.add(latestUser.index)
-      used = cost(latestUser)
+    const latestInput = latest.dialogue.findLast(isInputUnit)
+    if (latestInput !== undefined) {
+      if (cost(latestInput) > Math.floor(limit / 2)) clipUnitTo(latestInput, Math.floor(limit / 2))
+      selected.add(latestInput.index)
+      keep.add(latestInput.index)
+      used = cost(latestInput)
     }
     const finalReply = [...latest.dialogue].reverse().find((u) => u.role === 'assistant' && u.interim !== true && u.failed !== true)
     let toolUsed = 0

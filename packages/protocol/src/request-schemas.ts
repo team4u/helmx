@@ -120,7 +120,11 @@ const ProviderItemSchema = s.object({
   enabled: field.bool,
 })
 
-const submission = s.object({ submissionId: field.safePosInt })
+const submissionProps = { submissionId: field.safePosInt }
+const queuedInputMutation = s.object({
+  ...submissionProps,
+  requireDirectHuman: s.optional(s.boolean({ description: 'Require input from a direct human sender without a channel, including if already placed. Defaults to false.' })),
+})
 
 /** Single source of truth for validated HTTP request JSON schemas across kernel routes and boundary parsers. */
 export const REQUEST_SCHEMAS = Object.freeze({
@@ -150,9 +154,9 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationReset: s.object({ handoff: field.optStr }),
   conversationCompact: s.object({ instructions: field.optStr }),
   conversationFork: s.object({ entryId: field.optPosInt, title: field.optNonEmpty, ownedBy: s.optional(OwnershipSchema) }),
-  conversationWithdraw: submission,
-  conversationQueuedInput: submission,
-  conversationPromote: submission,
+  conversationWithdraw: queuedInputMutation,
+  conversationQueuedInput: s.object(submissionProps),
+  conversationPromote: queuedInputMutation,
   conversationBulkDelete: s.object({
     ids: s.array(field.safePosInt, { minItems: 1, maxItems: MAX_CONVERSATION_BULK_DELETE_IDS }),
     expectedArchived: s.optional(s.boolean({ description: 'Require each target to be archived (true) or unarchived (false) at deletion. Mismatches fail individually with archive_state_conflict. Omit to accept either state. Child conversations still cascade.' })),

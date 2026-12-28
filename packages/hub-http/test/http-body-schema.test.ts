@@ -100,8 +100,8 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
   ])
   assert.deepEqual(ports.conversations.forkConversation.mock.calls, forkCases.map(([, expected]) => expected))
   for (const [path, body, rejected] of [
-    ['/api/conversations/1/withdraw', { submissionId: 9 }, [{ submissionId: 2 ** 60 }, {}]],
-    ['/api/conversations/1/promote', { submissionId: 10 }, [{ submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true }]],
+    ['/api/conversations/1/withdraw', { submissionId: 9, requireDirectHuman: true }, [{ submissionId: 2 ** 60 }, {}, { submissionId: 9, requireDirectHuman: 'true' }]],
+    ['/api/conversations/1/promote', { submissionId: 10, requireDirectHuman: false }, [{ submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true }, { submissionId: 10, requireDirectHuman: null }]],
     ['/api/conversations/1/reset', { handoff: '' }, [{ handoff: 'x', extra: 1 }]],
     ['/api/asks/ask-1/answer', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }, [
       {}, { answers: [] }, { answers: 'x' }, { answers: {}, decision: 1 },
@@ -109,8 +109,8 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
       { answers: { a: 'x' }, extra: 1 },
     ]],
   ] as const) await checkBodyCases(kernel, ['POST', path, 200], [body], rejected)
-  assert.deepEqual(ports.conversations.withdrawQueuedInput.mock.calls, [[1, { submissionId: 9 }, {}]])
-  assert.deepEqual(ports.conversations.promoteQueuedInput.mock.calls, [[1, { submissionId: 10 }, {}]])
+  assert.deepEqual(ports.conversations.withdrawQueuedInput.mock.calls, [[1, { submissionId: 9, requireDirectHuman: true }, {}]])
+  assert.deepEqual(ports.conversations.promoteQueuedInput.mock.calls, [[1, { submissionId: 10, requireDirectHuman: false }, {}]])
   assert.deepEqual(ports.conversations.resetConversation.mock.calls, [[1, { handoff: '' }, {}]])
   assert.deepEqual(ports.asks.answerAsk.mock.calls, [['ask-1', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }]])
 

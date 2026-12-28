@@ -152,6 +152,17 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   assert.equal(settledLog[0]?.outcome, 'completed')
   assert.equal(settledLog[0]?.assistantText, 'Reply with [REDACTED] redacted')
   assert.deepEqual(settledLog[0]?.inputs[0]?.channel, entryData['channel'])
+  const original = (await kernel.conversations.getConversationDetail(conv.id, { limit: 20 })).entries.find((e) => e.kind === 'helmx.input')!
+  const rewrite = await apiCall(kernel, 'POST', `/api/conversations/${conv.id}/rewrite`, {
+    entryId: original.id, text: 'overwrite channel input', expectedStateSeq: kernel.conversations.getConversation(conv.id).stateChangeSeq,
+  })
+  assert.deepEqual([rewrite.status, rewrite.code], [409, 'entry_not_editable'])
+  assert.deepEqual((await kernel.conversations.getConversationEntry(conv.id, original.id)).data, original.data)
+  const placedSubmissionId: number = sub1.submissionId
+  for (const operation of ['withdraw', 'promote']) {
+    const late = await apiCall<unknown>(kernel, 'POST', `/api/conversations/${conv.id}/${operation}`, { submissionId: placedSubmissionId, requireDirectHuman: true })
+    assert.deepEqual([late.status, late.code], [409, 'submission_source_mismatch'])
+  }
 
   // Asks: foreign 403, stale CAS 409, whenPendingAsk: 'reject' 409, valid answer, direct input supersedes
   const otherConv = await channel.createConversation({ title: 'Other' })
@@ -188,13 +199,21 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   await channel.submitInput(conv.id, 'start paused tool turn')
   await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'working', 5_000)
 
-  const queuedSub = await channel.submitInput(conv.id, 'queued followUp via WeChat', { whenBusy: 'followUp', externalMessageId: 'msg-queued-1', senderName: 'Bob' })
+  const queuedSub = await channel.submitInput(conv.id, '大草稿'.repeat(5000), { whenBusy: 'followUp', externalMessageId: 'msg-queued-1', senderName: 'Bob' })
   assert.equal(queuedSub.status, 'accepted')
   await waitFor(() => ((kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
-  assert.deepEqual((kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === conv.id)!.queuedInputs![0]!.channel, {
+  const preview = kernel.events.currentSnapshot().conversationLives!.find((l) => l.conversationId === conv.id)!.queuedInputs![0]!
+  assert.equal(preview.truncated, true)
+  assert.deepEqual(preview.channel, {
     pluginId: 'ext:wechat', externalMessageId: 'msg-queued-1', senderName: 'Bob',
   })
-  assert.equal((await channel.withdrawQueuedInput(conv.id, { submissionId: Number(queuedSub.submissionId) })).status, 'withdrawn')
+  const queuedSubmissionId: number = queuedSub.submissionId
+  for (const operation of ['withdraw', 'promote']) {
+    const rejected = await apiCall<unknown>(kernel, 'POST', `/api/conversations/${conv.id}/${operation}`, { submissionId: queuedSubmissionId, requireDirectHuman: true })
+    assert.deepEqual([rejected.status, rejected.code], [409, 'submission_source_mismatch'])
+  }
+  assert.equal((await kernel.conversations.readQueuedInput(conv.id, queuedSubmissionId))?.mode, 'followUp')
+  assert.equal((await channel.withdrawQueuedInput(conv.id, { submissionId: queuedSubmissionId })).status, 'withdrawn')
 
   await channel.abortConversation(conv.id)
   toolGate.resolve()
@@ -279,6 +298,29 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
   const entry = (await kernel.conversations.getConversationDetail(conv.id, { limit: 10 })).entries.find((e) => e.kind === 'helmx.input')!
   assert.equal((entry.data as Record<string, unknown>)['text'], '[rewritten] hello')
   assert.deepEqual((entry.data as Record<string, unknown>)['channel'], { pluginId: 'ext:channel', externalMessageId: 'ext-ok-1' })
+})
+
+test('ctx.host.submitInputGuarded stamps agent origin and leaves channels to registered human inputs', async (t) => {
+  const { runtime: kernel, faux } = await openHcRuntime(t, 'helmx-hc-guarded-source-')
+  let host!: HelmxHostApi
+  await kernel.plugins.register(makeTestPlugin('ext:guarded-source', (ctx) => { host = ctx.host }))
+  const service = kernel.conversations
+  const { id } = await service.createConversation({ ownedBy: 'helmx' })
+  faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage('reply')))
+  await host.submitInputGuarded(id, 'omitted origin')
+  await service.waitForIdle(id)
+  await host.submitInputGuarded(id, 'forged source fields', { origin: 'human', channel: { pluginId: 'ext:forged' } } as never)
+  await service.waitForIdle(id)
+  await service.submitInputGuarded(id, 'kernel trigger', { origin: 'trigger' })
+  await service.waitForIdle(id)
+  await service.submitInputGuarded(id, 'kernel human')
+  await service.waitForIdle(id)
+  const { entries } = await service.getConversationDetail(id, { view: 'full' })
+  const inputs = entries.filter((entry) => entry.kind === 'helmx.input').map((entry) => entry.data as Record<string, unknown>)
+  assert.deepEqual(inputs.map((data) => [data.text, data.origin, data.channel]), [
+    ['omitted origin', 'agent', undefined], ['forged source fields', 'agent', undefined],
+    ['kernel trigger', 'trigger', undefined], ['kernel human', 'human', undefined],
+  ])
 })
 
 test('ctx.host parity, core:* action parity, HTTP process token parity, self-approval & Plan Mode guards', async (t) => {
@@ -395,6 +437,18 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
   assert.equal(answeredAsk.answers.ok, true)
   assert.equal((await httpCall('POST', '/api/asks/ask-guard-cancel/cancel', helmxScoped)).status, 200)
   assert.equal((await askForCancel).status, 'cancelled')
+
+  const rewritePath = `/api/conversations/${humanConv.id}/rewrite`
+  const oldInput = (await kernel.conversations.getConversationDetail(humanConv.id, { view: 'full' })).entries.find((e) => e.kind === 'helmx.input')!
+  const rewriteBody = { entryId: oldInput.id, text: 'cross-conversation rewrite', expectedStateSeq: kernel.conversations.getConversation(humanConv.id).stateChangeSeq }
+  const selfRewrite = await httpCall('POST', rewritePath, localHumanScoped, rewriteBody)
+  assert.equal(selfRewrite.status, 409)
+  assert.equal((selfRewrite.body.error as { code: string }).code, 'self_mutation_forbidden')
+  faux.setResponses([fauxAssistantMessage('rewrite accepted')])
+  assert.equal((await httpCall('POST', rewritePath, otherHumanScoped, rewriteBody)).status, 202)
+  await kernel.conversations.waitForIdle(humanConv.id)
+  const replacement = (await kernel.conversations.getConversationDetail(humanConv.id, { view: 'full' })).entries.find((e) => e.kind === 'helmx.input')!
+  assert.equal((replacement.data as { origin?: string }).origin, 'agent')
 
   // Plan Mode blocks non-idempotent routes (403) while permitting reads (200)
   await kernel.plugins.register(makeTestPlugin('test:plan-guard-sim', (ctx) => {

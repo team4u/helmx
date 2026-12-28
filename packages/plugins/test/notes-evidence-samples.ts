@@ -10,6 +10,25 @@
  */
 import type { ConversationEntry } from '@helmx/protocol'
 
+export function mixedSourceEntries(): ConversationEntry[] {
+  return [
+    { id: 1, kind: 'helmx.input', data: { origin: 'human', channel: { pluginId: 'ext:inbox', senderName: 'Pat' }, text: 'Human requirement' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'check', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
+    { id: 3, kind: 'helmx.input', data: { origin: 'agent', text: 'Agent proposal' } },
+    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'check', toolName: 'bash', content: 'Tests passed' }] },
+    { id: 5, kind: 'helmx.input', data: { origin: 'trigger', text: 'Scheduled check' } },
+    { id: 6, kind: 'pi.user', model: [{ role: 'user', content: 'Input of unknown origin' }] },
+    { id: 7, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Assistant observation' }] }] },
+    { id: 8, kind: 'helmx.input', quiet: true, data: { origin: 'agent', text: 'INTERNAL report' } },
+    { id: 9, kind: 'pi.assistant', quiet: true, model: [{ role: 'assistant', content: [{ type: 'text', text: 'INTERNAL reply' }, { type: 'toolCall', id: 'internal', name: 'bash', arguments: { command: 'INTERNAL command' } }] }] },
+    { id: 10, kind: 'pi.tool-result', quiet: true, model: [{ role: 'toolResult', toolCallId: 'internal', toolName: 'bash', content: 'INTERNAL tool result' }] },
+    { id: 11, kind: 'pi.assistant', replySource: { label: 'Work report & check' }, model: [
+      { role: 'assistant', content: [{ type: 'text', text: 'Published result' }] },
+      { role: 'assistant', helmxQuiet: true, content: [{ type: 'text', text: 'INTERNAL sibling' }] },
+    ] },
+  ]
+}
+
 export interface EvidenceSample {
   id: string
   /** What the conversation exercises (multiple reversals, rollback, unconfirmed tail, long trim). */

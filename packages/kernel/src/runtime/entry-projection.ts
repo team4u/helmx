@@ -1,5 +1,4 @@
-import { isJsonObject as isObj, omitUndefined, pickDefinedFields, type ConversationEntry } from '@helmx/protocol'
-import { publicInputOrigin } from './conversation-mirror.js'
+import { isJsonObject as isObj, omitUndefined, parseInputOrigin, pickDefinedFields, type ConversationEntry } from '@helmx/protocol'
 
 const SIGNATURE_KEYS: ReadonlySet<string> = new Set(['thinkingSignature', 'textSignature', 'thoughtSignature'])
 export const TOOL_RESULT_TRUNCATE_THRESHOLD_CHARS = 1536
@@ -203,22 +202,28 @@ function projectPublicInput(entry: ConversationEntry, view: 'full' | 'compact'):
   const compactPreview = { ...identity, data: { ...source, ...truncation } }
   if (entryBytes(compactPreview) <= MAX_PUBLIC_ENTRY_BYTES) return compactPreview
 
-  // Metadata may be large as well. Keep references within the wire budget in display order.
-  const { id, text, origin, createdAt, whenBusy } = source
+  // Keep the channel identity even when references or channel metadata exceed the wire budget.
+  const { id, text, origin, createdAt, whenBusy, channel } = source
+  const pluginId = isObj(channel) && typeof channel.pluginId === 'string' ? channel.pluginId : undefined
   const fields: Record<string, unknown> = {
     id: typeof id === 'string' && id.length <= 128 ? id : undefined,
     text: typeof text === 'string' ? text : '',
-    origin: publicInputOrigin(origin),
-    ...(origin === 'agent' && source.quiet === true ? { quiet: true } : {}),
+    origin: parseInputOrigin(origin),
+    ...(source.quiet === true ? { quiet: true } : {}),
+    ...(pluginId !== undefined ? { channel: { pluginId } } : {}),
     createdAt: typeof createdAt === 'number' ? createdAt : undefined,
     whenBusy: whenBusy === 'steer' || whenBusy === 'followUp' || whenBusy === 'reject' ? whenBusy : undefined,
     ...truncation,
   }
   const preview = { ...identity, data: fields }
-  for (const key of ['attachments', 'references', 'channel']) {
+  for (const key of ['attachments', 'references']) {
     if (source[key] === undefined) continue
     fields[key] = source[key]
     if (entryBytes(preview) > MAX_PUBLIC_ENTRY_BYTES) delete fields[key]
+  }
+  if (pluginId !== undefined) {
+    const fullChannel = { ...preview, data: { ...fields, channel } }
+    if (entryBytes(fullChannel) <= MAX_PUBLIC_ENTRY_BYTES) return fullChannel
   }
   return preview
 }

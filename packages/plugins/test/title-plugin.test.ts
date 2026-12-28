@@ -12,6 +12,7 @@ import {
 import {
   assertNoUnhandledRejection, assertRejectsCode, deferred, makeConversationSummary, openPluginHostHarness, waitFor,
 } from './helpers/plugin-test-env.js'
+import { mixedSourceEntries } from './notes-evidence-samples.js'
 
 const humanInputEntry = (id: number, text: string, origin: 'human' | 'agent' | 'trigger' = 'human'): ConversationEntry => ({ id, kind: 'helmx.input', data: { id: `req-${id}`, text, origin, createdAt: Number(id) * 1_000 } })
 const assistantEntry = (id: number, text: string): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text }] }] })
@@ -104,6 +105,23 @@ async function openTitleHarness(t: TestContext, opts: { pluginOptions?: TitlePlu
     generate: (id: number) => host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: id }) as Promise<TitleGenerateResult>,
   }
 }
+
+test('manual title sends attributed visible dialogue and the published background reply', async t => {
+  const h = await openTitleHarness(t)
+  try {
+    h.seed(10, 'Original title')
+    const entries = mixedSourceEntries()
+    h.entriesByConv.set(10, entries)
+    const { humanInputCount, firstHumanInputText } = extractTitleTranscript(entries, t => t)
+    assert.equal(humanInputCount, 1)
+    assert.equal(firstHumanInputText, 'Human requirement')
+    await h.generate(10)
+    assert.equal(h.completeCalls[0]?.text, [
+      '<transcript>', 'User: Human requirement', 'Agent: Agent proposal', 'Trigger: Scheduled check',
+      'Assistant: Assistant observation', 'Assistant (public background reply: Work report & check): Published result', '</transcript>',
+    ].join('\n'))
+  } finally { await h.close() }
+})
 
 test('auto-title: silent writeback on done->idle, skip matrix, writeback vetoes, and turn-2 prefix guard', async t => {
   const hDis = await openTitleHarness(t, { initialConfig: { autoTitle: false } })

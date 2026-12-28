@@ -8,11 +8,11 @@ import { assertRejectsCode, deferred, makeConversationSummary, openPluginHostHar
 const MODEL = 'faux/fast'
 const SUGGESTION = 'How does retry jitter affect reconnection latency?'
 const EMPTY = { suggestions: [] }
-const input = (id: number, text: string, data: Record<string, unknown> = {}): ConversationEntry => ({
-  id, kind: 'helmx.input', data: { origin: 'human', text, ...data },
+const input = (id: number, text: string, data: Record<string, unknown> = {}, readingTurnId = id): ConversationEntry => ({
+  id, readingTurnId, kind: 'helmx.input', data: { origin: 'human', text, ...data },
 })
-const assistant = (id: number, text: string, stopReason = 'stop'): ConversationEntry => ({
-  id, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason, content: [{ type: 'text', text }, { type: 'thinking', thinking: 'hidden thought' }] }],
+const assistant = (id: number, readingTurnId: number, text: string, stopReason = 'stop'): ConversationEntry => ({
+  id, readingTurnId, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason, content: [{ type: 'text', text }, { type: 'thinking', thinking: 'hidden thought' }] }],
 })
 
 type Completion = Parameters<HelmxHostCoreApi['completeText']>[0]
@@ -28,7 +28,7 @@ async function openFollowUp(t: TestContext) {
     },
   })
   await h.host.register(createFollowUpPlugin())
-  const seed = (conversationId: number, changes: Partial<ConversationSummary> = {}, entries = [input(1, 'How does reconnection work?'), assistant(2, 'Use exponential backoff.')]) => {
+  const seed = (conversationId: number, changes: Partial<ConversationSummary> = {}, entries = [input(1, 'How does reconnection work?'), assistant(2, 1, 'Use exponential backoff.')]) => {
     const conv = makeConversationSummary({ id: conversationId, status: 'idle', lastEntryId: entries.at(-1)?.id ?? 0, completionSeq: 1, stateChangeSeq: 7, ...changes })
     h.conversations.set(conversationId, conv)
     h.conversationEntries.set(conversationId, entries)
@@ -46,11 +46,11 @@ async function openFollowUp(t: TestContext) {
 test('uses public opt-in configuration and only redacted recent dialogue from the selected model', async t => {
   const h = await openFollowUp(t)
   h.seed(1, {}, [
-    input(1, 'Old private topic'), assistant(2, 'Old answer'), { id: 3, kind: 'pi.reset', data: { handoff: 'reset handoff' } },
+    input(1, 'Old private topic'), assistant(2, 1, 'Old answer'), { id: 3, kind: 'pi.reset', data: { handoff: 'reset handoff' } },
     input(4, 'How should I tune SECRET_VALUE retry jitter?\n```ts\nprivate_source()\n```', { attachments: [{ name: 'attachment name' }], references: [{ label: 'another project' }] }),
     { id: 5, kind: 'pi.assistant', quiet: true, model: [{ role: 'assistant', content: [{ type: 'text', text: 'quiet result' }] }] },
     { id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'tool output' }] }] },
-    assistant(7, 'Jitter spreads retries across time.'),
+    assistant(7, 4, 'Jitter spreads retries across time.'),
   ])
   assert.deepEqual(h.host.get(FOLLOW_UP_PLUGIN_ID)?.publicConfig, { enabled: false })
   assert.deepEqual(await h.generate(1, 7), EMPTY)
@@ -88,6 +88,50 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 }, {}, { surface: 'run_action' }), 'action_visibility_forbidden')
 })
 
+test('builds prediction context from reading turns with a human question and a final answer', async t => {
+  const h = await openFollowUp(t)
+  await h.configure()
+  h.seed(1, {}, [
+    input(1, 'How does reconnection work?'),
+    assistant(2, 1, 'Use exponential backoff.'),
+    input(3, 'Late background report', { origin: 'agent' }, 1),
+    input(4, 'Scheduled maintenance', { origin: 'trigger' }),
+    assistant(5, 4, 'Maintenance completed.'),
+    input(6, '看看全局还有哪些类似问题'),
+    assistant(7, 6, '已经查过桌面端。'),
+    input(8, '移动端也一起查', {}, 6),
+    input(9, '后台子代理任务已结算', { origin: 'agent' }, 6),
+    input(10, '另一个后台任务已完成', { origin: 'agent' }, 6),
+    assistant(11, 6, '全局排查发现桌面端和移动端都有类似问题。'),
+  ])
+  assert.deepEqual(await h.generate(1, 11), { suggestions: [SUGGESTION] })
+  assert.equal(h.requests.length, 1)
+  assert.deepEqual(JSON.parse(h.requests[0]!.text), { dialogue: [
+    { role: 'user', text: 'How does reconnection work?' },
+    { role: 'assistant', text: 'Use exponential backoff.' },
+    { role: 'user', text: '看看全局还有哪些类似问题' },
+    { role: 'user', text: '移动端也一起查' },
+    { role: 'assistant', text: '全局排查发现桌面端和移动端都有类似问题。' },
+  ] })
+})
+
+test('does not use older or inherited human input to qualify the latest reading turn', async t => {
+  const h = await openFollowUp(t)
+  await h.configure()
+  for (const origin of ['agent', 'trigger'] as const) {
+    h.seed(1, {}, [input(1, 'Older question'), assistant(2, 1, 'Older answer'),
+      input(3, 'Automation update', { origin }), assistant(4, 3, 'Automation answer')])
+    assert.deepEqual(await h.generate(1, 4), EMPTY)
+  }
+  h.seed(1, { forkedFrom: { conversationId: 9, entryId: 1 } }, [
+    input(1, 'Inherited question'), input(2, 'Agent update', { origin: 'agent' }, 1), assistant(3, 1, 'New answer'),
+  ])
+  assert.deepEqual(await h.generate(1, 3), EMPTY)
+  h.seed(1, {}, [input(1, 'Older question'), assistant(2, 1, 'Older answer'),
+    { ...assistant(3, 3, 'Published result'), replySource: { label: 'Background result' } }])
+  assert.deepEqual(await h.generate(1, 3), EMPTY)
+  assert.equal(h.requests.length, 0)
+})
 test('accepts short replies, questions and ordinary instructions while rejecting malformed or sensitive output', () => {
   const redact = (text: string) => text.replaceAll('SECRET_VALUE', '[REDACTED]')
   for (const reply of ['好', '要加', '开工', '继续', '给我最终方案', '用 C++ 重写 [parser]', '为什么要删除这个功能？']) {
@@ -112,14 +156,15 @@ test('rejects ineligible, superseded and nonfinal answer snapshots before model 
     assert.deepEqual(await h.generate(), EMPTY)
   }
   for (const entries of [
-    [input(1, 'question'), assistant(2, 'partial', 'aborted')],
-    [input(1, 'question'), assistant(2, 'tool prose', 'toolUse')],
-    [input(1, 'question'), assistant(2, 'followed by failure'), { id: 3, kind: TURN_FAILURE_ENTRY_KIND }],
-    [input(1, 'question'), assistant(2, 'stale'), input(3, 'new question')],
-    [input(1, 'question'), assistant(2, 'stale'), { id: 3, kind: 'pi.reset' }],
-    [input(1, 'question'), assistant(2, 'stale'), assistant(3, 'new answer')],
-    [input(1, 'agent question', { origin: 'agent' }), assistant(2, 'reply to agent')],
-    [input(1, 'question'), assistant(2, '')],
+    [input(1, 'question'), assistant(2, 1, 'partial', 'aborted')],
+    [input(1, 'question'), assistant(2, 1, 'tool prose', 'toolUse')],
+    [input(1, 'question'), assistant(2, 1, 'followed by failure'), { id: 3, kind: TURN_FAILURE_ENTRY_KIND }],
+    [input(1, 'question'), assistant(2, 1, 'stale'), input(3, 'new question')],
+    [input(1, 'question'), assistant(2, 1, 'stale'), { id: 3, kind: 'pi.reset' }],
+    [input(1, 'question'), assistant(2, 1, 'stale'), assistant(3, 1, 'new answer')],
+    [input(1, 'agent question', { origin: 'agent' }), assistant(2, 1, 'reply to agent')],
+    [input(1, 'question'), assistant(2, 1, '')],
+    [input(1, 'question'), { ...assistant(2, 1, 'ungrouped answer'), readingTurnId: undefined }],
   ]) {
     h.seed(1, {}, entries)
     assert.deepEqual(await h.generate(), EMPTY)
