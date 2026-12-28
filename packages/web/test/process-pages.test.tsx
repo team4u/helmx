@@ -4,7 +4,7 @@ import { act, createElement as e } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import type { ConversationDetail, ConversationEntry } from '@helmx/protocol'
 import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
-import { actClick, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { assistantEntry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 import { AssistantFixture } from './helpers/timeline-fixture.js'
@@ -87,6 +87,71 @@ test('同一记录内的思考、变更摘要、卡片和正式回答只展示�
     assert.equal(body.querySelectorAll('[data-activity="thinking"]').length, 1)
     assert.ok(!body.textContent?.includes('Done.'))
     assert.equal(host.querySelectorAll('[data-answer-block="tool:c"]').length, 1)
+  })
+})
+
+test('历史文件弹窗按需读取原会话的编辑结果，按顺序显示并取消已离开的文件请求', async () => {
+  const path = '/linked/changed.ts'
+  const editResult = (id: number, callId: string, path: string, text?: string, truncated = false) => toolRes(id, callId, 'edit', {
+    details: { path, nodeId: 'local', replaced: true, diff: {
+      addedLines: 1, removedLines: 0, firstChangedLine: 1, truncated,
+      rows: text === undefined ? [] : [{ kind: 'add', newLine: 1, text }],
+    } },
+  })
+  const receipt = (id: number, callId: string) => {
+    const entry = editResult(id, callId, path, undefined, true)
+    return { ...entry, model: [{ ...entry.model![0] as object, truncated: true }] }
+  }
+  const { turn } = assemble([
+    assistantEntry(2, [toolCall('first', 'edit', { path })]), receipt(3, 'first'),
+    assistantEntry(4, [toolCall('second', 'edit', { path })]), receipt(5, 'second'),
+    assistantEntry(6, [toolCall('limited', 'edit', { path: 'limited.ts' })]), editResult(7, 'limited', 'limited.ts', undefined, true),
+    note(8, 'Finished.'),
+  ])
+  const first = editResult(3, 'first', path, 'first historical change')
+  const second = editResult(5, 'second', path, 'second historical change', true)
+  const late = deferred<ConversationEntry>()
+  const get = vi.spyOn(conversationsApi, 'getEntry').mockResolvedValueOnce(editResult(3, 'other', path, 'unrelated change'))
+    .mockImplementationOnce(() => late.promise).mockResolvedValueOnce(first).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+  const linked = makeConversation(46, { parentConversationId: conversation.id, cwd: '/linked' })
+  const store = makeTestStore({ conversations: [conversation, linked] })
+
+  await withStoreRoot(store, render(undefined, turn), async ({ host }) => {
+    const viewer = () => document.querySelector<HTMLElement>('.turn-touched-viewer-detail')!
+    const dialog = () => document.querySelector<HTMLElement>('.turn-touched-viewer-modal')!
+    const chips = host.querySelectorAll<HTMLButtonElement>('.turn-touched-file-chip')
+    assert.equal(chips.length, 2)
+    assert.equal(get.mock.calls.length, 0)
+    await actClick(chips[0]!)
+    await waitForCondition(() => Boolean(button(viewer(), 'Retry')))
+    assert.equal(viewer().querySelector('.turn-touched-viewer-detail-path')?.textContent, 'changed.ts')
+    assert.deepEqual(get.mock.calls.map(([id, entryId]) => [id, entryId]), [[45, 3], [45, 5]])
+    assert.match(viewer().textContent!, /Loading preview/)
+    assert.match(viewer().textContent!, /No matching edit result/)
+    assert.doesNotMatch(viewer().textContent!, /unrelated change|Some diff content was omitted/)
+    await actClick(button(viewer(), 'Retry'))
+    await waitForCondition(() => viewer().textContent!.includes('first historical change'))
+
+    await actClick(dialog().querySelector('button[aria-label="Next file"]'))
+    assert.equal(get.mock.calls[1]![2]?.signal?.aborted, true)
+    await act(async () => { late.resolve(second) })
+    assert.match(viewer().textContent!, /limited\.ts.*Some diff content was omitted/s)
+    assert.doesNotMatch(viewer().textContent!, /historical change/)
+    assert.equal(get.mock.calls.length, 3)
+
+    await actClick(dialog().querySelector('button[aria-label="Previous file"]'))
+    await waitForCondition(() => viewer().textContent!.includes('second historical change'))
+    const steps = [...viewer().querySelectorAll('.turn-touched-diff-step')].map(step => step.textContent!)
+    assert.match(steps[0]!, /first historical change/)
+    assert.doesNotMatch(steps[0]!, /Some diff content was omitted/)
+    assert.match(steps[1]!, /second historical change.*Some diff content was omitted/s)
+    assert.equal(get.mock.calls.length, 5)
+
+    await act(async () => store.actions.setActiveModal({ kind: 'workspace-file', conversationId: 46, path: 'changed.ts' }))
+    assert.ok(dialog() === null)
+    await act(async () => store.actions.setActiveModal(null))
+    assert.match(viewer().textContent!, /first historical change.*second historical change/s)
+    assert.equal(get.mock.calls.length, 5)
   })
 })
 

@@ -286,6 +286,8 @@ export const conversationMessages = defineMessages({
   'conv.diff.skipped': ['Hunk diff not computed: {reason}. Diff computation was skipped to keep the UI responsive; expand the raw data for the full oldText/newText.', '片段差异未计算：{reason}。为避免阻塞界面已跳过差异计算，可展开原始数据查看完整 oldText/newText。'],
   'conv.diff.tooLong': ['Hunk diff too long; only the first {count} lines kept; +{added} −{removed}', '片段差异过长，仅保留前 {count} 行；+{added} −{removed}'],
   'conv.diff.statsCoverAll': ['Stats cover all changed lines; see raw data below for the full content.', '统计覆盖全部变更行，完整内容见下方原始数据。'],
+  'conv.diff.loadFailed': ['Failed to load the edit diff', '无法加载编辑差异'],
+  'conv.diff.missingResult': ['No matching edit result in entry #{id}.', '条目 #{id} 中没有匹配的编辑结果。'],
   'conv.diff.unchangedOmitted': ['… unchanged lines omitted …', '… 已省略未改动的行 …'],
   'conv.diff.someOmitted': ['Some diff content was omitted due to length limits or redaction and cannot be recovered by expanding; +{added} −{removed} stats cover the whole replacement.', '部分差异因长度限制或脱敏省略，展开也无法取回未传输内容；+{added} −{removed} 统计覆盖整个替换。'],
   'conv.trunc.fetchFailed': ['Failed to fetch full text: {error}. The content above is still the server preview, not the full output.', '取回全文失败：{error}。以上仍为服务端预览，不代表完整输出。'],

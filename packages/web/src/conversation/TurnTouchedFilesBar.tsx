@@ -1,15 +1,18 @@
 /** 回合变更文件条：紧凑 chip 列表与 Diff 预览（桌面居中 ModalDialog / 窄栏 MobileSheet，共用列表与详情视图）。 */
-import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { isJsonObject, type ConversationSummary, type ToolEditDiff } from '@helmx/protocol/browser'
 import {
-  Badge, Button, HelmxIcon, IconButton, ModalDialog,
+  Badge, Button, Callout, HelmxIcon, IconButton, LoadingState, ModalDialog,
   isImeComposingEvent, PaneToolbar, useHorizontalOverflow,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
 import { useActiveModal, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
+import { checkEditToolResult } from './edit-diff-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { previewIntent, type PreviewOpenIntent } from '../lib/preview-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
@@ -50,23 +53,64 @@ function FileBadges({ file }: { file: TurnTouchedFile }) {
   )
 }
 
-function TurnFileDiffContent({ file }: { file: TurnTouchedFile }) {
+function DeferredEditDiff({ conversationId, entryId, callId, diffKey, onLoaded }: {
+  conversationId: number; entryId: number; callId: string; diffKey: string
+  onLoaded: (key: string, diff: ToolEditDiff) => void
+}) {
   const { t } = useWebLocale()
-  if (!file.edits?.length) return null
-  if (file.edits.length === 1) return <AppliedDiffView diff={file.edits[0]!.diff} />
-  return (
-    <>
-      {file.edits.map((entry, idx) => (
-        <div key={idx} className="turn-touched-diff-step">
-          <div className="turn-touched-diff-step-head mono tabular-nums">
-            <span>{t('conv.turn.editStepHeading', { index: idx + 1 })}</span>
-            <DiffCounts added={entry.diff.addedLines} removed={entry.diff.removedLines} />
-          </div>
-          <AppliedDiffView diff={entry.diff} />
+  const [attempt, setAttempt] = useState(0)
+  const [error, setError] = useState<string | null>()
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void conversationsApi.getEntry(conversationId, entryId, { signal }).then(entry => {
+      if (signal.aborted) return
+      const messages = entry.id === entryId && entry.kind === 'pi.tool-result' ? entry.model : undefined
+      const receipt = messages?.filter(isJsonObject).find(message =>
+        (message.role === 'toolResult' || message.role === 'tool') && message.toolName === 'edit' && message.toolCallId === callId,
+      )
+      if (!receipt || receipt.isError === true) { setError(null); return }
+      const checked = checkEditToolResult(receipt.details)
+      if (!checked.ok) throw new Error(checked.reason)
+      if (!checked.value.replaced) { setError(null); return }
+      onLoaded(diffKey, checked.value.diff)
+    }).catch(error => {
+      if (!signal.aborted) setError(errorText(error))
+    })
+    return () => controller.abort()
+  }, [conversationId, entryId, callId, attempt, diffKey, onLoaded])
+
+  if (error === undefined) return <LoadingState label={t('common.loadingPreview')} />
+  return <Callout tone="err" title={t('conv.diff.loadFailed')}>
+    <div role="alert">{error ?? t('conv.diff.missingResult', { id: entryId })}</div>
+    <Button variant="inline" size="sm" onClick={() => { setError(undefined); setAttempt(n => n + 1) }}>{t('common.retry')}</Button>
+  </Callout>
+}
+
+function TurnFileDiffContent({ file, conversationId, diffs, onLoaded }: {
+  file: TurnTouchedFile; conversationId: number; diffs?: ReadonlyMap<string, ToolEditDiff>
+  onLoaded: (key: string, diff: ToolEditDiff) => void
+}) {
+  const { t } = useWebLocale()
+  const { edits } = file
+  if (!edits?.length) return null
+  return edits.map(({ diff, deferredResult }, idx) => {
+    const key = deferredResult ? `${deferredResult.entryId}:${deferredResult.callId}` : String(idx)
+    const loaded = diffs?.get(key)
+    const content = deferredResult && !loaded
+      ? <DeferredEditDiff key={key} diffKey={key} conversationId={conversationId} onLoaded={onLoaded} {...deferredResult} />
+      : <AppliedDiffView key={key} diff={loaded ?? diff} />
+    if (edits.length === 1) return content
+    return (
+      <div key={key} className="turn-touched-diff-step">
+        <div className="turn-touched-diff-step-head mono tabular-nums">
+          <span>{t('conv.turn.editStepHeading', { index: idx + 1 })}</span>
+          <DiffCounts added={diff.addedLines} removed={diff.removedLines} />
         </div>
-      ))}
-    </>
-  )
+        {content}
+      </div>
+    )
+  })
 }
 
 /** 弹窗内的「查看变更 / 打开完整文件」动作：窄栏 MobileSheet 用图标钮，桌面 ModalDialog 带文字标签。 */
@@ -108,7 +152,7 @@ export function TurnTouchedFilesBar({
   const { openArtifactPreview, openRightWorkbench } = useStoreActions()
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const [expanded, setExpanded] = useState(false)
-  const [viewer, setViewer] = useState<TouchedViewerState | null>(null)
+  const [viewer, setViewer] = useState<(TouchedViewerState & { diffs?: ReadonlyMap<string, ToolEditDiff> }) | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const viewerBodyRef = useRef<HTMLDivElement>(null)
@@ -127,6 +171,11 @@ export function TurnTouchedFilesBar({
   }, [files])
   const isSingle = files.length === 1
   const viewerFileKey = viewer?.fileKey ?? null
+  // Keep the displayed file's loaded diffs while the full-file preview owns the modal.
+  const saveDiff = useCallback((key: string, diff: ToolEditDiff) => {
+    setViewer(current => current && current.fileKey === viewerFileKey
+      ? { ...current, diffs: new Map(current.diffs).set(key, diff) } : current)
+  }, [viewerFileKey])
   const position = useMemo(() => diffFilePosition(files, viewerFileKey), [files, viewerFileKey])
   const viewerFile = position?.file
   const canReturnToList = viewer !== null && viewerFile !== undefined && !isSingle && viewer.fromList
@@ -144,7 +193,7 @@ export function TurnTouchedFilesBar({
     if (viewer === null) return
     listReturnKeyRef.current = viewerFileKey
     fileHandoffRef.current = null
-    setViewer({ ...viewer, fileKey: null, fromList: true })
+    setViewer({ ...viewer, fileKey: null, fromList: true, diffs: undefined })
   }
 
   if (files.length === 0) return null
@@ -183,14 +232,14 @@ export function TurnTouchedFilesBar({
     const next = position.adjacent(direction)
     if (next === null) return false
     fileHandoffRef.current = null
-    setViewer({ ...viewer, fileKey: next })
+    setViewer({ ...viewer, fileKey: next, diffs: undefined })
     return true
   }
   const showViewerFile = (fileKey: string) => {
     if (viewer === null) return
     viewerBodyRef.current?.focus({ preventScroll: true })
     fileHandoffRef.current = null
-    setViewer({ ...viewer, fileKey, fromList: true })
+    setViewer({ ...viewer, fileKey, fromList: true, diffs: undefined })
   }
   const handleOpenFile = (file: TurnTouchedFile, intent: PreviewOpenIntent) => {
     if (intent.mode !== 'pinned') {
@@ -345,7 +394,8 @@ export function TurnTouchedFilesBar({
             <FileBadges file={viewerFile} />
           </div>
           <div className="turn-touched-viewer-diff-body">
-            <TurnFileDiffContent file={viewerFile} />
+            <TurnFileDiffContent key={`${conversationId}:${viewerFileKey}`} file={viewerFile} conversationId={conversationId}
+              diffs={viewer?.diffs} onLoaded={saveDiff} />
           </div>
         </div>
       ) : fileRows}

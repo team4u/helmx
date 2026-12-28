@@ -1,12 +1,16 @@
 /** Pure turn-level touched-file aggregator (plain .ts, zero React/DOM deps). */
-import type { ToolEditDiff } from '@helmx/protocol/browser'
+import { omitUndefined, type ToolEditDiff } from '@helmx/protocol/browser'
 import { checkEditToolResult } from './edit-diff-model.js'
 import { turnTools } from './timeline-tools.js'
 import type { AssistantTurn, ToolTrace } from './timeline-model.js'
 import { firstChangedDiffLine, inputPathOf, writeBodyData } from './tool-body-model.js'
 import { isOutsideCwdPath, resolveWorkspaceFileRef, type WorkspaceConversationNode } from './workspace-file-url.js'
 
-export interface TurnTouchedFileEdit { readonly diff: ToolEditDiff; readonly startLine?: number }
+export interface TurnTouchedFileEdit {
+  readonly diff: ToolEditDiff
+  readonly startLine?: number
+  readonly deferredResult?: { readonly entryId: number; readonly callId: string }
+}
 export interface TurnTouchedFile {
   readonly conversationId: number
   readonly path: string
@@ -95,7 +99,10 @@ export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTo
       const startLine = firstChangedDiffLine(diff)
       if (startLine !== undefined) file.startLine = startLine
       file.edits ??= []
-      file.edits.push(startLine === undefined ? { diff } : { diff, startLine })
+      // Dialogue receipts omit the diff rows but retain the identity of the original result.
+      const deferredResult = tool.resultTruncation && diff.truncated && diff.rows.length === 0 && tool.resultEntryId && tool.callId
+        ? { entryId: tool.resultEntryId, callId: tool.callId } : undefined
+      file.edits.push(omitUndefined({ diff, startLine, deferredResult }))
     }
     if (tool.artifactRef !== undefined) file.artifactId = tool.artifactRef
     byKey.set(key, file)
