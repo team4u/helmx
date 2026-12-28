@@ -44,7 +44,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   // Membership may already have been removed when an interrupted peer creation
   // retries after a restart. An empty conversation alone cannot prove it is new.
   const departed = ctx.sessionDoc('departed', false, { public: false, durable: true })
-  const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], byConversation: {} }, { public: true, durable: false })
+  const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], membership: 'session' }, { public: true, durable: false })
   const writes = createScopeWriter('project_write_reentrant', 'Cannot change a project from a hook invoked by its own write. Retry after the hook returns.')
   // Capability calls are tracked by the caller's plugin. Protect this provider while queued and through admission.
   let pendingWrites = 0
@@ -101,24 +101,22 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   function rebuild(): void {
     const valid: Project[] = []
-    const ids = new Set<string>()
     for (const { key, value } of listAllKvEntries(projects)) {
       if (value === 'deleting') continue
-      ids.add(key)
       const project = readForDirectory(key, value)
       if (project) valid.push(project)
     }
-    const byConversation: Record<string, string> = {}
-    for (const id of memberships.listConversationIds()) {
-      const record = membership(id)
-      if (record && ids.has(record.projectId)) byConversation[id] = record.projectId
-    }
-    directory.set({ revision: directory.get().revision + 1, groups: valid.sort(compareProjects).map(group), byConversation })
+    directory.set({ revision: directory.get().revision + 1, groups: valid.sort(compareProjects).map(group), membership: 'session' })
   }
 
-  // Publish the directory from the same synchronous snapshot as the membership.
+  function reviseMemberships() {
+    const current = directory.get()
+    directory.set({ ...current, revision: current.revision + 1 })
+  }
+
+  // Publish the revision from the same synchronous snapshot as the membership.
   function flushMemberships() {
-    rebuild()
+    reviseMemberships()
     return Promise.all([memberships.flush(), projects.flush()])
   }
 
@@ -223,7 +221,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   // A crash between dropping the project and notifying subscribers must leave a retryable deletion.
   async function finishDelete(projectId: string): Promise<void> {
     for (const id of members(projectId)) memberships.delete(id)
-    await flushMemberships()
+    rebuild()
+    await Promise.all([memberships.flush(), projects.flush()])
     await ctx.host.emitEvent(PROJECT_DELETED_EVENT, { projectId }, { broadcast: false })
     projects.delete(projectId)
     await projects.flush()
@@ -308,8 +307,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     const id = asDeletedConversationId(payload)
     if (id === undefined) return
     await enqueue(async () => {
-      // The sessionDoc has already cascaded. A directory rebuild may have dropped the member too.
-      if (directory.get().byConversation[id]) rebuild()
+      // The membership document has already cascaded with conversation deletion.
+      reviseMemberships()
     })
   })
 

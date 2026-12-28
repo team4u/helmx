@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { type PluginQuery, PluginQueryState, useConversationPreview, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { type PluginQuery, PluginQueryState, useConversationPreview, useDirectoryMembership, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
 import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useRootSummary, useText } from './model.ts'
@@ -8,7 +8,7 @@ import { WorkDetail, WorkLookup, WorkWarning } from './work-detail.tsx'
 import { currentReport, phaseStatus, workMeta, type WorkPage } from './work-model.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
-import { requestStatus } from './topic-model.ts'
+import { requestStatus, type Directory } from './topic-model.ts'
 
 type HistoryProps = {
   targetConversationId: number; scope: DraftScope; directoryDoc: string; revision: string; jump: (target: string) => void; saved: () => void
@@ -16,9 +16,9 @@ type HistoryProps = {
 
 export function DispatchHistory({ targetConversationId, scope, directoryDoc, jump, ...props }: HistoryProps) {
   // Embedded history retains the source number when a sender leaves the directory.
-  const directory = usePluginDocState<{ byConversation: Record<string, string> }>(directoryDoc, scope.pluginId)
+  const directory = usePluginDocState<Directory>(directoryDoc, scope.pluginId)
   if (directory.status !== 'ready') return <PluginQueryState query={directory} />
-  return <Requests {...props} scope={scope} conversationId={targetConversationId} jump={jump} members={directory.data?.byConversation} />
+  return <Requests {...props} scope={scope} conversationId={targetConversationId} jump={jump} directory={directory.data} directoryDoc={directoryDoc} />
 }
 
 export function DispatchDialog({ conversationId, related, peer, revision: ledger, mobile, close, onNavigate }: {
@@ -137,8 +137,8 @@ function RequestRow({ task, close, pending, inScope, show }: {
     </Stack>} />
 }
 
-function Requests({ conversationId, scope, members, revision, jump, saved }: {
-  conversationId: number; scope: DraftScope; members?: Record<string, string>; revision?: number | string; jump: HistoryProps['jump']; saved: () => void
+function Requests({ conversationId, scope, directory, directoryDoc, revision, jump, saved }: {
+  conversationId: number; scope: DraftScope; directory?: Directory; directoryDoc: string; revision?: number | string; jump: HistoryProps['jump']; saved: () => void
 }) {
   const t = useText()
   const [offset, setOffset] = useState(0)
@@ -148,6 +148,7 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
   const history = usePluginQuery<DispatchList>('dispatches', { scope, targetConversationId: conversationId, limit, offset }, { revision })
   const action = usePluginAction({ onSuccess: saved })
   const total = history.data?.total
+  const membership = useDirectoryMembership(scope.pluginId, directoryDoc, directory, history.data?.dispatches.map(task => task.sourceConversationId) ?? [])
   useEffect(() => { if (offset && total !== undefined && offset >= total) setOffset(0) }, [offset, total])
   if (!history.data) return <PluginQueryState query={history} />
   if (!total) return null
@@ -165,10 +166,11 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
     </Stack>
   </ScreenSection>
   return <ScreenSection title={title} count={total} rule>
+    {membership.error && <PluginQueryState query={membership} />}
     {action.error && <Callout tone="err">{action.error}</Callout>}
     <List density="compact" label={title}>
       {history.data.dispatches.map(task => <RequestRow key={task.dispatchId} task={task} show={() => select(task.dispatchId)}
-        inScope={members?.[task.sourceConversationId] === scope.id} pending={action.pending || !history.ready} close={() => setClosing(task)} />)}
+        inScope={membership.get(task.sourceConversationId) === scope.id} pending={action.pending || !history.ready} close={() => setClosing(task)} />)}
     </List>
     <DispatchPager page={offset / limit} more={more} previous={() => setOffset(offset - limit)} next={() => setOffset(offset + limit)} />
     {selected && <ConfirmDialog open danger pending={!history.ready} title={close} confirmText={close} onOpenChange={open => { if (!open) setClosing(undefined) }}

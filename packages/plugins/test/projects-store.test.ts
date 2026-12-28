@@ -61,24 +61,20 @@ for (const [count, oldBytes] of [[1_000, 58_108], [10_000, 580_108], [36_155, 2_
     const sessionDocs = new MemorySessionDocStore()
     const group = { id: 'p'.repeat(36), label: 'Project' }
     const startId = 1_000_000_000_000_000
-    const compact = { revision: 1, groups: [group] }
     const ids = Array.from({ length: count }, (_, i) => startId + i)
     for (const id of ids) sessionDocs.put(pluginId, PROJECT_MEMBERSHIP_DOC, id, JSON.stringify({ projectId: group.id, joinedAt: 1 }))
     const last = ids.at(-1)!
-    const { host } = await openPluginHostHarness(t, { sessionDocs, seedConversations: [makeConversationSummary({ id: last })],
-      plugins: [{ id: pluginId, definePlugin(ctx) {
-        ctx.sessionDoc(PROJECT_MEMBERSHIP_DOC, null, { public: true })
-        ctx.doc(PROJECT_DIRECTORY_DOC, compact, { public: true, durable: false })
-        ctx.ui.sidebarItem({ id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: {
-          doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC, membershipField: 'projectId', label: 'Project', groupParam: 'projectId',
-        } })
-      } }],
+    const kv = new MemoryKvStore()
+    kv.setParsed(pluginId, 'projects', group.id, { id: group.id, name: group.label, createdAt: 1, updatedAt: 1, resources: [] })
+    const { host } = await openPluginHostHarness(t, { kv, sessionDocs, seedConversations: [makeConversationSummary({ id: last })],
+      plugins: [createProjectsPlugin()], deferServices: true,
     })
-    const old = { ...compact, byConversation: Object.fromEntries(ids.map(id => [id, group.id])) }
+    await host.start()
+    const old = { revision: 1, groups: [group], byConversation: Object.fromEntries(ids.map(id => [id, group.id])) }
     assert.equal(Buffer.byteLength(JSON.stringify(old)), oldBytes)
     const published = host.listPublicDocs().find(doc => doc.pluginId === pluginId && doc.name === PROJECT_DIRECTORY_DOC)?.value
-    assert.deepEqual(published, compact)
-    assert.equal(Buffer.byteLength(JSON.stringify(published)), 89)
+    assert.deepEqual(published, { revision: 1, groups: [group], membership: 'session' })
+    assert.equal(Buffer.byteLength(JSON.stringify(published)), 112)
     assert.deepEqual(host.readConversationGroupMemberships(pluginId, PROJECT_DIRECTORY_DOC, [last]), {
       items: [{ conversationId: last, status: 'known', groupId: group.id }],
     })
@@ -280,7 +276,7 @@ test('only roots join, descendants resolve dynamically, independent forks and un
   await assertRejectsCode(() => h.act('current', { conversationId: 99 }), 'not_found', 404)
   assert.equal(h.store.resolve(5), undefined)
   assert.equal(h.store.resolve(99), undefined)
-  assert.deepEqual(h.directory().byConversation, { 1: a.id })
+  assert.equal(h.membership(1)?.projectId, a.id)
   assert.deepEqual(await h.act('attach', member), joined)
   const move = { projectId: b.id, conversationId: 1 }
   await assertRejectsCode(() => h.act('attach', move), 'project_membership_conflict', 409)
@@ -292,7 +288,7 @@ test('only roots join, descendants resolve dynamically, independent forks and un
   await assertRejectsCode(() => h.act('detach', member), 'project_membership_conflict')
   assert.deepEqual(await h.act('detach', move), { detached: true })
   assert.equal(h.store.resolve(4), undefined)
-  assert.deepEqual(h.directory().byConversation, {})
+  assert.ok(!Object.hasOwn(h.directory(), 'byConversation'))
   await h.act('attach', { ...member, conversationId: 2 })
   assert.deepEqual(h.store.members(a.id), [2])
 })
@@ -393,14 +389,14 @@ test('first input accepts only a strict scope for the receiving root, stays idem
   existing.lastEntryId = 0
   existing.completionSeq = 1
   assert.equal((await input(2, scope)).action, 'block')
-  assert.deepEqual(h.directory().byConversation, {})
+  assert.ok(!Object.hasOwn(h.directory(), 'byConversation'))
   assert.equal((await input(1, scope)).action, 'transform')
   const before = h.directory()
   assert.equal((await input(1, { scopeId: b.id })).action, 'block')
   h.conversations.get(1)!.lastEntryId = 85
   assert.equal((await input(1, scope)).action, 'transform')
   assert.deepEqual(h.directory(), before)
-  assert.deepEqual(before.byConversation, { 1: a.id })
+  assert.equal(h.membership(1)?.projectId, a.id)
   const archived = await h.act('archive', { projectId: a.id })
   assert.ok(archived.archivedAt)
   assert.equal(h.directory().groups.find(g => g.id === a.id)?.archived, true)
@@ -415,7 +411,7 @@ test('first input accepts only a strict scope for the receiving root, stays idem
   await assertRejectsCode(() => h.act('attach', { projectId: a.id, conversationId: 5 }), 'project_archived')
   const restored = await h.act('restore', { projectId: a.id })
   assert.equal(restored.archivedAt, undefined)
-  assert.deepEqual(h.directory().byConversation, before.byConversation)
+  assert.equal(h.membership(1)?.projectId, a.id)
 })
 
 test('conversation deletion refreshes the directory after cascade, project deletion removes only its own data and emits an ID', async t => {
@@ -429,10 +425,12 @@ test('conversation deletion refreshes the directory after cascade, project delet
   h.conversations.delete(1)
   h.sessionDocs.deleteConversation(1)
   await h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
-  assert.deepEqual(h.directory().byConversation, { 2: a.id, 5: b.id })
+  assert.deepEqual(h.store.members(a.id), [2])
+  assert.deepEqual(h.store.members(b.id), [5])
   assert.deepEqual(await h.act('delete', { projectId: a.id }), { deleted: true })
   assert.deepEqual(h.emittedEvents.filter(e => e.type === PROJECT_DELETED_EVENT), [{ type: PROJECT_DELETED_EVENT, payload: { projectId: a.id } }])
-  assert.deepEqual(h.directory().byConversation, { 5: b.id })
+  assert.deepEqual(h.directory().groups.map(group => group.id), [b.id])
+  assert.deepEqual(h.store.members(b.id), [5])
   assert.equal(h.membership(2), null)
   assert.equal(h.store.get(a.id), undefined)
   assert.deepEqual(h.store.list(), [b])
@@ -458,7 +456,6 @@ test('reconcile retries interrupted project deletion and prunes stale membership
   assert.deepEqual(restarted.emittedEvents.filter(e => e.type === PROJECT_DELETED_EVENT).map(e => e.payload), [{ projectId: a.id }])
   assert.equal(restarted.membership(5), null)
   assert.equal(restarted.membership(3), null)
-  assert.deepEqual(restarted.directory().byConversation, {})
   assert.deepEqual(restarted.directory().groups, [{ id: b.id, label: 'B' }])
   await restarted.host.disable(pluginId)
   const next = await setup(t, { kv, sessionDocs })
@@ -479,7 +476,7 @@ test('project disappears from all reads while its deletion event is pending', as
     assert.equal(h.store.resolve(1), undefined)
     assert.equal(h.membership(1), null)
     assert.deepEqual(h.directory().groups, [])
-    assert.deepEqual(h.directory().byConversation, {})
+    assert.ok(!Object.hasOwn(h.directory(), 'byConversation'))
     assert.deepEqual(await h.act('list', { includeArchived: true }), { projects: [] })
     assert.ok(!h.emittedEvents.some(e => e.type === PROJECT_DELETED_EVENT))
   } finally {

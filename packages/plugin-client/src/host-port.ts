@@ -6,7 +6,7 @@ import { createContext, useContext, type ComponentType, type MouseEvent, type Re
 import type { CardVariant } from '@helmx/ui'
 import type {
   ActionManifest, AskSpec, CloseScreenOptions, ComposerController, ContextReference, ConversationDetail, ConversationLive,
-  ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
+  ConversationGroupMembershipRequest, ConversationTreeQuery, ConversationTreeQueryResult, ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
   HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
   OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
 } from '@helmx/protocol/browser'
@@ -41,6 +41,10 @@ export interface CodeBlockViewProps { code: string; language: string }
 export interface PluginClientAuthPort {
   getAuthenticated(): boolean
   subscribeAuthenticated(listener: () => void): () => void
+  getGroupMembershipEpoch?(): string | null
+  subscribeGroupMemberships?(listener: () => void): () => void
+  readGroupMemberships?(input: ConversationGroupMembershipRequest, signal: AbortSignal): Promise<unknown>
+  queryConversationTrees?(input: ConversationTreeQuery, signal: AbortSignal): Promise<ConversationTreeQueryResult>
 }
 
 export interface PluginClientPrefsPort {

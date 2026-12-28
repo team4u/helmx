@@ -6,7 +6,7 @@ import type { Project } from '../../plugins/src/projects/contracts.js'
 import type { ProjectArtifactPage } from '../../plugins/src/projects/artifacts.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
+import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -36,8 +36,9 @@ const items: ProjectArtifactPage['items'] = ['report', 'draft'].map((id, i) => (
   ...(i ? { source: 'user' as const } : { source: 'generated' as const, entryId: 89 }),
 }))
 function setup() {
-  const directory = { revision: 1, groups: [], byConversation: { 1: 'alpha' } }
-  const state = { path: '/notes', fail: false }
+  const directory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }], membership: 'session' }
+  const members: Record<number, string> = { 1: 'alpha' }
+  const state = { path: '/notes', fail: false, cold: [] as ReturnType<typeof makeConversation>[] }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 8, conversations: [makeConversation(8), makeConversation(1), makeConversation(9, { parentConversationId: 1 })],
     plugins: [makePlugin({ id: note.provider })], docs: { directory, 'query-revision': { generation: 'test', revision: 0, base: 0, byProject: {} } },
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }],
@@ -50,9 +51,16 @@ function setup() {
       return { total: 31, items: input.offset ? items.slice(1) : items }
     } })
   h.port.subscribeConversations = () => assert.fail('Artifacts and resources must not subscribe to all summaries')
+  const queryMembers: NonNullable<typeof h.port.queryConversationTrees> = async input => archiveQueryResponse(input, {
+    ...h.store.getLiveState(), conversations: [...h.store.getConversations(), ...state.cold], activePlugins: new Set([pluginId]),
+    uiContributions: [{ pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
+      conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
+    membershipReader: () => id => members[id] ?? null,
+  })
+  h.port.queryConversationTrees = queryMembers
   const previews: unknown[] = []
   h.ctx.openArtifact = (id, options) => { previews.push({ id, options }) }
-  return { ...h, previews, state }
+  return { ...h, previews, state, members, queryMembers }
 }
 
 test('compact artifacts preview the owning conversation, copy without navigating and jump only to evidenced entries', async () => {
@@ -114,20 +122,25 @@ test('artifact pagination and filtering are server-owned and failed refresh clea
   })
 })
 
-test('opening an absolute file waits for cold member summaries and uses a pinned source', async () => {
+test('opening an absolute file waits for a scoped member page and uses a pinned cold source', async () => {
   const h = setup()
-  h.publishDoc('directory', { revision: 2, groups: [], byConversation: { 1: 'alpha', 10: 'alpha', 11: 'alpha', 12: 'other' } })
-  const reply = deferred<Response>()
-  await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
-    await h.withMount(<Quick project={project} />, async () => {
-      assert.equal(calls.length, 0)
-      await click(/Manual/)
-      assert.deepEqual(h.logs.workspaceFileOpens, [])
-      assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[10,11]'])
-      await act(async () => reply.resolve(jsonOk({ conversations: [makeConversation(10, { pinned: true, updatedAt: 1 })],
-        watermark: { bootId: 'boot', seq: 0 } })))
-      assert.deepEqual(h.logs.workspaceFileOpens, [{ path: '/code/manual.txt', conversationId: 10 }])
-    })
+  Object.assign(h.members, { 10: 'alpha', 11: 'alpha', 12: 'other' })
+  const cold = makeConversation(10, { pinned: true, updatedAt: 1 })
+  const gate = deferred<void>()
+  const query = vi.fn<NonNullable<typeof h.port.queryConversationTrees>>(async (input, signal) => {
+    await gate.promise
+    return h.queryMembers(input, signal)
+  })
+  h.port.queryConversationTrees = query
+  await h.withMount(<Quick project={project} />, async () => {
+    assert.equal(query.mock.calls.length, 0)
+    await click(/Manual/)
+    assert.deepEqual(h.logs.workspaceFileOpens, [])
+    assert.deepEqual(query.mock.calls.map(([input]) => [input.scope, input.nodeId, input.limit]),
+      [[`groups:${pluginId}/directory/alpha`, 'local', 50]])
+    h.state.cold.push(cold)
+    await act(async () => gate.resolve())
+    assert.deepEqual(h.logs.workspaceFileOpens, [{ path: '/code/manual.txt', conversationId: 10 }])
   })
 })
 

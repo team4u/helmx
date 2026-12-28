@@ -1,4 +1,4 @@
-import { isConversationArchived } from '@helmx/plugin-client'
+import { isConversationArchived, type GroupMembershipDirectory, type GroupMembershipLookup } from '@helmx/plugin-client'
 import type { ProjectDirectory } from '../../projects/contracts.ts'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { DispatchList } from '../work-view.ts'
@@ -7,24 +7,24 @@ import type { useText } from './model.ts'
 import type { DiscussionTopic } from '../topics.ts'
 export type { DiscussionTopic }
 export type Request = DispatchList['dispatches'][number]
-export type Directory = ProjectDirectory
-export type Membership = { pluginId: string; directory: Directory }
+export type Directory = Pick<ProjectDirectory, 'groups' | 'revision'> & GroupMembershipDirectory
+export type Membership = { pluginId: string; directory: Directory; get: GroupMembershipLookup; doc: string }
 type BranchRelation = DiscussionTopic | WorkView
 export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string; restricted?: true }
 export type Inbound = Branch<DiscussionTopic>
 export type WorkBranch = Branch<WorkView> & { work: WorkView }
 
 function destination(scope: DiscussionTopic['targetScope'], target: number, members?: Membership) {
-  if (!scope || scope.pluginId !== members?.pluginId || members.directory.byConversation[target] !== scope.id) return
+  if (!scope || scope.pluginId !== members?.pluginId || members.get(target) !== scope.id) return
   return members.directory.groups.find(g => g.id === scope.id && !g.archived)
 }
 
 // A new owner can be outside the worker’s scope even on a same-project dispatch.
 function restricted(current: ConversationSummary | undefined, peer: ConversationSummary, members?: Membership) {
   if (!current || !members) return true
-  const { byConversation, groups } = members.directory
-  const group = byConversation[current.id]
-  if (group !== byConversation[peer.id]) return true
+  const { groups } = members.directory
+  const group = members.get(current.id)
+  if (group === undefined || group !== members.get(peer.id)) return true
   if (group ? !groups.some(g => g.id === group && !g.archived) : current.hasGroupMembership || peer.hasGroupMembership) return true
 }
 
@@ -42,8 +42,8 @@ export function branches(rows: readonly DiscussionTopic[], id: number, members: 
     if (relation.targetScope && !project) continue
     if (scope && !destination(scope, source, members)) continue
     if (!self || isConversationArchived(self) || isConversationArchived(peer)) continue
-    const groups = members?.directory.byConversation
-    if (groups?.[source] !== scope?.id || groups?.[target] !== (relation.targetScope ?? scope)?.id) continue
+    if (members ? members.get(source) !== (scope?.id ?? null) || members.get(target) !== ((relation.targetScope ?? scope)?.id ?? null)
+      : self.hasGroupMembership || peer.hasGroupMembership) continue
     result.push({ relation, peer, incoming, project: project?.label, restricted: restricted(self, peer, members) })
   }
   return result
@@ -57,8 +57,8 @@ export function workBranches(items: WorkView[], current: ConversationSummary, me
     const { sourceConversationId: source, targetConversationId: target, scope, ownerConversationId: owner } = work
     if (current.id !== source && current.id !== target && current.id !== owner) continue
     if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id && !g.archived)
-      || members.directory.byConversation[target] !== scope.id
-      || (current.id === source && members.directory.byConversation[source] !== scope.id))) continue
+      || members.get(target) !== scope.id
+      || (current.id === source && members.get(source) !== scope.id))) continue
     const project = destination(work.targetScope, target, members)
     if (work.targetScope && !project) continue
     const incoming = !work.local && current.id === target
@@ -66,8 +66,8 @@ export function workBranches(items: WorkView[], current: ConversationSummary, me
     const worker = get(target)
     if (worker && isConversationArchived(worker)) continue
     const expected = scope ?? (incoming ? work.sourceScope : work.targetScope)
-    const inScope = expected ? !!destination(expected, peerId, members) : !members?.directory.byConversation[peerId]
-    const candidate = inScope || !expected && current.id === source ? get(peerId) : undefined
+    const inScope = expected ? !!destination(expected, peerId, members) : (members ? members.get(peerId) === null : !get(peerId)?.hasGroupMembership)
+    const candidate = inScope || !expected && current.id === source && (!members || members.get(peerId) !== undefined) ? get(peerId) : undefined
     const peer = candidate?.id === peerId && candidate.parentConversationId === undefined && !isConversationArchived(candidate)
       && (expected || current.id === source || !candidate.hasGroupMembership) ? candidate : undefined
     if (incoming && !peer && owner !== current.id) continue

@@ -1,5 +1,5 @@
-import { readGroupDirectory, type ConversationGroup } from '../lib/conversation-directory.js'
-import { parseNavigationTarget, resolveLocalizedText, type HelmxLocale, type SidebarItemSpec } from '@helmx/protocol/browser'
+import { readGroupCatalog, readGroupDirectory, type ConversationGroup } from '../lib/conversation-directory.js'
+import { isRecord, parseNavigationTarget, resolveLocalizedText, type ConversationSummary, type HelmxLocale, type SidebarItemSpec } from '@helmx/protocol/browser'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 
 export type ConversationGroupKey = `groups:${string}/${string}`
@@ -14,7 +14,8 @@ export interface ConversationDirectory {
   homeParams?: Record<string, string>
   links?: Array<{ label: string; icon: string; params?: Record<string, string>; activeOnly?: boolean }>
   groups: ReadonlyMap<string, ConversationGroup>
-  byConversation: ReadonlyMap<number, ConversationGroup>
+  byConversation: Pick<ReadonlyMap<number, ConversationGroup>, 'get' | 'has'>
+  membership?: { name: string; revision: number; snapshot: object; values?: ReadonlyMap<number, string | null> }
 }
 
 export interface ConversationScope {
@@ -28,14 +29,18 @@ export function readConversationDirectory(
 ): ConversationDirectory | undefined {
   const source = spec.conversationGroups
   const target = parseNavigationTarget(spec.target)
-  const data = readGroupDirectory(doc)
-  if (!source || target?.kind !== 'screen' || !data) return
-  const { groups, byConversation } = data
+  if (!source || target?.kind !== 'screen') return
+  const point = !!source.membershipField && isRecord(doc) && doc.membership === 'session' && typeof doc.revision === 'number'
+  const data = point ? undefined : readGroupDirectory(doc)
+  const groups = point ? readGroupCatalog(doc) : data?.groups
+  if (!groups) return
+  const byConversation = data?.byConversation ?? new Map<number, ConversationGroup>()
   return {
     key: `groups:${pluginId}/${source.doc}`, pluginId, target, groupParam: source.groupParam,
     homeParams: source.homeParams,
     links: source.links?.map(link => ({ ...link, label: resolveLocalizedText(link.label, locale) })),
     label: resolveLocalizedText(source.label, locale), icon: spec.icon ?? 'layers', groups, byConversation,
+    ...(point ? { membership: { name: source.doc, revision: doc.revision as number, snapshot: doc } } : {}),
   }
 }
 
@@ -78,13 +83,28 @@ export function findScopedOverviewGroup(
   }
 }
 
+export type TrackedGroupMemberships = ReadonlyMap<object, ReadonlyMap<number, string | null>>
+
+export function withTrackedGroupMemberships(directory: ConversationDirectory, tracked?: TrackedGroupMemberships) {
+  return withDirectoryMembers(directory, directory.membership && tracked?.get(directory.membership.snapshot))
+}
+
+export function withDirectoryMembers(directory: ConversationDirectory, values: ReadonlyMap<number, string | null> | undefined): ConversationDirectory {
+  if (!directory.membership || !values) return directory
+  return { ...directory, membership: { ...directory.membership, values }, byConversation: {
+    get: id => directory.groups.get(values.get(id) ?? ''),
+    has: id => typeof values.get(id) === 'string',
+  } }
+}
+
 export const isIndependent = (directories: readonly ConversationDirectory[], rootId: number) =>
-  !directories.some(directory => directory.byConversation.has(rootId))
+  directories.every(directory => directory.membership ? directory.membership.values?.get(rootId) === null : !directory.byConversation.has(rootId))
 
 // Keep attention, descendant jumps and bulk selection on the same complete root tree.
 export function conversationRootFilter(scope?: ConversationScope, independentOf?: readonly ConversationDirectory[]) {
-  if (scope) return ({ id }: { id: number }) => scope.directory.byConversation.get(id) === scope.group
-  if (independentOf?.length) return ({ id }: { id: number }) => isIndependent(independentOf, id)
+  if (scope) return ({ id }: Pick<ConversationSummary, 'id' | 'hasGroupMembership'>) => scope.directory.membership
+    ? scope.directory.membership.values?.get(id) === (scope.group?.id ?? null) : scope.directory.byConversation.get(id) === scope.group
+  if (independentOf?.length) return (root: Pick<ConversationSummary, 'id' | 'hasGroupMembership'>) => !root.hasGroupMembership && isIndependent(independentOf, root.id)
 }
 
 export function scopedAgentTarget(profileId: string, scope?: ConversationScope) {

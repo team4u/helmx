@@ -107,8 +107,9 @@ export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: M
 }
 
 export function archiveQueryResponse(input: ConversationTreeQuery, { conversations, profiles = BASE_PROFILES,
-  activePlugins = new Set<string>(), uiContributions = [], pluginDocs = {}, pendingAsks = [], bootId = 'fixture-boot', seq = 0,
+  activePlugins = new Set<string>(), uiContributions = [], pluginDocs = {}, pendingAsks = [], membershipReader, bootId = 'fixture-boot', seq = 0,
 }: Pick<Parameters<typeof indexConversationTreeQuery>[1], 'conversations'> & Partial<Pick<Parameters<typeof indexConversationTreeQuery>[1], 'profiles' | 'activePlugins'> & {
+  membershipReader: Parameters<typeof conversationTreeDirectories>[0]['conversationGroupMembershipReader']
   uiContributions: ReturnType<HelmxExternalStore['getLiveState']>['uiContributions']
   pendingAsks: ReturnType<HelmxExternalStore['getLiveState']>['pendingAsks']
   pluginDocs: Readonly<Record<string, unknown>>; bootId: string; seq: number
@@ -116,7 +117,7 @@ export function archiveQueryResponse(input: ConversationTreeQuery, { conversatio
   const redact = (value: string) => value
   const host: Parameters<typeof conversationTreeDirectories>[0] = {
     listUi: () => uiContributions.filter(item => activePlugins.has(item.pluginId)),
-    conversationGroupMembershipReader: () => undefined,
+    conversationGroupMembershipReader: membershipReader ?? (() => undefined),
     getPublicDoc: (pluginId, name) => {
       const key = `${pluginId}/${name}`
       if (!Object.hasOwn(pluginDocs, key)) throw new HelmxError('plugin_doc_not_found', key, 404)

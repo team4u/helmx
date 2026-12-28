@@ -14,7 +14,7 @@ import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
 import { usePagedOverview } from './use-paged-overview.js'
-import { useConversationGrouping, type ScopeIssue } from './use-conversation-grouping.js'
+import { useConversationGrouping, useDirectoryMembers, type ScopeIssue } from './use-conversation-grouping.js'
 import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -192,6 +192,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     viewed: viewedConversationIds, collapsed: activeCollapsedKeys, locale, t,
   })
   const { counts: bucketCounts, cards: visibleCards, sections, hasMore, loading, error, load, nextKey, openGroup, options } = page
+  const pageMembership = useDirectoryMembers(directories, visibleCards.map(card => card.root.id))
   const visibleCount = bucketCounts[bucketFilter]
   const toggleGroup = (key: string) => {
     toggleGroupCollapsed(key)
@@ -541,7 +542,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       ) : (
         <ConversationList sections={sections} toggleGroup={toggleGroup} anchorKey={JSON.stringify([overviewParams, searchDraft])}
           viewed={viewedConversationIds} isSplit={isSplit} onTarget={openTargetRequest} onSplit={openRightConversation}
-          scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? directories : [], onSelectProject: handleSelectProject,
+          scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? pageMembership.directories : [], onSelectProject: handleSelectProject,
             showAutomated: () => applyFilterParam({ source: 'automated' }),
             searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv,
             onWindowChange: page.onWindowChange, restored: page.restored, restoring: page.initialLoading }} />

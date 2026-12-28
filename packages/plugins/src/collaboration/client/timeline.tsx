@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { ConversationSummary, ConversationTrackingDoc, DraftScope, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
-import { asRecord, isPosInt as isConversationId, truncateText, useConversationAttention, usePluginClientHost, useConversationPreview, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { asRecord, isPosInt as isConversationId, truncateText, useDirectoryMembership, type GroupMembershipLookup, useConversationAttention, usePluginClientHost, useConversationPreview, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, CopyButton, LoadingState, resolveLocalizedText, ScreenSection, Stack, TimelineDetailRow, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
@@ -9,7 +9,7 @@ import { useDispatchQuery, useSharedQuery } from './dispatch-query.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
 import { Changes, Evidence, WorkInfo, WorkLookup } from './work-detail.tsx'
 import { currentReport, phaseStatus, type WorkPage } from './work-model.ts'
-import { monitorsRequest } from './topic-model.ts'
+import { monitorsRequest, type Directory } from './topic-model.ts'
 import { submissionOwners, workTarget } from './related-work.ts'
 import { decodeActionResult, deliveryLabel, questionLabel, reportSummary, useConversationLink, useRootSummary, useText } from './model.ts'
 
@@ -69,9 +69,8 @@ type RecordProps = {
   conversationId: number; title: string; report: boolean; meta: Readonly<Record<string, unknown>>
 } & ({ incoming: true; text: string } | { incoming: false; onClose: () => void })
 type Task = DispatchList['dispatches'][number]
-type Verified = { task: Task; refresh: () => void; receipt?: Task['reports'][number]; members?: Record<string, string> }
+type Verified = { task: Task; refresh: () => void; receipt?: Task['reports'][number]; members?: GroupMembershipLookup }
 type Issue = { error?: string; retry: () => void }
-type Directory = { byConversation: Record<string, string>; groups: { id: string }[] }
 
 function Unavailable({ row, issue }: { row: RecordProps; issue?: Issue }) {
   return row.incoming ? <IncomingMessage row={row} issue={issue} /> : <UnavailableDetail title={row.title} issue={issue} />
@@ -154,25 +153,28 @@ function DirectoryLookup({ row, query }: LookupProps) {
 
 function ScopedRecord({ binding, ...props }: LookupProps & { binding: ScopeDirectory }) {
   const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
+  const tasks = props.query.data?.dispatches.filter(task => matches(task, props.row.meta)) ?? []
+  const membership = useDirectoryMembership(binding.pluginId, binding.doc, directory.status === 'ready' ? directory.data : undefined,
+    [props.row.conversationId, ...tasks.flatMap(task => [task.sourceConversationId, task.targetConversationId])])
   if (directory.status !== 'ready' || !directory.data) return <Unavailable row={props.row} issue={directory} />
-  return <RecordView {...props} directory={directory.data} />
+  if (membership.error || membership.pending) return <Unavailable row={props.row} issue={membership} />
+  return <RecordView {...props} directory={directory.data} members={membership.get} />
 }
 
-function verify(row: RecordProps, tasks: Task[], refresh: () => void, directory?: Directory): Verified | undefined {
+function verify(row: RecordProps, tasks: Task[], refresh: () => void, directory?: Directory, members?: GroupMembershipLookup): Verified | undefined {
   const task = tasks.find(d => matches(d, row.meta))
   if (!task || (task.sourceConversationId === task.targetConversationId && !task.local)) return
   const { scope, targetConversationId } = task
-  const members = directory?.byConversation
-  if (scope && (!directory?.groups.some(g => g.id === scope.id) || members?.[targetConversationId] !== scope.id
-    || (row.conversationId === task.sourceConversationId && members[row.conversationId] !== scope.id))) return
+  if (scope && (!directory?.groups.some(g => g.id === scope.id) || members?.(targetConversationId) !== scope.id
+    || (row.conversationId === task.sourceConversationId && members(row.conversationId) !== scope.id))) return
   const receipt = row.report ? task.reports.find(r => r.reportId === row.meta.reportId && matches(task, r)
     && (!row.incoming || (r.delivery === 'delivered' && r.recipientConversationId === row.conversationId))) : undefined
   if (row.report && !receipt) return
   return { task, receipt, members, refresh }
 }
 
-function RecordView({ row, query, directory }: LookupProps & { directory?: Directory }) {
-  const verified = query.ready && query.data ? verify(row, query.data.dispatches, query.retry, directory) : undefined
+function RecordView({ row, query, directory, members }: LookupProps & { directory?: Directory; members?: GroupMembershipLookup }) {
+  const verified = query.ready && query.data ? verify(row, query.data.dispatches, query.retry, directory, members) : undefined
   const issue = query.ready ? undefined : query
   // Keep the detail open across a retry, but revoke its links as soon as verification expires.
   if (row.incoming) return <IncomingMessage row={row} verified={verified} issue={issue} />
@@ -185,7 +187,7 @@ function IncomingMessage({ row, verified, issue }: { row: RecordProps & { incomi
   const jump = useConversationLink()
   const { task, receipt, members } = verified ?? {}
   const peer = receipt ? task?.targetConversationId : task?.sourceConversationId
-  const destination = useRootTitle(peer && (!task?.scope || members?.[peer] === task.scope.id) ? peer : undefined)
+  const destination = useRootTitle(peer && (!task?.scope || members?.(peer) === task.scope.id) ? peer : undefined)
   const available = task && (!receipt || destination !== undefined)
   const title = !available || receipt?.kind !== 'blocked' ? row.title
     : receipt.automaticAsk ? t('Input requested', '待答回报') : t('Blocker reported', '阻塞回报')
@@ -236,7 +238,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   const worker = useRootTitle(target)
   const projection = usePluginDocState<ConversationTrackingDoc>('tracking-index')
   const monitor = !report && members && (task.scope || task.independent) && !task.sourceScope && !task.targetScope
-    && members[source] === task.scope?.id && members[target] === task.scope?.id
+    && members(source) === (task.scope?.id ?? null) && members(target) === (task.scope?.id ?? null)
   const unique = useMemo(() => monitor && submissionOwners([
     { workId: task.dispatchId, targetConversationId: target, submissionId: task.submissionId },
   ], projection.data?.work), [monitor, target, task.dispatchId, task.submissionId, projection.data?.work])
@@ -248,7 +250,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   const selected = facts === null ? undefined : live
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? recipient : target
-  const other = useRootTitle(peer !== target && peer && (peer !== source || !task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
+  const other = useRootTitle(peer !== target && peer && (peer !== source || !task.scope || members?.(peer) === task.scope.id) ? peer : undefined)
   if (worker === undefined) return <Unavailable row={row} />
   const destination = peer === target ? worker : other
   const name = destination || (peer ? t(`Conversation #${peer}`, `会话 #${peer}`) : worker) || row.title

@@ -25,6 +25,7 @@ export * from './i18n.js'
 
 // ---- Hooks: docs, conversations, plugins, catalogs, tool activity, composer, actions, drawer ----
 export * from './docs.js'
+export * from './group-membership.js'
 export * from './conversation-hooks.js'
 export * from './conversation-attention.js'
 export { TimelineToolCallsContext, createTimelineToolCallsStore, useTimelineToolCalls } from './timeline-tool-calls.js'

@@ -9,7 +9,7 @@ import type { AttentionTreeAggregate } from '../shell/attention-model.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { selectAttentionTrees } from '../shell/use-attention-indicator.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
-import { projectOf, readConversationDirectory, type ConversationDirectory } from './conversation-groups.js'
+import { projectOf, readConversationDirectory, withTrackedGroupMemberships, type ConversationDirectory } from './conversation-groups.js'
 import type { PendingRequests } from './tree-attention.js'
 import { directorySources } from './use-conversation-grouping.js'
 import { trackingSources } from './use-conversation-tracking.js'
@@ -89,7 +89,7 @@ export function trackedWork(store: HelmxExternalStore, { docs, byRoot, directori
         summary: work.summary, sourceConversationId: work.sourceConversationId, submissionId: work.submissionId, resultEntryId: work.resultEntryId,
         ownerConversationId: owner, ...(direct ? { ask } : { projectAsk: ask }),
         isCurrent: () => {
-          const current = currentWork(store, docKey, conversationId)?.work.find(item => item.key === key)
+          const current = currentWork(store, docKey, directories, conversationId)?.work.find(item => item.key === key)
           const request = direct ? current?.ask : current?.projectAsk
           return !!ask && !!request && current?.target.id === targetId && current.ownerConversationId === owner
             && askDraftKey(request) === askDraftKey(ask)
@@ -105,16 +105,20 @@ export function trackedWork(store: HelmxExternalStore, { docs, byRoot, directori
 }
 
 // A directory or provider can change between pointer-down and React committing the next render.
-function currentWork(store: HelmxExternalStore, docKey: string, conversationId?: number) {
+function currentWork(store: HelmxExternalStore, docKey: string, verified: readonly ConversationDirectory[], conversationId?: number) {
   const state = store.getState()
   const { auth, live, groupedUi } = state
   if (!auth.authenticated || !auth.sseConnected) return
   const sources = directorySources(groupedUi.sidebarItems, live.plugins)
   const directories = sources.flatMap(({ item, key }) => readConversationDirectory(item, live.pluginDocs[key], store.getLocale()) ?? [])
   if (directories.length !== sources.length) return
+  const scoped = directories.map(directory => {
+    const source = verified.find(item => item.key === directory.key && item.membership?.snapshot === directory.membership?.snapshot)
+    return source && directory.membership ? source : withTrackedGroupMemberships(directory, state.trackedGroupMemberships)
+  })
   if (!trackingSources(groupedUi.pluginSlots, live.plugins).has(docKey)) return
   return trackedWork(store, {
-    docs: { [docKey]: live.pluginDocs[docKey] }, directories, conversationId, global: globalWork(state, conversationId),
+    docs: { [docKey]: live.pluginDocs[docKey] }, directories: scoped, conversationId, global: globalWork(state, conversationId),
     byRoot: new Map(selectAttentionTrees(state).map(tree => [tree.root.id, tree])), asks: state.pendingAsksByConv, active: collectEnabledPluginIds(live.plugins),
   })
 }

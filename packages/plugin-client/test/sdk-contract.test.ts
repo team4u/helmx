@@ -8,7 +8,7 @@ import {
   type AskSpec, type ConversationDetail, type ConversationLive, type ConversationSummary,
   type NodeInfo, type PluginSummary, type Profile, type UsePluginsResult,
 } from '@helmx/protocol'
-import { createKeyedReactivePort, createReactivePort, makeConversationSummary, makePluginSummary, makeProfile } from '@helmx/test-kit'
+import { createKeyedReactivePort, createReactivePort, deferred, makeConversationSummary, makePluginSummary, makeProfile } from '@helmx/test-kit'
 import { CopyButton } from '@helmx/ui'
 import * as SDK from '../src/index.js'
 import * as PureSDK from '../src/pure.js'
@@ -45,6 +45,48 @@ test('export manifest locks SDK symbols, forbids @helmx/ui re-exports, shares pu
     'TimelineToolCallsContext', 'createTimelineToolCallsStore', 'useTimelineToolCalls',
     'ComposerCommandContext', 'createComposerCommandRegistry', 'useComposerCommand', 'ScreenParamsContext',
   ] as const) assert.ok(name in SDK && (SDK as Record<string, unknown>)[name] !== undefined, `${name} must be exported`)
+})
+
+test('point membership batches IDs and invalidates pending results across revisions and reconnects', async () => {
+  const epoch = createReactivePort<string | null>('first-boot')
+  const calls: { ids: number[]; signal: AbortSignal }[] = []
+  const stale = deferred<unknown>()
+  let fail = true
+  const port = makeStubHostPort({ getGroupMembershipEpoch: epoch.get, subscribeGroupMemberships: epoch.subscribe,
+    readGroupMemberships: async ({ conversationIds }, signal) => {
+      calls.push({ ids: conversationIds, signal })
+      if (calls.length === 1) return stale.promise
+      if (fail) throw new Error('Membership provider unavailable')
+      return { items: conversationIds.map(conversationId => conversationId === 1 ? { conversationId, status: 'missing' }
+        : conversationId === 2 ? { conversationId, status: 'child' }
+          : { conversationId, status: 'known', groupId: conversationId === 3 ? null : 'moved' }) }
+    },
+  })
+  const ids = Array.from({ length: 103 }, (_, i) => i + 1)
+  let membership!: ReturnType<typeof SDK.useDirectoryMembership>
+  function Probe({ directory }: { directory: SDK.GroupMembershipDirectory }) {
+    membership = SDK.useDirectoryMembership('example', 'directory', directory, ids)
+    return null
+  }
+  const view = (revision: number) => withHost(port, e(Probe, { directory: { membership: 'session', revision } }))
+  await withMountedRoot(view(1), async ({ rerender }) => {
+    assert.equal(membership.get(3), undefined)
+    assert.equal(membership.pending, true)
+    await rerender(view(2))
+    assert.equal(calls[0]?.signal.aborted, true)
+    assert.match(membership.error ?? '', /Membership provider unavailable/)
+    await actRender(() => stale.resolve({ items: [] }))
+    assert.equal(membership.get(3), undefined)
+    fail = false
+    await actRender(membership.retry)
+    assert.deepEqual(calls.slice(-2).map(call => call.ids.length), [100, 3])
+    assert.deepEqual([membership.status(1), membership.status(2), membership.status(3)], ['missing', 'child', 'known'])
+    assert.deepEqual([membership.get(1), membership.get(2), membership.get(3), membership.get(103)], [undefined, undefined, null, 'moved'])
+    await actRender(() => { epoch.set(null) })
+    assert.equal(membership.get(103), undefined)
+    await actRender(() => { epoch.set('new-boot') })
+    assert.equal(membership.get(103), 'moved')
+  })
 })
 
 interface PortStateInit {

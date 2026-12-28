@@ -63,7 +63,12 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
 
   const { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary } = store.requestActions.conversationSummaries
 
+  const membershipEpoch = ({ auth }: ReturnType<typeof store.getState>) => auth.authenticated && auth.sseConnected ? auth.kernelBootId ?? '' : null
   return {
+    getGroupMembershipEpoch: () => membershipEpoch(store.getState()),
+    subscribeGroupMemberships: sub(membershipEpoch),
+    readGroupMemberships: store.actions.readGroupMemberships,
+    queryConversationTrees: store.actions.queryConversationTrees,
     getAuthenticated: store.getAuthenticated,
     subscribeAuthenticated: sub((s) => s.auth.authenticated),
     getTheme: store.getTheme,
@@ -166,8 +171,10 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         if (link?.kind !== 'conversation' || id !== undefined || (!draft.text.trim() && !draft.references?.length) || !store.getConversationSummary(link.conversationId)) {
           throw new Error('A draft requires an existing conversation target and text or references')
         }
+        const membership = readComposerGroups(store, link.conversationId)
+        const groups = draft.expectedScope !== undefined ? (draft.expectedScope ? [draft.expectedScope] : []) : membership.ready ? membership.groups : undefined
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
-          groups: readComposerGroups(store, link.conversationId).groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
+          groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
       openWithAsk(open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
     },

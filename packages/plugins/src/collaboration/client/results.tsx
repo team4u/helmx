@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, PluginSlot, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, PluginSlot, useDirectoryMembership, type GroupMembershipLookup, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList } from '../work-view.ts'
 import { Changes, Evidence } from './work-detail.tsx'
 import { workMeta } from './work-model.ts'
-import { requestStatus } from './topic-model.ts'
+import { requestStatus, type Directory } from './topic-model.ts'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, sameScope, usePeerSummary, useText } from './model.ts'
 
@@ -13,19 +13,18 @@ type Props = {
   scope: DraftScope; directoryDoc: string; jump: (target: string) => void
   route?: { item?: string; open: (item: string) => void; close: () => void }
 }
-type Directory = { revision: number; byConversation: Record<string, string> }
 type Request = DispatchList['dispatches'][number]
 type Selection = Pick<Request, 'dispatchId' | 'targetConversationId'>
 type View = Selection | 'all'
 type Cursor = { createdAt: number; dispatchId: string }
 const pageSize = 10
 
-function visibleResult(task: Request, scope: DraftScope, members: Directory['byConversation']) {
+function visibleResult(task: Request, scope: DraftScope, members: GroupMembershipLookup) {
   if (task.reports.at(-1)?.kind !== 'result') return false
   if (task.scope && (task.sourceScope || task.targetScope)) return false
   const matches = (id: number, expected?: DraftScope) => expected
-    ? expected.pluginId === scope.pluginId && members[id] === expected.id
-    : members[id] === undefined
+    ? expected.pluginId === scope.pluginId && members(id) === expected.id
+    : members(id) === null
   const target = task.scope ?? task.targetScope
   const owner = task.ownerConversationId
   if (!matches(task.targetConversationId, target)) return false
@@ -56,11 +55,11 @@ export function RecentResults({ scope, directoryDoc, jump, route }: Props) {
   if (problem?.error) return <ResultsError query={problem} />
   if (problem || !directory.data || !changes.data) return null
   return <Results key={JSON.stringify([scope.pluginId, scope.id, directoryDoc])} scope={scope} jump={jump} route={route}
-    members={directory.data.byConversation} revision={`${directory.data.revision}/${changes.data.revision}`} />
+    directory={directory.data} directoryDoc={directoryDoc} revision={`${directory.data.revision}/${changes.data.revision}`} />
 }
 
-function Results({ scope, jump, route, members, revision }: Omit<Props, 'directoryDoc'> & {
-  members: Directory['byConversation']; revision: string
+function Results({ scope, jump, route, directory, directoryDoc, revision }: Props & {
+  directory: Directory; revision: string
 }) {
   const t = useText()
   const title = t('Recent results', '最近回报')
@@ -77,10 +76,9 @@ function Results({ scope, jump, route, members, revision }: Omit<Props, 'directo
   useEffect(() => { if (dismiss) close() }, [dismiss, close])
   if (preview.error) return <ResultsError query={preview} />
   if (!preview.data || !total) return null
-  const visible = (task: Request) => visibleResult(task, scope, members)
   return <>
     <Button variant="ghost" size="sm" className="tabular-nums" onClick={() => setView('all')}>{title} {total}</Button>
-    {view && <ResultsDialog scope={scope} revision={revision} visible={visible} view={view} setView={setView}
+    {view && <ResultsDialog scope={scope} revision={revision} directory={directory} directoryDoc={directoryDoc} view={view} setView={setView}
       close={close} jump={target => { close(); jump(target) }} />}
   </>
 }
@@ -104,8 +102,8 @@ function ResultRow({ task, select }: { task: Request; select: (selection: Select
     onSelect={() => select({ dispatchId, targetConversationId })} />
 }
 
-function ResultsDialog({ scope, revision, visible, view, setView, close, jump }: {
-  scope: DraftScope; revision: string; visible: (task: Request) => boolean; view: View
+function ResultsDialog({ scope, revision, directory, directoryDoc, view, setView, close, jump }: {
+  scope: DraftScope; revision: string; directory: Directory; directoryDoc: string; view: View
   setView: (view: View) => void; close: () => void; jump: Props['jump']
 }) {
   const t = useText()
@@ -116,6 +114,10 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
     scope, orderBy: 'resultAt', ...(selected ? { ...selected, limit: 1 } : { afterResult: pages.at(-1), preview: true, limit: pageSize }),
   }, { revision })
   const { data } = query
+  const membership = useDirectoryMembership(scope.pluginId, directoryDoc, directory, data?.dispatches.flatMap(task =>
+    [task.sourceConversationId, task.targetConversationId, ...(task.ownerConversationId ? [task.ownerConversationId] : [])]) ?? [])
+  const visible = (task: Request) => visibleResult(task, scope, membership.get)
+  const verifying = membership.pending || !!membership.error
   useEffect(() => {
     if (!selected && pages.length && data?.total === 0) setPages([])
   }, [selected, pages, data])
@@ -125,7 +127,7 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
     if (last) setPages([...pages, { createdAt: last.createdAt, dispatchId: last.dispatchId }])
   }
   const task = selected && data?.dispatches.find(d => d.dispatchId === selected.dispatchId && d.targetConversationId === selected.targetConversationId)
-  const removed = !!task && !visible(task)
+  const removed = !verifying && !!task && !visible(task)
   useEffect(() => { if (removed) close() }, [removed, close])
   if (removed) return null
   return <ModalDialog open allowFullscreen mobilePreview title={selected ? t('Report', '工作回报') : t('Recent results', '最近回报')}
@@ -134,9 +136,10 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
       {selected && <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => setView('all')}>
         {t('Back to results', '返回回报列表')}</Button>}
       <PluginQueryState query={query} />
-      {task && <ResultDetail key={task.dispatchId} task={task} jump={jump} close={close} />}
+      {verifying && <PluginQueryState query={membership} />}
+      {task && !verifying && visible(task) && <ResultDetail key={task.dispatchId} task={task} jump={jump} close={close} />}
       {data && selected && !task && <EmptyState compact title={t('Result unavailable', '回报已不可用')} />}
-      {data && !selected && <>
+      {data && !selected && !verifying && <>
         <ResultRows rows={data.dispatches.filter(visible)} select={setView} />
         <DispatchPager page={pages.length} more={pageSize < data.total} previous={() => setPages(pages.slice(0, -1))} next={next} />
       </>}

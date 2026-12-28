@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { ConversationSummary, DraftScope, ToolViewProps } from '@helmx/protocol/browser'
-import { isPosInt, formatErrorMessage, useConversationSummaries, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { isPosInt, formatErrorMessage, useDirectoryMembership, type GroupMembershipLookup, useConversationSummaries, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { ActionCard, Button, HelmxIcon, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
 import { DiscussionDialog } from './project-discussion.tsx'
@@ -91,8 +91,22 @@ function SuggestionRow(props: RowProps) {
     actions={binding.error && <TimelineRowAction><Button variant="inline" size="xs" onClick={binding.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
   const directory = binding.data
   if (directory && (!proposal.scope || proposal.scope.pluginId === directory.pluginId)) return <DirectoryRow {...props} directory={directory} />
-  if (!proposal.scope) return <DiscussionActions {...props} />
+  if (!proposal.scope) return <StandaloneDiscussion {...props} />
   return <TimelineRow title={label} detail={detail} icon="message-square" summary={t('Unavailable here', '当前会话不可用')} />
+}
+
+function StandaloneDiscussion(props: RowProps) {
+  const { conversationId, suggestions } = props.proposal
+  const { byId } = useConversationSummaries([conversationId, ...suggestions.flatMap(item => item.targetConversationId ? [item.targetConversationId] : [])])
+  const members: GroupMembershipLookup = id => {
+    const state = byId.get(id)
+    const summary = state?.summary
+    return summary && !state?.loadError && summary.parentConversationId === undefined && !summary.hasGroupMembership ? null : undefined
+  }
+  const t = useText()
+  if (members(conversationId) !== null) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={props.detail}
+    summary={t('Checking membership…', '正在核对归属…')} />
+  return <DiscussionActions {...props} members={members} />
 }
 
 function DirectoryRow({ directory, ...props }: RowProps & { directory: ScopeDirectory }) {
@@ -100,18 +114,19 @@ function DirectoryRow({ directory, ...props }: RowProps & { directory: ScopeDire
   const { proposal, detail } = props
   const { data, error, retry, status } = usePluginDocState<Directory>(directory.doc, directory.pluginId)
   const { conversationId, scope } = proposal
+  const membership = useDirectoryMembership(directory.pluginId, directory.doc, status === 'ready' ? data : undefined,
+    [conversationId, ...proposal.suggestions.flatMap(item => item.targetConversationId ? [item.targetConversationId] : [])])
   const group = data?.groups.find(g => g.id === scope?.id)
-  const problem = status === 'loading' ? t('Checking membership…', '正在核对归属…')
-    : error || (!data || data.byConversation[conversationId] !== scope?.id || (scope && !group) ? t('Membership changed', '会话归属已变更')
+  const problem = status === 'loading' || membership.pending ? t('Checking membership…', '正在核对归属…')
+    : error || membership.error || (!data || membership.get(conversationId) !== (scope?.id ?? null) || (scope && !group) ? t('Membership changed', '会话归属已变更')
       : group?.archived ? t('Archived', '已归档') : undefined)
-  if (problem) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={detail} summary={problem} actions={error && <TimelineRowAction>
-    <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button>
+  if (problem) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={detail} summary={problem} actions={(error || membership.error) && <TimelineRowAction>
+    <Button variant="inline" size="xs" onClick={error ? retry : membership.retry}>{t('Retry', '重试')}</Button>
   </TimelineRowAction>} />
-  return <DiscussionActions {...props} group={group} directory={data} binding={directory} />
+  return <DiscussionActions {...props} group={group} directory={data} binding={directory} members={membership.get} />
 }
 
-function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, directory, binding }: RowProps & { group?: Directory['groups'][number]; directory?: Directory; binding?: ScopeDirectory }) {
-  const members = directory?.byConversation
+function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, directory, binding, members }: RowProps & { group?: Directory['groups'][number]; directory?: Directory; binding?: ScopeDirectory; members?: GroupMembershipLookup }) {
   const t = useText()
   const ctx = usePluginContext()
   const split = useComparison()
@@ -119,8 +134,8 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
   const { conversationId, scope, suggestions } = proposal
   const targets = suggestions.map(item => {
     const id = item.targetConversationId
-    const canResume = !item.targetScope && id !== undefined && members?.[id] === scope?.id
-    return { item, canResume, summaryId: canResume && members ? id : undefined }
+    const canResume = !item.targetScope && id !== undefined && members?.(id) === (scope?.id ?? null)
+    return { item, canResume, summaryId: canResume && binding ? id : undefined }
   })
   const summaryIds = targets.flatMap(({ summaryId }) => summaryId === undefined ? [] : [summaryId])
   if (group?.profileId === undefined) summaryIds.push(conversationId)
@@ -138,7 +153,7 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
       return
     }
     if (item.targetConversationId !== undefined) {
-      if (members?.[item.targetConversationId] === scope?.id) jump(`conversation:${item.targetConversationId}`)
+      if (members?.(item.targetConversationId) === (scope?.id ?? null)) jump(`conversation:${item.targetConversationId}`)
       return
     }
     if (result.reference.provider !== ctx.pluginId || !new RegExp(`^conversation:${conversationId}(?:\\?entry=[1-9][0-9]*)?$`).test(result.reference.target ?? '')) {

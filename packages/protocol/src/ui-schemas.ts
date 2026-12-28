@@ -151,7 +151,10 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     preferredWidth: s.optional(field.choice(WORKBENCH_PANEL_WIDTHS)),
     purpose: s.optional(field.choice(WORKBENCH_PANEL_PURPOSES)),
     badge: s.optional(WorkbenchBadgeSchema),
-    visibleFor: s.optional(s.object({ doc: field.nonEmpty, byConversationField: field.nonEmpty })),
+    visibleFor: s.optional(s.union([
+      s.object({ doc: field.nonEmpty, byConversationField: field.nonEmpty }),
+      s.object({ sessionDoc: field.nonEmpty, membershipField: field.nonEmpty }),
+    ])),
   }),
   commandPalette: openObject({
     slash: s.optional(field.pattern(UI_SPEC_PATTERNS.commandSlash)),

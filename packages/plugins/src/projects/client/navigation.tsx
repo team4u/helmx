@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { ConversationPreviewContext, GroupActivity, PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { ConversationPreviewContext, GroupActivity, PaneShortcutContext, PluginQueryState, useDirectoryMembership, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation,
@@ -21,18 +21,22 @@ function AssignmentPicker({ conversation, mobile, create, close }: {
   const nav = useArrowItemNavigation({ itemSelector: '.popover-item', orientation: 'vertical' })
   const term = query.trim().toLocaleLowerCase()
   const newProject = t('New project', '新建项目')
+  const { pluginId } = usePluginContext()
+  const doc = usePluginDocState<ProjectDirectory>('directory')
+  const membership = useDirectoryMembership(pluginId, 'directory', doc.data, [conversation.id])
+  const from = membership.get(conversation.id)
   return <ProjectAssignment saved={close}>{({ directory, selected, pending, notice, choose }) => {
-    const from = directory?.byConversation[conversation.id]
     const title = from ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目')
-    const available = directory?.groups.filter(g => !g.archived && g.id !== from) ?? []
+    const available = from === undefined ? [] : directory?.groups.filter(g => !g.archived && g.id !== from) ?? []
     return <ProjectPickerDialog mobile={mobile} title={title} pending={pending} close={close}>
       <div className="project-navigation-list" onKeyDown={nav.onKeyDown}>
         <Stack gap="xs">
           {(available.length > 5 || query) && <SearchBox size="sm" ariaLabel={title} placeholder={t('Search projects', '搜索项目')} value={query} onChange={setQuery}/>}
           {notice}
+          {doc.status === 'ready' && from === undefined && <PluginQueryState query={membership} />}
           {available.filter(g => g.label.toLocaleLowerCase().includes(term)).map(g => (
             <PopoverItem key={g.id} icon="folder" disabled={pending} active={selected?.target.id === g.id}
-              aria-pressed={selected?.target.id === g.id} onClick={() => choose(conversation, g)}
+              aria-pressed={selected?.target.id === g.id} onClick={() => choose({ ...conversation, projectId: from }, g)}
               badge={g.label === newProject && t('Project', '项目')}>{g.label}</PopoverItem>
           ))}
           <PopoverItem icon="plus" disabled={pending} onClick={() => { close(); create() }}>{newProject}</PopoverItem>
@@ -79,7 +83,9 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, rowMenu
   const ctx = usePluginContext(), locale = usePluginLocale()
   const { data, status, retry } = usePluginDocState<ProjectDirectory>('directory')
   const conversationId = conversation.id
-  const projectId = data?.byConversation[conversationId]
+  const membership = useDirectoryMembership(ctx.pluginId, 'directory', status === 'ready' ? data : undefined, !menuOnly || menuOpen ? [conversationId] : [])
+  const projectId = membership.get(conversationId)
+  const unavailable = membership.status(conversationId) === 'missing' || membership.status(conversationId) === 'child'
   const group = data?.groups.find(g => g.id === projectId)
   const pane = useContext(PaneShortcutContext)
   const { dismiss } = useContext(ConversationPreviewContext)
@@ -100,7 +106,9 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, rowMenu
       items.push({ id, icon, label, onSelect, disabled: disabled || pending })
     }
     if (status === 'error' || (status === 'ready' && !data)) add('retry', 'rotate-ccw', t('Retry loading projects', '重试加载项目'), retry)
-    else if (!data) add('loading', 'loader', t('Loading projects…', '正在加载项目…'), retry, true)
+    else if (membership.error) add('retry-membership', 'rotate-ccw', t('Retry loading membership', '重试加载会话归属'), membership.retry)
+    else if (unavailable) add('unavailable', 'info', t('Conversation unavailable', '会话不可用'), retry, true)
+    else if (!data || projectId === undefined) add('loading', 'loader', t('Loading projects…', '正在加载项目…'), retry, true)
     else if (!group && !data.groups.some(g => !g.archived)) {
       add('create', 'plus', t('New project', '新建项目'), () => openScreen(`${projectsTarget}?dialog=create`))
     } else {
@@ -113,7 +121,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, rowMenu
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }
     return registerMenuItems(items)
-  }, [menuOpen, menuOnly, rowMenuSurface, navigateToConversations, registerMenuItems, conversationId, projectId, group, data, status, retry, pending, run, openScreen, locale])
+  }, [menuOpen, menuOnly, rowMenuSurface, navigateToConversations, registerMenuItems, conversationId, projectId, group, data, status, retry, pending, run, openScreen, locale, membership.error, membership.retry, unavailable])
 
   return <>
     {!menuOnly && group && data && <GroupActivity groupId={group.id} directoryDoc="directory">{counts =>

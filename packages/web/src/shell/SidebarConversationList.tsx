@@ -59,9 +59,9 @@ import { useSidebarWindow } from './use-sidebar-window.js'
 import { collectEnabledPluginIds, isProfileVisible, isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
-import { conversationScopeKey, projectOf } from '../overview/conversation-groups.js'
+import { conversationScopeKey, conversationRootFilter, resolveConversationScope, projectOf } from '../overview/conversation-groups.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
-import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
+import { useConversationGrouping, useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { trackingSources, useConversationTracking } from '../overview/use-conversation-tracking.js'
 import { trackingWithHistory, useTrackingHistory } from '../overview/use-tracking-history.js'
 import { SidebarFilterChips } from './SidebarFilterChips.js'
@@ -548,12 +548,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
   })
   const catalogReady = usePluginCatalogReady()
   const grouping = useConversationGrouping('status', selectedScope)
-  const { all: directories, directories: populatedDirectories, scope, directoryIssue } = grouping
-  const invalidScope = grouping.scopeIssue?.status === 'invalid' || selectedScope === 'independent' && catalogReady && !directories.length && !directoryIssue
+  const { all: catalog, directories: populatedDirectories, scope, directoryIssue } = grouping
+  const invalidScope = grouping.scopeIssue?.status === 'invalid' || selectedScope === 'independent' && catalogReady && !catalog.length && !directoryIssue
   const activeScope = invalidScope ? '' : selectedScope
   const scopeIssue = activeScope ? grouping.scopeIssue ?? (activeScope === 'independent' && !catalogReady ? { status: 'loading' as const } : undefined) : undefined
   const scopeKey = activeScope || 'all'
-  const includeRoot = activeScope ? grouping.includeRoot : undefined
+  const catalogFilter = activeScope ? grouping.includeRoot : undefined
   useEffect(() => { if (invalidScope) setSelectedScope('') }, [invalidScope, setSelectedScope])
   const { filterOpen, setFilterOpen, searchInputRef, filterToggleRef, focusToggle, toggleFilters } = useSidebarFilterPanel()
   const [picker, setPicker] = useState<'project' | 'profile'>()
@@ -572,17 +572,17 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const trackingDocs = usePluginDocsSubset(trackingKeys)
   const trackedIds = useMemo(() => sidebarTrackingIds(Object.values(trackingDocs)), [trackingDocs])
   const recentRevision = useMemo(() => {
-    if (!includeRoot || searchActive) return ''
+    if (!activeScope || searchActive) return ''
     return JSON.stringify(liveTrees.flatMap(tree => {
       const { root } = tree
-      return root.parentConversationId === undefined && root.ownedBy !== 'helmx' && includeRoot(root)
+      return root.parentConversationId === undefined && root.ownedBy !== 'helmx'
         ? [[root.id, tree.bucket === null ? root.updatedAt : undefined, root.pinned, tree.bucket,
           asks.size > 0 && tree.members.some(member => asks.has(member.id))]] : []
     }))
-  }, [includeRoot, searchActive, liveTrees, asks])
+  }, [activeScope, searchActive, liveTrees, asks])
   const remoteSearch = useSidebarConversationSearch({
     q: query || undefined, profileId: profileId || undefined, scope: activeScope || undefined,
-    locale: store.locale, blocked: !!scopeIssue, includeRoot, profiles: store.profiles, recentRevision, trackingDocs,
+    locale: store.locale, blocked: !!scopeIssue, profiles: store.profiles, recentRevision, directoryRevision: catalog, trackingDocs,
   })
 
   // Keep the edit across virtual row remounts without re-rendering the working set on every keystroke.
@@ -643,7 +643,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
     for (const { row } of remoteSearch.result?.rows ?? []) if (!liveById.has(row.root.id)) roots.set(row.root.id, row.root)
     return roots.size ? roots : undefined
   }, [coldRetained, remoteSearch.result, liveById])
-  const { tracking, attention, failures, workLabels } = useConversationTracking(directories, scope, queryRoots)
+  const membershipIds = useMemo(() => [...trees.map(tree => tree.root.id), ...queryIds, ...trackedIds], [trees, queryIds, trackedIds])
+  const membership = useDirectoryMembers(catalog, membershipIds)
+  const directories = membership.directories
+  const resolvedScope = useMemo(() => resolveConversationScope(directories, activeScope), [directories, activeScope])
+  const includeRoot = useMemo(() => activeScope && !scopeIssue
+    ? conversationRootFilter(resolvedScope, activeScope === 'independent' ? directories : undefined) : catalogFilter,
+    [activeScope, scopeIssue, resolvedScope, directories, catalogFilter])
+  const { tracking, attention, failures, workLabels } = useConversationTracking(directories, resolvedScope, queryRoots)
   const { profileLabels, hiddenProfileIds } = useMemo(() => {
     const enabled = collectEnabledPluginIds(store.plugins)
     return {
@@ -1062,7 +1069,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         const { scrollTop, scrollHeight, clientHeight } = event.currentTarget
         if (scrollTop > 0 && scrollHeight - scrollTop - clientHeight < 120 && !remoteSearch.error) remoteSearch.loadMore()
       }}>
-        {scopeIssue ? <ConversationScopeStatus issue={scopeIssue} onClear={() => setSelectedScope('')} /> : !dataReady && !remoteSearch.error ? (
+        {scopeIssue || (activeScope && (membership.pending || membership.error)) ? <ConversationScopeStatus issue={scopeIssue ?? (membership.error ? { status: 'error', retry: membership.retry } : { status: 'loading' })} onClear={() => setSelectedScope('')} /> : !dataReady && !remoteSearch.error ? (
           <LoadingState label={t('shell.overview.loading')} iconSize={12} className="sidebar-search-empty" />
         ) : (
           <WorkingSetList

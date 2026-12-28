@@ -114,6 +114,8 @@ Dream 在每日计划时间或候选积满时自动整理。暂停某个项目�
 
 删除项目会清理项目设置、归属、项目记忆及候选，保留会话历史、跟进、外部目录、文件和笔记。Memory 停用期间的删除会在重新启用后对账。停用 Projects 会撤下项目界面、命令、工具和动态指令，持久归属保留。普通独立会话仍能使用角色记忆。无法安全确认归属时暂停默认记忆写入和采集。
 
+公开目录只发布项目列表和归属修订号。会话归属保存在各自的持久会话文档里，页面按需读取当前会话和当前页的成员。
+
 ## CLI 示例
 
 ```bash
@@ -132,7 +134,7 @@ helmx memory get --project-id "$PROJECT_ID" --json
 helmx memory dream_status --project-id "$PROJECT_ID" --json
 ```
 
-`list --include-activity` 返回每个项目的会话数、进行中数量和最近会话及审批入口。`attach_candidates` 返回候选会话的编号、标题、角色和目录。续页时保持项目和搜索词一致，将上页响应的 `next` 作为 `after` 传入。
+`list --include-activity` 返回每个项目的会话数、进行中数量和最近会话及审批入口。`attach_candidates` 返回候选会话的编号、标题、角色、目录与当前 `projectId`。`projectId: null` 表示候选会话尚未关联项目。续页时保持项目和搜索词一致，将上页响应的 `next` 作为 `after` 传入。
 
 `activity` 与 `conversations` 可用 `--root-id` 限定顶层会话，或用 `--preview-limit` 分别取最近的待处理会话和其他未解决会话，每组最多 50 条。筛选先于分页。项目预览同时返回常规顶层会话总数，含归档会话。
 

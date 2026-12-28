@@ -360,7 +360,7 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
     const projects = get('builtin:projects')
     assert.deepEqual(docFlags(projects.id, 'directory'), [false, true])
     assert.deepEqual(docFlags(projects.id, 'membership'), [true, true])
-    assert.deepEqual(uiSpec(projects.id, 'workbench.panel')?.visibleFor, { doc: 'directory', byConversationField: 'byConversation' })
+    assert.deepEqual(uiSpec(projects.id, 'workbench.panel')?.visibleFor, { sessionDoc: 'membership', membershipField: 'projectId' })
     assert.equal(uiSpec(projects.id, 'screen')?.id, 'projects')
     assert.equal(uiSpec(projects.id, 'plugin.slot', 'project-reference-preview')?.target, 'builtin:preview/reference')
     assert.ok(projects.actions.every(a => a.visibility === 'public'))

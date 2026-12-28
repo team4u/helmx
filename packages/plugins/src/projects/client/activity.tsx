@@ -93,7 +93,7 @@ function AttachCandidates({ projectId, q, directory, label, pending, stale, sele
     <PluginQueryState query={query} />
     {data && <ConversationChoices rows={data.items} label={label} empty={t('No conversations to link', '没有可关联的会话')}
       disabled={pending || !query.ready} selectedId={selectedId} select={select} describe={c => {
-        const from = directory.byConversation[c.id]
+        const from = c.projectId
         return from ? directory.groups.find(g => g.id === from)?.label ?? from : c.cwd
       }} />}
     <ProjectPager offset={cursors.length - 1} size={1} more={!!data?.next} change={page => {

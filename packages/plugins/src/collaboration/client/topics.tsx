@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationRelation, ConversationTrackingDoc, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
-import { isConversationArchived, PluginQueryState, useConversationSummaries, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { isConversationArchived, PluginQueryState, useDirectoryMembership, useConversationSummaries, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
@@ -47,13 +47,16 @@ export function TopicView(props: Props) {
 
 function Scoped({ binding, ...props }: Context & { binding: ScopeDirectory }) {
   const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
-  const scopeId = directory.data?.byConversation[props.conversation.id]
+  const membership = useDirectoryMembership(binding.pluginId, binding.doc, directory.status === 'ready' ? directory.data : undefined, [props.conversation.id])
+  const scopeId = membership.get(props.conversation.id)
   const revision = useMemo(() => ({ ...props.revision, directoryRevision: directory.data?.revision,
     generation: JSON.stringify([props.revision.generation, binding.pluginId, binding.doc, scopeId]),
   }), [props.revision, binding.pluginId, binding.doc, scopeId, directory.data?.revision])
   if (directory.status !== 'ready' || !directory.data) return props.mode === 'changes' || (props.mode === 'inline' && !props.entryIds && directory.error)
     ? <PluginQueryState query={directory} /> : null
-  return <Topics {...props} members={{ pluginId: binding.pluginId, directory: directory.data }} revision={revision} />
+  if (scopeId === undefined) return props.mode === 'changes' || (props.mode === 'inline' && !props.entryIds && membership.error)
+    ? <PluginQueryState query={membership} /> : null
+  return <Topics {...props} members={{ ...binding, directory: directory.data, get: membership.get }} revision={revision} />
 }
 
 function HeaderAnchors({ items, register, topics, registerRelated, id }: {
@@ -89,12 +92,14 @@ function Topics(props: Context) {
   const include = (row: DiscussionTopic) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
   const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
   const { byId } = useConversationSummaries(related.map(row => row.sourceConversationId === id ? row.targetConversationId : row.sourceConversationId))
-  const topics = branches(related, id, members, peer => peer === id ? conversation : byId.get(peer)?.summary)
+  const membership = useDirectoryMembership(members?.pluginId, members?.doc, members?.directory,
+    [id, ...related.flatMap(row => [row.sourceConversationId, row.targetConversationId])])
+  const topics = branches(related, id, members && { ...members, get: membership.get }, peer => peer === id ? conversation : byId.get(peer)?.summary)
   const cards = topics.filter(b => !b.incoming)
   const editor = { ready: query.ready, refresh: query.retry, workReady: false, refreshWork: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   if (mode === 'header') {
-    const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
+    const group = members?.directory.groups.find(g => g.id === members.get(id))
     return <>
       <HeaderAnchors register={props.registerAnchors} items={cards} topics={topics} id={id} registerRelated={props.registerRelated} />
       {!group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)}
@@ -103,6 +108,7 @@ function Topics(props: Context) {
   }
   return <>
     {query.error && <PluginQueryState query={query} />}
+    {(membership.error || membership.pending) && <PluginQueryState query={membership} />}
     {mode === 'changes' ? <RelatedItems {...props} editor={editor} topics={topics} read={query} />
       : <Cards {...props} editor={editor} items={cards} />}
   </>
@@ -142,7 +148,9 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { byId } = useConversationSummaries(items.flatMap(({ sourceConversationId, targetConversationId, local }) =>
     conversation.id === targetConversationId && !local ? [sourceConversationId] : [targetConversationId]).filter(id => id !== conversation.id))
   const getPeer = (id: number) => id === conversation.id ? conversation : byId.get(id)?.summary
-  const work = workBranches(items, conversation, members, getPeer)
+  const membership = useDirectoryMembership(members?.pluginId, members?.doc, members?.directory,
+    [conversation.id, ...items.flatMap(item => [item.sourceConversationId, item.targetConversationId, ...(item.ownerConversationId ? [item.ownerConversationId] : [])])])
+  const work = workBranches(items, conversation, members && { ...members, get: membership.get }, getPeer)
   const paths = useConversationPaths(work.flatMap(({ work, incoming, peer }) => {
     const worker = incoming ? conversation : peer
     return work.phase === 'waiting' && work.ask && worker.id === work.targetConversationId ? [{ id: work.ask.conversationId, root: worker.id }] : []
@@ -168,6 +176,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
       revision={revision} peer={selected && { id: selected.row.branch.peer.id, items: transfers ? selected.transfers : selected.items, transfers, unread: selected.unread }}
       close={() => setHistory(undefined)} onNavigate={onNavigate} />}
     {query.error && <PluginQueryState query={query} />}
+    {(membership.error || membership.pending) && <PluginQueryState query={membership} />}
     {!query.data && !query.error && <LoadingState label={t('Loading…', '加载中…')} />}
     {query.data && <WorkWarning unavailable={query.data.unavailable} />}
     {rows.discussions.map(({ branch, key }) => <BranchCard key={key} {...branch} {...editor} mobile={props.mobile}

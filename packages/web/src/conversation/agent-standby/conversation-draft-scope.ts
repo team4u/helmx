@@ -3,7 +3,7 @@ import { readGroupCatalog, readGroupDirectory } from '../../lib/conversation-dir
 import type { HelmxExternalStore } from '../../lib/helmx-store.js'
 import { agentStandbyTarget, isDraftScope, type AgentTarget } from '../../lib/target-path-model.js'
 
-type Provider = { pluginId: string; doc: string; pointMembership?: boolean }
+type Provider = { pluginId: string; doc: string; pointMembership?: boolean; membershipDoc?: string; membershipField?: string }
 
 export const draftGroupCatalog = (provider: Provider, value: unknown) =>
   provider.pointMembership ? readGroupCatalog(value) : readGroupDirectory(value)?.groups
@@ -18,7 +18,7 @@ export function conversationDraftProviders(store: HelmxExternalStore): Provider[
     if (seen.has(key)) continue
     if (!store.getPlugins().some((p) => p.id === pluginId && isPluginSummaryActive(p))) continue
     seen.add(key)
-    providers.push({ pluginId, doc: groups.doc, pointMembership: groups.membershipField !== undefined })
+    providers.push({ pluginId, doc: groups.doc, pointMembership: groups.membershipField !== undefined, membershipDoc: groups.membershipDoc, membershipField: groups.membershipField })
   }
   return providers
 }

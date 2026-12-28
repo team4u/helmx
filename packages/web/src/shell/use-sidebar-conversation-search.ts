@@ -66,6 +66,7 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
   blocked: boolean
   includeRoot?: (root: ConversationSummary) => boolean
   profiles: readonly Profile[]
+  directoryRevision?: object
   recentRevision: string
   trackingDocs: Readonly<Record<string, unknown>>
 }) {
@@ -82,11 +83,12 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
     }
     if (scope) return { scope, locale, rootsOnly: true, recentQuiet: true, limit: SIDEBAR_RECENT_LIMIT }
   }, [authenticated, blocked, q, scope, profileId, locale])
+  const directoryRevision = query?.scope ? input.directoryRevision : undefined
   const recentRevision = query?.recentQuiet ? input.recentRevision : undefined
   const trackingDocs = query?.recentQuiet ? input.trackingDocs : undefined
   // Snapshot and deletion evidence invalidates the view. An ID missing from SSE can still be a valid hit.
-  const request = useMemo(() => query && { query, kernelBootId, sseConnected, evidence, includeRoot, profiles, recentRevision, trackingDocs, attempt },
-    [query, kernelBootId, sseConnected, evidence, includeRoot, profiles, recentRevision, trackingDocs, attempt])
+  const request = useMemo(() => query && { query, kernelBootId, sseConnected, evidence, includeRoot, profiles, recentRevision, directoryRevision, trackingDocs, attempt },
+    [query, kernelBootId, sseConnected, evidence, includeRoot, profiles, recentRevision, directoryRevision, trackingDocs, attempt])
   type Continuation = { request: NonNullable<typeof request>; page: SearchPage }
   const [state, setState] = useState<{ request: typeof request; continuation?: Continuation; page?: SearchPage; error?: string }>()
   const [nextRead, setNextRead] = useState<Continuation>()

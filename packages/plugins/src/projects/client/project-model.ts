@@ -1,4 +1,4 @@
-import { formatErrorMessage, isPosInt, useConversationSummaries, useEnvironmentCheck, usePluginContext, usePluginDocState, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
+import { formatErrorMessage, useGroupMemberPage, useEnvironmentCheck, usePluginContext, usePluginDocState, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
 import type { Project, ProjectDirectory, ProjectQueryRevision, ProjectResource } from '../contracts.ts'
 
 import { PROJECT_QUERY_REVISION_DOC, projectConversationsTarget, projectResourcesTarget } from '../navigation.js'
@@ -72,14 +72,8 @@ export function useProjectQueryRevision(projectId?: string) {
   return { ...doc, revision }
 }
 
-export function useProjectMemberSummaries(projectId: string, directory?: ProjectDirectory) {
-  const ids = Object.entries(directory?.byConversation ?? {}).flatMap(([id, group]) => {
-    const numeric = Number(id)
-    return group === projectId && isPosInt(numeric) ? [numeric] : []
-  })
-  const { byId, reload } = useConversationSummaries(ids)
-  const loading = ids.some(id => !byId.has(id))
-  const error = [...byId.values()].find(state => state.loadError)?.loadError
-  const rows = [...byId.values()].flatMap(state => state.summary ? [state.summary] : []).sort((a, b) => a.id - b.id)
-  return { byId, rows, loading, error, reload }
+export function useProjectMemberSummaries(projectId: string, directory?: ProjectDirectory, nodeId?: string) {
+  const { pluginId } = usePluginContext()
+  const page = useGroupMemberPage(pluginId, 'directory', directory ? projectId : undefined, directory?.revision, nodeId)
+  return { ...page, rows: page.rows?.map(row => row.root) ?? [] }
 }

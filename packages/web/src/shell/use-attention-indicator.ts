@@ -1,7 +1,7 @@
 import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, isPlainObject, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
-import { trackingSources, useConversationTracking } from '../overview/use-conversation-tracking.js'
+import { trackingSources, useConversationTracking, useTrackedGroupDirectories } from '../overview/use-conversation-tracking.js'
 import { compareSummaries, conversationIndex } from '../lib/conversation-index.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -139,7 +139,8 @@ export function useActivityTrees() {
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
   const { pluginSlots } = useGroupedUi()
-  const { all, directoryIssue } = useConversationGrouping('status')
+  const { all: catalog, directoryIssue } = useConversationGrouping('status')
+  const all = useTrackedGroupDirectories(catalog)
   const directoriesReady = directoryIssue === undefined
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const keys = useMemo(() => [...trackingSources(pluginSlots, plugins).keys()], [pluginSlots, plugins])

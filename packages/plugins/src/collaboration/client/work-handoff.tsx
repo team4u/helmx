@@ -1,11 +1,10 @@
 import type { DraftScope } from '@helmx/protocol/browser'
 import { useState } from 'react'
-import { PluginQueryState, useConversationSummaries, usePluginAction, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, useDirectoryMembership, useConversationSummaries, usePluginAction, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, Card, EmptyState, Field, KvGrid, ScreenSection, Select, Stack, ToolDetailText } from '@helmx/ui'
-import type { ProjectDirectory } from '../../projects/contracts.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import type { WorkOwnerCandidatePage } from '../work-owner-candidates.ts'
-import { requestStatus, type Request } from './topic-model.ts'
+import { requestStatus, type Directory, type Request } from './topic-model.ts'
 import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
 import { currentReport, phaseStatus, type WorkView } from './work-model.ts'
 
@@ -33,13 +32,14 @@ export function WorkHandoff({ task, work, ownerIssue, pending, error, clearError
   const selectionInput = { currentOwnerId, candidateId: selection?.id }
   const selected = useConversationSummaries(selection ? [selection.id] : []).byId.get(selection?.id ?? 0)
   const binding = usePluginDoc<ScopeDirectory | null>('scope-directory')
-  const directory = usePluginDoc<ProjectDirectory>(binding?.doc ?? 'scope-directory', binding?.pluginId)
-  const groupId = selection && directory?.byConversation[selection.id]
+  const directory = usePluginDoc<Directory>(binding?.doc ?? 'scope-directory', binding?.pluginId)
+  const membership = useDirectoryMembership(binding?.pluginId, binding?.doc, directory, selection ? [selection.id] : [])
+  const groupId = selection && membership.get(selection.id)
   const group = groupId ? directory?.groups.find(group => group.id === groupId) : undefined
   const summary = selected?.summary
   const revision = JSON.stringify([selection?.value, selected?.missing, summary?.title, summary?.profileId, summary?.tags,
     summary?.parentConversationId, summary?.ownedBy, binding?.pluginId, groupId, group?.label, group?.archived])
-  const verification = usePluginQuery<WorkOwnerCandidatePage>('work_owner_candidates', selectionInput, { enabled: !!selection, revision })
+  const verification = usePluginQuery<WorkOwnerCandidatePage>('work_owner_candidates', selectionInput, { enabled: !!selection && (!binding || groupId !== undefined), revision })
   const recheck = usePluginAction<WorkOwnerCandidatePage>()
   const busy = pending || recheck.pending
   const ownerTitle = useRootSummary(task.ownerConversationId, c => c.title)
@@ -84,7 +84,7 @@ export function WorkHandoff({ task, work, ownerIssue, pending, error, clearError
           clearError(); recheck.clearError(); select(options.find(option => option.value === e.target.value))
         }} />
     </Field>
-    {selection && !verification.ready && <PluginQueryState query={verification} />}
+    {selection && !verification.ready && <PluginQueryState query={membership.error || membership.pending ? membership : verification} />}
     {selection === null && <Callout tone="warn">{t('Destination changed. Choose a new owner again.', '目标会话已变化，请重新选择负责人。')}</Callout>}
     {target && <Card variant="subtle" title={t('Handoff summary', '交接摘要')}>
       <KvGrid items={[

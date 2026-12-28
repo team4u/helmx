@@ -1,3 +1,5 @@
+import type { PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
+import { readSessionGroup } from '../lib/conversation-directory.js'
 /** Pure workbench tab, badge, artifact organization, and workspace-changes discovery logic. */
 import {
   isJsonObject, isPlainObject, isPluginSummaryActive, resolveLocalizedText, resolveWorkbenchPanelBadge,
@@ -39,12 +41,22 @@ export function workbenchConversationMap(doc: unknown, field: string) {
   return isPlainObject(map) ? map : undefined
 }
 
-export function isWorkbenchPanelVisible(
+export function workbenchVisibility(
   { pluginId, spec }: GroupedUiSpecs['workbenchPanels'][number], conversationId: number | undefined, docs: Readonly<Record<string, unknown>>,
-): boolean {
-  if (!spec.visibleFor) return true
-  const map = workbenchConversationMap(docs[`${pluginId}/${spec.visibleFor.doc}`], spec.visibleFor.byConversationField)
-  return conversationId !== undefined && map !== undefined && Object.hasOwn(map, conversationId)
+  readSessionDoc?: (key: PluginSessionDocKey) => PluginSessionDocState,
+): boolean | undefined {
+  const selector = spec.visibleFor
+  if (!selector) return true
+  if (conversationId === undefined) return false
+  if ('sessionDoc' in selector) {
+    const state = readSessionDoc?.({ pluginId, docName: selector.sessionDoc, conversationId })
+    if (state?.deleted) return false
+    if (!state?.connected || !state.hasValue || state.error) return
+    const group = readSessionGroup(state.value, selector.membershipField)
+    return group === undefined ? undefined : group !== null
+  }
+  const map = workbenchConversationMap(docs[`${pluginId}/${selector.doc}`], selector.byConversationField)
+  return map && Object.hasOwn(map, conversationId)
 }
 
 export function buildWorkbenchTabs(input: {
