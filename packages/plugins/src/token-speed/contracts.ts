@@ -25,6 +25,7 @@ export interface TokenSpeedRate {
 export interface TokenSpeedStatus {
   phase: 'decoding' | 'tools' | 'settled'
   rate?: TokenSpeedRate
+  previousRate?: TokenSpeedRate
   outputTokens: number
   source: TokenSpeedSource
   ttftMs?: number

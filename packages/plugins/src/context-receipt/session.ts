@@ -47,6 +47,7 @@ export function sessionTelemetry<T>(ctx: HelmxPluginContext, name: string, lifec
   })
   return {
     on, remove, get active() { return active },
+    read: (id: number) => ignoreConversationNotFound(() => doc.get(id)),
     write: (id: number, value: T | null) => ignoreConversationNotFound(() => { doc.set(id, value); return true }),
   }
 }
