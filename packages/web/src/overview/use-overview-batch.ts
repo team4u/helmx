@@ -48,6 +48,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
   const additions = extra && extra.version === version ? extra.pages : EMPTY_ADDITIONS
   const groups = useMemo(() => selectionGroups(selection, additions), [selection, additions])
   const pool = useMemo(() => groups.flatMap(group => group.candidates.map(candidate => candidate.root)), [groups])
+  const eligibleIds = useMemo(() => new Set(pool.filter(isConversationBulkSelectable).map(root => root.id)), [pool])
   const reportSelectionError = useStableCallback((error: unknown) => {
     if (error instanceof CoreRpcError && error.code === OVERVIEW_ROWS_CHANGED) {
       selection.refresh()
@@ -58,7 +59,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
     }
   })
   const checkSelection = useStableCallback(async (): Promise<boolean> => {
-    if (selection.settling || preflight.current || ![...selectedIds].every(id => selectable.has(id))) return false
+    if (selection.settling || preflight.current || ![...selectedIds].every(id => eligibleIds.has(id))) return false
     const controller = new AbortController()
     preflight.current = controller
     try {
@@ -72,7 +73,12 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
       if (preflight.current === controller) preflight.current = null
     }
   })
-  const batch = useBulkArchive({ renderedRoots: pool, settling: selection.settling,
+  const settledPool = useRef<readonly ConversationSummary[]>([])
+  useIsomorphicLayoutEffect(() => {
+    if (!selection.settling) settledPool.current = pool
+  }, [selection.settling, pool])
+  // Retain selection intent across loading. Only the current settled pool can authorize mutations.
+  const batch = useBulkArchive({ renderedRoots: !archived && selection.settling ? settledPool.current : pool, settling: selection.settling,
     targetArchived: !archived, pushNotice, t, checkScope, checkSelection, selectionVersion: version })
   const busy = selection.settling || resolving || !!readingGroup || !!patching || batch.deleting || batch.archiving
   const { selectable, selectedIds, archivable } = batch

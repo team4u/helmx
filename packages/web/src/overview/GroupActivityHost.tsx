@@ -1,34 +1,25 @@
 import { useMemo } from 'react'
 import type { GroupActivityProps, GroupAttentionItem } from '@helmx/plugin-client'
-import { useConversations, useHelmxSelector, usePlugins, useProfilesSlice } from '../lib/store-context.js'
-import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
+import { conversationTrackingCandidates } from '@helmx/protocol/browser'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { useGroupedUi, useHelmxSelector, usePlugins, useProfilesSlice } from '../lib/store-context.js'
 import { collectAttentionTrees, projectAttentionTree } from '../shell/attention-model.js'
+import { useActivityConversations, useActivityDocs } from '../shell/use-attention-indicator.js'
 import { compareAttention, treeAttention, type AttentionItem } from './tree-attention.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
-import { useConversationTracking } from './use-conversation-tracking.js'
+import { trackingSources, useConversationTracking } from './use-conversation-tracking.js'
 
 export function GroupActivityHost({ pluginId, directoryDoc, groupId, attentionLimit = 0, children }: GroupActivityProps & { pluginId: string }) {
   const { scope, directories, includeRoot } = useConversationGrouping('status', `groups:${pluginId}/${directoryDoc}/${groupId}`)
-  const live = useConversations()
-  const liveById = useHelmxSelector(s => s.summaryById)
   const plugins = usePlugins()
+  const { pluginSlots } = useGroupedUi()
   const { profiles } = useProfilesSlice()
-  const background = useHelmxSelector(s => s.conversationBackground.snapshot.byConversation)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const retainedIds = useMemo(() => {
-    const ids = new Set<number>()
-    if (!scope?.group) return ids
-    // Sparse snapshots can omit a parent, and an ask can arrive before its conversation.
-    for (const { parentConversationId } of live) {
-      if (parentConversationId !== undefined && !liveById.has(parentConversationId)) ids.add(parentConversationId)
-    }
-    for (const [id, requests] of asks) if (requests.some(ask => ask.status === 'pending')) ids.add(id)
-    return ids
-  }, [scope, live, liveById, asks])
-  const { summaries } = useRetainedConversationSummaries(retainedIds, 'parents')
-  const cold = useMemo(() => new Map(summaries.filter(c => !liveById.has(c.id)).map(c => [c.id, c])), [summaries, liveById])
-  const conversations = useMemo(() => cold.size ? [...live, ...cold.values()] : live, [live, cold])
-  const { attention, failures } = useConversationTracking(directories, scope, cold)
+  const sources = useMemo(() => [...trackingSources(pluginSlots, plugins).values()], [pluginSlots, plugins])
+  const docs = useActivityDocs(sources, !!scope?.group)
+  const retainedIds = useMemo(() => new Set(conversationTrackingCandidates(Object.values(docs))), [docs])
+  const { conversations, background } = useActivityConversations(retainedIds, !!scope?.group)
+  const { attention, failures } = useConversationTracking(directories, scope, conversationIndex(conversations))
   const trees = useMemo(() => collectAttentionTrees({ conversations, plugins, profiles, background }), [conversations, plugins, profiles, background])
   const counts = useMemo(() => {
     if (!scope?.group || !includeRoot) return

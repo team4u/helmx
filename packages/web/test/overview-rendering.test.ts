@@ -16,7 +16,7 @@ import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-has
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { archiveQueryFixture, cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview, withQueryOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
-import { makeAsk, makeAssistantEntry, makeConversationDetail } from './helpers/fixtures.js'
+import { makeAsk, makeAssistantEntry, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
@@ -701,6 +701,7 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
         const ids = JSON.parse(new URLSearchParams(search).get('conversationIds') ?? '[]') as number[]
         return { conversations: server.filter(summary => ids.includes(summary.id)), watermark: { bootId, seq: 2 } }
       },
+      'GET /api/conversations/1': makeConversationDetail({ ...roots[0]!, entries: [] }),
       'GET /api/conversations/100': makeConversationDetail({ ...done, entries: [makeAssistantEntry('Cold result.', { id: 42 })] }),
     }, () => withQueryOverview(store, async ({ container }) => {
       assert.deepEqual(requests.map(r => [r.groupsOnly, r.groupKey]), [
@@ -735,6 +736,10 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       assert.ok(requests[4]?.after && !requests[4]?.before && container.querySelector('[data-conversation-id="1"]'))
       assert.equal(store.getConversationSummary(1), undefined)
       assert.doesNotMatch(container.textContent ?? '', /Load more conversations/)
+      await actClick(container.querySelector('[data-conversation-id="1"] .overview-card-open'))
+      expectPreview(1)
+      await closePreview()
+      assert.equal(requests.length, 5)
       await applyHash(store, '#/overview?sp.q=%23201')
       assert.equal(container.querySelector('.conversation-ancestor-path')?.textContent, '会话 200')
       assert.match(container.querySelector('.ask-reminder')?.textContent ?? '', /Approve cold task/)
@@ -746,6 +751,29 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       assert.ok((await openOverviewFilters(container)).querySelector('[aria-label="Filter by directory"]'))
     }))
   } finally { vi.unstubAllGlobals() }
+})
+
+test('仅插件徽标变化也会刷新冷卡片的运行分组', async () => {
+  const cold = conv({ id: 9, profileId: 'coder' })
+  const key = 'builtin:workflow/run-badges'
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [],
+    plugins: [makePlugin({ id: 'builtin:workflow' })],
+    uiContributions: [{ pluginId: 'builtin:workflow', surface: 'workbench.panel', spec: { id: 'cold-runs', label: 'Runs',
+      scope: { conversationIds: [cold.id] }, badge: { doc: 'run-badges', byConversationField: 'byConversation' } } }],
+    pluginDocs: { [key]: { byConversation: {} } },
+  })
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) =>
+    archiveQueryFixture(store, json as ConversationTreeQuery, [cold]),
+  }, () => withQueryOverview(store, async ({ container }) => {
+    assert.ok(cardById(container, cold.id))
+    assert.match(segTab(container, 'Running')?.textContent ?? '', /0/)
+    await runAct(() => store.updateLive(live => ({ ...live, seq: live.seq + 1,
+      pluginDocs: { ...live.pluginDocs, [key]: { byConversation: { [cold.id]: { tone: 'accent', count: 1 } } } },
+    })))
+    assert.match(segTab(container, 'Running')?.textContent ?? '', /1/)
+    assert.ok(cardById(container, cold.id)?.querySelector('.status-dot-background'))
+    assert.equal(store.getConversationSummary(cold.id), undefined)
+  }))
 })
 
 test('总览复用打开的工作台会话并保留定位和临时标签', async () => {

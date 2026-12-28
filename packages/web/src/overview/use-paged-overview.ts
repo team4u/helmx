@@ -85,7 +85,7 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   const timeZone = groupBy === 'date' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined
   const coldViewed = useMemo(() => new Set(enabled ? [...viewed].filter(id => !byId.has(id)) : []), [enabled, viewed, byId])
   const retained = useRetainedConversationSummaries(coldViewed)
-  const profileNames = useMemo(() => new Map(profiles.map(profile => [profile.id, profile.name])), [profiles])
+  const profileNames = useMemo(() => new Map(profiles.map(profile => [profile.id, profile.name || profile.id])), [profiles])
   const viewedKey = [...retained.summaries, ...[...viewed].flatMap(id => byId.get(id) ?? [])]
     .filter(root => root.parentConversationId === undefined && root.status === 'done' && root.unread && root.ownedBy !== 'helmx')
     .map(root => root.id).sort((a, b) => a - b).slice(0, 100).join(',')

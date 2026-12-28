@@ -219,7 +219,7 @@ describe('conversation-archive-menu', () => {
     const nextBatchBar = document.querySelector('.overview-batch-bar .batch-bar-actions')!
     await actClick(getByRole(nextBatchBar, 'button', { name: 'Select all', exact: true })); await settle()
     await actClick(getByRole(nextBatchBar, 'button', { name: /^Restore/ })); await settle()
-    assert.deepEqual(patchRequests, [{ url: '/api/conversations/2', method: 'PATCH', body: { tags: ['keep'] } }])
+    assert.deepEqual(patchRequests, [{ url: '/api/conversations/2', method: 'PATCH', body: { tags: ['keep'], expectedStateSeq: 1 } }])
     assert.ok(observed?.notices.some((n) => n.title === 'Restored 1 conversation'))
   })
 
