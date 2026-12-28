@@ -16,6 +16,7 @@ import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, wait
 import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
 import { makeAsk, makeAssistantEntry, makeConversationDetail } from './helpers/fixtures.js'
+import { withFetchJson } from './helpers/fetch-stub.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -508,12 +509,13 @@ test('总览在手机弹层内选中指定子会话审批并保留原页', async
   const media = mockMatchMedia(query => query.includes('max-width'))
   const child = conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 2 })
   const target = { kind: 'overview' as const, params: { bucket: 'needs_attention' } }
+  const detail = makeConversationDetail(child)
   const store = overviewStore({ primaryTarget: target, conversations: [conv({ id: 1 }), child],
-    conversationDetails: { 11: makeConversationDetail(child) },
+    conversationDetails: { 11: detail },
     pendingAsks: [makeAsk({ id: 'first', conversationId: 11 }), makeAsk({ id: 'second', conversationId: 11, createdAt: 2 })],
   })
   try {
-    await withOverview(store, async ({ container }) => {
+    await withFetchJson({ 'GET /api/conversations/11': () => detail }, () => withOverview(store, async ({ container }) => {
       await actClick(buttonByText(container, /1 more pending/i))
       await actClick(buttonByText(container, /Ask second/))
       expectPreview(11)
@@ -524,11 +526,13 @@ test('总览在手机弹层内选中指定子会话审批并保留原页', async
       await closePreview()
       const request = buttonByText(container, /Ask second/)
       await actClick(request)
-      await actClick(previewDialog()?.querySelector('button[aria-label="Open in workbench"]'))
+      const openInWorkbench = () => previewDialog()?.querySelector('button[aria-label="Open in workbench"]')
+      await waitForCondition(() => !!openInWorkbench())
+      await actClick(openInWorkbench())
       assert.deepEqual(store.getPrimaryTarget(), target)
       assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 11 })
       assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 11, id: 'second' })
-    })
+    }))
   } finally { media.restore() }
 })
 
