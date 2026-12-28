@@ -416,17 +416,29 @@ export async function prepareToolResultWith(
   if (protection) {
     const capture = (text: string, field?: string) => protection.capture(conversationId, text, field)
     const project = (raw: unknown) => assertJsonSafe(raw, {
+      redact: text => capture(text),
       redactValue: (text, parent, key) => {
         if (key === 'data' && parent && 'mimeType' in parent && String(parent.mimeType).startsWith('image/')) return text
         return capture(text, key)
       },
     }) as JsonValue
+    const output = () => {
+      const parts = safe.output ?? []
+      const texts = parts.filter(part => part.type === 'text')
+      if (texts.length > 1) {
+        // A tool can split a credential between two updates, including midway through a single token.
+        const joined = texts.map(part => part.text).join('')
+        const protectedText = capture(redact(joined))
+        if (protectedText !== joined) return [{ type: 'text' as const, text: protectedText }, ...parts.filter(part => part.type !== 'text')]
+      }
+      return parts.map(part => part.type === 'text' ? { ...part, text: capture(part.text) } : part)
+    }
     // Resolve structured values first so the same value is protected in free-form echoes.
     safe = {
       ...safe,
       ...(safe.structuredOutput !== undefined ? { structuredOutput: project(safe.structuredOutput) } : {}),
       ...(safe.details !== undefined ? { details: project(safe.details) } : {}),
-      ...(safe.output ? { output: safe.output.map(part => part.type === 'text' ? { ...part, text: capture(part.text) } : part) } : {}),
+      ...(safe.output ? { output: output() } : {}),
       ...(safe.diagnostics ? { diagnostics: safe.diagnostics.map(d => ({ ...d, message: capture(d.message) })) } : {}),
       ...(safe.control?.handoff ? { control: { ...safe.control, handoff: capture(safe.control.handoff) } } : {}),
     }

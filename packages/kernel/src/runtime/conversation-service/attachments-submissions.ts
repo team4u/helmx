@@ -93,7 +93,7 @@ export async function resolveAuthorizedAttachments(
         { conversationId, artifactId, artifactConversationId: metadata.conversationId },
       )
     }
-    out.push({ ref: { id: metadata.id, name: metadata.name, mimeType: metadata.mimeType, size: metadata.size }, metadata })
+    out.push({ ref: { id: metadata.id, name: ctx.capture(conversationId, metadata.name), mimeType: metadata.mimeType, size: metadata.size }, metadata })
   }
   return out
 }

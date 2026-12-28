@@ -4,9 +4,9 @@ import {
 } from '@earendil-works/pi-ai'
 import { resolveAzureBaseUrl } from '@earendil-works/pi-ai/api/azure-openai-config'
 import { createAssistantMessageEventStream, type AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
-import { errorMessageOf, HelmxError, isPlainObject, type ContentProtection, type ContentRequestScope } from '@helmx/protocol'
+import { ContentProtectionRejection, errorMessageOf, HelmxError, isPlainObject, type ContentProtection, type ContentRequestScope } from '@helmx/protocol'
 
-type TextTransform = (text: string) => string
+type TextTransform = (text: string, field?: string) => string
 export type ModelTaskScope = Pick<ContentRequestScope, 'conversationId' | 'taskId' | 'attempt'>
 type RequestOptions = Parameters<Models['streamSimple']>[2]
 export interface HarnessModelProtection {
@@ -16,13 +16,15 @@ export interface HarnessModelProtection {
 
 // Protection callbacks may report the very content that failed validation. Keep the failure safe at its source.
 export class ModelContentProtectionError extends HelmxError {
-  constructor() {
-    super('content_protection_failed', 'Model content protection rejected the operation', 502)
+  constructor(rejection?: ContentProtectionRejection) {
+    super(rejection?.code ?? 'content_protection_failed', rejection?.message ?? 'Model content protection rejected the operation', rejection?.status ?? 502)
   }
 }
 
 function guardProtection<T>(run: () => T): T {
-  try { return run() } catch { throw new ModelContentProtectionError() }
+  try { return run() } catch (error) {
+    throw new ModelContentProtectionError(error instanceof ContentProtectionRejection ? error : undefined)
+  }
 }
 
 export function getModelContentProtection(get: (() => ContentProtection | undefined) | undefined): ContentProtection | undefined {
@@ -30,7 +32,7 @@ export function getModelContentProtection(get: (() => ContentProtection | undefi
 }
 
 export function captureModelText(protection: ContentProtection, conversationId: number | undefined, redact: TextTransform): TextTransform {
-  return (text) => guardProtection(() => projection(() => protection.capture(conversationId, redact(text))))
+  return (text, field) => guardProtection(() => projection(() => protection.capture(conversationId, redact(text), field)))
 }
 
 function projection(run: () => string): string {
@@ -41,7 +43,7 @@ function projection(run: () => string): string {
 
 function mapJsonObject(object: JsonObject, transform: TextTransform): JsonObject {
   if (!isPlainObject(object)) throw new ModelContentProtectionError()
-  return Object.fromEntries(Object.entries(object).map(([key, value]) => [key, mapJson(value, transform)]))
+  return Object.fromEntries(Object.entries(object).map(([key, value]) => [key, typeof value === 'string' ? transform(value, key) : mapJson(value, transform)]))
 }
 
 function mapJson(value: JsonValue, transform: TextTransform): JsonValue {
@@ -117,7 +119,7 @@ function mapMessage(message: Message, transform: TextTransform): Message {
 function projectRequest(context: Context, protection: ContentProtection, scope: ContentRequestScope, redact: TextTransform): Context {
   return guardProtection(() => {
     const request = protection.request(scope)
-    const transform = (text: string) => projection(() => request.project(redact(text)))
+    const transform = (text: string, field?: string) => projection(() => request.project(redact(text), field))
     try {
       return {
         ...context,

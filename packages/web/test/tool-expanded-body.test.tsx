@@ -307,13 +307,13 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       await rerender(bodyUi({ toolName: 'bash', input: { command }, presentationMeta: { nested: { authToken: metadataValue } } }))
       assert.equal(host.querySelector('.trace-cmd-head code')?.textContent, command)
       const copyCommand = host.querySelector<HTMLButtonElement>('.trace-cmd-head button')!
-      assert.equal(copyCommand.disabled, true)
+      assert.equal(copyCommand.disabled, false)
       await actClick(copyCommand)
-      assert.equal(clip.lastText(), 'pnpm test --filter @helmx/web')
+      assert.equal(clip.lastText(), command)
       await actClick(host.querySelector('.trace-raw .btn-inline'))
       expectText(host, /example-value/, /fixture-value/)
-      assert.equal(buttonByText(host, 'Copy input JSON').disabled, true)
-      assert.equal(buttonByText(host, 'Copy presentation metadata').disabled, true)
+      assert.equal(buttonByText(host, 'Copy input JSON').disabled, false)
+      assert.equal(buttonByText(host, 'Copy presentation metadata').disabled, false)
       await actClick(host.querySelector('.trace-raw .btn-inline'))
 
       for (const value of ['{{HX_API_KEY_1234abcd}}', '[REDACTED]']) {

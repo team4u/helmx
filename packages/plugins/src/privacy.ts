@@ -1,6 +1,6 @@
 import {
   CONTENT_PROTECTION_CAPABILITY_ID, HelmxError, MODEL_PROVIDER_DETAIL_SECTION_SLOT,
-  checkSchema, s, type ContentProtection, type PluginActionContext, type PluginDefinition,
+  checkSchema, s, type ContentProtection, type PluginActionContext, type PluginDefinition, type ModelProviderSummary,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONTEXT_RECEIPT_DETAIL_SLOT } from './context-receipt/detail-slot.js'
@@ -8,9 +8,9 @@ import { managementActions } from './tiers/actions.js'
 import { asConversationEntryEvent, asDeletedConversationId, createSerialQueue, resolveTargetConversationId } from './shared-helpers.js'
 import { confirmUse } from './privacy/approval.js'
 import {
-  PRIVACY_PLUGIN_ID, configSchema, defaults, historySchema, previewSchema, settingsSchema, type PrivacyRecord,
+  PRIVACY_PLUGIN_ID, configSchema, defaults, historySchema, previewSchema, settingsSchema, savedSchema, type PrivacyRecord,
 } from './privacy/contracts.js'
-import { compilePolicy, preview, PrivacyProtection } from './privacy/protection.js'
+import { compilePolicy, endpointPin, preview, PrivacyProtection } from './privacy/protection.js'
 
 export { PRIVACY_PLUGIN_ID }
 const configKey = 'rules'
@@ -48,7 +48,6 @@ export function createPrivacyPlugin(): PluginDefinition {
       ctx.host.onEvent('conversation.entry', raw => {
         const entry = asConversationEntryEvent(raw)
         if (entry?.kind !== 'pi.reset') return
-        protection.forget(entry.conversationId)
         history.delete(entry.conversationId)
       })
       ctx.service({
@@ -56,10 +55,10 @@ export function createPrivacyPlugin(): PluginDefinition {
         async prepare() {
           const saved = await ctx.host.secrets.get(configKey)
           let config: unknown
-          try { config = saved === undefined ? defaults() : JSON.parse(saved) }
+          try { config = saved === undefined ? { config: defaults(), pins: {} } : JSON.parse(saved) }
           catch { throw new HelmxError('privacy_config_invalid', 'Cannot read saved privacy rules.', 500) }
-          if (!checkSchema(configSchema, config)) throw new HelmxError('privacy_config_invalid', 'Invalid saved privacy rules.', 500)
-          protection.configure(compilePolicy(config))
+          if (!checkSchema(savedSchema, config)) throw new HelmxError('privacy_config_invalid', 'Invalid saved privacy rules.', 500)
+          protection.configure(compilePolicy(config.config, config.pins))
         },
         start() {},
         async stop() { await writes.drain(); protection.stop() },
@@ -72,7 +71,7 @@ export function createPrivacyPlugin(): PluginDefinition {
       ctx.hook.onBeforeTurn(turn => ({
         action: 'transform', value: { ...turn, sections: [...turn.sections, {
           id: 'privacy.references',
-          text: 'Protected values appear as {{HX_KIND_id}}. Keep them intact. For authorized file writes or shell commands the host asks for permission and supplies the value at execution. Use double quotes for shell arguments. Do not look up or guess original values. If a reference expired, ask the user to supply the value again.',
+          text: 'Protected values appear as {{HX_KIND_id}}. Keep them intact. For authorized file writes or shell commands the host asks for permission and supplies the value at execution. Use references only in file content or literal arguments of one simple shell command. Use double quotes for shell arguments. Edit protected lines by original line number and revision. Do not look up or guess original values. If a reference expired, ask the user to supply the value again.',
         }] },
       }))
       const action = managementActions(ctx)
@@ -82,27 +81,42 @@ export function createPrivacyPlugin(): PluginDefinition {
         inputSchema: s.object({}), outputSchema: settingsSchema,
         handler: (_, context) => {
           requireSettingsAccess(context)
-          return { config: protection.current.config }
+          return { config: protection.current.config, revision: protection.revision }
         },
       })
       action({
         id: 'save', description: 'Validate and save privacy rules with user authentication',
         inputSchema: settingsSchema, outputSchema: settingsSchema,
-        handler: ({ config }, context) => writes.enqueue(async () => {
+        handler: ({ config, revision }, context) => writes.enqueue(async () => {
           requireSettingsAccess(context)
-          const policy = compilePolicy(config)
-          const raw = JSON.stringify(config)
-          if (raw === JSON.stringify(protection.current.config)) return { config }
-          if ([...config.words, ...config.allow, ...config.prefixes, ...config.patterns].some(item => redact(item) !== item)) throw new HelmxError('privacy_config_invalid', 'Managed credentials cannot be used in privacy rules.', 400)
-          await ctx.host.secrets.set(configKey, raw)
+          if (revision !== protection.revision) throw new HelmxError('privacy_policy_changed', 'Privacy rules changed. Reload before saving.', 409)
+          if ([...config.words, ...config.allow, ...config.prefixes, ...config.patterns].some(item => redact(item) !== item)) {
+            throw new HelmxError('privacy_config_invalid', 'Managed credentials cannot be used in privacy rules.', 400)
+          }
+          const pins: Record<string, string> = Object.create(null)
+          const policy = compilePolicy(config, pins)
+          if (config.skipProviders.length) {
+            const providers = await ctx.host.invokeAction('core:models', 'providers', {}) as ModelProviderSummary[]
+            for (const id of config.skipProviders) {
+              const previous = protection.current.pins[id]
+              const url = providers.find(p => p.id === id)?.baseUrl
+              if (!previous && !url) throw new HelmxError('privacy_destination_unknown', 'The provider must have a known endpoint to skip masking.', 400)
+              // Changing an unrelated rule never refreshes consent to a different endpoint.
+              pins[id] = previous ?? endpointPin(url!)
+            }
+          }
+          await ctx.host.secrets.set(configKey, JSON.stringify({ config, pins }))
           protection.configure(policy)
-          return { config }
+          return { config, revision: protection.revision }
         }),
       })
       action({
         ...query, id: 'preview', description: 'Test masking on text without saving it or issuing reusable references',
         inputSchema: s.object({ text: s.string({ maxLength: 65536 }), config: s.optional(configSchema) }), outputSchema: previewSchema,
-        handler: ({ text, config }) => preview(config ? compilePolicy(config) : protection.current, text, redact),
+        handler: ({ text, config }, context) => {
+          if (!config) requireSettingsAccess(context)
+          return preview(config ? compilePolicy(config) : protection.current, text, redact)
+        },
       })
       action({
         ...query, id: 'history', description: 'List recent privacy hit counts for a conversation',

@@ -228,3 +228,10 @@ test('keeps long scans responsive and rejects excess work without returning part
   const value = 'token='.repeat(20_000)
   assert.deepEqual(scan(`token=${value}`), [{ start: 6, end: 6 + value.length, kind: 'TOKEN', action: 'mask' }])
 })
+
+
+test('leaves ordinary request headers and source declarations intact', () => {
+  assertMatches('curl --header X-Trace:build-42 https://example.test/status', [])
+  assertMatches('type Options = { token: number; password: string; apiKey: string }', [])
+  assertMatches('const apiKey = config.key\nconst token = ctx.auth.current\nconst secret = getSecret()', [])
+})

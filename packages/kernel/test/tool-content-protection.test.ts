@@ -256,7 +256,7 @@ describe('protected shell boundaries', () => {
       const args = Object.freeze({ command })
       const result = await bash.execute(args, withEnv(cwd, env, (text) => live.push(text)), ctx)
       assert.equal(result.isError, false, textOf(result))
-      assert.equal(textOf(result), '<[REDACTED]>\n<double=[REDACTED]>\n<single=[REDACTED]>\n')
+      assert.equal(textOf(result), `<${REFERENCE}>\n<double=${REFERENCE}>\n<single=${REFERENCE}>\n`)
       assertPrivate([result, live, args, spawned[0]?.source], 'fixture value', 'fixture second line')
       assert.deepEqual(Object.values(spawned[0]!.env!), [value])
       assert.deepEqual(calls, [{ use: { conversationId: 29, nodeId: 'local', signal: ctx.abortSignal, target: { kind: 'shell', cwd, command } }, references: [REFERENCE] }])
@@ -392,8 +392,8 @@ describe('protected shell boundaries', () => {
     deps.envFabric = { ...deps.envFabric, isOnline: () => true, nodePlatformOf: () => 'linux', envForTarget: () => env }
     const command = `echo ${REFERENCE}`
     const result = await runShell(deps, command, { conversationId: 29, nodeId: 'fixture-node', cwd: remoteCwd, onOutputChunk: ({ text }) => observed.push(text) })
-    assert.equal(result.output, '[REDACTED]')
-    assert.deepEqual(observed, ['[REDACTED]'])
+    assert.equal(result.output, REFERENCE)
+    assert.deepEqual(observed, [REFERENCE])
     assert.deepEqual(calls[0]?.use.target, { kind: 'shell', cwd: remoteCwd, command })
     assert.equal(calls[0]?.use.nodeId, 'fixture-node')
     const gate = await runGate(deps, 'echo public', { conversationId: 29, nodeId: 'fixture-node', cwd: remoteCwd })

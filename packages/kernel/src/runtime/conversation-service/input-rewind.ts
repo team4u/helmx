@@ -396,7 +396,9 @@ export async function prepareInput(
     externalThreadId: channel.externalThreadId === undefined ? undefined : redact(channel.externalThreadId),
     senderName: channel.senderName === undefined ? undefined : redact(channel.senderName),
   })
-  const safeReferences = opts?.references?.length ? redactAndDedupeContextReferences(opts.references, redact) : undefined
+  // Keep the original locator for resolution. Only the persisted reference and prompt may use a private alias.
+  const locator = (text: string) => stash.redact(text)
+  const safeReferences = opts?.references?.length ? redactAndDedupeContextReferences(opts.references, locator) : undefined
   const payload: { conversationId: number; input: ConversationInput } = {
     conversationId: id,
     input: {
@@ -446,11 +448,12 @@ export async function prepareInput(
   const resolvedAttachments = finalIds.length > 0 ? await resolveAuthorizedAttachments(id, finalIds) : undefined
   if (protection !== host.contentProtection?.()) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
   input.text = redact(input.text)
-  const redactedRefs = input.references?.length ? redactAndDedupeContextReferences(input.references, redact) : undefined
+  const references = input.references?.length ? redactAndDedupeContextReferences(input.references, locator) : undefined
+  const redactedRefs = references && protection ? redactAndDedupeContextReferences(references, redact) : references
   if (input.meta !== undefined) input.meta = redactJsonValue(input.meta, redact) as Record<string, unknown>
   input.attachments = resolvedAttachments?.map((r) => r.ref)
   input.references = redactedRefs?.length ? redactedRefs : undefined
-  return { kind: 'final' as const, input, resolvedAttachments }
+  return { kind: 'final' as const, input, resolvedAttachments, references }
 }
 
 function applyFirstInputTitle(ctx: ConversationCtx, id: number, input: ConversationInput): void {
@@ -606,6 +609,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   if (opts.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
   assertAccess()
   const protection = ctx.contentProtection?.()
+  const revision = protection?.revision
   const prepared = await prepareInput(ctx, id, text, opts, initialAttachments)
   if (opts.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   assertBeforeCommit()
@@ -622,9 +626,9 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
 
   const { skillBlock, userBody } = await expandLeadingSkills(ctx, id, input.origin, input.text, assertPostIoGuards)
   let referencesBlock: string | undefined
-  if (input.references?.length) {
+  if (prepared.references?.length) {
     const resolved = await resolveContextReferencesBlock({
-      references: input.references,
+      references: prepared.references,
       conversation: ctx.summaryWithOwnership(id),
       readWorkspaceFile: (rawPath, signal) => ctx.readConversationFile(id, rawPath, { scope: 'workspace', ...(signal !== undefined ? { signal } : {}) }),
       getConversationSummary: (cid) => { requireConv(ctx.store, cid); return ctx.summaryWithOwnership(cid) },
@@ -653,7 +657,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   const check = () => {
     ctx.assertNotDeleting(id)
     assertBeforeCommit()
-    if (protection !== ctx.contentProtection?.()) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
+    if (protection !== ctx.contentProtection?.() || protection?.revision !== revision) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
     if (idleRewrite) assertNoPendingAsks(ctx, id, 'rewrite')
     else if (rejectAsk) assertNoPendingAsks(ctx, id)
   }

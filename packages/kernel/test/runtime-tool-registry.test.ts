@@ -562,6 +562,19 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     assert.equal((spilled.output?.[0] as { text: string }).text, 'spilled:aaaaaaaa')
   })
 
+  it('protects split output and dynamic data keys before returning even a small tool result', async () => {
+    const sample = 'synthetic-split-value'
+    const capture = (_id: number | undefined, text: string) => text.replaceAll(sample, 'protected')
+    const result = await prepareToolResultWith({ spill: async (_id, _call, text) => ({ text }) }, value => value, 1, {
+      output: [{ type: 'text', text: sample.slice(0, 4) }, { type: 'text', text: sample.slice(4) }],
+      structuredOutput: { [sample]: sample },
+    }, undefined, {
+      capture, request: () => { throw new Error('unexpected request') }, authorize: async () => { throw new Error('unexpected authorization') },
+    })
+    assert.deepEqual(result.output, [{ type: 'text', text: 'protected' }])
+    assert.deepEqual(result.structuredOutput, { protected: 'protected' })
+  })
+
   it('guardToolExecutionResult: validates/redacts full envelope and rejects all non-JSON/disguised/accessor payloads', () => {
     const usage = {
       input: 12, output: 8, cacheRead: 2, cacheWrite: 1, cacheWrite1h: 1, reasoning: 3, totalTokens: 23,

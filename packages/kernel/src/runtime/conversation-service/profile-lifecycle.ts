@@ -582,7 +582,7 @@ async function prepareContextOp(
   ctx.assertNotDeleting(id)
   requireConv(ctx.store, id)
   const conversation = await requireSdkConversation(ctx.harness, id)
-  return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.capture(id, raw) : undefined }
+  return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.stash.redact(raw) : undefined }
 }
 
 function settleContextOp(ctx: ConversationCtx, id: number): ConversationSummary {
@@ -602,7 +602,9 @@ export async function resetConversation(
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
   ctx.checkGuards(id, guard, assertBeforeCommit)
-  await conversation.reset(safeText, BACKGROUND_CONTEXT)
+  const reset = ctx.contentProtection?.()?.prepareReset?.(id, safeText)
+  await conversation.reset(reset ? reset.handoff : safeText && ctx.capture(id, safeText), BACKGROUND_CONTEXT)
+  reset?.commit()
   ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
     ctx.runtimeModelOverrides.delete(id)
@@ -615,7 +617,8 @@ export async function compactConversation(
   ctx: ConversationCtx, id: number, opts?: { instructions?: string },
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-  const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'instructions')
+  const { conversation, safeText: instructions } = await prepareContextOp(ctx, id, opts, 'instructions')
+  const safeText = instructions && ctx.capture(id, instructions)
   ctx.checkGuards(id, guard, assertBeforeCommit)
   // A manual summary is an SDK write and drains the inbox when idle, bypassing retry.
   await conversation.commit(async tx => {

@@ -2,7 +2,7 @@ import { previewIntent } from '../lib/preview-model.js'
 /** Input, output, and structured diagnostics for built-in tool details. */
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolDetailProps, ToolEditDiff } from '@helmx/protocol/browser'
-import { Badge, Button, Callout, CopyButton, HelmxIcon, IconButton, KvGrid, ToolDetailSection, ToolDetailText, type BadgeTone } from '@helmx/ui'
+import { Badge, Button, Callout, CopyButton, HelmxIcon, KvGrid, ToolDetailSection, ToolDetailText, type BadgeTone } from '@helmx/ui'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -22,7 +22,6 @@ import { PluginUiView } from '../ui/PluginUiView.js'
 import { isToolFailed } from './tool-placement.js'
 import { buildToolViewProps } from './timeline-plugins.js'
 import type { ToolTrace } from './timeline-model.js'
-import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import {
   asRecord,
   bashBodyData,
@@ -161,16 +160,6 @@ function TruncatedOutputFooter({ tool, resultFetch, hiddenNote }: { tool: ToolTr
   )
 }
 
-function ToolInputCopy({ text, label }: { text: string; label?: string }) {
-  const { t } = useWebLocale()
-  if (!containsSensitiveCredentialPattern(text)) return <CopyButton text={text} label={label} className={label === undefined ? 'btn btn-ghost btn-icon-xs' : undefined} />
-  const title = t('conv.copy.credentialTitle')
-  const ariaLabel = t('conv.copy.credentialAria', { label: label ?? t('common.copy') })
-  return label === undefined
-    ? <IconButton variant="ghost" size="xs" icon="copy" disabled title={title} label={ariaLabel} />
-    : <Button variant="ghost" size="sm" icon="copy" disabled title={title} aria-label={ariaLabel}>{label}</Button>
-}
-
 function ResultCopyGate({ text, label, tool, resultFetch }: { text: string; label: string; tool: ToolTrace; resultFetch: ToolResultFullTextState }): ReactNode {
   const { t } = useWebLocale()
   if (tool.resultTruncation === undefined && tool.artifactRef === undefined) return <CopyButton text={text} label={label} />
@@ -252,9 +241,9 @@ function RawToolData({ tool, resultFetch, defaultOpen = false, showTruncation = 
       <Button variant="inline" icon={open ? 'chevron-down' : 'chevron-right'} aria-expanded={open} onClick={() => setOpen((v) => !v)}>{t('conv.raw.toggle')}</Button>
       {open ? (
         <div className="trace-raw-body">
-          {inputJson !== undefined ? block(t('conv.raw.inputJson'), <ToolInputCopy text={inputJson} label={t('conv.raw.copyInputJson')} />, inputJson) : null}
+          {inputJson !== undefined ? block(t('conv.raw.inputJson'), <CopyButton text={inputJson} label={t('conv.raw.copyInputJson')} />, inputJson) : null}
           {tool.resultText !== undefined ? block(t('conv.raw.output'), <ResultCopyGate text={tool.resultText} label={t('conv.raw.copyOutput')} tool={tool} resultFetch={resultFetch} />, tool.resultText, showTruncation && tool.resultTruncation ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null) : null}
-          {metaJson !== undefined ? block(t('conv.raw.structuredJson'), <ToolInputCopy text={metaJson} label={t('conv.raw.copyStructured')} />, metaJson) : null}
+          {metaJson !== undefined ? block(t('conv.raw.structuredJson'), <CopyButton text={metaJson} label={t('conv.raw.copyStructured')} />, metaJson) : null}
         </div>
       ) : null}
     </div>
@@ -433,7 +422,7 @@ function BashToolBody(props: ToolBodyProps): ReactNode {
   const exitTone: BadgeTone = data.timedOut || data.exitCode === null || (data.exitCode !== undefined && data.exitCode !== 0) ? 'err' : 'ok'
   return (
     <>
-      {data.command !== undefined ? (<><div className="trace-section-label">{t('conv.bash.command')}</div><div className="trace-cmd-head"><code>{data.command}</code><ToolInputCopy text={data.command} /></div></>) : null}
+      {data.command !== undefined ? (<><div className="trace-section-label">{t('conv.bash.command')}</div><div className="trace-cmd-head"><code>{data.command}</code><CopyButton text={data.command} className="btn btn-ghost btn-icon-xs" /></div></>) : null}
       {data.timedOut || data.exitCode !== undefined || data.cwd !== undefined ? (
         <div className="trace-tool-meta-row">
           {data.exitCode === null ? <Badge tone="err">{t('conv.bash.noExitCode')}</Badge>
@@ -525,7 +514,7 @@ function AskUserToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): 
           <Badge tone={outcome.tone}>{t(outcome.labelKey)}</Badge>
         </div>
       ) : null}
-      {hasItems ? <ToolDetailSection actions={<ToolInputCopy text={meta.items!.map(i => `${i.question}\n${i.answer}`).join('\n\n')} />}>
+      {hasItems ? <ToolDetailSection actions={<CopyButton text={meta.items!.map(i => `${i.question}\n${i.answer}`).join('\n\n')} />}>
         <KvGrid className="trace-kv ask-user-tool-items" items={meta.items!.map((i) => ({ key: i.question, value: i.answer }))} />
       </ToolDetailSection>
         : tool.isError && tool.resultText?.trim() ? <span className="trace-tool-note">{tool.resultText}</span> : null}

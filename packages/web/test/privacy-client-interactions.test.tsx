@@ -45,7 +45,7 @@ test('edits bilingual privacy rules, recovers from action errors, and previews t
       assert.equal(pluginId, PLUGIN_ID)
       if (action === 'get') {
         if (!loaded) { loaded = true; throw new Error('offline') }
-        return { config: baseline }
+        return { config: baseline, revision: 'rev' }
       }
       if (action === 'save') {
         if (!saved) { saved = true; throw new Error('sensitive backend diagnostic') }
@@ -114,8 +114,8 @@ test('edits bilingual privacy rules, recovers from action errors, and previews t
     await actClick(button(container, '保存隐私规则'))
     assert.match(getByRole(container, 'status').textContent ?? '', /已保存/)
     assert.deepEqual(host.logs.actions.filter(entry => entry.actionId === 'save').map(entry => entry.input), [
-      { config: expected },
-      { config: { ...expected, actions: { TOKEN: 'block', EMAIL: 'warn' }, maskProviders: ['new-provider', 'ollama'] } },
+      { revision: 'rev', config: expected },
+      { revision: 'rev', config: { ...expected, actions: { TOKEN: 'block', EMAIL: 'warn' }, maskProviders: ['new-provider', 'ollama'] } },
     ])
     assert.deepEqual(host.logs.submissions, [])
   })
@@ -127,7 +127,7 @@ test('switching providers discards the local selection and saving updates only t
     pluginId: PLUGIN_ID,
     onAction: (_pluginId, action, input) => {
       if (action === 'save') config = input['config'] as Config
-      return { config }
+      return { config, revision: 'rev' }
     },
   })
   const detail = (providerId: string, isNew = false) => e(PrivacyProviderSection, { providerId, isNew, isDynamic: false })

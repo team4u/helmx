@@ -158,7 +158,7 @@ it.each(['stop', 'aborted', 'error'] as const)('shields stream and result from s
       ...reply(currentModel, privateText, stopReason === 'stop' ? undefined : `provider failed: ${privateText}`),
       stopReason,
       content: [{ type: 'text', text: `${multiline} ${privateText}` }, { type: 'toolCall', id: 'call', name: 'bash', arguments: { cmd: privateText }, argumentsError: privateText }],
-      diagnostics: [{ type: 'provider_error', timestamp: 0, error: { code: 401, stack: privateText }, details: { reason: privateText } }],
+      diagnostics: [{ type: 'provider_error', timestamp: 0, error: { code: 401, message: privateText, stack: privateText }, details: { reason: privateText } }],
     }
     if (stopReason === 'aborted') controller.abort()
     if (stopReason === 'stop') providerStream.push({ type: 'done', reason: 'stop', message })
@@ -179,7 +179,7 @@ it.each(['stop', 'aborted', 'error'] as const)('shields stream and result from s
   } else assert.deepEqual(result.content, [])
   assert.ok(!JSON.stringify(result).includes(textPrefix))
   assert.equal(result.errorMessage, stopReason === 'stop' ? undefined : `provider failed: ${protectedText}`)
-  assert.deepEqual(result.diagnostics?.[0]?.error, { code: 401, stack: protectedText })
+  assert.deepEqual(result.diagnostics?.[0]?.error, { code: 401, message: protectedText, stack: protectedText })
 })
 
 it('routes compaction fallback through a fresh projection and fails closed on either destination', async () => {

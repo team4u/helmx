@@ -50,7 +50,7 @@ function readValue(text: string, start: number): Value | undefined {
   return { start, end }
 }
 
-function fieldKind(name: string): PrivacyKind | 'authorization' | undefined {
+export function fieldKind(name: string): PrivacyKind | 'authorization' | undefined {
   const parts = name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase().split(/[_.-]+/)
   if (parts.at(-1) === 'value') parts.pop()
   const last = parts.at(-1)
@@ -121,6 +121,13 @@ export function scanCredentialFields(text: string, add: Add): void {
     const value = readValue(text, start)
     if (!value) continue
     const beforeField = text[match.index - 1]
+    if (value.start === start && !match[1] && beforeField !== '?' && beforeField !== '&') {
+      // Type annotations and property reads are common in source files. A quoted literal still needs protection.
+      const token = text.slice(start, value.end)
+      if (match[0].includes(':') && /^(?:string|number|boolean|unknown|object|any|never|void|str|int|bytes)$/.test(token)) continue
+      if (/^(?:this|config|options|opts|settings|credentials|env|args|params|input|req|ctx)\.[a-zA-Z_$][\w$.]*$/.test(token)) continue
+      if (/^[a-zA-Z_$][\w$.]*$/.test(token) && text[value.end] === '(') continue
+    }
     if (beforeField === '?' || beforeField === '&') {
       const hash = text.slice(value.start, value.end).indexOf('#')
       if (hash !== -1) value.end = value.start + hash

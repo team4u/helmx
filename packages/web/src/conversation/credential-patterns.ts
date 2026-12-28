@@ -9,7 +9,7 @@ const ASSIGNED_VALUE = new RegExp(`(?<![\\w-])(?:--)?${CREDENTIAL_FIELD.source}[
 const FLAG_VALUE = new RegExp(`--${CREDENTIAL_FIELD.source}\\s+${VALUE}`, 'gi')
 const SAFE_CREDENTIAL_VALUE = new RegExp(`^${SAFE_VALUE}$`)
 
-// This check only gates browser storage and clipboard actions. Display uses server content.
+// This check only gates automatic browser storage. Display uses server content.
 export function containsSensitiveCredentialPattern(text: string): boolean {
   if (PRIVATE_KEY.test(text) || CREDENTIAL_VALUE.test(text) || BEARER_VALUE.test(text)) return true
   return [ASSIGNED_VALUE, FLAG_VALUE, URL_PASSWORD].some(pattern => {

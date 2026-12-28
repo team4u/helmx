@@ -7,7 +7,7 @@ export async function confirmUse(ctx: HelmxPluginContext, use: ContentUse, refer
   const id = randomUUID()
   const destination = target.kind === 'file' ? target.path : `${target.cwd}\n${target.command}`
   const description = `${nodeId} · ${destination}\n${references.join(' ')}`
-  if (description.length > 8000 || ctx.host.redact(description) !== description) {
+  if (description.includes('```') || description.length > 8000 || ctx.host.redact(description) !== description) {
     throw new HelmxError('privacy_target_unavailable', 'Cannot show the complete protected operation for approval.', 403)
   }
   const cancel = () => { void ctx.host.cancelAsk(id, 'cancelled').catch(() => {}) }

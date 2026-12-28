@@ -303,6 +303,7 @@ async function executeProtectedShell(
   let capture = (text: string): string => captureToolText(deps, protection, conversationId, redact, text)
   const ctx = contextWithSignal(abort)
   try {
+    const revision = protection.revision
     let command = original
     let env = options.env
     const references = [...new Set((typeof original === 'string' ? [original] : original).flatMap(contentReferences))]
@@ -317,7 +318,7 @@ async function executeProtectedShell(
         conversationId, nodeId, signal: abort, target: { kind: 'shell', cwd: canonical.value, command: original },
       }, references)
       const mask = redactAuthorizedValues(values, redact)
-      capture = (text) => captureToolText(deps, protection, conversationId, mask, text)
+      capture = (text) => captureToolText(deps, protection, conversationId, mask, redact(text))
       const current = await shell.canonicalPath(cwd, ctx)
       if (!current.ok || current.value !== canonical.value) {
         throw new ContentBoundaryError('content_target_changed: the protected shell working directory changed')
@@ -332,6 +333,7 @@ async function executeProtectedShell(
       command = prepared.source
     }
     assertCurrentProtection(deps, protection)
+    if (protection.revision !== revision) throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
     throwIfToolAborted(abort)
     const output = new ProtectedShellOutput()
     let result: Awaited<ReturnType<ExecutionEnv['exec']>>
@@ -534,7 +536,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
   return defineTool({
     name: 'bash',
     description:
-      'Run a shell command in conversation cwd on the bound node (default 120s, max 1800s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact). Use protected references as arguments in a single simple command with a literal executable and literal arguments.',
+      'Run a shell command in conversation cwd on the bound node (default 120s, max 1800s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
     parameters: bashParameters,
     outputLimits: { maxBytes: BASH_TAIL_MAX_BYTES + 8192, maxLines: BASH_TAIL_MAX_LINES + 64, retain: 'tail' },
     structuredOutputSchema: {

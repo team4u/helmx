@@ -158,7 +158,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
   return defineTool({
     name: 'read',
     replay: 'safe',
-    description: 'Read text files or images (jpg, png, gif, webp, bmp) on the bound node. Text is capped at 2000 lines / 50 KiB per call; paginate with offset/limit. With editable: true, text comes as an editable view for edit: a `Revision: <sha256>` header, 1-based line numbers (`42 | text`) and the same pagination; pass that revision to edit so a stale view is rejected. UTF-8 text only for the editable view. When content protection is active, protected rows retain their original line numbers.',
+    description: 'Read text files or images (jpg, png, gif, webp, bmp) on the bound node. Text is capped at 2000 lines / 50 KiB per call; paginate with offset/limit. With editable: true, text comes as an editable view for edit: a `Revision: <sha256>` header, 1-based line numbers (`42 | text`) and the same pagination; pass that revision to edit so a stale view is rejected. UTF-8 text only for the editable view.',
     parameters: readParameters,
     structuredOutputSchema: READ_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {

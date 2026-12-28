@@ -273,14 +273,16 @@ export function PluginDetailDialog({
 
             <PluginCapabilitiesCard plugin={plugin} skills={skills} onOpenSkill={onOpenSkill} actions={actions} />
 
-            <Card variant="subtle" title={<SectionTitle icon="sliders" label={t('plugins.drawer.configuration')} />}>
-              {configLoader.error && (
-                <StatusCallout tone="err" selectable onRetry={configLoader.reload} retryLabel={t('common.retry')} retryIcon="rotate-cw">{configLoader.error}</StatusCallout>
-              )}
-              {activeConfig ? (
-                <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={configLoader.reload} />
-              ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
-            </Card>
+            {(settingsPanels.length === 0 || !activeConfig || Object.keys(activeConfig.schema.properties ?? {}).length > 0 || configLoader.error) && (
+              <Card variant="subtle" title={<SectionTitle icon="sliders" label={t('plugins.drawer.configuration')} />}>
+                {configLoader.error && (
+                  <StatusCallout tone="err" selectable onRetry={configLoader.reload} retryLabel={t('common.retry')} retryIcon="rotate-cw">{configLoader.error}</StatusCallout>
+                )}
+                {activeConfig ? (
+                  <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={configLoader.reload} />
+                ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
+              </Card>
+            )}
 
             {settingsPanels.length > 0 && (
               <Card variant="subtle" title={<SectionTitle icon="layout" label={settingsPanels.length > 1 ? t('plugins.drawer.settingsPanelsCount', { count: settingsPanels.length }) : resolveLocalizedText(settingsPanels[0]!.spec.label, locale) || t('plugins.drawer.settingsPanels')} />}>

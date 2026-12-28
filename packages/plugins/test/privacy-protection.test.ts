@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { contentReferences, type ContentUse } from '@helmx/protocol'
 import { defaults, type PrivacyRecord } from '../src/privacy/contracts.js'
-import { PrivacyProtection, bypassProvider, compilePolicy, preview } from '../src/privacy/protection.js'
+import { PrivacyProtection, bypassProvider, compilePolicy, endpointPin, preview } from '../src/privacy/protection.js'
 
 const value = 'cobalt-needle-17264'
 const target = { kind: 'file', path: '/project/config' } as const
@@ -68,4 +68,28 @@ test('拦截请求记录去重后的类型和数量，错误与记录不含明�
   assert.throws(() => request.finish(), { code: 'privacy_blocked', message: /CUSTOM/ })
   assert.deepEqual(records[0]?.hits, [{ kind: 'CUSTOM', action: 'block', count: 1 }])
   assert.ok(!JSON.stringify(records).includes(value))
+})
+
+test('重置只保留新交接内容的映射，同时撤销旧会话投影及授权', async () => {
+  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { return true } })
+  guard.configure(policy())
+  const old = guard.capture(1, value)
+  const request = guard.request({ conversationId: 1, provider: 'remote' })
+  const reset = guard.prepareReset(1, value)
+  assert.ok(reset.handoff && reset.handoff !== old && reset.handoff !== value)
+  reset.commit()
+  assert.throws(() => request.finish(), { code: 'privacy_reference_expired' })
+  await assert.rejects(guard.authorize(use, [old]), { code: 'privacy_reference_expired' })
+  assert.equal((await guard.authorize(use, [reset.handoff])).get(reset.handoff), value)
+})
+
+test('更改网关端点后，旧授权不能将原值发送到新地址', () => {
+  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { return true } })
+  const baseUrl = 'https://test.invalid/v1'
+  guard.configure(compilePolicy({ ...defaults(), words: [value], skipProviders: ['office'] }, { office: endpointPin(baseUrl) }))
+  const request = guard.request({ conversationId: 1, provider: 'office', baseUrl })
+  assert.equal(request.project(value), value)
+  request.finish()
+  assert.throws(() => guard.request({ conversationId: 1, provider: 'office', baseUrl: 'https://another.invalid/v1' }), { code: 'privacy_destination_changed' })
+  assert.equal(bypassProvider(defaults(), { provider: 'ollama', baseUrl: 'http://127.0.0.1:3425/v1' }), false)
 })

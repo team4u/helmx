@@ -1,4 +1,4 @@
-import { contentReferences, type ContentProtection, type ContentUse } from '@helmx/protocol'
+import { ContentProtectionRejection, contentReferences, type ContentProtection, type ContentUse } from '@helmx/protocol'
 import { projectEditableText } from '@helmx/env-io'
 import { SecretStash } from '../../services/secret-stash.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
@@ -18,7 +18,7 @@ export function captureToolText(
   assertCurrentProtection(deps, protection)
   let captured: string
   try {
-    captured = protection.capture(conversationId, redact(text))
+    captured = protection.capture(conversationId, deps.redact(text))
     if (typeof captured !== 'string') throw new Error('invalid captured text')
   } catch {
     throw new ContentBoundaryError('content_capture_failed: the protection provider could not capture tool content')
@@ -40,8 +40,9 @@ export async function authorizeReferences(
   let authorized: ReadonlyMap<string, string>
   try {
     authorized = await protection.authorize(use, references)
-  } catch {
+  } catch (error) {
     throwIfToolAborted(use.signal)
+    if (error instanceof ContentProtectionRejection) throw new ContentBoundaryError(`${error.code}: ${error.message}`)
     throw new ContentBoundaryError('content_reference_denied: the protection provider did not authorize this use')
   }
   throwIfToolAborted(use.signal)

@@ -307,8 +307,6 @@ export const conversationMessages = defineMessages({
   'conv.copy.spillPreviewTitle': ['This is an artifact preview; open the full artifact to view or copy the whole text', '当前为产物预览，请打开完整产物查看或复制全文'],
   'conv.copy.fetchingTitle': ['Fetching full text from the server; copy becomes available once done', '正在从服务端取回全文，完成后可复制'],
   'conv.copy.truncatedTitle': ['Output is a server-truncated preview; the full text must be fetched before copying', '输出为服务端截断预览，展开全文取回原文后才可复制'],
-  'conv.copy.credentialTitle': ['This content may contain a credential', '此内容可能含有凭据'],
-  'conv.copy.credentialAria': ['{label} (disabled: possible credential)', '{label}（已禁用：可能含有凭据）'],
   'conv.copy.disabledAria': ['{label} (disabled: preview content)', '{label}（已禁用：内容为预览）'],
   'conv.raw.toggle': ['Raw data', '原始数据'],
   'conv.raw.inputJson': ['Input (JSON)', '入参（JSON）'],

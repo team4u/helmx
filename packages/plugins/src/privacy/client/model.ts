@@ -75,8 +75,9 @@ export async function getConfig(callAction: PluginClientContext['callAction'], s
 let lastSave: Promise<void> = Promise.resolve()
 export function saveConfig(callAction: PluginClientContext['callAction'], update: (latest: Config) => Config): Promise<Config> {
   const save = lastSave.then(async () => {
-    const latest = await getConfig(callAction)
-    return readConfig(await callPrivacy(callAction, 'save', { config: update(latest) }))
+    const snapshot = await callPrivacy(callAction, 'get', {})
+    if (!isRecord(snapshot) || typeof snapshot['revision'] !== 'string') throw new Error('Invalid privacy revision')
+    return readConfig(await callPrivacy(callAction, 'save', { config: update(readConfig(snapshot)), revision: snapshot['revision'] }))
   })
   lastSave = save.then(() => undefined, () => undefined)
   return save

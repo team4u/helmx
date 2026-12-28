@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { fauxToolMsg } from '@helmx/kernel/testing'
+import { fauxToolMsg, makeFauxProvider } from '@helmx/kernel/testing'
 import { createPrivacyPlugin, PRIVACY_PLUGIN_ID as plugin } from '@helmx/plugins/privacy'
 import { contentReferences } from '@helmx/protocol'
 import { captureTurn, openHubTestEnv, runTurn, sqliteTablesContaining, useTempDir, waitFor, type HubTestEnv } from './helpers/hub-test-env.js'
@@ -12,7 +12,11 @@ const sample = 'violet-river-412709'
 const line = `password=${sample}`
 const config = { actions: {}, words: [], prefixes: [], patterns: [], allow: [], skipProviders: [], maskProviders: [] }
 const user = { surface: 'http', authKind: 'user' } as const
-const open = (dataDir?: string) => openHubTestEnv({ builtinFactories: [createPrivacyPlugin], dataDir })
+const open = async (dataDir?: string) => {
+  const faux = makeFauxProvider()
+  const provider = { ...faux.provider, baseUrl: faux.provider.getModels()[0]!.baseUrl }
+  return { ...await openHubTestEnv({ builtinFactories: [createPrivacyPlugin], dataDir, providers: [provider] }), faux }
+}
 const action = (env: HubTestEnv, name: string, input: unknown) => env.kernel.plugins.invokeAction(plugin, name, input, {}, user)
 
 async function decide(env: HubTestEnv, conversationId: number, decision: string) {
@@ -64,7 +68,10 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
     const { kernel } = env
     await kernel.plugins.enable(plugin)
     const policy = { ...config, actions: { PASSWORD: 'warn' } }
-    await action(env, 'save', { config: policy })
+    const read = () => action(env, 'get', {}) as Promise<{ revision: string }>
+    const initial = await read()
+    await action(env, 'save', { ...initial, config: policy })
+    await assert.rejects(action(env, 'save', initial), { code: 'privacy_policy_changed' })
     await assert.rejects(kernel.plugins.invokeAction(plugin, 'get', {}, {}, { surface: 'run_action' }), { code: 'privacy_settings_forbidden' })
     const turn = await captureTurn(env, 1, line, [], `received ${sample}`)
     assert.ok(turn.userTexts.at(-1)?.includes(sample))
@@ -72,9 +79,9 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
     assert.ok(reference)
     const preview = await action(env, 'preview', { config, text: line }) as { text: string }
     assert.ok(!preview.text.includes(sample) && !preview.text.includes(reference))
-    await action(env, 'save', { config: { ...config, skipProviders: ['faux'] } })
+    await action(env, 'save', { ...await read(), config: { ...config, skipProviders: ['faux'] } })
     assert.ok((await captureTurn(env, 1, line)).userTexts.at(-1)?.includes(sample))
-    await action(env, 'save', { config: { ...config, actions: { PASSWORD: 'block' } } })
+    await action(env, 'save', { ...await read(), config: { ...config, actions: { PASSWORD: 'block' } } })
     let calls = 0
     await runTurn(env, 1, line, [() => { calls++; return fauxAssistantMessage('unexpected') }])
     assert.equal(calls, 0)
@@ -83,7 +90,7 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
   } finally { await env.close() }
   const restarted = await open(dir)
   try {
-    assert.deepEqual(await action(restarted, 'get', {}), { config: { ...config, actions: { PASSWORD: 'block' } } })
+    assert.deepEqual((await action(restarted, 'get', {}) as { config: unknown }).config, { ...config, actions: { PASSWORD: 'block' } })
     const protection = restarted.kernel.plugins.contentProtection()!
     await assert.rejects(protection.authorize({ conversationId: 1, nodeId: 'local', target: { kind: 'file', path: join(dir, 'new') } }, [reference]), { code: 'privacy_reference_expired' })
   } finally { await restarted.close() }
@@ -105,7 +112,7 @@ test('授权绑定会话、节点和具体目标，文件与命令只在执行�
     const approval = decide(env, id, 'session')
     const written = await captureTurn(env, id, 'write the file', [fauxToolMsg('write', { path, content: `password=${ref}` })])
     await approval
-    assert.ok(!written.toolResults[0]?.isError, JSON.stringify(written.toolResults))
+    assert.ok(!written.toolResults.at(-1)?.isError, JSON.stringify(written.toolResults))
     assert.equal(await readFile(path, 'utf8'), line)
     assert.equal((await protection.authorize(use, [ref])).get(ref), sample)
     const denied = protection.authorize({ ...use, nodeId: 'different' }, [ref])
@@ -114,16 +121,16 @@ test('授权绑定会话、节点和具体目标，文件与命令只在执行�
     await failed
     await writeFile(path, `${line}\nTIMEOUT=30\n`)
     const read = await captureTurn(env, id, 'review', [fauxToolMsg('read', { path, editable: true })])
-    const view = read.toolResults[0]!.text
+    const view = read.toolResults.at(-1)!.text
     const revision = /Revision: ([a-f0-9]{64})/.exec(view)?.[1]
     assert.ok(view.includes(ref) && revision && !view.includes(sample), view)
     const edit = await captureTurn(env, id, 'change the timeout', [fauxToolMsg('edit', { path, revision, start: 2, end: 2, newText: 'TIMEOUT=60' })])
-    assert.ok(!edit.toolResults[0]!.isError, JSON.stringify(edit.toolResults))
+    assert.ok(!edit.toolResults.at(-1)!.isError, JSON.stringify(edit.toolResults))
     assert.equal(await readFile(path, 'utf8'), `${line}\nTIMEOUT=60\n`)
     const shellApproval = decide(env, id, 'once')
     const echo = await captureTurn(env, id, 'echo', [fauxToolMsg('bash', { command: `printf '%s' "${ref}"` })])
     await shellApproval
-    assert.ok(echo.toolResults[0]!.text.includes(ref) && !echo.toolResults[0]!.isError, JSON.stringify(echo.toolResults))
+    assert.ok(echo.toolResults.at(-1)!.text.includes(ref) && !echo.toolResults.at(-1)!.isError, JSON.stringify(echo.toolResults))
     assert.deepEqual(sqliteTablesContaining(join(dataDir, 'state.sqlite'), sample), [])
   } finally { await env.close() }
 })
