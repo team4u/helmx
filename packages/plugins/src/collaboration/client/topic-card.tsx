@@ -20,7 +20,7 @@ import { previewConversation, type Branch, type DiscussionTopic } from './topic-
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type WorkProps = { workReady: boolean; refreshWork: () => void }
-type Change = { outlet?: HTMLElement; cardAction?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
+type Change = { resolved?: boolean; outlet?: HTMLElement; cardAction?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
 type Props = Branch & WorkProps & { conversation: ConversationSummary; change?: Change; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
 
 export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, change, revision, mobile, ready, restricted, refresh }: Props) {
@@ -78,7 +78,9 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   }
   const progress = !change && topicStatus?.progress?.trim()
   const showConclusion = conclusion && !attention && !progress
-  const excerpt = work ? workRowSummary(work, attention, peer, restricted) : attention?.text || progress || conclusion?.text
+  const hideResult = change?.resolved && work?.phase === 'completed' && !peer.unread && !change.completionSeq && !attention
+    && !work.requiresUser && !work.executionFailed && !work.notification && work.delivery !== 'stored' && work.delivery !== 'pending'
+  const excerpt = !hideResult && (work ? workRowSummary(work, attention, peer, restricted) : attention?.text || progress || conclusion?.text)
   const handoff = work && work.ownerConversationId !== source
   const owner = handoff && (work.ownerConversationId ? t(`Owner #${work.ownerConversationId}`, `负责人 #${work.ownerConversationId}`) : t('No owner', '暂无负责人'))
   const provenance = [source !== conversation.id && !incoming && t(`From #${source}`, `来源 #${source}`), owner,
@@ -111,12 +113,12 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const returned = showConclusion && (conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回'))
   const hint = [warning, provenance, returned, !hasAskRow && summary].filter(Boolean).join(' · ')
   const original = incoming && peer.id === source && peer.id !== conversation.id ? relation.sourceEntryId : undefined
-  const shortcut = !!action?.askId || !!work?.notification || phase === 'blocked' || phase === 'uncertain' || phase === 'review' || signal === 'blocked' || signal === 'failed' || phase === 'completed' || showConclusion
+  const shortcut = !!action?.askId || !!work?.notification || phase === 'blocked' || phase === 'uncertain' || phase === 'review' || signal === 'blocked' || signal === 'failed' || phase === 'completed' && !hideResult || showConclusion
   const showShortcut = shortcut && !hasAskRow && (!multiple || action?.askId || phase === 'review' || signal === 'failed')
   const sameTitle = name.trim() === peer.title.trim() || short === peer.title.trim()
   const sameActivity = live?.id === peer.id && live.status === 'working' && !live.quiet && name.trim() === live.doing?.trim()
   const duplicate = work && (sameActivity || !multiple && sameTitle)
-  const compact = !multiple && duplicate && !hint && !original && !reminder && !showShortcut
+  const compact = !multiple && (duplicate || hideResult) && !hint && !original && !reminder && !showShortcut
   const outlet = compact ? change?.cardAction ?? change?.outlet : change?.outlet
   const openRow = duplicate || multiple && !action?.askId ? details : previewChat
   const shortcutOpensDetails = duplicate && showShortcut && run === details

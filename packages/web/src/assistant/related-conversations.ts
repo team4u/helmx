@@ -14,14 +14,26 @@ export function useRelationOutlets() {
     return () => setSources(list => list.filter(rows => rows !== items))
   }, [])
   const relations = useMemo(() => sources.flat(), [sources])
-  const [outlets, attach] = useOutlets()
-  const [cardActions, attachActions] = useOutlets()
-  return { relations, registerChanges, outlets, attach, cardActions, attachActions }
+  const [bodies, setBody] = useOutlets<{ node: HTMLElement; resolved: boolean }>()
+  const [cardActions, attachActions] = useOutlets<HTMLElement>()
+  const attach = useCallback((id: number, node: HTMLElement | null, resolved: boolean) => {
+    setBody(id, node && { node, resolved })
+  }, [setBody])
+  const { outlets, resolvedCards } = useMemo(() => {
+    const outlets = new Map<number, HTMLElement>()
+    const resolvedCards = new Set<number>()
+    for (const [id, { node, resolved }] of bodies) {
+      outlets.set(id, node)
+      if (resolved) resolvedCards.add(id)
+    }
+    return { outlets, resolvedCards }
+  }, [bodies])
+  return { relations, registerChanges, outlets, resolvedCards, attach, cardActions, attachActions }
 }
 
-function useOutlets() {
-  const [outlets, setOutlets] = useState<ReadonlyMap<number, HTMLElement>>(new Map())
-  const attach = useCallback((id: number, node: HTMLElement | null) => {
+function useOutlets<T>() {
+  const [outlets, setOutlets] = useState<ReadonlyMap<number, T>>(new Map())
+  const attach = useCallback((id: number, node: T | null) => {
     setOutlets(previous => {
       const next = new Map(previous)
       if (node) next.set(id, node)

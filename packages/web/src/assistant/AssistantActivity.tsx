@@ -23,7 +23,7 @@ function isPending(item: ActivityItem) {
 function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: ConversationActivity; close: () => void }) {
   const { scope } = sources
   const conversation = scope?.conversation
-  const { relations: registered, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
+  const { relations: registered, outlets, registerChanges, attach, cardActions, resolvedCards, attachActions } = useRelationOutlets()
   const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
   const [range, setRange] = useState<'related' | 'wide'>('related')
   const selectable = !!conversation && (sources.global || !!scope.project)
@@ -98,7 +98,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {tabs}
     {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
       slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
-        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
+        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, resolvedCards, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
     <RelatedConversations key={wide ? 'wide' : 'related'} items={items} scopeKey={scopeKey} currentId={wide ? undefined : conversation?.id}

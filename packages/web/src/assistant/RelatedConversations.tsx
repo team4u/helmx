@@ -39,12 +39,12 @@ interface Actions {
   attach: ReturnType<typeof useRelationOutlets>['attach']
 }
 
-function ChangeDetails({ card, actions, previews }: { card: RelatedDetails; actions: Actions; previews: ReadonlySet<number> }) {
+function ChangeDetails({ card, actions, previews, resolved = false }: { card: RelatedDetails; actions: Actions; previews: ReadonlySet<number>; resolved?: boolean }) {
   const { root, items } = card
   const { t } = useWebLocale()
   const title = conversationItemTitle(root, t)
   const { attach, onLeave, expanded, onExpand } = actions
-  const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node), [attach, root.id])
+  const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node, resolved), [attach, root.id, resolved])
   return <>
     {!!items.length && <List className="assistant-list" label={title}>
       <VirtualRows count={items.length}
@@ -81,6 +81,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     if (!collapsed && sections.length > 1) for (const section of sections) section.collapsed = section.key === 'bucket:resolved'
     return sections
   }, [model, t, collapsed])
+  const resolvedCards = useMemo(() => new Set(sections.filter(s => s.group?.trackingGroup === 'resolved').flatMap(s => s.items.map(card => card.root.id))), [sections])
   const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => details.get(c.root.id)?.result).map(c => c.root.id)).slice(0, 4))
   const toggle = (key: string) => setCollapsed(new Set(sections.filter(section => section.key === key ? !section.collapsed : section.collapsed).map(section => section.key)))
   const open = (id: number, entry?: number) => {
@@ -108,7 +109,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
               <IconButton size="sm" variant="ghost" icon="arrow-up-right" tabIndex={-1} label={`${copy.open} · #${root.id}`} onClick={() => open(root.id)} />
             </>,
             requests: requests(card),
-            content: <ChangeDetails card={card} actions={actions} previews={previews} />,
+            content: <ChangeDetails card={card} actions={actions} previews={previews} resolved={resolvedCards.has(root.id)} />,
           }
         } }} />
     {local && <ConversationSection title={copy.localWork} className={sections.length ? 'overview-section-next' : undefined}>

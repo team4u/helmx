@@ -394,11 +394,11 @@ test('changing unrelated directory entries preserves the open editor, while logo
 const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false }
 const question: ConversationAttention = { ...quiet, hasWaiting: true, targets: [{ reason: 'question', since: 110, conversationId: 22, askId: 'ask' }] }
 function Related({ mobile = false, onNavigate, representedAsks }: Pick<ConversationThreadsSlotProps, 'representedAsks'> & { mobile?: boolean; onNavigate?: () => void }) {
-  const { relations, outlets, registerChanges, attach, attachActions, cardActions } = useRelationOutlets()
+  const { relations, outlets, registerChanges, attach, attachActions, cardActions, resolvedCards } = useRelationOutlets()
   const sources = useConversationActivity(root.id)
   const { items } = useActivity(sources, new Set(relations.filter(r => !r.restricted).map(r => r.conversationId)))
   return <>
-    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} cardActions={cardActions} />
+    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} cardActions={cardActions} resolvedCards={resolvedCards} />
     <RelatedConversations sources={sources} currentId={root.id} items={items} relations={relations} actions={{ attachActions, attach, onExpand() {}, onPreview() {}, onLeave() {} }} />
   </>
 }
@@ -452,9 +452,18 @@ test('read completion moves to history without closing the conversation', async 
     await h.updateConversation({ ...peer, status: 'idle', unread: false })
     assert.ok(dialog() === opened)
     assert.deepEqual(sections(container), ['已解决1'])
-    assert.equal(tone(rowFor(container, 'Ready')), undefined)
-    assert.doesNotMatch(rowFor(container, 'Ready').textContent!, /已完成|未读/)
-    assert.equal(stateOf(rowFor(container, 'Ready')), '已完成')
+    const card = container.querySelector('[data-conversation-id="4"]')!
+    assert.doesNotMatch(card.textContent!, /Ready|查看结果/)
+    assert.ok(!card.querySelector('.collab-change'))
+    const details = card.querySelector('[aria-label="工作详情"]')
+    assert.ok(details)
+    await actClick(opened.querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    await actClick(details)
+    assert.match(dialog().textContent!, /Ready \[1\]/)
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    act(() => h.track({ 4: 'open' }))
+    assert.deepEqual(sections(container), ['跟进中1'])
+    assert.ok(buttonByText(rowFor(container, 'Ready'), 'Ready [1]'))
     assert.ok(!container.querySelector('.overview-card .helmx-status-light'))
   })
 })
@@ -617,7 +626,8 @@ test('a failed work lookup stays explicit and retry recovers the actual count', 
     await actClick(buttonByText(container, '重试'))
     assert.deepEqual(sections(container), ['进行中1', '已解决3'])
     await actClick(buttonByText(container, '已解决'))
-    assert.equal(rows(container).length, 4)
+    assert.equal(container.querySelectorAll('.overview-card').length, 4)
+    assert.equal(rows(container, 'resolved').length, 1)
     assert.ok(buttonByText(container, '全部 3 项'))
   })
 })

@@ -445,6 +445,8 @@ export interface ConversationThreadsSlotProps {
   /** Optional destination for panel actions that do not depend on a conversation card. */
   actionsOutlet?: HTMLElement
   outlets?: ReadonlyMap<number, HTMLElement>
+  /** Mounted card IDs in the resolved section. */
+  resolvedCards?: ReadonlySet<number>
   /** Compact actions next to the conversation title, keyed by conversation ID. */
   cardActions?: ReadonlyMap<number, HTMLElement>
   /** Request ID to source conversation for reminders already shown by the host. */

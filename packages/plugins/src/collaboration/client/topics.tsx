@@ -140,7 +140,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const { pluginId } = usePluginContext()
   const ready = read.ready && query.ready
   const rows = relatedRows(topics, work, conversation, pluginId, ready, host.getConversationSummary, projection.data?.work)
-  const { registerChanges, actionsOutlet, outlets, cardActions, onNavigate, representedAsks } = props
+  const { registerChanges, actionsOutlet, outlets, cardActions, resolvedCards, onNavigate, representedAsks } = props
   const [history, setHistory] = useState<{ id: number; transfers: boolean } | 'all'>()
   const groups = useRegisteredChanges(rows, registerChanges, conversation.id)
   const [preview, setPreview] = useState<string>()
@@ -167,7 +167,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
       const highlighted = group.row.key === key
       return <BranchCard key={key} {...branch} {...editor} mobile={props.mobile} conversation={conversation} revision={revision}
         change={{ outlet: highlighted ? outlets?.get(id) : undefined, cardAction: highlighted ? cardActions?.get(id) : undefined,
-          live, ask: change.work.ask, completionSeq: change.completionSeq,
+          live, resolved: resolvedCards?.has(id), ask: change.work.ask, completionSeq: change.completionSeq,
           total: group.items.length, transfers: group.transfers.length, urgent: group.urgent, transferUrgent: group.transferUrgent, showAll: transfers => setHistory({ id, transfers }), setPreview, representedAsks, onNavigate }} />
     })}
   </>
