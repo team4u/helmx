@@ -1,37 +1,53 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useState } from 'react'
 import type { AssistantTurnFooterSlotProps } from '@helmx/protocol/browser'
 import { usePluginConfig, usePluginContext } from '@helmx/plugin-client'
 import { Button, useVisibleSubscription } from '@helmx/ui'
+import type { FollowUpConfig, FollowUpResult } from './contracts.js'
 
-export function FollowUpSuggestions({ conversation, entryId, active, hasAnswerActions, draftAvailable, insertDraft }: AssistantTurnFooterSlotProps) {
+interface Attempt {
+  model: string
+  suggestions?: string[]
+}
+
+// The host owns the key for this pane and turn. Paging can detach the view without reviving dismissed suggestions.
+const dismissedAnswers = new WeakSet<object>()
+const attempts = new WeakMap<object, Attempt>()
+
+export function FollowUpSuggestions({ answerKey, conversation, entryId, active, hasAnswerActions, draftAvailable, insertDraft }: AssistantTurnFooterSlotProps) {
   const { callAction, translate: t } = usePluginContext()
-  const { enabled, model } = usePluginConfig<{ enabled?: boolean; model?: string }>()
+  const { enabled, model } = usePluginConfig<FollowUpConfig>()
   const modelRef = model?.trim()
-  const [dismissed, setDismissed] = useState(false)
-  const [result, setResult] = useState<{ model: string; suggestions: string[] }>()
-  const started = useRef(false)
+  const [dismissed, setDismissed] = useState(() => dismissedAnswers.has(answerKey))
+  const [result, setResult] = useState(() => attempts.get(answerKey))
   const { id: conversationId, completionSeq } = conversation
-  // The host keys the contribution by answer. Clearing a draft should not revive its suggestions.
-  if (!draftAvailable && !dismissed) setDismissed(true)
+  const dismiss = useCallback(() => {
+    dismissedAnswers.add(answerKey)
+    setDismissed(true)
+  }, [answerKey])
+  useLayoutEffect(() => { if (!draftAvailable) dismiss() }, [draftAvailable, dismiss])
 
   const ready = enabled === true && !!modelRef && !hasAnswerActions && !dismissed && draftAvailable
   const load = useCallback((signal: AbortSignal) => {
     queueMicrotask(() => {
-      if (signal.aborted || started.current || !modelRef) return
-      started.current = true
+      if (signal.aborted || !modelRef || attempts.get(answerKey)?.model === modelRef) return
+      const attempt: Attempt = { model: modelRef }
+      attempts.set(answerKey, attempt)
       void callAction('generate', { conversationId, entryId, completionSeq }, { intent: 'query', signal }).then(response => {
-        if (!signal.aborted) setResult({ model: modelRef, suggestions: (response as { suggestions: string[] }).suggestions })
+        if (signal.aborted || attempts.get(answerKey) !== attempt) return
+        const finished = { ...attempt, suggestions: (response as FollowUpResult).suggestions }
+        attempts.set(answerKey, finished)
+        setResult(finished)
       }, () => { /* Optional suggestions must not interrupt reading or sending. */ })
     })
-  }, [callAction, conversationId, entryId, completionSeq, modelRef])
+  }, [answerKey, callAction, conversationId, entryId, completionSeq, modelRef])
   useVisibleSubscription({ active: ready && active, subscribe: load })
 
-  if (!ready || !active || !result || result.model !== modelRef || result.suggestions.length === 0) return null
+  if (!ready || !active || !result || result !== attempts.get(answerKey) || result.model !== modelRef || !result.suggestions?.length) return null
   return (
     <div className="follow-up-suggestions" role="group" aria-label={t({ en: 'Follow-up suggestions', 'zh-CN': '追问建议' })}>
       {result.suggestions.map(suggestion => (
         <Button key={suggestion} variant="ghost" size="sm" className="follow-up-choice" icon="corner-down-right"
-          onClick={() => { if (insertDraft(suggestion)) setDismissed(true) }}>
+          onClick={() => { if (insertDraft(suggestion)) dismiss() }}>
           <span>{suggestion}</span>
         </Button>
       ))}

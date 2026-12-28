@@ -239,7 +239,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         return collectSlotItems(store.getGroupedUi().pluginSlots, qualifiedName, (scope) => matchesUiScope(target, scope))
           .map((item): PluginSlotPortItem => ({ pluginId: item.pluginId, contributionId: item.spec.id, spec: item.spec }))
       },
-      renderItem: (item, opts) => createElement(PluginUiView, { pluginId: item.pluginId, spec: item.spec, slotProps: opts.slotProps, conversationId: opts.conversationId, composer: opts.composer, showLoading: opts.showLoading, label: opts.label }),
+      renderItem: (item, opts) => createElement(PluginUiView, { pluginId: item.pluginId, spec: item.spec, slotProps: opts.slotProps, conversationId: opts.conversationId, composer: opts.composer, quiet: opts.quiet, label: opts.label }),
     },
     groupActivity: GroupActivityHost,
     groupComposer: GroupComposerHost,

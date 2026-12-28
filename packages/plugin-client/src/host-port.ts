@@ -229,7 +229,7 @@ export interface PluginClientRenderPort {
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>
-    renderItem(item: PluginSlotPortItem, options: { slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController; showLoading?: boolean; label: string }): ReactNode
+    renderItem(item: PluginSlotPortItem, options: { slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController; quiet?: boolean; label: string }): ReactNode
   }
   markdown: { view: ComponentType<MarkdownViewProps>; codeBlock: ComponentType<CodeBlockViewProps> }
 }

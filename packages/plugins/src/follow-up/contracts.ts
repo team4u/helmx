@@ -17,7 +17,7 @@ export const FOLLOW_UP_OUTPUT_SCHEMA = s.object({
 
 export type FollowUpInput = Infer<typeof FOLLOW_UP_INPUT_SCHEMA>
 export type FollowUpResult = Infer<typeof FOLLOW_UP_OUTPUT_SCHEMA>
-export interface FollowUpConfig { enabled?: boolean; model?: string }
+export type FollowUpConfig = { enabled?: boolean; model?: string }
 
 export const FOLLOW_UP_CONFIG_SCHEMA = s.object({
   enabled: s.optional(s.boolean({
@@ -25,8 +25,8 @@ export const FOLLOW_UP_CONFIG_SCHEMA = s.object({
     'x-helmx': {
       title: { en: 'Enable follow-up suggestions', 'zh-CN': '启用追问建议' },
       description: {
-        en: 'Allow follow-up suggestions based on recent conversation text sent to the selected model.',
-        'zh-CN': '允许将会话近期正文发送给所选模型，由模型生成追问建议。',
+        en: 'Allow follow-up suggestions using recent conversation text and brief excerpts from enabled memory sent to the selected model.',
+        'zh-CN': '允许将会话近期正文与已启用记忆的少量摘录发送给所选模型，用于生成追问建议。',
       },
     },
   })),

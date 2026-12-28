@@ -687,6 +687,8 @@ export interface ComposerController {
 }
 
 export interface AssistantTurnFooterSlotProps {
+  /** Window-local identity that survives paging the answer out of view. */
+  answerKey: object
   conversation: ConversationSummary
   entryId: number
   active: boolean

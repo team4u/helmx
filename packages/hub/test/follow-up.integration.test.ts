@@ -66,3 +66,48 @@ test('builtin follow-up uses the dialogue anchor and forwards HTTP cancellation 
     await env.close()
   }
 })
+
+
+test('follow-up receives only enabled memory for the current Profile and project', async () => {
+  const env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-follow-up-memory-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })
+  const { kernel, faux } = env
+  try {
+    const { id, profileId } = await kernel.conversations.createConversation({ title: 'Memory scope' })
+    const project = await kernel.plugins.invokeAction('builtin:projects', 'create', { name: 'Local Project' }) as { id: string }
+    const other = await kernel.plugins.invokeAction('builtin:projects', 'create', { name: 'Other Project' }) as { id: string }
+    await kernel.plugins.invokeAction('builtin:projects', 'attach', { projectId: project.id, conversationId: id })
+    await kernel.plugins.invokeAction('builtin:memory', 'set', { profileId, text: 'PROFILE_PREF: Use concrete examples' })
+    await kernel.plugins.invokeAction('builtin:memory', 'set', { projectId: project.id, text: 'LOCAL_PREF: Prefer deterministic fixtures' })
+    await kernel.plugins.invokeAction('builtin:memory', 'set', { projectId: other.id, text: 'FOREIGN_PREF: Private project note' })
+    await kernel.plugins.setConfig(PLUGIN, { enabled: true, model: 'faux/fast' })
+    const prompts: string[] = []
+    const generate = async (question: string) => {
+      await runTurn(env, id, question, [() => fauxAssistantMessage('Measure the response time at the first token and the end of the reply.')])
+      const detail = await kernel.conversations.getConversationDetail(id, { view: 'dialogue', turns: 3 })
+      const entry = detail.entries.findLast(item => item.kind === 'pi.assistant')
+      assert.ok(entry)
+      faux.setResponses([(context) => {
+        prompts.push(messageTextsOf(context.messages).join('\n'))
+        return fauxAssistantMessage('[]')
+      }])
+      const response = await env.call('POST', ROUTE, { conversationId: id, input: { conversationId: id, entryId: entry.id, completionSeq: detail.completionSeq } })
+      assert.equal(response.status, 200, response.raw)
+      assert.deepEqual(response.body, { suggestions: [] })
+    }
+    await generate('How do we compare the two response paths?')
+    assert.match(prompts[0]!, /PROFILE_PREF/)
+    assert.match(prompts[0]!, /LOCAL_PREF/)
+    assert.doesNotMatch(prompts[0]!, /FOREIGN_PREF/)
+
+    await kernel.plugins.invokeAction('builtin:memory', 'configure', { projectId: project.id, enabled: false })
+    await generate('What should the latency report include?')
+    assert.match(prompts[1]!, /PROFILE_PREF/)
+    assert.doesNotMatch(prompts[1]!, /LOCAL_PREF|FOREIGN_PREF/)
+
+    await kernel.plugins.disable('builtin:memory')
+    await generate('How can we verify the final result?')
+    assert.doesNotMatch(prompts[2]!, /PROFILE_PREF|LOCAL_PREF|FOREIGN_PREF/)
+  } finally {
+    await env.close()
+  }
+})

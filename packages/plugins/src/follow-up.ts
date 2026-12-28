@@ -1,11 +1,12 @@
-import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
+import { ASSISTANT_TURN_FOOTER_SLOT, HelmxError, isPlainObject, type ConversationSummary, type HelmxHostApi, type PluginDefinition } from '@helmx/protocol'
+import { MEMORY_PLUGIN_ID } from './memory/store.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { getConversationOrUndefined, ignoreConversationNotFound, isTopLevelHumanConversation } from './shared-helpers.js'
 import {
   FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_CONFIG_SCHEMA, FOLLOW_UP_INPUT_SCHEMA, FOLLOW_UP_OUTPUT_SCHEMA, FOLLOW_UP_PLUGIN_ID,
   type FollowUpConfig, type FollowUpInput, type FollowUpResult,
 } from './follow-up/contracts.js'
-import { buildFollowUpTranscript, FOLLOW_UP_SYSTEM_PROMPT, parseFollowUpSuggestions } from './follow-up/generator.js'
+import { buildFollowUpTranscript, FOLLOW_UP_SYSTEM_PROMPT, followUpExcerpt, parseFollowUpSuggestions } from './follow-up/generator.js'
 
 export { FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_PLUGIN_ID, type FollowUpConfig, type FollowUpInput, type FollowUpResult } from './follow-up/contracts.js'
 
@@ -45,6 +46,24 @@ async function untilAbort<T>(work: Promise<T>, signal: AbortSignal, reason: () =
   finally { signal.removeEventListener('abort', onAbort) }
 }
 
+async function readFollowUpMemory(host: HelmxHostApi, conversationId: number, signal: AbortSignal) {
+  if (!host.listPlugins().some(plugin => plugin.id === MEMORY_PLUGIN_ID && plugin.enabled)) return []
+  const scopes = ['project', 'profile'] as const
+  return (await Promise.all(scopes.map(async scope => {
+    try {
+      const value = await host.invokeAction(MEMORY_PLUGIN_ID, 'get', { scope }, { conversationId, signal })
+      if (!isPlainObject(value) || value.enabled !== true || typeof value.content !== 'string') return []
+      const text = followUpExcerpt(value.content, content => host.redact(content))
+      return text ? [{ scope, text }] : []
+    } catch (error) {
+      if (scope === 'project' && error instanceof HelmxError &&
+        (error.code === 'project_not_found' || error.code === 'project_context_unavailable')) return []
+      if (!host.listPlugins().some(plugin => plugin.id === MEMORY_PLUGIN_ID && plugin.enabled)) return []
+      throw error
+    }
+  }))).flat()
+}
+
 function unwrap(outcome: Outcome): FollowUpResult {
   if (outcome instanceof HelmxError) throw outcome
   return outcome ?? EMPTY
@@ -64,7 +83,7 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
     definePlugin(ctx) {
       ctx.configSchema(FOLLOW_UP_CONFIG_SCHEMA)
       ctx.ui.slot({
-        id: 'follow-up-suggestions', target: 'builtin:conversation/answer-footer', client: CLIENT,
+        id: 'follow-up-suggestions', target: ASSISTANT_TURN_FOOTER_SLOT, client: CLIENT,
         scope: { ownedBy: 'human', topLevelOnly: true },
       })
 
@@ -141,8 +160,11 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
               const detail = await ignoreConversationNotFound(() => ctx.host.getConversationDetail(id, { view: 'dialogue', turns: 3 }))
               if (signal.aborted || !detail || !stampMatches(detail) || !stillCurrent()) return undefined
               const redact = (text: string) => ctx.host.redact(text)
-              const text = buildFollowUpTranscript(detail, input.entryId, redact)
-              if (!text) return undefined
+              const dialogue = buildFollowUpTranscript(detail, input.entryId, redact)
+              if (!dialogue) return undefined
+              const preferences = await readFollowUpMemory(ctx.host, id, signal)
+              if (signal.aborted || !stillCurrent()) return undefined
+              const text = JSON.stringify({ dialogue, ...(preferences.length > 0 && { preferences }) })
               const raw = await ctx.host.completeText({ model, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, maxTokens: 256, signal })
               if (signal.aborted || !stillCurrent()) return undefined
               return { suggestions: parseFollowUpSuggestions(raw, redact) }

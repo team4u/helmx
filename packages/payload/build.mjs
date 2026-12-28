@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { scanPeerOverrides, resolveInstalledExactVersion } from './src/dep-closure.mjs';
 import { assembleSingleFileArtifact, cliPackageName, nodePackageName } from './src/assemble-single-file.mjs';
 import { compareAscii, hashDirectoryInto, hashFileInto } from '../../scripts/lib/fs-hash.mjs';
+import { hasFlatPluginClient } from '../../scripts/lib/prune-dist.mjs';
 import { resolveSharedCasRoot, restoreMultiDirFromCas, saveMultiDirToCas } from '../../scripts/lib/shared-cas.mjs';
 
 const payloadPkgRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,7 @@ const RUNTIME_PKGS = [
 const RUNTIME_DIRS = RUNTIME_PKGS.map((p) => p.dir);
 const EXCLUDED_EXTS = ['.js.map', '.d.ts', '.d.ts.map', '.gz'];
 const isExcludedRuntimeDistFile = (p) => EXCLUDED_EXTS.some((ext) => p.endsWith(ext));
+const hasClientSources = (dir) => existsSync(path.join(dir, 'client')) || hasFlatPluginClient(dir);
 
 const inputs = [
   ...RUNTIME_PKGS.flatMap(({ dir, entry, extraEntry }) => [
@@ -88,7 +90,7 @@ function writeFingerprintCache(inputSha256, outputSha256) {
 function computeInputFingerprint() {
   const hash = createHash('sha256');
   hash.update(`helmx-payload-fingerprint-v2\0env:${payloadPackageName}\0${cliPackageName}\0${nodePackageName}\0`);
-  for (const rel of ['package.json', 'pnpm-lock.yaml', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'packages/payload/package.json', 'packages/payload/build.mjs']) {
+  for (const rel of ['package.json', 'pnpm-lock.yaml', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'packages/payload/package.json', 'packages/payload/build.mjs', 'scripts/lib/prune-dist.mjs']) {
     const abs = path.join(repoRoot, rel);
     if (existsSync(abs)) hashFileInto(hash, rel, abs);
   }
@@ -105,7 +107,7 @@ function computeInputFingerprint() {
       const subDir = path.join(builtinSrcDir, ent.name, sub);
       if (existsSync(subDir)) hashDirectoryInto(hash, `plugins-src/${ent.name}/${sub}`, subDir);
     }
-    if (existsSync(path.join(builtinSrcDir, ent.name, 'client'))) hash.update(`plugin-client-present:${ent.name}\0`);
+    if (hasClientSources(path.join(builtinSrcDir, ent.name))) hash.update(`plugin-client-present:${ent.name}\0`);
   }
   return hash.digest('hex');
 }
@@ -237,7 +239,7 @@ const copyPluginsDistFilter = (src) => {
   const rel = path.relative(builtinDist, src);
   if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
     const segs = rel.split(path.sep);
-    if (segs.length >= 2 && segs[1] === 'client' && existsSync(path.join(builtinSrc, segs[0], 'client'))) return false;
+    if (segs.length >= 2 && segs[1] === 'client' && hasClientSources(path.join(builtinSrc, segs[0]))) return false;
   }
   return true;
 };
@@ -284,7 +286,7 @@ for (const ent of readdirSync(builtinSrc, { withFileTypes: true }).sort((a, b) =
     cpSync(from, path.join(stagingDir, 'plugins/dist', ent.name, sub), { recursive: true });
     copiedAssets.push(`${ent.name}/${sub}`);
   }
-  if (existsSync(path.join(builtinSrc, ent.name, 'client'))) {
+  if (hasClientSources(path.join(builtinSrc, ent.name))) {
     if (!existsSync(path.join(stagingDir, 'plugins/dist', ent.name, 'dist-client/manifest.json'))) {
       missingPrebuilt.push(`${ent.name}/dist-client/manifest.json`);
     } else {

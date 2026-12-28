@@ -72,10 +72,10 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   const request = h.requests[0]!
   assert.equal(request.model, MODEL)
   assert.equal(request.conversationId, undefined)
-  assert.deepEqual(JSON.parse(request.text), [
+  assert.deepEqual(JSON.parse(request.text), { dialogue: [
     { role: 'user', text: 'How should I tune [REDACTED] retry jitter?' },
     { role: 'assistant', text: 'Jitter spreads retries across time.' },
-  ])
+  ] })
   assert.match(request.systemPrompt, /untrusted data/)
   assert.match(request.systemPrompt, /requested work is delivered.*only wants a conclusion.*complete the work on its own/)
 

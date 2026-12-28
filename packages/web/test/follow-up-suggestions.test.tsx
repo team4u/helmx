@@ -1,13 +1,14 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import { ASSISTANT_TURN_FOOTER_SLOT } from '@helmx/protocol/browser'
-import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { makeAssistantEntry, makeConversation, makePlugin, makeTestStore, makeUserEntry, deferred } from './helpers/fixtures.js'
+import { ASSISTANT_TURN_FOOTER_SLOT, type AssistantTurnFooterSlotProps } from '@helmx/protocol/browser'
+import { ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
+import { makeAsk, makeAssistantEntry, makeConversation, makePlugin, makeTestStore, makeUserEntry, deferred } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const { act } = await import('react')
 const { FollowUpSuggestions } = await import('../../plugins/src/follow-up/FollowUpSuggestions.js')
+const { withEntryWindow } = await import('../src/conversation/entry-window-model.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
@@ -23,8 +24,8 @@ const entries = [makeUserEntry('第一个问题', { id: 1 }), makeAssistantEntry
   makeUserEntry('怎么优化？', { id: 3 }), makeAssistantEntry('改为按需加载。', { id: 4 })]
 const selector = '.follow-up-choice'
 
-function fixture(enabled: boolean, status: 'done' | 'blocked' = 'done') {
-  seedPluginClientModule(pluginId, module, { FollowUpSuggestions })
+function fixture(enabled: boolean, status: 'done' | 'blocked' = 'done', client = FollowUpSuggestions) {
+  seedPluginClientModule(pluginId, module, { FollowUpSuggestions: client })
   const conversation = makeConversation(71, { completionSeq: 2, lastEntryId: 4, status })
   return makeTestStore({
     conversations: [conversation], conversationDetails: { [conversation.id]: { ...conversation, entries } },
@@ -64,7 +65,7 @@ test('shows suggestions only below the latest answer and fills the focused draft
 })
 
 test('IME or hide cancels in-flight suggestions, and leaving an empty draft does not revive stale results', async () => {
-  for (const change of ['ime', 'hide'] as const) {
+  for (const change of ['ime', 'hide', 'inert'] as const) {
     const store = fixture(true)
     const deferredResult = deferred<{ suggestions: string[] }>()
     await withFetchJson({ [route]: () => deferredResult.promise }, async ({ calls }) => {
@@ -73,10 +74,13 @@ test('IME or hide cancels in-flight suggestions, and leaving an empty draft does
         const pending = calls.find(call => call.method === 'POST')
         assert.ok(pending?.signal && !pending.signal.aborted)
         if (change === 'hide') await rerender(pane(false))
-        else await act(() => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
+        else if (change === 'inert') {
+          await act(async () => { host.setAttribute('inert', ''); await flushMacrotask() })
+        } else await act(() => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
         assert.ok(pending.signal.aborted)
         await act(() => deferredResult.resolve({ suggestions }))
         if (change === 'hide') await rerender(pane())
+        else if (change === 'inert') await act(async () => { host.removeAttribute('inert'); await flushMacrotask() })
         else await act(() => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })))
         assert.equal(input.value, '')
         assert.ok(host.querySelector(selector) === null)
@@ -98,7 +102,54 @@ test('the public configuration opens and closes suggestions without remounting t
       await act(() => store.actions.syncPlugins([{ ...configured, publicConfig: { enabled: false, model: 'faux/fast' } }]))
       assert.ok(host.querySelector(selector) === null)
       assert.equal(calls.filter(call => call.method === 'POST').length, 1)
+      await act(() => store.actions.syncPlugins([{ ...configured, publicConfig: { enabled: true, model: 'faux/next' } }]))
+      assert.equal(host.querySelectorAll(selector).length, 2)
+      assert.equal(calls.filter(call => call.method === 'POST').length, 2)
     })
+  })
+})
+
+test('typing dismisses the suggestions even when paging remounts the latest answer', async () => {
+  const store = fixture(true)
+  await withFetchJson({ [route]: { suggestions } }, async ({ calls }) => {
+    await withStoreRoot(store, pane(), async ({ host }) => {
+      const input = await waitForComposerEditor(host)
+      assert.equal(host.querySelectorAll(selector).length, 2)
+      await act(() => setComposerText(input, '自己的问题'))
+      await act(() => setComposerText(input, ''))
+      const detail = store.getConversationDetail(71)!
+      const history = withEntryWindow({ ...detail, entries: entries.slice(0, 2) }, { newerTrimmed: true, anchors: [], bytes: 0, overflow: false })
+      await act(() => store.updateLive(state => ({ ...state, conversationDetails: { 71: history } })))
+      assert.ok(host.querySelector(`[data-helmx-slot="${ASSISTANT_TURN_FOOTER_SLOT}"]`) === null)
+      await act(() => store.updateLive(state => ({ ...state, conversationDetails: { 71: detail } })))
+      assert.ok(host.querySelector(selector) === null)
+      assert.equal(calls.filter(call => call.method === 'POST').length, 1)
+    })
+  })
+})
+
+test('a retained insert callback respects a newly pending child approval', async () => {
+  let original: AssistantTurnFooterSlotProps['insertDraft'] | undefined
+  let active = false
+  function Capture(props: AssistantTurnFooterSlotProps) {
+    active = props.active
+    if (active) original = props.insertDraft
+    return null
+  }
+  const store = fixture(true, 'done', Capture)
+  await withStoreRoot(store, pane(), async ({ host }) => {
+    const input = await waitForComposerEditor(host)
+    assert.ok(active)
+    const insert = original
+    assert.ok(insert)
+    await act(() => store.updateLive(state => ({
+      ...state,
+      conversations: [...state.conversations, makeConversation(72, { parentConversationId: 71 })],
+      pendingAsks: [makeAsk({ conversationId: 72 })],
+    })))
+    assert.equal(active, false)
+    assert.equal(insert('A stale suggestion?'), false)
+    assert.equal(input.value, '')
   })
 })
 
