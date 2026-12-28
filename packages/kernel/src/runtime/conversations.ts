@@ -5,7 +5,7 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
-import type { ConversationView, EntryRecord, Harness, Observer } from '@earendil-works/pi-durable'
+import { InboxDoc, LiveDoc, type ConversationView, type EntryRecord, type Harness, type Observer, type Tx } from '@earendil-works/pi-durable'
 import {
   HelmxError, isHubActivityBusy, type ConversationEntry, type ConversationForkSource, type ConversationInput,
   type ConversationLive, type ConversationStatus, type ConversationSummary, type HubActivityCounts,
@@ -24,7 +24,7 @@ import {
 } from './conversation-tracker-helpers.js'
 import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink } from './diagnostics.js'
 import { assistantTextOfEntry, toConversationEntry, observeLiveTools, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
-import { appendedSdkEntries, asConversationId, asEntryId, getSdkConversation, observeSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
+import { appendedSdkEntries, asConversationId, asEntryId, getSdkConversation, observeSdkConversation, readSdkEntryPage } from './sdk-ids.js'
 import { summaryOf, type ConvMeta, type HelmxStore } from './store.js'
 import { persistTurnFailureEntry, representsTurnFailure } from './turn-failure-entry.js'
 import {
@@ -74,6 +74,15 @@ export function isContinuedRun(prev: RunIdentityShape, next: RunIdentityShape | 
   if (next.taskId === prev.taskId) return true
   if (prev.first !== undefined && next.first !== undefined) return next.first === prev.first
   return prev.inputs.length > 0 && prev.inputs.every((id) => next.inputs.includes(id))
+}
+
+async function scanLatestVisibleEntryId(tx: Tx, id: number): Promise<number> {
+  const query = { conversationId: asConversationId(id), order: 'descending' as const }
+  for await (const entries of historyPages(cursor => tx.scanEntries(query, cursor === undefined ? 1 : 100, cursor))) {
+    const { latestVisible } = windowWatermarks(entries, 0, true)
+    if (latestVisible) return latestVisible
+  }
+  return 0
 }
 
 export class ConversationTracker {
@@ -140,8 +149,30 @@ export class ConversationTracker {
     this.noteActivityMutation()
   }
 
+  // Recovery runs before the scheduler resumes. Cold history only needs its public entry anchor.
+  async recoverObservation(id: number, hasQuietInbox: boolean): Promise<void> {
+    const mirror = this.mirrors.get(id)
+    if (hasQuietInbox || mirror?.pendingAskCount || mirror?.attaching || mirror?.detach) return this.observe(id)
+    const cid = asConversationId(id)
+    const live = await this.o.harness.snapshot(LiveDoc, cid, BACKGROUND_CONTEXT)
+    // Acknowledged failures can still need their timeline entry repaired after a crash.
+    if (live?.run || live?.compactions?.length || live?.compactionFailure ||
+        (live?.runFailure && live.runFailure.reason !== 'aborted')) return this.observe(id)
+    const inbox = await this.o.harness.snapshot(InboxDoc, cid, BACKGROUND_CONTEXT)
+    if (inbox?.items.length) return this.observe(id)
+    const latestVisible = await this.o.harness.commit(tx => scanLatestVisibleEntryId(tx, id), BACKGROUND_CONTEXT)
+    const current = this.mirrors.get(id)
+    if (current?.pendingAskCount || current?.attaching || current?.detach) return this.observe(id)
+    const meta = this.o.store.getConv(id)
+    if (!meta) return
+    this.clearRunStart(meta)
+    this.o.store.setLastEntryId(id, Math.max(latestVisible, meta.lastEntryId ?? 0))
+    // Restart reconciliation may have cleared the last pending ask before recovery.
+    if (current !== undefined) this.stopObserving(id)
+  }
+
   async observe(id: number): Promise<void> {
-    if (this.isClosing) return
+    if (this.isClosing) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
     const mirror = this.mirrorOf(id)
     if (mirror.attaching !== undefined) return mirror.attaching
     if (mirror.detach !== undefined) return
@@ -183,7 +214,7 @@ export class ConversationTracker {
     try {
       const { detach, value } = await observeSdkConversation(this.o.harness, id, observer, BACKGROUND_CONTEXT)
       release = detach
-      if (!isCurrent()) { detach(); return }
+      if (!isCurrent()) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
       if (!ended) mirror.detach = detach
       const attachedAt = Date.now()
       await this.adoptInitial(id, value, generation, attachedAt)
@@ -192,8 +223,10 @@ export class ConversationTracker {
         this.adopt(id, view, appended, Math.max(attachedAt, observedAt))
       }
       pending = undefined
+      if (this.isClosing || ended) throw new HelmxError('observation_ended', `observation ended during attachment: ${id}`, 503)
+      if (!isCurrent()) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
       // Resume uses the last published frame, even if a recovered tool stays silent indefinitely.
-      if (!ended && isCurrent() && (mirror.live?.tools?.length || mirror.live?.nestedTools?.length)) flushLiveNow(this.liveHost, id)
+      if (mirror.live?.tools?.length || mirror.live?.nestedTools?.length) flushLiveNow(this.liveHost, id)
     } catch (error) {
       release?.()
       if (isCurrent()) {
@@ -229,6 +262,10 @@ export class ConversationTracker {
     this.notifiedCompactionFailures.delete(id)
   }
 
+  private clearRunStart(meta: ConvMeta | undefined): void {
+    if (meta?.runStartedAt !== undefined) this.o.store.upsertConv({ ...meta, runStartedAt: undefined })
+  }
+
   private async adoptInitial(id: number, view: ConversationView, generation: symbol, observedAt: number): Promise<void> {
     const mirror = this.mirrorOf(id)
     const live = view.docs['pi.live'] as LiveStateShape | undefined
@@ -239,10 +276,7 @@ export class ConversationTracker {
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
     }
     mirror.live = observeLiveTools(live, assistant, undefined, observedAt) ?? {}
-    if (!live?.run) {
-      const meta = this.o.store.getConv(id)
-      if (meta?.runStartedAt !== undefined) this.o.store.upsertConv({ ...meta, runStartedAt: undefined })
-    }
+    if (!live?.run) this.clearRunStart(this.o.store.getConv(id))
     noteCompactionFailure(this.liveHost, this.notifiedCompactionFailures, id, live)
     const { latest, latestVisible } = windowWatermarks(view.entries, mirror.lastEmittedEntry)
     mirror.lastEmittedEntry = Math.max(mirror.lastEmittedEntry, latest)
@@ -256,7 +290,7 @@ export class ConversationTracker {
     this.syncAndNotifyActivity(mirror)
     if (live?.run !== undefined || compactingOf(live?.compactions) === true) this.usage.schedule(id)
     if (latestVisible === 0 && view.before !== undefined) {
-      const initialLastEntryId = await this.scanLatestVisibleEntryId(id)
+      const initialLastEntryId = await this.o.harness.commit(tx => scanLatestVisibleEntryId(tx, id), BACKGROUND_CONTEXT)
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
       this.advanceLastEntryId(id, mirror, initialLastEntryId)
     }
@@ -297,16 +331,6 @@ export class ConversationTracker {
     }
     if (this.o.store.getConv(id)) mirror.lastSummaryKey = summaryKeyOf(this.summaryOf(id))
     this.syncAndNotifyActivity(mirror)
-  }
-
-  private async scanLatestVisibleEntryId(id: number): Promise<number> {
-    const conversation = await getSdkConversation(this.o.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation || typeof conversation.entries !== 'function') return 0
-    for await (const entries of historyPages(cursor => scanSdkEntries(conversation, 'descending', 100, cursor))) {
-      const { latestVisible } = windowWatermarks(entries, 0, true)
-      if (latestVisible) return latestVisible
-    }
-    return 0
   }
 
   private adopt(id: number, view: ConversationView, appended: readonly EntryRecord[], observedAt?: number): void {

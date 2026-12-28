@@ -61,7 +61,7 @@ export interface SubmitInputOptions {
   readonly onAbort?: 'withdraw' | 'keep'
 }
 
-export type DurableInputTracker = Pick<ConversationCtx['tracker'], 'registerInput' | 'bindSubmission' | 'dropInput'>
+export type DurableInputTracker = Pick<ConversationCtx['tracker'], 'observe' | 'registerInput' | 'bindSubmission' | 'dropInput'>
 
 type PreparedInput = ConversationInput & { whenBusy: WhenBusy }
 
@@ -149,6 +149,7 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
   const convId = asConversationId(conversationId)
   let registered = false
   let admission: { submissionId: SubmissionId; fresh: boolean; isolated?: boolean }
+  await tracker?.observe(conversationId)
   try {
     admission = await conversation.commit(async (tx) => {
       const existing = await tx.submissionByRequest(convId, requestId)
@@ -270,6 +271,8 @@ async function rewriteConversationFrom(
   assertBeforeRewrite: () => void, insideGate: boolean,
 ): Promise<ConversationSubmissionAccepted> {
   const { queued } = prepareAdmission(id, newInput.finalInput, newInput.content)
+  assertBeforeRewrite()
+  await ctx.tracker.observe(id)
   assertBeforeRewrite()
   const hadLiveRun = ctx.tracker.hasLiveWork(id)
   if (hadLiveRun || ctx.tracker.isCompacting(id)) {
@@ -658,6 +661,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   const rejectAsk = input.whenPendingAsk === 'reject'
   const check = () => {
     ctx.assertNotDeleting(id)
+    requireConv(ctx.store, id)
     assertBeforeCommit()
     if (protection !== ctx.contentProtection?.() || protection?.revision !== revision) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
     if (idleRewrite) assertNoPendingAsks(ctx, id, 'rewrite')
@@ -798,6 +802,9 @@ export async function continueConversation(
   assertContinueGuards()
 
   return ctx.withMutationGate(id, async () => {
+    ctx.assertNotDeleting(id)
+    requireConv(ctx.store, id)
+    await ctx.tracker.observe(id)
     const convId = asConversationId(id)
     let overrideFailureFirst: number | undefined
     for (let attempt = 0; attempt < 2; attempt += 1) {

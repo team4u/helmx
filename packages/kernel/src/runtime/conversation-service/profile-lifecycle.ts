@@ -587,6 +587,9 @@ async function prepareContextOp(
   ctx.assertNotDeleting(id)
   requireConv(ctx.store, id)
   const conversation = await requireSdkConversation(ctx.harness, id)
+  ctx.assertNotDeleting(id)
+  requireConv(ctx.store, id)
+  await ctx.tracker.observe(id)
   return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.stash.redact(raw) : undefined }
 }
 
@@ -607,6 +610,7 @@ export async function resetConversation(
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
   ctx.checkGuards(id, guard, assertBeforeCommit)
+  requireConv(ctx.store, id)
   const protection = ctx.contentProtection?.()
   const handoff = safeText && (protection?.prepareReset?.(id, safeText) ?? ctx.capture(id, safeText))
   await conversation.reset(handoff, BACKGROUND_CONTEXT)
@@ -743,8 +747,9 @@ export async function recoverConversations(
         if (!(err instanceof HelmxError && err.code === 'model_tier_not_found')) throw err
         deferredTierAlignment = true
       }
-      await ctx.tracker.observe(id)
-      if ((await ctx.harness.snapshot(QuietInbox, record.id, BACKGROUND_CONTEXT))?.items.length) ctx.quietPending.add(id)
+      const hasQuietInbox = Boolean((await ctx.harness.snapshot(QuietInbox, record.id, BACKGROUND_CONTEXT))?.items.length)
+      if (hasQuietInbox) ctx.quietPending.add(id)
+      await ctx.tracker.recoverObservation(id, hasQuietInbox)
     }
     if (!page.next) break
     cursor = page.next

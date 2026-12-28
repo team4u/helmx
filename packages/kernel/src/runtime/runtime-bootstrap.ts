@@ -367,8 +367,8 @@ export async function ensureInitialConversation(deps: {
       ...initialConversationState(now),
     })
     await deps.store.flushPublic()
+    await deps.tracker.observe(id)
   }
-  await deps.tracker.observe(id)
   return deferredTierAlignment
 }
 

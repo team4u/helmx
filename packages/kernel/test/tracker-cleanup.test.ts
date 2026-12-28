@@ -6,10 +6,11 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { ConversationInput, TurnSettledPayload } from '@helmx/protocol'
+import type { ConversationEntry, ConversationInput, EncryptedPluginSessionDocHandle, TurnSettledPayload } from '@helmx/protocol'
+import { requireSdkConversation } from '../src/runtime/sdk-ids.js'
 import { withResource, fauxToolMsg, createBarrier, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { collectSettled, holdNextTurn, openTrackerHarness, trackerOf } from './helpers/conv-fixture.js'
-import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
+import { collectSettled, harnessOf, holdNextTurn, openTrackerHarness, trackerOf } from './helpers/conv-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 const openNoResume = (t: CleanupRegistrar, prefix = 'helmx-tracker-') => openTestRuntime(t, { prefix, autoResume: false })
 
@@ -17,6 +18,108 @@ const openRawHarness = (dir: string, settled: TurnSettledPayload[] = []) =>
   openTrackerHarness(dir, { autoResume: false, settings: { followUpMode: 'all' } }, {
     onTurnSettled: (p) => { settled.push(p) },
   })
+
+it('leaves 128 cold conversations unobserved at restart and observes before their first mutation', async (t) => {
+  const dir = useTempDir(t, 'helmx-tracker-cold-')
+  const anchors = new Map<number, number>()
+  const installSessionDoc = async (k: TestRuntime) => {
+    let state: EncryptedPluginSessionDocHandle<string | null> | undefined
+    await k.plugins.register({
+      id: 'test:cold-context',
+      definePlugin(ctx) { state = ctx.sessionDoc<string | null>('context', null, { encrypted: true }) },
+    })
+    assert.ok(state)
+    return state
+  }
+  const resetId = await withResource(openRuntime(dir), async (k) => {
+    k.__faux.setResponses([fauxAssistantMessage('coldhistoricanswer')])
+    await submitAndWait(k.conversations, 1, 'history before restart')
+    const ids = [1]
+    for (let i = 1; i < 128; i += 1) ids.push((await k.conversations.createConversation()).id)
+    for (const id of ids) {
+      const sdk = await requireSdkConversation(harnessOf(k), id)
+      const anchor = await sdk.commit(async tx => {
+        const entry = await tx.appendEntry(sdk.id, { kind: 'helmx.note', data: { archived: true } })
+        await tx.appendEntry(sdk.id, { kind: 'pi.system', model: [{ role: 'system', content: 'hidden tail', timestamp: 1 }] })
+        return Number(entry.id)
+      }, BACKGROUND_CONTEXT)
+      anchors.set(id, anchor)
+    }
+    const mirrors = trackerOf(k).mirrors
+    assert.equal(mirrors.size, 128)
+    assert.equal([...mirrors.values()].filter(m => m.detach !== undefined).length, 128)
+    const target = ids.at(-1)!
+    const state = await installSessionDoc(k)
+    state.set(target, 'prior private context')
+    await state.flush()
+    return target
+  })
+
+  const k = await openTestRuntime(t, { dir })
+  const tracker = trackerOf(k)
+  assert.equal([...tracker.mirrors.values()].filter(m => m.detach !== undefined).length, 0)
+  assert.equal(tracker.mirrors.size, 0)
+  for (const [id, anchor] of anchors) assert.equal(k.conversations.getConversation(id).lastEntryId, anchor)
+  await k.conversations.getConversationDetail(1)
+  assert.ok((await k.conversations.search('coldhistoricanswer')).hits.some(hit => hit.conversationId === 1))
+  assert.equal(tracker.mirrors.size, 0)
+
+  const settled: TurnSettledPayload[] = []
+  const entries: ConversationEntry[] = []
+  const settlement = createBarrier(t)
+  await k.plugins.register({
+    id: 'test:cold-settlement',
+    definePlugin(ctx) {
+      ctx.hook.onTurnSettled(async payload => {
+        settled.push(payload)
+        await settlement.wait()
+      })
+    },
+  })
+  t.onTestFinished(k.events.subscribe(({ event }) => {
+    if (event.type === 'conversation.entry' && 'entry' in event && event.conversationId === 1) entries.push(event.entry)
+  }))
+  k.__faux.setResponses([fauxAssistantMessage('coldstartanswer')])
+  const opts = { requestId: 'first-after-restart' }
+  const [first, duplicate] = await Promise.all([
+    k.conversations.submitInput(1, 'coldstartquestion', opts),
+    k.conversations.submitInput(1, 'coldstartquestion', opts),
+  ])
+  assert.deepEqual(first, duplicate)
+  assert.equal(first.status, 'accepted')
+  await settlement.entered
+  const mirror = tracker.mirrors.get(1)!
+  assert.ok(mirror.detach !== undefined)
+  assert.equal(mirror.settledInflight, 1)
+  const idle = k.conversations.waitForIdle(1)
+  try {
+    await waitFor(() => mirror.settledWaiters.length === 1)
+  } finally {
+    settlement.release()
+    await idle
+  }
+  assert.deepEqual(settled.map(turn => [turn.outcome, turn.inputs.map(input => input.id), turn.assistantText]), [
+    ['completed', ['first-after-restart'], 'coldstartanswer'],
+  ])
+  assert.deepEqual(entries.filter(e => e.kind === 'helmx.input' || e.kind === 'pi.assistant').map(e => e.kind), ['helmx.input', 'pi.assistant'])
+  assert.ok(entries.every(e => e.id > anchors.get(1)!))
+  assert.equal(k.conversations.getConversation(1).lastEntryId, entries.at(-1)?.id)
+  for (const query of ['coldstartquestion', 'coldstartanswer']) {
+    assert.ok((await k.conversations.search(query)).hits.some(hit => hit.conversationId === 1))
+  }
+  assert.deepEqual([...tracker.mirrors.keys()], [1])
+
+  const state = await installSessionDoc(k)
+  assert.equal(state.get(resetId), 'prior private context')
+  const handoff = 'first write to cold history'
+  state.stageReset(resetId, handoff, 'next private context')
+  const reset = await k.conversations.resetConversation(resetId, { handoff })
+  const resetEntry = await k.conversations.getConversationEntry(resetId, reset.lastEntryId!)
+  assert.equal(resetEntry.kind, 'pi.reset')
+  assert.equal(state.contextId(resetId), reset.lastEntryId)
+  assert.equal(state.get(resetId), 'next private context')
+  assert.deepEqual([...tracker.mirrors.keys()], [1, resetId])
+})
 
 describe('input uniqueness and no resurrection of history', () => {
   it('abort after completed turns includes only current run input; history never resurrects', async (t) => {
