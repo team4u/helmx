@@ -27,7 +27,7 @@ export function OverviewRunningActivity({ rootId, conversation, showProgress, ov
     {foreground && showProgress && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_PROGRESS_SLOT}
       conversationId={conversation.id} slotProps={{ conversation }} mode="single" className="overview-card-progress-slot" />}
     {foreground
-      ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" maxLines={overview ? 2 : 1} compact />
+      ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" compact />
       : <span className="overview-running-activity truncate" title={backgroundText}>{backgroundText}</span>}
   </>
 }

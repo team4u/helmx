@@ -9,13 +9,8 @@ import { isConversationTailTrimmed } from './entry-window-model.js'
 import { activityExcerpt, selectConversationActivity, thinkingLinePresentation, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { hasToolTiming, toolLinePresentation } from './tool-line.js'
 import { ToolElapsed } from './ToolElapsed.js'
-import { isActionTool } from './timeline-plugins.js'
 
 type ActivityLineProps = ConversationActivityLineProps & { compact?: boolean }
-
-const nativeActivityLabels = {
-  bash: 'conv.activity.execute', read: 'conv.activity.read', write: 'conv.activity.write', edit: 'conv.activity.edit',
-} as const
 
 export function ConversationActivityLine({ conversationId, status, className, maxLines, compact }: ActivityLineProps) {
   const summary = useConversationSummary(conversationId)
@@ -36,9 +31,9 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   const turn = timelineItems.findLast((item) => item.kind === 'assistant' && item.live)
   const { t } = useWebLocale()
   const diagnostic = loadError ? t('conv.pane.loadFailed', { id: conversationId, error: loadError }) : undefined
-  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines, compact && maxLines > 1), [turn, live, maxLines, compact])
+  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines), [turn, live, maxLines])
   if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} compact={compact} />
-  return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} compact={compact} />
+  return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
 }
 
 // When a focused row leaves the window, return focus to its stable disclosure before React removes it.
@@ -62,8 +57,8 @@ export function ActivityItem({ row, index, children, interactive = false }: {
   </Box>
 }
 
-export function ConversationActivityFeed({ rows, className, diagnostic, compact, renderRow }: {
-  rows: readonly ActivityRow[]; className?: string; diagnostic?: string; compact?: boolean
+export function ConversationActivityFeed({ rows, className, diagnostic, renderRow }: {
+  rows: readonly ActivityRow[]; className?: string; diagnostic?: string
   renderRow?: (row: ActivityRow) => ReactNode
 }) {
   if (!rows.length) return null
@@ -73,7 +68,7 @@ export function ConversationActivityFeed({ rows, className, diagnostic, compact,
     <Box className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${rows.length}lh` }} title={diagnostic}>
       {rows.map((row, i) => (
         <ActivityItem key={row.key} index={i} row={row} interactive={!!renderRow}>
-          {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed compact={compact} />}
+          {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed />}
         </ActivityItem>
       ))}
     </Box>
@@ -91,9 +86,7 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
   if (activity.kind === 'tool') {
     const { tool } = activity
     const line = toolLinePresentation(tool, locale, detailed || compact ? 'compact' : 'preview')
-    const nativeLabel = isActionTool(tool.toolName) ? 'conv.activity.action'
-      : Object.hasOwn(nativeActivityLabels, tool.toolName) ? nativeActivityLabels[tool.toolName as keyof typeof nativeActivityLabels] : undefined
-    title = compact && line.title === tool.toolName && nativeLabel ? t(nativeLabel) : line.title
+    title = line.title
     label = <>
       <span className={line.error ? 'helmx-timeline-row-icon conv-activity-error' : 'helmx-timeline-row-icon'} aria-hidden="true">
         <HelmxIcon name={line.icon} size={12} className={line.spinning ? 'spin-slow' : undefined} />
