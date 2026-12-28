@@ -9,6 +9,7 @@ import { act } from 'react'
 import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actEvent, actKey, actType, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeUserEntry, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
 import {
   buildWorkspaceTabGroups, buildWorkspaceTabMruKeys, createEmptyWorkspaceTabsState,
@@ -168,6 +169,38 @@ describe('mobile-workspace-tabs', () => {
     setViewportWidth(1280, false)
     host = await mountMobileScreen(store, 'Desktop Center')
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
+  })
+
+  test('Open shows cold main and workbench conversation tabs using their explicit IDs', async t => {
+    const cold = [
+      makeConv(21, { title: 'Older main topic', profileId: 'coder' }),
+      makeConv(22, { title: 'Older workbench topic', parentConversationId: 21, status: 'blocked', pendingAskCount: 1 }),
+    ]
+    const requestedIds: number[] = []
+    t.onTestFinished(stubFetch(async input => {
+      const url = new URL(String(input), 'http://localhost')
+      assert.equal(url.pathname, '/api/conversations')
+      const ids = JSON.parse(url.searchParams.get('conversationIds') ?? 'null') as number[]
+      assert.ok(Array.isArray(ids))
+      requestedIds.push(...ids)
+      return jsonOk({ conversations: cold.filter(summary => ids.includes(summary.id)), watermark: { bootId: 'test', seq: 1 } })
+    }))
+    const store = makeMobileStore({ conversations: [makeConv(1)], primaryTarget: { kind: 'conversation', conversationId: 1 } })
+    store.actions.openTarget({ kind: 'conversation', conversationId: 21 })
+    store.actions.activateWorkspaceTab('c/1')
+    store.actions.openTarget({ kind: 'conversation', conversationId: 22 }, { split: true })
+
+    const host = await mountMobileScreen(store, 'Primary Center')
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
+    const row = (key: string) => host.querySelector(`.task-view [data-tab-key="${key}"]`)
+    const rightKey = 'right:c:22'
+    await waitForCondition(() => row('c/21')?.textContent?.includes('Older main topic') === true &&
+      row(rightKey)?.textContent?.includes('Older workbench topic') === true)
+    assert.equal(row('c/21')?.querySelector('.helmx-tab-switcher-subtitle')?.textContent, 'Coder')
+    assert.ok(row(rightKey)?.textContent?.includes('Older main topic'))
+    assert.ok(row(rightKey)?.querySelector('[data-tone="blocked"]'))
+    assert.deepEqual(requestedIds.sort((a, b) => a - b), [21, 22])
+    assert.deepEqual(store.getConversations().map(summary => summary.id), [1])
   })
 
   test('320px 会话顶栏保留讨论锚点、关联和大纲，标签数上移时可从菜单恢复工作台', async t => {

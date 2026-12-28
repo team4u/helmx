@@ -1,15 +1,20 @@
 import { useMemo } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { HelmxIconName, TabStripItem, TabSwitcherGroup } from '@helmx/ui'
+import { useShallow } from 'zustand/react/shallow'
 import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isDuplicateOfPrimaryTarget, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
+import { collectRightStageConversationFrameIds, isDuplicateOfPrimaryTarget, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
 import {
-  useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget,
+  useConversationBackgroundSlice, useGroupedUi, useHelmxSelector, usePrimaryTarget,
   useRightStage, useRightTabMeta, useWorkspaceTabs,
 } from '../lib/store-context.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import type { GlobalActivityGroup } from './activity-model.js'
-import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
+import { resolveConversationTabStatus, resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
+
+const EMPTY_CONVERSATIONS: readonly ConversationSummary[] = []
 
 interface TaskItem extends TabStripItem {
   activityItem?: OmniboxItem
@@ -48,12 +53,21 @@ export function buildActivitySections(
   return { items, groups }
 }
 
+export function collectOpenWorkspaceConversationIds(workspace: WorkspaceTabsControllerState): Set<number> {
+  const ids = new Set<number>()
+  for (const tab of workspace.strip.tabs) {
+    const target = resolveWorkspaceTabTarget(workspace, tab.key)
+    if (target?.kind === 'conversation') ids.add(target.conversationId)
+  }
+  return ids
+}
+
 export function buildOpenSections(
   workspace: WorkspaceTabsControllerState, groups: readonly TabSwitcherGroup[],
   right: RightStageState, rightItems: readonly TabStripItem[], screens: RightStageScreenCatalog,
   labels: { open: string; right: string },
+  tabs = workspace.strip.tabs,
 ): TaskSections {
-  const { tabs } = workspace.strip
   const targets = tabs.map(tab => resolveWorkspaceTabTarget(workspace, tab.key))
   const extra: TaskItem[] = []
   for (const [index, frame] of right.tabs.entries()) {
@@ -77,13 +91,45 @@ export function useTaskSections(
   const workspace = useWorkspaceTabs()
   const rightStage = useRightStage()
   const primary = usePrimaryTarget()
-  const conversations = useConversations()
+  const ids = useMemo(() => {
+    if (scope !== 'open') return new Set<number>()
+    const ids = collectOpenWorkspaceConversationIds(workspace)
+    for (const id of collectRightStageConversationFrameIds(rightStage)) ids.add(id)
+    return ids
+  }, [scope, workspace, rightStage])
+  const { summaries: retained } = useRetainedConversationSummaries(ids, 'parents')
+  // Background indicators can also belong to descendants with no open tab.
+  const backgroundLineage = useHelmxSelector(useShallow(s => {
+    if (scope !== 'open') return EMPTY_CONVERSATIONS
+    const summaries = new Map<number, ConversationSummary>()
+    for (const [id, activity] of s.conversationBackground.snapshot.byConversation) {
+      if (!activity.active) continue
+      let summary = s.summaryById.get(id)
+      while (summary && !summaries.has(summary.id)) {
+        summaries.set(summary.id, summary)
+        summary = summary.parentConversationId === undefined ? undefined : s.summaryById.get(summary.parentConversationId)
+      }
+    }
+    return [...summaries.values()]
+  }))
   const { snapshot } = useConversationBackgroundSlice()
   const dynamicMetaByKey = useRightTabMeta()
   const groupedUi = useGroupedUi()
   const { locale, t } = useWebLocale()
   return useMemo(() => {
     if (scope === 'activity') return buildActivitySections(activityItems, activityGroups)
+    const byId = new Map(backgroundLineage.map(summary => [summary.id, summary]))
+    for (const summary of retained) byId.set(summary.id, summary)
+    const conversations = [...byId.values()]
+    const tabs = workspace.strip.tabs.map(tab => {
+      const target = resolveWorkspaceTabTarget(workspace, tab.key)
+      const summary = target?.kind === 'conversation' ? byId.get(target.conversationId) : undefined
+      if (!summary) return tab
+      const label = summary.title.trim() || t('conv.labelWithId', { id: summary.id })
+      const { statusTone, statusLabel } = resolveConversationTabStatus(summary, tab.key === workspace.strip.activeKey,
+        snapshot.byConversation, conversations, t, workspace.trackedAttention)
+      return { ...tab, label, title: label, statusTone, statusLabel }
+    })
     const rightItems = buildRightStageTabStripItems({
       rightStage: { ...rightStage, activeKey: '' }, conversations, groupedUi, locale, t, dynamicMetaByKey,
       dirtyTabKeys: new Set([...dynamicMetaByKey].filter(([, meta]) => meta.dirty).map(([key]) => key)),
@@ -92,6 +138,6 @@ export function useTaskSections(
     })
     return buildOpenSections(workspace, groups, rightStage, rightItems, groupedUi.screens, {
       open: t('shell.tabs.openTabs'), right: t('common.workbench'),
-    })
-  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, primary, conversations, snapshot, dynamicMetaByKey, groupedUi, locale, t])
+    }, tabs)
+  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, primary, retained, backgroundLineage, snapshot, dynamicMetaByKey, groupedUi, locale, t])
 }

@@ -5,6 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import React, { act } from 'react'
+import { ARCHIVED_TAG } from '@helmx/protocol/browser'
 import type {
   ActionManifest,
   OmniboxSearchResponse,
@@ -90,6 +91,107 @@ describe('omnibox-modal', () => {
     assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'conversation', conversationId: 42 })
     assert.deepEqual(store.getConversations().map(item => item.id), [1])
     await unmount()
+  })
+
+  test('keyword search merges bounded history with the working set and can undo a cold restore after closing', async () => {
+    let archived = makeConv(42, { title: 'Design archive', tags: ['review', ARCHIVED_TAG], stateChangeSeq: 5 })
+    const silent = makeConv(43, { title: 'Design draft' })
+    const local = makeConv(1, { title: 'Design live' })
+    const queries: URLSearchParams[] = []
+    const patches: Record<string, unknown>[] = []
+    let summaryReads = 0
+    let closeCount = 0
+    setFetch(async (input, init) => {
+      const url = new URL(urlStrOf(input), 'http://localhost')
+      if (url.pathname === '/api/conversations') {
+        queries.push(url.searchParams)
+        assert.equal(url.searchParams.get('q'), 'design')
+        assert.equal(url.searchParams.get('withRevision'), 'true')
+        return url.searchParams.get('cursor') === 'more'
+          ? jsonOk({ conversations: [silent], revision: 'test:1' })
+          : jsonOk({ conversations: [archived, { ...local, title: 'Design stale' }], nextCursor: 'more', revision: 'test:1' })
+      }
+      if (url.pathname === '/api/conversations/42') {
+        if (init?.method === 'PATCH') {
+          const body = JSON.parse(String(init.body)) as { tags: string[] }
+          patches.push(body)
+          archived = { ...archived, tags: body.tags, stateChangeSeq: archived.stateChangeSeq + 1 }
+          return jsonOk(archived)
+        }
+        assert.equal(url.searchParams.get('view'), 'summary')
+        summaryReads++
+        return jsonOk(archived)
+      }
+      return emptySearch('design')
+    })
+    const store = makeTestStore({ conversations: [local], primaryTarget: { kind: 'overview' } })
+    await mountModal(store, { initialScope: 'conversations', onClose: () => { closeCount++ } })
+    assert.equal(queries.length, 0)
+    await actType(getInput(), 'design')
+    await waitForCondition(() => hasRow('conv:42') && !!document.querySelector('[data-omnibox-load-more="true"]'))
+    assert.equal(getRows().filter(row => row.dataset.omniboxId === 'conv:1').length, 1)
+    assert.ok(rowById('conv:1')?.textContent?.includes('Design live'))
+    await actClick(document.querySelector('[data-omnibox-load-more="true"]'))
+    await waitForCondition(() => hasRow('conv:43'))
+    assert.deepEqual(queries.map(query => [query.get('limit'), query.get('cursor')]), [['32', null], ['98', 'more']])
+
+    await actPointerDown(rowById('conv:42')?.querySelector('.omnibox-row-more-btn'))
+    await actClick([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent?.includes('Restore')))
+    await waitForCondition(() => patches.length === 1)
+    archived = { ...archived, tags: ['review', 'added'], stateChangeSeq: archived.stateChangeSeq + 1 }
+    await actClick(rowById('conv:43'))
+    assert.equal(closeCount, 1)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 43 })
+    await unmount()
+    await store.getSnapshot().notices.find(notice => notice.action?.label === 'Undo')?.action?.onAction()
+    assert.deepEqual(patches, [{ tags: ['review'] }, { tags: ['review', 'added', ARCHIVED_TAG], expectedStateSeq: 7 }])
+    assert.equal(summaryReads, 1)
+    assert.deepEqual(store.getConversations(), [local])
+  })
+
+  test('cold message and plugin hits preserve entry anchors and symbolic conversation targets', async () => {
+    const cold = makeConv(77, { title: 'Cold message title', profileId: 'past' })
+    const requests: URLSearchParams[] = []
+    setFetch(async input => {
+      const url = new URL(urlStrOf(input), 'http://localhost')
+      if (url.pathname === '/api/conversations') {
+        const params = url.searchParams
+        requests.push(params)
+        if (params.has('conversationIds')) return jsonOk({ conversations: [cold], watermark: { bootId: 'test', seq: 1 } })
+        if (params.has('profileId')) {
+          assert.equal(params.get('level'), 'top')
+          return jsonOk({ conversations: [makeConv(82, { profileId: 'past', pinned: true })] })
+        }
+        if (params.has('tag') && params.get('pinned') === 'false') return jsonOk({ conversations: [makeConv(83, { tags: ['past'] })] })
+        return jsonOk({ conversations: [] })
+      }
+      if (url.pathname === '/api/omnibox/search') return jsonOk({
+        query: 'report', messages: [{ conversationId: cold.id, entryId: 4, snippet: 'report body' }],
+        pluginItems: [{ id: 'ext:reports/status', pluginId: 'ext:reports', itemId: 'status', title: 'Report status',
+          target: 'conversation:profile:past', secondaryAction: { label: 'Open tagged report', target: 'conversation:tag:past' } },
+        { id: 'ext:reports/entry', pluginId: 'ext:reports', itemId: 'entry', title: 'Report entry', target: 'conversation:84?entry=6' }],
+      } satisfies OmniboxSearchResponse)
+      return jsonOk({})
+    })
+    const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [makeConv(1, { profileId: 'past', tags: ['past'] })] })
+    const opened: Array<{ target: unknown; opts: unknown }> = []
+    stubStoreActions(store, { openTarget: (target, opts) => { opened.push({ target, opts }) } })
+    await mountModal(store)
+    await actType(getInput(), 'report')
+    await waitForCondition(() => rowById('msg:77:4')?.textContent?.includes(cold.title) === true && hasRow('plugin-hit:ext:reports/status'))
+    const status = rowById('plugin-hit:ext:reports/status')!
+    await actClick(status.querySelector('.omnibox-secondary-btn'))
+    await actClick(status)
+    await actClick(rowById('plugin-hit:ext:reports/entry'))
+    await actClick(rowById('msg:77:4'))
+    assert.deepEqual(opened, [
+      { target: { kind: 'conversation', conversationId: 83 }, opts: undefined },
+      { target: { kind: 'conversation', conversationId: 82 }, opts: undefined },
+      { target: { kind: 'conversation', conversationId: 84, entryId: 6 }, opts: undefined },
+      { target: { kind: 'conversation', conversationId: 77 }, opts: { highlightEntryId: 4 } },
+    ])
+    assert.deepEqual(requests.flatMap(params => params.getAll('conversationIds')), ['[77]'])
+    assert.ok(requests.every(params => Number(params.get('limit')) > 0))
   })
 
   test('scope tabs (Tab/Shift+Tab/ArrowLeft/ArrowRight), View all jump, and primary/split/secondary row actions', async () => {
@@ -260,7 +362,16 @@ describe('omnibox-modal', () => {
 
   test('async search: Sync-Upper pinning, surface params, AbortController, safe <mark>, degraded notice, and exact ID skips message search', async () => {
     const requests: Array<{ url: string; signal: AbortSignal | undefined; resolve: (res: Response) => void }> = []
-    setFetch((url, init) => new Promise<Response>((resolve) => { requests.push({ url: urlStrOf(url), signal: init?.signal ?? undefined, resolve }) }))
+    const history: typeof requests = []
+    setFetch((input, init) => new Promise<Response>((resolve) => {
+      const url = new URL(urlStrOf(input), 'http://localhost')
+      if (url.searchParams.get('conversationIds') === '[99]') {
+        resolve(jsonOk({ conversations: [makeConv(99)], watermark: { bootId: 'test', seq: 1 } }))
+        return
+      }
+      const pending = url.pathname === '/api/conversations' && url.searchParams.has('q') ? history : requests
+      pending.push({ url: url.href, signal: init?.signal ?? undefined, resolve })
+    }))
     const store = makeTestStore({
       activeModal: { kind: 'command-palette' }, primaryTarget: { kind: 'conversation', conversationId: 1 },
       conversations: [makeConv(1, { title: 'Active thread' }), makeConv(11, { title: 'Deploy notes' })],
@@ -271,17 +382,19 @@ describe('omnibox-modal', () => {
 
     const input = getInput()
     await actType(input, 'dep')
-    await waitForCondition(() => requests.length === 1)
-    assert.equal(requests.length, 1)
+    await waitForCondition(() => requests.length === 1 && history.length === 1)
     for (const part of ['/api/omnibox/search', 'surface=conversation', 'conversationId=1', 'profileId=coder']) assert.ok(requests[0]!.url.includes(part))
 
     await actType(input, 'deploy')
     assert.equal(requests[0]!.signal?.aborted, true)
+    assert.equal(history[0]!.signal?.aborted, true)
     await actKey(input, 'ArrowDown')
     assert.equal(selectedId(), 'skill:deploy-one')
-    await waitForCondition(() => requests.length === 2)
+    await waitForCondition(() => requests.length === 2 && history.length === 2)
 
     await act(async () => {
+      history[1]!.resolve(jsonOk({ conversations: [] }))
+      history[0]!.resolve(jsonOk({ conversations: [makeConv(40, { title: 'Deploy stale result' })] }))
       requests[1]!.resolve(jsonOk({
         query: 'deploy',
         messages: [{ conversationId: 99, entryId: 101, title: '<b>Release</b>', snippet: 'run <script>deploy</script> now', highlights: [{ start: 12, end: 18 }] }],
@@ -291,6 +404,7 @@ describe('omnibox-modal', () => {
       await Promise.resolve()
     })
     assert.equal(selectedId(), 'skill:deploy-one')
+    assert.equal(hasRow('conv:40'), false)
     assert.ok(document.querySelector('.omnibox-zone-divider') && document.querySelectorAll('.palette-listbox script').length === 0)
     assert.deepEqual([...document.querySelectorAll('.palette-hit-snippet mark.palette-highlight')].map((m) => m.textContent), ['deploy'])
     assert.ok(document.querySelector('.palette-status-notice')?.textContent?.includes('ext:slow'))
@@ -308,6 +422,7 @@ describe('omnibox-modal', () => {
     await act(async () => directRequest.resolve(jsonOk({ conversations: [], watermark: { bootId: 'test', seq: 1 } })))
     await flushMacrotask(40)
     assert.equal(requests.length, countBefore + 1)
+    assert.equal(history.length, 2)
     assert.ok(document.querySelector('.palette-empty')?.textContent?.includes('No matching results'))
   })
 
@@ -563,7 +678,12 @@ describe('omnibox-modal', () => {
     const openedTargets: Array<{ target: unknown }> = []
     setFetch(async (input) => {
       const url = urlStrOf(input); requestedUrls.push(url)
-      const query = new URL(url, 'http://localhost').searchParams.get('q') ?? ''
+      const parsedUrl = new URL(url, 'http://localhost')
+      if (parsedUrl.pathname === '/api/conversations') {
+        const ids = JSON.parse(parsedUrl.searchParams.get('conversationIds') ?? '[]') as number[]
+        return jsonOk({ conversations: ids.map(id => makeConv(id)), watermark: { bootId: 'test', seq: 1 } })
+      }
+      const query = parsedUrl.searchParams.get('q') ?? ''
       if (!query.includes('rate limit')) return emptySearch(query)
       const count = url.includes('limit=100') ? 30 : 20
       return jsonOk({ query, messages: Array.from({ length: count }, (_, i) => ({ conversationId: 200 + i, entryId: i + 1, title: `Incident ${i + 1}`, snippet: `rate limit hit #${i + 1}` })), pluginItems: [] } satisfies OmniboxSearchResponse)
@@ -612,7 +732,7 @@ describe('omnibox-modal', () => {
     await actClick(document.querySelector('[data-omnibox-scope="conversations"]'))
     await actType(kbIn, '"rate limit"')
     const messageCount = () => document.querySelectorAll('[data-omnibox-kind="message"]').length
-    await waitForCondition(() => messageCount() === 20)
+    await waitForCondition(() => messageCount() === 20 && !!document.querySelector('[data-omnibox-load-more="true"]'))
     const loadMoreOpt = document.querySelector<HTMLButtonElement>('[data-omnibox-load-more="true"][role="option"]')!
     await actKey(kbIn, 'End')
     assert.equal(loadMoreOpt.getAttribute('aria-selected'), 'true')

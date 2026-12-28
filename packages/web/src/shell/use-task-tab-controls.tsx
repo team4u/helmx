@@ -2,7 +2,6 @@ import { useCallback, useMemo, type ReactNode } from 'react'
 import { DropdownMenuItem, DropdownMenuSeparator, type TabStripItem, type TabSwitcherGroup } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  useConversations,
   useGroupedUi,
   usePrimaryTarget,
   usePlugins,
@@ -10,8 +9,10 @@ import {
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { isSameResolvedTarget } from '../lib/types.js'
 import { useWorkspaceTabClose, useWorkspaceTabHistory } from './use-group-tab-items.js'
+import { collectOpenWorkspaceConversationIds } from './use-task-sections.js'
 import {
   buildWorkspaceTabGroups,
   resolveWorkspaceTabGroupedSubtitle,
@@ -22,7 +23,8 @@ import {
 export function useTaskTabControls(onClose: () => void) {
   const primaryTarget = usePrimaryTarget()
   const workspaceTabs = useWorkspaceTabs()
-  const conversations = useConversations()
+  const conversationIds = useMemo(() => collectOpenWorkspaceConversationIds(workspaceTabs), [workspaceTabs])
+  const { summaries: conversations } = useRetainedConversationSummaries(conversationIds)
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
