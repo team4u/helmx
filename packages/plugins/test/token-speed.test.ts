@@ -72,7 +72,7 @@ test('SlidingWindow、estimateTokensOf、状态机全景与展示/事件守卫',
   assert.deepEqual([oneT.settle(160)!.outputTokens, oneT.settle(160)!.rate], [1, undefined])
 
   const base: TokenSpeedStatus = { phase: 'decoding', outputTokens: 500, source: 'mixed', windowMs: 1000, updatedAt: 0 }
-  assert.deepEqual(tokenSpeedLabelOf(base), { text: '—', title: 'Waiting for enough output to measure speed' })
+  assert.deepEqual(tokenSpeedLabelOf(base), { text: '— t/s', title: 'Waiting for enough output to measure speed' })
   const rate = { tps: 125, tokens: 100, ms: 800, source: 'provider', basis: 'decode', excludesUnobservedReasoning: true } as const
   assert.deepEqual(tokenSpeedLabelOf({ ...base, phase: 'settled', rate }, 'zh-CN'), {
     text: '125 t/s', title: '最近回合解码 125 tok/s（100 token / 800 ms · 供应商 usage · 扣除未能计时的推理 token · 累计输出 500 token）',

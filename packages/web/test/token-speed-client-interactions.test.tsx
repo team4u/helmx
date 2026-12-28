@@ -57,7 +57,7 @@ describe('token-speed-client-interactions', () => {
       assert.equal(container.innerHTML, '')
       await publish({ ...LIVE, rate: undefined, outputTokens: 0, ttftMs: undefined })
       const waiting = badge()
-      assert.equal(waiting?.textContent, '—')
+      assert.equal(waiting?.textContent, '— t/s')
       assert.equal(waiting?.getAttribute('title'), 'Waiting for enough output to measure speed')
       await publish(LIVE)
       const live = badge()!
@@ -95,7 +95,7 @@ describe('token-speed-client-interactions', () => {
 
       await publish({ ...LIVE, rate: undefined, outputTokens: 0, ttftMs: undefined })
       assert.ok(badge() === live)
-      assert.equal(badge()?.textContent, '—')
+      assert.equal(badge()?.textContent, '— t/s')
       assert.equal(badge()?.getAttribute('title'), '等待足够的输出样本')
       await publish({ ...LIVE, rate: { ...LIVE.rate!, tps: 30, tokens: 18, ms: 600 }, outputTokens: 20, ttftMs: undefined })
       assert.equal(badge()!.textContent, '30 t/s')
@@ -103,7 +103,7 @@ describe('token-speed-client-interactions', () => {
       assert.match(badge()!.getAttribute('title') ?? '', /（18 token \/ 600 ms · 供应商 usage \+ 中英字符估算混合）$/)
       await publish({ ...SETTLED, rate: undefined })
       assert.ok(badge() === live)
-      assert.equal(badge()?.textContent, '—')
+      assert.equal(badge()?.textContent, '— t/s')
       assert.equal(badge()?.getAttribute('title'), '本回合无可用测速样本')
     })
   })
