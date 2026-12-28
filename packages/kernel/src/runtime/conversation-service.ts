@@ -35,6 +35,7 @@ import type { SearchOptions } from './fts-search.js'
 import { assertConversationExpectedStateSeq, normalizeConversationSearchInput } from './guards/conversation-guards.js'
 import type { ResolvedModelRef } from './models.js'
 import { requireSdkConversation } from './sdk-ids.js'
+import type { ConversationListPosition } from './store.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
 
 export type { ConversationFileContent, ConversationFileReadScope, ReadConversationFileOptions, SubmitInputOptions }
@@ -177,44 +178,41 @@ export class ConversationService {
   activitySnapshot() { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 
-  private filterConversationMetas(filter?: ConversationListQuery) {
-    const queryTerms = filter?.q?.trim() ? splitSearchTerms(filter.q.trim()).map((t) => t.toLowerCase()) : undefined
-    const cwdPrefix = filter?.cwd?.trim() ? filter.cwd.trim().replace(/[\\/]+$/, '') || filter.cwd.trim() : undefined
-    // Only status needs the live tracker. Defer full summary projection until after paging.
-    const candidates = filter?.conversationIds === undefined ? this.ctx.store.listConvs()
-      : [...new Set(filter.conversationIds)].flatMap(id => this.ctx.store.getConv(id) ?? [])
-    const items = candidates.filter((s) => {
-      if (filter?.profileId && s.profileId !== filter.profileId) return false
-      if (filter?.tag && !s.tags.includes(filter.tag)) return false
-      if (filter?.ownedBy && filter.ownedBy !== 'all' && (s.ownedBy ?? 'human') !== filter.ownedBy) return false
-      if (filter?.parentConversationId !== undefined && s.parentConversationId !== filter.parentConversationId) return false
-      if (filter?.level === 'top' && s.parentConversationId !== undefined) return false
-      if (filter?.nodeId && (s.nodeId || 'local') !== filter.nodeId) return false
+  private *matchingConversationMetas(
+    { sort = 'id', conversationIds, ...filter }: ConversationListQuery = {}, after?: ConversationListPosition,
+  ) {
+    const queryTerms = filter.q?.trim() ? splitSearchTerms(filter.q.trim()).map((t) => t.toLowerCase()) : undefined
+    const cwdPrefix = filter.cwd?.trim() ? filter.cwd.trim().replace(/[\\/]+$/, '') || filter.cwd.trim() : undefined
+    for (const s of this.ctx.store.scanConvs(sort, after, conversationIds)) {
+      if (filter.profileId && s.profileId !== filter.profileId) continue
+      if (filter.tag && !s.tags.includes(filter.tag)) continue
+      if (filter.ownedBy && filter.ownedBy !== 'all' && (s.ownedBy ?? 'human') !== filter.ownedBy) continue
+      if (filter.parentConversationId !== undefined && s.parentConversationId !== filter.parentConversationId) continue
+      if (filter.level === 'top' && s.parentConversationId !== undefined) continue
+      if (filter.nodeId && (s.nodeId || 'local') !== filter.nodeId) continue
       if (cwdPrefix !== undefined) {
         const convCwd = s.cwd.replace(/[\\/]+$/, '') || s.cwd
-        if (convCwd !== cwdPrefix && !convCwd.startsWith(`${cwdPrefix}/`) && !convCwd.startsWith(`${cwdPrefix}\\`)) return false
+        if (convCwd !== cwdPrefix && !convCwd.startsWith(`${cwdPrefix}/`) && !convCwd.startsWith(`${cwdPrefix}\\`)) continue
       }
       if (queryTerms?.length) {
         const haystack = `${s.title}\n${s.cwd}\n${s.profileId}\n${s.tags.join('\n')}`.toLowerCase()
-        if (!queryTerms.every((term) => haystack.includes(term))) return false
+        if (!queryTerms.every((term) => haystack.includes(term))) continue
       }
-      return !filter?.status || this.ctx.tracker.summaryOf(s.id).status === filter.status
-    })
-    const sort = filter?.sort ?? 'id'
-    if (sort !== 'id' || filter?.conversationIds !== undefined) items.sort((a, b) => b[sort] - a[sort] || b.id - a.id)
-    return items
+      if (filter.status && this.ctx.tracker.summaryOf(s.id).status !== filter.status) continue
+      yield s
+    }
   }
 
   listConversations(filter?: ConversationListFilter): ConversationSummary[] {
-    const items = this.filterConversationMetas(filter)
-    return (filter?.limit !== undefined ? items.slice(0, filter.limit) : items).map(({ id }) => this.ctx.summaryWithOwnership(id))
+    const ids = Array.from(this.matchingConversationMetas(filter), ({ id }) => id)
+    return (filter?.limit !== undefined ? ids.slice(0, filter.limit) : ids).map((id) => this.ctx.summaryWithOwnership(id))
   }
 
   listConversationPage({ limit = DEFAULT_CONVERSATION_LIST_LIMIT, cursor, ...filter }: ConversationListQuery): ConversationListPage {
     const appliedFilter = { ...filter, sort: filter.sort ?? 'updatedAt', level: filter.level ?? 'all', ownedBy: filter.ownedBy ?? 'all' } as const
     const orderedFilters = Object.entries(appliedFilter).sort(([a], [b]) => a.localeCompare(b))
     const scope = createHash('sha256').update(JSON.stringify(orderedFilters)).digest('base64url')
-    let after: { value: number; id: number } | undefined
+    let after: ConversationListPosition | undefined
     if (cursor !== undefined) {
       const match = /^([\w-]{43})\.(\d{1,16})\.(\d{1,16})$/.exec(cursor)
       const value = Number(match?.[2]), id = Number(match?.[3])
@@ -224,17 +222,19 @@ export class ConversationService {
       after = { value, id }
     }
 
-    const items = this.filterConversationMetas(appliedFilter)
-    const start = after === undefined ? 0 : items.findIndex((item) => {
-      const value = item[appliedFilter.sort]
-      return value < after.value || (value === after.value && item.id < after.id)
-    })
-    if (start === -1) return { conversations: [] }
-    const conversations = items.slice(start, start + limit).map(({ id }) => this.ctx.summaryWithOwnership(id))
+    const conversations: ConversationSummary[] = []
+    let hasMore = false
+    for (const { id } of this.matchingConversationMetas(appliedFilter, after)) {
+      if (conversations.length >= limit) {
+        hasMore = true
+        break
+      }
+      conversations.push(this.ctx.summaryWithOwnership(id))
+    }
     const last = conversations.at(-1)
     return {
       conversations,
-      ...(last !== undefined && start + limit < items.length ? { nextCursor: `${scope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
+      ...(hasMore && last !== undefined ? { nextCursor: `${scope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
     }
   }
 

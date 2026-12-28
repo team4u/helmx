@@ -8,7 +8,7 @@ import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
@@ -20,6 +20,8 @@ import {
   type ActionManifest,
   type AskResult,
   type ContentProtection,
+  type ConversationListPage,
+  type ConversationListQuery,
   type ConversationSummary,
   type HelmxHostApi,
   type HumanChannelHandle,
@@ -32,7 +34,7 @@ import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-conf
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { harnessOf, pauseInput, pauseLookup } from './helpers/conv-fixture.js'
+import { harnessOf, pauseInput, pauseLookup, trackerOf } from './helpers/conv-fixture.js'
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -78,6 +80,38 @@ async function assertSearchResolvesEntry(
 }
 
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('seeks past the list cursor and stops after the next matching conversation', async (t) => {
+    const k = await useCoreRuntime(t)
+    const tag = 'paging-regression'
+    for (let i = 0; i < 24; i++) await k.conversations.createConversation({ tags: [tag] })
+    const ordered = k.conversations.listConversations({ sort: 'updatedAt', tag }).map((c) => c.id)
+    const list = async (input: ConversationListQuery): Promise<ConversationListPage> => postOk(k, 'conversations', 'list', input)
+    const filter = { tag, status: 'idle' } as const
+    const first = await list({ ...filter, limit: 16 })
+    assert.deepEqual(first.conversations.map((c) => c.id), ordered.slice(0, 16))
+    assert.ok(first.nextCursor)
+
+    const fullList = vi.spyOn(k['store'], 'listConvs')
+    const summaries = vi.spyOn(trackerOf(k), 'summaryOf')
+    try {
+      const second = await list({ ...filter, cursor: first.nextCursor, limit: 2 })
+      assert.deepEqual(second.conversations.map((c) => c.id), ordered.slice(16, 18))
+      assert.ok(second.nextCursor)
+      assert.deepEqual(new Set(summaries.mock.calls.map(([id]) => id)), new Set(ordered.slice(16, 19)))
+
+      summaries.mockClear()
+      const ids = [ordered[22]!, ordered[0]!, ordered[22]!, Number.MAX_SAFE_INTEGER]
+      const scoped = await list({ ...filter, conversationIds: ids })
+      assert.deepEqual(scoped.conversations.map((c) => c.id), [ordered[0], ordered[22]])
+      assert.equal(scoped.nextCursor, undefined)
+      assert.deepEqual(new Set(summaries.mock.calls.map(([id]) => id)), new Set(ids.slice(0, 2)))
+      assert.equal(fullList.mock.calls.length, 0)
+    } finally {
+      summaries.mockRestore()
+      fullList.mockRestore()
+    }
+  })
+
   it('requires verified user commands for content protection activation and human decisions for its approvals', async (t) => {
     const k = await useCoreRuntime(t)
     const protector = 'ext:content-protection-fixture'

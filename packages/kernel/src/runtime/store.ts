@@ -1,4 +1,4 @@
-import type { ConversationOwnership, ConversationSearchResponse } from '@helmx/protocol'
+import type { ConversationListSort, ConversationOwnership, ConversationSearchResponse } from '@helmx/protocol'
 import type { NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX } from '../plugins/encrypted-session-doc.js'
 import type { KernelDiagnosticSink } from './diagnostics.js'
@@ -6,14 +6,14 @@ import type { SearchOptions } from './fts-search.js'
 import type { HelmxDatabase } from './sqlite.js'
 import { AskRepo, type AskRow } from './store/ask-repo.js'
 import { ArtifactRepo, type ArtifactRow } from './store/artifact-repo.js'
-import { ConversationRepo, summaryOf, type ConvMeta, type ConversationSummaryInput } from './store/conversation-repo.js'
+import { ConversationRepo, summaryOf, type ConvMeta, type ConversationListPosition, type ConversationSummaryInput } from './store/conversation-repo.js'
 import { FtsRepo } from './store/fts-repo.js'
 import { PluginDocRepo, PluginKvRepo, PluginSessionDocRepo } from './store/scoped-json-mirror-repo.js'
 import { SeqRepo } from './store/seq-repo.js'
 import { TombstoneRepo } from './store/tombstone-repo.js'
 import { SqliteMirrorQueue } from './store/write-queue.js'
 
-export { summaryOf, type ConvMeta, type ConversationSummaryInput }
+export { summaryOf, type ConvMeta, type ConversationListPosition, type ConversationSummaryInput }
 
 interface HelmxStoreOptions {
   readonly onError?: (error: unknown) => void
@@ -74,6 +74,9 @@ export class HelmxStore {
   }
 
   listConvs(): ConvMeta[] { return this.convRepo.list() }
+  scanConvs(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]) {
+    return this.convRepo.scan(sort, after, conversationIds)
+  }
   getConv(id: number): ConvMeta | undefined { return this.convRepo.get(id) }
   setLastEntryId(id: number, lastEntryId: number): void { this.convRepo.setLastEntryId(id, lastEntryId) }
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {

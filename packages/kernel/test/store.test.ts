@@ -8,9 +8,9 @@ import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
-import { HelmxError, type ConversationSearchOptions, type SearchHit } from '@helmx/protocol'
+import { HelmxError, type ConversationListSort, type ConversationSearchOptions, type SearchHit } from '@helmx/protocol'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore, summaryOf, type ConvMeta } from '../src/runtime/store.js'
+import { HelmxStore, summaryOf, type ConvMeta, type ConversationListPosition } from '../src/runtime/store.js'
 import { parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
 import { SqliteMirrorQueue } from '../src/runtime/store/write-queue.js'
 import { MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_TERMS, buildSearchSnippet } from '../src/runtime/fts-search.js'
@@ -153,6 +153,45 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       await assertRejectsCode(() => new HelmxStore(d2).load(), 'store_data_corrupted')
     }
     void dir
+  })
+
+  it('keeps conversation ordering current before flush and rebuilds it on reopen', async (t) => {
+    const { store, close, reopen } = await openTestStore(t, 'helmx-store-conversation-order-')
+    const row = conv(8, { createdAt: 300, updatedAt: 500 })
+    store.upsertConv(row)
+    store.upsertConv(conv(3, { createdAt: 400, updatedAt: 600 }))
+    store.upsertConv(conv(12, { createdAt: 100, updatedAt: 500 }))
+    store.upsertConv(conv(5, { createdAt: 400, updatedAt: 100 }))
+    const ids = (sort: ConversationListSort, after?: ConversationListPosition) =>
+      Array.from(store.scanConvs(sort, after), (meta) => meta.id)
+    const updatedCursor = { value: 500, id: 12 }
+    assert.deepEqual(ids('id'), [12, 8, 5, 3])
+    assert.deepEqual(ids('createdAt'), [5, 3, 8, 12])
+    assert.deepEqual(ids('createdAt', { value: 400, id: 5 }), [3, 8, 12])
+    assert.deepEqual(ids('updatedAt'), [3, 12, 8, 5])
+    assert.deepEqual(ids('updatedAt', updatedCursor), [8, 5])
+    await store.flushPublic()
+
+    store.upsertConv({ ...row, tags: ['helmx:archived'], pinned: true })
+    const archive = Array.from(store.scanConvs('createdAt')).filter((meta) => meta.tags.includes('helmx:archived'))
+    assert.deepEqual(archive.map((meta) => [meta.id, meta.pinned]), [[8, true]])
+    store.upsertConv({ ...row, pinned: true })
+    store.upsertConv(conv(3, { createdAt: 400, updatedAt: 300 }))
+    store.advancePendingAskState(5)
+    store.deleteConv(12)
+    assert.deepEqual(ids('id', { value: 12, id: 12 }), [8, 5, 3])
+    assert.deepEqual(ids('createdAt'), [5, 3, 8])
+    assert.deepEqual(ids('updatedAt'), [5, 8, 3])
+    assert.deepEqual(ids('updatedAt', updatedCursor), [8, 3])
+    assert.equal(Array.from(store.scanConvs('createdAt')).some((meta) => meta.tags.includes('helmx:archived')), false)
+
+    await close()
+    const { store: restored } = await reopen()
+    for (const sort of ['id', 'createdAt', 'updatedAt'] as const) {
+      assert.deepEqual(Array.from(restored.scanConvs(sort), (meta) => meta.id), ids(sort))
+    }
+    assert.deepEqual(Array.from(restored.scanConvs('updatedAt', updatedCursor), (meta) => meta.id), [8, 3])
+    assert.ok(restored.getConv(8)?.pinned && restored.isDeleted(12))
   })
 
   it('rolls back the whole deletion when the final session document purge fails', async (t) => {
