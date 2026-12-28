@@ -194,6 +194,82 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.ok(restored.getConv(8)?.pinned && restored.isDeleted(12))
   })
 
+  it('retains cold rows across load pages and shared-field cache evictions', async (t) => {
+    const { database, close, reopen } = await openTestStore(t, 'helmx-store-conversation-cold-')
+    await database.db.run(`
+      WITH RECURSIVE rows(id) AS (SELECT 2 UNION ALL SELECT id + 2 FROM rows WHERE id < 1200)
+      INSERT INTO helmx_conversations (id, title, tags, cwd, created_at, updated_at)
+      SELECT id, 'conversation-' || id, json_array('helmx:archived', 'tag-' || id), '/project/' || id, id, 1000 FROM rows
+    `)
+    await close()
+
+    const { store } = await reopen()
+    assert.deepEqual(store.getConv(2)?.tags, ['helmx:archived', 'tag-2'])
+    assert.equal(store.getConv(1198)?.cwd, '/project/1198')
+    const after = { id: 516, value: 1000 }
+    const tail = Array.from(store.scanConvs('updatedAt', after), (meta) => meta.id)
+    assert.equal(tail.length, 257)
+    assert.deepEqual(tail.slice(0, 3), [514, 512, 510])
+    assert.deepEqual(tail.slice(-3), [6, 4, 2])
+  })
+
+  it('reads compact metadata synchronously while writes wait behind a SQLite transaction', async (t) => {
+    const { store, database, close, reopen } = await openTestStore(t, 'helmx-store-conversation-pending-')
+    const id = Number.MAX_SAFE_INTEGER - 1
+    const row = conv(id, {
+      title: 'old heading', tags: ['default', 'helmx:archived'], parentConversationId: 1, parentToolCallId: 'call-1',
+      modelOverride: 'provider/model', thinkingLevelOverride: 'high', runStartedAt: 7_000,
+      failureAckTaskId: id - 2, unread: true, pinned: true, runDurationMs: 8_000,
+    })
+    store.upsertConv(row)
+    store.upsertConv(conv(1, { tags: row.tags }))
+    store.indexFts(id, 1, row.title, 'find this transcript')
+    await store.flushPublic()
+
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const blocker = database.db.transaction(async (tx) => {
+      entered.resolve()
+      await release.promise
+      const persisted = await tx.get<{ title: string; state_change_seq: number }>('SELECT title, state_change_seq FROM helmx_conversations WHERE id = ?', id)
+      assert.deepEqual({ ...persisted }, { title: row.title, state_change_seq: row.stateChangeSeq })
+    })
+    await entered.promise
+    const updated = { ...row, title: 'new heading', updatedAt: 10_000 }
+    try {
+      const revision = store.conversationQueryRevision
+      store.setLastEntryId(id, id - 3)
+      assert.equal(store.conversationQueryRevision, revision)
+      assert.equal(store.setConvOwnership(id, 'helmx'), true)
+      store.upsertConv(updated)
+      store.advancePendingAskState(id)
+      store.deleteConv(1)
+      assert.equal(store.setConvOwnership(1, 'helmx'), false)
+      const current = store.getConv(id)!
+      assert.deepEqual(current, {
+        ...updated, updatedAt: current.updatedAt, ownedBy: 'helmx', stateChangeSeq: row.stateChangeSeq + 1, lastEntryId: id - 3,
+      })
+      assert.ok(current.updatedAt > updated.updatedAt)
+      const candidates = [...store.scanConvs('updatedAt', undefined, [1, id, id])]
+      assert.deepEqual(candidates, [current])
+      assert.deepEqual(store.listConvs(), [current])
+      current.tags.push('local edit')
+      assert.deepEqual(store.getConv(id)?.tags, row.tags)
+      assert.equal(store.getConv(1), undefined)
+    } finally {
+      release.resolve()
+      await blocker
+    }
+
+    await close()
+    const { store: restored } = await reopen()
+    const { lastEntryId: _anchor, ...persisted } = store.getConv(id)!
+    assert.deepEqual(restored.getConv(id), persisted)
+    assert.ok(restored.isDeleted(1))
+    const search = await restored.search('transcript', { ownedBy: 'helmx' })
+    assert.deepEqual(search.hits.map((hit) => [hit.conversationId, hit.title, hit.ownedBy]), [[id, updated.title, 'helmx']])
+  })
+
   it('rolls back the whole deletion when the final session document purge fails', async (t) => {
     const { store, database, close, reopen } = await openTestStore(t, 'helmx-delete-rollback-', { onError: () => {} })
     store.upsertConv(conv(1))
