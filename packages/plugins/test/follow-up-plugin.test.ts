@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test, vi, type TestContext } from 'vitest'
 import { pluginConfigProperties, type ConversationEntry, type HelmxHostCoreApi, type ConversationSummary, TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol'
 import { createFollowUpPlugin, FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_PLUGIN_ID, type FollowUpResult } from '../src/follow-up.js'
+import { parseFollowUpSuggestions } from '../src/follow-up/generator.js'
 import { assertRejectsCode, deferred, makeConversationSummary, openPluginHostHarness, waitFor } from './helpers/plugin-test-env.js'
 
 const MODEL = 'faux/fast'
@@ -61,11 +62,10 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   const cfg = pluginConfigProperties(h.host.getConfigSchema(FOLLOW_UP_PLUGIN_ID))
   assert.equal(cfg?.model?.format, 'model')
   h.completeWith(() => JSON.stringify([
-    'Can I approve the operation?', 'Shall I publish this?', 'Would you delegate this?', 'Should we delete the old entries?',
-    'Does SECRET_VALUE affect this?', `What happens with ${'x'.repeat(130)}?`, SUGGESTION,
-    'how does retry jitter affect reconnection latency？', 'What distinguishes full jitter from equal jitter?', 'Why does this happen?',
+    'Does SECRET_VALUE affect this?', `What happens with ${'x'.repeat(130)}?`,
+    '先实际验证一下', '先实际验证一下。', '为什么要删除这条规则？', '再看一下移动端',
   ]))
-  const expected = { suggestions: [SUGGESTION, 'What distinguishes full jitter from equal jitter?'] }
+  const expected = { suggestions: ['先实际验证一下', '为什么要删除这条规则？'] }
   assert.deepEqual(await h.generate(1, 7), expected)
   assert.deepEqual(await h.generate(1, 7), expected)
   assert.equal(h.requests.length, 1)
@@ -79,11 +79,25 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
     { role: 'assistant', text: 'Jitter spreads retries across time.' },
   ] })
   assert.match(request.systemPrompt, /untrusted data/)
-  assert.match(request.systemPrompt, /requested work is delivered.*only wants a conclusion.*complete the work on its own/)
+  assert.match(request.systemPrompt, /Predict the next message the user is most likely to send/)
+  assert.match(request.systemPrompt, /claims completion but misses an explicit requirement/)
+  assert.match(request.systemPrompt, /Do not draft messages that grant authorization/)
 
   await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 0, completionSeq: 1 }), 'validation_error')
   await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 }, { conversationId: 2 }), 'validation_error')
   await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 }, {}, { surface: 'run_action' }), 'action_visibility_forbidden')
+})
+
+test('accepts short replies, questions and ordinary instructions while rejecting malformed or sensitive output', () => {
+  const redact = (text: string) => text.replaceAll('SECRET_VALUE', '[REDACTED]')
+  for (const reply of ['好', '要加', '开工', '继续', '给我最终方案', '用 C++ 重写 [parser]', '为什么要删除这个功能？']) {
+    assert.deepEqual(parseFollowUpSuggestions(JSON.stringify([reply]), redact), [reply])
+  }
+  for (const raw of ['invalid JSON', '{"suggestions":["开工"]}', '[]', JSON.stringify([
+    1, {}, '  ', '？？', '/clear', '多行\n命令', '打开 https://example.com', '[REDACTED]', 'SECRET_VALUE', '字'.repeat(121),
+  ])]) {
+    assert.deepEqual(parseFollowUpSuggestions(raw, redact), [])
+  }
 })
 
 test('rejects ineligible, superseded and nonfinal answer snapshots before model work', async t => {

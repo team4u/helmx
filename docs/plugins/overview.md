@@ -47,7 +47,7 @@ flowchart LR
 | 助手与模型治理 | `builtin:notes` | 笔记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与会话菜单静默对话沉淀、`@` 行片引用解析、阅读/编辑统一划词问 AI、及手动初始化 Git、查看历史与恢复版本 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断与供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`，网关状态的唯一入口） | [magpie](magpie.md) |
-| 助手与模型治理 | `builtin:follow-up` | 追问建议 | 启用后按需在最新回答下提供最多两条可填入草稿的追问 | [follow-up](follow-up.md) |
+| 助手与模型治理 | `builtin:follow-up` | 回复预测 | 在最新回答下显示最多两条用户可能发送的消息，点选后填入草稿 | [follow-up](follow-up.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，可从会话菜单或用 `/title` 按当前内容重整 | [title](title.md) |
 | 助手与模型治理 | `builtin:btw` | 临时问 (/btw) | `/btw` 临时分叉与跨角色（`@<profileId>`）临时问（右舞台原生 `ConversationPane` 多轮追问、注意力门控 `<DockTrayRow>`、同角色继承历史并独立装配工具与动作目录、按回合带回 `turns` / `join`、Plan Mode 只读与 `agent_spawn` 守卫、一键转正 `keep` / 销毁 / 闲置回收） | [btw](btw.md) |
 | 助手与模型治理 | `builtin:token-speed` | 解码速率 | 输入区状态行显示实时解码速率（tok/s），回合成功结算后显示该回合的速率。悬停可查看首字延迟 | [token-speed](token-speed.md) |

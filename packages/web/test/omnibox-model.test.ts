@@ -194,7 +194,7 @@ describe('omnibox-model', () => {
       nodes: [{ id: 'gpu-1', hostname: 'gpu-box', platform: 'linux', kind: 'byom', online: false }],
       actions: [{ pluginId: 'core:host', id: 'info', description: 'Inspect hub status', inputSchema: {}, outputSchema: {} }],
       pluginConfigCatalog: [{ pluginId: 'builtin:memory', pluginName: { en: 'Memory', 'zh-CN': '记忆' }, enabled: false, fields: [{ key: 'storage/cache.retentionDays', path: ['storage/cache', 'retentionDays'], type: 'number', secret: false, required: false, label: { en: 'Retention Days', 'zh-CN': '保留天数' }, description: { en: 'Days', 'zh-CN': '天数' } }] }, {
-        pluginId: 'builtin:follow-up', pluginName: 'Follow-up Suggestions', enabled: false,
+        pluginId: 'builtin:follow-up', pluginName: 'Reply Predictions', enabled: false,
         fields: [
           { key: 'model', path: ['model'], type: 'string', format: 'model', required: false, secret: false, metadata: { thinkingLevelField: 'thinkingLevel' } },
           { key: 'thinkingLevel', path: ['thinkingLevel'], type: 'string', required: false, secret: false, label: 'Thinking level' },

@@ -72,10 +72,10 @@ function unwrap(outcome: Outcome): FollowUpResult {
 export function createFollowUpPlugin(): PluginDefinition {
   return {
     id: FOLLOW_UP_PLUGIN_ID,
-    name: { en: 'Follow-up Suggestions', 'zh-CN': '追问建议' },
+    name: { en: 'Reply Predictions', 'zh-CN': '回复预测' },
     description: {
-      en: 'Suggests questions about the latest answer using a dedicated text model.',
-      'zh-CN': '使用单独配置的文本模型，为最新回答生成追问建议。',
+      en: 'Predicts what you might say next using a model you choose.',
+      'zh-CN': '根据当前对话和已启用的记忆，预测你接下来可能发送的消息。',
     },
     icon: 'message-circle',
     version: '0.1.0',
@@ -129,7 +129,7 @@ export function createFollowUpPlugin(): PluginDefinition {
 
       ctx.action<FollowUpInput, FollowUpResult>({
         id: FOLLOW_UP_ACTION_GENERATE,
-        description: 'Suggest up to two questions about the latest visible answer in a human conversation.',
+        description: 'Predict up to two messages the user might send after the latest visible reply.',
         visibility: 'ui', exposeToPrompt: false, idempotent: true, readOnly: true,
         inputSchema: FOLLOW_UP_INPUT_SCHEMA, outputSchema: FOLLOW_UP_OUTPUT_SCHEMA,
         async handler(input, { conversationId, signal: caller }) {
@@ -137,7 +137,7 @@ export function createFollowUpPlugin(): PluginDefinition {
           if (conversationId !== undefined && conversationId !== id) {
             throw new HelmxError('validation_error', 'The action conversation does not match conversationId.', 400)
           }
-          const cancelled = () => new HelmxError('aborted', 'Follow-up request cancelled.', 499)
+          const cancelled = () => new HelmxError('aborted', 'Reply prediction request cancelled.', 499)
           if (caller?.aborted) throw cancelled()
           const completion = configuredCompletion()
           if (stopping || !completion) return EMPTY
@@ -154,7 +154,7 @@ export function createFollowUpPlugin(): PluginDefinition {
 
           let attempt = Array.from(attempts).find(candidate => candidate.key === key && !candidate.controller.signal.aborted)
           if (!attempt) {
-            if (attempts.size >= MAX_IN_FLIGHT) throw new HelmxError('follow_up_busy', 'Follow-up generation is at capacity.', 429)
+            if (attempts.size >= MAX_IN_FLIGHT) throw new HelmxError('follow_up_busy', 'Reply prediction is at capacity.', 429)
             const controller = new AbortController()
             const signal = controller.signal
             const work = Promise.resolve().then(async (): Promise<Outcome> => {
@@ -173,7 +173,7 @@ export function createFollowUpPlugin(): PluginDefinition {
             })
             const result = untilAbort(work, signal, () => signal.reason).catch((error: unknown): Outcome => {
               if (signal.aborted) return undefined
-              return new HelmxError('follow_up_generation_failed', 'The configured model could not generate follow-up suggestions.', 502,
+              return new HelmxError('follow_up_generation_failed', 'The configured model could not generate reply predictions.', 502,
                 error instanceof HelmxError ? { cause: error.code } : undefined)
             }).then((outcome) => {
               current.settled = true

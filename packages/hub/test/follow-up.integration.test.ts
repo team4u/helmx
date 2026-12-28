@@ -31,7 +31,7 @@ test('builtin follow-up uses the dialogue anchor and forwards HTTP cancellation 
     assert.match(missingModel.raw, /model_not_found/)
     await kernel.plugins.setConfig(PLUGIN, { enabled: true, model: 'faux/fast' })
     const promptLog: string[] = []
-    const suggestion = 'How does that ceiling affect recovery after a short outage?'
+    const suggestion = 'Measure recovery after a short outage.'
     faux.setResponses([(context, _options, _state, model) => {
       assert.equal(model.id, 'fast')
       promptLog.push(messageTextsOf(context.messages).join('\n'))
