@@ -948,7 +948,7 @@ test('总览搜索框 Enter 打开唯一命中，保留修饰键和输入法组�
   })
 })
 
-test('侧栏只发布命中行，按会话定位，定位同树中未命中的会话时恢复浏览', async () => {
+test('侧栏定位命中的子会话，未命中时恢复浏览并聚焦根会话', async () => {
   const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'conversation', conversationId: 3 } })
   await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container, rerender }) => {
     const locate = async (conversationId: number) => {
@@ -975,7 +975,9 @@ test('侧栏只发布命中行，按会话定位，定位同树中未命中的�
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
     await runAct(() => store.actions.openTarget('conversation:5'))
     await locate(5)
-    assert.ok(document.activeElement === row(5).querySelector('.nav-open'))
+    assert.ok(document.activeElement === row(1).querySelector('.nav-open'))
+    assert.deepEqual(store.getSidebarWorkingSet(), [1])
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 5 })
     assert.ok(!container.querySelector('.conversation-ancestor-path'))
   })
 })
