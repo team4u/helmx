@@ -62,14 +62,18 @@ export interface PreviewShellProps {
   onDragStartSource?: (event: DragEvent<HTMLElement>) => void
 }
 
-function PreviewModeControls({ preview, html }: { preview: PreviewControllerState; html?: HtmlPreviewState }): ReactNode {
+function PreviewModeControls({ preview, html, onViewChange, onSelectHeading }: {
+  preview: PreviewControllerState; html?: HtmlPreviewState
+  onViewChange: (view: PreviewControllerState['view']) => void
+  onSelectHeading: (heading: number) => void
+}): ReactNode {
   const { t } = useWebLocale()
   return (
     <>
       <SegmentedControl<'rich' | 'source'>
         size="sm"
         value={preview.view}
-        onValueChange={preview.setView}
+        onValueChange={onViewChange}
         aria-label={t('conv.artifact.viewModeAria')}
         items={[
           { value: 'rich', label: t(html ? 'conv.html.preview' : 'common.richText') },
@@ -78,7 +82,7 @@ function PreviewModeControls({ preview, html }: { preview: PreviewControllerStat
       />
       {html && <HtmlPreviewControls html={html} source={preview.view === 'source'} />}
       {preview.markdownOutline.length > 0 ? (
-        <MarkdownOutlinePopover nodes={preview.markdownOutline} activeHeadingIndex={preview.activeMarkdownHeading} refreshReadingPosition={preview.refreshMarkdownReadingPosition} onSelectHeading={preview.jumpToMarkdownHeading} />
+        <MarkdownOutlinePopover nodes={preview.markdownOutline} activeHeadingIndex={preview.activeMarkdownHeading} refreshReadingPosition={preview.refreshMarkdownReadingPosition} onSelectHeading={onSelectHeading} />
       ) : null}
     </>
   )
@@ -107,7 +111,7 @@ export function PreviewShell({
   const [hideToolbar, setHideToolbar] = useState(false)
   const html = useHtmlPreview(preview, active)
   const reader = usePreviewReader(!!modal, active, preview, html, highlightLines, onRestoreRange)
-  const { wrapped: codeWrapped, setWrapped: setCodeWrapped } = reader
+  const { wrapped: codeWrapped } = reader
   const htmlStage = html && (preview.view === 'rich' || html.source === null) ? <HtmlPreviewStage html={html} /> : null
   const compactHtml = isMobile && !!modal && !!html
   const copyText = html ? html.source : preview.text
@@ -189,7 +193,7 @@ export function PreviewShell({
   const titleWithSize = sizeText !== '' ? `${title} · ${sizeText}` : title
   const downloadTitle = sizeText !== '' ? t('conv.preview.downloadWithSize', { size: sizeText }) : t('common.download')
   const hasCopy = copyText !== undefined && copyText !== null
-  const modeNode = preview.markdown || (html && !html.invalidArchive) ? <PreviewModeControls preview={preview} html={html} /> : undefined
+  const modeNode = preview.markdown || (html && !html.invalidArchive) ? <PreviewModeControls preview={preview} html={html} onViewChange={reader.setView} onSelectHeading={reader.jumpToHeading} /> : undefined
   const sequence = reader.index < 0 || reader.count < 2 ? null : (
     <PreviewSequence index={reader.index} count={reader.count} move={reader.move} />
   )
@@ -249,7 +253,7 @@ export function PreviewShell({
           aria-pressed={codeWrapped}
           label={wrapToggleLabel}
           title={wrapToggleLabel}
-          onClick={() => setCodeWrapped((v) => !v)}
+          onClick={reader.toggleWrap}
         />
       ) : null}
       {!html && hasCopy ? <CopyButton text={copyText} label={t('common.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
@@ -280,6 +284,18 @@ export function PreviewShell({
     selectionAsk.clear(true)
     if (snap !== null) onAskSelection(snap)
   })
+  const fileBody = loaded && !htmlStage ? <FilePreviewBody
+    {...preview}
+    {...(html ? { text: copyText, textState: 'idle', isTextLike: true } as const : {})}
+    blobUrl={preview.state.phase === 'loaded' ? preview.state.blobUrl : ''}
+    imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
+    conversationId={conversationId}
+    showLineNumbers={copyText !== null}
+    highlightLines={html?.nested ? undefined : highlightLines}
+    hideCodeHeader
+    wrapCode={codeWrapped}
+    onLineClick={html?.nested ? undefined : onLineClick}
+  /> : null
   const bodyNode = (
     <>
       {visibleFeedback ? (
@@ -291,6 +307,7 @@ export function PreviewShell({
       <div
         className={!modal ? 'preview-modal-body preview-surface-body' : 'preview-modal-body'}
         data-html-preview={htmlStage ? true : undefined}
+        data-activity-scroll={reader.managesScroll ? 'manual' : undefined}
         ref={preview.modalBodyRef}
         tabIndex={0}
         role="region"
@@ -308,19 +325,7 @@ export function PreviewShell({
         ) : null}
         {preview.state.phase === 'loaded' ? (
           <MarkdownNoticeContext.Provider value={surface === 'modal' ? showMarkdownNotice : null}>
-            {htmlStage ?? <FilePreviewBody
-              {...preview}
-              {...(html ? { text: copyText, textState: 'idle', isTextLike: true } as const : {})}
-              blobUrl={preview.state.blobUrl}
-              imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
-              conversationId={conversationId}
-              showLineNumbers={copyText !== null}
-              highlightLines={html?.nested ? undefined : highlightLines}
-              active={active}
-              hideCodeHeader
-              wrapCode={codeWrapped}
-              onLineClick={html?.nested ? undefined : onLineClick}
-            />}
+            {htmlStage ?? (reader.managesScroll ? <div ref={reader.contentRef} className="preview-reading-content">{fileBody}</div> : fileBody)}
           </MarkdownNoticeContext.Provider>
         ) : null}
       </div>

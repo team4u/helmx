@@ -234,10 +234,13 @@ export class UiStateStore {
     }
   }
 
-  evictScope(scopeKey: string): void {
+  evictScope(scopeKey: string, options?: { descendants?: boolean }): void {
     const target = normalizeScopeKey(scopeKey)
     if (target === undefined) return
-    this.evictMatching(this.keyPrefix, (key) => storedScope(this.keyPrefix, key) === target)
+    this.evictMatching(this.keyPrefix, (key) => {
+      const scope = storedScope(this.keyPrefix, key)
+      return scope === target || (options?.descendants === true && scope?.startsWith(`${target}/`) === true)
+    })
   }
 
   evictOwner(owner: string): void {

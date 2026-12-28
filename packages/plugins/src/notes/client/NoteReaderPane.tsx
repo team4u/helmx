@@ -81,6 +81,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     scroller: readerBodyRef,
     active: isActiveTab && !editing,
     ready: activeNote !== undefined,
+    maintain: editing ? undefined : { content: paperRef, revision: activeNote },
     skipRestore: anchor ? `${anchor}:${anchorRequest}` : editing,
     parse: parseStoredNoteViewport,
     capture: (scroller) => scroller.scrollTop <= 4 ? null : captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true }),
@@ -114,7 +115,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
 
   return (
     <div className="notes-reader-surface flex-col flex-1">
-      <div ref={readerBodyRef} className="notes-reader-body flex-1"
+      <div ref={readerBodyRef} className="notes-reader-body flex-1" data-activity-scroll={editing ? undefined : 'manual'}
         onPointerUp={(event) => { if (!editing) recordNoteReadingCaret(event.currentTarget, event.nativeEvent) }}>
         <div ref={paperRef} className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (

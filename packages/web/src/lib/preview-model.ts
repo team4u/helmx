@@ -1,5 +1,6 @@
 import { createContext } from 'react'
 import type { ZoomPanOffset } from '@helmx/ui'
+import { parseMarkdownViewport, type MarkdownViewport } from '@helmx/plugin-client'
 import type { RightStageTabMode } from './right-stage-model.js'
 import type { ActiveModal } from './types.js'
 
@@ -41,13 +42,27 @@ export interface PreviewPosition {
   wrapped: boolean
   top: number
   left: number
-  anchor?: { selector: string; offset: number }
+  viewport?: MarkdownViewport
+  matchSourceLine?: boolean
   scale: number
   offset: ZoomPanOffset
   time?: number
   archivePage?: string
   range?: { start: number; end?: number }
 }
+
+export function parsePreviewPosition(raw: unknown): PreviewPosition | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { view, wrapped, top, left, scale, offset, viewport, time, archivePage } = raw as Partial<PreviewPosition>
+  if ((view !== 'rich' && view !== 'source') || typeof wrapped !== 'boolean' || !finite(top) || !finite(left) ||
+      !finite(scale) || scale <= 0 || !offset || !finite(offset.x) || !finite(offset.y)) return undefined
+  return { view, wrapped, top, left, scale, offset, viewport: parseMarkdownViewport(viewport),
+    time: finite(time) && time >= 0 ? time : undefined, archivePage: typeof archivePage === 'string' ? archivePage : undefined }
+}
+
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
+
+type PreviewNavigation = { position: PreviewPosition } | { line: number }
 
 export function previewKey(doc: DocumentModal): string {
   return doc.kind === 'workspace-file'
@@ -64,9 +79,16 @@ export class PreviewMemory {
   origin: HTMLElement | null = null
   onPromote: (() => void) | undefined
   handingOff = false
-  private readonly positions = new Map<string, PreviewPosition>()
   private readonly groups = new Map<string, readonly string[]>()
-  private readonly transfers = new Map<string, PreviewPosition>()
+  private readonly requests = new Map<string, PreviewNavigation>()
+  private readonly listeners = new Set<() => void>()
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private publish() { for (const listener of this.listeners) listener() }
 
   private remember<T>(map: Map<string, T>, key: string, value: T) {
     map.delete(key)
@@ -79,25 +101,30 @@ export class PreviewMemory {
     const siblings = 'siblings' in request ? request.siblings : undefined
     if (siblings && siblings.length > 1) this.remember(this.groups, key, siblings)
     else this.groups.delete(key)
-    if (request.position) this.remember(this.transfers, key, request.position)
-    else this.transfers.delete(key)
+    if (request.position) this.remember(this.requests, key, { position: request.position })
+    else if (doc.kind === 'workspace-file' && doc.startLine !== undefined) this.remember(this.requests, key, { line: doc.startLine })
+    else this.requests.delete(key)
+    this.publish()
   }
   group(key: string) { return this.groups.get(key) }
-  save(key: string, position: PreviewPosition) { this.remember(this.positions, key, position) }
-  position(key: string) { return this.positions.get(key) }
-  pending(key: string) { return this.transfers.get(key) }
+  locate(doc: DocumentModal | null, modal: boolean) {
+    if (doc?.kind !== 'workspace-file' || doc.startLine === undefined) return
+    this.remember(this.requests, previewSurfaceKey(doc, modal), { line: doc.startLine })
+    this.publish()
+  }
+  pending(key: string) { return this.requests.get(key) }
   take(key: string) {
-    const position = this.transfers.get(key)
-    this.transfers.delete(key)
-    return position
+    const request = this.requests.get(key)
+    if (this.requests.delete(key)) this.publish()
+    return request
   }
   clear() {
     this.origin = null
     this.onPromote = undefined
     this.handingOff = false
-    this.positions.clear()
     this.groups.clear()
-    this.transfers.clear()
+    this.requests.clear()
+    this.publish()
   }
 }
 

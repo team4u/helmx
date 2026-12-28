@@ -1,4 +1,4 @@
-import { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from '@helmx/plugin-client'
+import { captureMarkdownViewport, parseMarkdownViewport, restoreMarkdownViewport, type MarkdownViewport } from '@helmx/plugin-client'
 import type * as React from 'react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { formatSkillOrigin, type SkillFilePresentation, type SkillSummary } from '@helmx/protocol/browser'
@@ -10,6 +10,7 @@ import {
 import { CenterTabSwitch, StatusCallout } from '../centers/CenterPrimitives.js'
 import { MarkdownNoticeContext } from '../conversation/markdown-notice-context.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
+import { useMarkdownBlocks } from '../conversation/use-markdown-viewport.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useResourceRead } from '../ui/use-resource-read.js'
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
@@ -148,8 +149,6 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
   const [selected, setSelected] = useState({ skillKey, path: '' })
   const activePath = selected.skillKey === skillKey ? selected.path : ''
   const setActivePath = (path: string) => setSelected({ skillKey, path })
-  const [viewMode, setViewMode] = useState<'rich' | 'source'>('rich')
-  const [codeWrapped, setCodeWrapped] = useState(false)
   const [linkNotice, setLinkNotice] = useState<Parameters<HelmxStoreActions['pushNotice']>[0] | null>(null)
   useEffect(() => { setLinkNotice(null) }, [open, skillKey, activePath])
 
@@ -158,9 +157,11 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
   const activeFile = files[activeIndex]
   const activeDisplayPath = activeFile?.displayPath ?? SKILL_MAIN_FILENAME
   const isMarkdown = isSkillMarkdownFile(activePath)
-  const richText = isMarkdown && viewMode === 'rich'
-
   const fileKey = `${skillKey}/${activePath}`
+  const [display, setDisplay] = useState({ key: fileKey, source: !isMarkdown, wrapped: false })
+  if (display.key !== fileKey) setDisplay({ key: fileKey, source: !isMarkdown, wrapped: false })
+  const { source, wrapped: codeWrapped } = display
+  const richText = isMarkdown && !source
   const load = useCallback(async () => {
     const result = await (readSkill ?? skillsApi.read)(skill!.id, activePath || undefined)
     return result.text ?? ''
@@ -169,16 +170,32 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
   const content = data ?? (activePath === '' ? initialContent ?? '' : '')
   const ready = open && data !== null && !loading && !error
 
-  useEffect(() => { setViewMode('rich') }, [skill?.id])
-
-  useIsomorphicLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0 }, [fileKey, richText])
-
-  useReadingPosition({
-    scopeKey: `skill:${fileKey}:${richText ? 'rich' : 'source'}`,
-    scroller: scrollRef, active: open && !catalogLoading && !catalogError, ready, parse: parseMarkdownViewport,
-    capture: (scroller) => scroller.scrollTop <= 4 ? null : captureMarkdownViewport(scroller, collectMarkdownBlocks(bodyRef.current, { source: !richText })),
-    restore: (scroller, snapshot) => { restoreMarkdownViewport(scroller, collectMarkdownBlocks(bodyRef.current, { source: !richText }), snapshot) },
+  useIsomorphicLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0 }, [fileKey])
+  const getBlocks = useMarkdownBlocks(bodyRef, content, !richText)
+  const capture = (el: HTMLElement) => ({ ...captureMarkdownViewport(el, getBlocks(el)), source, wrapped: codeWrapped })
+  const reading = useReadingPosition<MarkdownViewport & { source: boolean; wrapped: boolean; matchSourceLine?: boolean }>({
+    scopeKey: `skill:${fileKey}`, scroller: scrollRef, active: open && !catalogLoading && !catalogError, ready,
+    maintain: { content: bodyRef, revision: content },
+    parse(raw) {
+      const viewport = parseMarkdownViewport(raw)
+      if (!viewport) return
+      const value = raw as { source?: unknown; wrapped?: unknown }
+      if (typeof value.source === 'boolean' && typeof value.wrapped === 'boolean') return { ...viewport, source: value.source, wrapped: value.wrapped }
+    },
+    capture: (el) => el.scrollTop <= 4 && source === !isMarkdown && !codeWrapped ? null : capture(el),
+    restore: (el, snapshot) => {
+      if (snapshot.source !== source || snapshot.wrapped !== codeWrapped) {
+        setDisplay({ key: fileKey, source: snapshot.source, wrapped: snapshot.wrapped })
+        return false
+      }
+      restoreMarkdownViewport(el, getBlocks(el), snapshot, 0, { sourceLine: snapshot.matchSourceLine })
+    },
   })
+  const changeDisplay = (source: boolean, wrapped: boolean) => {
+    const el = scrollRef.current
+    if (el && ready) reading.restoreTo({ ...capture(el), source, wrapped, matchSourceLine: true }, true)
+    setDisplay({ key: fileKey, source, wrapped })
+  }
 
   if (catalogLoading) return <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
   if (catalogError) return <StatusCallout tone="err">{catalogError}</StatusCallout>
@@ -208,7 +225,7 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
         actions={
           <>
             {isMarkdown && (
-              <CenterTabSwitch className="skill-reader-mode" iconSize={12} ariaLabel={t('skills.drawer.readingMode')} value={viewMode} onChange={(next) => setViewMode(next === 'source' ? 'source' : 'rich')}
+              <CenterTabSwitch className="skill-reader-mode" iconSize={12} ariaLabel={t('skills.drawer.readingMode')} value={richText ? 'rich' : 'source'} onChange={(next) => changeDisplay(next === 'source', codeWrapped)}
                 items={[{ value: 'rich', icon: 'eye', label: t('common.richText'), title: t('skills.drawer.richTitle') }, { value: 'source', icon: 'code', label: t('common.sourceCode'), title: t('skills.drawer.sourceTitle') }]} />
             )}
             {showCodeWrapToggle && (
@@ -220,7 +237,7 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
                 aria-pressed={codeWrapped}
                 label={wrapToggleLabel}
                 title={wrapToggleLabel}
-                onClick={() => setCodeWrapped((v) => !v)}
+                onClick={() => changeDisplay(source, !codeWrapped)}
               />
             )}
             <CopyButton text={content} label={t('common.copy')} responsiveLabel className="btn btn-ghost btn-sm skill-reader-copy" />
@@ -228,12 +245,12 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
         }
       />
       {linkNotice && <StatusCallout tone="err" breakWord>{linkNotice.title}{linkNotice.body ? ` ${linkNotice.body}` : ''}</StatusCallout>}
-      <div ref={scrollRef} className="skill-reader-scroll flex-1 flex-col gap-2" tabIndex={0} role="region" aria-label={activeDisplayPath}>
+      <div ref={scrollRef} className="skill-reader-scroll flex-1 flex-col gap-2" data-activity-scroll="manual" tabIndex={0} role="region" aria-label={activeDisplayPath}>
         <div ref={bodyRef} className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
           {error ? <StatusCallout tone="err">{t('skills.drawer.readFailed', { error })}</StatusCallout>
             : loading && content === '' ? <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
             : content === '' ? <EmptyState compact icon="file-text" className="skill-reader-placeholder" title={t('skills.drawer.fileEmpty')} />
-            : richText ? <div className="skill-reader-doc selectable"><MarkdownNoticeContext.Provider value={setLinkNotice}><MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></MarkdownNoticeContext.Provider></div>
+            : richText ? <div className="skill-reader-doc selectable"><MarkdownNoticeContext.Provider value={setLinkNotice}><MarkdownView text={content} sourcePositions frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></MarkdownNoticeContext.Provider></div>
             : <div className="skill-reader-code flex-col"><CodeBlockView code={content} showLineNumbers language={skillFileLanguage(activePath)} hideHeader wrap={codeWrapped} /></div>}
         </div>
       </div>

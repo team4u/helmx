@@ -167,6 +167,11 @@ export class HelmxExternalStore {
     // A reload still owns its empty right stage when browser storage is unavailable.
     const navigation = globalThis.performance?.getEntriesByType?.('navigation')[0]
     const restored = navigation && 'type' in navigation && (navigation.type === 'reload' || navigation.type === 'back_forward')
+    if (!restored) {
+      const { activeModal, rightFrame } = bootLocation
+      if (activeModal?.kind === 'workspace-file') this.previews.locate(activeModal, true)
+      if (rightFrame?.kind === 'file') this.previews.locate({ ...rightFrame, kind: 'workspace-file' }, false)
+    }
     const bootKey = targetToWorkspaceTabKey(bootLocation.primaryTarget)
     const initialUiPreferences = loadCachedUiPreferences(this.uiState)
     this.serverUiPreferences = cloneUiPreferences(initialUiPreferences)

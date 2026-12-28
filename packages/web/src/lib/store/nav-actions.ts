@@ -422,8 +422,12 @@ export function createStoreNavActions(
           rightFrame: rightFrame?.kind === 'assistant' ? alias : rightFrame }
       }
       if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
-      store.lastSyncedLocation = parsed
-      tabs.openPrimary(parsed.primaryTarget, { focus: false, external: parsed })
+      store.runInBatch(() => {
+        store.previews.locate(parsed.activeModal?.kind === 'workspace-file' ? parsed.activeModal : null, true)
+        if (parsed.rightFrame?.kind === 'file') store.previews.locate({ ...parsed.rightFrame, kind: 'workspace-file' }, false)
+        store.lastSyncedLocation = parsed
+        tabs.openPrimary(parsed.primaryTarget, { focus: false, external: parsed })
+      })
     },
 
     performHomeLanding: (initialLocation) => {

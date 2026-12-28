@@ -6,6 +6,7 @@ export interface MarkdownViewportBlockAnchor {
   readonly blockIndex: number
   readonly totalBlocks: number
   readonly offsetFromVisibleTop: number
+  readonly sourceLine?: number
 }
 export interface MarkdownViewport {
   readonly scrollTop: number
@@ -16,6 +17,7 @@ export interface MarkdownViewport {
 export interface MarkdownViewportBlock {
   readonly el: HTMLElement; readonly rectEl: HTMLElement; readonly tag: string
   readonly textKey: string; readonly occurrence: number; readonly blockIndex: number
+  readonly sourceLine?: number; readonly endLine?: number
 }
 
 const PROSE_BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, li, pre, table'
@@ -57,7 +59,9 @@ export function collectMarkdownBlocks(proseRoot: HTMLElement | null, options?: {
     const occurrence = occByKey.get(key) ?? 0
     occByKey.set(key, occurrence + 1)
     const rectEl = lowerTag === 'pre' && el.getBoundingClientRect().height === 0 ? (el.closest<HTMLElement>('.helmx-md-codeblock') ?? el) : el
-    blocks.push({ el, rectEl, tag, textKey, occurrence, blockIndex: blocks.length })
+    const sourceLine = Number(el.getAttribute(options?.source ? 'data-line' : 'data-md-start-line')) || undefined
+    const endLine = Number(el.getAttribute('data-md-end-line')) || sourceLine
+    blocks.push({ el, rectEl, tag, textKey, occurrence, blockIndex: blocks.length, sourceLine, endLine })
   }
   return blocks
 }
@@ -98,7 +102,8 @@ export function parseMarkdownViewport(raw: unknown): MarkdownViewport | undefine
   if (!finite(value.scrollTop) || !finite(value.scrollRatio) || !finite(value.contentHeight)) return undefined
   const b = value.block
   const block = b && typeof b === 'object' && typeof b.tag === 'string' && typeof b.textKey === 'string'
-    && finite(b.occurrence) && finite(b.blockIndex) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop) ? b : null
+    && finite(b.occurrence) && finite(b.blockIndex) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop)
+    && (b.sourceLine === undefined || (Number.isSafeInteger(b.sourceLine) && b.sourceLine > 0)) ? b : null
   return { scrollTop: value.scrollTop, scrollRatio: value.scrollRatio, contentHeight: value.contentHeight, block }
 }
 
@@ -111,22 +116,29 @@ export function captureMarkdownViewport(scroller: HTMLElement, blocks: readonly 
 
   let block: MarkdownViewportBlockAnchor | null = null
   if (scrollTop > TOP_EPS_PX && hasVerticalGeometry(blocks)) {
-    const first = blocks.find((b) => {
-      const r = b.rectEl.getBoundingClientRect()
-      return (r.height > 0 || r.top !== 0 || r.bottom !== 0) && r.bottom > visibleTop + VISIBLE_MARGIN_PX
-    })
+    // Block starts follow document flow. The predecessor may contain the reading line.
+    const edge = visibleTop + VISIBLE_MARGIN_PX
+    let low = 0, high = blocks.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (blocks[middle]!.rectEl.getBoundingClientRect().top <= edge) low = middle + 1
+      else high = middle
+    }
+    const preceding = blocks[low - 1]
+    const first = preceding && preceding.rectEl.getBoundingClientRect().bottom > edge ? preceding : blocks[low]
     if (first) {
       block = {
         tag: first.tag, textKey: first.textKey, occurrence: first.occurrence,
         blockIndex: first.blockIndex, totalBlocks: blocks.length,
         offsetFromVisibleTop: first.rectEl.getBoundingClientRect().top - visibleTop,
+        sourceLine: first.sourceLine,
       }
     }
   }
   return { scrollTop, scrollRatio, contentHeight, block }
 }
 
-export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], snapshot: MarkdownViewport, inset = 0): HTMLElement | null {
+export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], snapshot: MarkdownViewport, inset = 0, options?: { sourceLine?: boolean }): HTMLElement | null {
   const scrollerRect = scroller.getBoundingClientRect()
   const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
   if (snapshot.scrollTop <= TOP_EPS_PX) {
@@ -134,10 +146,16 @@ export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly 
     return null
   }
 
-  const matched = findMatchingBlock(blocks, snapshot.block)
+  const line = snapshot.block?.sourceLine
+  const byLine = options?.sourceLine && line !== undefined
+    ? blocks.findLast((block) => block.sourceLine !== undefined && block.sourceLine <= line && (block.endLine ?? block.sourceLine) >= line)
+      ?? blocks.find((block) => block.sourceLine !== undefined && block.sourceLine >= line)
+    : undefined
+  const matched = byLine ?? findMatchingBlock(blocks, snapshot.block)
   if (matched && snapshot.block && hasVerticalGeometry(blocks)) {
-    const desired = inset + snapshot.block.offsetFromVisibleTop
-    const rawNext = scroller.scrollTop + (matched.rectEl.getBoundingClientRect().top - scrollerRect.top) - desired
+    const rect = matched.rectEl.getBoundingClientRect()
+    const desired = inset + Math.max(snapshot.block.offsetFromVisibleTop, VISIBLE_MARGIN_PX - rect.height)
+    const rawNext = scroller.scrollTop + (rect.top - scrollerRect.top) - desired
     const nextScrollTop = Math.max(0, Math.min(maxScrollTop > 0 ? maxScrollTop : Math.max(0, rawNext), Math.round(rawNext)))
     scroller.scrollTop = nextScrollTop
     return matched.rectEl

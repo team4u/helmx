@@ -313,6 +313,7 @@ function useFilePreviewText(
       setDecoded(undefined)
       return
     }
+    if (decoded?.blob === loadedBlob && decoded.key === resetKey) return
     let cancelled = false
     void decodePreviewText(loadedBlob).then(
       (text) => { if (!cancelled) setDecoded({ blob: loadedBlob, key: resetKey, text }) },
@@ -505,7 +506,7 @@ export function useArtifactPreview({ artifactId, conversationId, active = true }
 
   const retry = useCallback((): void => { void revalidate() }, [revalidate])
   const document = { kind: 'artifact-preview', artifactId, conversationId } as const
-  return { document, state, refreshing, retry, meta, name, ...content, download }
+  return { document, readingScope: `artifact:${artifactId}`, state, refreshing, retry, meta, name, ...content, download }
 }
 
 export function useWorkspaceFilePreview({
@@ -583,6 +584,7 @@ export function useWorkspaceFilePreview({
   const activeMeta = state.phase === 'loaded' ? state : undefined
   const insideCwd = activeMeta?.insideCwd ?? !isOutsideCwdPath(path)
   const resolvedPath = activeMeta?.resolvedPath
+  const readingScope = `conv:${conversationId}/file:${JSON.stringify([workspace, resolvedPath ?? path])}`
   const nodeId = watchedSummary?.nodeId
   const basePath = !insideCwd && resolvedPath !== undefined ? resolvedPath : path
   const sepIdx = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
@@ -597,7 +599,7 @@ export function useWorkspaceFilePreview({
 
   const documentTarget = { kind: 'workspace-file', conversationId, path, startLine, endLine } as const
   return {
-    document: documentTarget, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
+    document: documentTarget, readingScope, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
     ...content, name: fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
     retry, download,
   }

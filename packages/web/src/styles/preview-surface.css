@@ -1,5 +1,6 @@
 .preview-surface-pane, .preview-surface-body { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .preview-surface-pane { width: 100%; }
+.preview-reading-content { flex: 0 0 auto; min-width: 0; }
 .preview-surface-path { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--fg-muted); overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; cursor: default; user-select: text; }
 .preview-surface-path[draggable='true'] { cursor: grab; }
 .preview-surface-path[draggable='true']:active { cursor: grabbing; }

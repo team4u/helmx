@@ -153,7 +153,7 @@ function OpenModal(props: ModalDialogProps) {
   useIsomorphicLayoutEffect(() => {
     if (suspended) return
     for (const [el, pos] of positions.current) {
-      if (!contentRef.current?.contains(el)) positions.current.delete(el)
+      if (!contentRef.current?.contains(el) || el.closest('[data-activity-scroll="manual"]')) positions.current.delete(el)
       else {
         if (el.scrollTop !== pos.top) el.scrollTop = pos.top
         if (el.scrollLeft !== pos.left) el.scrollLeft = pos.left
@@ -171,7 +171,7 @@ function OpenModal(props: ModalDialogProps) {
             {...modalContentProps(props, fullscreen ? 'fullscreen' : size, contentRef, sheet)}
             onScrollCapture={props.allowFullscreen || props.mobilePreview ? (event) => {
               const el = event.target
-              if (!(el instanceof HTMLElement) || !event.currentTarget.contains(el)) return
+              if (!(el instanceof HTMLElement) || !event.currentTarget.contains(el) || el.closest('[data-activity-scroll="manual"]')) return
               for (const tracked of positions.current.keys()) {
                 if (!event.currentTarget.contains(tracked)) positions.current.delete(tracked)
               }

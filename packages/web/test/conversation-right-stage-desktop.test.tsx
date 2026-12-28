@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import { act } from 'react'
 import { actClick, actKey, flushMacrotask, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
 import { trackObjectUrls } from './helpers/preview.js'
@@ -174,41 +174,52 @@ describe('conversation-right-stage-desktop', () => {
       await act(async () => { window.location.hash = '#/settings/profiles?right=file%401%3Fpath%3DREADME.md' })
       await waitForCondition(() => !!q('.right-stage-shell .artifact-markdown-preview'))
       const reader = q('.right-stage-shell .preview-modal-body')!
+      let width = 400
+      Object.defineProperties(reader, {
+        clientHeight: { get: () => reader.closest('[hidden]') ? 0 : 440 },
+        clientWidth: { get: () => width },
+        scrollHeight: { get: () => 2500 },
+      })
+      const resize = (inline: boolean) => act(async () => { width = inline ? 400 : 720; mockViewportWidth(inline) })
       const scroll = (top: number) => act(() => {
         reader.scrollTop = top
         reader.dispatchEvent(new Event('scroll'))
       })
       const overlay = '.right-stage-overlay-dialog .preview-modal-body'
-      scroll(522)
+      await scroll(522)
       // Chrome loses the offset without a scroll event when the host is hidden and reparented.
       reader.scrollTop = 0
-      await act(async () => mockViewportWidth(false))
+      await resize(false)
       await waitForCondition(() => q(overlay) === reader)
       assert.equal(reader.scrollTop, 522)
 
-      scroll(760)
+      await scroll(760)
       await act(async () => window.history.back())
       await waitForCondition(() => q('.right-stage-shell[hidden] .preview-modal-body') === reader)
-      scroll(0)
+      await scroll(0)
       await act(async () => window.history.forward())
       await waitForCondition(() => q(overlay) === reader)
       assert.equal(reader.scrollTop, 760)
 
-      scroll(580)
+      await scroll(580)
       reader.scrollTop = 0
-      await act(async () => mockViewportWidth(true))
+      await resize(true)
       await waitForCondition(() => q('.right-stage-shell:not([hidden]) .preview-modal-body') === reader)
       assert.equal(reader.scrollTop, 580)
 
-      scroll(0)
-      await act(async () => mockViewportWidth(false))
+      await scroll(0)
+      await resize(false)
       await waitForCondition(() => q(overlay) === reader)
       assert.equal(reader.scrollTop, 0, 'a deliberate scroll to the top clears the remembered offset')
     } finally { urls.restore() }
   })
 
-  test('端到端集成：桌面文件/产物 PreviewSurface、预览槽复用与双击固定、active 保活及窄屏弹窗/深链回退', async () => {
+  test('端到端集成：桌面文件/产物 PreviewSurface、预览槽复用与双击固定、active 保活及窄屏弹窗/深链回退', async t => {
     const urls = trackObjectUrls('e2e-preview')
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.matches('.preview-modal-body') && !this.closest('[hidden]') ? 400 : 0
+    })
+    t.onTestFinished(() => height.mockRestore())
 
     const fileFetches = new Map<string, number>()
     let secondFileBody = '# Second File v1\n\n[First](first.ts#L3)\n\n[Report](artifact:art-e2e-1)'
@@ -254,7 +265,7 @@ describe('conversation-right-stage-desktop', () => {
       const go = await actKey(reader, 'g', isApplePlatform() ? { metaKey: true } : { ctrlKey: true })
       assert.ok(go.defaultPrevented && q('.preview-modal .conversation-outline-trigger[aria-expanded="true"]'))
       await actKey(reader, 'g', isApplePlatform() ? { metaKey: true } : { ctrlKey: true })
-      reader.scrollTop = 184
+      await act(() => { reader.scrollTop = 184; reader.dispatchEvent(new Event('scroll')) })
       await actClick(q<HTMLButtonElement>('.preview-modal .attachment-chip')!)
       await waitForCondition(() => q('.preview-modal .code-line[data-highlighted="true"]') !== null)
       await actClick(q<HTMLButtonElement>('button[aria-label="Back to previous document"]')!)

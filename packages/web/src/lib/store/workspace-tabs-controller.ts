@@ -425,7 +425,7 @@ export class StoreWorkspaceTabsController {
   private evictConversationState(id: number): void {
     clearPendingComposerInserts(id)
     resetRecoverableDrafts(id)
-    this.store.uiState.evictScope(`conv:${id}`)
+    this.store.uiState.evictScope(`conv:${id}`, { descendants: true })
   }
 
   pruneDeletedConversation = (conversationId: number): void => {

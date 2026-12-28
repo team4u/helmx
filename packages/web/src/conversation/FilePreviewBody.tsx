@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { Callout, type ZoomPanStageProps } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -15,7 +15,7 @@ export interface FilePreviewBodyProps {
   name: string; mime: string; blobUrl: string; text: string | null; textState: FilePreviewTextState
   isTextLike: boolean; markdown: boolean; view: 'rich' | 'source'; language: string
   conversationId?: number; workspaceBaseDir?: string; markdownPreviewRef: RefObject<HTMLDivElement | null>
-  showLineNumbers?: boolean; highlightLines?: CodeLineRange; active?: boolean
+  showLineNumbers?: boolean; highlightLines?: CodeLineRange
   hideCodeHeader?: boolean; wrapCode?: boolean
   onLineClick?: (line: number, shiftKey: boolean) => void
 }
@@ -29,29 +29,14 @@ export function isCodePreviewActive(opts: {
 
 export function FilePreviewBody({
   name, mime, blobUrl, imageControls, text, textState, isTextLike, markdown, view, language,
-  conversationId, workspaceBaseDir, markdownPreviewRef, showLineNumbers, highlightLines, active = true,
+  conversationId, workspaceBaseDir, markdownPreviewRef, showLineNumbers, highlightLines,
   hideCodeHeader = true, wrapCode, onLineClick,
 }: FilePreviewBodyProps): ReactNode {
   const { t } = useWebLocale()
-  const codeWrapRef = useRef<HTMLDivElement | null>(null)
   const isImage = mime.startsWith('image/')
   const isAudio = mime.startsWith('audio/')
   const isVideo = mime.startsWith('video/')
   const isPdf = mime === 'application/pdf'
-  const showCodeView = isCodePreviewActive({ mime, isTextLike, textState, markdown, view, text })
-
-  const positioned = useRef<string | null>(null)
-  const textReady = text !== null
-  useEffect(() => {
-    if (!textReady || !active || !showCodeView || highlightLines === undefined || codeWrapRef.current === null) return
-    const anchor = `${name}:${highlightLines.start}:${highlightLines.end ?? ''}`
-    if (positioned.current === anchor) return
-    const target =
-      codeWrapRef.current.querySelector<HTMLElement>(`[data-line="${highlightLines.start}"]`) ??
-      codeWrapRef.current.querySelector<HTMLElement>('[data-highlighted="true"]')
-    if (target) { positioned.current = anchor; target.scrollIntoView?.({ block: 'center' }) }
-  }, [name, textReady, active, showCodeView, highlightLines?.start, highlightLines?.end, view])
-
   if (isImage) return <ImagePreviewStage controls={imageControls} src={blobUrl} alt={name} allowUpscale={mime === 'image/svg+xml'} />
   // eslint-disable-next-line jsx-a11y/media-has-caption
   if (isAudio) return <audio controls src={blobUrl} className="preview-modal-audio" />
@@ -77,7 +62,7 @@ export function FilePreviewBody({
     : undefined
 
   return (
-    <div ref={codeWrapRef} className="preview-modal-code" data-line-clickable={onLineClick !== undefined ? 'true' : undefined} onClick={handleCodeClick}>
+    <div className="preview-modal-code" data-line-clickable={onLineClick !== undefined ? 'true' : undefined} onClick={handleCodeClick}>
       <CodeBlockView code={text ?? t('conv.artifact.readingText')} language={language} showLineNumbers={showLineNumbers} highlightLines={highlightLines} hideHeader={hideCodeHeader} wrap={wrapCode} />
     </div>
   )
