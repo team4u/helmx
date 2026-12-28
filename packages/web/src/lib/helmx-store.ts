@@ -35,7 +35,6 @@ import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { allowsLocalComposerInput } from './content-protection.js'
 import { errorText } from './error-text.js'
-import { conversationIndex } from './conversation-index.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
@@ -149,7 +148,7 @@ export class HelmxExternalStore {
   private composerPersistenceEpoch = 0
 
   sseCursor: SseCursor | null = null
-  private conversationSnapshot?: { cursor: SseCursor; completeDirectory?: ReadonlyMap<number, ConversationSummary> }
+  private conversationSnapshot?: { cursor: SseCursor; completeIds?: ReadonlySet<number> }
   private readonly conversationDeletions = new Map<number, number>()
   private conversationQueryEvidenceVersion = 0
 
@@ -163,7 +162,7 @@ export class HelmxExternalStore {
     if (complete || this.conversationSnapshot?.cursor.bootId !== bootId) this.conversationDeletions.clear()
     this.conversationSnapshot = {
       cursor: { bootId, seq },
-      ...(complete && { completeDirectory: conversationIndex(summaries) }),
+      ...(complete && { completeIds: new Set(summaries.map(summary => summary.id)) }),
     }
     this.conversationQueryEvidenceVersion++
   }
@@ -189,7 +188,7 @@ export class HelmxExternalStore {
     const snapshot = this.conversationSnapshot
     return snapshot?.cursor.bootId === bootId && (
       (this.conversationDeletions.get(id) ?? -1) >= seq ||
-      (snapshot.cursor.seq >= seq && snapshot.completeDirectory?.has(id) === false)
+      (snapshot.cursor.seq >= seq && snapshot.completeIds?.has(id) === false)
     )
   }
   lastSyncedLocation: WorkspaceLocationState
