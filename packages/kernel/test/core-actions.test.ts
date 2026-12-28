@@ -177,10 +177,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(row?.childMatch?.id, leaf.id)
     assert.deepEqual(row?.ancestorPath.map(a => a.id), [root.id, child.id])
     assert.equal(row?.targetStateChangeSeq, leaf.stateChangeSeq)
-    assert.deepEqual(ids(await query({ q: String(leaf.id) })), [leaf.id, unrelated.id])
+    assert.deepEqual(ids(await query({ q: String(leaf.id), project: '/fixture' })), [leaf.id, unrelated.id])
     assert.equal(snapshot.conversations.some(c => c.id === root.id), false)
     assert.deepEqual(ids(await query({ q: `#${root.id}`, rootsOnly: true, source: 'human' })), [root.id])
-    assert.deepEqual(ids(await query({ q: String(leaf.id), rootsOnly: true })), [unrelated.id])
+    assert.deepEqual(ids(await query({ q: String(leaf.id), project: '/fixture', rootsOnly: true })), [unrelated.id])
     for (const invalid of [
       { ...filters, groupKey: 'node:other', after: first.page.nextCursor },
       { ...filters, q: 'different', groupKey, after: first.page.nextCursor },

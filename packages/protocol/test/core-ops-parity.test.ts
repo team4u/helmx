@@ -39,7 +39,7 @@ test('CORE_OPERATIONS aggregates all 13 core domains with unique keys, valid sch
       PROVIDER_CORE_OPERATIONS.length, CREDENTIAL_CORE_OPERATIONS.length, AUTH_CORE_OPERATIONS.length,
       PLUGIN_CORE_OPERATIONS.length, SKILL_CORE_OPERATIONS.length,
     ],
-    [11, 6, 7, 2, 3, 3, 14, 5],
+    [11, 6, 8, 2, 3, 3, 14, 5],
   )
   assert.deepEqual(
     [...new Set(CORE_OPERATIONS.map((op) => op.domain))].sort(),
