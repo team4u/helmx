@@ -5,11 +5,11 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type NodeDirectoryListing } from '@helmx/protocol'
+import { HelmxError, type HelmxHostCoreApi, type ModelTiersCapability, type NodeDirectoryListing } from '@helmx/protocol'
 import { handleApi } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { makeFauxModels, useTempDir } from './helpers.js'
-import { captureHostApi } from './helpers/plugin-fixture.js'
+import { captureHostApi, makeTestPlugin } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restrictToCwd enforces same-node & lexical/canonical cwd containment', async (t) => {
@@ -138,4 +138,45 @@ test('ctx.host.completeText: stateless completion (explicit model, global defaul
   await runtime.models.setDefaultModel('faux/faux-1')
   faux.setResponses([fauxAssistantMessage('rewritten via defaultModel')])
   assert.equal(await hostApi.completeText({ systemPrompt: 'Rewrite cleanly.', text: 'draft text' }), 'rewritten via defaultModel')
+})
+
+test('ctx.host.completeText resolves requested thinking effort before calling the provider', async (t) => {
+  const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1', reasoning: true }, { id: 'plain' }] })
+  const runtime = await openTestRuntime(t, { models, model: 'faux/faux-1' })
+  const hostApi = await captureHostApi(runtime.plugins, 'test:completion-thinking')
+  await runtime.plugins.register(makeTestPlugin('test:completion-tiers', (ctx) => {
+    ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
+      getTiers: () => ({ completion: { model: 'faux/faux-1', thinkingLevel: 'medium' } }),
+    })
+  }))
+  const profile = await runtime.profiles.get('assistant')
+  assert.ok(profile)
+  await runtime.profiles.save({ ...profile, model: 'tier/completion', thinkingLevel: 'minimal' })
+  const conversation = await runtime.conversations.createConversation()
+
+  type Completion = Parameters<HelmxHostCoreApi['completeText']>[0]
+  const complete = async (options: Partial<Completion>, expected: string | undefined) => {
+    const seen: Array<string | undefined> = []
+    faux.setResponses([(_context, request) => {
+      seen.push(request?.reasoning)
+      return fauxAssistantMessage('Completed')
+    }])
+    assert.equal(await hostApi.completeText({ systemPrompt: 'Rewrite cleanly.', text: 'draft text', ...options }), 'Completed')
+    assert.deepEqual(seen, [expected])
+  }
+
+  await complete({ thinkingLevel: 'default' }, undefined)
+  await runtime.models.setDefaultModel(undefined, 'low')
+  await complete({ thinkingLevel: 'default' }, 'low')
+  await complete({ thinkingLevel: 'default', conversationId: conversation.id, model: 'faux/faux-1' }, 'minimal')
+  await runtime.models.setModelThinkingDefault('faux/faux-1', 'high')
+  await complete({ thinkingLevel: 'default' }, 'high')
+  await complete({ thinkingLevel: 'default', model: 'tier/completion' }, 'medium')
+  await complete({ thinkingLevel: 'default', conversationId: conversation.id }, 'medium')
+  await complete({ thinkingLevel: 'low', model: 'tier/completion' }, 'low')
+  await complete({ thinkingLevel: 'max', model: 'tier/completion' }, 'high')
+  await complete({ thinkingLevel: 'off', model: 'tier/completion' }, undefined)
+  await complete({ thinkingLevel: 'high', model: 'faux/plain' }, undefined)
+  await complete({ conversationId: conversation.id }, undefined)
+  await complete({ model: 'tier/completion' }, undefined)
 })

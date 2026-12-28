@@ -4,6 +4,7 @@ import { afterEach, test } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginSummary } from '@helmx/protocol'
+import { FOLLOW_UP_CONFIG_SCHEMA } from '../../plugins/src/follow-up/contracts.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { withApiStubs as withApiMethods } from './helpers/fetch-stub.js'
 import { deferred, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
@@ -607,4 +608,49 @@ test('Direction 11：快测与重载共享同一清单代次——doctor 在途�
     assert.doesNotMatch(container.textContent ?? '', /Models: V1/)
     assert.equal(buttonByText(container, 'Reload plugin').disabled, false)
   }))
+})
+
+test('follow-up configuration holds the model and thinking level in the same standard picker', async () => {
+  const id = 'builtin:follow-up'
+  const writes: Record<string, unknown>[] = []
+  const config = {
+    values: { enabled: true, model: 'openai/gpt-5', thinkingLevel: 'low' },
+    sources: { enabled: 'configured', model: 'configured', thinkingLevel: 'configured' } as const,
+    schema: FOLLOW_UP_CONFIG_SCHEMA,
+  }
+  const overrides: TestStoreOverrides = { models: [
+    { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off', 'low', 'high', 'future-level'] },
+    { id: 'openai/plain', provider: 'openai', modelId: 'plain', label: 'Plain Model', available: true, thinkingLevels: ['off'] },
+  ] }
+  await withApiStubs({ setConfig: async (_id, values) => { writes.push(values); return { ok: true } } }, async () => {
+    for (const [selection, expected] of [
+      ['high', { thinkingLevel: 'high' }],
+      ['off', { thinkingLevel: 'off' }],
+      ['GPT-5', { thinkingLevel: null }],
+      ['Plain Model', { model: 'openai/plain', thinkingLevel: null }],
+      ['Reset', { model: null, thinkingLevel: null }],
+    ] as const) {
+      await withConfigForm({ pluginId: id, locale: 'en', inline: true, config, onSaved: () => {} }, async ({ container }) => {
+        const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Follow-up model"]')!
+        assert.ok(trigger)
+        assert.match(trigger.textContent ?? '', /low/)
+        assert.ok(container.querySelector('[aria-label="Thinking level"]') === null)
+        if (selection === 'Reset') {
+          await actClick(buttonByText(trigger.closest('.helmx-field')!, 'Reset'))
+        } else {
+          await actClick(trigger)
+          const popover = document.body.querySelector('.composer-model-popover')!
+          assert.equal(popover.querySelectorAll('.composer-model-level-chip').length, 3)
+          assert.equal(buttonByText(popover, 'low')?.getAttribute('aria-pressed'), 'true')
+          const option = selection === 'high' || selection === 'off' ? buttonByText(popover, selection) :
+            [...popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find(row => row.querySelector('.composer-model-row-name')?.textContent === selection)
+          assert.ok(option, selection)
+          await actClick(option)
+          await actClick(buttonByText(container, 'Save configuration')!)
+        }
+        assert.deepEqual(writes.at(-1), expected)
+      }, overrides)
+    }
+  })
+  assert.equal(writes.length, 5)
 })

@@ -40,17 +40,21 @@ export function canResetPluginConfigField(field: SchemaFormFieldSpec, sources: u
   return source === 'configured' || (source === undefined && field.secret === true && secretConfigured(savedValue))
 }
 
-export function buildResetFieldPayload(path: readonly string[]): Record<string, unknown> {
-  return path.reduceRight<Record<string, unknown> | null>((patch, key) => ({ [key]: patch }), null) ?? {}
+export function buildResetFieldPayload(path: readonly string[], sibling?: string): Record<string, unknown> {
+  const key = path.at(-1)
+  if (key === undefined) return {}
+  const reset = { [key]: null, ...(sibling !== undefined && { [sibling]: null }) }
+  return path.slice(0, -1).reduceRight<Record<string, unknown>>((patch, parent) => ({ [parent]: patch }), reset)
 }
 
-export function matchesPluginConfigSearch(query: string, field: SchemaFormFieldSpec, path: readonly string[]): boolean {
-  return matchesNormalizedQuery(query, [field.key, path.join('.'), field.label, field.description])
+export function matchesPluginConfigSearch(query: string, field: SchemaFormFieldSpec, path: readonly string[], siblings: readonly SchemaFormFieldSpec[] = []): boolean {
+  const level = siblings.find(sibling => sibling.key === field.thinkingLevelField)
+  return matchesNormalizedQuery(query, [field.key, path.join('.'), field.label, field.description, level?.key, level?.label, level?.description])
 }
 
-export function pluginConfigFieldMatches(query: string, field: SchemaFormFieldSpec, path: readonly string[]): boolean {
-  return matchesPluginConfigSearch(query, field, path) ||
-    (field.fields?.some((child) => pluginConfigFieldMatches(query, child, [...path, child.key])) ?? false) ||
+export function pluginConfigFieldMatches(query: string, field: SchemaFormFieldSpec, path: readonly string[], siblings?: readonly SchemaFormFieldSpec[]): boolean {
+  return matchesPluginConfigSearch(query, field, path, siblings) ||
+    (field.fields?.some((child) => pluginConfigFieldMatches(query, child, [...path, child.key], field.fields)) ?? false) ||
     (field.item !== undefined && pluginConfigFieldMatches(query, field.item, path))
 }
 

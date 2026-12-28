@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import type { ModelThinkingLevel } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { test } from 'vitest'
 import { messageTextsOf, openHubTestEnv, runTurn } from './helpers/hub-test-env.js'
@@ -67,6 +68,67 @@ test('builtin follow-up uses the dialogue anchor and forwards HTTP cancellation 
   }
 })
 
+test('follow-up inherits model thinking defaults and cancels an old request when the same model changes effort', async () => {
+  const env = await openHubTestEnv({
+    transport: 'http', prefix: 'helmx-follow-up-thinking-',
+    fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast', reasoning: true }] },
+  })
+  const { kernel, faux } = env
+  const held = deferred<ReturnType<typeof fauxAssistantMessage>>()
+  const providerStarted = deferred<AbortSignal>()
+  try {
+    await kernel.models.setDefaultModel(undefined, 'low')
+    await kernel.models.setModelThinkingDefault('faux/fast', 'medium')
+    const configure = (thinkingLevel?: ModelThinkingLevel) => kernel.plugins.setConfig(PLUGIN, {
+      enabled: true, model: 'faux/fast', ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    })
+    await configure()
+    const { id } = await kernel.conversations.createConversation({ title: 'Follow-up thinking' })
+    await runTurn(env, id, 'How does exponential backoff work?', [() => fauxAssistantMessage('Double the delay after each retry.')])
+    const detail = await kernel.conversations.getConversationDetail(id, { view: 'dialogue', turns: 3 })
+    const entry = detail.entries.findLast(item => item.kind === 'pi.assistant')
+    assert.ok(entry)
+    const generate = () => env.call('POST', ROUTE, { conversationId: id, input: { conversationId: id, entryId: entry.id, completionSeq: detail.completionSeq } })
+
+    const inherited = 'Can you show the delays for the first three retries?'
+    const explicitOff = 'How do we choose a limit on the delay?'
+    const levels: Array<string | undefined> = []
+    faux.setResponses([
+      (_context, options) => {
+        levels.push(options?.reasoning)
+        return fauxAssistantMessage(JSON.stringify([inherited]))
+      },
+      (_context, options) => {
+        levels.push(options?.reasoning)
+        assert.ok(options?.signal)
+        providerStarted.resolve(options.signal)
+        return held.promise
+      },
+      (_context, options) => {
+        levels.push(options?.reasoning)
+        return fauxAssistantMessage(JSON.stringify([explicitOff]))
+      },
+    ])
+    assert.deepEqual((await generate()).body, { suggestions: [inherited] })
+    await configure('high')
+    const pending = generate()
+    const providerSignal = await Promise.race([
+      providerStarted.promise,
+      pending.then(response => { throw new Error(`The high-effort request finished before reaching the provider: ${response.raw}`) }),
+    ])
+    const aborted = deferred<void>()
+    providerSignal.addEventListener('abort', () => aborted.resolve(), { once: true })
+    await configure('off')
+    await aborted.promise
+    assert.deepEqual((await pending).body, { suggestions: [] })
+    assert.deepEqual((await generate()).body, { suggestions: [explicitOff] })
+    assert.deepEqual((await generate()).body, { suggestions: [explicitOff] })
+    assert.deepEqual(levels, ['medium', 'high', undefined])
+  } finally {
+    held.resolve(fauxAssistantMessage('[]'))
+    await env.close()
+  }
+})
 
 test('follow-up receives only enabled memory for the current Profile and project', async () => {
   const env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-follow-up-memory-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })

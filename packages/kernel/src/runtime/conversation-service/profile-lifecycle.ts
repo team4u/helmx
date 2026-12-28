@@ -94,12 +94,12 @@ export async function resolveEffectiveModelDetails(
 }
 
 export async function resolveEffectiveThinkingLevel(
-  ctx: ConversationCtx, override: string | undefined, profileId: string,
+  ctx: ConversationCtx, override: string | undefined, profileId: string | undefined,
   modelRef?: { provider: string; modelId: string }, tierThinkingLevel?: string, profileCache?: ProfileCache,
 ): Promise<string | undefined> {
-  const profile = await requireProfile(ctx, profileId, profileCache)
+  const profile = profileId !== undefined ? await requireProfile(ctx, profileId, profileCache) : undefined
   return resolveClampedThinkingLevel({
-    candidates: [override, tierThinkingLevel, modelRef !== undefined ? ctx.registry.modelThinkingLevelOf(modelRef) : undefined, profile.thinkingLevel, ctx.registry.defaultThinkingLevel],
+    candidates: [override, tierThinkingLevel, modelRef !== undefined ? ctx.registry.modelThinkingLevelOf(modelRef) : undefined, profile?.thinkingLevel, ctx.registry.defaultThinkingLevel],
     models: ctx.registry.models,
     modelRef,
   })

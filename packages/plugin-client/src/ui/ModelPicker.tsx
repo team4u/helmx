@@ -16,7 +16,7 @@ import { resolveEffectiveThinkingLevel } from '../thinking-level.js'
 import { usePanelShortcut } from './pane-shortcut.js'
 import {
   EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
-  isAgentTurnModelEntry, isAgentTurnTierEntry,
+  isAgentTurnModelEntry, isAgentTurnTierEntry, selectableThinkingLevels,
   useModelPickerState,
   type ModelPickerControlProps, type ModelPickerInitialMode, type ModelPickerNextTurnMode,
   type ModelPickerPresetScopeMode, type ModelPickerSize, type ModelPickerVariant,
@@ -32,7 +32,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     effectiveModel, effectiveTierRef, activeThinkingLevel, variant = 'composer', size = 'md',
     invalid, className, resetLabel, resetTitle, buttonTitle, buttonId, buttonAriaLabel, placeholderLabel,
     copy: copyOverride, popoverSide, showResetDefault = true, renderTrigger, nextTurnMode, presetScopeMode,
-    runtimeOverride = false, initialMode, showThinkingLevels = true, disabled = false, pending = false,
+    runtimeOverride = false, initialMode, showThinkingLevels = true, allowedThinkingLevels, disabled = false, pending = false,
     onResetDefault, onOpenModelsCenter, onReturnFocus, fallbackPanel, enableShortcut = true,
   } = props
 
@@ -184,6 +184,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
       : formatModelPickerCopy(copy.rowDefaultTitle, { model: target.title })
     const levels = tier?.thinkingLevels ?? model?.thinkingLevels
     const supportsThinking = levels?.some(level => level !== 'off')
+    const choices = selectableThinkingLevels(row, showThinkingLevels, allowedThinkingLevels)
     const requested = tier ? tier.thinkingLevel || (catalog?.modelThinkingLevels?.[tier.model] ?? '').trim() : listActiveThinkingLevel
     const selectedLevel = (tier || isCurrent) && supportsThinking !== false ? resolveEffectiveThinkingLevel(levels ?? [requested], requested) : ''
     return (
@@ -205,9 +206,9 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
           <span className="popover-item-meta composer-model-row-source">{display.source}</span>
         </button>
         {tier && selectedLevel !== '' && <span className="badge badge-neutral">{selectedLevel}</span>}
-        {!tier && showThinkingLevels && supportsThinking && (
+        {choices.length > 0 && (
           <span className="segmented-control composer-model-row-levels" role="group" aria-label={copy.thinkingHeader}>
-            {levels?.map((level, levelIdx) => {
+            {choices.map((level, levelIdx) => {
               const active = idx === state.activeIndex && levelIdx === state.activeLevelIndex
               return (
                 <button

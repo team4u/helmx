@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { schemaFormErrorsFrom, type HelmxLocale, type UiNoticeLevel } from '@helmx/protocol/browser'
 import {
-  buildSchemaFormInitialState, extractSchemaFormFields, SchemaForm,
+  buildSchemaFormInitialState, extractSchemaFormFields, SchemaForm, schemaFormThinkingLevelFields,
   type SchemaFieldControlCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
 import { Badge, Button, EmptyState, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
@@ -109,7 +109,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     return describeFields(fields, [])
   }, [config, fields, isSearching, pluginId, revealedAnchor, t])
 
-  const writePatch = (payload: Record<string, unknown>, reset?: { field: SchemaFormFieldSpec; path: readonly string[] }): Promise<void> =>
+  const writePatch = (payload: Record<string, unknown>, reset?: { field: SchemaFormFieldSpec; paths: readonly (readonly string[])[] }): Promise<void> =>
     writes.run(pluginId, reset ? 'reset' : 'save', async (current) => {
       setRequestError(null)
       setFeedback(null)
@@ -120,7 +120,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
           setValues(previousBaseline.current)
           onNotice(t('plugins.config.savedNotice', { name: pluginName || pluginId }), 'success')
         } else {
-          setValues((prev) => updatePluginConfigDraft(prev, reset.path, pluginConfigDraftAt(previousBaseline.current, reset.path)))
+          setValues((prev) => reset.paths.reduce((draft, path) => updatePluginConfigDraft(draft, path, pluginConfigDraftAt(previousBaseline.current, path)), prev))
           onNotice(t(reset.field.secret ? 'plugins.config.clearedNotice' : 'plugins.config.resetNotice', { field: reset.field.label }), 'success')
         }
         setSubmitAttempted(false)
@@ -148,8 +148,10 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
 
   if (issue !== undefined) return <StatusCallout tone="err">{t('plugins.config.unsupportedSchema')}</StatusCallout>
   if (fields.length === 0) return <HelperText>{t('plugins.config.empty')}</HelperText>
-  const visibleFields = isSearching ? describedFields.filter((field) => pluginConfigFieldMatches(searchQuery, field, [field.key])) : describedFields
-  const optionalFields = fields.length > 5 ? visibleFields.filter((field) =>
+  const linkedThinking = schemaFormThinkingLevelFields(describedFields)
+  const controls = describedFields.filter(field => !linkedThinking.has(field.key))
+  const visibleFields = isSearching ? controls.filter((field) => pluginConfigFieldMatches(searchQuery, field, [field.key], describedFields)) : controls
+  const optionalFields = controls.length > 5 ? visibleFields.filter((field) =>
     !field.required && !field.secret && pluginConfigSource(configPathValue(config.sources, [field.key])) !== 'configured',
   ) : []
   const primaryFields = visibleFields.filter((field) => !optionalFields.includes(field))
@@ -169,18 +171,26 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
       onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => { setRequestError(null); setFeedback(null); setValues((prev) => updatePluginConfigDraft(prev, [key], value)) }}
       presentField={(field, path) => {
         if (findField(fields, path) === undefined) return {}
-        const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path)
+        const parentPath = path.slice(0, -1)
+        const siblings = parentPath.length === 0 ? fields : findField(fields, parentPath)?.fields
+        const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path, siblings)
         const ancestorMatch = isSearching && path.slice(1).some((_, index) => {
           const parent = path.slice(0, index + 1)
           const spec = findField(fields, parent)
           return spec !== undefined && matchesPluginConfigSearch(searchQuery, spec, parent)
         })
-        if (isSearching && !ancestorMatch && !pluginConfigFieldMatches(searchQuery, field, path)) return { hidden: true }
+        if (isSearching && !ancestorMatch && !pluginConfigFieldMatches(searchQuery, field, path, siblings)) return { hidden: true }
         const saved = configPathValue(config.values, path)
         const sources = configPathValue(config.sources, path)
         const source = pluginConfigSource(sources)
-        const canReset = canResetPluginConfigField(field, sources, saved)
-        const modified = isPluginConfigFieldModified(field, pluginConfigDraftAt(values, path), pluginConfigDraftAt(baseline, path))
+        const levelPath = field.thinkingLevelField === undefined ? undefined : [...parentPath, field.thinkingLevelField]
+        const levelField = levelPath && findField(fields, levelPath)
+        const resetLevel = levelPath !== undefined && levelField !== undefined &&
+          canResetPluginConfigField(levelField, configPathValue(config.sources, levelPath), configPathValue(config.values, levelPath))
+        const resetModel = canResetPluginConfigField(field, sources, saved)
+        const resetPath = resetModel ? path : resetLevel ? levelPath : undefined
+        const modified = isPluginConfigFieldModified(field, pluginConfigDraftAt(values, path), pluginConfigDraftAt(baseline, path)) ||
+          (levelPath !== undefined && levelField !== undefined && isPluginConfigFieldModified(levelField, pluginConfigDraftAt(values, levelPath), pluginConfigDraftAt(baseline, levelPath)))
         return {
           id: `helmx-plugin-config-${pluginId}${pluginConfigPointer(path)}`,
           error: fieldErrors?.[pluginConfigErrorKey(path)],
@@ -194,8 +204,12 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
               {source === 'unset' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.unsetTitle')}>{t('plugins.config.unsetOption')}</span>}
             </span>
           ),
-          actions: canReset ? (
-            <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={writing} onClick={() => void writePatch(buildResetFieldPayload(path), { field, path })} title={t(field.secret ? 'plugins.config.clearSecretTitle' : 'plugins.config.resetDefaultTitle')}>
+          actions: resetPath ? (
+            <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={writing} onClick={() => {
+              const resetBoth = resetModel && resetLevel
+              const paths = resetBoth ? [resetPath, levelPath] : [resetPath]
+              void writePatch(buildResetFieldPayload(resetPath, resetBoth ? field.thinkingLevelField : undefined), { field, paths })
+            }} title={t(field.secret ? 'plugins.config.clearSecretTitle' : 'plugins.config.resetDefaultTitle')}>
               {t(field.secret ? 'plugins.config.clear' : 'common.reset')}
             </Button>
           ) : undefined,
@@ -206,7 +220,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
 
   return (
     <Stack direction="vertical" gap="sm">
-      {countFields(fields) >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('common.clearSearch')} />}
+      {countFields(controls) >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('common.clearSearch')} />}
       {visibleFields.length === 0 ? (
         <EmptyState compact icon="search" title={t('plugins.config.searchEmpty')} action={<Button size="xs" icon="rotate-ccw" onClick={() => setSearchQuery('')}>{t('plugins.center.resetSearch')}</Button>} />
       ) : (

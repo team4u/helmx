@@ -154,6 +154,7 @@ export interface ModelPickerControlProps {
   runtimeOverride?: boolean
   initialMode?: ModelPickerInitialMode
   showThinkingLevels?: boolean
+  allowedThinkingLevels?: readonly string[]
   allowTiers?: boolean
   excludeAgentTurnModels?: boolean
   disabled?: boolean
@@ -180,6 +181,11 @@ export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
 
 type PickerRow = HostModelEntry | { id: string; tier: ModelTierCatalogEntry }
 
+export function selectableThinkingLevels(row: PickerRow, enabled: boolean, allowed?: readonly string[]): readonly string[] {
+  if (!enabled || 'tier' in row || !row.thinkingLevels?.some(level => level !== 'off')) return []
+  return allowed === undefined ? row.thinkingLevels : row.thinkingLevels.filter(level => allowed.includes(level))
+}
+
 export function useModelPickerState(
   props: ModelPickerControlProps,
   catalog: HostModelsSlice | undefined,
@@ -188,7 +194,7 @@ export function useModelPickerState(
 ) {
   const {
     fallbackPanel = 'primary', open: openProp, onOpenChange, enableShortcut = true,
-    nextTurnMode, presetScopeMode, initialMode, showThinkingLevels = true, allowTiers = true,
+    nextTurnMode, presetScopeMode, initialMode, showThinkingLevels = true, allowedThinkingLevels, allowTiers = true,
     excludeAgentTurnModels = false, disabled = false, pending = false,
     onNotice, onApply, onResetDefault, onCatalogRefreshed,
   } = props
@@ -306,8 +312,7 @@ export function useModelPickerState(
   const resetDefault = (): void => applySelection(null, null)
 
   const active = rows[activeIndex]
-  const levels = showThinkingLevels && active && !('tier' in active) && active.thinkingLevels?.some(level => level !== 'off')
-    ? active.thinkingLevels : undefined
+  const levels = active ? selectableThinkingLevels(active, showThinkingLevels, allowedThinkingLevels) : []
 
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (isImeComposingEvent(event)) return
@@ -328,7 +333,7 @@ export function useModelPickerState(
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      if (inModeBar || !levels) return
+      if (inModeBar || levels.length === 0) return
       if (target !== null && target === searchInputRef.current && query !== '' && activeLevelIndex < 0) {
         const input = searchInputRef.current
         const atEnd = input !== null && input.selectionStart === input.value.length && input.selectionEnd === input.value.length
@@ -343,7 +348,7 @@ export function useModelPickerState(
       if (!active) return
       event.preventDefault()
       event.stopPropagation()
-      applySelection(active.id, levels?.[activeLevelIndex] ?? null, temporary)
+      applySelection(active.id, levels[activeLevelIndex] ?? null, temporary)
     }
   }
 

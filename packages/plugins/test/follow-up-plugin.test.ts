@@ -71,6 +71,7 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   assert.equal(h.requests.length, 1)
   const request = h.requests[0]!
   assert.equal(request.model, MODEL)
+  assert.equal(request.thinkingLevel, 'default')
   assert.equal(request.maxTokens, undefined)
   assert.equal(request.conversationId, undefined)
   assert.deepEqual(JSON.parse(request.text), { dialogue: [
@@ -146,6 +147,37 @@ test('deduplicates same-answer waiters, shields remaining callers from cancellat
   h.pendingInput.add(1)
   late.resolve(JSON.stringify([SUGGESTION]))
   assert.deepEqual(await pending, EMPTY)
+})
+
+test('switching back to a thinking level starts fresh while the cancelled provider is still releasing', async t => {
+  const h = await openFollowUp(t)
+  h.seed(1)
+  const configure = async (thinkingLevel: 'low' | 'high') => {
+    await h.configure({ enabled: true, model: MODEL, thinkingLevel })
+    await h.dispatchEvent('plugin.changed', { plugin: h.host.get(FOLLOW_UP_PLUGIN_ID) })
+  }
+  await configure('low')
+  const held = deferred<string>()
+  h.completeWith(() => held.promise)
+  const cancelled = h.generate()
+  try {
+    await waitFor(() => h.requests.length === 1)
+    await configure('high')
+    assert.equal(h.requests[0]?.signal?.aborted, true)
+    assert.deepEqual(await cancelled, EMPTY)
+
+    const high = 'How would a longer backoff change the retry schedule?'
+    h.completeWith(() => JSON.stringify([high]))
+    assert.deepEqual(await h.generate(), { suggestions: [high] })
+    await configure('low')
+    h.completeWith(() => JSON.stringify([SUGGESTION]))
+    assert.deepEqual(await h.generate(), { suggestions: [SUGGESTION] })
+    held.resolve(JSON.stringify(['What did the cancelled request return?']))
+    assert.deepEqual(await h.generate(), { suggestions: [SUGGESTION] })
+    assert.deepEqual(h.requests.map(request => request.thinkingLevel), ['low', 'high', 'low'])
+  } finally {
+    held.resolve('[]')
+  }
 })
 
 test('accepts suggestions from a model that takes thirty seconds to answer', async t => {

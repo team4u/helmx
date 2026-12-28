@@ -10,9 +10,12 @@ import { useResolvedCopy } from '../internal/hooks.js'
 import { ResolvedSchemaFieldControl } from './SchemaFieldControl.js'
 import { SCHEMA_FIELD_COPY, type SchemaFieldControlCopyOverride } from './schema-field-model.js'
 import {
-  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, schemaRowPaths, isStructuredField, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, visibleSchemaField, schemaFormPath, schemaFormRangeEndpoints, toSchemaFieldSpec,
+  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, schemaFormThinkingLevelFields, schemaRowPaths, isStructuredField, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, visibleSchemaField, schemaFormPath, schemaFormRangeEndpoints, toSchemaFieldSpec,
   type SchemaFormCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormRow,
 } from './schema-form-model.js'
+
+type LinkedFieldEdit = readonly [key: string, value: SchemaFormDraftValue | undefined]
+type ChangeField = (key: string, value: SchemaFormDraftValue | undefined, linked?: LinkedFieldEdit) => void
 
 export interface SchemaFormProps {
   id?: string
@@ -124,13 +127,18 @@ export function SchemaForm({
   }, [disabled, renderedErrors, submitFocusTick])
 
   const rowTotal = countRows(values)
-  const renderField = (spec: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false, labelFallback?: string, siblings = values, siblingTouched = touched): ReactNode => {
+  const renderField = (spec: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined, linked?: LinkedFieldEdit) => void, row = false, labelFallback?: string, siblings = values, siblingTouched = touched): ReactNode => {
     const field = visibleSchemaField(spec, siblings, siblingTouched)
     if (!field) return null
     const pointer = schemaFormPath(parent, field.key)
     const presentation = row ? undefined : presentField?.(field, path)
     if (presentation?.hidden) return null
-    const message = presentation?.error ?? (row ? fieldErrors?.[parent] : schemaFormFieldError(fieldErrors, parent, field.key))
+    const levelField = row ? undefined : field.thinkingLevelField
+    const levelDraft = levelField === undefined ? undefined : siblings[levelField]
+    const level = field.thinkingLevelOptions?.find(option => option.value === levelDraft)?.raw ?? levelDraft
+    const message = presentation?.error ??
+      (row ? fieldErrors?.[parent] : schemaFormFieldError(fieldErrors, parent, field.key)) ??
+      (levelField === undefined ? undefined : schemaFormFieldError(fieldErrors, parent, levelField))
     const error = message?.trim() ? message : undefined
     const fieldPath = row ? parent : pointer
     const firstError = renderedErrors.length
@@ -149,11 +157,15 @@ export function SchemaForm({
       </span>
       if (!isStructuredDraft(draft)) return null
       const range = schemaFormRangeEndpoints(field)
-      const contents = showContents && (draft.kind === 'object' ? renderFields(field.fields ?? [], path, fieldPath, draft.values, (key, next) => {
+      const contents = showContents && (draft.kind === 'object' ? renderFields(field.fields ?? [], path, fieldPath, draft.values, (key, next, linked) => {
         const values = { ...draft.values }
-        if (next === undefined) delete values[key]
-        else values[key] = next
-        change({ ...draft, values, touched: { ...draft.touched, [key]: true } })
+        const touched = { ...draft.touched }
+        for (const [field, value] of linked === undefined ? [[key, next]] as const : [[key, next], linked] as const) {
+          if (value === undefined) delete values[field]
+          else values[field] = value
+          touched[field] = true
+        }
+        change({ ...draft, values, touched })
       }, range, draft.touched) : renderRows(field, draft, path, fieldPath, change))
       return <SchemaFormGroup key={fieldPath} title={label} actions={actions} collapsed={field.collapsed}
         errorKeys={renderedErrors.slice(firstError)} submitFocusTick={submitFocusTick} containsErrors={formCopy.containsErrors}>
@@ -172,6 +184,14 @@ export function SchemaForm({
       value={isStructuredDraft(value) ? undefined : value} onChange={(next) => {
         const clear = next === '' && (field.widget === 'month' || field.widget === 'timezone' || ['model', 'node', 'profile', 'conversation'].includes(field.kind) || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
         change(clear ? undefined : next)
+      }}
+      modelThinking={levelField === undefined ? undefined : {
+        level: typeof level === 'string' ? level : undefined,
+        allowedLevels: field.thinkingLevelOptions?.map(option => String(option.raw)),
+        onChange: (model, nextLevel) => {
+          const choice = field.thinkingLevelOptions?.find(option => option.raw === nextLevel)?.value
+          change(model || undefined, [levelField, choice ?? nextLevel ?? undefined])
+        },
       }}
       ariaLabel={defaultLabel} placeholder={resolveSchemaFieldPlaceholder(field, formCopy.unsetLabel, formCopy.jsonPlaceholder)}
       size={size} invalid={error !== undefined} disabled={disabled} inline={inline}
@@ -228,16 +248,17 @@ export function SchemaForm({
 
   const renderFields = (
     specs: SchemaFormProps['fields'], path: readonly string[], parent: string, drafts: SchemaFormProps['values'],
-    change: SchemaFormProps['onFieldChange'], range?: ReturnType<typeof schemaFormRangeEndpoints>, groupTouched = touched,
+    change: ChangeField, range?: ReturnType<typeof schemaFormRangeEndpoints>, groupTouched = touched,
   ): ReactNode => {
+    const linkedThinking = schemaFormThinkingLevelFields(specs)
     const render = (field: SchemaFormFieldSpec, labelFallback?: string) =>
-      renderField(field, [...path, field.key], parent, drafts[field.key], (next) => change(field.key, next), false, labelFallback, drafts, groupTouched)
+      renderField(field, [...path, field.key], parent, drafts[field.key], (next, linked) => change(field.key, next, linked), false, labelFallback, drafts, groupTouched)
     const start = range === undefined ? null : render(range.start, formCopy.rangeStart)
     const end = range === undefined ? null : render(range.end, formCopy.rangeEnd)
     const regular: ReactNode[] = []
     const advanced: SchemaFormFieldSpec[] = []
     for (const field of specs) {
-      if (field === range?.start || field === range?.end) continue
+      if (field === range?.start || field === range?.end || linkedThinking.has(field.key)) continue
       if (field.collapsed && !isStructuredField(field)) advanced.push(field)
       else regular.push(render(field))
     }
@@ -254,7 +275,10 @@ export function SchemaForm({
   const content = (
     <Stack ref={stackRef} gap="md" className={className}>
       {rowTotal > maxRows ? <ErrorText>{formCopy.fieldMaxItemsMany.replace('{label}', formCopy.jsonPlaceholder).replace('{maxItems}', String(maxRows))}</ErrorText>
-        : renderFields(fields, [], '', values, onFieldChange)}
+        : renderFields(fields, [], '', values, (key, next, linked) => {
+          onFieldChange(key, next)
+          if (linked) onFieldChange(...linked)
+        })}
     </Stack>
   )
 
