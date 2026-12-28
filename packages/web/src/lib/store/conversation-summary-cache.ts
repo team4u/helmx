@@ -228,6 +228,26 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     }
   }
 
+  async function readConversationSummaries(ids: readonly number[]): Promise<ReadonlyMap<number, ConversationSummary>> {
+    const summaries = new Map<number, ConversationSummary>()
+    const expected = store.sseCursor
+    const epoch = requests.sessionEpoch
+    const bootId = expected?.bootId ?? store.getAuthSlice().kernelBootId
+    const signal = AbortSignal.timeout(sseClientTimings.idleTimeoutMs)
+    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
+      const batch = ids.slice(offset, offset + BATCH_SIZE)
+      const { byId, watermark } = await readScopedSummaries(batch, signal)
+      if (epoch !== requests.sessionEpoch || !store.getAuthenticated() || (bootId !== null && watermark.bootId !== bootId) ||
+          (expected && watermark.seq < expected.seq)) {
+        throw new CoreRpcError('conversation_query_rows_changed', 'The connection changed while reading conversation summaries', 409)
+      }
+      for (const [id, summary] of byId) {
+        if (!store.isConversationQueryRowObsolete(id, watermark)) summaries.set(id, summary)
+      }
+    }
+    return summaries
+  }
+
   const reloadConversationSummary = (id: number): void => {
     const entry = subscriptions.get(id)
     if (!entry || entry.frame?.deleted || entry.batch || store.getConversationSummary(id)) return
@@ -236,5 +256,6 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     publish(id, entry)
   }
 
-  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary, observeFrame, verifySnapshot, cancelSnapshotVerification }
+  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary, readConversationSummaries,
+    observeFrame, verifySnapshot, cancelSnapshotVerification }
 }

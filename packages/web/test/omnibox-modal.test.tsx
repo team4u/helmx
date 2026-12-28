@@ -104,6 +104,13 @@ describe('omnibox-modal', () => {
     setFetch(async (input, init) => {
       const url = new URL(urlStrOf(input), 'http://localhost')
       if (url.pathname === '/api/conversations') {
+        const ids = url.searchParams.get('conversationIds')
+        if (ids) {
+          assert.deepEqual(JSON.parse(ids), [42])
+          assert.equal(url.searchParams.get('withWatermark'), 'true')
+          summaryReads++
+          return jsonOk({ conversations: [archived], watermark: { bootId: 'test', seq: 1 } })
+        }
         queries.push(url.searchParams)
         assert.equal(url.searchParams.get('q'), 'design')
         assert.equal(url.searchParams.get('withRevision'), 'true')
@@ -118,9 +125,7 @@ describe('omnibox-modal', () => {
           archived = { ...archived, tags: body.tags, stateChangeSeq: archived.stateChangeSeq + 1 }
           return jsonOk(archived)
         }
-        assert.equal(url.searchParams.get('view'), 'summary')
-        summaryReads++
-        return jsonOk(archived)
+        assert.fail('Undo must use its scoped summary read')
       }
       return emptySearch('design')
     })

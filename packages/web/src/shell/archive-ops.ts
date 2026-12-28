@@ -2,6 +2,7 @@ import { batchResultNotice, type BatchResultCounts } from '../lib/batch-result-n
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import type { ToastNotice, ToastNoticeAction } from '../lib/types.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import {
@@ -31,12 +32,21 @@ export interface SingleArchiveWithUndoOptions {
   conversation: Pick<ConversationSummary, 'id' | 'tags' | 'stateChangeSeq'>
   targetArchived: boolean
   getConversation?: (id: number) => ConversationSummary | undefined
+  readConversations?: (ids: readonly number[]) => Promise<ReadonlyMap<number, ConversationSummary>>
   undoHistory?: ArchiveUndoHistory
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   t: WebMessageTranslator
 }
 
 type ArchiveContext = Omit<SingleArchiveWithUndoOptions, 'conversation'>
+
+export function archiveUndoContext(store: HelmxExternalStore | null, allowColdRead = store?.hasSparseConversationSnapshot() === true) {
+  return {
+    getConversation: store?.getConversationSummary,
+    readConversations: allowColdRead ? store?.requestActions.conversationSummaries.readConversationSummaries : undefined,
+    undoHistory: store?.archiveUndoHistory,
+  }
+}
 
 export async function executeSingleArchiveWithUndo({ conversation, ...ctx }: SingleArchiveWithUndoOptions): Promise<void> {
   const { targetArchived, getConversation, undoHistory, pushNotice, t } = ctx
@@ -55,7 +65,7 @@ export async function executeSingleArchiveWithUndo({ conversation, ...ctx }: Sin
 
 // Only acknowledged changes belong to the undo snapshot. Read current tags and version at click time.
 export function archiveUndo(succeeded: ConversationSummary[], ctx: ArchiveContext, tag?: string): ToastNoticeAction {
-  const { getConversation, undoHistory, targetArchived, t, pushNotice } = ctx
+  const { getConversation, readConversations, undoHistory, targetArchived, t, pushNotice } = ctx
   const record = (item: ConversationSummary) => undoHistory?.recordMutation(item, getConversation?.(item.id))
   succeeded.forEach(record)
   let undone = false
@@ -64,10 +74,12 @@ export function archiveUndo(succeeded: ConversationSummary[], ctx: ArchiveContex
     onAction: async () => {
       if (undone) return
       undone = true
+      const missingIds = getConversation && readConversations ? succeeded.filter(item => !getConversation(item.id)).map(item => item.id) : []
+      const cold = missingIds.length ? await readConversations?.(missingIds) : undefined
       const eligible: ConversationSummary[] = []
       let missing = false
       for (const item of succeeded) {
-        const live = resolveUndoSnapshot(getConversation ? getConversation(item.id) : item, item)
+        const live = resolveUndoSnapshot(getConversation ? getConversation(item.id) ?? cold?.get(item.id) : item, item)
         if (!live) missing = true
         else if (isConversationArchived(live) === targetArchived && !undoHistory?.supersedes(item, live)) eligible.push(live)
       }

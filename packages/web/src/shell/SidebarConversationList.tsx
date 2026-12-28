@@ -54,7 +54,7 @@ import { ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
-import { executeSingleArchiveWithUndo } from './archive-ops.js'
+import { archiveUndoContext, executeSingleArchiveWithUndo } from './archive-ops.js'
 import { useSidebarWindow } from './use-sidebar-window.js'
 import { collectEnabledPluginIds, isProfileVisible, isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
@@ -807,7 +807,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const handleSwipeArchive = useCallback(async (conv: ConversationSummary) => {
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, ...archiveUndoContext(externalStore), pushNotice, t })
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t('conv.row.archiveFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }

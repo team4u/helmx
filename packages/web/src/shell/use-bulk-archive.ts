@@ -7,6 +7,7 @@ import {
   archiveBatchNotice,
   patchConversationsArchivedDetailed,
   archiveUndo,
+  archiveUndoContext,
 } from './archive-ops.js'
 import { isConversationArchivable, isConversationBulkSelectable } from './sidebar-model.js'
 import { useBatchConversationDelete } from './use-batch-conversation-delete.js'
@@ -61,11 +62,11 @@ export function useBulkArchive({
     if (error) { pushNotice({ type: 'notification', level: 'error', title: error }); return }
     setArchiving(true)
     try {
-      const undoHistory = externalStore?.archiveUndoHistory
-      for (const conv of archivable) undoHistory?.track(conv)
+      const undo = archiveUndoContext(externalStore)
+      for (const conv of archivable) undo.undoHistory?.track(conv)
       const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived, { useExpectedStateSeq: true })
       const undoAction = succeeded.length ? archiveUndo(succeeded, {
-        targetArchived, undoHistory, getConversation: externalStore?.getConversationSummary, pushNotice, t,
+        targetArchived, ...undo, pushNotice, t,
       }) : undefined
       pushNotice(archiveBatchNotice(targetArchived, outcome, t, undoAction))
       batch.exitBatchMode()

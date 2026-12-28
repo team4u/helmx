@@ -38,7 +38,7 @@ const { ConversationConfirmDialogs } = await import('../src/conversation/convers
 const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
 const { TurnErrorNotice } = await import('../src/conversation/TimelineAuxRows.js')
 const { ApiClientError, conversationsApi } = await import('../src/lib/api.js')
-const { archiveBatchNotice, executeSingleArchiveWithUndo } = await import('../src/shell/archive-ops.js')
+const { archiveBatchNotice, archiveUndo, archiveUndoContext, executeSingleArchiveWithUndo } = await import('../src/shell/archive-ops.js')
 const { useTimelineEntryActions } = await import('../src/conversation/timeline-actions.js')
 
 const e = React.createElement
@@ -131,6 +131,36 @@ test('undo skips a later archive of the same conversation and still merges unrel
   } finally {
     store.dispose()
   }
+})
+
+test('batch undo verifies evicted summaries and only reverts the original archive', async () => {
+  const first = makeConversation(11, { tags: [ARCHIVED_TAG], stateChangeSeq: 3 })
+  const second = makeConversation(12, { tags: [ARCHIVED_TAG], stateChangeSeq: 5 })
+  const store = makeTestStore({ conversations: [] })
+  const watermark = { bootId: 'undo', seq: 1 }
+  store.sseCursor = watermark
+  store.observeConversationSnapshot({ ...watermark, conversationCoverage: 'sparse' }, [])
+  const action = archiveUndo([first, second], { targetArchived: true, ...archiveUndoContext(store), pushNotice: store.actions.pushNotice, t: enT })
+  const newer = { ...second, stateChangeSeq: 7 }
+  store.updateLive(live => ({ ...live, conversations: [{ ...second, tags: [], stateChangeSeq: 6 }] }))
+  store.updateLive(live => ({ ...live, conversations: [newer] }))
+  store.updateLive(live => ({ ...live, conversations: [] }))
+  const writes: unknown[] = []
+  try {
+    await withFetchStub(async (input, init) => {
+      const path = String(input)
+      if (path.startsWith('/api/conversations?')) {
+        const params = new URL(path, 'http://localhost').searchParams
+        assert.deepEqual(JSON.parse(params.get('conversationIds')!), [11, 12])
+        return jsonOk({ conversations: [first, newer], watermark })
+      }
+      assert.equal(path, '/api/conversations/11')
+      writes.push(JSON.parse(String(init?.body)))
+      return jsonOk({ ...first, tags: [], stateChangeSeq: 4 })
+    }, () => action.onAction())
+    assert.deepEqual(writes, [{ tags: [], expectedStateSeq: 3 }])
+    assert.deepEqual(store.getConversations(), [])
+  } finally { store.dispose() }
 })
 
 test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focus steal, double-click guard, and deleted/changed warnings', async () => {

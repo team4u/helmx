@@ -155,6 +155,7 @@ export class HelmxExternalStore {
   private conversationQueryEvidenceVersion = 0
 
   getConversationQueryEvidenceVersion = (): number => this.conversationQueryEvidenceVersion
+  hasSparseConversationSnapshot = (): boolean => this.conversationSnapshot !== undefined && this.conversationSnapshot.completeIds === undefined
 
   observeConversationSnapshot(
     { bootId, seq, conversationCoverage }: SseCursor & Pick<HelmxSnapshot, 'conversationCoverage'>,
@@ -501,8 +502,7 @@ export class HelmxExternalStore {
   updateLive = (update: (state: LiveState) => LiveState): void => {
     const prev = this.getStateInternal()
     const next = update(prev.live)
-    const sparse = this.conversationSnapshot !== undefined && this.conversationSnapshot.completeIds === undefined
-    const nextLive = sparse && next.conversations !== prev.live.conversations
+    const nextLive = this.hasSparseConversationSnapshot() && next.conversations !== prev.live.conversations
       ? retainConversationWorkingSet(next, this.collectConversationSnapshotTargets()) : next
     const derived = deriveNextLivePatch(prev, nextLive)
     if (!derived) return

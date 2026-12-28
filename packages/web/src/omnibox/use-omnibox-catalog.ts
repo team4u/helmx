@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { recentAssistantId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay, type StatusLightTone } from '@helmx/ui'
@@ -10,7 +10,7 @@ import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js
 import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi, coreRpc } from '../lib/api.js'
+import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { openConversationLink } from '../lib/workbench-navigation.js'
@@ -25,7 +25,7 @@ import {
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
+import { archiveUndoContext, executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -394,25 +394,9 @@ export function useOmniboxCatalog({
     const conv = item.conv && (externalStore?.requestActions.conversationSummaries.getConversationSummaryState(item.conv.id)?.summary ?? item.conv)
     if (!conv || !isConversationArchivable(conv)) return
     const nextArchived = !isConversationArchived(conv)
-    const getLive = externalStore?.getConversationSummary
-    let checked: ConversationSummary | undefined
     try {
       await executeSingleArchiveWithUndo({
-        conversation: conv, targetArchived: nextArchived, undoHistory: externalStore?.archiveUndoHistory, t,
-        getConversation: id => getLive?.(id) ?? checked,
-        pushNotice: notice => {
-          const action = notice.action
-          if (!action) { showFeedback(notice); return }
-          const onAction = async () => {
-            // Undo can outlive the palette and its scoped subscriptions.
-            if (!getLive?.(conv.id)) {
-              try { checked = await coreRpc.call('conversations.get', { conversationId: conv.id, view: 'summary' }) }
-              catch (error) { if (!(error instanceof CoreRpcError) || error.status !== 404) throw error }
-            }
-            await action.onAction()
-          }
-          showFeedback({ ...notice, action: { ...action, onAction } })
-        },
+        conversation: conv, targetArchived: nextArchived, ...archiveUndoContext(externalStore, true), pushNotice: showFeedback, t,
       })
     } catch (err: unknown) {
       showFeedback({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: errorText(err) }) })

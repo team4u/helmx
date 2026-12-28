@@ -11,7 +11,7 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { hasConversationRowActions } from '../overview/conversation-item-model.js'
-import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
+import { archiveUndoContext, executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { DeleteImpactSummary } from '../shell/DeleteImpactSummary.js'
 import { isConversationArchivable, isConversationDeletable, isConversationPinnable, isConversationRenamable } from '../shell/sidebar-model.js'
 import { ConversationMenuGroups } from './ConversationMenuGroups.js'
@@ -101,7 +101,7 @@ export function ConversationRowActionsMenu({
     if (archiving || hostArchiveAction === null || !inScope()) return
     setArchiving(true)
     try {
-      await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', ...archiveUndoContext(externalStore), pushNotice, t })
       closeMenus()
     } catch (err) { notifyErr(t(hostArchiveAction === 'archive' ? 'conv.row.archiveFailed' : 'conv.row.restoreFailed'), err) }
     finally { setArchiving(false) }

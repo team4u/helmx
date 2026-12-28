@@ -9,7 +9,7 @@ import {
   useConversationLive, useConversationSummary, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useStoreActions,
 } from '../../lib/store-context.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
-import { executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
+import { archiveUndoContext, executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
 import { isConversationArchived } from '../archive-model.js'
 import { isConversationTailTrimmed } from '../entry-window-model.js'
 import type { TimelineView } from '../use-timeline-view.js'
@@ -73,7 +73,7 @@ export function useConversationPaneActions(conversationId: number, conversation:
     const targetArchived = !isConversationArchived(conversation)
     await withPending(targetArchived ? 'archive' : 'restore-archive', async () => {
       try {
-        await executeSingleArchiveWithUndo({ conversation, targetArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
+        await executeSingleArchiveWithUndo({ conversation, targetArchived, ...archiveUndoContext(externalStore), pushNotice, t })
       } catch (err) {
         pushNotice({ type: 'notification', level: 'error', title: t(targetArchived ? 'conv.row.archiveFailed' : 'conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conversationId, error: err instanceof Error ? err.message : String(err) }) })
       }
