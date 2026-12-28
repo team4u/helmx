@@ -57,13 +57,13 @@ test('sidebar promotes pinned and active trees before splitting quiet roots by f
   const ws = buildSidebarGroupedWorkingSet(input)
   assert.deepEqual(ws.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
     ['pinned', [2, 1]], ['bucket:needs_attention', [3]], ['bucket:unread_done', [4]],
-    ['bucket:running', [5]], ['bucket:following', [6, 8]], ['bucket:quiet', [11, 10, 9]], ['bucket:resolved', [7]],
+    ['bucket:running', [5]], ['bucket:following', [6, 8]], ['bucket:quiet', [11, 10, 9, 7]],
   ])
-  assert.deepEqual(ws.groups.slice(-3).map(g => g.label), ['shell.sidebar.following', 'shell.sidebar.recent', 'shell.sidebar.resolved'])
+  assert.deepEqual(ws.groups.slice(-2).map(g => g.label), ['shell.sidebar.following', 'shell.sidebar.recent'])
   assert.equal(ws.totalRootCount, 11)
   assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['open', 'resolved', 'open', 'resolved', 'open'])
   const search = buildSidebarGroupedWorkingSet({ ...input, query: '会话' })
-  assert.deepEqual(search.groups.at(-2)?.cards.map(c => c.targetConversationId), [11, 10, 9, 90])
+  assert.deepEqual(search.groups.at(-1)?.cards.map(c => c.targetConversationId), [11, 10, 9, 90, 7])
 })
 
 test('open blockers outrank unread completions in overview filters, counts and the sidebar', () => {
@@ -83,9 +83,13 @@ test('open blockers outrank unread completions in overview filters, counts and t
   assert.deepEqual(pending.map(c => c.root.id), [4, 3, 2, 1])
   assert.ok(pending.every(c => !c.hasWaiting && !c.hasError && c.targetConversationId === c.root.id))
   assert.equal(overviewBucketCounts(cards, { query: '#1' }).needs_attention, 1)
-  for (const groups of [groupOverviewCards(cards, 'status', enT, { tracking }), buildSidebarGroupedWorkingSet({ cards, tracking, t: enT }).groups]) {
+  const overview = groupOverviewCards(cards, 'status', enT, { tracking })
+  const sidebar = buildSidebarGroupedWorkingSet({ cards, tracking, t: enT }).groups
+  assert.equal(overview.at(-1)?.key, 'bucket:resolved')
+  assert.equal(sidebar.at(-1)?.key, 'bucket:quiet')
+  for (const groups of [overview, sidebar]) {
     assert.deepEqual(groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
-      ['bucket:needs_attention', [4, 3, 2, 1]], ['bucket:unread_done', [9]], ['bucket:running', [7, 6]], ['bucket:following', [5]], ['bucket:resolved', [8]],
+      ['bucket:needs_attention', [4, 3, 2, 1]], ['bucket:unread_done', [9]], ['bucket:running', [7, 6]], ['bucket:following', [5]], [groups === overview ? 'bucket:resolved' : 'bucket:quiet', [8]],
     ])
   }
   assert.equal(overviewBucketCounts(base).needs_attention, 0)
@@ -107,10 +111,9 @@ test('quiet caps retain opened roots and nested children, while search and all a
   const list = (query = '') => buildSidebarGroupedWorkingSet({ cards, tracking, query, retainedIds: new Set([1, 101, 36]), t: zhT })
   const { groups, totalRootCount } = list('  ')
   assert.equal(totalRootCount, 84)
-  assert.deepEqual(groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 9, 6])
-  assert.deepEqual(groups.at(-2)?.cards.map(c => c.root.id), [36, 35, 34, 33, 32, 31, 30, 29, 25])
-  assert.deepEqual(groups.at(-1)?.cards.map(c => c.root.id), [12, 11, 10, 9, 8, 1])
-  assert.deepEqual(list('会话').groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 14, 12])
+  assert.deepEqual(groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 10])
+  assert.deepEqual(groups.at(-1)?.cards.map(c => c.root.id), [36, 35, 34, 33, 32, 31, 30, 29, 25, 1])
+  assert.deepEqual(list('会话').groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 26])
   const overview = groupOverviewCards(cards, 'status', zhT, { tracking })
   assert.deepEqual(overview.slice(-3).map(g => [g.label, g.cards.length]), [['跟进中', 12], ['空闲', 24], ['已解决', 12]])
   assert.deepEqual(list('#26').groups.flatMap(g => g.cards.map(c => c.root.id)), [26])
@@ -180,10 +183,10 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
   const allCards = buildOverviewCards({ conversations, background: new Map(), profiles: PROFILES, plugins: [], t: zhT })
   const ws = buildSidebarGroupedWorkingSet({ cards: allCards, t: zhT })
   const baseLoc = { allCards, groups: ws.groups, expandedCardIds: new Set<number>(), searchActive: false, conversations }
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, activeConversationIds: new Set([11]), focusedConversationId: 11, collapsedKeys: new Set(['bucket:quiet']) }),
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, collapsedKeys: new Set(['bucket:quiet']) }),
     { kind: 'locate', targetId: 11, rootId: 10, groupKey: 'bucket:quiet', needsClearSearch: false, needsUncollapseGroup: true, needsExpandTree: true })
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, activeConversationIds: new Set([20]), focusedConversationId: 20, collapsedKeys: new Set() }), { kind: 'archived', conversationId: 20 })
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, activeConversationIds: new Set([30]), focusedConversationId: 30, collapsedKeys: new Set() }), { kind: 'automated', conversationId: 30 })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 20, collapsedKeys: new Set() }), { kind: 'archived', conversationId: 20 })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 30, collapsedKeys: new Set() }), { kind: 'automated', conversationId: 30 })
 
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 2, 4, new Set([1, 2, 4, 5])), [2, 4])
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 4, 1, new Set([1, 2, 3, 4, 5])), [1, 2, 3, 4])

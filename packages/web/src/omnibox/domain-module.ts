@@ -70,6 +70,7 @@ export interface OmniboxDomainBuildContext {
   openTargetRaw: (target: string) => void
   openShortcuts: () => void
   openActivity?: () => void
+  locateConversation?: (id: number) => void
   toggleSidebarCollapsed?: () => void
   toggleTheme: () => void
   setLocalePreference?: (pref: LocalePreference) => void

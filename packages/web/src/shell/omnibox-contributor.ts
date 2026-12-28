@@ -24,6 +24,16 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
     }),
   ]
 
+  const { activeTarget, locateConversation } = ctx
+  if (activeTarget.kind === 'conversation' && locateConversation) {
+    const title = t('shell.sidebar.locateCurrent')
+    list.push(omniboxCommandItem({
+      id: 'builtin:locate-current-conversation', group: 'context', title, icon: 'arrow-down-to-line',
+      search: { primary: [title, 'Locate current conversation', '定位当前会话'], aliases: ['find in sidebar', '侧栏', '定位'] },
+      intent: { type: 'run', skipCloseAutoFocus: true, run: () => locateConversation(activeTarget.conversationId) },
+    }))
+  }
+
   if (rightOpen) {
     if (toggleRightLocked) {
       const locked = rightLocked === true

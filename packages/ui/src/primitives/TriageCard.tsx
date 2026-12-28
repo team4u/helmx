@@ -21,6 +21,7 @@ export interface TriageCardProps extends Omit<React.ComponentPropsWithoutRef<'ar
   batchCheckbox?: React.ReactNode
   leading?: React.ReactNode
   title: React.ReactNode
+  titleTrailing?: React.ReactNode
   attention?: React.ReactNode
   attentionId?: string
   attentionProps?: Omit<React.ComponentPropsWithoutRef<'p'>, 'className' | 'children'> & DataAttributes
@@ -40,6 +41,7 @@ export interface TriageProjectPillProps {
   icon?: string | React.ReactNode
   onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void
   mono?: boolean
+  tabIndex?: number
   className?: string
   labelClassName?: string
 }
@@ -68,7 +70,7 @@ export const TriageCard = React.forwardRef<HTMLElement, TriageCardProps>(functio
     tone = 'default', quiet = false, selected = false, disabled = false, batchCheckbox, leading,
     attention, attentionId, attentionProps, attentionClassName, subtitle, subtitleClassName,
     context, contextClassName, children, className, onActivate, onClick,
-    title,
+    title, titleTrailing,
     ...rowProps
   },
   ref,
@@ -99,6 +101,7 @@ export const TriageCard = React.forwardRef<HTMLElement, TriageCardProps>(functio
         {...header}
         prefix="helmx-triage-card"
         beforeTrigger={batchCheckbox}
+        afterTrigger={titleTrailing}
         titleLeading={leading}
         title={title}
         triggerProps={{
@@ -135,6 +138,7 @@ export function TriageProjectPill({
   icon,
   onClick,
   mono = true,
+  tabIndex,
   className,
   labelClassName,
 }: TriageProjectPillProps): React.ReactNode {
@@ -150,6 +154,7 @@ export function TriageProjectPill({
         type="button"
         className={joinClass('helmx-triage-project', 'helmx-triage-project-interactive', className)}
         title={title}
+        tabIndex={tabIndex}
         aria-label={ariaLabel}
         onClick={(e) => { e.stopPropagation(); onClick(e) }}
       >

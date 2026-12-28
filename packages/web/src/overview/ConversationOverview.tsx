@@ -251,7 +251,11 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     (req: ConversationOpenRequest) => openTarget({ kind: 'conversation', conversationId: req.conversationId }, { ...(isSplit ? { split: true } : {}), ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}) }),
     [openTarget, isSplit],
   )
-  const handleSelectProject = useCallback((pk: string) => applyFilterParam({ project: projectFilter === pk ? undefined : pk }), [applyFilterParam, projectFilter])
+  const handleSelectProject = useCallback((key: string) => {
+    focusToolbarEntry('filters')
+    applyFilterParam({ scope: key })
+  }, [applyFilterParam, focusToolbarEntry])
+  const showProjectLabels = !fixedScope && !independent && !scope?.group && !groupingDirectory
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
@@ -498,8 +502,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       ) : (
         <ConversationList sections={sections} toggleGroup={toggleGroupCollapsed} anchorKey={JSON.stringify([overviewParams, searchDraft])}
           viewed={viewedConversationIds} isSplit={isSplit} onOpen={openConversation} onTarget={openTargetRequest} onSplit={openRightConversation}
-          scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectLabelByKey, onSelectProject: handleSelectProject,
-            showAutomated: () => applyFilterParam({ source: 'automated' }), hideProject: groupBy === 'project' || !!projectFilter,
+          scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? directories : [], onSelectProject: handleSelectProject,
+            showAutomated: () => applyFilterParam({ source: 'automated' }),
             searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv }} />
       )}
       {isArchivedView && archivePage.hasMore && dataReady && (

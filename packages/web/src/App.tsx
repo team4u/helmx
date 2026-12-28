@@ -68,6 +68,7 @@ import { MobileWorkspaceTabControls } from './shell/MobileWorkspaceTabControls.j
 import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
 import { focusVisibleElementInContainer, hasDialogOpen } from './shell/shortcuts-model.js'
 import { Sidebar } from './shell/Sidebar.js'
+import type { SidebarLocateRequest } from './shell/SidebarConversationList.js'
 import { DEFAULT_SPLIT_RATIO, hasStoredSplitRatio, loadSplitRatio, saveSplitRatio } from './shell/split-ratio-model.js'
 import { ToastOverlay } from './shell/ToastOverlay.js'
 import { useMobileNavAttention } from './shell/use-attention-indicator.js'
@@ -252,7 +253,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const hasRememberedRight = useHasRememberedRightConversations()
   const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
-  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage, openTarget } = useStoreActions()
+  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage, openTarget, setSidebarCollapsed, setFocusMode } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
 
@@ -381,6 +382,16 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     skipDrawerFocusRestoreRef.current = true
     closeMobileSidebar()
   }, [closeMobileSidebar])
+  const [locateRequest, setLocateRequest] = useState<SidebarLocateRequest>()
+  const locateConversation = useCallback((conversationId: number) => {
+    if (showOverlayRightStage) collapseRightStage()
+    if (isDrawerViewport) {
+      setFocusMode(false)
+      openConversationsDrawer(null)
+    } else setSidebarCollapsed(false)
+    const request: SidebarLocateRequest = { conversationId, onHandled: () => setLocateRequest(current => current === request ? undefined : current) }
+    setLocateRequest(request)
+  }, [showOverlayRightStage, collapseRightStage, setSidebarCollapsed, setFocusMode, isDrawerViewport, openConversationsDrawer])
   const toggleMobileSidebar = sidebarOpen ? closeMobileSidebar : openMobileSidebar
   const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
     setMobileSurface(current => open ? 'tabs' : current === 'tabs' ? null : current)
@@ -519,7 +530,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           rememberFocus(target)
         }}
         onClick={(e) => {
-          if (e.target instanceof Element && !e.target.closest('.sidebar-plugin-slot') && e.target.closest('.nav-item')) closeMobileSidebarFromNavigation()
+          if (e.target instanceof Element && !e.target.closest('.sidebar-plugin-slot') && e.target.closest('.helmx-sidebar .nav-item')) closeMobileSidebarFromNavigation()
         }}
       >
         {isDrawerViewport && !focusMode && (
@@ -531,6 +542,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         <Sidebar
           id={MOBILE_SIDEBAR_ID}
           drawerMode={isDrawerViewport}
+          locateRequest={!activeModal && !focusMode && (!isDrawerViewport || isMobileDrawerOpen) ? locateRequest : undefined}
           drawerOpen={sidebarOpen}
           drawerSpace={mobileSurface === 'conversations' ? 'conversations' : undefined}
           onReleaseDrawerSpace={() => setMobileSurface(current => current === 'conversations' ? 'drawer' : current)}
@@ -611,7 +623,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         {activeModal?.kind === 'command-palette' && (
           isDrawerViewport && activeModal.initialScope === 'activity' ? <TaskView onClose={closeModal} /> : (
             <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>
-              <OmniboxModal onClose={closeModal} splitMode={activeModal.splitMode === true} {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} />
+              <OmniboxModal onClose={closeModal} locateConversation={locateConversation} splitMode={activeModal.splitMode === true} {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} />
             </Suspense>
           )
         )}

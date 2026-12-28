@@ -57,6 +57,7 @@ export function useOmniboxContext() {
 }
 
 export interface UseOmniboxCatalogOptions {
+  locateConversation?: (id: number) => void
   onClose: () => void
   inputEl: HTMLInputElement | null
   searchDebounceMs: number
@@ -70,7 +71,7 @@ export interface ExecuteOmniboxItemOptions { forceSplit?: boolean; secondary?: b
 export type OmniboxCatalog = ReturnType<typeof useOmniboxCatalog>
 
 export function useOmniboxCatalog({
-  inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false,
+  inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false, locateConversation,
 }: UseOmniboxCatalogOptions) {
   const { activeTarget, activePanel, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
   const conversations = useConversations()
@@ -208,7 +209,7 @@ export function useOmniboxCatalog({
     locale, t, setWorkbenchOpen: actions.setWorkbenchOpen, closeRightStage: actions.closeRightStage,
     expandRightStage: actions.expandRightStage, toggleRightLocked: actions.toggleRightLocked,
     moveWorkspaceTabToRightStage: actions.moveWorkspaceTabToRightStage, reopenLastClosedWorkspaceTab: actions.reopenLastClosedWorkspaceTab,
-    onInvokePluginCommand: invokePluginCommand, openTargetRaw, openShortcuts: openShortcutsModal, openActivity: openActivityModal,
+    onInvokePluginCommand: invokePluginCommand, openTargetRaw, openShortcuts: openShortcutsModal, openActivity: openActivityModal, locateConversation,
     toggleSidebarCollapsed: actions.toggleSidebarCollapsed, toggleTheme: actions.toggleTheme,
     setLocalePreference: actions.setLocalePreference, setLocale: actions.setLocale, setQuietNotify: actions.setQuietNotify,
   }), [
@@ -217,7 +218,7 @@ export function useOmniboxCatalog({
     background, profiles, templates, providers, credentials, models, displayModel, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
-    openShortcutsModal, openActivityModal,
+    openShortcutsModal, openActivityModal, locateConversation,
   ])
 
   const { activityItems, dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox } = useActivityItems(globalActivity, showFeedback)

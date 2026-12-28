@@ -215,7 +215,6 @@ test('status headings suppress matching tracking badges without hiding metadata 
     assert.match(card(1).textContent!, /Following/)
     const metadata = mustQuery(card(2), '.overview-card-context')
     assert.match(metadata.textContent!, /Resolved.*1 sub-conversation/)
-    assert.ok(metadata.querySelector('.overview-card-project'))
     const toggle = buttonByText(metadata, '1 sub-conversation')
     act(() => toggle.focus())
     await actClick(toggle)

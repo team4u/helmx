@@ -22,6 +22,7 @@ const { ConversationOverview } = await import('../src/overview/ConversationOverv
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { OVERVIEW_CARD_META_SLOT } = await import('@helmx/protocol/browser')
+import type { SidebarProps } from '../src/shell/Sidebar.js'
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 
 afterEach(disposeOverviewTestEnv)
@@ -759,14 +760,38 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
     assert.ok(container.querySelector('.overview-empty') !== null && container.querySelector('.overview-automation-partition') === null && container.querySelector('.overview-automated-banner') !== null)
 
     await runAct(() => partStore.actions.openTarget({ kind: 'overview' }))
-    const projectTag = cardById(container, 2)!.querySelector<HTMLButtonElement>('.overview-card-project')!
-    assert.ok(projectTag.textContent?.includes('beta'))
-    await actClick(projectTag)
-    assert.deepEqual(partStore.getNavSlice().primaryTarget, { kind: 'overview', params: { project: '/workspace/beta' } })
-    assert.equal(cardsCount(container), 1)
+    assert.ok(!cardById(container, 2)?.querySelector('.overview-card-project'))
 
     await applyHash(partStore, '#/overview?sp.source=all&sp.group=project')
     assert.deepEqual(sectionGroupKeys(container), ['project:/workspace/alpha', 'project:/workspace/beta', 'partition:automated'])
+  })
+})
+
+test('总览卡片显示真实项目归属，标题标签筛选同项目的不同工作目录', async () => {
+  const fixture = groupDirectoryFixture()
+  const scope = 'groups:demo:teams/roster/a'
+  const store = overviewStore({ ...fixture, primaryTarget: { kind: 'overview' }, conversations: [
+    conv({ id: 1, title: 'Build', cwd: '/repo/helm' }),
+    conv({ id: 4, title: 'Review', cwd: '/repo/.worktrees/other' }),
+    conv({ id: 3, title: 'Standalone', cwd: '/repo/helm' }),
+    conv({ id: 11, title: 'Child hit', parentConversationId: 1, cwd: '/another/path' }),
+  ] })
+  await withOverview(store, async ({ container }) => {
+    const tag = (id: number) => cardById(container, id)?.querySelector<HTMLButtonElement>('.overview-card-head .overview-card-project')
+    assert.equal(tag(1)?.textContent, 'Alpha')
+    assert.equal(tag(4)?.textContent, 'Alpha')
+    assert.ok(!tag(3))
+    await actClick(tag(1))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope } })
+    assert.ok(cardById(container, 1) && cardById(container, 4) && !cardById(container, 3))
+    assert.ok(!tag(1) && !tag(4))
+    await applyHash(store, '#/overview?sp.group=groups%3Ademo%3Ateams%2Froster')
+    assert.ok(sectionGroupKeys(container).includes(scope) && !tag(1))
+    await applyHash(store, '#/overview?sp.group=project&sp.project=%2Frepo%2Fhelm')
+    assert.equal(tag(1)?.textContent, 'Alpha')
+    assert.ok(cardById(container, 3) && !cardById(container, 4))
+    await applyHash(store, '#/overview?sp.q=Child%20hit')
+    assert.equal(tag(11)?.textContent, 'Alpha')
   })
 })
 
@@ -828,7 +853,11 @@ test('总览搜索框 Enter 打开唯一命中，保留修饰键和输入法组�
 
 test('侧栏只发布命中行，按会话定位，定位同树中未命中的会话时恢复浏览', async () => {
   const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'conversation', conversationId: 3 } })
-  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container, rerender }) => {
+    const locate = async (conversationId: number) => {
+      await rerender(e(HostStoreProviders, { value: store }, e<SidebarProps>(Sidebar, { locateRequest: { conversationId, onHandled() {} } })))
+      await rerender(e(HostStoreProviders, { value: store }, e(Sidebar)))
+    }
     await actClick(container.querySelector('.sidebar-filter-toggle'))
     const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
     await actType(input, '上线')
@@ -839,7 +868,7 @@ test('侧栏只发布命中行，按会话定位，定位同树中未命中的�
     assert.equal(row(3).querySelector('.sidebar-overview-meta')?.textContent, '版本排期 / 整理需求')
     await actClick(container.querySelector('.sidebar-overview-section-toggle'))
     assert.deepEqual(store.getSidebarWorkingSet(), [])
-    await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+    await locate(3)
     assert.ok(document.activeElement === row(3).querySelector('.nav-open') && input.value === '上线')
     await actKey(document.activeElement, 'ArrowUp')
     assert.ok(document.activeElement === row(4).querySelector('.nav-open'))
@@ -848,7 +877,7 @@ test('侧栏只发布命中行，按会话定位，定位同树中未命中的�
     await actClick(row(3).querySelector('.conversation-ancestor-path'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
     await runAct(() => store.actions.openTarget('conversation:5'))
-    await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+    await locate(5)
     assert.ok(document.activeElement === row(5).querySelector('.nav-open'))
     assert.ok(!container.querySelector('.conversation-ancestor-path'))
   })

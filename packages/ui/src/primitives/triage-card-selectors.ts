@@ -12,6 +12,7 @@ export const TRIAGE_CARD_TRIGGER_SELECTOR = '.helmx-triage-card-open'
 
 /** Trailing header action controls inside `TriageCard` reached via `ArrowRight` / `ArrowLeft`. */
 export const TRIAGE_CARD_ACTION_SELECTOR = [
+  '.helmx-triage-card-head > button.helmx-triage-project-interactive',
   '.helmx-triage-card-actions button',
   '.helmx-triage-card-actions a[href]',
 ].join(', ')

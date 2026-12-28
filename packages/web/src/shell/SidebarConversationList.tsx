@@ -38,7 +38,6 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { activeTargetForPanel } from '../lib/panel-focus.js'
 import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   buildConversationDescendantModel,
@@ -107,7 +106,13 @@ import {
 } from './sidebar-model.js'
 import { useExpandedCards, useCollapsibleGroups } from './use-collapsible-groups.js'
 
+export interface SidebarLocateRequest {
+  conversationId: number
+  onHandled: () => void
+}
+
 export interface SidebarConversationListProps {
+  locateRequest?: SidebarLocateRequest
   store: SidebarStoreView
   background: ConversationBackgroundIndex
   viewedConversationIds: ReadonlySet<number>
@@ -120,7 +125,7 @@ function ProjectTag({ project, onSelect }: { project: RowProject; onSelect: (key
   const { t } = useWebLocale()
   const label = t('shell.sidebar.filterProjectRow', { name: project.label })
   return <Button size="xs" variant="ghost" className="sidebar-project-tag" tabIndex={-1} title={label} aria-label={label}
-    onClick={() => onSelect(project.key)}><span className="truncate">{project.label}</span></Button>
+    onClick={e => { e.stopPropagation(); onSelect(project.key) }}><span className="truncate">{project.label}</span></Button>
 }
 
 interface SidebarRowContext {
@@ -684,7 +689,7 @@ interface ConversationRow {
   descendant?: OverviewDescendant
 }
 
-export function SidebarConversationList({ store, background, viewedConversationIds, onNavigate }: SidebarConversationListProps): ReactNode {
+export function SidebarConversationList({ store, background, viewedConversationIds, onNavigate, locateRequest }: SidebarConversationListProps): ReactNode {
   const { t } = useWebLocale()
   const { sseConnected } = useAuthConnection()
   const { assetsLoaded } = useProfilesSlice()
@@ -727,6 +732,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const heldUnreadTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
   const [locatedConversationId, setLocatedConversationId] = useState<number | null>(null)
   const [pendingLocate, setPendingLocate] = useState<number | null>(null)
+  const handledLocate = useRef<SidebarLocateRequest | undefined>(undefined)
   const pendingRestoreFocusConvIdRef = useRef<number | null>(null)
 
   useEffect(() => () => {
@@ -773,9 +779,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
     target.current?.focus({ preventScroll: true })
   }
   const primary = store.primaryTarget
-  const activeConversationIds = useMemo(() => activeConversationIdsOf(store), [primary, store.rightTarget])
-  const focusedTarget = activeTargetForPanel(primary, store.rightTarget, store.focusedPanel, store.rightOpen)
-  const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
+  const requestedId = locateRequest?.conversationId ?? pendingLocate ?? locatedConversationId
+  const activeConversationIds = useMemo(() => {
+    const ids = activeConversationIdsOf(store)
+    if (requestedId !== null) ids.add(requestedId)
+    return ids
+  }, [primary, store.rightTarget, requestedId])
 
   const baseCards = useMemo(
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, attention, failures, asks }),
@@ -949,14 +958,22 @@ export function SidebarConversationList({ store, background, viewedConversationI
     lastPrimary.current = primaryId
   }, [primaryId, entries, listWindow.apiRef])
 
-  const handleLocateActive = () => {
+  useEffect(() => {
+    if (!locateRequest || handledLocate.current === locateRequest) return
+    const { conversationId, onHandled } = locateRequest
+    if (activeScope && baseCards.some(card => card.memberIds.includes(conversationId)) && !allCards.some(card => card.memberIds.includes(conversationId))) {
+      setSelectedScope('')
+      return
+    }
     const res = resolveLocateConversationTarget({
-      activeConversationIds, focusedConversationId, allCards, groups: cardGroups,
+      conversationId, allCards, groups: cardGroups,
       collapsedKeys: activeCollapsedKeys, expandedCardIds, searchActive: workingSet.searchActive, conversations: store.conversations,
     })
-    if (res.kind === 'none') return
-    if (res.kind === 'archived' || res.kind === 'automated') {
-      store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
+    handledLocate.current = locateRequest
+    onHandled()
+    if (res.kind !== 'locate') {
+      focusToggle()
+      if (res.kind !== 'none') store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
       return
     }
     // A hit in the same tree need not be the conversation we are trying to locate.
@@ -965,7 +982,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     else if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
     if (!matched && res.needsExpandTree) toggleCardExpanded(res.rootId, true)
     setPendingLocate(res.targetId)
-  }
+  }, [locateRequest, activeScope, baseCards, allCards, setSelectedScope, cardGroups, activeCollapsedKeys, expandedCardIds,
+    workingSet.searchActive, store, t, query, clearFilters, setFilterOpen, toggleGroupCollapsed, toggleCardExpanded, focusToggle])
 
   const splitLabel = t('common.openInWorkbench')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
@@ -1091,10 +1109,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
                 onClick={toggleFilters}
               />
             </Tooltip>
-            {focusedConversationId !== null && (!activeScope || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
-              <IconButton className="sidebar-header-icon-btn" data-sidebar-action="locate" size="sm" icon="arrow-down-to-line"
-                label={t('shell.sidebar.locateCurrent')} onClick={handleLocateActive} />
-            )}
           </>
         }
       />

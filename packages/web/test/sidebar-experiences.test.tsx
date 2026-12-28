@@ -21,6 +21,7 @@ import { deferred, makeTestStore } from './helpers/fixtures.js'
 import { cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
 import { withMobileApp } from './helpers/mobile-app.js'
 import { sendEvent } from './helpers/shell-api.js'
+import type { SidebarLocateRequest } from '../src/shell/SidebarConversationList.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 ensureHappyDom()
@@ -35,14 +36,23 @@ const DEFAULT_PROFILES: Profile[] = zhShellProfiles()
 const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
   shellConversation({ model: 'openai/gpt-5', ...partial })
 
-function ConnectedList({ onNavigate }: { onNavigate?: () => void }): React.ReactElement {
+function ConnectedList({ onNavigate, locateRequest }: { onNavigate?: () => void; locateRequest?: SidebarLocateRequest }): React.ReactElement {
   const store = useHelmxStore()
   const { background, viewedConversationIds } = useGlobalAttention()
-  return <SidebarConversationList store={store} background={background} viewedConversationIds={viewedConversationIds} onNavigate={onNavigate} />
+  return <SidebarConversationList store={store} background={background} viewedConversationIds={viewedConversationIds} onNavigate={onNavigate} locateRequest={locateRequest} />
 }
 
-const { render, dispose } = createShellRoot()
-const renderList = (store: HelmxExternalStore, onNavigate?: () => void) => render(store, <ConnectedList onNavigate={onNavigate} />, true)
+const { mount, dispose } = createShellRoot()
+let requestLocate: (id: number) => Promise<void>
+const renderList = async (store: HelmxExternalStore, onNavigate?: () => void) => {
+  const root = await mount(<ConnectedList onNavigate={onNavigate} />, store, true)
+  const { rerender } = root
+  requestLocate = async conversationId => {
+    await rerender(<ConnectedList onNavigate={onNavigate} locateRequest={{ conversationId, onHandled: () => {} }} />)
+    await rerender(<ConnectedList onNavigate={onNavigate} />)
+  }
+  return root.host
+}
 
 afterEach(() => {
   dispose()
@@ -316,7 +326,7 @@ test('侧栏保留并定位最近八条之外的当前会话', async () => {
   })
   const container = await renderList(store)
   assert.ok(rootIds(container).includes(1))
-  await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+  await requestLocate(1)
   assert.equal(document.activeElement?.closest('[data-conversation-id]')?.getAttribute('data-conversation-id'), '1')
 })
 
@@ -458,13 +468,13 @@ test('locate active conversation uncollapses group, expands tree, clears search,
 
   let scrolled = false
   HTMLElement.prototype.scrollIntoView = function () { scrolled = true }
-  await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+  await requestLocate(11)
   await flushMicrotasks()
   const childRow = container.querySelector<HTMLElement>('[data-conversation-id="11"]')!
   assert.ok(quietToggle.getAttribute('aria-expanded') === 'true' && childRow?.dataset.located === 'true' && scrolled && document.activeElement === childRow.querySelector('.nav-open'))
 
   await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 20 }) })
-  await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+  await requestLocate(20)
   assert.ok(store.getNotices().some((n) => n.title.includes('已归档')))
 })
 
@@ -692,7 +702,7 @@ test('万条会话默认显示最近八条和当前会话，搜索时恢复全�
     await actType(input, '会话')
     assert.equal(store.getSidebarWorkingSet().length, count)
     assert.ok(mountedIds().includes(count) && !mountedIds().includes(1) && mountedIds().length < 80)
-    await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+    await requestLocate(1)
     await flushMicrotasks()
     const activeId = () => document.activeElement?.closest<HTMLElement>('[data-conversation-id]')?.dataset.conversationId
     assert.equal(activeId(), '1')

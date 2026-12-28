@@ -308,7 +308,7 @@ test('侧栏键盘焦点、筛选与分屏导航', async () => {
   assert.ok(document.activeElement === railBtns[1])
 
   assert.ok([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-desc-toggle')].every((b) => b.tabIndex === -1))
-  assert.equal(document.body.querySelector<HTMLButtonElement>('[data-sidebar-action="locate"]')?.tabIndex, 0)
+  assert.deepEqual([...document.body.querySelectorAll('.sidebar-working-set-header button')].map(b => b.getAttribute('aria-label')), ['Filter conversations'])
 
   await actClick(document.body.querySelector('.sidebar-filter-toggle'))
   const fInput = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!

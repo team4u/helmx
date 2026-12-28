@@ -26,14 +26,14 @@ import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchToggleLabel,
   buildConversationDescendantModel, buildConversationTreeItemModel, clearErrorBatchNotice, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
-  markReadBatchNotice, overviewProjectKey, overviewProjectLabel, overviewRowId,
+  markReadBatchNotice, overviewRowId,
   resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget, unreadResultTarget, unreadResultTargets,
   type ConversationListSection, type ConversationOpenRequest, type OverviewCard, type OverviewDescendant,
 } from './overview-model.js'
 
 import { useConversationScopeCheck } from './use-conversation-grouping.js'
-import type { ConversationDirectory } from './conversation-groups.js'
+import { conversationScopeKey, projectOf, type ConversationDirectory } from './conversation-groups.js'
 import type { PendingRequests } from './tree-attention.js'
 
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
@@ -179,8 +179,18 @@ function OverviewErrorActions({ errors, conversationId, ctx }: {
   </div>
 }
 
-function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
-  hit: OverviewDescendant; asks: readonly AskSpec[]; tabIndex: number; ctx: CardContext
+type OverviewProject = { key: string; label: string }
+
+function OverviewProjectTag({ project, ctx }: { project: OverviewProject; ctx: CardContext }) {
+  const { t } = useWebLocale()
+  const label = t('shell.sidebar.filterProjectRow', { name: project.label })
+  return <TriageProjectPill className="overview-card-project" icon="folder" mono={false} tabIndex={-1}
+    label={project.label} title={ctx.batchMode ? project.label : label} aria-label={label}
+    onClick={!ctx.batchMode && ctx.onSelectProject ? () => ctx.onSelectProject?.(project.key) : undefined} />
+}
+
+function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
+  hit: OverviewDescendant; asks: readonly AskSpec[]; tabIndex: number; ctx: CardContext; project?: OverviewProject
 }) {
   const { t } = useWebLocale()
   const { batchMode } = ctx
@@ -203,6 +213,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
       triggerProps={{ tabIndex, 'aria-describedby': pathId, title: batchMode ? t('shell.overview.batchChild') : t('shell.attention.openConversation', { id: conv.id }) }}
       leading={<span className="overview-card-id mono tabular-nums">#{conv.id}</span>}
       title={titleText}
+      titleTrailing={project && <OverviewProjectTag project={project} ctx={ctx} />}
       titleClassName="overview-card-title"
       headMetaClassName="overview-card-head-meta"
       statusSlotClassName="overview-card-status-slot"
@@ -225,8 +236,7 @@ interface CardProps {
   tabIndex: number
   workLabel?: string
   cardPendingAsks?: ReadonlyArray<AskSpec>
-  projectLabel?: string
-  hideProject?: boolean
+  project?: OverviewProject
   selected?: boolean
   expanded?: boolean
   ctx: CardContext
@@ -234,7 +244,7 @@ interface CardProps {
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, trackingGroup, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx, extra,
+  card, trackingGroup, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
 }: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
@@ -256,8 +266,6 @@ const OverviewCardView = memo(function OverviewCardView({
   const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !requests.length && !status.hasLight && t('shell.overview.waitingForYou')))
   const staticTiming = !extra?.restricted && waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
-  const projectKey = overviewProjectKey(card.root)
-  const showProjectTag = !hideProject && projectKey !== '' && Boolean(projectLabel)
 
   const leadingParts: ReactNode[] = []
   if (card.profileLabel) leadingParts.push(<span key="profile" className="overview-card-sub-profile">{card.profileLabel}</span>)
@@ -320,6 +328,7 @@ const OverviewCardView = memo(function OverviewCardView({
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect!} /> : undefined}
       triggerProps={{ tabIndex, title: ctx.embedded ? `${ctx.embedded.previewLabel} · ${titleText}` : buttonLabel, 'aria-haspopup': ctx.embedded ? 'dialog' : undefined, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
       title={titleText}
+      titleTrailing={project && <OverviewProjectTag project={project} ctx={ctx} />}
       headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
@@ -339,9 +348,6 @@ const OverviewCardView = memo(function OverviewCardView({
         ) : undefined
       }
       context={<>
-        {showProjectTag && <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder"
-          label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`}
-          onClick={ctx.onSelectProject ? () => ctx.onSelectProject?.(projectKey) : undefined} />}
         {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id}
           slotProps={{ rootConversation: card.root, memberIds: card.memberIds, trackingGroup }} className="overview-card-meta-slot" />}
         {collapseByDefault && descToggle}
@@ -386,10 +392,9 @@ const OverviewCardView = memo(function OverviewCardView({
 interface PageControls {
   batch: ReturnType<typeof useOverviewBatch>
   groupingDirectory?: ConversationDirectory
-  projectLabelByKey: ReadonlyMap<string, string>
+  projectDirectories: readonly ConversationDirectory[]
   onSelectProject: (key: string) => void
   showAutomated: () => void
-  hideProject: boolean
   searching: boolean
   workLabels?: ReadonlyMap<number, string>
   pendingAsksByConv: PendingRequests
@@ -446,9 +451,11 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     const asks = !pendingAsksByConv?.size ? EMPTY_PENDING_ASKS
       : (page?.searching ? [id] : card.memberIds).flatMap(member => pendingAsksByConv.get(member) ?? [])
         .filter(ask => ask.status === 'pending')
-    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} />
-    const pk = overviewProjectKey(card.root)
     const extra = embedded?.supplement(card)
+    const owner = page?.projectDirectories.length ? projectOf(page.projectDirectories, card.root.id) : undefined
+    const project = owner?.group && !extra?.restricted
+      ? { key: conversationScopeKey(owner.directory, owner.group.id), label: owner.group.label } : undefined
+    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} project={project} />
     return (
       <OverviewCardView extra={extra}
         key={card.root.id}
@@ -457,8 +464,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         tabIndex={card === tabStop ? 0 : -1}
         workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
         cardPendingAsks={asks}
-        projectLabel={!extra?.restricted && pk ? (page?.projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
-        hideProject={page?.hideProject}
+        project={project}
         selected={batch?.selectedIds.has(card.root.id)}
         expanded={expandedCardIds.has(card.root.id)}
         ctx={cardCtx}

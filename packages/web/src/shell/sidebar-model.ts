@@ -198,8 +198,7 @@ export function buildConversationHoverPreview(input: {
 }
 
 export function resolveLocateConversationTarget(input: {
-  activeConversationIds: ReadonlySet<number>
-  focusedConversationId: number | null
+  conversationId: number
   allCards: ReadonlyArray<OverviewCard>
   groups: ReadonlyArray<{ key: string; cards: ReadonlyArray<OverviewCard> }>
   collapsedKeys: ReadonlySet<string>
@@ -207,12 +206,7 @@ export function resolveLocateConversationTarget(input: {
   searchActive: boolean
   conversations: ReadonlyArray<ConversationSummary>
 }): LocateConversationResolution {
-  const candidateId =
-    input.focusedConversationId !== null && input.activeConversationIds.has(input.focusedConversationId)
-      ? input.focusedConversationId
-      : input.activeConversationIds.values().next().value
-  if (candidateId === undefined) return { kind: 'none' }
-
+  const candidateId = input.conversationId
   const byId = conversationIndex(input.conversations)
   const targetConv = byId.get(candidateId)
   if (targetConv) {

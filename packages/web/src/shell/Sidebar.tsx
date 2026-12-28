@@ -62,7 +62,7 @@ import {
   type SidebarStoreView,
   type SidebarViewItem,
 } from './sidebar-model.js'
-import { SidebarConversationList } from './SidebarConversationList.js'
+import { SidebarConversationList, type SidebarLocateRequest } from './SidebarConversationList.js'
 import { SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
 import { RailToolsMenu } from './RailToolsMenu.js'
 import { SidebarResizeHandle } from './SidebarResizeHandle.js'
@@ -395,6 +395,7 @@ function SettingsNavGroup({
 }
 
 export interface SidebarProps {
+  locateRequest?: SidebarLocateRequest
   onClose?: () => void
   onNavigateClose?: () => void
   id?: string
@@ -415,7 +416,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar({
-  onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, drawerSpace, onReleaseDrawerSpace, sidebarRef,
+  onClose, onNavigateClose, locateRequest, id, drawerMode = false, drawerOpen = false, drawerSpace, onReleaseDrawerSpace, sidebarRef,
   portalContainer, onDrawerContent, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
@@ -442,10 +443,16 @@ export function Sidebar({
   const { entries: canonicalScreenEntries, pinned: railQuickEntries, unpinned } = useSidebarViews()
   const viewItems = useDirectoryViews()
   const activeQuickEntry = useMemo(() => railQuickEntries.find((e) => matchesScreenEntryTarget(primaryTarget, e.target)) ?? null, [railQuickEntries, primaryTarget])
+  const [locateOverride, setLocateOverride] = useState<ResolvedTarget>()
+  const showingLocatedConversation = !!locateRequest || locateOverride === primaryTarget
+  useEffect(() => {
+    if (locateRequest && !drawerMode) setLocateOverride(primaryTarget)
+    else if (locateOverride && locateOverride !== primaryTarget) setLocateOverride(undefined)
+  }, [locateRequest, locateOverride, primaryTarget, drawerMode])
   const groupScreen = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems)
   const conversationDrawer = drawerMode && drawerOpen && drawerSpace === 'conversations'
-  const isQuickEntrySpace = !conversationDrawer && !groupScreen && activeQuickEntry !== null
-  const baseSpace: SidebarSpace | null = conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
+  const isQuickEntrySpace = !showingLocatedConversation && !conversationDrawer && !groupScreen && activeQuickEntry !== null
+  const baseSpace: SidebarSpace | null = showingLocatedConversation || conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
@@ -454,13 +461,14 @@ export function Sidebar({
   // An explicit catalog/manager overrides the active space. Returning preserves
   // the plugin sidebar's own back-to-catalog choice until its claim goes away.
   const [viewPanel, setViewPanel] = useState<'catalog' | 'manage' | null>(null)
+  useEffect(() => { if (locateRequest) setViewPanel(null) }, [locateRequest])
   const resetViewOverrides = () => { setShowViewsCatalog(false); setViewPanel(null) }
   useEffect(() => { resetViewOverrides() }, [primaryTarget])
   useEffect(() => { if (sidebarClaim === null) setShowViewsCatalog(false) }, [sidebarClaim])
   useEffect(() => { if (drawerMode && !drawerOpen) setViewPanel(null) }, [drawerMode, drawerOpen])
 
   const managingViews = viewPanel === 'manage'
-  const effectiveViewsOverride = viewPanel !== null
+  const effectiveViewsOverride = viewPanel !== null && !locateRequest
   const space: SidebarSpace | null = effectiveViewsOverride ? 'views' : baseSpace
   const pluginSidebarActive = !effectiveViewsOverride && sidebarClaim !== null && (isQuickEntrySpace || (baseSpace === 'views' && !showViewsCatalog))
   const showBackToViewsBtn = baseSpace === 'views' && pluginSidebarActive
@@ -575,6 +583,7 @@ export function Sidebar({
               return
             }
             setViewPanel(null)
+            setLocateOverride(undefined)
             if (nextSpace === baseSpace) { if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false); return }
             openSpace(nextSpace)
             if (conversationDrawer) handleNavigate?.()
@@ -585,6 +594,7 @@ export function Sidebar({
           openSidebarTarget={openSidebarTarget}
           onNavigate={handleNavigate}
           onQuickEntrySelect={() => {
+            setLocateOverride(undefined)
             resetViewOverrides()
             if (conversationDrawer) onReleaseDrawerSpace?.()
           }}
@@ -614,7 +624,7 @@ export function Sidebar({
         </div>
         <div className="sidebar-scroll">
           {contextSpace === 'conversations' ? (
-            <SidebarConversationList store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} />
+            <SidebarConversationList store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} locateRequest={locateRequest} />
           ) : contextSpace === 'views' ? (
             pluginSidebarActive ? null : managingViews ? (
               <SidebarViewsManager

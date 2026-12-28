@@ -323,7 +323,7 @@ test('resolveSidebarTargetPresence / getConversationPresence / activeConversatio
 test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Rail、设置空间与待命/分屏高亮', () => {
   const html = renderToString(e(HostStoreProviders, { value: makeTestStore() }, e(Sidebar)))
   for (const s of [
-    'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'aria-label="Locate current conversation"', 'All conversations',
+    'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'All conversations',
     'activity-rail', 'aria-label="Conversations space"', 'aria-label="Views space"', 'aria-label="Settings space"',
     'sidebar-overview-group', 'rail-more-toggle', 'data-testid="rail-more-toggle"', 'aria-label="More tools"',
   ]) assert.ok(html.includes(s), `missing ${s}`)

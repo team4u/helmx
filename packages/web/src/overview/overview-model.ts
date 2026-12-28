@@ -513,12 +513,12 @@ interface GroupOptions {
 }
 
 export function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
-  cards: readonly T[], t: WebMessageTranslator, tracking?: Pick<ReadonlyMap<number, ConversationTracking>, 'get'>,
+  cards: readonly T[], t: WebMessageTranslator, { tracking, separateResolved = true }: Pick<GroupOptions, 'tracking'> & { separateResolved?: boolean } = {},
 ) {
   const groups = new Map<StatusGroup, T[]>()
   for (const card of cards) {
     const state = card.bucket === 'quiet' && tracking?.get(card.root.id)
-    const key = state === 'open' ? 'following' : state === 'resolved' ? 'resolved' : card.bucket
+    const key = state === 'open' ? 'following' : state === 'resolved' && separateResolved ? 'resolved' : card.bucket
     const group = groups.get(key)
     if (group) group.push(card)
     else groups.set(key, [card])
@@ -535,7 +535,7 @@ export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket
   cards: ReadonlyArray<T>, groupBy: OverviewGroupBy, t: WebMessageTranslator, { directory, nowMs = Date.now(), tracking }: GroupOptions = {},
 ): CardGroup<T>[] {
   if (cards.length === 0) return []
-  if (groupBy === 'status' || (isConversationGroupKey(groupBy) && directory?.key !== groupBy)) return groupByStatus(cards, t, tracking)
+  if (groupBy === 'status' || (isConversationGroupKey(groupBy) && directory?.key !== groupBy)) return groupByStatus(cards, t, { tracking })
   const byKey = new Map<string, CardGroup<T>>()
   const labels = groupBy === 'project' ? projectLabels(cards.map(c => overviewProjectKey(c.root))) : undefined
   for (const card of cards) {
@@ -682,15 +682,14 @@ export function buildSidebarGroupedWorkingSet(input: {
     pinned.sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || sidebarRecency(a, b))
     groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
   }
-  for (const group of groupByStatus(unpinned, t, input.tracking)) {
+  for (const group of groupByStatus(unpinned, t, { tracking: input.tracking, separateResolved: false })) {
     if (group.bucket === 'quiet') group.cards.sort(sidebarRecency)
     const recent = group.key === 'bucket:quiet'
     if (recent) group.label = t('shell.sidebar.recent')
-    const limit = recent ? 8 : group.key === 'bucket:resolved' ? 5 : undefined
-    if (!searchActive && limit && group.cards.length > limit) {
+    if (!searchActive && recent && group.cards.length > 8) {
       // Keep open panes and inline edits reachable, even when they refer to a deep child.
       group.cards = group.cards.filter((card, index) =>
-        index < limit || (retainedIds?.size && card.memberIds.some(id => retainedIds.has(id))))
+        index < 8 || (retainedIds?.size && card.memberIds.some(id => retainedIds.has(id))))
     }
     groups.push(group)
   }

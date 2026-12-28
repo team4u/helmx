@@ -19,12 +19,12 @@ import {
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState } from '../src/shell/workspace-tabs-model.js'
-import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, actSwipe, clickMenuItem, findByRole, getByRole, openListboxAndClick, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { createShellRoot } from './helpers/shell-root.js'
-import { createShortcutsAppHarness, makeShortcutConversation, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
+import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 
 const { App } = await import('../src/App.js')
 const { MobileBottomNav } = await import('../src/shell/MobileBottomNav.js')
@@ -213,6 +213,25 @@ describe('mobile-bottom-nav', () => {
     assert.ok(editor.isConnected && editor.value === 'keep this draft')
     assert.equal(window.location.hash, hash)
     await returnToChat(host)
+  })
+
+  test.each([390, 1280])('定位命令在 %ipx 展开侧栏并聚焦当前会话', async width => {
+    setMobileViewport(width, 844, width < 860)
+    const mobile = width < 860
+    const host = await mountChat({}, mobile ? undefined : '.helmx-sidebar')
+    if (!mobile) {
+      await act(async () => { dispatchWindowKey({ key: 'b', ctrlKey: true }) })
+      assert.ok(host.querySelector('.helmx-shell.sidebar-collapsed'))
+    }
+    await act(async () => { dispatchWindowKey({ key: 'k', ctrlKey: true }) })
+    const input = await findByRole(document.body, 'combobox', { selector: 'input[role="combobox"]' })
+    await actType(input as HTMLInputElement, 'Locate current conversation')
+    const command = await findByRole(document.body, 'option', { name: 'Locate current conversation' })
+    await actClick(command)
+    const openSidebar = mobile ? '.sidebar-open .helmx-sidebar' : '.helmx-shell:not(.sidebar-collapsed) .helmx-sidebar'
+    const target = () => host.querySelector<HTMLElement>(`${openSidebar} [data-conversation-id="1"] .nav-open`)
+    await waitForCondition(() => !!target() && document.activeElement === target())
+    assert.equal(window.location.hash, '#/c/1')
   })
 
   test('Chats keeps its explicit project filter across project screens and pinned apps', async () => {

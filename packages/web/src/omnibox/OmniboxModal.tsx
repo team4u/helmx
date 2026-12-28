@@ -39,6 +39,7 @@ function isNarrowOmniboxViewport(): boolean {
 }
 
 export interface OmniboxModalProps {
+  locateConversation?: (id: number) => void
   onClose: () => void
   splitMode?: boolean
   initialScope?: OmniboxScope
@@ -46,7 +47,7 @@ export interface OmniboxModalProps {
   suggestNow?: () => number
 }
 
-export function OmniboxModal({ onClose, splitMode = false, initialScope, searchDebounceMs = 200, suggestNow }: OmniboxModalProps) {
+export function OmniboxModal({ onClose, splitMode = false, initialScope, searchDebounceMs = 200, suggestNow, locateConversation }: OmniboxModalProps) {
   const { locale, t } = useWebLocale()
   const homeScope: OmniboxScope = initialScope ?? 'all'
   const openedForActivity = homeScope === 'activity'
@@ -90,7 +91,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     return () => { vv.removeEventListener('resize', sync); vv.removeEventListener('scroll', sync); modalEl.style.removeProperty('--palette-vvh') }
   }, [modalEl])
 
-  const catalog = useOmniboxCatalog({ inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded })
+  const catalog = useOmniboxCatalog({ inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded, locateConversation })
   const { setQuery } = catalog.search
   const {
     search, primaryTarget,
