@@ -32,6 +32,7 @@ export interface OverviewCardGroup {
   key: string
   kind: 'source' | 'bucket' | 'profile' | 'node' | 'project' | 'linked' | 'date'
   bucket?: OverviewCardBucket
+  trackingGroup?: ConversationTracking
   nodeId?: string
   projectKey?: string
   label: string
@@ -525,7 +526,8 @@ export function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
   return STATUS_GROUPS.flatMap(status => {
     const rows = groups.get(status)
     if (!rows) return []
-    return [{ key: `bucket:${status}`, kind: 'bucket' as const, bucket: rows[0]!.bucket, label: t(BUCKET_LABEL_KEYS[status]), cards: rows }]
+    const trackingGroup: ConversationTracking | undefined = status === 'following' ? 'open' : status === 'resolved' ? 'resolved' : undefined
+    return [{ key: `bucket:${status}`, kind: 'bucket' as const, trackingGroup, bucket: rows[0]!.bucket, label: t(BUCKET_LABEL_KEYS[status]), cards: rows }]
   })
 }
 

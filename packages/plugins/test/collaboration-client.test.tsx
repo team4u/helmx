@@ -114,6 +114,24 @@ test('a missing card action destination keeps details reachable without copying 
   })
 })
 
+test('a completed assignment opens its details from the summary and keeps an action without a summary', async () => {
+  const peer = { ...worker, status: 'done' as const, doing: undefined }
+  for (const summary of ['Layout checked', undefined]) {
+    const work = item('delivery', { title: peer.title, phase: 'completed', reportId: 'report', summary })
+    const h = fixture([work], { peer, dispatches: [request(work)] })
+    await dom.withMountedRoot(h.view(), async () => {
+      const actions = h.outlet.querySelectorAll('button')
+      assert.equal(actions.length, 1)
+      assert.equal(actions[0]!.textContent, summary ?? 'View result')
+      if (summary) assert.equal(actions[0]!.getAttribute('aria-label'), `View result · ${summary}`)
+      assert.deepEqual(h.calls.toSorted(), ['topics', 'work'])
+      await dom.actClick(actions[0])
+      assert.ok(document.querySelector('[role=dialog]'))
+      assert.ok(h.calls.includes('dispatches'))
+    })
+  }
+})
+
 test('a verified report adds its result once, without copying the title or live activity', async () => {
   const work = item('delivery', { title: worker.title, phase: 'review', reportId: 'result', summary: 'Mobile layout passed', operations: ['accept'] })
   const h = fixture([work])

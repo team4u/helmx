@@ -476,6 +476,8 @@ export interface ConversationSelectionSlotProps {
 }
 
 export interface OverviewCardMetaSlotProps {
+  /** Tracking state already shown by the section heading. */
+  trackingGroup?: ConversationTracking
   rootConversation: ConversationSummary
   memberIds: ReadonlyArray<number>
 }

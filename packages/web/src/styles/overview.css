@@ -29,7 +29,11 @@
 .overview-card-sub-sep { flex-shrink: 0; color: var(--fg-subtle); }
 .overview-card-pin { display: inline-flex; align-items: center; justify-content: center; color: var(--fg-muted); flex-shrink: 0; }
 .overview-card-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.overview-card-meta-slot, .overview-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.overview-card-context, .overview-card-meta-slot, .overview-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+/* A plugin can render nothing. Its empty slot must not reserve a card row. */
+.overview-card-context:empty, .overview-card-context:has(> .overview-card-meta-slot:only-child) { display: contents; }
+.overview-card-project { flex: 1 1 7em; max-width: max-content; }
+.overview-card-meta-slot { min-width: 0; max-width: 100%; }
 .overview-card-meta-slot:empty, .overview-card-meta-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
 .overview-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg-secondary); font-size: 11px; line-height: 1.5; cursor: pointer; }
 .overview-chip-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }

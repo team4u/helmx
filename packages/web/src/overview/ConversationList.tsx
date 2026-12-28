@@ -4,7 +4,7 @@ import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { ConversationCard, ConversationLiveSummary, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
 import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
+import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary, type ConversationTracking } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, IconButton, List, TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
@@ -221,6 +221,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
 
 interface CardProps {
   card: OverviewCard
+  trackingGroup?: ConversationTracking
   tabIndex: number
   workLabel?: string
   cardPendingAsks?: ReadonlyArray<AskSpec>
@@ -233,7 +234,7 @@ interface CardProps {
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx, extra,
+  card, trackingGroup, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx, extra,
 }: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
@@ -300,6 +301,12 @@ const OverviewCardView = memo(function OverviewCardView({
       ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
       : t('shell.overview.moreDescendants', { count: hiddenCount })
 
+  const descToggle = showDescToggle && (
+    <button type="button" className={`overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`}
+      aria-expanded={expanded} title={descToggleLabel} onClick={e => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}>
+      {descToggleLabel}
+    </button>
+  )
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || extra?.restricted })
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
@@ -331,7 +338,14 @@ const OverviewCardView = memo(function OverviewCardView({
           </>
         ) : undefined
       }
-      context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={ctx.onSelectProject ? () => ctx.onSelectProject?.(projectKey) : undefined} /> : undefined}
+      context={<>
+        {showProjectTag && <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder"
+          label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`}
+          onClick={ctx.onSelectProject ? () => ctx.onSelectProject?.(projectKey) : undefined} />}
+        {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id}
+          slotProps={{ rootConversation: card.root, memberIds: card.memberIds, trackingGroup }} className="overview-card-meta-slot" />}
+        {collapseByDefault && descToggle}
+      </>}
       {...contextMenu.triggerProps}
     >
       {needsAttention && card.errorMembers.length > 0 && !batchMode && <OverviewErrorActions errors={card.errorMembers} conversationId={card.root.id} ctx={ctx} />}
@@ -341,9 +355,8 @@ const OverviewCardView = memo(function OverviewCardView({
       {card.bucket !== 'archived' && !batchMode && requests.length > 0 && (
         <ConversationRequests asks={requests} split={ctx.embedded ? undefined : ctx.isSplit} leave={ctx.embedded?.leave} focus={ctx.embedded?.focusedRequest} />
       )}
-      {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} slotProps={{ rootConversation: card.root, memberIds: card.memberIds }} className="overview-card-meta-slot" />}
       {extra?.content}
-      {descendants.length > 0 && (
+      {shownDescendants.length > 0 && (
         <div className="overview-chips">
           {shownDescendants.map((descendant) => {
             const dm = buildConversationDescendantModel(descendant, viewedConversationIds, t)
@@ -363,17 +376,7 @@ const OverviewCardView = memo(function OverviewCardView({
               </button>
             )
           })}
-          {showDescToggle && (
-            <button
-              type="button"
-              className={`overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`}
-              aria-expanded={expanded}
-              title={descToggleLabel}
-              onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
-            >
-              {descToggleLabel}
-            </button>
-          )}
+          {!collapseByDefault && descToggle}
         </div>
       )}
     </ConversationCard>
@@ -437,7 +440,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     onToggleSelect: batch?.toggleSelect, onToggleExpanded: toggleCardExpanded,
   }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onOpen, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, mark, pending, embedded, toggleCardExpanded])
   const pendingAsksByConv = page?.pendingAsksByConv
-  const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
+  const renderCards = (list: ReadonlyArray<OverviewCard>, trackingGroup?: ConversationTracking, tabStop?: OverviewCard) => list.map((card) => {
     const id = overviewRowId(card)
     // Search renders matching descendants separately. Keep their requests off the parent card.
     const asks = !pendingAsksByConv?.size ? EMPTY_PENDING_ASKS
@@ -450,6 +453,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
       <OverviewCardView extra={extra}
         key={card.root.id}
         card={card}
+        trackingGroup={trackingGroup}
         tabIndex={card === tabStop ? 0 : -1}
         workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
         cardPendingAsks={asks}
@@ -477,7 +481,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         role={!first && key !== 'flat' ? 'group' : undefined}
         aria-label={!first && key !== 'flat' ? group?.label ?? t('shell.overview.automationPartition') : undefined}
       >
-        {renderCards(items, tabStop)}
+        {renderCards(items, group?.trackingGroup, tabStop)}
       </TriageCardGrid>
     )
     if (!first || key === 'flat') return grid

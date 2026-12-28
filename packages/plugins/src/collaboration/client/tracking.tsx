@@ -35,10 +35,10 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
 }
 TrackingHeader.supportsMenuOnly = true
 
-export function TrackingBadge({ rootConversation }: OverviewCardMetaSlotProps) {
+export function TrackingBadge({ rootConversation, trackingGroup }: OverviewCardMetaSlotProps) {
   const t = useText()
   const tracking = usePluginDocState<ConversationTrackingDoc>('tracking-index').data?.byConversation[rootConversation.id]
-  if (!tracking) return null
+  if (!tracking || tracking === trackingGroup) return null
   return tracking === 'open' ? <Badge tone="accent">{t('Following', '跟进中')}</Badge> : <Badge>{t('Resolved', '已解决')}</Badge>
 }
 

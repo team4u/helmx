@@ -5,6 +5,7 @@ import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
 import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
+import { ConversationOverview } from '../src/overview/ConversationOverview.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
@@ -32,7 +33,7 @@ function setup() {
     plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: { [`${pluginId}/revision`]: { revision: 1 } },
     uiContributions: [
       { pluginId, surface: 'plugin.slot', spec: { id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'TrackingHeader' } } },
-      { pluginId, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'TrackingBadge' } } },
+      { pluginId, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', scope: { topLevelOnly: true }, client: { module, export: 'TrackingBadge' } } },
     ],
     actionOverrides: {
       invokePluginAction: async (plugin, action, input, id) => {
@@ -194,4 +195,35 @@ test('the conversation menu opens a blank discussion without projects and reacts
     await h.disable()
     assert.ok(!document.querySelector('[role="dialog"]'))
   })
+})
+
+test('status headings suppress matching tracking badges without hiding metadata in other views', async () => {
+  const h = setup()
+  const { store } = h
+  store.actions.openTarget({ kind: 'overview' })
+  store.updateLive(live => ({ ...live, conversations: [makeConversation(1), makeConversation(2), makeConversation(3, { parentConversationId: 2 })],
+    pluginDocs: { ...live.pluginDocs, [`${pluginId}/tracking-index`]: { byConversation: { 1: 'open', 2: 'resolved' } } },
+  }))
+  await withStoreRoot(store, <ConversationOverview />, async ({ host }) => {
+    const card = (id: number) => mustQuery(host, `.overview-card[data-conversation-id="${id}"]`)
+    assert.ok(host.querySelector('[data-section="bucket:resolved"] [data-conversation-id="2"]'))
+    assert.ok(host.querySelector('[data-section="bucket:following"] [data-conversation-id="1"]'))
+    assert.doesNotMatch(card(2).textContent!, /Resolved/)
+    assert.doesNotMatch(card(1).textContent!, /Following/)
+    await act(async () => store.actions.openTarget({ kind: 'overview', params: { group: 'node' } }))
+    await waitForCondition(() => !!card(2).textContent?.includes('Resolved'))
+    assert.match(card(1).textContent!, /Following/)
+    const metadata = mustQuery(card(2), '.overview-card-context')
+    assert.match(metadata.textContent!, /Resolved.*1 sub-conversation/)
+    assert.ok(metadata.querySelector('.overview-card-project'))
+    const toggle = buttonByText(metadata, '1 sub-conversation')
+    act(() => toggle.focus())
+    await actClick(toggle)
+    assert.ok(document.activeElement === toggle && card(2).querySelector('.overview-chip'))
+    await actClick(toggle)
+    assert.ok(!card(2).querySelector('.overview-chip'))
+    await h.disable()
+    assert.doesNotMatch(card(2).textContent!, /Resolved/)
+    assert.ok(buttonByText(card(2), '1 sub-conversation'))
+  }, { tooltip: true })
 })

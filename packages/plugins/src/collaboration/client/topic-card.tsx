@@ -97,11 +97,11 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
     if (signal === 'failed' || (!change && (light === 'failed' || light === 'blocked'))) return { label: reason, run: incoming ? details : previewChat }
     if (phase === 'review' || phase === 'completed' || showConclusion) {
       const review = workReady && work && canReviewWork(work, conversation.id)
-      return { label: review ? t('Review result', '查看结果并验收') : t('View result', '查看结果'), run: details }
+      return { label: review ? t('Review result', '查看结果并验收') : t('View result', '查看结果'), run: details, viewResult: !review }
     }
     return { label: detailsLabel, run: details }
   }
-  const { label, run } = primaryAction()
+  const { label, run, viewResult } = primaryAction()
   const short = work ? shortWorkTitle(name) || kind : name
   const state = workStatus?.label ?? (!change ? attention?.label ?? topicStatus?.label : undefined)
   const mixed = !!change?.transfers && !!change.total
@@ -120,6 +120,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const outlet = compact ? change?.cardAction ?? change?.outlet : change?.outlet
   const openRow = duplicate || multiple && !action?.askId ? details : previewChat
   const shortcutOpensDetails = duplicate && showShortcut && run === details
+  const resultLink = viewResult && !!summary && !hasAskRow
   const subject = duplicate ? detailsLabel : work ? short : kind
   const rowLabel = `${duplicate ? detailsLabel : relationLabel} · ${short}`
   return <>
@@ -139,8 +140,14 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
           {change.transferUrgent && change.transferUrgent > 1 ? t(`${change.transferUrgent} need attention · `, `${change.transferUrgent} 项需处理 · `) : null}
           {t(`${change.transfers} taken over`, `接手 ${change.transfers} 项`)}<HelmxIcon name="chevron-right" size={13} />
         </Button>}
-        {showShortcut && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
-        {hint && <span className="collab-change-summary" title={hint}>{hint}</span>}
+        {resultLink ? (
+          <Button className="collab-result" size="sm" variant="inline" aria-haspopup="dialog" aria-label={`${label} · ${hint}`} title={hint} onClick={run}>
+            <span className="truncate">{hint}</span><HelmxIcon name="arrow-up-right" size={14} />
+          </Button>
+        ) : <>
+          {showShortcut && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
+          {hint && <span className="collab-change-summary" title={hint}>{hint}</span>}
+        </>}
       </div>}
     </PluginScope>, outlet) : <article className="collab-node" aria-label={name}>
       <ActionCard compact title={name} icon={icon} detail={{ label: `${previewLabel} · ${relationLabel}`, onOpen: previewChat }}
