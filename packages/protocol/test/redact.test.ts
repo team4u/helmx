@@ -1,6 +1,6 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { redactJsonValue, safeResultText } from '../src/index.js'
+import { compileLiteralRedactor, redactJsonValue, safeResultText } from '../src/index.js'
 
 describe('safeResultText & redactJsonValue', () => {
   it('serializes strings/objects with redaction and rejects unserializable values', () => {
@@ -38,4 +38,13 @@ describe('safeResultText & redactJsonValue', () => {
     const redactedProto = redactJsonValue(JSON.parse('{"__proto__":"sec-1","ok":true}'), redact) as Record<string, unknown>
     assert.deepEqual([Object.hasOwn(redactedProto, '__proto__'), redactedProto['__proto__'], Object.getPrototypeOf(redactedProto)], [true, '[REDACTED]', Object.prototype])
   })
+})
+
+it('matches shared prefixes, Unicode and punctuation literally without rewriting markers or inserted values', () => {
+  const matcher = compileLiteralRedactor(['map', 'maple', 'maple-leaf', 'maple-tree', '.+', '松', '[', '新词'], /\[safe\]/)
+  const text = 'maples maple-tree maple-leaf maps [safe] .+ 雪松'
+  const matches = matcher.matches(text)
+  assert.equal(matches.next().value?.value, 'maple')
+  assert.equal(matcher.replace(text, () => '新词'), '新词s 新词 新词 新词s [safe] 新词 雪新词')
+  assert.deepEqual(Array.from(matches, m => m.value), ['maple-tree', 'maple-leaf', 'map', '[safe]', '.+', '松'])
 })

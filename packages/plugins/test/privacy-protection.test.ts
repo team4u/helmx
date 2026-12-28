@@ -93,3 +93,14 @@ test('更改网关端点后，旧授权不能将原值发送到新地址', () =>
   assert.throws(() => guard.request({ conversationId: 1, provider: 'office', baseUrl: 'https://another.invalid/v1' }), { code: 'privacy_destination_changed' })
   assert.equal(bypassProvider(defaults(), { provider: 'ollama', baseUrl: 'http://127.0.0.1:3425/v1' }), false)
 })
+
+test('长值和嵌套前缀回显按最长原值替换，保留已有引用', () => {
+  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { return true } })
+  guard.configure(policy())
+  const prefix = 'synthetic-prefix'
+  const long = prefix + 'fixture'.repeat(10_000)
+  const first = guard.capture(1, prefix, 'password')
+  const second = guard.capture(1, long, 'password')
+  assert.ok(first !== second && second.startsWith('{{HX_PASSWORD_'))
+  assert.equal(guard.capture(1, `${first} ${long} ${prefix}`), `${first} ${second} ${first}`)
+})

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { ContentProtectionRejection, contentReferences, HelmxError, type ContentProtection, type ContentRequestScope, type ContentUse } from '@helmx/protocol'
+import { compileLiteralRedactor, ContentProtectionRejection, contentReferences, HelmxError, type ContentProtection, type ContentRequestScope, type ContentUse } from '@helmx/protocol'
 import { compilePrivacy, type PrivacyAction, type PrivacyConfig, type PrivacyKind } from './engine.js'
 import { fieldKind } from './engine-credentials.js'
 import type { PrivacyHit, PrivacyRecord } from './contracts.js'
@@ -14,7 +14,7 @@ class Dictionary {
   readonly refs = new Map<string, Entry>()
   readonly grants = new Set<string>()
   private size = 0
-  private known?: RegExp
+  private known?: ReturnType<typeof compileLiteralRedactor>
 
   remember(value: string, kind: PrivacyKind, action: PrivacyAction) {
     const previous = this.values.get(value)
@@ -36,11 +36,8 @@ class Dictionary {
 
   hideKnown(text: string): string {
     if (!text || this.values.size === 0) return text
-    if (!this.known) {
-      const escaped = [...this.values.keys()].sort((a, b) => b.length - a.length).map(v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      this.known = new RegExp(`${referencePattern.source}|\\[REDACTED\\]|${escaped.join('|')}`, 'g')
-    }
-    return text.replace(this.known, value => this.values.get(value)?.reference ?? value)
+    this.known ??= compileLiteralRedactor(this.values.keys(), /\{\{HX_[A-Z0-9_]+_[a-zA-Z0-9-]+\}\}|\[REDACTED\]/)
+    return this.known.replace(text, value => this.values.get(value)!.reference)
   }
 }
 
