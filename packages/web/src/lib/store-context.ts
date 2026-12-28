@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
@@ -131,6 +131,14 @@ export const useNotices = (): ToastNotice[] => useHelmxSelector((s) => s.notices
 export const useConversationBackgroundSlice = (): ConversationBackgroundSlice => useHelmxSelector((s) => s.conversationBackground)
 export const useConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined))
 export const useOptionalConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined), () => undefined)
+
+export function useConversationSummaryState(id: number | undefined) {
+  const cache = useHelmxExternalStore()?.requestActions.conversationSummaries
+  const subscribe = useCallback((listener: () => void) =>
+    cache && id !== undefined ? cache.subscribeConversationSummaryState(id, listener) : () => {}, [cache, id])
+  const read = useCallback(() => id === undefined ? undefined : cache?.getConversationSummaryState(id), [cache, id])
+  return useSyncExternalStore(subscribe, read, read)
+}
 export const useConversationTreeWorkspaces = (id: number | undefined): ReadonlyArray<WorkspaceConversationNode> =>
   useHelmxSelector((s) => (id !== undefined ? (s.treeWorkspacesByConv.get(id) ?? EMPTY_TREE_WORKSPACES) : EMPTY_TREE_WORKSPACES))
 export const useHighlightedEntryForConversation = (id: number | undefined): { conversationId: number; entryId: number } | null =>

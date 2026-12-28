@@ -1,11 +1,11 @@
-import { PluginSlot, useConversationSummaries } from '@helmx/plugin-client'
+import { PluginSlot } from '@helmx/plugin-client'
 import { SKILL_CATALOG_SLOT, type SkillCatalogSlotProps } from '@helmx/protocol/browser'
 import { useCallback, useMemo, type ReactNode } from 'react'
 import { ModalDialog, MonoId, type ModalDialogProps } from '@helmx/ui'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  useConversationDetail, useProfilesSlice, useSkills, useStoreActions,
+  useConversationDetail, useConversationSummaryState, useProfilesSlice, useSkills, useStoreActions,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { skillsApi } from './skill-center-model.js'
@@ -28,8 +28,7 @@ export function SkillPreviewModal({
   const hubSkills = useSkills()
   const { assetsLoaded } = useProfilesSlice()
   const convDetail = useConversationDetail(conversationId)
-  const { byId } = useConversationSummaries(conversationId === undefined ? [] : [conversationId])
-  const summary = conversationId === undefined ? undefined : byId.get(conversationId)
+  const summary = useConversationSummaryState(conversationId)
   const conv = summary?.missing ? undefined : summary?.summary ?? convDetail
   const actions = useStoreActions()
   const navigateAndClose = useCallback((target: ResolvedTarget) => {

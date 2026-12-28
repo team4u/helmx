@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useConversationSummaries } from '@helmx/plugin-client'
 import { recentAssistantId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay, type StatusLightTone } from '@helmx/ui'
@@ -16,7 +15,7 @@ import { commandsForConversation, executePluginSlashAction, type QualifiedComman
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
-  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummary,
+  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummary, useConversationSummaryState,
   useCredentials, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useLocationTargets, useModels,
   useNodes, usePluginConfigCatalog, usePlugins, useProfilesSlice, useProviders,
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
@@ -114,8 +113,7 @@ export function useOmniboxCatalog({
   const { query, parsed, messages, pluginItems, workspaceFiles, suggestItems } = search
   const directId = authenticated && !search.isComposing && (parsed.effectiveScope === 'all' || parsed.effectiveScope === 'conversations')
     ? parsed.exactConversationId ?? parsed.numericId : null
-  const { byId: directSummaries } = useConversationSummaries(directId === null ? [] : [directId])
-  const directResult = directId === null ? undefined : directSummaries.get(directId)
+  const directResult = useConversationSummaryState(directId ?? undefined)
   const directSummary = directResult?.summary
 
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
