@@ -178,8 +178,17 @@ function receivePage(state: PageState, request: PageRequest, reply: Conversation
   if (request.start === undefined && !request.restore) return receiveMetadata(state, request, reply, state.query?.bucket ?? 'all', anchor)
   const groupKey = request.groupKey ?? page?.groupKey
   const start = request.start ?? page?.startIndex
-  if (!state.result || !page || groupKey === undefined || start === undefined ||
-      !pageMatches(reply, state.result, groupKey, start, !!request.restore)) return restartPages(state, request.invalidation, anchor)
+  if (!state.result || !page || groupKey === undefined || start === undefined) return restartPages(state, request.invalidation, anchor)
+  if (!pageMatches(reply, state.result, groupKey, start, !!request.restore)) {
+    const expected = state.result.groups.find(group => group.key === groupKey)
+    const actual = reply.groups.find(group => group.key === groupKey)
+    if (!request.restore && !state.restarted && sameRows(reply, state.result) && expected && actual &&
+        expected.projectionRevision !== actual.projectionRevision) {
+      // A projection refresh preserves the slots and the grid's pending keyboard destination.
+      return { ...state, restarted: true, pending: { invalidation: request.invalidation } }
+    }
+    return restartPages(state, request.invalidation, anchor)
+  }
   const { rows, previousCursor, nextCursor } = page
   const end = start + rows.length
   const group = state.pages.get(groupKey)

@@ -121,6 +121,7 @@ test('回读冷页保持高度和焦点，跨回收页批选，状态更新与�
   const requests: ConversationTreeQuery[] = []
   const restoreLayout = simulateOverviewLayout()
   let intersect: () => void
+  let renameOnRead = false
   vi.stubGlobal('IntersectionObserver', class {
     constructor(notify: (entries: { isIntersecting: boolean }[]) => void) { intersect = () => notify([{ isIntersecting: true }]) }
     observe() {}
@@ -131,6 +132,10 @@ test('回读冷页保持高度和焦点，跨回收页批选，状态更新与�
       'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
         const input = json as ConversationTreeQuery
         requests.push(input)
+        if (renameOnRead && !input.groupsOnly) {
+          renameOnRead = false
+          server = server.map(root => root.id === 450 ? { ...root, title: 'Renamed during keyboard navigation', stateChangeSeq: root.stateChangeSeq + 1 } : root)
+        }
         return archiveQueryFixture(store, input, server)
       },
     }, () => withQueryOverview(store, async ({ container }) => {
@@ -154,21 +159,26 @@ test('回读冷页保持高度和焦点，跨回收页批选，状态更新与�
       await setOverviewBatchMode(container, true)
       await act(async () => queryCard(1)!.focus())
       const previous = requests.length
+      renameOnRead = true
       await actKey(document.activeElement, 'Home')
       await waitForCondition(() => document.activeElement === queryCard(450))
-      assert.ok(requests.length > previous)
+      assert.ok(requests.slice(previous).some(query => query.groupsOnly))
+      assert.match(queryCard(450)!.textContent!, /Renamed during keyboard navigation/)
       await actClick(queryCard(450))
+      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /1 selected/)
       await actKey(document.activeElement, 'End')
       await waitForCondition(() => document.activeElement === queryCard(1))
       await actClick(queryCard(1), { shiftKey: true })
-      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /450 selected/)
+      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /^450 selected/)
       await scroll(0)
       const groupToggle = () => container.querySelector('.overview-group-batch-check')
       await waitForCondition(() => !!groupToggle())
+      if (groupToggle()?.getAttribute('aria-pressed') !== 'true') await actClick(groupToggle())
+      await waitForCondition(() => groupToggle()?.getAttribute('aria-pressed') === 'true')
       await actClick(groupToggle())
-      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /0 selected/)
+      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /^0 selected/)
       await actClick(groupToggle())
-      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /450 selected/)
+      assert.match(container.querySelector('.overview-batch-bar')?.textContent ?? '', /^450 selected/)
       await actClick(buttonByText(container, 'Exit'))
 
       const anchorId = 150

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { collaboration as pluginId, loadCollaborationClient, trackingSession, trackingTransitions } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
-import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
+import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import { ConversationOverview } from '../src/overview/ConversationOverview.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
@@ -13,7 +13,8 @@ import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitF
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { withOverviewStoreRoot } from './helpers/overview-harness.js'
+import { archiveQueryFixture, withOverviewStoreRoot } from './helpers/overview-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 
 ensureHappyDom()
 const module = 'tracking.tsx'
@@ -197,6 +198,36 @@ test('the conversation menu opens a blank discussion without projects and reacts
     await h.disable()
     assert.ok(!document.querySelector('[role="dialog"]'))
   })
+})
+
+test('cold overview cards show both tracking badges and offer retry after a history read fails', async () => {
+  let reads = 0
+  const h = setup(async ids => {
+    assert.deepEqual(ids, [1, 2])
+    if (++reads === 2) throw new Error('tracking temporarily unavailable')
+    return { items: [{ conversationId: 1, tracking: 'open' }, { conversationId: 2, tracking: 'resolved' }] }
+  })
+  const { store } = h
+  const key = `${pluginId}/tracking-index`
+  const index = (revision: number) => ({ byConversation: { 1: 'open' },
+    history: { sessionDoc: 'tracking', action: 'tracking_by_ids', generation: 'cold-test', revision } })
+  store.actions.openTarget({ kind: 'overview', params: { group: 'node' } })
+  store.updateLive(live => ({ ...live, conversations: [], pluginDocs: { ...live.pluginDocs, [key]: index(1) } }))
+  const server = [makeConversation(1), makeConversation(2)]
+  await withFetchJson({
+    'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, call.json as ConversationTreeQuery, server),
+  }, () => withStoreRoot(store, <ConversationOverview />, async ({ host }) => {
+    const badge = (id: number) => host.querySelector(`[data-conversation-id="${id}"] .overview-card-meta-slot`)?.textContent
+    await waitForCondition(() => badge(1) === 'Following' && badge(2) === 'Resolved')
+    assert.equal(store.getConversations().length, 0)
+    await act(async () => store.updateLive(live => ({ ...live, pluginDocs: { ...live.pluginDocs, [key]: index(2) } })))
+    await waitForCondition(() => host.textContent!.includes('Some follow-up statuses are unavailable.'))
+    assert.equal(badge(1), 'Following')
+    await actClick(buttonByText(host, 'Retry'))
+    await waitForCondition(() => badge(2) === 'Resolved')
+    assert.equal(reads, 3)
+    assert.doesNotMatch(host.textContent!, /Some follow-up statuses are unavailable/)
+  }, { tooltip: true }))
 })
 
 test('status headings suppress matching badges and the node view reads resolved metadata for loaded root IDs', async () => {

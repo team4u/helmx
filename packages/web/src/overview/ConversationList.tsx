@@ -408,7 +408,7 @@ const OverviewCardView = memo(function OverviewCardView({
         </div>
       </> : undefined}
       context={<>
-        {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id}
+        {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} scopeTarget={card.root}
           slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id), trackingGroup, resolvedTrackingDocs }} className="overview-card-meta-slot" />}
         {collapseByDefault && descToggle}
       </>}
@@ -512,7 +512,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     onToggleSelect: batch?.toggleSelect,
   }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, notifyScopeError, mark, pending, embedded])
   const { docs } = useConversationTrackingDocs()
-  const { resolved } = useTrackingHistory(docs, page ? sections.flatMap(section => section.collapsed ? [] :
+  const { resolved, error: trackingError, retry: retryTracking } = useTrackingHistory(docs, page ? sections.flatMap(section => section.collapsed ? [] :
     section.items.filter(card => !card.childMatch && card.root.parentConversationId === undefined).map(card => card.root.id)) : [])
   const resolvedTracking = embedded?.resolvedTracking ?? resolved
   const pendingAsksByConv = page?.pendingAsksByConv
@@ -631,6 +631,10 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const markFlat = flat && readButton(flat)
   return <>
     {error && <p role="alert">{error}</p>}
+    {trackingError && <div className="callout callout-warn" role="status">
+      <span className="callout-text" title={trackingError}>{t('shell.overview.trackingUnavailable')}</span>
+      <Button size="xs" onClick={retryTracking}>{t('common.retry')}</Button>
+    </div>}
     {markFlat && <div className="overview-unread-bar">{markFlat}</div>}
     <VirtualGrid<OverviewGridSlot, GridSection>
       className="overview-sections"
