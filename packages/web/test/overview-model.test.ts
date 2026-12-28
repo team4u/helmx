@@ -275,7 +275,7 @@ test('时间观测纯函数、项目归一化分组与错误/未读跳转目标'
   assert.deepEqual(resolveOverviewCardTiming(projCards[1]!, 100_000), { settledRunMs: 42_000 })
   assert.deepEqual(overviewProjectOptions(projCards), [{ id: '/work/a/app', label: 'a/app' }, { id: '/work/b/app', label: 'b/app' }])
   assert.deepEqual(idsOf(filterOverviewCards(projCards, { bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' })), [3, 1])
-  assert.deepEqual(groupOverviewCards(projCards, 'project', enT).map((g) => [g.key, g.label, idsOf(g.cards)]), [['project:/work/a/app', 'a/app', [3, 1]], ['project:none', 'No directory', [4]], ['project:/work/b/app', 'b/app', [2]]])
+  assert.deepEqual(groupOverviewCards(projCards, 'project', enT).map((g) => [g.key, g.label, idsOf(g.cards)]), [['project:/work/a/app', 'a/app', [3, 1]], ['project', 'No directory', [4]], ['project:/work/b/app', 'b/app', [2]]])
   assert.equal(overviewShouldShowSectionHeaders({ groupBy: 'project', bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' }), false)
 })
 

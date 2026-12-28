@@ -65,6 +65,8 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     await actClick(segTab(container, 'Archived')!)
     assert.ok(cardById(container, 4) && !cardById(container, 5))
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
+    assert.deepEqual(sectionGroupKeys(container), ['groups:demo:teams/roster/', 'groups:demo:teams/roster/a'])
+    await actClick(buttonByText(container, /^Load more archived/))
     assert.equal(cardsCount(container), 2)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'groups:demo:teams/roster', bucket: 'archived' } })
     await runAct(() => store.updateLive((prev) => ({ ...prev, uiContributions: [] })))

@@ -61,6 +61,7 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
     return { all, directories: all.filter((d) => d.groups.size > 0) }
   }, [sources, docs, locale])
   const groupingDirectory = directories.find((d) => d.key === requested)
+  const groupingDirectoryRegistered = sources.some(source => `groups:${source.key}` === requested)
   const groupBy = isConversationGroupKey(requested) && !groupingDirectory ? 'status' as const : requested
   const scope = useMemo(() => resolveConversationScope(all, scopeKey), [all, scopeKey])
   const source = sources.find(({ key }) => scopeKey?.startsWith(`groups:${key}/`))
@@ -86,5 +87,5 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   if (independent) scopeIssue = directoryIssue
   const includeRoot = useMemo(() => unresolved || (independent && missing)
     ? () => false : conversationRootFilter(scope, independent ? all : undefined), [unresolved, independent, missing, all, scope])
-  return { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
+  return { directories, groupingDirectory, groupingDirectoryRegistered, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
 }

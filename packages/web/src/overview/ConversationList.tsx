@@ -226,7 +226,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
       actionsClassName="overview-card-actions"
       actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={ctx.checkScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
       subtitleClassName="overview-card-sub"
-      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} />}
+      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} serverPath={hit.ancestorPath} />}
       {...menu.triggerProps}
     >
       {!batchMode && failed && <OverviewErrorActions errors={[conv]} conversationId={conv.id} ctx={ctx} />}
@@ -565,7 +565,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         }
         title={label}
         titleClassName={group?.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-        count={section.rows.length}
+        count={section.count ?? section.rows.length}
         titleExtra={batch?.batchMode ? groupCheck : <>
           {readButton(section)}
           {automation && <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={page?.showAutomated}>
