@@ -23,7 +23,7 @@ test('activity follows bucket order and filtered item order, carrying original r
     bucket: done ? 'unread_done' : 'running', statusTone: done ? 'done' : 'working', statusLabel: done ? 'Done' : 'Working',
     target: done ? conversation : { ...conversation, conversationId: 2, entryId: 9 },
     openTabKey: done ? 'c/1' : null, tabKey: done ? 'c/1' : 'c/2', isViewed: false,
-  }, { workspaceTabs, conversations: [], t: createWebTranslator('en') })
+  }, { workspaceTabs, t: createWebTranslator('en') })
   const done = item('Review', true)
   expect(done.intent.type).toBe('activate-tab')
   const running = item('Build', false)

@@ -248,10 +248,10 @@ describe('ToastOverlay mark-read UI integration', () => {
     )
   })
 
-  test('hydrates missing plugin activity doc on demand and works generically for terminal & core conversations', async () => {
+  test('hydrates the plugin doc and a visible toast target absent from the sparse working set', async () => {
     const store = makeTestStore({
       authenticated: true,
-      conversations: [makeConversation(7, { status: 'done', unread: true, stateChangeSeq: 5 })],
+      conversations: [makeConversation(2, { status: 'working' })],
       plugins: [makePlugin({ id: 'builtin:terminal' })],
       uiContributions: [screenContrib(TERMINAL_SCREEN)],
       pluginDocs: {},
@@ -260,6 +260,15 @@ describe('ToastOverlay mark-read UI integration', () => {
 
     await withFetchJson(
       [
+        {
+          match: '/api/conversations', method: 'GET',
+          respond: (call: RecordedFetchCall) => {
+            const query = new URLSearchParams(call.search)
+            assert.equal(query.get('withWatermark'), 'true')
+            assert.equal(query.get('conversationIds'), '[7]')
+            return { conversations: [makeConversation(7, { parentConversationId: 2, status: 'done', unread: true, stateChangeSeq: 5 })], watermark: { bootId: 'sparse', seq: 1 } }
+          },
+        },
         {
           match: '/api/plugins/builtin%3Aterminal/docs/summary',
           method: 'GET',

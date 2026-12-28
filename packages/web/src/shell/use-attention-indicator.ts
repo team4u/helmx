@@ -1,16 +1,21 @@
+import { isPlainObject, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
-import { useConversationTracking } from '../overview/use-conversation-tracking.js'
+import { trackingSources, useConversationTracking } from '../overview/use-conversation-tracking.js'
+import { compareSummaries, conversationIndex } from '../lib/conversation-index.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useActiveModal,
   useAuthenticated,
   useConversationBackgroundSlice,
+  useConversations,
   usePlugins,
   useHelmxSelector,
   useGroupedUi,
   useLocationTargets,
   usePluginDocsSubset,
+  useProfilesSlice,
   useRightStage,
   useStoreActions,
   useUiPreferences,
@@ -30,6 +35,7 @@ import {
   type ScreenEntriesAttentionIndicator,
 } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { collectViewedScreenTargets, type ScreenActivityDocRef } from './screen-status-model.js'
 import { extractRailQuickEntries, extractSidebarViews } from './sidebar-model.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from './rail-views-preference.js'
@@ -47,17 +53,103 @@ export function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeo
   return collectAttentionTrees({ conversations, plugins, profiles, background })
 }
 
-// Scoped panels apply their own tracking filter to the same raw execution trees.
-export function useAttentionTrees() {
-  const trees = useHelmxSelector(selectAttentionTrees)
-  const { all, directoryIssue } = useConversationGrouping('status')
-  const { attention, failures, workLabels } = useConversationTracking(all)
+const NO_CONVERSATION_IDS: ReadonlySet<number> = new Set()
+
+export function mergeActivityConversations(live: readonly ConversationSummary[], retained: readonly ConversationSummary[]) {
+  if (!retained.length) return live
+  const byId = conversationIndex(live)
+  const extra = retained.filter(c => !byId.has(c.id))
+  return extra.length ? [...live, ...extra].sort(compareSummaries) : live
+}
+
+/** Ask and badge events can announce activity before a corresponding summary upsert. */
+export function useActivityConversations(background: ConversationBackgroundIndex, referencedIds?: ReadonlySet<number>, enabled = true) {
+  const live = useConversations()
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  return useMemo(() => directoryIssue || (!asks.size && !attention.size && !workLabels.size) ? trees : trees.map(raw => {
-    const tree = projectAttentionTree(raw, { attention, failures, asks })
-    const workLabel = workLabels.get(tree.root.id)
-    return workLabel && !tree.hasWaiting && !tree.hasMachineActive ? { ...tree, workLabel } : tree
-  }), [trees, attention, failures, asks, workLabels, directoryIssue])
+  const missingParents = useMemo(() => {
+    if (!enabled) return NO_CONVERSATION_IDS
+    const byId = conversationIndex(live)
+    const ids = new Set<number>()
+    for (const c of live) {
+      if (c.parentConversationId === undefined || c.status !== 'working' && c.status !== 'blocked' && c.status !== 'error' && !c.pendingAskCount) continue
+      const root = byId.get(resolveNotificationRootId(byId, c.id))
+      if (root?.parentConversationId !== undefined && !byId.has(root.parentConversationId)) ids.add(root.parentConversationId)
+    }
+    return ids
+  }, [enabled, live])
+  const ids = useMemo(() => {
+    if (!enabled) return NO_CONVERSATION_IDS
+    const byId = conversationIndex(live)
+    const ids = new Set(missingParents)
+    const include = (id: number) => {
+      if (!byId.has(id)) ids.add(id)
+      else {
+        const parent = byId.get(resolveNotificationRootId(byId, id))?.parentConversationId
+        if (parent !== undefined && !byId.has(parent)) ids.add(parent)
+      }
+    }
+    if (referencedIds) for (const id of referencedIds) include(id)
+    for (const id of asks.keys()) include(id)
+    for (const [id, activity] of background) if (activity.active) include(id)
+    return ids
+  }, [enabled, live, missingParents, referencedIds, asks, background])
+  const { summaries } = useRetainedConversationSummaries(ids, 'parents')
+  return useMemo(() => mergeActivityConversations(live, summaries), [live, summaries])
+}
+
+function includeTrackingWorkReferences(docs: Readonly<Record<string, unknown>>, ids: Set<number>) {
+  for (const doc of Object.values(docs)) {
+    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation) || !Array.isArray(doc.work)) continue
+    for (const work of doc.work) {
+      if (!isPlainObject(work) || work.ask || work.phase === 'completed' || work.phase === 'cancelled' ||
+        !(work.requiresUser === true || work.executionFailed === true || work.phase === 'review')) continue
+      if (typeof work.targetConversationId !== 'number' || doc.byConversation[work.targetConversationId] === 'resolved') continue
+      for (const id of [work.targetConversationId, work.ownerConversationId]) {
+        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
+      }
+    }
+  }
+}
+
+export function useActivityTrees(background: ConversationBackgroundIndex) {
+  const plugins = usePlugins()
+  const { profiles } = useProfilesSlice()
+  const { pluginSlots } = useGroupedUi()
+  const { all, directoryIssue } = useConversationGrouping('status')
+  const directoriesReady = directoryIssue === undefined
+  const asks = useHelmxSelector(s => s.pendingAsksByConv)
+  const keys = useMemo(() => [...trackingSources(pluginSlots, plugins).keys()], [pluginSlots, plugins])
+  const docs = usePluginDocsSubset(keys)
+  const referencedIds = useMemo(() => {
+    if (!directoriesReady) return NO_CONVERSATION_IDS
+    const { attention } = projectConversationTracking({ docs: Object.values(docs), directories: all })
+    includeTrackingWorkReferences(docs, attention)
+    return attention
+  }, [docs, all, directoriesReady])
+  const conversations = useActivityConversations(background, referencedIds)
+  const byId = conversationIndex(conversations)
+  const { attention, failures, workLabels } = useConversationTracking(all, undefined, byId)
+  const trees = useMemo(() => {
+    const rawTrees = collectAttentionTrees({ conversations, profiles, plugins, background })
+    if (!asks.size && (!directoriesReady || !attention.size && !workLabels.size)) return rawTrees
+    return rawTrees.map(raw => {
+      const tree = projectAttentionTree(raw, directoriesReady ? { attention, failures, asks } : { asks })
+      // An ask upsert can precede the summary. The signal still belongs to the focused child.
+      if (!raw.hasWaiting && tree.hasWaiting) {
+        const members = tree.members.map(member => member.id === tree.targetConversationId
+          ? { ...member, pendingAskCount: asks.get(member.id)!.length } : member)
+        return { ...tree, members }
+      }
+      const workLabel = directoriesReady ? workLabels.get(tree.root.id) : undefined
+      return workLabel && !tree.hasWaiting && !tree.hasMachineActive ? { ...tree, workLabel } : tree
+    })
+  }, [conversations, profiles, plugins, background, attention, failures, asks, workLabels, directoriesReady])
+  return { trees, conversations }
+}
+
+export function useAttentionTrees() {
+  const background = useHelmxSelector(s => s.conversationBackground.snapshot.byConversation)
+  return useActivityTrees(background).trees
 }
 
 type Trees = ReturnType<typeof collectAttentionTrees>
@@ -112,8 +204,8 @@ export function useViewedConversations(targets: ReturnType<typeof useReadingTarg
 }
 
 export function useGlobalAttention() {
-  const trees = useAttentionTrees()
   const { background } = useActivityBackground()
+  const { trees } = useActivityTrees(background)
   const viewedConversationIds = useViewedConversations(useReadingTargets(true))
   const indicator = useMemo(
     () => globalIndicator(trees, background, viewedConversationIds),

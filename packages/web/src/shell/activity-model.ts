@@ -17,7 +17,7 @@ import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import { collectAttentionTrees, composeHonestTreeSummary, composeSignalCounts, resolveViewedAttentionBucket, unviewedTreeTone, type AttentionTreeAggregate } from './attention-model.js'
 import { collectEnabledPluginIds, isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
-import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ScreenActivityDocRef } from './screen-status-model.js'
+import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ResolvedScreenActivityItem, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 import { buildStatusSearchAliases } from './workspace-tabs-omnibox.js'
 
@@ -44,6 +44,7 @@ export interface GlobalActivityItem {
   readonly rootConversationId?: number
   readonly conversationId?: number
   readonly previewConversationId?: number
+  readonly previewConversation?: ConversationSummary
   readonly erroredConversationIds?: ReadonlyArray<number>
   readonly unreadConversationId?: number
   readonly pluginId?: string
@@ -82,6 +83,7 @@ export interface BuildGlobalActivityInput {
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   pluginDocs: Readonly<Record<string, unknown>>
+  screenActivityItems?: ReadonlyArray<ResolvedScreenActivityItem>
   viewedConversationIds?: ReadonlySet<number>
   viewedScreenTargets?: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
   openTabKeys?: ReadonlySet<string>
@@ -176,6 +178,7 @@ export function buildGlobalActivitySummary(
     const target: ResolvedTarget = { kind: 'conversation', conversationId: agg.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
     const erroredIds = agg.hasError ? members.filter((m) => m.status === 'error').map((m) => m.id) : []
+    const previewConversation = agg.hasError && !agg.hasWaiting ? agg.representative : existingConvIds.get(agg.targetConversationId) ?? root
     byBucket[bucket].push({
       id: `conv:${root.id}`,
       sourceKind: 'conversation',
@@ -194,7 +197,8 @@ export function buildGlobalActivitySummary(
       updatedAt: maxUpdatedAt,
       rootConversationId: root.id,
       conversationId: agg.targetConversationId,
-      previewConversationId: agg.hasError && !agg.hasWaiting ? agg.representative.id : agg.targetConversationId,
+      previewConversationId: previewConversation.id,
+      previewConversation,
       ...(erroredIds.length > 0 ? { erroredConversationIds: erroredIds } : {}),
       ...(bucket === 'unread_done' ? { unreadConversationId: root.id } : {}),
     })
@@ -202,7 +206,7 @@ export function buildGlobalActivitySummary(
 
   const pluginItems: GlobalActivityItem[] = []
   const excludedByCoord = new Map<string, { wholeScreenViewed: boolean; excludedItemIds: Set<string> }>()
-  for (const pi of resolveScreenActivityItems({ screens: enabledScreens, pluginDocs, locale })) {
+  for (const pi of input.screenActivityItems ?? resolveScreenActivityItems({ screens: enabledScreens, pluginDocs, locale })) {
     if (pi.conversationId !== undefined && existingConvIds.has(pi.conversationId)) continue
     const bucket = resolveActivityBucket(pi.statusTone)
     if (!bucket) continue
@@ -340,13 +344,9 @@ export function buildGlobalActivityOmniboxItems(summary: GlobalActivitySummary |
 
 export function buildActivityScopeOmniboxItem(
   item: GlobalActivityItem,
-  ctx: { conversations: ReadonlyArray<ConversationSummary>; workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>; t: WebMessageTranslator },
+  ctx: { workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>; t: WebMessageTranslator },
 ): OmniboxItem {
-  const byId = conversationIndex(ctx.conversations)
-  const focusedId = item.previewConversationId ?? item.conversationId
-  const conv =
-    (focusedId !== undefined ? byId.get(focusedId) : undefined) ??
-    (item.rootConversationId !== undefined ? byId.get(item.rootConversationId) : undefined)
+  const conv = item.previewConversation
   const openTab = item.openTabKey ? ctx.workspaceTabs.strip.tabs.find((tab) => tab.key === item.openTabKey) : undefined
   const isActive = item.openTabKey !== null && item.openTabKey === ctx.workspaceTabs.strip.activeKey
   const nav = resolveActivityItemNavigationAction(item, ctx.workspaceTabs)
@@ -387,5 +387,5 @@ export function buildActivityScopeOmniboxItem(
 
 export const buildGlobalActivityScopeItems = (
   summary: GlobalActivitySummary | undefined,
-  ctx: { conversations: ReadonlyArray<ConversationSummary>; workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>; t: WebMessageTranslator },
+  ctx: { workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>; t: WebMessageTranslator },
 ): OmniboxItem[] => (summary?.items.length ? summary.items.map((item) => buildActivityScopeOmniboxItem(item, ctx)) : [])

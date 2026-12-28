@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { useActivityDocs, useActivityBackground } from './use-attention-indicator.js'
+import { mergeActivityConversations, useActivityConversations, useActivityDocs, useActivityBackground } from './use-attention-indicator.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from '../lib/browser-notification.js'
 import {
   useAuthConnection,
-  useConversations,
   useGroupedUi,
   useStoreActions,
   useThemePreferencesState,
@@ -68,6 +69,12 @@ function hasUnacknowledgedBlocked(treeSnap: RootTreeActivity | undefined, byId: 
   return false
 }
 
+function completionSummariesReady(rootId: number, cycle: RootTreeCycle, byId: ReadonlyMap<number, ConversationSummary>, missing: ReadonlySet<number>) {
+  if (!byId.has(rootId) && !missing.has(rootId)) return false
+  for (const id of cycle.accumulatedConversationIds) if (!byId.has(id) && !missing.has(id)) return false
+  return true
+}
+
 function canDeliver(flags: { authenticated: boolean; quietNotifyEnabled: boolean; sseConnected: boolean }): boolean {
   return shouldDeliverQuietNotification({
     authenticated: flags.authenticated,
@@ -105,12 +112,20 @@ function deliverScreenNotification(
 }
 
 export function useQuietNotifier(): void {
-  const conversations = useConversations()
   const groupedUi = useGroupedUi()
   const { background, pendingBadgeDocs } = useActivityBackground()
   const { authenticated, sseConnected } = useAuthConnection()
   const { locale, quietNotifyEnabled } = useThemePreferencesState()
   const { openTarget } = useStoreActions()
+  const liveActivity = useActivityConversations(background, undefined, authenticated && quietNotifyEnabled)
+  const [completionIds, setCompletionIds] = useState<ReadonlySet<number>>(() => new Set())
+  const omittedIds = useMemo(() => {
+    const liveById = conversationIndex(liveActivity)
+    return new Set([...completionIds].filter(id => !liveById.has(id)))
+  }, [completionIds, liveActivity])
+  const { summaries, missing } = useRetainedConversationSummaries(omittedIds, 'parents')
+  const conversations = useMemo(() => mergeActivityConversations(liveActivity, summaries), [liveActivity, summaries])
+  const byId = conversationIndex(conversations)
 
   const localeRef = useRef(locale)
   const screenDocRefs = useMemo(() => collectScreenItemStatusDocs(groupedUi.screens), [groupedUi.screens])
@@ -121,13 +136,22 @@ export function useQuietNotifier(): void {
 
   const snapshotRef = useRef(snapshot)
   const screenSnapshotRef = useRef(screenSnapshot)
-  const conversationsRef = useRef(conversations)
   const flagsRef = useRef({ authenticated, quietNotifyEnabled, sseConnected })
   const stateRef = useRef({ trees: new Map<number, RootTreeCycle>(), handledBlockedWatermarks: new Map<number, string>(), baselineSeeded: false })
   const screenStateRef = useRef({ seededDocKeys: new Set<string>(), handledTones: new Map<string, ScreenItemQuietTone>(), cycles: new Map<string, ScreenItemCycle>() })
   const settleCompletionRef = useRef<(rootId: number) => void>(() => {})
   const settleBlockedRef = useRef<(rootId: number) => void>(() => {})
   const settleScreenItemRef = useRef<(key: string) => void>(() => {})
+
+  const updateCompletionIds = () => {
+    const ids = new Set<number>()
+    for (const [rootId, cycle] of stateRef.current.trees) {
+      if (!cycle.accumulatedConversationIds.size) continue
+      ids.add(rootId)
+      for (const id of cycle.accumulatedConversationIds) ids.add(id)
+    }
+    setCompletionIds(previous => previous.size === ids.size && [...ids].every(id => previous.has(id)) ? previous : ids)
+  }
 
   const clearScreenCycle = (cycles: Map<string, ScreenItemCycle>, key: string) => {
     const c = cycles.get(key)
@@ -138,14 +162,12 @@ export function useQuietNotifier(): void {
   useLayoutEffect(() => {
     snapshotRef.current = snapshot
     screenSnapshotRef.current = screenSnapshot
-    conversationsRef.current = conversations
     flagsRef.current = { authenticated, quietNotifyEnabled, sseConnected }
     localeRef.current = locale
 
     const state = stateRef.current
     const screenState = screenStateRef.current
     if (authenticated && quietNotifyEnabled) {
-      const byId = new Map(conversations.map((c) => [c.id, c] as const))
       if (!state.baselineSeeded && sseConnected) {
         for (const c of conversations) if (c.status === 'blocked') state.handledBlockedWatermarks.set(c.id, getBlockedWatermark(c))
         state.baselineSeeded = true
@@ -190,6 +212,7 @@ export function useQuietNotifier(): void {
         if (rs) cycle.rootOwnedByHelmx = rs.ownedBy === 'helmx'
         for (const id of treeSnap.activeConversationIds) cycle.accumulatedConversationIds.add(id)
       }
+      updateCompletionIds()
     }
 
     settleCompletionRef.current = (rootId: number) => {
@@ -201,14 +224,18 @@ export function useQuietNotifier(): void {
       const snap = snapshotRef.current
       const treeSnap = snap.trees.get(rootId)
       if (snap.badgeUnknown || (treeSnap && (treeSnap.activeConversationIds.size > 0 || treeSnap.blockedConversationIds.size > 0))) return
+      // Replacing the working set can drop a settled participant or the entire tree.
+      if (!completionSummariesReady(rootId, cycle, byId, missing)) return
       if (!f.sseConnected) { cycle.holdForReconnect = true; return }
       const accumulated = new Set(cycle.accumulatedConversationIds)
       const rootOwnedByHelmx = cycle.rootOwnedByHelmx
       cycle.accumulatedConversationIds.clear()
       cycle.rootOwnedByHelmx = false
       cycle.holdForReconnect = false
-      const draft = composeTreeCompletionNotification({ rootId, accumulatedConversationIds: accumulated, rootOwnedByHelmx, conversations: conversationsRef.current, t: createWebTranslator(localeRef.current) })
       pruneTreeCycleIfEmpty(st.trees, rootId)
+      updateCompletionIds()
+      if (![...accumulated].some(id => byId.has(id))) return
+      const draft = composeTreeCompletionNotification({ rootId, accumulatedConversationIds: accumulated, rootOwnedByHelmx, conversations, t: createWebTranslator(localeRef.current) })
       deliverTreeNotification(rootId, draft, f, openTarget)
     }
 
@@ -218,15 +245,13 @@ export function useQuietNotifier(): void {
       const st = stateRef.current
       const cycle = st.trees.get(rootId)
       const treeSnap = snapshotRef.current.trees.get(rootId)
-      const convs = conversationsRef.current
-      const byId = new Map(convs.map((c) => [c.id, c] as const))
       if (!hasUnacknowledgedBlocked(treeSnap, byId, st.handledBlockedWatermarks)) {
         if (cycle) cycle.blockedHoldForReconnect = false
         return
       }
       if (!f.sseConnected) { ensureTreeCycle(st.trees, rootId).blockedHoldForReconnect = true; return }
       const blockedNow = treeSnap?.blockedConversationIds ?? new Set<number>()
-      const draft = composeTreeBlockedNotification({ rootId, blockedConversationIds: blockedNow, accumulatedConversationIds: cycle?.accumulatedConversationIds, conversations: convs, t: createWebTranslator(localeRef.current) })
+      const draft = composeTreeBlockedNotification({ rootId, blockedConversationIds: blockedNow, accumulatedConversationIds: cycle?.accumulatedConversationIds, conversations, t: createWebTranslator(localeRef.current) })
       for (const id of blockedNow) { const c = byId.get(id); if (c) st.handledBlockedWatermarks.set(id, getBlockedWatermark(c)) }
       if (cycle) {
         cycle.blockedHoldForReconnect = false
@@ -234,6 +259,7 @@ export function useQuietNotifier(): void {
         if (cycle.completionTimer) { clearTimeout(cycle.completionTimer); cycle.completionTimer = null }
         cycle.holdForReconnect = false
         pruneTreeCycleIfEmpty(st.trees, rootId)
+        updateCompletionIds()
       }
       deliverTreeNotification(rootId, draft, f, openTarget)
     }
@@ -260,7 +286,7 @@ export function useQuietNotifier(): void {
       const loc = localeRef.current
       deliverScreenNotification(composeScreenItemNotification({ item: live, tone, locale: loc, t: createWebTranslator(loc) }), f, openTarget)
     }
-  }, [snapshot, screenSnapshot, conversations, authenticated, quietNotifyEnabled, sseConnected, locale, openTarget])
+  }, [snapshot, screenSnapshot, conversations, byId, missing, authenticated, quietNotifyEnabled, sseConnected, locale, openTarget])
 
   useEffect(() => {
     const st = stateRef.current
@@ -268,11 +294,11 @@ export function useQuietNotifier(): void {
     if (!authenticated || !quietNotifyEnabled) {
       for (const c of st.trees.values()) { if (c.completionTimer) clearTimeout(c.completionTimer); if (c.blockedTimer) clearTimeout(c.blockedTimer) }
       st.trees.clear(); st.handledBlockedWatermarks.clear(); st.baselineSeeded = false
+      updateCompletionIds()
       for (const c of ss.cycles.values()) if (c.timer) clearTimeout(c.timer)
       ss.cycles.clear(); ss.handledTones.clear(); ss.seededDocKeys.clear()
       return
     }
-    const byId = new Map(conversations.map((c) => [c.id, c] as const))
     for (const rootId of new Set([...snapshot.trees.keys(), ...st.trees.keys()])) {
       const treeSnap = snapshot.trees.get(rootId)
       const cycle = st.trees.get(rootId)
@@ -287,7 +313,8 @@ export function useQuietNotifier(): void {
       }
       const latest = st.trees.get(rootId)
       if (!latest) continue
-      const idle = !snapshot.badgeUnknown && !(treeSnap?.activeConversationIds.size) && !(treeSnap?.blockedConversationIds.size)
+      const idle = !snapshot.badgeUnknown && !(treeSnap?.activeConversationIds.size) && !(treeSnap?.blockedConversationIds.size) &&
+        completionSummariesReady(rootId, latest, byId, missing)
       if (!idle) {
         if (latest.completionTimer) { clearTimeout(latest.completionTimer); latest.completionTimer = null }
         latest.holdForReconnect = false
@@ -314,7 +341,7 @@ export function useQuietNotifier(): void {
         c.timer = setTimeout(() => { const cur = screenStateRef.current.cycles.get(key); if (cur) cur.timer = null; settleScreenItemRef.current(key) }, quietNotifyTimings.blockedSettleMs)
       }
     }
-  }, [snapshot, screenSnapshot, conversations, authenticated, quietNotifyEnabled, sseConnected])
+  }, [snapshot, screenSnapshot, byId, missing, authenticated, quietNotifyEnabled, sseConnected])
 
   useEffect(() => () => {
     for (const c of stateRef.current.trees.values()) {
