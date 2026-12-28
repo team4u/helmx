@@ -301,7 +301,6 @@ export const shellMessages = defineMessages({
   'shell.overview.filterNameNode': ['Node', '节点'],
   'shell.overview.filterNameSource': ['Source', '来源'],
   'shell.overview.clearFilterChip': ['Remove filter {name}: {value}', '清除筛选 {name}：{value}'],
-  'shell.sidebar.globalOverview': ['Global overview', '全局总览'],
   'shell.sidebar.viewIndependent': ['All independent conversations', '全部独立会话'],
   'shell.sidebar.viewGroup': ['All {name} conversations', '全部{name}会话'],
   'shell.sidebar.groupConversations': ['{name} conversations', '{name}会话'],

@@ -174,7 +174,7 @@ describe('mobile-bottom-nav', () => {
     await navigateHash('#/c/1', () => window.location.hash === '#/c/1')
 
     const drawer = await openChats(host)
-    const overview = getByRole(drawer, 'button', { name: 'Global overview', exact: true, selector: '.sidebar-working-set-header button' })
+    const overview = getByRole(drawer, 'button', { name: 'View all conversations', exact: true, selector: '.sidebar-view-all-btn' })
     await clickAndWait(overview, () => window.location.hash === '#/overview' && !host.querySelector('.sidebar-open'))
 
     await returnToChat(host)

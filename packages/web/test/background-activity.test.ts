@@ -22,7 +22,7 @@ import {
   resolveStandingStatusIndicator,
   summarizeConversationBackgroundActivity,
 } from '../src/shell/background-activity-model.js'
-import { actClick, buttonByText, mustQuery } from './helpers/dom-harness.js'
+import { actClick, mustQuery } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -354,17 +354,16 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
     locale: 'zh-CN',
     conversations: [conv({ id: 1, title: '活跃会话' }), conv({ id: 77, title: '已归档历史', tags: [ARCHIVED_TAG] })],
   }))
-  assert.ok(zhHtml.includes('全局总览') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史'))
+  assert.ok(zhHtml.includes('查看全部会话') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史'))
 
   const localeStore = sidebarStore({ locale: 'en', conversations: [conv({ id: 1, title: 'Project' })] })
   try {
     await withStoreRoot(localeStore, e(Sidebar), async ({ host }) => {
-      const header = mustQuery(host, '.sidebar-working-set-header')
-      assert.ok(buttonByText(header, 'Global overview'))
+      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent, 'View all conversations')
       await act(async () => { localeStore.setLocale('zh-CN') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && buttonByText(header, '全局总览'))
+      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === '查看全部会话')
       await act(async () => { localeStore.setLocale('en') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'en' && buttonByText(header, 'Global overview'))
+      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === 'View all conversations')
     })
   } finally {
     localStorage.removeItem('helmx:locale')

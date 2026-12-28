@@ -55,10 +55,9 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
   assert.deepEqual(store.getActiveModal(), { kind: 'command-palette' })
   await act(async () => { store.actions.setActiveModal(null) })
 
-  const overview = getByRole(body, 'button', { name: 'Global overview', exact: true, selector: '.sidebar-working-set-header button' })
+  const overview = getByRole(body, 'button', { name: 'View all conversations', exact: true, selector: '.sidebar-view-all-btn' })
   assert.ok(!body.textContent!.includes('Herdr 终端'))
   await actClick(overview)
-  assert.equal(overview.getAttribute('aria-current'), 'page')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   const convSpaceBtn = body.querySelector<HTMLButtonElement>('button[aria-label="Conversations space"]')!
   assert.ok(convSpaceBtn.classList.contains('rail-btn-active'))
@@ -120,8 +119,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   })
   closeCount = 0
   await render(archStore, <Sidebar onClose={() => { closeCount += 1 }} />)
-  assert.ok(document.body.querySelector('.sidebar-view-all-btn') === null)
-  await actClick(buttonByText(document.body, '全局总览'))
+  await actClick(buttonByText(document.body, '查看全部会话'))
   assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview' })
   assert.equal(closeCount, 1)
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
@@ -137,7 +135,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   await render(singleStore, <Sidebar onClose={() => { closeCount += 1 }} />)
   const singleBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!
   assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null && document.body.querySelectorAll('button[aria-label="新话题"]').length === 1 && singleBtn.classList.contains('is-active'))
-  assert.ok(buttonByText(document.body, '全局总览'))
+  assert.ok(buttonByText(document.body, '查看全部会话'))
   await actClick(singleBtn)
   assert.deepEqual(singleStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   assert.equal(closeCount, 1)
@@ -276,7 +274,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await waitForCondition(() => store.getActiveModal()?.kind === 'hub-changelog')
   await act(async () => store.actions.setActiveModal(null))
   assert.equal(document.body.querySelector('.sidebar-context-title')?.textContent, '会话')
-  assert.ok(buttonByText(document.body, '全局总览'))
+  assert.ok(buttonByText(document.body, '查看全部会话'))
   const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages') ?? Object.getOwnPropertyDescriptor(navigator, 'languages')
   Object.defineProperty(navigator, 'languages', { value: ['zh-CN'], configurable: true })
   try { await act(async () => store.setLocalePreference('auto')) } finally {

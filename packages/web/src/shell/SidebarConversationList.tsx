@@ -943,10 +943,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady)
-  const showFilters = workingSet.totalRootCount > 0 || filterOpen || workingSet.searchActive
+  const showListControls = workingSet.totalRootCount > 0 || filterOpen || workingSet.searchActive
   const listTitle = scope ? t('shell.sidebar.groupConversations', { name: scope.directory.label })
     : t('shell.overview.independent')
-  const allLabel = scope ? t('shell.sidebar.viewGroup', { name: scope.directory.label }) : t('shell.sidebar.viewIndependent')
+  const allLabel = scope ? t('shell.sidebar.viewGroup', { name: scope.directory.label })
+    : directories.length ? t('shell.sidebar.viewIndependent') : t('shell.sidebar.viewAll')
   const complete = !workingSet.searchActive && renderedRoots.length === workingSet.totalRootCount
   const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === scope?.group.id && target.draftScope?.pluginId === scope?.directory.pluginId)
   const newTopicButtonClass = `sidebar-new-topic-btn${standbyPresence.active ? ' is-active' : standbyPresence.splitSecondary ? ' is-split' : ''}${standbyPresence.focused ? ' nav-item-focused' : ''}`
@@ -1038,37 +1039,34 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const list = (
     <div className="sidebar-working-set-scroll" ref={rovingContainerRef}>
-      <WorkingSetControlRow
-        className="sidebar-working-set-header"
-        start={<span className="sidebar-group-header"><span className="truncate">{listTitle}</span></span>}
-        actionsClassName="sidebar-group-header-actions"
-        actions={<>
-          <Button size="sm" variant="ghost"
-            aria-current={store.primaryTarget.kind === 'overview' && store.primaryTarget.params?.fixed !== '1' ? 'page' : undefined}
-            onClick={() => { openTarget({ kind: 'overview' }); onNavigate?.() }}>
-            {t('shell.sidebar.globalOverview')}
-          </Button>
-          {showFilters && <>
-            <Tooltip content={t(filterOpen ? 'shell.agents.collapseFilters' : 'shell.sidebar.overviewFilter')} side="top">
-              <IconButton
-                ref={filterToggleRef}
-                variant="ghost"
-                size="sm"
-                className="sidebar-header-icon-btn sidebar-filter-toggle"
-                icon={<HelmxIcon name="list-filter" size={13} />}
-                aria-label={t('shell.sidebar.overviewFilter')}
-                active={filterOpen}
-                aria-expanded={filterOpen}
-                onClick={toggleFilters}
-              />
-            </Tooltip>
-            {focusedConversationId !== null && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
-              <IconButton className="sidebar-header-icon-btn" data-sidebar-action="locate" size="sm" icon="arrow-down-to-line"
-                label={t('shell.sidebar.locateCurrent')} onClick={handleLocateActive} />
-            )}
-          </>}
-        </>}
-      />
+      {showListControls && (
+        <WorkingSetControlRow
+          className="sidebar-working-set-header"
+          start={<span className="sidebar-group-header"><span className="truncate">{listTitle}</span></span>}
+          actionsClassName="sidebar-group-header-actions"
+          actions={
+            <>
+              <Tooltip content={t(filterOpen ? 'shell.agents.collapseFilters' : 'shell.sidebar.overviewFilter')} side="top">
+                <IconButton
+                  ref={filterToggleRef}
+                  variant="ghost"
+                  size="sm"
+                  className="sidebar-header-icon-btn sidebar-filter-toggle"
+                  icon={<HelmxIcon name="list-filter" size={13} />}
+                  aria-label={t('shell.sidebar.overviewFilter')}
+                  active={filterOpen}
+                  aria-expanded={filterOpen}
+                  onClick={toggleFilters}
+                />
+              </Tooltip>
+              {focusedConversationId !== null && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
+                <IconButton className="sidebar-header-icon-btn" data-sidebar-action="locate" size="sm" icon="arrow-down-to-line"
+                  label={t('shell.sidebar.locateCurrent')} onClick={handleLocateActive} />
+              )}
+            </>
+          }
+        />
+      )}
 
       {!filterOpen && workingSet.searchActive && <SidebarFilterChips onRemove={focusToggle}
         query={{ value: query, clear: () => setSearch('') }}
@@ -1139,7 +1137,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     <div className="sidebar-group sidebar-overview-group">
       {topicActions}
       {list}
-      {dataReady && (scopeKey !== 'all' || workingSet.searchActive) && (
+      {dataReady && (
         <button type="button" className="sidebar-view-all-btn" data-complete={complete || undefined} onClick={openOverview}>
           <span>{workingSet.searchActive ? t('shell.sidebar.viewMatchesInOverview') : allLabel}</span>
           {workingSet.searchActive && singleMatchId === undefined ? <Kbd size="sm" desktopOnly>Enter</Kbd> : <HelmxIcon name="chevron-right" size={13} />}
