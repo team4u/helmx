@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useConversationSummaries } from '@helmx/plugin-client'
 import { recentAssistantId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay, type StatusLightTone } from '@helmx/ui'
-import { buildAsyncMessageItems } from '../conversation/omnibox-contributor.js'
+import { buildAsyncMessageItems, buildLocalConversationItems } from '../conversation/omnibox-contributor.js'
 import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
@@ -110,7 +111,12 @@ export function useOmniboxCatalog({
     workspaceKey: activeConversation ? `${activeConversation.id}:${activeConversation.nodeId ?? ''}:${activeConversation.cwd}` : '',
     authenticated, surface: activeSurface, scope, contextOnly, expanded, enabledPluginsKey, suggestNow,
   })
-  const { query, messages, pluginItems, workspaceFiles, suggestItems } = search
+  const { query, parsed, messages, pluginItems, workspaceFiles, suggestItems } = search
+  const directId = authenticated && !search.isComposing && (parsed.effectiveScope === 'all' || parsed.effectiveScope === 'conversations')
+    ? parsed.exactConversationId ?? parsed.numericId : null
+  const { byId: directSummaries } = useConversationSummaries(directId === null ? [] : [directId])
+  const directResult = directId === null ? undefined : directSummaries.get(directId)
+  const directSummary = directResult?.summary
 
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
   const [pendingConfirmAction, setPendingConfirmAction] = useState<OmniboxPluginActionIntent | null>(null)
@@ -232,6 +238,9 @@ export function useOmniboxCatalog({
   const view = useMemo(() => buildOmniboxView({
     query, scope, contextOnly, expanded, activeSurface,
     ...domainCatalog,
+    conversationItems: directSummary && !domainCatalog.conversationItems.some(item => item.conv?.id === directSummary.id)
+      ? [...domainCatalog.conversationItems, ...buildLocalConversationItems([directSummary], t)]
+      : domainCatalog.conversationItems,
     activityItems,
     asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries,
     formatMatchedModelSubtitle: (model, sub) => {
@@ -243,7 +252,7 @@ export function useOmniboxCatalog({
     formatOverviewFilterLabel: () => t('modals.omnibox.filterInOverview'),
     formatActivityOverviewLabel: () => t('shell.activity.openOverview'),
     formatActivityMarkAllReadLabel: () => t('shell.activity.markAllDoneRead'),
-  }, search.parsed), [query, search.parsed, scope, contextOnly, expanded, activeSurface, domainCatalog, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
+  }, parsed), [query, parsed, scope, contextOnly, expanded, activeSurface, domainCatalog, directSummary, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
 
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {
@@ -364,7 +373,7 @@ export function useOmniboxCatalog({
   }, [])
 
   return {
-    search, primaryTarget, close,
+    search, directSearchPending: directId !== null && directResult === undefined, directSearchFailed: directResult?.loadError !== undefined, primaryTarget, close,
     feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
     activeConversation, scopedPluginCommands, invokePluginCommand,
     ...view, activityHighestTone,

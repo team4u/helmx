@@ -94,7 +94,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const catalog = useOmniboxCatalog({ inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded, locateConversation })
   const { setQuery } = catalog.search
   const {
-    search, primaryTarget,
+    search, directSearchPending, directSearchFailed, primaryTarget,
     activeSurfaceSpec, parsed, effectiveScope, effectiveContextOnly, sections, rows, scopeCounts,
     scopedPluginCommands, previewCmd, setPreviewCmd, pendingConfirmAction, confirmActionPending,
     confirmPendingAction, cancelPendingAction, close, invokePluginCommand, executeItem: rawExecuteItem,
@@ -108,7 +108,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
 
   const isLocalOnlyScope = effectiveScope === 'tabs' || effectiveScope === 'activity'
   const { remoteQuery } = search
-  const isSearchPending = !isLocalOnlyScope && remoteQuery !== '' && (search.isComposing || search.searching || !search.settledForCurrentSearch)
+  const isSearchPending = directSearchPending || (!isLocalOnlyScope && remoteQuery !== '' && (search.isComposing || search.searching || !search.settledForCurrentSearch))
   const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
   const isActivityDesktopSession = openedForActivity && !isNarrowOmniboxViewport()
 
@@ -306,7 +306,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     if (isEmptyQuery) {
       if (search.suggestFailed) degradedMessages.push(t('modals.omnibox.suggestFailed'))
       else if (search.suggestFailedPlugins.length > 0) degradedMessages.push(t('modals.omnibox.failedPlugins', { plugins: search.suggestFailedPlugins.join(', ') }))
-    } else if (settledCurrentQuery && search.requestFailed) {
+    } else if (directSearchFailed || (settledCurrentQuery && search.requestFailed)) {
       degradedMessages.push(t('modals.omnibox.searchFailed'))
     } else if (settledCurrentQuery) {
       if (search.messagesUnavailable) degradedMessages.push(t('modals.palette.searchUnavailable'))
@@ -346,7 +346,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
               <DialogTitle className="helmx-sr-only">{t('modals.palette.dialogTitle')}</DialogTitle>
               <OmniboxHeader
                 query={search.query} onQueryChange={handleQueryChange}
-                searching={!isLocalOnlyScope && (search.searching || (isEmptyQuery && search.suggestLoading))}
+                searching={directSearchPending || (!isLocalOnlyScope && (search.searching || (isEmptyQuery && search.suggestLoading)))}
                 listboxId={listboxId} ariaExpanded={rows.length > 0}
                 activeDescendantId={selectedVirtualRow ? `${listboxId}-opt-${selectedIdx}` : undefined}
                 attachInputRef={attachInputRef} onCleared={() => { resetSelection(); inputRef.current?.focus() }}

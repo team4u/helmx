@@ -70,6 +70,28 @@ describe('omnibox-modal', () => {
   beforeEach(() => { resetHappyDom(); clearOmniboxSuggestCache(); clearOmniboxQueryHistory(); window.localStorage.removeItem(OMNIBOX_FRECENCY_STORAGE_KEY) })
   afterEach(() => { restoreFetch?.(); restoreFetch = undefined; clearOmniboxSuggestCache(); clearOmniboxQueryHistory(); unmount() })
 
+  test('exact ID search opens a conversation absent from the live catalog', async () => {
+    const ids: string[] = []
+    const cold = makeConv(42, { title: 'Archived design review' })
+    setFetch(async input => {
+      const url = new URL(urlStrOf(input), 'http://localhost')
+      if (url.pathname === '/api/conversations') {
+        ids.push(url.searchParams.get('conversationIds') ?? '')
+        return jsonOk({ conversations: [cold], watermark: { bootId: 'test', seq: 1 } })
+      }
+      return emptySearch('')
+    })
+    const store = makeTestStore({ conversations: [makeConv(1)], primaryTarget: { kind: 'overview' } })
+    await mountModal(store)
+    await actType(getInput(), '#42')
+    await waitForCondition(() => rowById('conv:42')?.textContent?.includes('Archived design review') === true)
+    assert.deepEqual(ids, ['[42]'])
+    await actKey(getInput(), 'Enter')
+    assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'conversation', conversationId: 42 })
+    assert.deepEqual(store.getConversations().map(item => item.id), [1])
+    await unmount()
+  })
+
   test('scope tabs (Tab/Shift+Tab/ArrowLeft/ArrowRight), View all jump, and primary/split/secondary row actions', async () => {
     setFetch(async () => emptySearch('skill'))
     const skills = Array.from({ length: 8 }, (_, idx) => ({ id: `skill-${idx}`, name: `Skill Alpha ${idx}`, description: 'Skill', source: 'data' as const, references: [] }))
@@ -236,7 +258,7 @@ describe('omnibox-modal', () => {
     } finally { happyDOM.setViewport(viewport) }
   })
 
-  test('async search: Sync-Upper pinning, surface params, AbortController, safe <mark>, degraded notice, #id no-remote', async () => {
+  test('async search: Sync-Upper pinning, surface params, AbortController, safe <mark>, degraded notice, and exact ID skips message search', async () => {
     const requests: Array<{ url: string; signal: AbortSignal | undefined; resolve: (res: Response) => void }> = []
     setFetch((url, init) => new Promise<Response>((resolve) => { requests.push({ url: urlStrOf(url), signal: init?.signal ?? undefined, resolve }) }))
     const store = makeTestStore({
@@ -278,8 +300,14 @@ describe('omnibox-modal', () => {
 
     const countBefore = requests.length
     await actType(input, '#999')
+    await waitForCondition(() => requests.length === countBefore + 1)
+    const directRequest = requests[countBefore]!
+    const directUrl = new URL(directRequest.url, 'http://localhost')
+    assert.equal(directUrl.pathname, '/api/conversations')
+    assert.equal(directUrl.searchParams.get('conversationIds'), '[999]')
+    await act(async () => directRequest.resolve(jsonOk({ conversations: [], watermark: { bootId: 'test', seq: 1 } })))
     await flushMacrotask(40)
-    assert.equal(requests.length, countBefore)
+    assert.equal(requests.length, countBefore + 1)
     assert.ok(document.querySelector('.palette-empty')?.textContent?.includes('No matching results'))
   })
 
