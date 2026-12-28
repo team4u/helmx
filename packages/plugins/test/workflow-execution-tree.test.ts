@@ -26,7 +26,8 @@ test('状态聚合、StatusLight 映射与各来源状态推导（诚实保留 a
     assert.deepEqual([m.executionLightStatus(st), m.isActiveExecutionStatus(st), m.executionListSortBucket(st)], [light, active, bucket])
   }
   for (const [rs, exp] of [['running', 'working'], ['completed', 'done'], ['aborted', 'aborted'], ['failed', 'error']] as const) {
-    assert.deepEqual([m.statusFromRun({ status: rs }), m.statusFromConversation(summary(11, 'idle'), run({ status: rs }))], [exp, exp])
+    assert.deepEqual([m.statusFromRun({ status: rs }), m.statusFromConversation(summary(11, 'working'), run({ status: rs }))], [exp, exp])
+    assert.equal(m.statusFromConversation(summary(11, 'blocked', 1, { pendingAskCount: 1 }), run({ status: rs })), rs === 'running' ? 'blocked' : exp)
   }
   for (const [ns, exp] of [['pending', 'pending'], ['running', 'working'], ['done', 'done'], ['aborted', 'aborted'], ['failed', 'error']] as const) {
     assert.equal(m.statusFromRunNode({ status: ns }), exp)
@@ -121,8 +122,12 @@ test('resolveNodeTitle 与 buildActiveTraySummary 进度/审批/稳定排序/兜
 
   const blocked = m.buildActiveTraySummary({ rootConversationId: 1, conversations: [summary(1, 'working'), summary(21, 'working', 1, { doing: 'pnpm build' }), summary(31, 'blocked', 21, { pendingAskCount: 1, pendingAskSince: 5_000 })], runs: [subRun('wf_21', 1, 21, 'running'), subRun('wf_31', 21, 31, 'running')] })
   assert.deepEqual([blocked.blockedCount, blocked.items[0]!.isBlocked, blocked.items[0]!.activityConversationId, blocked.earliestPendingAskSince], [1, true, 31, 5_000])
-  const settled = m.buildActiveTraySummary({ rootConversationId: 1, conversations: [summary(1, 'idle'), summary(11, 'done', 1, { doing: '旧收尾文案' }), summary(21, 'working', 11, { doing: 'bash: pnpm build' })], runs: [subRun('wf_11', 1, 11, 'completed'), subRun('wf_21', 11, 21, 'running')] })
-  assert.equal(settled.items[0]!.activityConversationId, 21)
+  const settled = m.buildActiveTraySummary({
+    rootConversationId: 1,
+    conversations: [summary(1, 'idle'), summary(11, 'blocked', 1, { pendingAskCount: 1, pendingAskSince: 1_000 }), summary(21, 'blocked', 11, { pendingAskCount: 1, pendingAskSince: 5_000 })],
+    runs: [subRun('wf_11', 1, 11, 'completed'), subRun('wf_21', 11, 21, 'running')],
+  })
+  assert.deepEqual([settled.items[0]!.activityConversationId, settled.earliestPendingAskSince], [21, 5_000])
 
   const rootConv = summary(1, 'working')
   const [c11, c12, c13] = [summary(11, 'working', 1, { title: 'A', updatedAt: 1_000, createdAt: 100 }), summary(12, 'working', 1, { title: 'B', updatedAt: 9_000, createdAt: 200 }), summary(13, 'blocked', 1, { title: 'C', updatedAt: 5_000, createdAt: 300, pendingAskCount: 1, pendingAskSince: 4_000 })]

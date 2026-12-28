@@ -168,8 +168,8 @@ test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock li
   const initial = extractKeyedTrayChildren([e(DockTrayRow, { key: 'a', status: 'running', statusLabel: 'Running', title: 'alpha' }), e(DockTrayRow, { key: 'b', status: 'running', statusLabel: 'Running', title: 'beta' })])
   assert.deepEqual(initial.map((x) => x.key), ['k:a', 'k:b'])
   const reconciled = reconcileFrozenTrayChildren(initial, extractKeyedTrayChildren([e(DockTrayRow, { key: 'b', status: 'waiting', statusLabel: 'Waiting', title: 'beta' }), e(DockTrayRow, { key: 'c', status: 'running', statusLabel: 'Running', title: 'gamma' })]))
-  assert.deepEqual(reconciled.map((x) => x.key), ['k:a', 'k:b', 'k:c'])
-  assert.deepEqual([(reconciled[0]!.element.props as { title: string }).title, (reconciled[1]!.element.props as { status: string }).status, (reconciled[2]!.element.props as { title: string }).title], ['alpha', 'waiting', 'gamma'])
+  assert.deepEqual(reconciled.map((x) => x.key), ['k:b', 'k:c'])
+  assert.deepEqual([(reconciled[0]!.element.props as { status: string }).status, (reconciled[1]!.element.props as { title: string }).title], ['waiting', 'gamma'])
   assert.deepEqual([canHoverPointer('touch'), canHoverPointer('mouse')], [false, true])
   const restoreMedia = mockMatchMedia((q) => q === '(hover: none)').restore
   try { assert.equal(canHoverPointer('mouse'), false) } finally { restoreMedia() }
@@ -197,23 +197,23 @@ test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock li
       await actPointer(region, 'pointerover', { pointerType: 'mouse' })
       assert.deepEqual([region.getAttribute('data-frozen'), listEl.style.minHeight], ['true', '64px'])
 
-      await actRender(() => pushRows([{ key: 'b', title: 'worker-b (done soon)', status: 'waiting' }, { key: 'c', title: 'worker-c', status: 'running' }]))
-      assert.deepEqual(titles(), ['worker-a', 'worker-b (done soon)', 'worker-c'])
+      const first = host.querySelector<HTMLButtonElement>('button.dock-tray-row-main')!
+      const toggle = host.querySelector<HTMLButtonElement>('.dock-tray-bar-toggle')!
+      await actRender(() => first.focus())
+      await actRender(() => pushRows([{ key: 'c', title: 'worker-c', status: 'running' }, { key: 'b', title: 'worker-b (done soon)', status: 'waiting' }]))
+      assert.deepEqual(titles(), ['worker-b (done soon)', 'worker-c'])
+      assert.ok(document.activeElement === toggle)
+      assert.equal(listEl.style.minHeight, '64px')
 
-      const rowBtns = host.querySelectorAll<HTMLButtonElement>('button.dock-tray-row-main')
-      await actEvent(rowBtns[0]!, new window.FocusEvent('focusin', { bubbles: true }))
       await actPointer(region, 'pointerout', { pointerType: 'mouse' })
       await flushMacrotask(70)
       assert.equal(region.getAttribute('data-frozen'), 'true')
 
-      await actRender(() => {
-        rowBtns[0]!.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: rowBtns[1]! }))
-        rowBtns[1]!.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, relatedTarget: rowBtns[0]! }))
-      })
+      await actRender(() => host.querySelector<HTMLButtonElement>('button.dock-tray-row-main')!.focus())
       await flushMacrotask(70)
       assert.equal(region.getAttribute('data-frozen'), 'true')
 
-      await actEvent(rowBtns[1]!, new window.FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }))
+      await actRender(() => outsideBtn.focus())
       assert.equal(region.getAttribute('data-frozen'), 'true')
       await actPointer(region, 'pointerover', { pointerType: 'mouse' })
       await flushMacrotask(70)
@@ -222,7 +222,7 @@ test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock li
       await actPointer(region, 'pointerout', { pointerType: 'mouse' })
       assert.equal(region.getAttribute('data-frozen'), 'true')
       await waitForCondition(() => region.getAttribute('data-frozen') === null, 2_000, 15)
-      assert.deepEqual([listEl.style.minHeight, titles()], ['', ['worker-b (done soon)', 'worker-c']])
+      assert.deepEqual([listEl.style.minHeight, titles()], ['', ['worker-c', 'worker-b (done soon)']])
     })
   } finally { outsideBtn.remove() }
 })

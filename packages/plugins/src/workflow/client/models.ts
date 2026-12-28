@@ -261,8 +261,7 @@ const isActiveNode = (n: ExecutionNode): boolean => isActiveExecutionStatus(n.st
 const minDefined = (a: number | undefined, b: number | undefined): number | undefined => (a === undefined ? b : b === undefined ? a : Math.min(a, b))
 
 function earliestPendingAskOf(node: ExecutionNode): number | undefined {
-  const blocked = node.status === 'blocked' || node.summary?.status === 'blocked' || (node.summary?.pendingAskCount ?? 0) > 0
-  let min = blocked ? firstPositiveTimestamp(node.summary?.pendingAskSince) : undefined
+  let min = node.status === 'blocked' ? firstPositiveTimestamp(node.summary?.pendingAskSince) : undefined
   for (const c of node.children) min = minDefined(min, earliestPendingAskOf(c))
   return min
 }
@@ -315,7 +314,9 @@ export function buildActiveTraySummary(input: BuildExecutionTreeInput, locale: H
       ? deepestMatchingConvId(node, (n) => n.status === 'blocked', true) ?? deepestActive ?? node.conversationId
       : node.conversationId !== undefined && selfActive ? node.conversationId : deepestActive ?? node.conversationId
     return {
-      key: node.key, kind: node.kind, title, isFallbackTitle: resolvedTitle.isFallback,
+      // Binding a child conversation changes the tree key while the run stays the same.
+      key: node.run ? `run:${node.run.id}` : node.key,
+      kind: node.kind, title, isFallbackTitle: resolvedTitle.isFallback,
       status: isBlocked ? 'blocked' : isWorking ? 'working' : node.aggregated.status, isWorking, isBlocked,
       ...(node.conversationId !== undefined ? { conversationId: node.conversationId } : {}),
       ...(activityConversationId !== undefined ? { activityConversationId } : {}),

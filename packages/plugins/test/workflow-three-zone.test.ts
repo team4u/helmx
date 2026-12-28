@@ -53,6 +53,39 @@ test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray、导航�
   })
 })
 
+test('WorkflowActiveTray：展开时绑定子会话，原任务行继续更新', async () => {
+  const starting = run({ id: 'wf_starting', kind: 'subagent', name: '检查构建', nodes: [{ id: 's11', kind: 'agent', status: 'running' }] })
+  const child = makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '检查构建' })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [rootConv], runsByConversation: { 1: [starting] } })
+
+  await h.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), ({ container }) => {
+    const tray = container.querySelector<HTMLElement>('.dock-tray')!
+    act(() => tray.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
+    const row = tray.querySelector<HTMLElement>('.dock-tray-row')!
+    act(() => row.querySelector('button')!.focus())
+    assert.equal(tray.dataset.frozen, 'true')
+
+    h.setConversations([rootConv, child])
+    h.setRuns(1, [subRun(starting.id, 1, child.id, { name: starting.name })])
+    assert.equal(tray.querySelectorAll('.dock-tray-row').length, 1)
+    assert.ok(tray.querySelector('.dock-tray-row') === row)
+    act(() => row.querySelector('button')!.click())
+    assert.equal(h.log.previews.at(-1), child.id)
+  })
+})
+
+test('WorkflowActiveTray：任务结算即移除横条，无需等待子会话摘要更新', async () => {
+  const running = subRun('wf_settling', 1, 11)
+  const child = makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '已结束的任务' })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [rootConv, child], runsByConversation: { 1: [running] } })
+
+  await h.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), ({ container }) => {
+    assert.ok(container.querySelector('.dock-tray'))
+    h.setRuns(1, [{ ...running, status: 'completed', nodes: running.nodes?.map(node => ({ ...node, status: 'done' })) }])
+    assert.ok(container.querySelector('.dock-tray') === null)
+  })
+})
+
 test('WorkflowActiveTray：将子树中的运行会话和审批会话交给宿主动态行', async () => {
   const deepWf = run({ id: 'wf_tray_deep', kind: 'workflow', name: '深水流水线', nodes: [{ id: 'build', label: '编译', kind: 'action', status: 'done' }, { id: 'deploy', label: '部署', kind: 'agent', status: 'running', conversationId: 11 }] })
   const h1 = createWorkflowHostHarness({
