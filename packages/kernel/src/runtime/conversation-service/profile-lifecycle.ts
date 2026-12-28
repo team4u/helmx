@@ -232,7 +232,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   )
   const id = Number(conv.id)
   const convMeta = buildFreshConvMeta({
-    id, title: ctx.capture(id, init.title ?? ''), profileId, tags: init.tags ?? [], parentConversationId,
+    id, title: ctx.capture(undefined, init.title ?? ''), profileId, tags: init.tags ?? [], parentConversationId,
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
@@ -602,9 +602,9 @@ export async function resetConversation(
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
   ctx.checkGuards(id, guard, assertBeforeCommit)
-  const reset = ctx.contentProtection?.()?.prepareReset?.(id, safeText)
-  await conversation.reset(reset ? reset.handoff : safeText && ctx.capture(id, safeText), BACKGROUND_CONTEXT)
-  reset?.commit()
+  const protection = ctx.contentProtection?.()
+  const handoff = safeText && (protection?.prepareReset?.(id, safeText) ?? ctx.capture(id, safeText))
+  await conversation.reset(handoff, BACKGROUND_CONTEXT)
   ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
     ctx.runtimeModelOverrides.delete(id)
@@ -685,7 +685,7 @@ export async function forkConversation(
   await ctx.commitChildRegistration(explicitParentId, newId, () => {
     ctx.recordForkSource(newId, id, entryId)
     ctx.store.upsertConv(buildFreshConvMeta({
-      id: newId, title: ctx.capture(newId, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
+      id: newId, title: ctx.capture(undefined, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
     }))

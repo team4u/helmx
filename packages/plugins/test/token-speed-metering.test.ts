@@ -3,7 +3,7 @@
  *
  * 1. 中断重试：attempt 1 aborted/error 废弃段彻底剔除，attempt 2 成功总量精确对账；
  * 2. 瞬时工具轮（< 1ms 切轮）：按 taskId 精确分段，间隙绝不进 decodeMs；
- * 3. 多轮失败重试：失败段用量作废，等待本次请求的样本；
+ * 3. 多轮失败重试：失败段用量作废，保留此前的有效测速；
  * 4. 延迟响应（deferred）作废与旧任务/旧 attempt 乱序守卫；
  * 5. 长回合合计、字符累计估算、流式停顿、集中推送和未计时推理。
  */
@@ -61,7 +61,7 @@ test('回归 2：短工具轮瞬时切换——按 taskId 精确分段，间隙�
   assert.ok(Math.abs(settled.rate!.tps - (120 / 330) * 1000) < 1e-6)
 })
 
-test('失败重试切回等待样本，保留本回合已结算的用量', () => {
+test('失败重试恢复最近一次已结算的测速，丢弃失败段的数据', () => {
   const tracker = trackerOf()
   tracker.observeStream(reqStart(1, 0))
   tracker.observeStream(blkStart(1, 100, 'toolCall', { chars: 4 }))
@@ -72,13 +72,16 @@ test('失败重试切回等待样本，保留本回合已结算的用量', () =>
   assert.ok(Math.abs(round1Tps - 250) < 1e-6)
 
   tracker.observeStream(reqStart(2, 500, 1))
+  assert.equal(tracker.liveStatus(500)?.previousRate?.tps, 250)
   tracker.observeStream(chunk(2, 610, 'text', 400, { attempt: 1 }))
   tracker.observeStream(chunk(2, 810, 'text', 400, { attempt: 1 }))
   assert.equal(tracker.liveStatus(810)?.rate?.tps, 500)
   tracker.observeStream(respEnd(2, 820, 'error', { attempt: 1 }))
 
   const waiting = tracker.liveStatus(820)!
-  assert.deepEqual([waiting.phase, waiting.outputTokens, waiting.rate], ['decoding', 50, undefined])
+  assert.deepEqual([waiting.phase, waiting.outputTokens, waiting.rate, waiting.previousRate?.tps], ['decoding', 50, undefined, 250])
+  const interrupted = tracker.settle(830, true)
+  assert.deepEqual([interrupted?.phase, interrupted?.rate, interrupted?.previousRate?.tps], ['settled', undefined, 250])
 })
 
 test('边界：deferred 响应与乱序低 taskId/attempt 帧不污染当前统计', () => {

@@ -143,6 +143,8 @@ export class PluginHost {
       (pluginId, name, value) => options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId, name, value } satisfies PublicPluginDoc }),
       {
         sessionStore: options.sessionDocs,
+        encryption: options.encryption,
+        contextId: options.sessionContextId,
         assertConversationExists: (id) => options.host.getConversation(id),
         emitSessionDocUpdated: (doc) => {
           if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {

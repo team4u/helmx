@@ -19,11 +19,14 @@ import {
   type ModelsStore,
   type Provider,
 } from '@earendil-works/pi-ai'
+import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
+  compileLiteralRedactor,
   errorMessageOf,
   omitUndefined,
+  redactJsonValue,
   HelmxError,
   isModelQuotaExhausted,
   type ModelCatalog,
@@ -33,10 +36,11 @@ import {
   type ModelTurnTraceSource,
   type ProviderConfig,
 } from '@helmx/protocol'
+import { REDACTED_MARKER } from '../services/secret-stash.js'
 import { estimateTokens } from './context-usage.js'
 import type { KernelDiagnosticEmitter } from './diagnostics.js'
 import {
-  captureModelText, completeProtectedModel, getModelContentProtection, ModelContentProtectionError,
+  captureModelError, captureModelText, completeProtectedModel, getModelContentProtection, ModelContentProtectionError,
   type HarnessModelProtection,
 } from './model-content-protection.js'
 
@@ -45,6 +49,7 @@ export type { ModelCatalog, ModelCatalogEntry }
 interface ModelGatewayOptions {
   providers: ProviderConfig[]
   apiKeys: () => Record<string, string>
+  readApiKeys?: () => Promise<Record<string, string>>
   modelsStore?: ModelsStore
   extraProviders?: Provider[]
 }
@@ -106,32 +111,116 @@ function compatModel(id: string, config: ProviderConfig): Model<'openai-completi
     : { ...shared, api: 'openai-completions' }
 }
 
-function withInjectedKey(provider: Provider, injectedKey: string | undefined): Provider {
+function withInjectedKey(
+  provider: Provider, injectedKey: string | undefined, readApiKeys: ModelGatewayOptions['readApiKeys'], injectedSource?: string,
+): Provider {
   const base = provider.auth.apiKey
   if (!injectedKey || !base) return provider
   const inject = (input: Parameters<ApiKeyAuth['resolve']>[0]) => ({
     ...input,
     credential: { ...input.credential, type: 'api_key' as const, key: input.credential?.key ?? injectedKey },
   })
+  const matcher = compileLiteralRedactor([injectedKey], /\[REDACTED\]/)
+  const redact = (text: string) => matcher.replace(text, () => REDACTED_MARKER)
+  const safeOperation = async <T>(run: () => Promise<T>): Promise<T> => {
+    try { return await run() } catch (error) {
+      if (error instanceof HelmxError) throw new HelmxError(error.code, redact(error.message), error.status)
+      throw captureModelError(error, redact)
+    }
+  }
+  const resolveInjected: ApiKeyAuth['resolve'] = (input) => safeOperation(async () => {
+    const result = await base.resolve(inject(input))
+    return result && input.credential?.key == null && injectedSource !== undefined
+      ? { ...result, source: injectedSource }
+      : result
+  })
+  const resolve: ApiKeyAuth['resolve'] = async (input) => {
+    if (input.credential?.key == null && readApiKeys) {
+      const keys = await readApiKeys()
+      input.signal.throwIfAborted()
+      // A retained SDK catalog must never authenticate with a replaced or deleted key.
+      if (!Object.hasOwn(keys, provider.id) || keys[provider.id] !== injectedKey) {
+        throw new HelmxError('provider_key_changed', `Saved API key for provider '${provider.id}' changed. Reload the model catalog.`, 409)
+      }
+    }
+    return resolveInjected(input)
+  }
+  const check: NonNullable<ApiKeyAuth['check']> = async (input) => {
+    // Availability is a catalog snapshot. Only request authentication can use the saved key.
+    if (base.check) return safeOperation(() => base.check!(inject(input)))
+    const result = await resolveInjected(input)
+    return result && { type: 'api_key', source: result.source }
+  }
+  const safeErrorResult = <T extends { errorMessage?: string }>(message: T): T => {
+    const errorMessage = message.errorMessage === undefined ? undefined : redact(message.errorMessage)
+    return errorMessage === message.errorMessage ? message : { ...message, errorMessage }
+  }
+  const safeStream = (open: () => AssistantMessageEventStream) => {
+    // Keep sanitizing this key even when a concurrent reload removes its global registration.
+    try { return mapModelStream(open(), (message) => redactModelDiagnostics(message, redact), redact) } catch (error) {
+      throw captureModelError(error, redact)
+    }
+  }
   return {
     ...provider,
+    get baseUrl() { return provider.baseUrl },
     auth: {
       ...provider.auth,
-      apiKey: { ...base, ...(base.check ? { check: (i) => base.check!(inject(i)) } : {}), resolve: (i) => base.resolve(inject(i)) },
+      apiKey: { ...base, check, resolve },
     },
+    stream: (model, context, options) => safeStream(() => provider.stream(model, context, options)),
+    streamSimple: (model, context, options) => safeStream(() => provider.streamSimple(model, context, options)),
+    ...(provider.fetchDeferred ? { fetchDeferred: (model, handle, options) => safeStream(() => provider.fetchDeferred!(model, handle, options)) } : {}),
+    ...(provider.cancelDeferred ? { cancelDeferred: (model, handle, options) => safeOperation(() => provider.cancelDeferred!(model, handle, options)) } : {}),
+    ...(provider.refreshModels ? { refreshModels: (ctx) => safeOperation(() => provider.refreshModels!(ctx)) } : {}),
+    ...(provider.generateImages ? { generateImages: (model, context, options) => safeOperation(() => provider.generateImages!(model, context, options)).then(safeErrorResult) } : {}),
+    ...(provider.classify ? { classify: (model, context, options) => safeOperation(() => provider.classify!(model, context, options)).then(safeErrorResult) } : {}),
   }
+}
+
+export function redactModelDiagnostics(message: AssistantMessage, redact: (text: string) => string): AssistantMessage {
+  if (message.errorMessage === undefined && message.rawStopReason === undefined && message.diagnostics === undefined) return message
+  return {
+    ...message,
+    ...(message.errorMessage === undefined ? {} : { errorMessage: redact(message.errorMessage) }),
+    ...(message.rawStopReason === undefined ? {} : { rawStopReason: redact(message.rawStopReason) }),
+    ...(message.diagnostics === undefined ? {} : {
+      diagnostics: redactJsonValue(message.diagnostics, redact, { stripUndefined: 'plain' }) as NonNullable<AssistantMessage['diagnostics']>,
+    }),
+  }
+}
+
+export function mapModelStream(
+  stream: AssistantMessageEventStream, prepare: (message: AssistantMessage) => AssistantMessage, redact: (text: string) => string,
+): AssistantMessageEventStream {
+  return new Proxy(stream, {
+    get(target, key) {
+      if (key === 'result') return () => target.result().then(prepare, (error) => { throw captureModelError(error, redact) })
+      if (key === Symbol.asyncIterator) return async function* () {
+        try {
+          for await (const event of target) {
+            if (event.type === 'error') yield { ...event, error: prepare(event.error) }
+            else if (event.type === 'done') yield { ...event, message: prepare(event.message) }
+            else yield { ...event, partial: prepare(event.partial) }
+          }
+        } catch (error) { throw captureModelError(error, redact) }
+      }
+      const value = Reflect.get(target, key, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
 }
 
 export function buildModels(options: ModelGatewayOptions): Models {
   const models = createModels(options.modelsStore ? { modelsStore: options.modelsStore } : undefined)
   const keys = options.apiKeys()
-  for (const p of [...builtinProviders(), ...(options.extraProviders ?? [])]) {
-    models.setProvider(withInjectedKey(p, keys[p.id]))
-  }
+  const setProvider = (provider: Provider, injectedSource?: string) => models.setProvider(withInjectedKey(
+    provider, Object.hasOwn(keys, provider.id) ? keys[provider.id] : undefined, options.readApiKeys, injectedSource,
+  ))
+  for (const provider of [...builtinProviders(), ...(options.extraProviders ?? [])]) setProvider(provider)
   for (const config of options.providers) {
     if (!config.enabled) continue
-    const apiKey = keys[config.id]
-    models.setProvider(
+    setProvider(
       createProvider({
         id: config.id,
         name: config.label ?? config.id,
@@ -141,16 +230,14 @@ export function buildModels(options: ModelGatewayOptions): Models {
             name: `${config.id} API key`,
             resolve: async ({ credential, signal }) => {
               signal.throwIfAborted()
-              const effective = credential?.key ?? apiKey
-              return effective
-                ? { auth: { apiKey: effective }, source: credential?.key ? 'stored credential' : 'helmx providers.json credentials' }
-                : undefined
+              return credential?.key ? { auth: { apiKey: credential.key }, source: 'stored credential' } : undefined
             },
           },
         },
         models: config.models.map((m) => compatModel(m, config)),
         api: config.protocol === 'anthropic' ? anthropicMessagesApi() : openAICompletionsApi(),
       }),
+      'helmx providers.json credentials',
     )
   }
   return models

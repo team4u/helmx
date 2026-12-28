@@ -1,6 +1,6 @@
 import {
   CONTENT_PROTECTION_CAPABILITY_ID, HelmxError, MODEL_PROVIDER_DETAIL_SECTION_SLOT,
-  checkSchema, s, type ContentProtection, type PluginActionContext, type PluginDefinition, type ModelProviderSummary,
+  checkSchema, isConversationArchived, s, type ContentProtection, type PluginActionContext, type PluginDefinition, type ModelProviderSummary,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONTEXT_RECEIPT_DETAIL_SLOT } from './context-receipt/detail-slot.js'
@@ -10,7 +10,7 @@ import { confirmUse } from './privacy/approval.js'
 import {
   PRIVACY_PLUGIN_ID, configSchema, defaults, historySchema, previewSchema, settingsSchema, savedSchema, type PrivacyRecord,
 } from './privacy/contracts.js'
-import { compilePolicy, endpointPin, preview, PrivacyProtection } from './privacy/protection.js'
+import { compilePolicy, endpointPin, preview, PrivacyProtection, type StoredPrivacyValues } from './privacy/protection.js'
 
 export { PRIVACY_PLUGIN_ID }
 const configKey = 'rules'
@@ -31,9 +31,15 @@ export function createPrivacyPlugin(): PluginDefinition {
     ...resolvePluginClientAssets(PRIVACY_PLUGIN_ID, 'privacy', 'privacy_client_missing'),
     definePlugin(ctx) {
       const history = ctx.sessionDoc<PrivacyRecord[]>('requests', [], { durable: false, public: false })
+      const values = ctx.sessionDoc<StoredPrivacyValues | null>('values', null, { encrypted: true })
       const redact = (text: string) => ctx.host.redact(text)
       const protection = new PrivacyProtection({
         redact,
+        load: values.get,
+        save: values.set,
+        contextId: values.contextId,
+        stageReset: values.stageReset,
+        isArchived: id => isConversationArchived(ctx.host.getConversation(id)),
         approve: (use, refs) => confirmUse(ctx, use, refs),
         record(id, record) {
           history.update(id, rows => [record, ...rows.filter(r => r.taskId !== record.taskId || r.attempt !== record.attempt)].slice(0, 10))
@@ -45,9 +51,13 @@ export function createPrivacyPlugin(): PluginDefinition {
         const id = asDeletedConversationId(raw)
         if (id !== undefined) protection.forget(id)
       })
+      ctx.host.onEvent('conversation.upsert', ({ conversation }) => {
+        if (isConversationArchived(conversation)) protection.revokeGrants(conversation.id)
+      })
       ctx.host.onEvent('conversation.entry', raw => {
         const entry = asConversationEntryEvent(raw)
         if (entry?.kind !== 'pi.reset') return
+        protection.clearPreviousContext(entry.conversationId)
         history.delete(entry.conversationId)
       })
       ctx.service({

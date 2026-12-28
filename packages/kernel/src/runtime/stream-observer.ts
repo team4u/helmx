@@ -6,7 +6,7 @@ import {
   captureModelError, captureModelResult, captureModelText, getModelContentProtection, ModelContentProtectionError,
   openProtectedModelStream, protectModelStream, type HarnessModelProtection,
 } from './model-content-protection.js'
-import { normalizeModelQuotaError } from './models.js'
+import { mapModelStream, normalizeModelQuotaError, redactModelDiagnostics } from './models.js'
 
 export interface ModelStreamRequestMeta { readonly conversationId: number; readonly taskId: number; readonly attempt: number }
 export interface ModelStreamObserverOptions {
@@ -193,12 +193,7 @@ export function wrapModelsForStreamObservation(
 ): Models {
   const cached = cache?.get(base)
   if (cached) return cached
-  const prepareResult = (result: AssistantMessage): AssistantMessage => {
-    const message = normalizeModelQuotaError(result)
-    if (message.errorMessage === undefined) return message
-    const errorMessage = redactError(message.errorMessage)
-    return errorMessage === message.errorMessage ? message : { ...message, errorMessage }
-  }
+  const prepareResult = (result: AssistantMessage): AssistantMessage => redactModelDiagnostics(normalizeModelQuotaError(result), redactError)
   const wrapped = new Proxy(base, {
     get(target, prop) {
       if (prop === 'streamSimple') {
@@ -220,14 +215,7 @@ export function wrapModelsForStreamObservation(
               }
             }, model, options?.signal, normalizeModelQuotaError)
           }
-          const stream = observe(() => target.streamSimple(model, context, options))
-          return new Proxy(stream, {
-            get(events, key) {
-              if (key === 'result') return () => events.result().then(prepareResult)
-              const value = Reflect.get(events, key, events)
-              return typeof value === 'function' ? value.bind(events) : value
-            },
-          })
+          return mapModelStream(observe(() => target.streamSimple(model, context, options)), prepareResult, redactError)
         }
       }
       if (prop === 'completeSimple') return (...args: Parameters<Models['completeSimple']>) => target.completeSimple(...args).then(prepareResult)

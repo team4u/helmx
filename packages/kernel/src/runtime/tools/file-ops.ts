@@ -96,6 +96,7 @@ async function mutateFile(
 ): Promise<ToolExecutionResult> {
   const redact = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, deps.redact, text) : deps.redact
   const revision = protection?.revision
+  const generation = hasReferences ? protection?.useGeneration?.(api.conversationId) : undefined
   try {
     rejectTargetReferences(path)
     if (hasReferences) requireReferenceProtection(protection)
@@ -114,7 +115,9 @@ async function mutateFile(
           throw new ContentBoundaryError('content_target_changed: the protected write destination changed')
         }
         assertCurrentProtection(deps, protection)
-        if (protection?.revision !== revision) throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
+        if (protection?.revision !== revision || (hasReferences && protection?.useGeneration?.(api.conversationId) !== generation)) {
+          throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
+        }
         throwIfToolAborted(context.abortSignal)
       })
     }, context)

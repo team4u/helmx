@@ -64,6 +64,7 @@ import type {
   JsonSchema,
   MaybePromise,
   PluginDocOptions,
+  PluginSessionDocOptions,
   PluginDoctorReport,
   PluginHumanChannelInfo,
   PluginInUseItem,
@@ -220,6 +221,13 @@ export interface PluginSessionDocHandle<TState = unknown> {
   delete(conversationId: number): void
   listConversationIds(): number[]
   flush(): Promise<void>
+}
+
+export interface EncryptedPluginSessionDocHandle<TState> extends PluginSessionDocHandle<TState> {
+  /** The current private context, updated synchronously when a reset becomes visible. */
+  contextId(conversationId: number): number
+  /** Stage private state for the reset carrying this exact handoff. */
+  stageReset(conversationId: number, handoff: string, value: TState): void
 }
 
 export interface PluginServiceSpec {
@@ -692,7 +700,8 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void
   doc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginDocHandle<TState>
-  sessionDoc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginSessionDocHandle<TState>
+  sessionDoc<TState>(name: string, initial: TState, opts: PluginSessionDocOptions & { encrypted: true }): EncryptedPluginSessionDocHandle<TState>
+  sessionDoc<TState>(name: string, initial: TState, opts?: PluginSessionDocOptions): PluginSessionDocHandle<TState>
   kv<T = unknown>(namespace: string): PluginKvHandle<T>
   provide<T>(capabilityId: string, impl: T): () => void
   consume<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>

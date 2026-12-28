@@ -304,6 +304,7 @@ async function executeProtectedShell(
   const ctx = contextWithSignal(abort)
   try {
     const revision = protection.revision
+    const generation = conversationId === undefined ? undefined : protection.useGeneration?.(conversationId)
     let command = original
     let env = options.env
     const references = [...new Set((typeof original === 'string' ? [original] : original).flatMap(contentReferences))]
@@ -333,7 +334,9 @@ async function executeProtectedShell(
       command = prepared.source
     }
     assertCurrentProtection(deps, protection)
-    if (protection.revision !== revision) throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
+    if (protection.revision !== revision || (references.length && conversationId !== undefined && protection.useGeneration?.(conversationId) !== generation)) {
+      throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
+    }
     throwIfToolAborted(abort)
     const output = new ProtectedShellOutput()
     let result: Awaited<ReturnType<ExecutionEnv['exec']>>

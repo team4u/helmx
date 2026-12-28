@@ -232,7 +232,9 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.deepEqual([await svc.getPluginSecret('builtin:triggers', 'webhook:a'), await svc.getPluginSecret('builtin:triggers', 'webhook:b'), await svc.getPluginSecret('builtin:other', 'keep')], [undefined, 'sb', 'sk'])
   await svc.deletePluginSecret('builtin:triggers', 'webhook:b')
   const raw = JSON.parse(readFileSync(credentialsPath(credDir), 'utf8')) as { pluginSecrets: Record<string, Record<string, string>> }
-  assert.ok(raw.pluginSecrets['builtin:triggers'] === undefined && raw.pluginSecrets['builtin:other']!['keep'] === 'sk')
+  assert.equal(raw.pluginSecrets['builtin:triggers'], undefined)
+  assert.match(raw.pluginSecrets['builtin:other']!['keep']!, /^helmx:v1:/)
+  assert.equal(await svc.getPluginSecret('builtin:other', 'keep'), 'sk')
   await assertCredentialsMode0600(credDir)
 })
 

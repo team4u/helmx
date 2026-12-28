@@ -13,6 +13,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationLive, ConversationStreamEvent, HelmxEventFrame } from '@helmx/protocol'
 import { HelmxError, applyConversationLiveDelta } from '@helmx/protocol'
 import { EventHub } from '../src/runtime/events.js'
+import { buildModels } from '../src/runtime/models.js'
 import { emptySnapshot } from './helpers/event-stream-sink.js'
 import { ModelStreamObserver, countDeltaChars, wrapModelsForStreamObservation } from '../src/runtime/stream-observer.js'
 import { fauxToolMsg, deferred, waitFor } from './helpers.js'
@@ -30,7 +31,7 @@ const makeStreamProvider = (id: string, modelId: string, streamSimple: StreamSim
     id,
     name: id,
     baseUrl: 'http://localhost:0',
-    auth: { apiKey: { name: 'none', resolve: async () => ({ auth: { apiKey: 'k' }, source: 'test' }) } },
+    auth: { apiKey: { name: 'none', resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key ?? 'k' }, source: 'test' }) } },
     models: [makeTestModel(id, modelId, { api: `${id}-api` as Api, reasoning: true, contextWindow: 32_000, ...extra })],
     api: { stream: () => createAssistantMessageEventStream(), streamSimple },
   })
@@ -62,6 +63,40 @@ describe('countDeltaChars & EventHub.dispatchTransientStream', () => {
 })
 
 describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
+  it('redacts saved keys in SDK stream events, results and telemetry status', async () => {
+    const key = 'fixture-stream-diagnostic-key'
+    const diagnostics = [{
+      type: 'request_error', timestamp: 1, error: { message: `Denied ${key}`, stack: `Stack ${key}` },
+      details: { nested: [{ [key]: key }] },
+    }]
+    const provider = makeStreamProvider('diagnostic', 'm1', (_model, _context, options) => {
+      const stream = createAssistantMessageEventStream()
+      assert.equal(options?.apiKey, key)
+      const message = { ...dummyMsg('error'), errorMessage: `Denied ${key}`, rawStopReason: key, diagnostics }
+      stream.push({ type: 'start', partial: { ...message, stopReason: 'pending' } })
+      stream.push({ type: 'error', reason: 'error', error: message })
+      return stream
+    })
+    const models = buildModels({ providers: [], extraProviders: [provider], apiKeys: () => ({ diagnostic: key }) })
+    type Telemetry = NonNullable<NonNullable<Parameters<typeof models.streamSimple>[2]>['telemetry']>
+    const statuses: unknown[] = []
+    const telemetry: Telemetry = {
+      async startSpan(_options, run) {
+        return run({ ...telemetry, addLink() {}, addEvent() {}, setAttributes() {}, setStatus(status) { statuses.push(status) } })
+      },
+      addLink() {}, addEvent() {}, setAttributes() {}, setStatus() {},
+    }
+    const stream = models.streamSimple(models.getModel('diagnostic', 'm1')!, { messages: [] }, { telemetry })
+    const events = []
+    for await (const event of stream) events.push(event)
+    const result = await stream.result()
+    assert.equal(result.errorMessage, 'Denied [REDACTED]')
+    assert.deepEqual(events.map(({ type }) => type), ['start', 'error'])
+    assert.deepEqual(result.diagnostics?.[0]?.details, { nested: [{ '[REDACTED]': '[REDACTED]' }] })
+    assert.match(JSON.stringify(statuses), /Denied \[REDACTED\]/)
+    assert.ok(!JSON.stringify({ result, events, statuses }).includes(key))
+  })
+
   it('emits content-free events for thinking/text/toolCall, preserves stream.result(), handles abort & sync open errors', async () => {
     let tick = 100
     const emitted: ConversationStreamEvent[] = []

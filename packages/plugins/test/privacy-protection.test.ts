@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { contentReferences, type ContentUse } from '@helmx/protocol'
 import { defaults, type PrivacyRecord } from '../src/privacy/contracts.js'
-import { PrivacyProtection, bypassProvider, compilePolicy, endpointPin, preview } from '../src/privacy/protection.js'
+import { PrivacyProtection, bypassProvider, compilePolicy, endpointPin, preview, type StoredPrivacyValues } from '../src/privacy/protection.js'
 
 const value = 'cobalt-needle-17264'
 const target = { kind: 'file', path: '/project/config' } as const
@@ -71,16 +71,25 @@ test('拦截请求记录去重后的类型和数量，错误与记录不含明�
 })
 
 test('重置只保留新交接内容的映射，同时撤销旧会话投影及授权', async () => {
-  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { return true } })
-  guard.configure(policy())
-  const old = guard.capture(1, value)
+  let contextId = 0
+  let stored: StoredPrivacyValues | null = null
+  let staged: StoredPrivacyValues | null = null
+  const guard = new PrivacyProtection({
+    redact: identity, record() {}, async approve() { return true },
+    contextId: () => contextId, load: () => stored, save: (_id, data) => { stored = structuredClone(data) },
+    stageReset: (_id, _handoff, data) => { staged = structuredClone(data) },
+  })
+  guard.configure(compilePolicy(defaults()))
+  const old = guard.capture(1, value, 'password')
   const request = guard.request({ conversationId: 1, provider: 'remote' })
-  const reset = guard.prepareReset(1, value)
-  assert.ok(reset.handoff && reset.handoff !== old && reset.handoff !== value)
-  reset.commit()
+  const handoff = guard.prepareReset(1, value)
+  assert.ok(handoff !== old && handoff !== value)
+  assert.equal((await guard.authorize(use, [old])).get(old), value)
+  stored = staged
+  contextId++
   assert.throws(() => request.finish(), { code: 'privacy_reference_expired' })
   await assert.rejects(guard.authorize(use, [old]), { code: 'privacy_reference_expired' })
-  assert.equal((await guard.authorize(use, [reset.handoff])).get(reset.handoff), value)
+  assert.equal((await guard.authorize(use, [handoff])).get(handoff), value)
 })
 
 test('更改网关端点后，旧授权不能将原值发送到新地址', () => {

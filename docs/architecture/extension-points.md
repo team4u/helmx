@@ -79,6 +79,8 @@ flowchart LR
 | **`ctx.doc`** | 全局/插件级单文档 | 仅用于低频设置或全局索引；硬上限 **2 MiB**，超限报错 **`413`**，**禁止写入高频会话数据**。 |
 | **`ctx.kv<T>(namespace)`** | 命名空间化 SQLite 键值表（`helmx_plugin_kv`） | 提供 `get` / `set` / `delete` / `list`（带前缀过滤与分页）；单条 JSON 序列化上限 **256 KiB（`256 * 1024` 字节）**，超限拒收 **`413 plugin_kv_too_large`**。 |
 
+`ctx.sessionDoc` 可声明 `{ encrypted: true }` 来保存仅供插件后端读取的当前上下文数据。宿主要求文档私有且持久化，通过平台端口加密后写入 SQLite。密文绑定插件、文档名和会话。会话删除或重置时，宿主清理对应密文，停用期间也生效。加密文档可在提交重置前调用 `stageReset`，为经过保护的交接文本保存新上下文数据。宿主在 SDK 应用匹配的重置时启用该数据，并更新 `contextId`。插件可以用 `contextId` 检查缓存与授权是否仍属于当前上下文。启动时，宿主核对已提交的重置与待恢复工作，恢复已生效的交接数据并清理遗留密文。
+
 ### 4.3 交互渠道闭环（`ctx.humanChannel`）
 
 外部聊天软件桥接器或自定义人类终端插件通过 `ctx.humanChannel(spec)` 注册受权 `HumanChannelHandle`（专用于代表真实人类投递消息；常规插件协作与自动化可直接经 `ctx.host` / `ctx.action` 操作 `human` 与 `helmx` 会话）：

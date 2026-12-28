@@ -4,13 +4,16 @@ import {
   compareCodeUnit,
   isPlainObject,
   redactJsonValue,
+  type EncryptedPluginSessionDocHandle,
   type PluginDocHandle,
   type PluginDocOptions,
   type PluginManifestDoc,
-  type PluginSessionDocHandle,
+  type PluginSessionDocOptions,
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
 } from '@helmx/protocol'
+import type { StorageEncryptionPort } from '../platform-ports.js'
+import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, encryptedSessionDocRecord, handoffDigest } from './encrypted-session-doc.js'
 import { assertValidId, jsonClone } from './shared.js'
 
 export interface PluginDocStore {
@@ -33,7 +36,9 @@ export interface PluginSessionDocStore {
 
 export interface PluginDocRegistryOptions {
   sessionStore?: PluginSessionDocStore
-  assertConversationExists?: (conversationId: number) => void
+  assertConversationExists?: (conversationId: number) => { lastEntryId?: number } | void
+  encryption?: StorageEncryptionPort
+  contextId?: (conversationId: number) => number
   emitSessionDocUpdated?: (doc: PublicPluginSessionDoc) => void
   maxDocJsonBytes?: number
   redactText?: (text: string) => string
@@ -44,7 +49,7 @@ const identity = (text: string) => text
 
 type Registration = { isPublic: boolean; durable: boolean } & (
   | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void }
-  | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown> }
+  | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown>; storageName: string }
 )
 
 function assertSessionDocId(conversationId: number): void {
@@ -63,11 +68,15 @@ export class PluginDocRegistry {
     private readonly options: PluginDocRegistryOptions = {},
   ) {}
 
-  private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginDocOptions) {
+  private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginSessionDocOptions) {
     assertValidId(kind, name)
     const label = `Plugin ${pluginId} ${kind} ${name}`
-    if (opts !== undefined && (!isPlainObject(opts) || Object.keys(opts).some((k) => k !== 'public' && k !== 'durable'))) {
-      throw new HelmxError('invalid_doc_spec', `${label} options may only contain { public?: boolean, durable?: boolean }`)
+    const allowed = kind === 'sessionDoc' ? ['public', 'durable', 'encrypted'] : ['public', 'durable']
+    if (opts !== undefined && (!isPlainObject(opts) || Object.keys(opts).some(key => !allowed.includes(key)))) {
+      throw new HelmxError('invalid_doc_spec', `${label} options may only contain ${allowed.join(', ')}`)
+    }
+    if (opts?.encrypted !== undefined && (opts.encrypted !== true || opts.public === true || opts.durable === false)) {
+      throw new HelmxError('invalid_doc_spec', `${label} encrypted session documents must be private and durable`)
     }
     for (const key of ['public', 'durable'] as const) {
       if (opts?.[key] !== undefined && typeof opts[key] !== 'boolean') throw new HelmxError('invalid_doc_spec', `${label} option '${key}' must be a boolean`)
@@ -150,49 +159,82 @@ export class PluginDocRegistry {
     }
   }
 
-  registerSessionDoc<T>(pluginId: string, name: string, initial: T, opts: PluginDocOptions | undefined, assertUsable: () => void): PluginSessionDocHandle<T> {
+  registerSessionDoc<T>(pluginId: string, name: string, initial: T, opts: PluginSessionDocOptions | undefined, assertUsable: () => void): EncryptedPluginSessionDocHandle<T> {
     const { docs, isPublic, durable, fallback, encode, sessionStore: store, emitSessionDocUpdated: emit } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
     const transient = durable ? undefined : new Map<number, T>()
+    const encrypted = opts?.encrypted === true
+    const storageName = encrypted ? ENCRYPTED_SESSION_DOC_PREFIX + name : name
+    const encryption = () => {
+      const port = this.options.encryption
+      if (!port) throw new HelmxError('platform_unavailable', 'Encrypted session document storage requires a platform encryption service.', 501)
+      return port
+    }
+    const decode = (id: number, raw: string): T => {
+      if (!encrypted) return JSON.parse(raw)
+      const { through, ciphertext, handoff } = encryptedSessionDocRecord(raw)
+      const json = encryption().open(ciphertext, encryptedSessionDocBinding(pluginId, name, id, through, handoff))
+      try { return JSON.parse(json) } catch {
+        throw new HelmxError('encrypted_session_doc_invalid', 'Decrypted session document is not valid JSON.', 500)
+      }
+    }
     const guard = (id: number) => { assertUsable(); assertSessionDocId(id); this.checkConversation(id) }
     const capture = (id: number, source = store): (() => T) => {
       if (transient) {
         const value = transient.has(id) ? transient.get(id)! : fallback
         return () => structuredClone(value)
       }
-      const raw = source!.get(pluginId, name, id)
-      return raw === undefined ? () => structuredClone(fallback) : () => JSON.parse(raw)
+      const raw = source!.get(pluginId, storageName, id)
+      return raw === undefined ? () => structuredClone(fallback) : () => decode(id, raw)
     }
     const read = (id: number, source = store): T => {
       if (transient) return capture(id, source)()
-      const raw = source!.get(pluginId, name, id)
-      return raw === undefined ? structuredClone(fallback) : JSON.parse(raw)
+      const raw = source!.get(pluginId, storageName, id)
+      return raw === undefined ? structuredClone(fallback) : decode(id, raw)
     }
     const publish = (conversationId: number, value: T, deleted = false) => {
       if (!isPublic) return
       if (!emit) throw new HelmxError('session_doc_port_unavailable', `Plugin ${pluginId} public sessionDoc ${name} is missing its event emitter port`, 501, { pluginId, name, conversationId })
       emit({ pluginId, name, conversationId, value: transient || deleted ? structuredClone(value) : value, ...(deleted ? { deleted } : {}) })
     }
+    const writeEncrypted = (id: number, json: string, handoff?: string) => {
+      const through = Math.max(this.options.assertConversationExists!(id)?.lastEntryId ?? 0, this.options.contextId?.(id) ?? 0)
+      const ciphertext = encryption().seal(json, encryptedSessionDocBinding(pluginId, name, id, through, handoff))
+      const row = JSON.stringify({ through, ciphertext, handoff })
+      const address = handoff === undefined ? storageName : `${ENCRYPTED_RESET_DOC_PREFIX}${handoff}:${name}`
+      store!.put(pluginId, address, id, row)
+    }
     const write = (conversationId: number, next: T) => {
       const { value, json } = encode(next, conversationId)
       if (transient) transient.set(conversationId, value)
-      else store!.put(pluginId, name, conversationId, json)
+      else if (encrypted) writeEncrypted(conversationId, json)
+      else store!.put(pluginId, storageName, conversationId, json)
       publish(conversationId, value)
     }
     const get = (id: number) => { guard(id); return read(id) }
-    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, capture, transient })
+    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, capture, transient, storageName })
     return {
       get,
       set: (id, next) => { guard(id); write(id, next) },
       update: (id, fn) => write(id, fn(get(id))),
+      contextId: (id) => {
+        guard(id)
+        if (!encrypted || !this.options.contextId) throw new HelmxError('session_context_unavailable', 'Encrypted session context is unavailable.', 501)
+        return this.options.contextId(id)
+      },
+      stageReset: (id, handoff, value) => {
+        guard(id)
+        if (!encrypted) throw new HelmxError('invalid_doc_spec', 'Staging a reset requires an encrypted session document.', 400)
+        writeEncrypted(id, encode(value, id).json, handoffDigest(handoff))
+      },
       delete: (id) => {
         guard(id)
         if (transient) transient.delete(id)
-        else store!.delete(pluginId, name, id)
+        else store!.delete(pluginId, storageName, id)
         publish(id, fallback, true)
       },
       listConversationIds: () => {
         assertUsable()
-        if (!transient) return [...store!.listConversationIds(pluginId, name)].sort((a, b) => a - b)
+        if (!transient) return [...store!.listConversationIds(pluginId, storageName)].sort((a, b) => a - b)
         for (const id of [...transient.keys()]) this.checkConversation(id, 'prune')
         return [...transient.keys()].sort((a, b) => a - b)
       },
@@ -263,7 +305,7 @@ export class PluginDocRegistry {
     const store = this.options.sessionStore
     if (!store) return
     for (const [pluginId, docs] of this.docs) {
-      for (const [name, doc] of docs) if (doc.kind === 'sessionDoc' && doc.durable) store.delete(pluginId, name, conversationId)
+      for (const doc of docs.values()) if (doc.kind === 'sessionDoc' && doc.durable) store.delete(pluginId, doc.storageName, conversationId)
     }
   }
 

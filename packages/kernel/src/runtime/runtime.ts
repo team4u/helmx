@@ -32,7 +32,7 @@ import type {
   TemplateStorePort,
 } from '../platform-ports.js'
 import { PluginHost } from '../plugins/index.js'
-import { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
+import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
 import type { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import type { AskService } from './asks.js'
 import type { ConversationService } from './conversation-service.js'
@@ -81,7 +81,7 @@ export class KernelRuntime {
   private readonly store: HelmxStore
   readonly events: EventHub
   readonly sessionDocEvents: SessionDocEventHub
-  private readonly stashService = new SecretStash()
+  private readonly stashService: SecretStash
   private readonly hostEventListeners = new Map<string, Set<(payload: unknown) => MaybePromise<void>>>()
   private readonly startedListeners = new Set<() => void>()
   private readonly closeListeners = new Set<() => void>()
@@ -153,6 +153,7 @@ export class KernelRuntime {
         await boot.harness.close(BACKGROUND_CONTEXT).catch(() => {})
         await boot.store.close().catch(() => {})
         await boot.database.close().catch(() => {})
+        boot.stash.clear()
       }
       throw error
     }
@@ -164,6 +165,7 @@ export class KernelRuntime {
     this.harness = init.harness
     this.registry = init.registry
     this.store = init.store
+    this.stashService = init.stash
     this.hubUrlValue = init.hubUrl ?? `http://127.0.0.1:${process.env['HELMX_PORT'] ?? '3202'}`
     this.documentStore = createGlobalDocumentStore(this.store)
     this.kvStore = createPluginKvStore(this.store)
@@ -213,7 +215,6 @@ export class KernelRuntime {
     }
     this.stashService.addRedaction(managed.token)
     if (process.env['HELMX_TOKEN']) this.stashService.addRedaction(process.env['HELMX_TOKEN'])
-    this.init.redactReport((t) => this.stashService.redact(t))
     this.svc.tracker.setDiagnosticSink(this.init.onDiagnostic)
     this.init.setCompactionModelResolver(() => ({
       model: this.models.defaultCompactionModel,
@@ -264,6 +265,8 @@ export class KernelRuntime {
       currentTurn: (id) => this.svc.tracker.currentTurn(id),
       docs: this.documentStore,
       sessionDocs: this.sessionDocStore,
+      encryption: this.init.platform.encryption,
+      sessionContextId: (id) => this.store.lastSessionReset(id) ?? 0,
       kv: this.kvStore,
       config: this.svc.pluginConfig,
       buildProvider: this.init.buildProvider,

@@ -105,7 +105,7 @@ async function ensureFtsSchema(db: NodeSqliteDatabase, hasPiHistory: () => Promi
   })
 }
 
-export async function openHelmxDatabase(dataDir: string): Promise<HelmxDatabase> {
+export async function openHelmxDatabase(dataDir: string, encryptedDocWrites?: () => Promise<void> | undefined): Promise<HelmxDatabase> {
   const db = await openNodeSqliteDatabase(join(dataDir, 'state.sqlite'))
   const storageDb: SqliteDatabase = {
     exec: (sql) => db.exec(sql),
@@ -113,7 +113,11 @@ export async function openHelmxDatabase(dataDir: string): Promise<HelmxDatabase>
     runCounted: (sql, ...params) => db.runCounted(sql, ...params),
     get: (sql, ...params) => db.get(sql, ...params),
     all: (sql, ...params) => db.all(sql, ...params),
-    transaction: (callback) => db.transaction(callback),
+    transaction: (callback) => {
+      // A transcript can reference a newly encrypted value; its commit must follow the corresponding mirror write.
+      const pending = encryptedDocWrites?.()
+      return pending ? pending.then(() => db.transaction(callback)) : db.transaction(callback)
+    },
     close: async () => {},
   }
   let storage: SqliteStorageT

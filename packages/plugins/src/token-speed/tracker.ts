@@ -140,6 +140,7 @@ export class ConversationTokenSpeedTracker {
   private readonly window: SlidingWindow
   private liveRate?: TokenSpeedRate
   private lastRate?: TokenSpeedRate
+  private priorRate?: TokenSpeedRate
   private lastPhase: 'decoding' | 'tools' = 'decoding'
   private count = 0
   private tokens = 0
@@ -149,8 +150,9 @@ export class ConversationTokenSpeedTracker {
   private decoded?: RateSample
   private buffered?: RateSample
 
-  constructor(options: { windowMs: number; minSpanMs: number }) {
+  constructor(options: { windowMs: number; minSpanMs: number; priorRate?: TokenSpeedRate }) {
     this.window = new SlidingWindow(options.windowMs, options.minSpanMs)
+    this.priorRate = options.priorRate
   }
 
   setWindowMs(windowMs: number): boolean {
@@ -179,7 +181,7 @@ export class ConversationTokenSpeedTracker {
 
   liveStatus(now: number): TokenSpeedStatus | undefined {
     const seg = this.active?.segment
-    if (!seg) return this.status(this.lastPhase, now, this.lastPhase === 'tools' ? this.lastRate : this.liveRate)
+    if (!seg) return this.status(this.lastPhase, now, this.lastPhase === 'tools' ? this.lastRate : undefined)
     const first = firstOf(seg.answer.first, seg.thinking.first, seg.timedThinkingStart)
     const last = Math.max(seg.answer.last, seg.thinking.last, seg.timedThinkingEnd ?? 0)
     if (first !== undefined && !followsLongWait(first, last, seg.requestStartedAt)) {
@@ -190,8 +192,15 @@ export class ConversationTokenSpeedTracker {
     return this.status('decoding', now, this.liveRate, seg)
   }
 
-  settle(now: number): TokenSpeedStatus | undefined {
+  settle(now: number, interrupted = false): TokenSpeedStatus | undefined {
     this.active = undefined
+    if (interrupted) {
+      const previousRate = this.lastRate ?? this.priorRate
+      return previousRate && {
+        phase: 'settled', previousRate, outputTokens: 0, source: previousRate.source,
+        windowMs: this.window.durationMs, updatedAt: now,
+      }
+    }
     const rate = this.decoded ? rateOf(this.decoded, 'decode') : this.buffered && rateOf(this.buffered, 'end_to_end')
     return this.status('settled', now, rate)
   }
@@ -203,6 +212,8 @@ export class ConversationTokenSpeedTracker {
     }
     this.window.reset()
     this.liveRate = undefined
+    this.priorRate = this.lastRate ?? this.priorRate
+    this.lastRate = undefined
     this.lastPhase = 'decoding'
     this.active = { taskId, segment }
     return segment
@@ -249,7 +260,8 @@ export class ConversationTokenSpeedTracker {
   private finishSegment(seg: Segment, event: EndEvent): void {
     this.completedAttempt = seg.attempt
     this.active = undefined
-    if (event.stopReason === 'error' || event.stopReason === 'aborted' || event.stopReason === 'deferred') { this.liveRate = undefined; return }
+    this.liveRate = undefined
+    if (event.stopReason === 'error' || event.stopReason === 'aborted' || event.stopReason === 'deferred') return
 
     if (event.usageOutput !== undefined) {
       seg.tokens = event.usageOutput
@@ -262,7 +274,6 @@ export class ConversationTokenSpeedTracker {
     this.usedProvider ||= seg.usedProvider
     this.usedEstimate ||= seg.usedEstimate
     this.lastPhase = event.stopReason === 'toolUse' ? 'tools' : 'decoding'
-    this.lastRate = undefined
     if (seg.requestStartedAt === undefined || seg.tokens <= 0) return
 
     const source = sourceOf(seg.usedProvider, seg.usedEstimate)
@@ -309,12 +320,14 @@ export class ConversationTokenSpeedTracker {
   }
 
   private status(phase: TokenSpeedStatus['phase'], now: number, rate?: TokenSpeedRate, seg?: Segment): TokenSpeedStatus | undefined {
-    if (!seg && this.count === 0) return undefined
+    const previousRate = this.lastRate ?? this.priorRate
+    if (!seg && this.count === 0 && !previousRate) return undefined
     const outputTokens = this.tokens + (seg?.tokens ?? 0)
     const ttftMs = seg && this.count === 0 ? this.firstTokenMs(seg) : this.ttftMs
     return {
       phase, outputTokens, source: sourceOf(this.usedProvider || !!seg?.usedProvider, this.usedEstimate || !!seg?.usedEstimate),
-      ...(rate ? { rate } : {}), ...(ttftMs !== undefined ? { ttftMs } : {}), windowMs: this.window.durationMs, updatedAt: now,
+      ...(rate ? { rate } : previousRate ? { previousRate } : {}),
+      ...(ttftMs !== undefined ? { ttftMs } : {}), windowMs: this.window.durationMs, updatedAt: now,
     }
   }
 }

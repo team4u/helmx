@@ -160,7 +160,7 @@ sequenceDiagram
    - 内置与外部插件均可通过 `ctx.host.invokeAction` 调用 `core:*` 与其他插件动作；会话内 `run_action` 与携带 `(nodeId, conversationId)` 作用域的 HTTP `process` 凭证与人工享有同等跨会话及宿主治理能力（含 `conversations.*`、`plugins.*`、`models.*`、`profiles.*`、`nodes.*`、`skills.*`、`templates.*`、`asks.answer/cancel` 与 Hub 更新）。
    - 内核在 `run_action` 与 HTTP `process` 凭证双端统一实施三条硬护栏：① `conversations.send` 锁定诚实来源 `origin: 'agent'`；② 对当前自身会话发起破坏性操作（`continue` / `abort` / `reset` / `delete` / 含自身的 `bulk_delete`）或自批自身会话的 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 当会话处于只读 Plan Mode 时，经 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截非幂等写动作（`403 action_read_only_violation`）；此外 `credentials.*` 维持 `action: false` 以防明文密钥进入 LLM 工具上下文。
 4. **`SecretStash` 如实边界**：
-   - 顶层 `x-helmx.secret` 字段与 `ctx.host.secrets` 写入的值均存储于 `credentials.json`（权限 `0600`）。配置读接口只返回掩码。通过 `SecretStash` 登记的值会在日志、SSE、动作输出、文本产物等宿主输出中脱敏。
+   - 顶层 `x-helmx.secret` 字段与 `ctx.host.secrets` 写入的值均加密存储于 `credentials.json`（POSIX 权限 `0600`）。配置读接口只返回掩码。通过 `SecretStash` 登记的值会在日志、SSE、动作输出、文本产物等宿主输出中脱敏。
 5. **EnvFabric 目标与工作树纪律**：
    - `execEnv` / `runGate` 不得静默回退到本机；插件不应通过 `execEnv`/`executionEnv` 反向调用宿主机 `helmx` CLI 来绕过类型契约与生命周期追踪；受管 Git Worktree 清理由 `builtin:worktree` 的 `cleanup_worktree` 动作承担，不在 `ctx.host` 暴露。
 

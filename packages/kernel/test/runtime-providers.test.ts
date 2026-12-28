@@ -1,6 +1,8 @@
 import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
@@ -62,6 +64,97 @@ test('full provider startup load, hot reload on key add/remove, and read failure
     await assert.rejects(() => kernel.models.reloadModels(), /JSON|parse|illegal/)
     assert.ok((await entries()).every((e) => e.available))
   } finally { await writeFile(path, validStore) }
+})
+
+test('saved keys are redacted across hot reload and SDK HTTP errors without privacy protection', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-provider-echo-')
+  const provider = 'gw-echo'
+  const original = 'fixture-provider-echo-original'
+  const replacement = 'fixture-provider-echo-replacement'
+  const requestStarted = deferred<void>(), finishRequest = deferred<void>()
+  const received: (string | undefined)[] = []
+  const server = createServer(async (req, res) => {
+    req.resume()
+    const authorization = req.headers.authorization
+    received.push(authorization)
+    if (req.method === 'POST' && authorization === `Bearer ${original}`) {
+      requestStarted.resolve()
+      await finishRequest.promise
+    }
+    res.writeHead(401, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: `Rejected key ${authorization?.slice(7)}` } }))
+  })
+  t.onTestFinished(async () => {
+    finishRequest.resolve()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  await new ProviderService(dataDir).save([{
+    id: provider, protocol: 'openai', enabled: true, models: ['m1'],
+    baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+  }])
+  await new CredentialService(dataDir).set(provider, original)
+  const diagnostics: unknown[] = []
+  const kernel = await openTestRuntime(t, { dir: dataDir, useFaux: false, model: `${provider}/m1`, onDiagnostic: (event) => diagnostics.push(event) })
+  assert.notEqual(kernel.plugins.get('builtin:privacy')?.enabled, true)
+  assert.equal(kernel.stash.redact(original), '[REDACTED]')
+  const events: unknown[] = []
+  kernel.events.subscribe(({ event }) => events.push(event))
+
+  await kernel.conversations.submitInput(1, 'trigger provider error')
+  try {
+    await requestStarted.promise
+    const oldCatalog = kernel.models.models
+    await kernel.credentials.set(provider, replacement)
+    assert.equal(kernel.stash.redact(original), original)
+    assert.equal(kernel.stash.redact(replacement), '[REDACTED]')
+    await assert.rejects(oldCatalog.getAuth(provider), /Saved API key .* changed/)
+    await kernel.models.reloadModels()
+  } finally { finishRequest.resolve() }
+  await kernel.conversations.waitForIdle(1)
+  assert.match(kernel.conversations.getConversation(1).lastError ?? '', /Rejected key \[REDACTED\]/)
+
+  const probe = await kernel.models.testProviderConnection(provider)
+  assert.deepEqual([probe.status, probe.message], ['auth_failed', 'HTTP 401: Rejected key [REDACTED]'])
+  assert.deepEqual(received, [`Bearer ${original}`, `Bearer ${replacement}`])
+  assert.match(JSON.stringify(events), /Rejected key \[REDACTED\]/)
+  for (const value of [events, diagnostics, probe, await kernel.conversations.getConversationDetail(1)]) {
+    assert.ok([original, replacement].every((key) => !JSON.stringify(value).includes(key)))
+  }
+  await kernel.credentials.delete(provider)
+  assert.equal(kernel.stash.redact(replacement), replacement)
+  await kernel.models.reloadModels()
+  await kernel.close()
+  const database = await readFile(join(dataDir, 'state.sqlite'))
+  assert.ok(database.includes('Rejected key [REDACTED]'))
+  assert.ok([original, replacement].every((key) => !database.includes(key)))
+})
+
+test('new authentication rejects missing or replaced key material and preserves explicit overrides', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-provider-key-loss-')
+  const creds = new CredentialService(dataDir)
+  const saved = 'fixture-deepseek-encrypted'
+  await creds.set('deepseek', saved)
+  const kernel = await openBare(t, { dir: dataDir })
+  const models = kernel.models.models
+  const model = models.getModels('deepseek')[0]!
+  const path = join(dataDir, 'keys', 'master.key')
+  const original = await readFile(path)
+  assert.equal((await models.getAuth(model))?.auth.apiKey, saved)
+  await rm(path)
+  for (const [material, reason] of [[undefined, /master key is missing/i], [Buffer.alloc(32, 0x4b), /does not match the storage domain/i]] as const) {
+    if (material) await writeFile(path, material, { mode: 0o600 })
+    const env = { DEEPSEEK_API_KEY: 'fixture-ambient-key' }
+    await assert.rejects(models.getAuth(model, { env }), reason)
+    assert.equal((await models.getAuth(model, { apiKey: 'fixture-explicit-key', env }))?.auth.apiKey, 'fixture-explicit-key')
+    const result = await models.streamSimple(model, { messages: [] }, {
+      env, transformHeaders: () => { throw new Error('unexpected request dispatch') },
+    }).result()
+    assert.equal(result.stopReason, 'error')
+    assert.match(result.errorMessage ?? '', reason)
+  }
+  await writeFile(path, original, { mode: 0o600 })
+  assert.equal((await models.getAuth(model))?.auth.apiKey, saved)
 })
 
 test('runtime provider registration: catalog, ownership, conflicts, idempotent unregister, and events', async (t) => {

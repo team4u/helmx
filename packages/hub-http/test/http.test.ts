@@ -791,7 +791,8 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
   assert.deepEqual([...new Uint8Array(await direct.arrayBuffer())], [...raw])
 
   // Forged metadata / symlink escape / invalid kind
-  await writeFile(join(dataDir, 'credentials.json'), JSON.stringify({ providers: { x: { value: 'leak-me' } } }), { mode: 0o600 })
+  await new CredentialService(dataDir).set('x', 'leak-me')
+  const credentialFixture = JSON.parse(await readFile(join(dataDir, 'credentials.json'), 'utf8'))
   await writeFile(join(dataDir, 'escape-secret.txt'), 'TOP-SECRET')
   const symSecret = join(dataDir, 'symlink-secret.txt')
   await writeFile(symSecret, 'SYMLINK-SECRET')
@@ -807,7 +808,7 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
   const valid = await evilArts.writeUploaded(ROOT_ID, { name: 'ok.txt', bytes: new TextEncoder().encode('OK') })
   const seg = valid.path.split('/')[2]!
   const evilCases = [
-    { id: 'e1', conv: ROOT_ID, path: 'credentials.json', code: 'artifact_metadata_illegal', secret: 'leak-me', kind: 'registered' },
+    { id: 'e1', conv: ROOT_ID, path: 'credentials.json', code: 'artifact_metadata_illegal', secret: credentialFixture.providers.x.value, kind: 'registered' },
     { id: 'e2', conv: ROOT_ID, path: 'artifacts/1/../../escape-secret.txt', code: 'artifact_metadata_illegal', secret: 'TOP-SECRET', kind: 'registered' },
     { id: 'e3', conv: ROOT_ID, path: `artifacts/${ROOT_ID}/link.txt`, code: 'artifact_path_illegal', secret: 'SYMLINK-SECRET', kind: 'registered' },
     { id: 'e4', conv: 777777, path: 'artifacts/777777/loot.txt', code: 'artifact_path_illegal', secret: 'CONV-SYMLINK-SECRET', kind: 'registered' },

@@ -165,6 +165,9 @@ export class ConversationTracker {
       advance: (call) => {
         if (call.kind !== 'value' || !isCurrent()) return
         const appended = appendedSdkEntries(call.ops)
+        for (const entry of appended) {
+          if (entry.kind === 'pi.reset') this.o.store.applyEncryptedSessionReset(id, Number(entry.id), entry.model)
+        }
         if (pending !== undefined) pending.push({ view: call.value, appended, observedAt: Date.now() })
         else this.adopt(id, call.value, appended)
       },

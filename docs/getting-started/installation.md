@@ -136,6 +136,7 @@ Hub 安装程序根目录默认位于 `~/.helmx-hub`，各组件运行数据默�
 | --- | --- |
 | `HELMX_HUB_INSTALL_ROOT` | npm 模式下 Hub 版本与启动器根目录，默认 `~/.helmx-hub`。 |
 | `HELMX_DATA_DIR` | 组件的运行数据目录，默认 `~/.helmx`。 |
+| `HELMX_ENCRYPTION_KEY_FILE` | Hub 主密钥文件路径。文件须包含恰好 32 个随机原始字节，POSIX 模式须为 `0400` 或 `0600`。配置后文件缺失或密钥不匹配时显式失败。 |
 | `HELMX_HOST` / `HELMX_PORT` | Hub 监听地址和端口，默认 `127.0.0.1:3202`。 |
 | `HELMX_PUBLIC_URL` | 端口映射或反向代理场景下对外通告的规范根 URL（如 `http://<host>:3333`），优先排在节点接入地址首位。 |
 | `HELMX_WEB_DIST_DIR` | Hub 托管的 Web 静态文件目录；设为 `false`、`0` 或空字符串可关闭托管。 |
@@ -155,7 +156,13 @@ Hub 安装程序根目录默认位于 `~/.helmx-hub`，各组件运行数据默�
 | 文件 | 用途 |
 | --- | --- |
 | CLI 的 `cli-token` | `helmx setup` 或 `helmx login` 保存的 Hub 地址与认证令牌（`0600`）。 |
-| Hub 的 `credentials.json` | 模型供应商密钥与插件私密配置（`0600`）。 |
+| Hub 的 `credentials.json` | 模型供应商 API Key 与插件私密配置。逐条经 AES-256-GCM 加密，文件在 POSIX 上使用 `0600`。 |
+| Hub 的 `keys/master.key` | 默认主密钥。首次写入加密数据时生成。已配置外置密钥文件的实例从指定文件读取。 |
+| Hub 的 `state.sqlite` | 包含隐私掩码的会话映射密文。映射与会话标识绑定。 |
 | 节点机的 `node.json` | 节点身份与接入令牌（可用 `helmx-node doctor` 检查权限与绑定）。 |
 
-三个文件均存放于各自组件的数据目录。会话临时机密由 Hub 内存中的 `SecretStash` 保管与脱敏，不落库、不进模型上下文与 SSE 流；但执行 shell 命令与进程内插件仍拥有宿主机对应进程权限。Helmx 采用单管理员账户模型；若需跨机器访问 Hub，建议置于可信内网或受控 TLS 反向代理之后。相关机制见 [持久会话状态机与安全边界](../architecture/pi-durable.md) · [插件系统总览](../plugins/overview.md)。
+Hub 在数据目录和 `keys/` 目录分别保存 `master.key.id`，用于校验同一存储域的密钥身份。恢复时需要保留这两个标记和原来的密钥。默认密钥随数据目录保存，整个目录与密钥一起泄露时可解密。容器部署可把密钥文件单独以只读方式挂载给 Hub，并分开备份。密钥丢失时密文无法恢复，Hub 会报错。主密钥所在文件仍受宿主文件权限控制，同一系统用户启动的 Shell 和受信任插件拥有各自的文件访问权限。
+
+当前开发版本拒绝旧版明文 `credentials.json` 中的供应商密钥与插件机密。如果已有明文文件，先停 Hub，将文件移到备份位置，再启动 Hub 并通过模型与插件设置重新录入。现有会话数据库可继续使用。明文备份应继续按凭据文件保管。
+
+`SecretStash` 在内存中维护受管原值的输出脱敏规则，阻止已登记的值进入模型上下文与 SSE。Helmx 采用单管理员账户模型。跨机器访问 Hub 时，建议置于可信内网或受控 TLS 反向代理之后。相关机制见 [持久会话状态机与安全边界](../architecture/pi-durable.md) · [插件系统总览](../plugins/overview.md)。

@@ -389,7 +389,7 @@ export class RuntimeAgentSpawn {
     const protection = this.deps.toolDeps.contentProtection?.()
     const normalizedTitle = normalizeSpawnTitle(title ?? finalRequest.title, childId, (t) => {
       const safe = stashService.redact(t)
-      return protection?.capture(childId, safe) ?? safe
+      return protection?.capture(undefined, safe) ?? safe
     })
     await conversations.commitChildRegistration(parentId, childId, () => {
       if (forkedFrom) conversations.recordForkSource(childId, forkedFrom.conversationId, forkedFrom.entryId)

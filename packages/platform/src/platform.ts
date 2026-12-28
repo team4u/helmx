@@ -7,6 +7,7 @@ import { JsonConfigFile } from '@helmx/env-io'
 import type { PlatformWriteOptions } from './write-guard.js'
 import { AccountService } from './account-service.js'
 import { CredentialService } from './credentials.js'
+import { createEncryption } from './encryption.js'
 import { NodeTokenService } from './node-token-service.js'
 import { ProfileService } from './profile-service.js'
 import { ProviderService } from './providers.js'
@@ -15,6 +16,7 @@ import { TemplateService } from './template-service.js'
 
 export { AccountService } from './account-service.js'
 export { CredentialService, credentialsPath } from './credentials.js'
+export type { PlatformEncryption } from './encryption.js'
 export {
   ProfileService,
   SYSTEM_DEFAULT,
@@ -45,7 +47,8 @@ export interface PlatformModelSource {
 export function createPlatform(host: PlatformHost) {
   const writable: PlatformWriteOptions = { assertWritable: () => host.assertWritable() }
   const providers = new ProviderService(host.dataDir, writable)
-  const credentials = new CredentialService(host.dataDir, writable)
+  const encryption = createEncryption(host.dataDir, writable.assertWritable)
+  const credentials = new CredentialService(host.dataDir, writable, encryption, (secret) => host.addRedaction(secret))
   const accounts = new AccountService(host.dataDir, writable)
   const modelSource: PlatformModelSource = {
     listProviderConfigs: () => providers.list(),
@@ -57,6 +60,7 @@ export function createPlatform(host: PlatformHost) {
     templates: new TemplateService(host.dataDir, host, writable),
     skills: new SkillService(host.dataDir, host.externalSkillRoots, writable),
     gateways: providers,
+    encryption,
     providerKeys: credentials,
     pluginSecrets: credentials,
     accounts,

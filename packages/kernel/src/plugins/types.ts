@@ -145,6 +145,8 @@ export interface PluginHostOptions {
   host: PluginHostBackend
   docs: PluginDocStore
   sessionDocs?: PluginSessionDocStore
+  encryption?: import('../platform-ports.js').StorageEncryptionPort
+  sessionContextId?: (conversationId: number) => number
   kv?: PluginKvStore
   maxKvValueBytes?: number
   channelTicketTtlMs?: number

@@ -42,6 +42,11 @@ export interface PluginDocOptions {
   durable?: boolean
 }
 
+export interface PluginSessionDocOptions extends PluginDocOptions {
+  /** Private durable data bound to the current conversation context. Reset retires it even while the plugin is disabled. */
+  encrypted?: true
+}
+
 export interface PublicPluginSessionDoc {
   pluginId: string
   name: string

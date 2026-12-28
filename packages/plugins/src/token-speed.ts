@@ -71,7 +71,10 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         const w = windowMsOf()
         let s = states.get(id)
         if (!s) {
-          s = { tracker: new ConversationTokenSpeedTracker({ windowMs: w, minSpanMs: MIN_SLIDING_WINDOW_MS }) }
+          const previous = speed.read(id)
+          s = { tracker: new ConversationTokenSpeedTracker({
+            windowMs: w, minSpanMs: MIN_SLIDING_WINDOW_MS, priorRate: previous?.rate ?? previous?.previousRate,
+          }) }
           states.set(id, s)
         } else s.tracker.setWindowMs(w)
         return s
@@ -124,13 +127,15 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
       ctx.hook.onTurnSettled((payload) => {
         if (!speed.active) return
         const id = payload.conversation.id
-        if (payload.outcome === 'failed' || payload.outcome === 'aborted') { speed.remove(id); return }
-        if (payload.conversation.status === 'working') return
+        const interrupted = payload.outcome === 'failed' || payload.outcome === 'aborted'
+        if (!interrupted && payload.conversation.status === 'working') return
         const s = states.get(id)
         if (!s) return
         s.tracker.setWindowMs(windowMsOf())
         forget(id)
-        speed.write(id, s.tracker.settle(nowOf(payload.settledAt)) ?? null)
+        const status = s.tracker.settle(nowOf(payload.settledAt), interrupted)
+        if (status) speed.write(id, status)
+        else speed.remove(id)
       })
 
       ctx.ui.slot({ id: 'token-speed-status', target: COMPOSER_STATUS_SLOT, order: 10, client: { module: 'index.tsx', export: 'TokenSpeedStatusBadge' } })

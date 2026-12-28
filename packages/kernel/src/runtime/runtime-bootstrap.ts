@@ -11,12 +11,14 @@ import {
   type EnvTarget as HarnessEnvTarget,
   type Registry,
   type SessionEnd,
+  type Storage,
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
 import { DEFAULT_PROFILE_ID, HelmxError, type ContentProtection, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
-import { ensureDataDir, resolveDataDir } from '../services/index.js'
+import { ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, resetHandoffDigest } from '../plugins/encrypted-session-doc.js'
+import { ensureDataDir, resolveDataDir, SecretStash } from '../services/index.js'
 import type { ConversationTracker } from './conversations.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticSink } from './diagnostics.js'
 import { normalizePublicHubUrl } from './hub-access.js'
@@ -24,7 +26,7 @@ import type { ResolvedModelRef } from './model-registry.js'
 import { createModelTaskScope } from './model-task-scope.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
 import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } from './models.js'
-import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
+import { asConversationId, asEntryId, asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import { HelmxStore } from './store.js'
 import { initialConversationState } from './store/conversation-repo.js'
@@ -79,6 +81,7 @@ export interface BootstrappedKernelContext {
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
+  stash: SecretStash
   onDiagnostic?: KernelDiagnosticSink
   emitDiagnostic: KernelDiagnosticEmitter
   setModels(m: Models): void
@@ -87,9 +90,34 @@ export interface BootstrappedKernelContext {
   setStreamObserver(observer: ModelStreamObserver): void
   setContentProtection(get: () => ContentProtection | undefined): void
   setEnvResolver(fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>): void
-  redactReport(fn: (text: string) => string): void
   bindPlatformHost(publish: PlatformPublish, assertWritable: () => void, addRedaction: (secret: string) => () => void): void
   setFatalStorageHandler(fn: (source: 'harness' | 'store', error: unknown) => void, isClosing: () => boolean): void
+}
+
+async function reconcileEncryptedSessionContexts(store: HelmxStore, storage: Pick<Storage, 'scanEntries'>): Promise<void> {
+  // A process can exit between a stored reset and the mirror's cleanup. Only the SDK history decides whether the row survived.
+  for (const doc of store.encryptedSessionContexts().sort((a, b) => Number(a.staged) - Number(b.staged))) {
+    const { pluginId, storageName, conversationId, data } = doc
+    const id = asConversationId(conversationId)
+    let cursor: Parameters<Storage['scanEntries']>[2]
+    do {
+      const page = await storage.scanEntries({ conversationId: id, minEntryId: asEntryId(data.through + 1), order: 'descending' }, 128, cursor, BACKGROUND_CONTEXT)
+      const reset = page.items.find(entry => entry.conversationId === id && entry.kind === 'pi.reset')
+      if (reset) {
+        const matchesHandoff = data.handoff !== undefined && data.handoff === resetHandoffDigest(reset.model)
+        if (doc.staged && matchesHandoff) {
+          const active = store.getPluginSessionDoc(pluginId, ENCRYPTED_SESSION_DOC_PREFIX + doc.name, conversationId)
+          if (active === undefined) store.activateEncryptedSessionContext(doc, Number(reset.id))
+          else store.deletePluginSessionDoc(pluginId, storageName, conversationId)
+        } else if (!doc.staged && (!matchesHandoff || data.applied !== Number(reset.id))) {
+          store.deletePluginSessionDoc(pluginId, storageName, conversationId)
+        }
+        break
+      }
+      cursor = page.next
+    } while (cursor !== undefined)
+  }
+  await store.flushPublic()
 }
 
 export async function bootstrapKernelRuntime(options: KernelBootOptions): Promise<BootstrappedKernelContext> {
@@ -105,10 +133,12 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
   const normalizedPublicUrl = normalizePublicHubUrl(options.publicUrl)?.url
   const dataDir = resolveDataDir(options.dataDir)
   await ensureDataDir(dataDir)
-  const database = await openHelmxDatabase(dataDir)
+  let store: HelmxStore | undefined
+  const database = await openHelmxDatabase(dataDir, () => store?.pendingEncryptedDocWrites)
 
-  const redactSlot = { current: (t: string) => t }
-  const emitDiagnostic = createDiagnosticEmitter({ sink: options.onDiagnostic, redact: (t) => redactSlot.current(t) })
+  const stash = new SecretStash()
+  const redact = (text: string) => stash.redact(text)
+  const emitDiagnostic = createDiagnosticEmitter({ sink: options.onDiagnostic, redact })
   const fatalHandlerSlot: { current?: (source: 'harness' | 'store', error: unknown) => void } = {}
   const isClosingSlot = { current: () => false }
   const pendingBootFailures: Array<{ source: 'harness' | 'store'; error: unknown }> = []
@@ -126,14 +156,13 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
   }
 
   let completed = false
-  let store: HelmxStore | undefined
   let harness: Harness | undefined
   try {
     await purgeUnreferencedTombstones({ db: database.db, dataDir, emitDiagnostic })
     store = new HelmxStore(database, {
       onError: (error) => dispatchFatalStorage('store', error),
       onDiagnostic: options.onDiagnostic,
-      redact: (t) => redactSlot.current(t),
+      redact,
     })
     await store.load()
 
@@ -158,11 +187,24 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
         return redactionSlot.current(secret)
       },
     })
+    redactionSlot.current = (secret) => stash.addRedaction(secret)
 
+    const [encrypted] = store.encryptedSessionContexts()
+    if (encrypted) {
+      const { pluginId, name, conversationId, data } = encrypted
+      // Prove the original key is available before a restored database can create any new encrypted rows.
+      platform.encryption.open(data.ciphertext, encryptedSessionDocBinding(pluginId, name, conversationId, data.through, data.handoff))
+    }
+    await reconcileEncryptedSessionContexts(store, database.storage)
     const providerConfigs = await platform.modelSource.listProviderConfigs()
     const apiKeyCache = await platform.modelSource.listApiKeys()
     const modelsStore = createFileModelsStore(dataDir)
-    const modelsInstance = options.models ?? buildModels({ providers: providerConfigs, apiKeys: () => apiKeyCache, modelsStore })
+    const modelsInstance = options.models ?? buildModels({
+      providers: providerConfigs,
+      apiKeys: () => apiKeyCache,
+      readApiKeys: () => platform.modelSource.listApiKeys(),
+      modelsStore,
+    })
     if (!options.models) await assertModelsStoreHealthyAtBoot(modelsInstance)
 
     const registry = createRegistry()
@@ -177,7 +219,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     const modelContent = {
       get: () => getContentProtection?.(),
       resolveScope: modelTaskScope.resolve,
-      redact: (text: string) => redactSlot.current(text),
+      redact,
     }
     const envResolverSlot: { current: (t: HarnessEnvTarget, c: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined> } = { current: () => undefined }
 
@@ -217,6 +259,17 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       BACKGROUND_CONTEXT,
     )
 
+    const staged = store.encryptedSessionContexts().filter(doc => doc.staged)
+    if (staged.length) {
+      // The paused harness identifies which handoffs can still be applied after recovery.
+      const { tasks, submissions } = await harness.inspect(BACKGROUND_CONTEXT)
+      const pending = new Set([...tasks.map(task => Number(task.record.conversationId)), ...submissions.map(submission => Number(submission.conversationId))])
+      for (const doc of staged) {
+        if (!pending.has(doc.conversationId)) store.deletePluginSessionDoc(doc.pluginId, doc.storageName, doc.conversationId)
+      }
+      await store.flushPublic()
+    }
+
     void harness.closed.then(
       (end: SessionEnd) => { if (end.kind !== 'closed' && !isClosingSlot.current()) dispatchFatalStorage('harness', end.error) },
       (error: unknown) => { if (!isClosingSlot.current()) dispatchFatalStorage('harness', error) },
@@ -234,6 +287,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       modelsInstance,
       modelsStore,
       apiKeyCache,
+      stash,
       onDiagnostic: options.onDiagnostic,
       emitDiagnostic,
       setModels: (m) => { modelsSlot.current = m },
@@ -242,7 +296,6 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       setStreamObserver: (o) => { streamObserverSlot.current = o },
       setContentProtection: (get) => { getContentProtection = get },
       setEnvResolver: (fn) => { envResolverSlot.current = fn },
-      redactReport: (fn) => { redactSlot.current = fn },
       bindPlatformHost: (publish, assertWritable, addRedaction) => {
         publishSlot.current = publish
         assertWritableSlot.current = assertWritable
@@ -263,6 +316,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       await harness?.close(BACKGROUND_CONTEXT).catch(() => {})
       await store?.close().catch(() => {})
       await database.close().catch(() => {})
+      stash.clear()
     }
   }
 }

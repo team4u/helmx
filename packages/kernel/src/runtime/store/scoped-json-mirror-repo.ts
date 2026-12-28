@@ -3,7 +3,8 @@
  * `helmx_plugin_session_docs`, `helmx_plugin_kv`), sharing mirror validation, UPSERT/DELETE queuing,
  * and optional conversation secondary-index maintenance.
  */
-import { compareCodeUnit } from '@helmx/protocol'
+import { compareCodeUnit, HelmxError } from '@helmx/protocol'
+import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocRecord, resetHandoffDigest } from '../../plugins/encrypted-session-doc.js'
 import { IndexedRows, mirrorSql, parseStoredJson } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
@@ -142,6 +143,47 @@ export class PluginSessionDocRepo extends ScopedJsonMirrorRepo<readonly [string,
 
   deleteByPlugin(pluginId: string): void {
     this.deleteByPrefix(`${pluginId}\0`, 'plugin_id = ?', pluginId)
+  }
+
+  private encryptedRows(addresses: Iterable<string>) {
+    const docs = []
+    for (const address of addresses) {
+      const [pluginId, storageName] = address.split('\0') as [string, string, string]
+      const staged = storageName.startsWith(ENCRYPTED_RESET_DOC_PREFIX)
+      if (!staged && !storageName.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) continue
+      const row = this.rows.get(address)!
+      const data = encryptedSessionDocRecord(row.valueJson)
+      const name = staged ? storageName.slice(ENCRYPTED_RESET_DOC_PREFIX.length + 65) : storageName.slice(ENCRYPTED_SESSION_DOC_PREFIX.length)
+      if (staged && storageName !== `${ENCRYPTED_RESET_DOC_PREFIX}${data.handoff}:${name}`) {
+        throw new HelmxError('encrypted_session_doc_invalid', 'Stored context handoff address is malformed.', 500)
+      }
+      docs.push({ pluginId, storageName, name, conversationId: row.conversationId!, staged, data })
+    }
+    return docs
+  }
+
+  encryptedContexts() { return this.encryptedRows(this.rows.keys()) }
+
+  applyEncryptedReset(conversationId: number, entryId: number, model: readonly unknown[] | undefined): boolean {
+    const docs = this.encryptedRows(this.byConv.get(conversationId) ?? [])
+    const handoff = docs.some(doc => doc.staged) ? resetHandoffDigest(model) : undefined
+    let changed = false
+    for (const doc of docs) {
+      if (doc.staged) continue
+      this.delete(doc.pluginId, doc.storageName, conversationId)
+      changed = true
+    }
+    for (const doc of docs) {
+      if (!doc.staged || handoff === undefined || doc.data.handoff !== handoff || entryId <= doc.data.through) continue
+      this.activate(doc, entryId)
+      changed = true
+    }
+    return changed
+  }
+
+  activate(doc: ReturnType<PluginSessionDocRepo['encryptedContexts']>[number], entryId: number): void {
+    this.put(doc.pluginId, ENCRYPTED_SESSION_DOC_PREFIX + doc.name, doc.conversationId, JSON.stringify({ ...doc.data, applied: entryId }))
+    this.delete(doc.pluginId, doc.storageName, doc.conversationId)
   }
 
   listConversations(pluginId: string, name: string): number[] {
