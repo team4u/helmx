@@ -17,6 +17,7 @@ import type {
   ConversationSummary,
   ModelThinkingLevel,
 } from './conversation.js'
+import type { ConversationGroupMembershipRequest, ConversationGroupMembershipResult } from './conversation-group-memberships.js'
 import type { ConversationTreeQuery, ConversationTreeQueryResult } from './conversation-tree-schemas.js'
 import type * as Env from './env-rpc.js'
 import type * as Http from './http.js'
@@ -61,6 +62,7 @@ type EmptyInput = Record<string, never>
 type IdInput = { id: string }
 type ConvIdInput = { conversationId: number }
 type ConvMutation = ConvIdInput & { expectedStateSeq?: number }
+type ScopedConvMutation = ConvMutation & { expectedScope?: string }
 type DetailInput = ConvIdInput & (ConversationDetailOptions | { view: 'summary' })
 type SendInput = ConvMutation & Pick<ConversationInput, 'text' | 'meta' | 'whenBusy' | 'whenPendingAsk' | 'references'> & {
   wait?: boolean
@@ -131,7 +133,7 @@ const routes = {
   ),
   'conversations.grep': rpc<Http.ConversationGrepOptions, Http.ConversationGrepResponse>()('POST', '/api/conversations/grep', REQUIRED),
   'conversations.create': rpc<ConversationInit, ConversationSummary>()('POST', '/api/conversations', REQUIRED),
-  'conversations.update': rpc<ConvMutation & ConversationPatch, ConversationSummary>()(
+  'conversations.update': rpc<ScopedConvMutation & ConversationPatch, ConversationSummary>()(
     'PATCH', '/api/conversations/:id', CONVERSATION_BODY,
   ),
   'conversations.runtime_model': rpc<ConvMutation & Http.ConversationRuntimeModelRequest, ConversationSummary>()(
@@ -162,7 +164,7 @@ const routes = {
   'conversations.fork': rpc<ConvIdInput & Http.ConversationForkRequest, ConversationSummary>()(
     'POST', '/api/conversations/:id/fork', OPTIONAL_CONVERSATION_BODY,
   ),
-  'conversations.delete': rpc<ConvMutation, OkResponse>()('DELETE', '/api/conversations/:id', CONTROL),
+  'conversations.delete': rpc<ScopedConvMutation, OkResponse>()('DELETE', '/api/conversations/:id', { ...CONTROL, controlBodyFields: ['expectedStateSeq', 'expectedScope'] }),
   'conversations.bulk_delete': rpc<Http.ConversationBulkDeleteRequest, Http.ConversationBulkDeleteResponse>()('POST', '/api/conversations/bulk-delete', REQUIRED),
   'conversations.artifacts_list': rpc<ConvIdInput, PublicArtifactMetadata[]>()('GET', '/api/conversations/:id/artifacts', BY_CONVERSATION),
 
@@ -211,6 +213,7 @@ const routes = {
   'plugins.doc': rpc<{ pluginId: string; name: string; conversationId?: number }, Plugin.PublicPluginDoc | Plugin.PublicPluginSessionDoc>()(
     'GET', '/api/plugins/:id/docs/:name', { pathParams: { id: 'pluginId', name: 'name' }, queryParams: ['conversationId'] },
   ),
+  'plugins.group_memberships': rpc<ConversationGroupMembershipRequest, ConversationGroupMembershipResult>()('POST', '/api/plugins/group-memberships', REQUIRED),
   'plugins.config_get': rpc<IdInput, Plugin.PluginConfigResponse>()('GET', '/api/plugins/:id/config', BY_ID),
   'plugins.doctor': rpc<RequestBody<'pluginDoctor'>, Plugin.PluginDoctorReport>()('POST', '/api/plugins/doctor', REQUIRED),
   'plugins.config_set': rpc<{ id: string; values: Record<string, unknown> }, OkResponse>()('PUT', '/api/plugins/:id/config', { ...BY_ID, ...REQUIRED }),

@@ -545,6 +545,69 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
   })
 
+  it('reads session-backed memberships by ID and rechecks group scope at mutation admission', async t => {
+    const k = await useCoreRuntime(t)
+    const pluginId = 'ext:session-directory'
+    const name = 'directory'
+    const scope = `groups:${pluginId}/${name}/a`
+    const first = await k.conversations.createConversation({})
+    const root = await k.conversations.createConversation({})
+    const child = await k.conversations.createConversation({ parentConversationId: root.id })
+    let move!: (id: number, groupId?: string) => void
+    await k.plugins.register(makeTestPlugin(pluginId, ctx => {
+      ctx.doc(name, { revision: 1, groups: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }, { public: true })
+      const member = ctx.sessionDoc<{ group: string } | null>('members', null, { public: true })
+      move = (id, group) => { if (group) member.set(id, { group }); else member.delete(id) }
+      ctx.ui.sidebarItem({ id: name, label: 'Directory', target: `screen:${pluginId}/directory`, conversationGroups: {
+        doc: name, membershipDoc: 'members', membershipField: 'group', groupParam: 'group', label: 'Group',
+      } })
+    }))
+    const read = (conversationIds: number[]) => expectApi(k, 'POST', '/api/plugins/group-memberships', { pluginId, name, conversationIds })
+    assert.deepEqual(await read([root.id, child.id, Number.MAX_SAFE_INTEGER]), { items: [
+      { conversationId: root.id, status: 'known', groupId: null },
+      { conversationId: child.id, status: 'child' },
+      { conversationId: Number.MAX_SAFE_INTEGER, status: 'missing' },
+    ] })
+    await apiErr(k, 'POST', '/api/plugins/group-memberships', 400, 'validation_error', { pluginId, name, conversationIds: [root.id, root.id] })
+    const query = () => k.queryConversationTrees({ scope, q: `#${child.id}` })
+    assert.equal((await query()).page, null)
+    move(root.id, 'a')
+    assert.deepEqual((await query()).page?.rows.map(row => [row.root.id, row.rowId]), [[root.id, child.id]])
+    assert.deepEqual(await postOk(k, 'plugins', 'group_memberships', { pluginId, name, conversationIds: [root.id] }), {
+      items: [{ conversationId: root.id, status: 'known', groupId: 'a' }],
+    })
+
+    const patchBarrier = pauseLookup(t, k, 'conversation', root.id)
+    const archive = apiErr(k, 'PATCH', `/api/conversations/${root.id}`, 409, 'conversation_scope_changed', { tags: [ARCHIVED_TAG], expectedScope: scope })
+    await patchBarrier.entered
+    move(root.id, 'b')
+    patchBarrier.release()
+    await archive
+    assert.ok(!k.conversations.getConversation(root.id).tags.includes(ARCHIVED_TAG))
+    assert.equal((await query()).page, null)
+    const update = await expectApi(k, 'PATCH', `/api/conversations/${child.id}`, { unread: false, expectedScope: `groups:${pluginId}/${name}/b` })
+    assert.equal(update.id, child.id)
+    await apiErr(k, 'DELETE', `/api/conversations/${child.id}`, 409, 'conversation_scope_changed', { expectedScope: scope })
+
+    move(first.id, 'a')
+    move(root.id, 'a')
+    const deleteBarrier = pauseLookup(t, k, 'conversation', first.id)
+    const deleting = expectApi(k, 'POST', '/api/conversations/bulk-delete', { ids: [first.id, root.id], expectedScope: scope })
+    await deleteBarrier.entered
+    move(root.id, 'b')
+    deleteBarrier.release()
+    const result = await deleting
+    assert.deepEqual(result.deleted, [first.id])
+    assert.deepEqual(result.failures.map(({ id, code }: { id: number; code: string }) => [id, code]), [[root.id, 'conversation_scope_changed']])
+    assert.equal(k.conversations.getConversation(child.id).parentConversationId, root.id)
+    move(root.id)
+    assert.deepEqual(await read([root.id]), { items: [{ conversationId: root.id, status: 'known', groupId: null }] })
+    move(root.id, 'a')
+    await k.plugins.disable(pluginId)
+    assert.equal((await k.queryConversationTrees({ scope: 'independent', q: `#${root.id}` })).page, null)
+    await apiErr(k, 'POST', '/api/plugins/group-memberships', 409, 'conversation_directory_unavailable', { pluginId, name, conversationIds: [root.id] })
+  })
+
   it('reclassifies cached roots when public workbench activity and tracking docs change', async (t) => {
     const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-overview-facts-' })
     const root = await k.conversations.createConversation({ title: 'tracked overview root' })
@@ -810,7 +873,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'read_resource', 'create', 'update', 'delete'])
     assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'override_counts', 'default_get', 'default', 'filter'])
     assert.deepEqual(idsOf('core:plugins'), [
-      'list', 'config_catalog', 'manifest', 'doc', 'config_get', 'doctor', 'config_set', 'enable', 'disable', 'reload', 'rescan',
+      'list', 'config_catalog', 'manifest', 'doc', 'group_memberships', 'config_get', 'doctor', 'config_set', 'enable', 'disable', 'reload', 'rescan',
     ])
     for (const excluded of ['install', 'update', 'remove']) assert.equal(idsOf('core:plugins').includes(excluded), false)
     assert.ok((coreManifests.find((m) => m.pluginId === 'core:plugins' && m.id === 'doctor')!.inputSchema.properties as Record<string, unknown>).target)
@@ -1589,7 +1652,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const subOut: JsonSchema = { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'], additionalProperties: true }
     const objOut: JsonSchema = { type: 'object' }
     const specs: Array<[string, string[], JsonSchema, string[], Record<string, JsonSchema>?, Record<string, unknown>?]> = [
-      ['update', ['conversations', 'update'], objOut, ['conversationId']],
+      ['update', ['conversations', 'update'], objOut, ['conversationId'], { expectedScope: { type: 'string' } }],
       ['runtime_model', ['conversations', 'runtime-model'], objOut, ['conversationId', 'model'], undefined, { model: 'faux/faux-1' }],
       ['send', ['send'], subOut, ['conversationId', 'text'], { wait: { type: 'boolean' } }, { text: 'hello' }],
       ['continue', ['conversations', 'continue'], subOut, ['conversationId'], { wait: { type: 'boolean' } }],
@@ -1599,7 +1662,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       ['abort', ['abort'], okOut, ['conversationId']],
       ['reset', ['conversations', 'reset'], objOut, ['conversationId']],
       ['compact', ['conversations', 'compact'], objOut, ['conversationId']],
-      ['delete', ['conversations', 'delete'], okOut, ['conversationId']],
+      ['delete', ['conversations', 'delete'], okOut, ['conversationId'], { expectedScope: { type: 'string' } }],
     ]
     for (const [id, cli, _out, req, controls, body = {}] of specs) {
       const m = manifests.find((x) => x.id === id)!
@@ -1611,7 +1674,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const ctrlKeys = Object.keys(controls ?? {})
       assert.deepEqual(Object.keys(props).slice(0, 2 + ctrlKeys.length), ['conversationId', ...ctrlKeys, 'expectedStateSeq'])
       for (const [ck, cs] of Object.entries(controls ?? {})) assert.equal(props[ck]?.type, cs.type)
-      if (id === 'abort' || id === 'delete') assert.deepEqual(props, { conversationId: posInt, expectedStateSeq: nonNegInt })
+      if (id === 'abort') assert.deepEqual(props, { conversationId: posInt, expectedStateSeq: nonNegInt })
       assertSchemaCompilable(m.inputSchema)
       validateOrThrow(m.inputSchema, { ...body, conversationId: 1 }, label)
       validateOrThrow(m.inputSchema, { ...body, conversationId: 1, expectedStateSeq: 0 }, label)

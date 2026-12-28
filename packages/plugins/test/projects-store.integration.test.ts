@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { CORE_CONVERSATION_GROUPS, type PluginDefinition } from '@helmx/protocol'
@@ -71,6 +71,33 @@ test('restart preserves durable project records, memberships and memory', async 
   assert.deepEqual(directory().byConversation, {})
 })
 
+test('Projects blocks a membership change while that root is reserved for deletion', async t => {
+  const { kernel } = await openMinimalRuntime([createProjectsPlugin()], { t })
+  const { plugins } = kernel
+  const { id } = await kernel.conversations.createConversation({})
+  const project = await plugins.invokeAction(pluginId, 'create', { name: 'Deletion scope' }) as Project
+  const other = await plugins.invokeAction(pluginId, 'create', { name: 'Other scope' }) as Project
+  await plugins.invokeAction(pluginId, 'attach', { projectId: project.id, conversationId: id })
+  const entered = deferred<void>(), released = deferred<void>()
+  const removeArtifacts = kernel.artifacts.deleteConversation.bind(kernel.artifacts)
+  const spy = vi.spyOn(kernel.artifacts, 'deleteConversation').mockImplementation(async conversationId => {
+    if (conversationId === id) { entered.resolve(); await released.promise }
+    await removeArtifacts(conversationId)
+  })
+  t.onTestFinished(() => { released.resolve(); spy.mockRestore() })
+  const deletion = plugins.invokeAction('core:conversations', 'bulk_delete', {
+    ids: [id], expectedScope: `groups:${pluginId}/${PROJECT_DIRECTORY_DOC}/${project.id}`,
+  })
+  try {
+    await entered.promise
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'attach', {
+      projectId: other.id, fromProjectId: project.id, conversationId: id,
+    }), 'project_conversation_busy')
+  } finally { released.resolve() }
+  assert.deepEqual(await deletion, { deleted: [id], failures: [] })
+  assert.equal(kernel.sessionDocStore.get(pluginId, PROJECT_MEMBERSHIP_DOC, id), undefined)
+})
+
 test('restart keeps a damaged project and its membership without blocking healthy project reads', async t => {
   const dataDir = await useTempDir(t, 'helmx-damaged-project-')
   const boot = () => openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
@@ -90,6 +117,10 @@ test('restart keeps a damaged project and its membership without blocking health
   const directory = kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
   assert.deepEqual(directory.byConversation, { [id]: damaged.id })
   assert.deepEqual(directory.groups.map(group => group.id), [healthy.id])
+  assert.deepEqual(await kernel.plugins.invokeAction('core:plugins', 'group_memberships', { pluginId, name: PROJECT_DIRECTORY_DOC, conversationIds: [id] }), {
+    items: [{ conversationId: id, status: 'known', groupId: damaged.id }],
+  })
+  assert.equal((await kernel.queryConversationTrees({ q: `#${id}`, scope: `groups:${pluginId}/${PROJECT_DIRECTORY_DOC}/` })).page, null)
   assert.equal(kernel.kvStore.get(pluginId, 'projects', damaged.id)?.valueJson, JSON.stringify(row))
   assert.deepEqual(await action('get', { projectId: healthy.id }), healthy)
   await assertRejectsCode(() => action('get', { projectId: damaged.id }), 'invalid_project_record', 500)

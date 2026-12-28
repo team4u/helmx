@@ -154,6 +154,7 @@ export class PluginHost {
         assertConversationExists: (id) => options.host.getConversation(id),
         emitSessionDocUpdated: (doc) => {
           if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {
+            this.conversationProjectionVersion += 1;
             options.host.emitEvent('conversation.upsert', options.host.getConversation(doc.conversationId));
           }
           options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc });
@@ -502,7 +503,43 @@ export class PluginHost {
     return false;
   }
 
+  conversationGroupMembershipReader(pluginId: string, name: string): ((id: number) => string | null) | undefined {
+    const state = this.plugins.get(pluginId);
+    const group = state && isPluginStateActive(state) && state.conversationGroups?.find(g => g.doc === name);
+    if (!group || !group.membershipDoc || !group.membershipField) return;
+    const { membershipDoc, membershipField } = group;
+    const store = this.options.sessionDocs!;
+    return id => {
+      const raw = store.get(pluginId, membershipDoc, id);
+      if (raw === undefined) return null;
+      const invalid = () => new HelmxError('conversation_directory_unavailable', `Invalid membership for ${pluginId}/${name} at conversation #${id}`, 409, { pluginId, name, conversationId: id });
+      let record: unknown;
+      try { record = JSON.parse(raw); }
+      catch { throw invalid(); }
+      const value = isPlainObject(record) && ownValue(record, membershipField);
+      if (typeof value !== 'string' || !value.trim()) throw invalid();
+      return value;
+    };
+  }
+
+  readConversationGroupMemberships(pluginId: string, name: string, conversationIds: readonly number[]) {
+    const read = this.conversationGroupMembershipReader(pluginId, name);
+    if (!read) throw new HelmxError('conversation_directory_unavailable', `Point membership reads are unavailable for ${pluginId}/${name}`, 409, { pluginId, name });
+    return { items: conversationIds.map(conversationId => {
+      let conversation: ConversationSummary;
+      try { conversation = this.options.host.getConversation(conversationId); }
+      catch (error) {
+        if (!(error instanceof HelmxError) || error.code !== 'not_found') throw error;
+        return { conversationId, status: 'missing' as const };
+      }
+      if (conversation.parentConversationId !== undefined) return { conversationId, status: 'child' as const };
+      return { conversationId, status: 'known' as const, groupId: read(conversationId) };
+    }) };
+  }
+
   private matchesGroup(pluginId: string, name: string, conversationId: number, scopeId: string | null): boolean {
+    const read = this.conversationGroupMembershipReader(pluginId, name);
+    if (read) return read(conversationId) === scopeId;
     const doc = this.getPublicDoc(pluginId, name).value;
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) {
       throw new HelmxError('input_blocked', `Invalid conversation group directory ${pluginId}/${name}. Refresh before sending.`, 409);
@@ -520,6 +557,44 @@ export class PluginHost {
         if (!membershipDoc && !this.matchesGroup(pluginId, doc, conversationId, null)) throw blocked();
       }
     }
+  }
+
+  assertConversationGroupScope(id: number, scope: string): void {
+    const conflict = () => new HelmxError('conversation_scope_changed', `Conversation #${id} is outside the requested scope`, 409, { conversationId: id, scope });
+    const visited = new Set<number>();
+    let root = this.options.host.getConversation(id);
+    while (root.parentConversationId !== undefined) {
+      if (visited.has(root.id)) throw conflict();
+      visited.add(root.id);
+      root = this.options.host.getConversation(root.parentConversationId);
+    }
+    if (scope === 'independent') {
+      try { this.assertIndependent(root.id); }
+      catch (error) {
+        if (!(error instanceof HelmxError) || error.code !== 'input_blocked') throw error;
+        throw conflict();
+      }
+      return;
+    }
+    for (const [pluginId, state] of this.plugins) {
+      if (!isPluginStateActive(state)) continue;
+      for (const { doc } of state.conversationGroups ?? []) {
+        const prefix = `${this.redactProjectionText(`groups:${pluginId}/${doc}`)}/`;
+        if (!scope.startsWith(prefix)) continue;
+        const groupId = scope.slice(prefix.length);
+        const read = this.conversationGroupMembershipReader(pluginId, doc);
+        if (read) {
+          if (read(root.id) === (groupId || null)) return;
+          throw conflict();
+        }
+        const catalog = this.getPublicDoc(pluginId, doc).value;
+        if (!isPlainObject(catalog) || !Array.isArray(catalog.groups) || !isPlainObject(catalog.byConversation)) throw conflict();
+        const membership = ownValue(catalog.byConversation, String(root.id));
+        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return;
+        throw conflict();
+      }
+    }
+    throw conflict();
   }
 
   /** Pin the caller's expectations before transforms. First input may establish membership in a hook. */

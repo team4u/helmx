@@ -865,6 +865,53 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     } finally { store.dispose() }
   })
 
+  test('a new topic reads the cold root membership and waits for an authoritative absence', async () => {
+    const child = makeConv(3, { parentConversationId: 1, profileId: 'assistant' })
+    const root = makeConv(1, { profileId: 'coder' })
+    const group = { id: 'alpha', label: 'Alpha', cwd: '/alpha' }
+    const store = topicStore({
+      primaryTarget: convT(child.id), conversations: [child],
+      pluginDocs: { 'team/groups': { revision: 1, groups: [group] } },
+      uiContributions: [{ pluginId: 'team', surface: 'sidebar.item', spec: {
+        id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: {
+          doc: 'groups', membershipDoc: 'member', membershipField: 'teamId', label: 'Team', groupParam: 'team',
+        },
+      } }],
+    })
+    const waiting = deferred()
+    const requested = deferred()
+    let groupId: string | null = 'alpha'
+    let failure = false
+    const stub = stubFetchJson({
+      'GET /api/conversations': { conversations: [root], watermark: { bootId: 'boot', seq: 0 } },
+      'POST /api/plugins/group-memberships': async ({ json }: RecordedFetchCall) => {
+        assert.deepEqual(json, { pluginId: 'team', name: 'groups', conversationIds: [root.id] })
+        if (failure) return jsonOk({ error: { code: 'conversation_directory_unavailable', message: 'unavailable' } }, 409)
+        requested.resolve()
+        await waiting.promise
+        return { items: [{ conversationId: root.id, status: 'known', groupId }] }
+      },
+    })
+    try {
+      assert.equal(contextualTopicTarget(store), undefined)
+      const pending = startNewTopic(store)
+      await requested.promise
+      assert.deepEqual(store.getPrimaryTarget(), convT(child.id))
+      waiting.resolve()
+      await pending
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant', { draftScope: { pluginId: 'team', id: 'alpha' }, cwd: '/alpha' }))
+      store.actions.openTarget(convT(child.id))
+      failure = true
+      await startNewTopic(store)
+      assert.deepEqual(store.getPrimaryTarget(), convT(child.id))
+      assert.match(store.getNotices().at(-1)?.title ?? '', /Could not load the selected scope/)
+      groupId = null
+      failure = false
+      await startNewTopic(store)
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+    } finally { stub.restore(); store.dispose() }
+  })
+
   test('global new topics load the remembered project and use its current environment', async () => {
     const source = { kind: 'overview' } as const
     const draftScope = { pluginId: 'team', id: 'alpha' }

@@ -133,6 +133,7 @@ interface CardContext {
   onOpenSplit: (id: number) => void
   onSelectProject?: (projectKey: string) => void
   checkScope: NonNullable<ReturnType<typeof useConversationScopeCheck>>
+  expectedScope?: string
   notifyScopeError: (error: string) => void
   onClearErrors: (members: ReadonlyArray<ConversationSummary>, rootId: number, path?: OverviewDescendant['ancestorPath']) => Promise<void>
   mark: (id: number | string, targets: readonly ConversationSummary[]) => Promise<void>
@@ -242,7 +243,7 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
       statusSlotClassName="overview-card-status-slot"
       status={status.hasLight ? <ConversationStatusLight conv={conv} background={status.background} showDone={status.showDone} /> : undefined}
       actionsClassName="overview-card-actions"
-      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={checkScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
+      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={checkScope} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
       subtitleClassName="overview-card-sub"
       subtitle={<ConversationAncestorPath id={pathId} conversation={conv} serverPath={hit.ancestorPath} />}
       {...menu.triggerProps}
@@ -394,7 +395,7 @@ const OverviewCardView = memo(function OverviewCardView({
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       status={hasStatusLight
         ? <ConversationStatusLight conv={status.conv} background={!ctx.embedded && backgroundRun ? { active: true, summary: '' } : status.background} aggregate={aggregate} showDone={status.showDone} /> : undefined}
-      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ids => ctx.checkScope(ids, card.root.id)} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
+      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ids => ctx.checkScope(ids, card.root.id)} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
       attention={reason || undefined}
@@ -477,6 +478,8 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey)
+  // Embedded work can expose a narrowly authorized receipt outside the viewer's group.
+  const expectedScope = page ? scopeKey : undefined
   const checkTargets = useCallback<NonNullable<ReturnType<typeof useConversationScopeCheck>>>((ids, knownRootId, path) => {
     const viewer = embedded?.viewerId
     const scoped = viewer ? [viewer] : []
@@ -494,23 +497,23 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     setPending(id)
     setError('')
     try {
-      const outcome = await markConversationsRead(targets, checkTargets)
+      const outcome = await markConversationsRead(targets, checkTargets, expectedScope)
       if (embedded) setError(outcome.rejected ? outcome.firstError || t('shell.overview.markReadFailedTitle') : '')
       else if (outcome.rejected || typeof id === 'string' && outcome.attempted) pushNotice(markReadBatchNotice(outcome, t))
     } finally { setPending(undefined) }
-  }, [checkTargets, pending, t, pushNotice, embedded])
+  }, [checkTargets, expectedScope, pending, t, pushNotice, embedded])
   const clear = useCallback<CardContext['onClearErrors']>(async (members, rootId, path) => {
-    const outcome = await acknowledgeConversationErrors(members, ids => checkTargets(ids, rootId, path))
+    const outcome = await acknowledgeConversationErrors(members, ids => checkTargets(ids, rootId, path), expectedScope)
     if (outcome.rejected) pushNotice(clearErrorBatchNotice(outcome, t))
-  }, [pushNotice, t, checkTargets])
+  }, [pushNotice, t, checkTargets, expectedScope])
   const batch = page?.batch
   const notifyScopeError = useCallback((title: string) => pushNotice({ type: 'notification', level: 'error', title }), [pushNotice])
   const cardCtx = useMemo<CardContext>(() => ({
     batchMode: !!batch?.batchMode, viewedConversationIds: viewed, getDetail: store?.getConversationDetail,
     isSplit, onOpenTarget: onTarget, onOpenSplit: onSplit,
-    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, notifyScopeError, mark, pending, embedded,
+    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, expectedScope, notifyScopeError, mark, pending, embedded,
     onToggleSelect: batch?.toggleSelect,
-  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, notifyScopeError, mark, pending, embedded])
+  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, expectedScope, notifyScopeError, mark, pending, embedded])
   const { docs } = useConversationTrackingDocs()
   const { resolved } = useTrackingHistory(docs, page ? sections.flatMap(section => section.collapsed ? [] :
     section.items.filter(card => !card.childMatch && card.root.parentConversationId === undefined).map(card => card.root.id)) : [])

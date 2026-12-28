@@ -91,7 +91,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
   }, [selection.settling, selectableIds])
   // Retain selection intent across loading. Only the current settled pool can authorize mutations.
   const batch = useBatchConversationDelete({ selectableIds: !archived && selection.settling ? settledIds.current : selectableIds,
-    expectedArchived: archived, busy: selection.settling || archiving, deleteDisabled: !connected,
+    expectedArchived: archived, expectedScope: scopeKey, busy: selection.settling || archiving, deleteDisabled: !connected,
     canSend, pushNotice, t, checkScope, checkSelection, selectionVersion: version, subtreeRevisions })
   const busy = selection.settling || resolving || !!readingGroup || !!patching || batch.deleting || archiving
   const { selectable, selectedIds } = batch
@@ -109,8 +109,8 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
       const undoHistory = store?.archiveUndoHistory
       for (const root of archivable) undoHistory?.track(root)
       const targetArchived = !archived
-      const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived, { useExpectedStateSeq: true })
-      const undo = succeeded.length ? archiveUndo(succeeded, { targetArchived, undoHistory, getConversation: store?.getConversationSummary, pushNotice, t }) : undefined
+      const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived, { useExpectedStateSeq: true, expectedScope: scopeKey })
+      const undo = succeeded.length ? archiveUndo(succeeded, { targetArchived, expectedScope: scopeKey, undoHistory, getConversation: store?.getConversationSummary, pushNotice, t }) : undefined
       pushNotice(archiveBatchNotice(targetArchived, outcome, t, undo))
       batch.exitBatchMode()
     } finally { setArchiving(false) }
@@ -195,7 +195,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
     setPatching(action)
     try {
       if (!await checkSelection()) return
-      const result = await (action === 'read' ? markConversationsRead(unread, checkScope) : setConversationsPinned(pinTargets, pin, checkScope))
+      const result = await (action === 'read' ? markConversationsRead(unread, checkScope, scopeKey) : setConversationsPinned(pinTargets, pin, checkScope, scopeKey))
       if (!result.attempted) return
       pushNotice(action === 'read' ? markReadBatchNotice(result, t) : batchResultNotice(t, result, {
         success: t(pin ? 'shell.overview.batchPinCompleted' : 'shell.overview.batchUnpinCompleted', { count: result.fulfilled }),
@@ -224,7 +224,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
         const root = selection.rootOf(row)
         return root ? unreadResultTarget({ root, bucket: row.bucket }) ?? [] : []
       })
-      const outcome = await markConversationsRead(targets, checkScope)
+      const outcome = await markConversationsRead(targets, checkScope, scopeKey)
       if (outcome.attempted) pushNotice(markReadBatchNotice(outcome, t))
     } catch (error) {
       if (!controller.signal.aborted) reportSelectionError(error)

@@ -2,7 +2,7 @@
 import { ARTIFACT_KINDS } from '../artifact.js'
 import { CONVERSATION_DETAIL_VIEWS, MAX_CONVERSATION_DETAIL_CURSOR_LENGTH, MAX_CONVERSATION_DETAIL_LIMIT, MAX_CONVERSATION_DETAIL_TURNS } from '../conversation.js'
 import { CONVERSATION_READ_OUTPUT_SCHEMAS } from '../conversation-schemas.js'
-import { conversationTreeQuerySchema, conversationTreeQueryResultSchema } from '../conversation-tree-schemas.js'
+import { conversationGroupScopeSchema, conversationTreeQuerySchema, conversationTreeQueryResultSchema } from '../conversation-tree-schemas.js'
 import type { JsonSchema } from '../plugin-contract-types.js'
 import { CONVERSATION_DTO_SCHEMAS } from '../conversation-schemas.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
@@ -129,7 +129,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.update', {
     description: 'Partially update conversation metadata, profile, model, thinking level, node, or cwd; or acknowledge the latest turn failure',
-    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPatch),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPatch, { expectedScope: conversationGroupScopeSchema }),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { positional: CONV_POS, flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
@@ -222,8 +222,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     cli: { positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.delete', {
-    description: 'Delete another conversation and its derived child subtree (self-delete forbidden)',
-    inputSchema: convMutationInput(),
+    description: 'Delete another conversation and its derived child subtree (self-delete forbidden). With expectedScope, recheck the current root membership at reservation.',
+    inputSchema: convMutationInput(CORE_EMPTY_INPUT_SCHEMA, { expectedScope: conversationGroupScopeSchema }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { sharedCommand: true },

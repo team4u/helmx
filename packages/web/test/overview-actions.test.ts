@@ -197,7 +197,8 @@ test.each(['groups:demo:teams/roster/a', 'independent'])('批量删除在下一�
     assert.ok(!sent.includes(1))
     assert.match(store.getNotices().at(-1)?.body ?? '', /Not sent \(1\).*scope/s)
   }, ({ json }) => {
-    const { ids } = json as { ids: number[] }
+    const { ids, expectedScope } = json as { ids: number[]; expectedScope: string }
+    assert.equal(expectedScope, scope)
     sent.push(...ids)
     store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': {
       ...directory, revision: directory.revision + 1, byConversation: { ...directory.byConversation, 1: 'b' },

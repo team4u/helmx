@@ -98,7 +98,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'nodes forward', 'nodes forwards', 'nodes forward-inspect', 'nodes forward-stop',
   'env exec',
   'plugins list', 'plugins config-catalog', 'plugins manifest', 'plugins enable', 'plugins disable',
-  'plugins config', 'plugins doc', 'plugins client', 'plugins doctor', 'plugins reload', 'plugins rescan',
+  'plugins config', 'plugins doc', 'plugins group-memberships', 'plugins client', 'plugins doctor', 'plugins reload', 'plugins rescan',
   'plugins init', 'plugins types', 'plugins build', 'plugins install', 'plugins update', 'plugins remove',
   'actions list',
   'artifacts list', 'artifacts put', 'artifacts get',

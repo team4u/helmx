@@ -422,12 +422,12 @@ function resolveConversationGroups(pluginId: string, ctx: PluginHostRegistries):
   const groups = ctx.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
     const ui = parsePluginUiContribution(item);
     if (ui?.surface !== 'sidebar.item' || !ui.spec.conversationGroups) return [];
-    const { doc, membershipDoc } = ui.spec.conversationGroups;
+    const { doc, membershipDoc, membershipField } = ui.spec.conversationGroups;
     if (membershipDoc && !ctx.docRegistry.listPublicDocDescriptors(pluginId).some(d =>
       d.kind === 'sessionDoc' && d.name === membershipDoc && d.durable)) {
       throw new HelmxError('invalid_ui_spec', `${pluginId} conversationGroups.membershipDoc must name a public durable sessionDoc: ${membershipDoc}`, 400);
     }
-    return [{ doc, membershipDoc }];
+    return [{ doc, membershipDoc, membershipField }];
   });
   return groups.length ? groups : undefined;
 }

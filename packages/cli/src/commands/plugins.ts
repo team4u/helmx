@@ -18,11 +18,13 @@ import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
   coerceMetaFlag,
+  CURRENT_CONVERSATION_FLAG,
   errMessage,
   parseKeyValues,
   printResult,
   repeatedValues,
   requirePositional,
+  resolveConversationTarget,
 } from './shared.js'
 
 const renderActionsTable = formatTableHuman<ActionManifest>([
@@ -147,6 +149,16 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
 }
 
 export const plugins = {
+  'plugins.group_memberships': {
+    extraFlags: [CURRENT_CONVERSATION_FLAG],
+    mutuallyExclusive: [['current', 'conversation-ids']],
+    validateInput: (input, ctx) => {
+      if (ctx.flags.get('current') === true) input['conversationIds'] = [resolveConversationTarget(ctx.flags, undefined, ctx.env)]
+    },
+    formatHuman: (ctx, result) => {
+      for (const item of result.items) ctx.io.out(`#${item.conversationId}: ${item.status === 'known' ? item.groupId ?? 'unlinked' : item.status}\n`)
+    },
+  },
   'plugins.doctor': {
     positional: '[<id> | <dir>]',
     parsePositionals: (input, ctx) => {

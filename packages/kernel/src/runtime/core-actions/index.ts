@@ -270,8 +270,8 @@ export function createTemplateCommands(deps: TemplateCommandsDeps): CoreOperatio
 }
 
 type PluginCommandsHost = Pick<PluginHost,
-  | 'list' | 'get' | 'listConfigCatalog' | 'getManifest' | 'getPublicDoc' | 'getPublicSessionDoc'
-  | 'getConfig' | 'getConfigSchema' | 'getConfigSources' | 'setConfig' | 'enable' | 'disable'
+  | 'list' | 'get' | 'listConfigCatalog' | 'getManifest' | 'getPublicDoc' | 'getPublicSessionDoc' | 'readConversationGroupMemberships'
+  | 'getConfig' | 'getConfigSchema' | 'getConfigSources' | 'setConfig' | 'enable' | 'disable' | 'assertConversationGroupScope'
 > & Partial<Pick<PluginHost, 'listManifests'>>
 
 export function requirePluginManagement(deps: { readonly pluginManagement?: PluginManagementPort }): PluginManagementPort {
@@ -312,6 +312,7 @@ export function createPluginCommands(
         ? plugins.getPublicSessionDoc(input.pluginId, name, input.conversationId)
         : plugins.getPublicDoc(input.pluginId, name)
     },
+    'plugins.group_memberships': input => plugins.readConversationGroupMemberships(input.pluginId, input.name, input.conversationIds),
     'plugins.config_get': (input) => readSanitizedPluginConfig(plugins, input.id, options.redact),
     'plugins.doctor': async (input) => {
       const target = resolvePluginDoctorTarget(input, { allowTarget: options.doctorAllowsTarget })
@@ -355,7 +356,7 @@ export function createCoreCommands(
   }
   const pluginDeps = { plugins, get pluginManagement() { return deps.pluginManagement } }
   return {
-    ...bind(CONVERSATION_CORE_OPERATIONS, createConversationCommands(deps)),
+    ...bind(CONVERSATION_CORE_OPERATIONS, createConversationCommands(deps, plugins)),
     ...bind(PROFILE_CORE_OPERATIONS, createProfileCommands(deps, plugins)),
     ...bind(MODEL_CORE_OPERATIONS, createModelCommands(deps, registrar ? redact : undefined)),
     ...bind(NODE_CORE_OPERATIONS, createNodeCommands(deps)),

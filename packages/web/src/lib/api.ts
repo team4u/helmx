@@ -138,9 +138,9 @@ export const conversationsApi = {
   getEntry: (id: number, entryId: number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> =>
     coreRpc.call('conversations.entry', { conversationId: id, entryId: requireEntryId(entryId) }, opts),
   create: (init?: ConversationInit) => coreRpc.call('conversations.create', init ?? {}),
-  patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number }) =>
+  patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number; expectedScope?: string }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
-  remove: (id: number) => coreRpc.call('conversations.delete', { conversationId: id }),
+  remove: (id: number, expectedScope?: string) => coreRpc.call('conversations.delete', { conversationId: id, expectedScope }),
   submitInput: (id: number, input: SubmitInputPayload, opts?: { wait?: boolean }) =>
     coreRpc.call('conversations.send', { conversationId: id, ...(opts?.wait ? { wait: true } : {}), ...input }),
   rewrite: (id: number, input: Omit<CoreRpcInput<'conversations.rewrite'>, 'conversationId'>) =>

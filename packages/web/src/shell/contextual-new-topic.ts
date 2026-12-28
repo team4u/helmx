@@ -1,11 +1,13 @@
 import { flushSync } from 'react-dom'
-import { isPluginSummaryActive } from '@helmx/protocol/browser'
-import { conversationDraftProviders, conversationNewTopicTarget } from '../conversation/agent-standby/conversation-draft-scope.js'
+import { isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
+import { conversationDraftProviders, conversationNewTopicTarget, draftGroupCatalog } from '../conversation/agent-standby/conversation-draft-scope.js'
 import { getLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { embeddedTopicEditor } from '../conversation/standby-focus.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isSameCommandFocus, resolveCommandFocus } from '../lib/command-focus.js'
-import { draftGroup, readGroupDirectory } from '../lib/conversation-directory.js'
+import { coreRpc } from '../lib/api.js'
+import { draftGroup } from '../lib/conversation-directory.js'
+import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { agentSlot, agentStandbyTarget } from '../lib/target-path-model.js'
 import { isSameResolvedTarget, type FocusedPanel, type ResolvedTarget } from '../lib/types.js'
@@ -34,8 +36,10 @@ export function defaultTopicProfile(store: HelmxExternalStore) {
   return fallback.kind === 'agent' ? fallback.profileId : undefined
 }
 
-/** Resolve explicit membership from live plugin directories, never from the working directory. */
-export function contextualTopicTarget(store: HelmxExternalStore, options: TopicOptions = {}): ResolvedTarget | undefined {
+type TopicMembership = { rootId: number; memberships: ReadonlyMap<string, string | null> }
+
+/** Resolve explicit membership from the directory provider. */
+export function contextualTopicTarget(store: HelmxExternalStore, options: TopicOptions = {}, lookup?: TopicMembership): ResolvedTarget | undefined {
   const source = options.source ?? resolveCommandFocus(store).target
   const items = store.getGroupedUi().sidebarItems
   const profile = options.profileId
@@ -56,10 +60,10 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
   if (source.kind === 'conversation') {
     const c = store.getConversationSummary(source.conversationId) ?? store.getConversationDetail(source.conversationId)
     if (!c) return
-    const root = resolveNotificationRootId(store.zustand.getState().summaryById, c.parentConversationId ?? c.id)
+    const root = lookup?.rootId ?? resolveNotificationRootId(store.zustand.getState().summaryById, c.parentConversationId ?? c.id)
     const providers = conversationDraftProviders(store)
-    if (providers.some(({ pluginId, doc }) => !readGroupDirectory(store.getPluginDoc(`${pluginId}/${doc}`)))) return
-    return conversationNewTopicTarget({ id: root, profileId: profile ?? c.profileId }, providers, store.getPluginDoc)
+    if (providers.some(p => !draftGroupCatalog(p, store.getPluginDoc(`${p.pluginId}/${p.doc}`)))) return
+    return conversationNewTopicTarget({ id: root, profileId: profile ?? c.profileId }, providers, store.getPluginDoc, lookup?.memberships)
   }
   if (source.kind === 'agent') {
     if (!source.draftScope) return standalone(source.profileId)
@@ -93,7 +97,7 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
         const id = profile ?? defaultTopicProfile(store)
         return id ? agentStandbyTarget(id, remembered, group) : { kind: 'profiles' }
       }
-      if (providers.some(({ pluginId, doc }) => !readGroupDirectory(store.getPluginDoc(`${pluginId}/${doc}`)))) return
+      if (providers.some(p => !draftGroupCatalog(p, store.getPluginDoc(`${p.pluginId}/${p.doc}`)))) return
     }
   }
   return standalone()
@@ -108,6 +112,50 @@ export function matchesWorkspaceNewTopic(store: HelmxExternalStore, target: Reso
   return !!workspace && isSameResolvedTarget(workspace, target)
 }
 
+async function pointTopicMembership(store: HelmxExternalStore, sourceId: number): Promise<TopicMembership | undefined> {
+  const providers = conversationDraftProviders(store)
+  const point = providers.filter(p => p.pointMembership)
+  if (!point.length || !store.getAuthSlice().sseConnected) return
+  const catalogs = providers.map(p => store.getPluginDoc(`${p.pluginId}/${p.doc}`))
+  if (providers.some((p, index) => !draftGroupCatalog(p, catalogs[index]))) return
+  const bootId = store.getAuthSlice().kernelBootId
+  const path: ConversationSummary[] = []
+  const visited = new Set<number>()
+  let id = sourceId
+  try {
+    for (let depth = 0; depth < MAX_ANCESTRY_DEPTH && !visited.has(id); depth++) {
+      visited.add(id)
+      const row = store.getConversationSummary(id) ?? store.getConversationDetail(id) ??
+        (await store.requestActions.conversationSummaries.readConversationSummaries([id])).get(id)
+      if (!row) return
+      path.push(row)
+      if (row.parentConversationId === undefined) break
+      id = row.parentConversationId
+    }
+    if (!path.length || path.at(-1)?.parentConversationId !== undefined) return
+    const memberships = new Map<string, string | null>()
+    await Promise.all(point.map(async ({ pluginId, doc }) => {
+      const { items } = await coreRpc.call('plugins.group_memberships', { pluginId, name: doc, conversationIds: [id] })
+      const row = items[0]
+      if (items.length === 1 && row?.conversationId === id && row.status === 'known' && (row.groupId === null || typeof row.groupId === 'string')) {
+        memberships.set(`${pluginId}/${doc}`, row.groupId)
+      }
+    }))
+    if (!store.getAuthSlice().sseConnected || store.getAuthSlice().kernelBootId !== bootId || memberships.size !== point.length) return
+    const latest = conversationDraftProviders(store)
+    if (latest.length !== providers.length || providers.some((p, i) => {
+      const current = latest[i]
+      return current?.pluginId !== p.pluginId || current.doc !== p.doc || current.pointMembership !== p.pointMembership ||
+        store.getPluginDoc(`${p.pluginId}/${p.doc}`) !== catalogs[i]
+    })) return
+    if (path.some(row => {
+      const live = store.getConversationSummary(row.id)
+      return store.isConversationKnownDeleted(row.id) || (live && live.parentConversationId !== row.parentConversationId)
+    })) return
+    return { rootId: id, memberships }
+  } catch { return }
+}
+
 export async function startNewTopic(store: HelmxExternalStore | null, options: TopicOptions = {}) {
   if (!store) return
   const t = createWebTranslator(store.getLocale())
@@ -118,12 +166,12 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   let target = contextualTopicTarget(store, origin)
   if (!target && options.scope === undefined) {
     const missing = conversationDraftProviders(store).filter(({ pluginId, doc }) => !store.hasPluginDoc(`${pluginId}/${doc}`))
-    if (missing.length) {
-      const nav = store.getNavSlice()
-      await Promise.all(missing.map(({ pluginId, doc }) => ensurePluginDoc(pluginId, doc)))
-      if (nav !== store.getNavSlice() || !isSameCommandFocus(focus, resolveCommandFocus(store))) return
-      target = contextualTopicTarget(store, origin)
-    }
+    const nav = store.getNavSlice()
+    if (missing.length) await Promise.all(missing.map(({ pluginId, doc }) => ensurePluginDoc(pluginId, doc)))
+    if (nav !== store.getNavSlice() || !isSameCommandFocus(focus, resolveCommandFocus(store))) return
+    const lookup = source.kind === 'conversation' ? await pointTopicMembership(store, source.conversationId) : undefined
+    if (nav !== store.getNavSlice() || !isSameCommandFocus(focus, resolveCommandFocus(store))) return
+    target = contextualTopicTarget(store, origin, lookup)
   }
   if (!target) {
     pushNotice({ type: 'notification', level: 'error', title: t('shell.scope.loadFailed') })

@@ -20,9 +20,10 @@ import { RowMenuContext, useConversationMenuItems } from './use-conversation-men
 export interface RowMenuPrependItem { key: string; icon: string; label: string; shortcut?: ReactNode; onSelect: () => void }
 
 export function ConversationRowActionsMenu({
-  conversation, enableDelete = false, prependItems, onRequestRename, triggerTabIndex, contextMenu, checkScope, descendantCount,
+  conversation, enableDelete = false, prependItems, onRequestRename, triggerTabIndex, contextMenu, checkScope, expectedScope, descendantCount,
 }: {
   checkScope?: (ids: readonly number[]) => string | undefined
+  expectedScope?: string
   descendantCount?: number
   conversation: ConversationSummary; triggerTabIndex?: number; enableDelete?: boolean
   prependItems?: ReadonlyArray<RowMenuPrependItem>; onRequestRename?: () => void; contextMenu?: PointDropdownMenuBindingProps
@@ -87,7 +88,7 @@ export function ConversationRowActionsMenu({
     const nextPinned = !conversation.pinned
     setPinning(true)
     try {
-      await conversationsApi.patch(conversation.id, { pinned: nextPinned })
+      await conversationsApi.patch(conversation.id, { pinned: nextPinned, ...(expectedScope !== undefined && { expectedScope }) })
       pushNotice({
         type: 'notification', level: 'success', tag: `conversation-pin:${conversation.id}`,
         title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle', { title: conversation.title || t('conv.labelWithId', { id: conversation.id }) }),
@@ -101,7 +102,7 @@ export function ConversationRowActionsMenu({
     if (archiving || hostArchiveAction === null || !inScope()) return
     setArchiving(true)
     try {
-      await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', ...archiveUndoContext(externalStore), pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', expectedScope, ...archiveUndoContext(externalStore), pushNotice, t })
       closeMenus()
     } catch (err) { notifyErr(t(hostArchiveAction === 'archive' ? 'conv.row.archiveFailed' : 'conv.row.restoreFailed'), err) }
     finally { setArchiving(false) }
@@ -170,7 +171,7 @@ export function ConversationRowActionsMenu({
             void (async () => {
               setDeleting(true)
               try {
-                await conversationsApi.remove(conversation.id)
+                await conversationsApi.remove(conversation.id, expectedScope)
                 pushNotice({ type: 'notification', level: 'success', title: t('conv.pane.conversationDeleted', { id: conversation.id }) })
               } catch (err) {
                 pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.deleteFailed'), body: errorText(err) })

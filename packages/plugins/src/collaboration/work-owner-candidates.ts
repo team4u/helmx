@@ -41,7 +41,6 @@ export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwne
     const binding = resolveOwnerBinding(conversation)
     if (!binding) return
     const scope = binding.scope ?? null
-    if (snapshot.directory?.byConversation[id] !== scope?.id) return
     if (!scope) return { id, title, profileId, scope }
     const group = groups.get(scope.id)
     if (scope.pluginId !== snapshot.pluginId || !group || group.archived) return

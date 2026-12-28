@@ -37,7 +37,7 @@ export function createProjectsPlugin(): PluginDefinition {
         id: 'projects', label, icon: 'folder', order: 15,
         target,
         conversationGroups: {
-          doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC,
+          doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC, membershipField: 'projectId',
           label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId',
           links: [
             { label: { en: 'Link conversation', 'zh-CN': '关联已有会话' }, icon: 'link', params: { dialog: 'attach' }, activeOnly: true },

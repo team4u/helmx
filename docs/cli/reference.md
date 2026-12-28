@@ -115,6 +115,8 @@
 
 `POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。`--expected-subtrees <json>` 可以为每个直接目标传入 `{ "id": 12, "revision": "…" }`，其中 `revision` 取自 `conversations query` 的 `subtreeRevision`。子会话集合变化时，该目标返回 `conversation_subtree_changed`。
 
+`--expected-scope <scope>` 使用 `conversations query` 的 `scope` 复核每个删除目标的最新根会话归属。`conversations update` 修改标签、置顶、已读或错误状态时也支持此选项。归属不匹配时返回 `conversation_scope_changed`。
+
 CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时仍汇总 `deleted` 和 `failures`，退出码为 1。请求中断后停止发送，`--json` 的标准错误输出在 `error.details` 中保留已确认的结果，并列出结果未知的 `unknownIds` 和尚未发送的 `skippedIds`。重试前请先核实状态。
 
 队列操作传 `--require-direct-human` 时，内核只处理用户直接发送的提交。其他来源返回 `409 submission_source_mismatch`。
@@ -163,6 +165,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx plugins config-catalog` | 查看所有声明了 `configSchema` 的插件配置 Schema（自动剥离机密值） |
 | `helmx plugins manifest <id>` | 查看插件声明的只读扩展契约清单（tools / actions / docs / hooks / ui） |
 | `helmx plugins doc <pluginId> <name>` | 读取公开插件文档；传 `--conversation <id>` 或 `--current` 读会话级文档；传 `--watch`（需配合 `--conversation` 或 `--current`）订阅 SSE 实时文档变更流 |
+| `helmx plugins group-memberships <pluginId> <directory> --conversation-ids '[12,18]'` | 批读已声明逐会话归属的目录，每批最多 100 个 ID。可用 `--current` 代替 ID 列表。`known` 且 `groupId: null` 表示确认无归属。`missing` 和 `child` 表示会话不存在或没有直接归属可读。 |
 | `helmx plugins client <id>` | 下载已编译的插件前端模块。支持 `--module <path>`（默认 `client.tsx`）、`--chunk <file>`、`--output <path>`（加 `--json` 时仍会写盘并打印 `{ pluginId, module, contentHash, bytes, outputPath? }` 元数据） |
 | `helmx plugins config <id>` | 不传写标志为只读；写配置支持 `--input <json>`、`--set <k=v>`（可重复，自动解析合法 JSON 布尔与数值）、`--unset <k>`（可重复，传 `null` 恢复默认值；`--set` 与 `--unset` 禁指同一键） |
 | `helmx plugins enable <id>` | 启用已注册插件 |
