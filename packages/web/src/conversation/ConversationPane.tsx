@@ -10,7 +10,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { Callout, useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
   useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
-  useFocusMode, useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
+  useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
 } from '../lib/store-context.js'
 import { activeRightStageFrame, findRightWorkbenchReturnKey } from '../lib/right-stage-model.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
@@ -58,7 +58,6 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
   const rightStage = useRightStage()
   const primaryConversationId = useHelmxSelector((s) => s.nav.primaryTarget.kind === 'conversation' ? s.nav.primaryTarget.conversationId : undefined)
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
-  const focusMode = useFocusMode()
   const { profiles } = useProfilesSlice()
   const { loadConversationDetail, loadConversationAroundEntry, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage } = useStoreActions()
   const externalStore = useHelmxExternalStore()
@@ -175,7 +174,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
 
   const activeFrame = !isSplit && rightOpen ? activeRightStageFrame(rightStage) : undefined
   const workbenchActive = activeFrame?.kind === 'workbench' && (activeFrame.conversationId ?? primaryConversationId) === conversationId
-  const restoreRightStage = !isSplit && (mobile || focusMode) && !rightOpen && rightStage.tabs.length > 0
+  const restoreRightStage = !isSplit && mobile && !rightOpen && rightStage.tabs.length > 0
   const toggleWorkbench = (): void => {
     if (workbenchActive) {
       const returnKey = findRightWorkbenchReturnKey(rightStage, conversationId, primaryConversationId)

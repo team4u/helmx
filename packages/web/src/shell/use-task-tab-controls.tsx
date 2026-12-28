@@ -3,7 +3,6 @@ import { DropdownMenuItem, DropdownMenuSeparator, type TabStripItem, type TabSwi
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
-  useFocusMode,
   useGroupedUi,
   usePrimaryTarget,
   usePlugins,
@@ -21,7 +20,6 @@ import {
 } from './workspace-tabs-model.js'
 
 export function useTaskTabControls(onClose: () => void) {
-  const focusMode = useFocusMode()
   const primaryTarget = usePrimaryTarget()
   const workspaceTabs = useWorkspaceTabs()
   const conversations = useConversations()
@@ -79,25 +77,24 @@ export function useTaskTabControls(onClose: () => void) {
 
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
-    if (!focusMode && !canReopenClosed && !hasBatchClose) return undefined
+    if (!canReopenClosed && !hasBatchClose) return undefined
     const closeAnd = (fn: () => void) => () => {
       onClose()
       fn()
     }
     return (
       <>
-        {focusMode && <DropdownMenuItem icon="minimize-2" onSelect={closeAnd(actions.toggleFocusMode)}>{t('shell.focusMode.exit')}</DropdownMenuItem>}
         {canReopenClosed && (
           <DropdownMenuItem icon="rotate-ccw" onSelect={closeAnd(actions.reopenLastClosedWorkspaceTab)}>
             {t('shell.tabs.reopenClosed')}
           </DropdownMenuItem>
         )}
-        {hasBatchClose && (focusMode || canReopenClosed) && <DropdownMenuSeparator />}
+        {hasBatchClose && canReopenClosed && <DropdownMenuSeparator />}
         {hasClosableOthers && <DropdownMenuItem onSelect={handleCloseOthers}>{t('shell.tabs.closeOthers')}</DropdownMenuItem>}
         {hasClosableAll && <DropdownMenuItem onSelect={closeAnd(actions.closeAllWorkspaceTabs)}>{t('shell.tabs.closeAll')}</DropdownMenuItem>}
       </>
     )
-  }, [focusMode, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, onClose, t])
+  }, [canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, onClose, t])
 
   return { strip: workspaceTabs.strip, groups, menuItems, closeTab, subtitle }
 }

@@ -106,7 +106,6 @@
     .helmx-panes > .helmx-pane > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar {
       padding-left: max(48px, calc(env(safe-area-inset-left) + 44px));
     }
-    .is-focus-mode .helmx-primary-pane .helmx-pane > .conversation-topbar { padding-left: max(12px, env(safe-area-inset-left)); }
     .helmx-panes > .helmx-pane:first-child > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar { min-height: max(calc(46px + env(safe-area-inset-top)), var(--helmx-window-header-min-height, 0px)); height: calc(46px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); padding-right: max(12px, env(safe-area-inset-right)); }
     @media (max-width: 360px) {
       .helmx-primary-pane .helmx-pane > .conversation-topbar { gap: 2px; padding-right: max(6px, env(safe-area-inset-right)); }

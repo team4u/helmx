@@ -498,7 +498,7 @@ describe('mobile-bottom-nav', () => {
     settingsTrigger.focus({ preventScroll: true })
     await actKey(settingsTrigger, 'Enter')
     const settingsMenu = await findByRole(host, 'menu')
-    for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'Focus mode', 'All shortcuts']) {
+    for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'All shortcuts']) {
       assert.ok(getByRole(settingsMenu, 'menuitem', { name: label }) !== null, label)
     }
     await clickMenuItem(getByRole(settingsMenu, 'menuitem', { name: 'Models & credentials' }))
@@ -545,12 +545,6 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') !== null)
     await actKey(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') === null && document.activeElement === settingsTrigger)
-
-    await openMenuAndClick(settingsTrigger, '专注模式', { scope: host })
-    await waitForCondition(() => host.querySelector('.helmx-shell.is-focus-mode') !== null)
-    await flushMacrotask(0)
-    assert.ok(host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-nav-toggle') === null)
-    assert.ok(host.querySelector('[data-testid="focus-mode-exit-btn"]') !== null && host.querySelector('.mobile-workspace-tab-btn') !== null)
   })
 
   test('mobile Preferences popover anchors to Settings target inside portalContainer, updates all 5 controls, preserves locale/notify on reset, and returns focus', async () => {

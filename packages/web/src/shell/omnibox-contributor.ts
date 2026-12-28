@@ -106,14 +106,6 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
       intent: { type: 'run', run: () => toggleSidebarCollapsed?.() },
     }),
     omniboxCommandItem({
-      id: 'builtin:toggle-focus-mode', title: t('shell.focusMode.toggle'), shortcut: formatAltShiftShortcut('F'), icon: 'maximize-2', emptyStateVisible: true,
-      search: { primary: [t('shell.focusMode.toggle'), t('shell.focusMode.enter'), t('shell.focusMode.exit'), 'Focus mode', 'Zen mode', '专注模式'], aliases: ['focus', 'zen', 'distraction', 'fullscreen', '专注', '沉浸', '免打扰'] },
-      intent: {
-        type: 'run',
-        run: () => { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-focus-mode', panel: ctx.activePanel, source: 'palette' } })) },
-      },
-    }),
-    omniboxCommandItem({
       id: 'builtin:toggle-theme', title: themeTitle, icon: themePreference === 'system' ? 'monitor' : themePreference === 'light' ? 'sun' : 'moon', emptyStateVisible: true, recentEligible: true,
       statusBadge: { label: t(themePreference === 'system' ? 'shell.theme.system' : themePreference === 'light' ? 'shell.theme.currentLight' : 'shell.theme.currentDark'), tone: 'neutral' },
       search: { primary: [themeTitle, 'Switch theme', 'Dark mode', 'Light mode', '切换主题'], aliases: ['theme', 'light', 'dark', 'system', 'appearance', '主题', '浅色', '暗色', '深色', '系统'] },

@@ -352,7 +352,6 @@ export class HelmxExternalStore {
   getRightOpen = (): boolean => this.getStateInternal().nav.rightOpen
   getRightMaximized = (): boolean => this.getStateInternal().nav.rightMaximized
   getFocusedPanel = (): FocusedPanel => this.getStateInternal().nav.focusedPanel
-  getFocusMode = (): boolean => this.getStateInternal().nav.focusMode
   getActiveModal = (): ActiveModal => this.getStateInternal().nav.activeModal
   getLocationState = (): WorkspaceLocationState => this.getStateInternal().locationState
   getConversationBackgroundSlice = (): ConversationBackgroundSlice => this.getStateInternal().conversationBackground
@@ -653,7 +652,7 @@ export class HelmxExternalStore {
       this.patchPrefs({ uiPreferences: createDefaultUiPreferences() })
       this.patchNav({
         activeModal: null, rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLockKey: null,
-        focusedPanel: 'primary', focusMode: false, focusModeSnapshot: null, primaryTarget: { kind: 'profiles' },
+        focusedPanel: 'primary', primaryTarget: { kind: 'profiles' },
         workbenchTab: DEFAULT_WORKBENCH_TAB, workbenchParams: null, pendingEscAbortConversationId: null, highlightedEntry: null, searchFocusAnchor: null, requestedAsk: undefined,
       })
       this.updateLive(emptyLiveState)

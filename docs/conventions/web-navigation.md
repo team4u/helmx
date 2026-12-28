@@ -100,7 +100,7 @@ flowchart LR
 - 在会话侧栏点击「新话题」即可输入。输入框上方显示角色和执行环境。桌面、手机和分栏共用一个 `+` 菜单（`Ctrl+;`）。「全部命令」与直接输入 `/` 共用命令、技能、模板、收藏、最近使用和固定项。前者单独搜索，开关和搜索不修改正文与选区。直接输入 `/` 或 `@` 仍在光标处补全。「提示模板」按选区插入，带变量的模板要求选区外正文为空，拒绝时保留原稿。模板选择器在空列表时也提供「管理提示模板」。长文自动显示展开按钮，短文也能按 `Mod+Shift+E` 展开。
 - **新建会话的上下文**由 [startNewTopic](../../packages/web/src/shell/contextual-new-topic.ts) 解析。侧栏和总览的「新话题」优先使用各自筛选的角色，角色不可用时提示改选。标签栏 `+`、`Mod+Shift+O`、移动端底栏和命令面板跟随当前窗格。会话沿用自身角色，项目归属从根会话查公开目录。项目页、项目行与总览分组优先使用项目默认角色。无明确角色时使用本浏览器最后一次成功创建会话的可选角色，其次取可选角色列表首项。项目默认工作目录优先于角色环境，临时工作目录只属于原会话。
 - **显式选角与环境**可以使用侧栏、总览的「新话题」下拉按钮或待命页的角色选择器。空项目输入框与新话题的项目和角色相同时，优先聚焦当前窗格的现有编辑器，其次检查另一可见窗格，保留两栏页面和草稿。空项目的会话总览在编辑器外按 `Mod+Shift+O` 先聚焦，已聚焦时与待命页一样，多角色打开角色选择器，单角色聚焦输入框。「更多会话操作」里的「新建话题 (/new)」与输入 `/new` 共用当前会话的上下文，在当前面板打开待命页。
-- **会话对照**从主会话的更多菜单进入，复用全局搜索的会话范围。在选择目标时重新检查工作台锁定、专注模式、布局和草稿。目标已有草稿时复用原窗格。原文链接携带 `entry`，窄屏或最大化面板遮挡主会话时无损折叠右侧。插件使用 `useConversationLink()`，不自行拼接右侧路由。
+- **会话对照**从主会话的更多菜单进入，复用全局搜索的会话范围。在选择目标时重新检查工作台锁定、布局和草稿。目标已有草稿时复用原窗格。原文链接携带 `entry`，窄屏或最大化面板遮挡主会话时无损折叠右侧。插件使用 `useConversationLink()`，不自行拼接右侧路由。
 - **项目入口**按公开分组目录解析。项目名进入固定项目范围的会话总览。项目插件页面的 `projectId` 打开资料管理，`dialog` 和 `q` 分别标记当前弹窗与历史搜索。侧栏会话在主区域打开，右侧总览和时间线中的显式跳转在允许对照时经 `openSplitScreen` 打开，保留原文定位 `entry`。
 - **项目页直接输入**通过 `@helmx/plugin-client` 的 `<GroupComposer groupId={id} />` 嵌入待命编辑器，由宿主按提供方公开目录校验归属。相同项目、角色与环境复用同一份待命草稿，跨面板也只允许一个可见编辑器。首发后打开会话并保留项目页的返回路径。
 - **待命页草稿恢复**。草稿仍按环境坐标隔离，只有「恢复默认环境」与切换角色会把当前草稿带到新坐标。待命标签键包含角色和可选的 `draftScope`，不包含环境。同一分组、角色与环境的草稿可在两栏之间移动。若原待命页上留有未发送草稿，`openNewTopic` 保持解析出的目标不变，并弹出「上一待命页有未发送草稿」提示：正文按该草稿实际所在页面描述环境（在页面上改过节点/目录的按所选值，否则按打开时的坐标），动作「打开那份草稿」绑定到这次被换出的精确坐标，并在真正执行时重新读取当前面板槽（经 live getter 而非通知创建时的快照），因此回跳途中被换出的更新草稿同样获得提示；草稿本身不迁移、不删除。同目标重复点击、目标页自有草稿、没有打开的待命标签或干净待命页都不提示。
@@ -140,7 +140,7 @@ flowchart LR
 
 1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
-   - 主标签栏末尾提供全局活动、工作台与专注模式入口。桌面 PWA 与系统窗口控件共享首行，避让规则见 [Web 前端规范](./web-frontend.md)。
+   - 主标签栏末尾提供全局活动和工作台入口。桌面 PWA 与系统窗口控件共享首行，避让规则见 [Web 前端规范](./web-frontend.md)。
    - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签时使用入口的默认页。视图空间按目录顺序打开第一个可用的未固定视图。项目管理及资料页归视图空间，项目会话总览归会话空间。
    - **用户可自定义的活动栏外露视图与排序（服务端持久化）**：插件 `SidebarItemSpec.quickEntry` 作为默认外露建议，用户可在「视图」侧栏内联管理态（点击视图分组头图钉按钮，或在全部视图均已外露时点击始终保留的「视图」Activity Rail 按钮一步进入）通过 `<Switch>`、拖拽及 `↑/↓` 按钮自由控制任意插件视图是否外露至 Activity Rail 及排序（按 `${pluginId}/${screenId}` 1:1 归并去重）。偏好经 `GET/PUT /api/preferences/ui` 写入服务端 `<dataDir>/config.json`（`uiPreferences.sidebarViews`），由内核内存镜像随 SSE 首帧 `snapshot.uiPreferences` 与增量 `ui_preferences.changed` 实时多端同步，前端以单飞合并队列乐观提交、失败回滚，并同步本地冷启动防闪缓存与单页 `preview` 标签自动转正。
    - **全局活动**。桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`，沿用命令面板的搜索、预览和键盘导航。[activity-model.ts](../../packages/web/src/shell/activity-model.ts) 将任务分为需处理、已完成未读和运行中。查看摘要或并排显示其他会话不会自动标为已读。单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。窄屏活动入口和底栏标签按钮打开同一个切换器，入口决定初始范围。
@@ -156,7 +156,7 @@ flowchart LR
    - **滚动位置保真与侧栏声明原子交接**：通过捕获阶段被动 `scroll` 监听记录各滚动容器 `scrollTop`/`scrollLeft`，在 `hidden -> visible` 切回时经布局副作用与 rAF 同步恢复；`<ScreenHost>` 在 `useIsomorphicLayoutEffect` 内按 `visible` 原子切换宿主侧栏 slot 声明，防止隐藏标签抢占侧栏或误触发快捷键。
 4. **移动端标签切换器与自动分类**。
    - 移动端（`<= 860px`）与桌面使用相同的标签打开策略。工作对象默认固定（`pinned`），可替换的导航页在同类页面内复用预览标签（`preview`）。在多文档页面，可从标签菜单或分类标题返回目录。桌面侧栏展开时也可再次点击 Activity Rail 对应入口。
-   - 隐藏桌面 `<WorkspaceTabBar />`。底栏「新建」左侧的「标签页」显示真实打开数量 `[N]`，角标状态灯通过 `resolveTabsButtonStatusLight` 合并后台打开标签与未查看活动的最高优先级灯色。软键盘弹出、进入专注模式或横屏高度不足时，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 把 `[N]` `<TabCountButton>` 放到主舞台顶栏。两个位置互斥，共用同一个标签切换器。
+   - 隐藏桌面 `<WorkspaceTabBar />`。底栏「新建」左侧的「标签页」显示真实打开数量 `[N]`，角标状态灯通过 `resolveTabsButtonStatusLight` 合并后台打开标签与未查看活动的最高优先级灯色。软键盘弹出或横屏高度不足时，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 把 `[N]` `<TabCountButton>` 放到主舞台顶栏。两个位置互斥，共用同一个标签切换器。
    - 点击 `[N]` 打开「已打开」列表。宽度 ≤ 860px 使用 `TabSwitcherDialog` 与 `MobileSheet`，一行放「活动 / 已打开」分段、标签操作和关闭。两个范围共用紧凑行，有 6 项时显示搜索，左右滑动切换，各自保留本次查询与滚动位置。窄屏不挂载卡片预览。
    - 「已打开」至少有 4 项且涉及多个类别时，按对话、设置、视图及各多文档页面自动分类。类内沿用工作区标签顺序。分类仅用于展示、目录跳转和批量关闭，不占用主标签或生成路由。保留预览标签固定、状态灯、关闭守卫与最近关闭记录。
 5. **每个主标签独立记忆工作台**。会话、总览、插件页面和文档、设置中心及待命页都按 `tabKey` 记忆工作台标签、选中项、收起与放大状态。切换主标签时，默认恢复目标标签的工作台。
@@ -178,7 +178,6 @@ flowchart LR
    - **避免重复显示**。当前主目标与工作台标签按完整目标去重。同一多文档 Screen 中的不同文档可以并排显示。工作台请求打开当前主目标时，聚焦主内容。若工作台处于覆盖或放大状态，先将其无损收起。锁定期间保留来源标签的工作台记录。
    - **分叉来源不占顶栏，右侧舞台子会话顶栏再去父会话返回芯片，血缘统一归入可点击标题浮层**：分叉来源在任何舞台都只在标题点击弹出的 `.pane-title-popover` 中展示；右侧舞台本身是平级多标签工作区，`isSplit === true` 时无论桌面内联还是窄屏浮层均无条件隐藏顶栏 `.pane-parent-link`（主舞台 `!isSplit` 照常显示父会话返回芯片）；父会话与分叉血缘均可在浮层中直接点击跳转（源会话已删除时渲染纯文本），跳转走统一 `openTarget(..., isSplit ? { split: true } : undefined)` 并自动受底层防套娃不变量保护；
    - **双向移动**。可独立打开的会话和页面可以从主标签栏移到工作台，也可以从工作台移回主标签栏。移动时保留文档身份和阅读位置。工作台专属面板、文件和产物预览留在工作台。`.right-stage-body .pane-topbar` 使用 36px 次级顶栏，避免重复显示主图标。
-   - **专注模式**。通过 `Alt+Shift+F`、顶栏按钮、命令面板或移动端「设置」进入。隐藏侧栏、主标签栏和移动端底栏，收起工作台并聚焦主内容。再次按快捷键、点顶栏退出按钮或在非输入且无拦截时按 `Esc`，恢复布局和焦点。显式展开侧栏或工作台也会退出专注模式。专注期间切换主标签后，按工作台锁定状态和标签归属恢复布局。
 
 ### 5.2.1 移动端单手底部导航栏（`<= 860px`）与偏好设置入口
 
@@ -186,7 +185,7 @@ flowchart LR
   - 在任意页面点击底栏「会话」直接打开会话列表抽屉。打开与取消保留当前页面、标签、Hash 和草稿。从抽屉切入多文档应用时，保持抽屉打开，由应用侧栏接管。
   - 有插件通过 `ctx.ui.command({ create: true, … })` 提供全局创建命令时，点击「新建」会向上展开菜单，第一项为「新建会话」。没有可用的插件入口时，点击「新建」直接打开待命页。新会话在首发时落库。
   - 点击「标签页」打开标签切换器，默认停在「已打开」范围。
-  - 点击「应用」查看已启用的应用。点击「设置」访问 5 个系统中心、偏好设置、专注模式、全局搜索、全部快捷键和版本与更新。会话列表底部可打开当前范围的会话总览。
+  - 点击「应用」查看已启用的应用。点击「设置」访问 5 个系统中心、偏好设置、全局搜索、全部快捷键和版本与更新。会话列表底部可打开当前范围的会话总览。
   - **手势与软键盘协同**：底部导航与侧栏左/右滑会话行均标注 `data-swipe-ignore="true"` 以避免触发侧栏抽屉的滑动手势；`useMobileKeyboardOpen` 监听 `visualViewport` 缩水与 `[data-helmx-keyboard-open="true"]`，同时以 `matchMedia` 监听 `(max-height: 450px)`，软键盘弹出时自动收起底栏并适配 `env(safe-area-inset-bottom)`。会话、标签页和应用分别显示未查看的会话、后台标签和应用状态。
   - **抽屉轨道不重复底栏**：底栏可见时，侧栏抽屉内的 Activity Rail 只保留底栏没有的入口（视图目录与用户固定的快捷视图，含插件侧栏入口与各自状态点）；会话 / 设置空间、全局搜索与工具菜单由底栏承担。底栏被软键盘、横屏短视口隐藏后，抽屉轨道恢复完整的搜索、三个空间与工具菜单，保证视图管理、目录、搜索与设置始终可达；抽屉宽度 `min(340px, 100vw - 24px)`，没有任何视图与固定项时精简轨道整体不渲染，列表占满抽屉宽度。
 - 桌面 Activity Rail 底部只保留一个「更多工具」菜单（`<RailToolsMenu />`：全部快捷键、偏好设置、版本与更新），偏好面板与手机「设置」菜单共用 [偏好面板](../../packages/web/src/ui/AppearancePreferencesPanel.tsx) 并以同一触发器为锚点弹出。菜单项选中后先把焦点交还仍在挂载的触发器再挂载偏好弹层 / 对话框，使对话框关闭时回到触发器；移动端抽屉内打开命令面板 / 快捷键 / 版本与更新时先关闭抽屉、由汉堡按钮接住焦点再挂载对话框，关闭后焦点回到汉堡按钮。密度与字号通过 `usePersistedState`（`owner: 'host'`、`key: 'appearance'`、`tier: 'local'`）存储。主题、语言、后台通知沿用宿主偏好操作。「重置外观」仅恢复跟随系统的主题、标准密度和标准字号。
@@ -225,16 +224,15 @@ flowchart LR
 
 - **严格平台 `Mod` 语义（`isModModifier`）**：Apple 平台仅匹配 `Cmd`（`metaKey && !ctrlKey`），Linux/Windows 仅匹配 `Ctrl`（`ctrlKey && !metaKey`）——绝不劫持 macOS 下的 POSIX `Ctrl+<key>` 终端/编辑和弦；输入法组合期（IME `isComposing`）自动抑制快捷键触发，系统保留按键在插件注册阶段由内核提前拒绝冲突；
 - **全局导航与视图控制和弦**：
-  - **`F6` / `Shift+F6`（顶层焦点区域循环 & 终端逃生舱）**：按确定性可见区域序（`sidebar` → `primary` → `split`，即侧栏、主内容、工作台）正/反向切换焦点并同步更新 `focusedPanel`，切换至区域时会短暂触发 `data-helmx-region-ping="true"` 视觉描边反馈以便定位当前所在区域；`builtin:terminal` 在 xterm 键盘钩子中对裸 `F6`/`Shift+F6`（以及 macOS `Cmd+*` 和跨平台 `Alt+W`/`Alt+↑/↓`/`Alt+[/]`/`Alt+Shift+T`/`Alt+Shift+F` 宿主导航和弦）显式返回 `false` 放行，确保焦点进入 PTY 终端后始终存在无鼠标逃生路径；
-  - **`Alt+Shift+F`（专注模式开关）**：隐藏侧栏、主标签栏与移动端底栏并收起工作台，支持再按 `Alt+Shift+F`、顶栏退出按钮或非输入/无拦截场景下按 `Esc` 恢复；
-  - **`Alt+Shift+A`（全局活动开关）**：已打开时再按即收起；其他瞬态弹窗或对话框打开时不抢占（右侧舞台覆盖层与 `<TabSwitcherDialog>` 不算拦截）；先向当前聚焦面板派发可取消的 `helmx:shortcut`（`action: 'toggle-activity'`），被认领则交给面板，未被认领时打开 `<ActiveModal kind="command-palette" initialScope="activity">`（桌面使用原命令面板，窄屏使用底部标签切换器）（专注模式与右舞台放大态下同样生效；命令面板内则切入 `activity` Scope，已在该 Scope 时关闭面板；面板命令 `builtin:open-activity` 走同一派发链）；
+  - **`F6` / `Shift+F6`（顶层焦点区域循环 & 终端逃生舱）**：按确定性可见区域序（`sidebar` → `primary` → `split`，即侧栏、主内容、工作台）正/反向切换焦点并同步更新 `focusedPanel`，切换至区域时会短暂触发 `data-helmx-region-ping="true"` 视觉描边反馈以便定位当前所在区域；`builtin:terminal` 在 xterm 键盘钩子中对裸 `F6`/`Shift+F6`（以及 macOS `Cmd+*` 和跨平台 `Alt+W`/`Alt+↑/↓`/`Alt+[/]`/`Alt+Shift+T` 宿主导航和弦）显式返回 `false` 放行，确保焦点进入 PTY 终端后始终存在无鼠标逃生路径；
+  - **`Alt+Shift+A`（全局活动开关）**：已打开时再按即收起；其他瞬态弹窗或对话框打开时不抢占（右侧舞台覆盖层与 `<TabSwitcherDialog>` 不算拦截）；先向当前聚焦面板派发可取消的 `helmx:shortcut`（`action: 'toggle-activity'`），被认领则交给面板，未被认领时打开 `<ActiveModal kind="command-palette" initialScope="activity">`（桌面使用原命令面板，窄屏使用底部标签切换器）（右舞台放大时同样生效；命令面板内则切入 `activity` Scope，已在该 Scope 时关闭面板；面板命令 `builtin:open-activity` 走同一派发链）；
   - **`Alt+[` / `Alt+]`（同舞台前后标签切换）**：按当前聚焦面板（`primary` 主工作区标签条或 `split` 工作台标签条）循环切换相邻标签；
   - **`Alt+W` / `Alt+Shift+T`（关闭 / 恢复最近关闭标签）**：`Alt+W` 关闭当前聚焦的主标签或工作台标签（避开浏览器 `Mod+W`，兼顾 macOS `Option+W` 物理键码 `KeyW`）；`Alt+Shift+T` 恢复最近关闭的主标签（`recentlyClosed`）；
   - **`Alt+↑` / `Alt+↓`（工作集相邻会话扫读）**：按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析、不回绕；未打开的目标会话以单槽 `preview` 打开避免扫读爆标签），导航后把焦点交回目标会话输入框；
   - **裸 `/`（当前面板工具栏检索聚焦）**：焦点不在可编辑控件且无打开浮层时，依次命中：当前聚焦面板内 `<ScreenToolbar>` 的可见 `<SearchBox>` 输入框 → 本栏折叠搜索的切换按钮（`.screen-toolbar [data-search-toggle]:not([disabled])`，点击展开并聚焦，不借用另一栏）→ 可见侧栏过滤输入框或筛选切换按钮；
   - **`Mod+G`（大纲浮层切换）**。宿主向当前聚焦面板派发一次可取消的 `helmx:shortcut`（`action: 'toggle-outline'`），窄屏覆盖层打开时派发给 `split`。会话、Markdown 文件与产物预览、插件视图通过 `usePanelShortcut` 认领可见的大纲，插件浮层标注 `[data-helmx-outline-popover="true"]`。处理后调用 `preventDefault`，其他消费者跳过。无人认领时保留浏览器快捷键。会话大纲始终锚定顶栏的大纲按钮。按 `Esc` 或快捷键关闭后焦点回到该按钮，点选外部控件时焦点留在所选控件。
   - **`Mod+K` / `Mod+/` / `Mod+B` / `Mod+J` / `Mod+I` / `Mod+Shift+O` / `Ctrl+L` / `Ctrl+;` / `Ctrl+O`**：分别对应命令面板、快捷键总览、折叠侧栏、展开/收起右侧舞台（右舞台为空且主屏为会话时默认打开工作台，非会话页打开分屏模式命令面板 `splitMode: true`）、聚焦输入框（先向当前聚焦的 `screen` / `workbench` 面板派发可取消的 `focus-composer` 事件以允许终端等交互式画布认领焦点，未被认领时回落至当前会话/待命页对话框；Linux/Windows 终端已聚焦时原始 `Ctrl+I` 仍由 xterm 直达 PTY）、新建话题/待命页切角色、模型切换器、输入框 `+` 菜单与过程分组折叠。
-- **统一 `Escape` 分层退出栈**：自顶向下按确定优先级消费，任一层命中即停止向下泄漏——① IME 组合态 / 已被子组件 `defaultPrevented` / 已打开模态与弹层（`hasAnyOpenOverlay`）/ 顶栏行内重命名输入（`isInlineInputEscapeTarget`）仅清空 `Esc × 2` 预备态而不穿透；② 右侧舞台放大态（`rightMaximized`，且焦点不在右侧可编辑控件内）优先还原分屏；③ 焦点在工作台面板标签或斜体预览标签（且非右侧可编辑控件）时关闭该右侧标签；④ 当前聚焦面板为运行中/阻塞/压缩中的会话时触发 `Esc × 2` 两次确认中止；⑤ 主舞台聚焦但右侧存在斜体预览标签（且非右侧可编辑控件）时关闭该预览标签；⑥ 处于专注模式（`focusMode`）且焦点不在可编辑控件、当前无对话弹出时退出专注模式。
+- **统一 `Escape` 分层退出栈**：自顶向下按确定优先级消费，任一层命中即停止向下泄漏——① IME 组合态 / 已被子组件 `defaultPrevented` / 已打开模态与弹层（`hasAnyOpenOverlay`）/ 顶栏行内重命名输入（`isInlineInputEscapeTarget`）仅清空 `Esc × 2` 预备态而不穿透；② 右侧舞台放大态（`rightMaximized`，且焦点不在右侧可编辑控件内）优先还原分屏；③ 焦点在工作台面板标签或斜体预览标签（且非右侧可编辑控件）时关闭该右侧标签；④ 当前聚焦面板为运行中/阻塞/压缩中的会话时触发 `Esc × 2` 两次确认中止；⑤ 主舞台聚焦但右侧存在斜体预览标签（且非右侧可编辑控件）时关闭该预览标签。
 - **作用域化插件命令（`CommandSpec`）与 `ShortcutsModal` 当前视图投影**：
   - 插件通过 `ctx.ui.command({ id, title, shortcut, screenIds?, surfaces?, target?: 'command:<id>' | ... })` 声明快捷键：声明非空 `screenIds` 时允许页面作用域裸单键（如 `N`），仅当激活面板停留在所属插件的对应 Screen 且焦点不在可编辑控件/浮层内时触发；`target: 'command:<id>'` 声明纯前端命令路由，宿主触发快捷键或 Omnibox 执行时统一派发 `helmx:shortcut`（`action: 'run-plugin-command'`, `panel`, `pluginId`, `commandId`），客户端通过 `@helmx/plugin-client` 的 `usePluginCommand(commandId, handler, { enabled?, containerRef? })` 消费（自动门控 `useScreenTabHost().active` 与 `[data-helmx-panel]` 面板归属，确保 `<Activity mode="hidden">` 后台页签与另一分栏永不误触发）；
   - [ShortcutsModal.tsx](../../packages/web/src/modals/ShortcutsModal.tsx) 消费 `buildShortcutCatalog({ pluginCommands, composerCompleters, activeTarget, locale })` 单一真源，按当前激活目标自动投影 **`current-view`（当前视图，聚合匹配 `screenIds` 的插件快捷键）** 以及 `navigation` / `conversation` / `composer` / `lists` 五组目录，零插件 ID 硬编码。
@@ -249,7 +247,7 @@ flowchart LR
 
 侧栏角色筛选按根会话匹配，可与项目和关键词叠加。角色或关键词生效时，匹配结果覆盖当前项目范围。收起筛选保留条件。筛选框按 `↓` 聚焦第一条结果，按 `Enter` 打开唯一命中。搜索结果逐项展示真实命中和祖先路径，点击与键盘导航使用命中 ID。纯数字参与文本查找，`#编号` 精确匹配会话。按 `Esc` 先清空条件，再按一次收起筛选框。输入法组词期间由输入法处理这些按键。总览搜索框也支持 `Enter` 打开唯一命中，组词、批选和归档结果待加载期间保留原位。归档按根 ID 取页，批量操作仅选直接命中的根。
 
-侧栏会话列表标题提供筛选按钮。切换主会话时自动滚动到可见的对应行。命令面板里的「定位当前会话」可以打开侧栏、清除挡住目标的筛选并将焦点移到相应行。空闲行默认单行（`.sidebar-overview-item-single`），多角色时将角色名放在标题旁。远程节点、等待、异常或实时进展可占第二行，本机节点与可推导的角色名不再显示。会话总览卡片在标题右侧显示关联的项目名，点击按项目筛选。项目筛选和项目分组内省略重复标签，工作目录仍可独立筛选和分组。会话总览工具栏默认单行 = 状态分段 + 「筛选」Popover（项目 / 角色 / 节点 / 来源，按「全部已知卡片该维度 ≥ 2 个取值」判定有效，深链带入的无效果维度仍保留控件）+ `···` 视图菜单（分组 + 批量）+ 搜索；已生效条件用 `<ToggleChip>` 展示并可单独或一键清除（仍写回 `sp.*`，无第二套状态）；容器 `<= 680px` 搜索按需展开（`data-search-open`，空词 `Esc` 收起后按「搜索图标 → 筛选入口 → 视图菜单」回焦到第一个真正获得焦点的入口）。总览顶栏 `NewTopicButton` 与可见的同义直达入口去重：单角色时标签栏 `+` / 底栏「新建」即同义，桌面主屏非专注模式与移动端底栏可见时都隐藏（侧栏收起也隐藏）；多角色时只在展开的桌面侧栏存在相同项目、角色和环境的选角入口时隐藏。顶栏 `+` 与侧栏新建目标相同时保留侧栏选角入口，侧栏收起或移动端底栏可见时保留选角色入口；分屏、专注模式与底栏隐藏时一律保留。
+侧栏会话列表标题提供筛选按钮。切换主会话时自动滚动到可见的对应行。命令面板里的「定位当前会话」可以打开侧栏、清除挡住目标的筛选并将焦点移到相应行。空闲行默认单行（`.sidebar-overview-item-single`），多角色时将角色名放在标题旁。远程节点、等待、异常或实时进展可占第二行，本机节点与可推导的角色名不再显示。会话总览卡片在标题右侧显示关联的项目名，点击按项目筛选。项目筛选和项目分组内省略重复标签，工作目录仍可独立筛选和分组。会话总览工具栏默认单行 = 状态分段 + 「筛选」Popover（项目 / 角色 / 节点 / 来源，按「全部已知卡片该维度 ≥ 2 个取值」判定有效，深链带入的无效果维度仍保留控件）+ `···` 视图菜单（分组 + 批量）+ 搜索；已生效条件用 `<ToggleChip>` 展示并可单独或一键清除（仍写回 `sp.*`，无第二套状态）；容器 `<= 680px` 搜索按需展开（`data-search-open`，空词 `Esc` 收起后按「搜索图标 → 筛选入口 → 视图菜单」回焦到第一个真正获得焦点的入口）。总览顶栏 `NewTopicButton` 与可见的同义直达入口去重：单角色时标签栏 `+` / 底栏「新建」即同义，桌面主屏和移动端底栏可见时都隐藏（侧栏收起也隐藏）；多角色时只在展开的桌面侧栏存在相同项目、角色和环境的选角入口时隐藏。顶栏 `+` 与侧栏新建目标相同时保留侧栏选角入口，侧栏收起或移动端底栏可见时保留选角色入口；分屏与移动端底栏隐藏时保留。
 
 - **列表与网格单停靠点漫游**：`@helmx/ui` `useArrowItemNavigation({ itemSelector, rowSelector, rowActionSelector, orientation: 'vertical' | 'grid', roving })` 用方向键在真实可聚焦项间移动焦点；`roving: true` 时容器只保留一个 Tab 停靠点（WAI-ARIA composite：初值取 `aria-current="page"` 项，之后跟随焦点）。`<List>` 与 `<CardGrid>` 默认启用 `keyboardNav = true` 单停靠点漫游，`→` 步入行尾/卡片操作区（`tabIndex=-1`）、`←` 返回主触发器；侧栏三个空间（会话工作集 / 视图 / 设置）与会话总览卡片网格同样遵循该契约；带修饰键的事件（含 `Alt+↑/↓`）一律不拦截。
 - **弹层焦点归还**：Radix ≥ 1.3 的模态关闭只回焦 `DialogTrigger`，Helmx 的路由弹窗没有 `DialogTrigger`；`DialogContent` / `ModalDialog` 统一经 `useDialogFocusReturn` 记录打开前的焦点元素并在关闭时归还（消费方 `onCloseAutoFocus` 调 `preventDefault` 可接管）。

@@ -41,7 +41,6 @@ import { activeRightStageFrame } from './lib/right-stage-model.js'
 import {
   useActiveModal,
   useAuthConnection,
-  useFocusMode,
   useFocusedPanel,
   useGroupedUi,
   useHasRememberedRightConversations,
@@ -246,14 +245,13 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const rightOpen = useRightOpen()
   const rightMaximized = useRightMaximized()
   const focusedPanel = useFocusedPanel()
-  const focusMode = useFocusMode()
   const homeLandingPending = useHomeLandingPending()
   const sidebarCollapsed = useSidebarCollapsed()
   const rightStage = useRightStage()
   const hasRememberedRight = useHasRememberedRightConversations()
   const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
-  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage, openTarget, setSidebarCollapsed, setFocusMode } = useStoreActions()
+  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage, openTarget, setSidebarCollapsed } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
 
@@ -295,58 +293,15 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const hasRightStageWindows = useHelmxSelector(s => s.rightStageWindows.length > 0)
   const mountRightStage = rightStage.tabs.length > 0 || rememberedDrafts.length > 0 || hasRememberedRight || hasRightStageWindows
   const showOverlayRightStage = rightOpen && !isInlineRightStage
-  const mobileKeyboardOpen = useMobileKeyboardOpen(isDrawerViewport && authenticated && !homeLandingPending && !focusMode)
+  const mobileKeyboardOpen = useMobileKeyboardOpen(isDrawerViewport && authenticated && !homeLandingPending)
   const shortViewport = useMediaQuery('(max-height: 450px)')
-  const showMobileBottomNav = isDrawerViewport && !shortViewport && authenticated && !homeLandingPending && !focusMode && !mobileKeyboardOpen
-
-  const lastFocus = useRef<{ element: HTMLElement; testId: string | null }>(null)
-  const rememberFocus = (element: HTMLElement) => { lastFocus.current = { element, testId: element.getAttribute('data-testid') } }
-  const beforeFocusMode = useRef<{
-    element?: HTMLElement; testId?: string | null; autoFocused: boolean
-  } | null>(null)
-  const justRestoredFocusRef = useRef(false)
-  const prevFocusModeRef = useRef(focusMode)
-
-  useEffect(() => {
-    const wasFocus = prevFocusModeRef.current
-    prevFocusModeRef.current = focusMode
-    if (!wasFocus && focusMode) {
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      const hasLive = active !== null && active !== document.body && active !== document.documentElement
-      setMobileSurface(null)
-      const pane = primaryPaneRef.current
-      const autoFocused = !!pane && (!hasLive || !!active.closest('.helmx-sidebar, .workspace-tab-bar, .helmx-right-pane, .mobile-bottom-nav, .mobile-nav-toggle'))
-      beforeFocusMode.current = {
-        element: hasLive ? active : lastFocus.current?.element,
-        testId: (hasLive ? active.getAttribute('data-testid') : null) ?? lastFocus.current?.testId,
-        autoFocused,
-      }
-      if (autoFocused) focusVisibleElementInContainer(pane, { preferSelector: COMPOSER_PREFER_SELECTOR })
-      return
-    }
-    if (wasFocus && !focusMode) {
-      const { element: prevEl, testId: prevTestId, autoFocused } = beforeFocusMode.current ?? {}
-      beforeFocusMode.current = null
-      const active = document.activeElement
-      const shouldRestore = !active || active === document.body || active === document.documentElement || (active instanceof Element && (active.closest('.focus-mode-exit-btn') !== null || !isElementVisibleInDocument(active)))
-      if (shouldRestore || autoFocused) {
-        const target = prevEl?.isConnected ? prevEl : prevTestId ? (shellRef.current?.querySelector<HTMLElement>(`[data-testid="${prevTestId}"]`) ?? null) : null
-        if (target?.isConnected && isElementVisibleInDocument(target, { checkInert: true, checkVisibilityStyle: true })) {
-          justRestoredFocusRef.current = true
-          target.focus({ preventScroll: true })
-        } else if (shouldRestore && primaryPaneRef.current) {
-          focusVisibleElementInContainer(primaryPaneRef.current, { preferSelector: COMPOSER_PREFER_SELECTOR })
-        }
-      }
-    }
-  }, [focusMode])
+  const showMobileBottomNav = isDrawerViewport && !shortViewport && authenticated && !homeLandingPending && !mobileKeyboardOpen
 
   const prevRightFocusRef = useRef<{ showInlineRightStage: boolean; focusedPanel: FocusedPanel; activeKey: string }>({ showInlineRightStage, focusedPanel, activeKey: rightStage.activeKey })
 
   useEffect(() => {
     const prev = prevRightFocusRef.current
     prevRightFocusRef.current = { showInlineRightStage, focusedPanel, activeKey: rightStage.activeKey }
-    if (justRestoredFocusRef.current) { justRestoredFocusRef.current = false; return }
     if (!authenticated || activeModal !== null || hasDialogOpen()) return
     const active = document.activeElement
     const rightPane = rightPaneRef.current
@@ -386,13 +341,11 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const [locateRequest, setLocateRequest] = useState<SidebarLocateRequest>()
   const locateConversation = useCallback((conversationId: number) => {
     if (showOverlayRightStage) collapseRightStage()
-    if (isDrawerViewport) {
-      setFocusMode(false)
-      openConversationsDrawer(null)
-    } else setSidebarCollapsed(false)
+    if (isDrawerViewport) openConversationsDrawer(null)
+    else setSidebarCollapsed(false)
     const request: SidebarLocateRequest = { conversationId, onHandled: () => setLocateRequest(current => current === request ? undefined : current) }
     setLocateRequest(request)
-  }, [showOverlayRightStage, collapseRightStage, setSidebarCollapsed, setFocusMode, isDrawerViewport, openConversationsDrawer])
+  }, [showOverlayRightStage, collapseRightStage, setSidebarCollapsed, isDrawerViewport, openConversationsDrawer])
   const toggleMobileSidebar = sidebarOpen ? closeMobileSidebar : openMobileSidebar
   const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
     setMobileSurface(current => open ? 'tabs' : current === 'tabs' ? null : current)
@@ -400,7 +353,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
 
   useMobileDrawerSwipe({
     containerRef: shellRef,
-    enabled: authReady && !authError && authenticated && isDrawerViewport && !focusMode && activeModal === null && !showOverlayRightStage && !mobileBottomNavMenuOpen,
+    enabled: authReady && !authError && authenticated && isDrawerViewport && activeModal === null && !showOverlayRightStage && !mobileBottomNavMenuOpen,
     sidebarOpen,
     onOpenSidebar: openMobileSidebar,
     onCloseSidebar: closeMobileSidebar,
@@ -520,21 +473,12 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     <MobilePreviewProvider><ConversationPreviews>
       <div
         ref={assignShellRef}
-        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
-        onFocusCapture={(e) => {
-          if (focusMode || !(e.target instanceof HTMLElement) || e.target === shellRef.current) return
-          rememberFocus(e.target)
-        }}
-        onPointerDownCapture={(e) => {
-          const target = !focusMode && e.target instanceof Element ? e.target.closest<HTMLElement>(FOCUSABLE_SELECTOR) : null
-          if (!target) return
-          rememberFocus(target)
-        }}
+        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed ? ' is-resizing-sidebar' : ''}`}
         onClick={(e) => {
           if (e.target instanceof Element && !e.target.closest('.sidebar-plugin-slot') && e.target.closest('.helmx-sidebar .nav-item')) closeMobileSidebarFromNavigation()
         }}
       >
-        {isDrawerViewport && !focusMode && (
+        {isDrawerViewport && (
           <MobileNavToggleButton toggleRef={mobileNavToggleRef} sidebarOpen={sidebarOpen} mobileSidebarId={MOBILE_SIDEBAR_ID} onToggle={toggleMobileSidebar} />
         )}
         <a className="helmx-skip-link" href="#helmx-main" onClick={(e) => { e.preventDefault(); mainStageRef.current?.focus({ preventScroll: true }) }}>
@@ -543,7 +487,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         <Sidebar
           id={MOBILE_SIDEBAR_ID}
           drawerMode={isDrawerViewport}
-          locateRequest={!activeModal && !focusMode && (!isDrawerViewport || isMobileDrawerOpen) ? locateRequest : undefined}
+          locateRequest={!activeModal && (!isDrawerViewport || isMobileDrawerOpen) ? locateRequest : undefined}
           drawerOpen={sidebarOpen}
           drawerSpace={mobileSurface === 'conversations' ? 'conversations' : undefined}
           onReleaseDrawerSpace={() => setMobileSurface(current => current === 'conversations' ? 'drawer' : current)}
@@ -609,7 +553,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
               )}
             </div>
           </WorkspaceEditors>
-          {!focusMode && (rightStageOverlay ? createPortal(<MobilePreviewBar />, rightStageOverlay) : <MobilePreviewBar />)}
+          {rightStageOverlay ? createPortal(<MobilePreviewBar />, rightStageOverlay) : <MobilePreviewBar />}
           {showMobileBottomNav && (
             <MobileBottomNav
               tabSwitcherOpen={mobileTabSwitcherOpen}

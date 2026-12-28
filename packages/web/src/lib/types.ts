@@ -283,7 +283,6 @@ export interface HelmxStoreValue extends HelmxStoreActions, Pick<LiveState,
   rightLocked: boolean
   focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
-  focusMode: boolean
   pendingEscAbortConversationId: number | null
   workbenchOpen: boolean
   workbenchTab: string

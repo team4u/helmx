@@ -35,7 +35,6 @@ export type HelmxShortcutAction =
   | 'toggle-plus-menu'
   | 'focus-composer'
   | 'open-shortcuts'
-  | 'toggle-focus-mode'
   | 'toggle-activity'
 
 export interface HelmxShortcutDetail extends HelmxShortcutEventDetail {
@@ -156,7 +155,6 @@ export const isAltCloseTabKey = (e: ShortcutKeyEventShape): boolean => isBareAlt
 export const isAltTabStepKey = (e: ShortcutKeyEventShape): -1 | 1 | null =>
   !isBareAlt(e) ? null : e.code === 'BracketLeft' || e.key === '[' ? -1 : e.code === 'BracketRight' || e.key === ']' ? 1 : null
 export const isAltShiftReopenTabKey = (e: ShortcutKeyEventShape): boolean => isAltShiftKey(e, 'KeyT', 't')
-export const isAltShiftFocusModeKey = (e: ShortcutKeyEventShape): boolean => isAltShiftKey(e, 'KeyF', 'f')
 export const isAltShiftActivityKey = (e: ShortcutKeyEventShape): boolean => isAltShiftKey(e, 'KeyA', 'a')
 export const isFocusRegionCycleKey = (e: ShortcutKeyEventShape): -1 | 1 | null =>
   !isImeComposing(e, false) && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'F6' || e.code === 'F6') ? (e.shiftKey ? -1 : 1) : null
@@ -291,7 +289,6 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     ['nav:exit-right-panel', 'Esc', 'modals.shortcuts.item.exitRightPanel', 'modals.shortcuts.item.exitRightPanelDesc'],
     ['nav:toggle-sidebar', formatModShortcut('B'), 'modals.shortcuts.item.toggleSidebar'],
     ['nav:toggle-activity', formatAltShiftShortcut('A'), 'modals.shortcuts.item.toggleActivity'],
-    ['nav:focus-mode', formatAltShiftShortcut('F'), 'shell.focusMode.toggle', 'shell.focusMode.shortcutDesc'],
     ['nav:open-shortcuts', formatModShortcut('/'), 'modals.shortcuts.item.openShortcuts'],
   ], t)
   const convItems = buildItems([

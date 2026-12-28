@@ -166,7 +166,7 @@ describe('global-activity-ui', () => {
     })
   })
 
-  test('WorkspaceActivityButton & WorkspaceTabBar icon/dot, Omnibox toggle, and focus mode', async () => {
+  test('WorkspaceActivityButton & WorkspaceTabBar icon/dot, and Omnibox toggle', async () => {
     setViewport(1280, false)
     const store = makeTestStore({
       localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -191,10 +191,6 @@ describe('global-activity-ui', () => {
     await mountWithStore(store, <WorkspaceActivityButton />, true)
     await actClick(mustQuery<HTMLButtonElement>(document, '[data-testid="workspace-activity-trigger"]'))
     assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
-
-    await act(async () => { store.actions.setActiveModal(null); store.actions.setFocusMode(true) })
-    assert.ok((await mountWithStore(store, <WorkspaceTabBar />, true)).querySelector('.workspace-tab-bar') === null)
-    await act(async () => { store.actions.setFocusMode(false) })
   })
 
   test('OmniboxModal activity scope: pill, tree/plugin preview, single-Esc, persisted pref, Alt+Shift+A, anchor stability & Alt+M dismiss', async () => {

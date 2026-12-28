@@ -334,7 +334,7 @@ export interface TerminalKeyHandlerOptions {
 
 const MAC_CMD_PASS = new Set(['k', 'b', 'j', 'i', '/', 'g', 'KeyK', 'KeyB', 'KeyJ', 'KeyI', 'Slash', 'KeyG'])
 const ALT_PASS = new Set(['w', 'ArrowUp', 'ArrowDown', '[', ']', 'KeyW', 'BracketLeft', 'BracketRight'])
-const ALT_SHIFT_PASS = new Set(['t', 'a', 'f', 'KeyT', 'KeyA', 'KeyF'])
+const ALT_SHIFT_PASS = new Set(['t', 'a', 'KeyT', 'KeyA'])
 
 const consumeKey = (e: KeyboardEvent, run: () => void): false => { e.preventDefault(); e.stopPropagation(); run(); return false }
 

@@ -46,10 +46,9 @@ export function rightLayout(entry?: Placement | null, rightLockKey: string | nul
   }
 }
 
-export function currentPlacement(nav: NavSlice, beforeFocus = false): Placement | undefined {
+export function currentPlacement(nav: NavSlice): Placement | undefined {
   if (!nav.rightStage.tabs.length) return
-  const layout = beforeFocus && nav.focusMode && nav.focusModeSnapshot ? nav.focusModeSnapshot : nav
-  return { stage: nav.rightStage, collapsed: layout.rightCollapsed, maximized: layout.rightMaximized }
+  return { stage: nav.rightStage, collapsed: nav.rightCollapsed, maximized: nav.rightMaximized }
 }
 
 // A URL selects one visible frame in an existing set. The absence of right= is
@@ -104,7 +103,7 @@ export function transitionPrimary(
     return next.memory
   }
   const forget = (key: string) => { if (next.memory.has(key)) editMemory().delete(key) }
-  const park = (entry = currentPlacement(nav, true)) => {
+  const park = (entry = currentPlacement(nav)) => {
     if (entry?.stage.tabs.length) setRememberedTabRightStage(editMemory(), outgoing, entry.stage, entry.collapsed, entry.maximized, undefined, protectedKeys)
     else forget(outgoing)
   }
@@ -165,18 +164,7 @@ export function transitionPrimary(
     return take()
   }
   const layout = select()
-  if (layout) {
-    const { rightStage, rightCollapsed, rightMaximized, rightLockKey } = layout
-    Object.assign(patch, { rightStage, rightCollapsed, rightMaximized, rightLockKey })
-    if (nav.focusMode && changed && !same && !locked) {
-      patch.focusModeSnapshot = {
-        sidebarCollapsed: nav.focusModeSnapshot?.sidebarCollapsed ?? nav.sidebarCollapsed,
-        rightCollapsed, rightMaximized, focusedPanel: rightMaximized ? 'split' : 'primary',
-      }
-      patch.rightCollapsed = true
-      patch.rightMaximized = false
-    }
-  }
+  if (layout) Object.assign(patch, layout)
   return { patch, next }
 }
 

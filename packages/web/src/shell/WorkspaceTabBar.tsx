@@ -12,7 +12,6 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  useFocusMode,
   useFocusedPanel,
   useGroupedUi,
   useHelmxExternalStore,
@@ -28,7 +27,7 @@ import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/typ
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import { startNewTopic } from './contextual-new-topic.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from './conversation-status-model.js'
-import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
+import { formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
 import { useWorkspaceTabHistory } from './use-group-tab-items.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
@@ -44,7 +43,6 @@ export interface WorkspaceTabBarProps {
 
 export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode {
   const { rightOpen, rightMaximized } = useLocationTargets()
-  const focusMode = useFocusMode()
   const focusedPanel = useFocusedPanel()
   const homeLandingPending = useHomeLandingPending()
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -126,19 +124,6 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
 
   const trailing = useMemo<ReactNode>(() => {
     const modJ = formatModShortcut('J')
-    const focusButton = (
-      <Tooltip content={t('shell.focusMode.enterWithShortcut', { shortcut: formatAltShiftShortcut('F') })} side="bottom">
-        <IconButton
-          variant="ghost"
-          size="sm"
-          className="workspace-tab-focus-btn"
-          icon={<HelmxIcon name="maximize-2" size={14} />}
-          aria-label={t('shell.focusMode.enter')}
-          data-testid="workspace-tab-focus-btn"
-          onClick={actions.toggleFocusMode}
-        />
-      </Tooltip>
-    )
     const restoreControl = rightOpen || rightStage.tabs.length === 0 ? null : (
       <Tooltip content={t('shell.split.expandRightWithShortcut', { shortcut: modJ })} side="bottom">
         <IconButton
@@ -170,7 +155,6 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
             <IconButton variant="ghost" size="sm" icon="panel-right-close" label={t('conv.rightStage.collapse')} onClick={actions.collapseRightStage} />
           </Tooltip>
         ) : restoreControl ?? splitControl}
-        {focusButton}
       </div>
     )
   }, [actions, rightOpen, rightStage.tabs.length, t])
@@ -189,7 +173,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     [t],
   )
 
-  if (!shouldShowWorkspaceTabBar(workspaceTabs, { isMobileViewport, homeLandingPending, focusMode, rightMaximized: rightOpen && rightMaximized && isInlineRightStage })) {
+  if (!shouldShowWorkspaceTabBar(workspaceTabs, { isMobileViewport, homeLandingPending, rightMaximized: rightOpen && rightMaximized && isInlineRightStage })) {
     return null
   }
 

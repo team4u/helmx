@@ -278,7 +278,7 @@ export class StoreWorkspaceTabsController {
     const source = nav.rightLockKey
     if (!source) return
     const { owner } = this.tabs
-    const collapsed = owner.autoCollapsed ? false : currentPlacement(nav, true)?.collapsed
+    const collapsed = owner.autoCollapsed ? false : currentPlacement(nav)?.collapsed
     owner.autoCollapsed = false
     if (source === key) return this.store.patchNav({ rightLockKey: null })
     // The visible workbench still belongs to its source. Take the destination out
@@ -294,10 +294,7 @@ export class StoreWorkspaceTabsController {
     const restored = restoreRememberedRightStage(remembered, nav.primaryTarget, isInlineRightStageViewport(), { screens: this.screens, protectedKeys })
     const layout = rightLayout(restored)
     const rightStage = sourceExists ? layout.rightStage : this.retainIndependentDrafts(layout.rightStage, nav.rightStage.tabs)
-    this.store.patchNav({ ...layout, rightStage, workbenchParams: null, ...(nav.focusMode && nav.focusModeSnapshot && {
-      focusModeSnapshot: { ...nav.focusModeSnapshot, rightCollapsed: layout.rightCollapsed, rightMaximized: layout.rightMaximized },
-      rightCollapsed: true, rightMaximized: false,
-    }) })
+    this.store.patchNav({ ...layout, rightStage, workbenchParams: null })
   }
 
   syncRememberedRightFrames(previous: HelmxZustandState): void {
@@ -499,7 +496,7 @@ export class StoreWorkspaceTabsController {
     const nav = this.state.nav
     const map = new Map(this.tabs.owner.memory)
     const activeKey = rightStageOwnerKey(nav, this.screens)
-    const eff = currentPlacement(nav, true)
+    const eff = currentPlacement(nav)
     if (eff) map.set(activeKey, eff)
     else map.delete(activeKey)
     return map
