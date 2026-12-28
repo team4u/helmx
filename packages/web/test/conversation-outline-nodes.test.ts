@@ -167,15 +167,15 @@ test('业务卡（tool.view / step / running / plugin-card）、状态摘要与�
   const card = cNodes[1] as OutlineCardNode
   assert.deepEqual([card.entryId, card.cardId, card.label, card.status, card.parentHumanKey], ['2', 'tool:call-1', 'example：调研 outline 模块现状', 'done', cNodes[0]!.key])
 
-  const details = { title: 'Configure', questionCount: 1, outcome: 'answered', items: [{ id: 'a', question: 'Value?', answer: 'password=' + 'example-value' }] }
-  const ask = buildConversationOutline(buildTimelineItems([
-    hEntry(1, 'Configure'), tCall(2, 'ask', 'ask_user', {}),
-    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'ask', toolName: 'ask_user', content: [], details }] },
-  ]), undefined, enT).find(node => node.kind === 'card')
-  assert.ok(ask?.kind === 'card')
-  for (const text of [ask.label, ask.searchText]) {
-    assert.match(text, /password=\[REDACTED\]/)
-    assert.doesNotMatch(text, /example-value/)
+  for (const answer of ['password=' + 'example-value', 'password={{HX_API_KEY_1234abcd}}', 'password=[REDACTED]']) {
+    const details = { title: 'Configure', questionCount: 1, outcome: 'answered', items: [{ id: 'a', question: 'Value?', answer }] }
+    const ask = buildConversationOutline(buildTimelineItems([
+      hEntry(1, 'Configure'), tCall(2, 'ask', 'ask_user', {}),
+      { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'ask', toolName: 'ask_user', content: [], details }] },
+    ]), undefined, enT).find(node => node.kind === 'card')
+    assert.ok(ask?.kind === 'card')
+    assert.ok(ask.label.includes(answer))
+    assert.ok(ask.searchText.includes(answer))
   }
 
   // 普通工具、thinking、step tool.view 不进大纲

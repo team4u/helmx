@@ -1,5 +1,4 @@
 import { isPlainObject, MODEL_THINKING_LEVELS, parseNonEmptyLocalizedText, type LocalizedText, type ModelThinkingLevel } from '@helmx/protocol/browser'
-import { isSensitiveToolInputKey, redactDisplayText } from './credential-patterns.js'
 import { actionToolInput } from './timeline-plugins.js'
 import type { ToolTrace } from './timeline-model.js'
 
@@ -8,7 +7,7 @@ export function toolRowView(tool: ToolTrace) {
 }
 
 function own(source: unknown, key: string | undefined): unknown {
-  if (!key || isSensitiveToolInputKey(key) || !isPlainObject(source) || !Object.hasOwn(source, key)) return
+  if (!key || !isPlainObject(source) || !Object.hasOwn(source, key)) return
   return source[key]
 }
 
@@ -35,12 +34,10 @@ export function toolLineFields(tool: ToolTrace) {
     }
     if (!badge && row.model) {
       const value = own(source, row.model)
-      if (typeof value !== 'string' || !value.trim()) continue
-      const { text, status } = redactDisplayText(value)
-      if (status !== 'clean' || /[\r\n]/.test(text)) continue
+      if (typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value)) continue
       // Do not combine a resolved model with another source's requested effort.
       const level = own(source, row.thinkingLevel)
-      badge = { model: text.trim().slice(0, 512), thinkingLevel: MODEL_THINKING_LEVELS.find(item => item === level) }
+      badge = { model: value.trim().slice(0, 512), thinkingLevel: MODEL_THINKING_LEVELS.find(item => item === level) }
     }
   }
   return { summary, badge, outcome: outcome(tool) }

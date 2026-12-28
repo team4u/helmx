@@ -5,6 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act, createElement as e } from 'react'
+import { UI_STATE_STORAGE_PREFIX, UiStateStore } from '@helmx/ui'
 import type { ArtifactMetadata, ConversationDetail, ConversationLive, ConversationSummary, Profile, QueuedConversationInput } from '@helmx/protocol'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, HELMX_MAX_ATTACHMENT_BYTES } from '../src/conversation/composer-drag-drop.js'
@@ -27,7 +28,9 @@ import { actClick, actKey, actType, buttonByText, flushAct, mockMatchMedia, rese
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withComposerEditor } from './helpers/composer-app.js'
-import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makePlugin, makeSnapshot, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { createMemoryUiStateStorage } from './helpers/store.js'
+import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 
 const { conversationsApi } = await import('../src/lib/api.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
@@ -189,7 +192,96 @@ describe('composer experience upgrades', () => {
     assert.deepEqual(parsePersistedInputHistory(session), session)
     const entry = { id: 21, kind: 'helmx.input', createdAt: 1000, data: { id: 'in-21', text, origin: 'human' } } as unknown as ConversationDetail['entries'][number]
     assert.deepEqual(buildMergedInputHistory(session, [entry]), session)
-    assert.deepEqual(parsePersistedInputHistory([{ text: `${text} password=example123` }]), [])
+    assert.deepEqual(parsePersistedInputHistory([{ text: `${text} password=${'example-value'}` }]), [])
+  })
+
+  test('local history rejects credential quotes and server history recalls masked content as delivered', () => {
+    const references = [{ provider: 'core:selection', id: 'quote', label: 'Quote', quote: { text: 'password=' + 'example-value' } }]
+    assert.deepEqual(pushSessionInputHistory([], 'Inspect this quote', references), [])
+    assert.deepEqual(parsePersistedInputHistory([{ text: 'Inspect this quote', references }]), [])
+
+    const masked = 'password={{HX_API_KEY_1234abcd}} and token=[REDACTED]'
+    const entry = makeUserEntry(masked, { data: { origin: 'human', text: masked, references } })
+    assert.deepEqual(buildMergedInputHistory([], [entry]).map(item => [item.text, item.references]), [[masked, references]])
+  })
+
+  test('composer suspends browser writes until the live catalog is known and across protection changes during send', async () => {
+    const conversation = makeConv(71)
+    const sessionStorage = createMemoryUiStateStorage()
+    const uiState = new UiStateStore({ sessionStorage, localStorage: null, autoBindUnload: false })
+    const store = makeTestStore({ conversations: [conversation], uiState, sseConnected: false })
+    const protector = { ...makePlugin({ id: 'demo:content-filter', enabled: true, status: 'active' }), protectsContent: true as const }
+    const disabled = { ...protector, enabled: false, status: 'disabled' as const }
+    const updatePlugin = (plugin: typeof protector) => act(async () => {
+      store.updateLive(state => applyEventFrame(state, { seq: state.seq + 1, event: { type: 'plugin.changed', plugin, ui: [] } }))
+    })
+    const read = (key: string) => sessionStorage.getItem(`${UI_STATE_STORAGE_PREFIX}host:${key}@conv%3A71`)
+    let pending = deferred<Awaited<ReturnType<typeof conversationsApi.submitInput>>>()
+    const submit = conversationsApi.submitInput
+    const sent: string[] = []
+    conversationsApi.submitInput = async (_id, { text }) => {
+      sent.push(text)
+      return pending.promise
+    }
+    try {
+      await withComposerEditor(store, conversation, async ({ host, type, key, text }) => {
+        await type('input before the initial snapshot')
+        assert.equal(read(COMPOSER_DRAFT_KEY), null)
+        await act(async () => store.runInBatch(() => {
+          const snapshot = makeSnapshot({ conversations: [conversation], plugins: [disabled] })
+          store.updateLive(state => applySnapshot(state, snapshot))
+          store.setKernelBootId(snapshot.bootId)
+          store.setSseConnected(true)
+        }))
+        await type('normal draft while disabled')
+        assert.ok(read(COMPOSER_DRAFT_KEY)?.includes('normal draft while disabled'))
+
+        await updatePlugin(protector)
+        const original = 'an unstructured private identifier to send'
+        await type(original)
+        assert.equal(text(), original)
+        uiState.flushAll()
+        assert.ok(read(COMPOSER_DRAFT_KEY)?.includes('normal draft while disabled'))
+        await key('Enter')
+        await waitForCondition(() => sent[0] === original)
+        await updatePlugin(disabled)
+        await act(async () => pending.resolve({ status: 'accepted', submissionId: 1 }))
+        assert.equal(read(COMPOSER_INPUT_HISTORY_KEY), null)
+        assert.equal(read(COMPOSER_DRAFT_KEY), null)
+
+        pending = deferred<Awaited<ReturnType<typeof conversationsApi.submitInput>>>()
+        await type('input sent before protection changes')
+        await key('Enter')
+        await waitForCondition(() => sent.length === 2)
+        await updatePlugin(protector)
+        await updatePlugin(disabled)
+        await act(async () => pending.resolve({ status: 'accepted', submissionId: 2 }))
+        assert.equal(read(COMPOSER_INPUT_HISTORY_KEY), null)
+
+        await updatePlugin({ ...protector, status: 'failed', error: { code: 'plugin_enable_failed', message: 'activation failed', stage: 'enable' } })
+        await type('new draft after failed activation')
+        assert.ok(read(COMPOSER_DRAFT_KEY)?.includes('new draft after failed activation'))
+        await key('Enter')
+        await waitForCondition(() => !!read(COMPOSER_INPUT_HISTORY_KEY)?.includes('new draft after failed activation'))
+
+        await act(async () => store.setSseConnected(false))
+        await type('input while reconnecting')
+        assert.equal(read(COMPOSER_DRAFT_KEY), null)
+        await act(async () => store.setSseConnected(true))
+        await updatePlugin(protector)
+        const maskedText = 'token={{HX_API_KEY_1234abcd}} fallback=[REDACTED]'
+        await act(async () => store.updateLive(state => ({
+          ...state, conversationDetails: { 71: { ...conversation, entries: [makeUserEntry(maskedText)] } },
+        })))
+        await openMenuAndClick(host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!, 'Input history')
+        await waitForCondition(() => document.body.querySelector('.composer-history-popover') !== null)
+        const history = document.body.querySelector('.composer-history-popover')!
+        assert.ok(history.textContent?.includes(maskedText))
+        assert.ok(!history.textContent?.includes('new draft after failed activation'))
+      })
+    } finally {
+      conversationsApi.submitInput = submit
+    }
   })
 
   test('the same saved history prefix keeps each distinct set of context references', () => {
@@ -235,13 +327,13 @@ describe('composer experience upgrades', () => {
     assert.equal(getRecoverableDraft(82), null)
   })
 
-  test('session draft recovery, input history popover, conversation-switch isolation, secret redaction, delete/logout eviction & inert bridge', async () => {
-    // Pure helpers: secret detection, history merge, resolveContextReferenceAction
+  test('session draft recovery, input history popover, conversation-switch isolation, local credential checks, delete/logout eviction & inert bridge', async () => {
+    // Local credential checks, history merge, and reference routing.
     for (const [text, sensitive] of [
-      ['sk-proj-secret1234567890abcdef', true], ['password=supersecretpass', true],
+      ['api_key={{HX_API_KEY_1234abcd}}', false], ['password=' + 'example-value', true],
       ['-----BEGIN OPENSSH PRIVATE KEY-----', true], ['normal engineering question about hooks', false],
     ] as const) assert.equal(containsSensitiveCredentialPattern(text), sensitive)
-    assert.deepEqual(pushSessionInputHistory([], 'use api_key=ghp_1234567890abcdefghijklmno'), [])
+    assert.deepEqual(pushSessionInputHistory([], 'use api_key=' + 'example-value'), [])
 
     const entry = { id: 21, kind: 'helmx.input', createdAt: 1000, data: { id: 'in-21', text: 'prior prompt from timeline', origin: 'human', references: [{ provider: 'core:workspace', id: 'src/app.ts', label: 'app.ts' }] } } as unknown as ConversationDetail['entries'][number]
     const merged = buildMergedInputHistory(pushSessionInputHistory([], 'session submitted prompt', [{ provider: 'core:conversation', id: '4', label: '#4 Ref' }]), [entry, { id: 22, kind: 'helmx.input', createdAt: 1100, data: { text: 'auto', origin: 'trigger' } } as unknown as ConversationDetail['entries'][number]])
@@ -252,7 +344,7 @@ describe('composer experience upgrades', () => {
     assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' }, [], { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' })
     assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' }, [makePlugin({ id: 'builtin:notes' })], { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' })
 
-    // Session draft recovery + secret wipe + history popover + conv-switch isolation + delete/logout eviction
+    // Session draft recovery, credential checks, history recall, and scope eviction.
     const [convA, convB, convC] = [makeConv(81), makeConv(82), makeConv(83)]
     const store = makeTestStore({
       conversations: [convA, convB, convC],
@@ -267,9 +359,9 @@ describe('composer experience upgrades', () => {
       await typeComposerText(ta, 'unsent draft after reload'); await flushAct()
       assert.deepEqual([localStorage.length, readDraft(scopeA)?.text], [0, 'unsent draft after reload'])
       // Credential clears persisted draft immediately, then restore normal draft
-      await typeComposerText(ta, 'token=sk-live-abcdef1234567890abcdef'); await flushAct()
+      await typeComposerText(ta, 'token=' + 'example-value'); await flushAct()
       assert.equal(readDraft(scopeA), null)
-      await typeComposerText(ta, `${'x'.repeat(15_985)} password=abcdef123456`); await flushAct()
+      await typeComposerText(ta, `${'x'.repeat(15_985)} password=${'example-value'}`); await flushAct()
       assert.equal(readDraft(scopeA), null)
       await typeComposerText(ta, 'unsent draft after reload'); await flushAct()
     })
@@ -469,6 +561,16 @@ describe('composer experience upgrades', () => {
         await actClick(buttonByText(host, 'Quick Auto'))
         await waitForCondition(() => submittedTexts.includes('run quick auto check'))
         assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['run quick auto check', 'first standby prompt']])
+
+        const protector = { ...makePlugin({ id: 'demo:standby-protector', status: 'active' }), protectsContent: true as const }
+        await act(async () => sbStore.updateLive(state => ({ ...state, plugins: [protector] })))
+        const original = 'private standby text with no recognizable credential pattern'
+        await typeComposerText(ta, original)
+        assert.equal(readComposerText(ta), original)
+        assert.equal(readSbDraft(), null)
+        await actKey(ta, 'Enter')
+        await waitForCondition(() => submittedTexts.includes(original))
+        assert.deepEqual(readSbHist().map(x => x.text), ['run quick auto check', 'first standby prompt'])
       })
     } finally {
       conversationsApi.withdraw = origWithdraw; conversationsApi.uploadArtifact = origUpload

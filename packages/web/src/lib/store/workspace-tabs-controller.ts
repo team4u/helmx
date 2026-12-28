@@ -945,7 +945,7 @@ export class StoreWorkspaceTabsController {
     if (isWorkspaceTargetPruned(target, this.buildCatalog())) return
     if (this.tabs.dynamicMeta.get(key)?.dirty) return this.notifyDirtyRightFrameBlocked()
     this.store.runInBatch(() => {
-      if (target.kind === 'agent' && !moveStandbyDraft(this.store.uiState, target, 'primary')) return this.notifyDirtyRightFrameBlocked()
+      if (target.kind === 'agent' && !moveStandbyDraft(this.store.uiState, target, 'primary', this.store.getComposerPersistenceEpoch() !== undefined)) return this.notifyDirtyRightFrameBlocked()
       this.openPrimary(target, { promotedRightFrameKey: frameKey, mode: 'pinned' })
     })
   }
@@ -964,7 +964,7 @@ export class StoreWorkspaceTabsController {
     const plan = transferToRight(nav, this.workspace, this.tabs.owner, key, this.buildCatalog(), this.tabs.dynamicMeta, this.getRightStageDirtyKeys())
     if (!plan) return
     this.store.runInBatch(() => {
-      if (moved.kind === 'agent' && !moveStandbyDraft(this.store.uiState, moved, 'split')) return this.notifyDirtyRightFrameBlocked()
+      if (moved.kind === 'agent' && !moveStandbyDraft(this.store.uiState, moved, 'split', this.store.getComposerPersistenceEpoch() !== undefined)) return this.notifyDirtyRightFrameBlocked()
       this.commitLayout(plan)
     })
   }

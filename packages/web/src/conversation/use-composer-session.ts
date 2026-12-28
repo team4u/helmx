@@ -137,7 +137,10 @@ export function useComposerSession(
       draftPersistence.clearSavedDraft(sessionScopeKey)
       return cleared
     },
-    recordInputHistory: (text: string, refs: ContextReference[]) => draftPersistence.recordInputHistory(sessionScopeKey, text, refs),
+    captureInputHistory() {
+      const record = draftPersistence.captureInputHistory()
+      return (text: string, refs: ContextReference[]) => record(sessionScopeKey, text, refs)
+    },
     settleCommand(before: ComposerDraft, revision: symbol) {
       const settled = editor.settleCommand(before, revision)
       // Another editor can persist an identical draft while this command is pending.
