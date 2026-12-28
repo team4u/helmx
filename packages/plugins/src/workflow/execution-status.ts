@@ -61,11 +61,12 @@ export const aggregateStatuses = (statuses: ReadonlyArray<ExecutionStatus>): Exe
   statuses.reduce<ExecutionStatus | undefined>((best, s) => (!best || STATUS_PRIORITY[s] < STATUS_PRIORITY[best] ? s : best), undefined) ?? 'pending'
 
 export function statusFromConversation(summary: Pick<ConversationSummary, 'status' | 'pendingAskCount'> | undefined, run?: Pick<WorkflowRunSummary, 'status'>, toolStatus?: 'running' | 'done' | 'error' | 'unknown'): ExecutionStatus {
+  // A child conversation can have a stale summary or be used again after its run settles.
+  if (run !== undefined && run.status !== 'running') return statusFromRun(run)
   if (summary !== undefined) {
     if (summary.status === 'blocked' || summary.pendingAskCount > 0) return 'blocked'
     if (summary.status === 'working' || run?.status === 'running') return 'working'
-    if (run?.status === 'aborted') return 'aborted'
-    if (run?.status === 'failed' || summary.status === 'error') return 'error'
+    if (summary.status === 'error') return 'error'
     if (toolStatus === 'running') return 'working'
     if (toolStatus === 'error') return 'error'
     if (summary.status === 'done' || summary.status === 'idle') return 'done'

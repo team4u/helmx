@@ -46,10 +46,11 @@ export function DockTray({
 }: DockTrayProps): ReactNode {
   const listId = useId()
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const toggleRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const stateRef = useRef({
     hovered: false,
-    focused: false,
+    focused: null as HTMLElement | null,
     frozen: false,
     snapshot: [] as FrozenTrayEntry[],
     incoming: [] as FrozenTrayEntry[],
@@ -104,7 +105,18 @@ export function DockTray({
   const nextFrozen = frozen && expanded ? reconcileFrozenTrayChildren(stateRef.current.snapshot, incoming) : null
 
   useIsomorphicLayoutEffect(() => {
-    stateRef.current.incoming = expanded ? incoming : []
+    const st = stateRef.current
+    st.incoming = expanded ? incoming : []
+    // Removing a focused row can move focus to the document without a blur event.
+    const root = rootRef.current
+    if (st.focused && root && !root.contains(st.focused)) {
+      st.focused = null
+      const doc = root.ownerDocument
+      if (!doc.activeElement?.isConnected || doc.activeElement === doc.body) {
+        toggleRef.current?.focus({ preventScroll: true })
+      }
+      scheduleUnfreeze()
+    }
     if (frozen && expanded && nextFrozen !== null) {
       stateRef.current.snapshot = nextFrozen
       syncHeightLock()
@@ -127,15 +139,16 @@ export function DockTray({
       data-frozen={frozen ? 'true' : undefined}
       onPointerEnter={(e) => { if (canHoverPointer(e.pointerType)) { stateRef.current.hovered = true; engageFreeze() } }}
       onPointerLeave={() => { if (stateRef.current.hovered) { stateRef.current.hovered = false; scheduleUnfreeze() } }}
-      onFocusCapture={() => { stateRef.current.focused = true; engageFreeze() }}
+      onFocusCapture={(e) => { stateRef.current.focused = e.target; engageFreeze() }}
       onBlurCapture={(e) => {
         if (rootRef.current !== null && e.relatedTarget instanceof Node && rootRef.current.contains(e.relatedTarget)) return
-        stateRef.current.focused = false
+        stateRef.current.focused = null
         scheduleUnfreeze()
       }}
     >
       <div className={withPrefix('dock-tray-bar', classPrefix, '-bar')}>
         <button
+          ref={toggleRef}
           type="button"
           className={withPrefix('dock-tray-bar-toggle', classPrefix, '-bar-toggle')}
           aria-expanded={expanded}
