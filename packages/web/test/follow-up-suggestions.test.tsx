@@ -86,6 +86,22 @@ test('IME or hide cancels in-flight suggestions, and leaving an empty draft does
   }
 })
 
+test('the public configuration opens and closes suggestions without remounting the pane', async () => {
+  const store = fixture(false)
+  const configured = makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' }, publicConfig: { enabled: true, model: 'faux/fast' } })
+  await withFetchJson({ [route]: { suggestions } }, async ({ calls }) => {
+    await withStoreRoot(store, pane(), async ({ host }) => {
+      await waitForComposerEditor(host)
+      assert.ok(host.querySelector(selector) === null)
+      await act(() => store.actions.syncPlugins([configured]))
+      assert.equal(host.querySelectorAll(selector).length, 2)
+      await act(() => store.actions.syncPlugins([{ ...configured, publicConfig: { enabled: false, model: 'faux/fast' } }]))
+      assert.ok(host.querySelector(selector) === null)
+      assert.equal(calls.filter(call => call.method === 'POST').length, 1)
+    })
+  })
+})
+
 test('disabled settings and blocked turns leave no suggestion rows or model request', async () => {
   for (const store of [fixture(false), fixture(true, 'blocked')]) {
     await withFetchJson({ [route]: { suggestions } }, async ({ calls }) => {
