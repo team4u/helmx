@@ -66,7 +66,7 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
       assert.deepEqual(continueCalls, [1]); assert.deepEqual(submitCalls, [])
 
       await actClick(editBtn)
-      assert.ok(editRequests.length === 1 && editRequests[0]!.entryId === 10 && editRequests[0]!.text === 'Investigate bug' && continueCalls.length === 1)
+      assert.ok(editRequests.length === 1 && editRequests[0]!.entryId === 10 && editRequests[0]!.text === 'Investigate bug' && editRequests[0]!.expectedStateSeq === errorConv.stateChangeSeq && continueCalls.length === 1)
 
       const view2 = timelineEl(errorConv, [
         { id: 10, kind: 'helmx.input', data: { text: 'Old pre-compaction msg', origin: 'human' } },
@@ -92,6 +92,15 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
       assert.ok(host.querySelector('button[aria-label="Continue retrying from the current progress"]'))
       assert.ok(!host.querySelector('button[aria-label="Edit and resend the latest message"]'))
       assert.ok(!host.querySelector('button[aria-label="Regenerate response"]'))
+
+      const withSteer = timelineEl(errorConv, [
+        { ...entriesWithHuman[0]!, readingTurnId: 10 },
+        { id: 13, kind: 'helmx.input', readingTurnId: 10, data: { text: 'Also check docs', origin: 'agent' } },
+        { ...assistantEntry(14, 'faux', 'm1', [], 'error'), readingTurnId: 10 },
+      ])
+      await rerender(withSteer.element)
+      assert.ok(host.querySelector('button[aria-label="Continue retrying from the current progress"]'))
+      assert.ok(host.querySelector('button[aria-label="Edit and resend the latest message"]') === null)
 
       const view3 = timelineEl(makeConv({ status: 'done' }), [
         { id: 30, kind: 'helmx.input', data: { text: 'Summarize', origin: 'human' } },

@@ -44,7 +44,7 @@ export async function withdrawForEdit(
     }
     // The server response supersedes the queue preview, including a late placement.
     const { text, attachments, references } = { ...preview, ...input }
-    const edit = { text, withdrawn, ...(placed && { entryId }), ...(attachments && { attachments }), ...(references && { references }) }
+    const edit = { text, withdrawn, ...(placed && { entryId, expectedStateSeq: conversation.stateChangeSeq }), ...(attachments && { attachments }), ...(references && { references }) }
     if (restore(edit)) return
     const pending = withdrawnDraft(conversationId, edit)
     setRecoverableDraft(pending)
@@ -137,7 +137,7 @@ export function useTimelineEntryActions(
       await conversationsApi.rewrite(conversation.id, {
         text: target.text,
         entryId: target.entryId,
-        expectedStateSeq: conversation.stateChangeSeq,
+        expectedStateSeq: preview.expectedStateSeq ?? conversation.stateChangeSeq,
         ...(attachmentIds && attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
         ...(references ? { references } : {}),
       })

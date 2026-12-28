@@ -209,13 +209,13 @@ describe('global-activity-ui', () => {
         return jsonOk({ ok: true })
       }
       if (method === 'POST' && url.includes('/api/actions/')) { actions.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> }); return jsonOk({ cleared: 1 }) }
-      if (url.includes('/api/conversations/20?limit=8')) return jsonOk({ entries: [
+      if (url.includes('/api/conversations/20?turns=4&view=dialogue')) return jsonOk({ entries: [
         { id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'Run integration checks' } },
         { id: 2, kind: 'helmx.input', data: { origin: 'agent', text: 'A worker report' } },
         { id: 3, kind: 'helmx.input', data: { origin: 'trigger', text: '<external_event id="test" source="cron:checks" untrusted="true">\nScheduled checks\n</external_event>' } },
         { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Blocked awaiting approval for schema drop.' }] },
       ] })
-      if (url.includes('/api/conversations/30?limit=8')) return jsonOk({ entries: [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Child #30 crashed during build' }] }] })
+      if (url.includes('/api/conversations/30?turns=4&view=dialogue')) return jsonOk({ entries: [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Child #30 crashed during build' }] }] })
       return jsonOk({ items: [], failedPlugins: [], entries: [] })
     }, async () => {
       let closes = 0
@@ -248,7 +248,7 @@ describe('global-activity-ui', () => {
       await openOmni(store, 'activity', 20)
       assert.ok(mustQuery(document, '[data-omnibox-scope="activity"]').querySelector('.omnibox-scope-status-dot') !== null)
       const prev = mustQuery<HTMLElement>(document, '[data-testid="omnibox-item-preview"]')
-      assert.ok(prev.querySelector('[data-testid="omnibox-preview-activity-banner"]') !== null && prev.textContent?.includes('Focused sub-conversation #20') && prev.textContent?.includes('Blocked awaiting approval for schema drop.') && prev.querySelector('.omnibox-preview-turn.is-latest') !== null && fetchedUrls.some((u) => u.includes('/api/conversations/20?limit=8')))
+      assert.ok(prev.querySelector('[data-testid="omnibox-preview-activity-banner"]') !== null && prev.textContent?.includes('Focused sub-conversation #20') && prev.textContent?.includes('Blocked awaiting approval for schema drop.') && prev.querySelector('.omnibox-preview-turn.is-latest') !== null && fetchedUrls.some((u) => u.includes('/api/conversations/20?turns=4&view=dialogue')))
 
       assert.deepEqual([...prev.querySelectorAll('.omnibox-preview-turn [role="img"]')].map(node => node.getAttribute('aria-label')), ['User', 'Agent message', 'cron:checks', 'Assistant'])
 

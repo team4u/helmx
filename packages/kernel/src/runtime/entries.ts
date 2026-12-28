@@ -66,6 +66,10 @@ export function toConversationEntry(record: EntryRecordLike): ConversationEntry 
     ? isPlainObject(record.data) && record.data.origin === 'agent' && record.data.quiet === true
     : record.kind === 'pi.assistant' && record.model?.some(m => isPlainObject(m) && m.role === 'assistant' && m.helmxQuiet === true)
   const replySource = record.kind === 'pi.assistant' && !quiet && stampedSource(record.model)
+  // The delivery timestamp must survive views that omit the user model message.
+  const user = record.kind === 'helmx.input' || record.kind === 'pi.user'
+    ? record.model?.find(msg => isPlainObject(msg) && msg.role === 'user') : undefined
+  const deliveredAt = isPlainObject(user) ? user.timestamp : undefined
   const entry: ConversationEntry = {
     id: record.id, kind: record.kind,
     ...(replySource && { replySource, readingTurnId: record.id }),
@@ -73,6 +77,7 @@ export function toConversationEntry(record: EntryRecordLike): ConversationEntry 
     ...(record.data !== undefined ? { data: record.data } : {}),
     ...(record.model !== undefined ? { model: [...record.model] } : {}),
     ...(taskId !== undefined ? { taskId } : {}),
+    ...(typeof deliveredAt === 'number' && Number.isSafeInteger(deliveredAt) && deliveredAt >= 0 ? { createdAt: deliveredAt } : {}),
   }
   assertJsonUsable(entry, 'payload', new WeakSet())
   return entry

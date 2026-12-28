@@ -359,6 +359,11 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       pushNotice({ type: 'notification', level: 'warning', title, body: blocker.reason ?? undefined, target })
       return reject(title)
     }
+    if (draft.expectedStateSeq !== undefined && conversation.stateChangeSeq !== draft.expectedStateSeq) {
+      const title = t('conv.composer.editingStale')
+      pushNotice({ type: 'notification', level: 'warning', title, target })
+      return reject(title)
+    }
     const pendingAsk = conversation.pendingAskCount > 0
     if (draft.editingEntryId !== null && (working || pendingAsk)) return reject(t('conv.composer.editingWorking'))
     const independent = input.independent || draft.independent
@@ -426,7 +431,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       const scope = context.independent ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : current.input
       const payload = { ...message, ...scope }
       if (entryId !== null) {
-        await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: conversation.stateChangeSeq })
+        await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: before.expectedStateSeq ?? context.conversation.stateChangeSeq })
       } else {
         const whenBusy = busyMode ?? (isQuiet(context.conversation) ? 'followUp' : 'steer')
         await conversationsApi.submitInput(conversationId, { ...payload, ...(context.working && { whenBusy }) })

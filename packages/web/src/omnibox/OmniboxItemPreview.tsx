@@ -63,7 +63,7 @@ export function OmniboxItemPreview({
 
   const load = useCallback(async (signal: AbortSignal) => {
     if (fileIntent) return fetchWorkspaceFilePreviewHead(fileIntent.conversationId, fileIntent.path, signal)
-    const detail = await conversationsApi.getDetail(previewConvId!, { view: 'full', limit: 8, signal })
+    const detail = await conversationsApi.getDetail(previewConvId!, { view: 'dialogue', turns: 4, signal })
     return {
       status: 'conversation' as const,
       turns: signal.aborted ? [] : extractOmniboxPreviewTurns(Array.isArray(detail?.entries) ? detail.entries : []),

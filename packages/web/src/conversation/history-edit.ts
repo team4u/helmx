@@ -6,5 +6,5 @@ export async function loadFullEditTarget(conversationId: number, preview: EditRe
   const entry = await conversationsApi.getEntry(conversationId, preview.entryId)
   const target = editableInputTarget(entry)
   if (!target || target.truncated) throw new Error(`Unable to read the complete input from entry #${preview.entryId}`)
-  return target
+  return { ...target, expectedStateSeq: preview.expectedStateSeq }
 }

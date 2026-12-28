@@ -47,7 +47,8 @@ describe('composer-keybindings', () => {
       latestRecallableQueuedInput([qi('a1', 12, 'agent', 150), qi('h2', 11, 'human', 200)])?.id,
       latestRecallableQueuedInput([qi('h1', 10, 'human', 50), qi('a2', 11, 'agent', 50)])?.id,
       latestRecallableQueuedInput([{ ...qi('channel', 14, 'human', 400), channel: { pluginId: 'ext:channel' } }])?.id,
-    ], [undefined, undefined, undefined, undefined, 'h2', 'h2', 'h1', undefined])
+      latestRecallableQueuedInput([{ ...qi('newest', 12, 'human', 50), mode: 'steer' }, qi('earlier', 11, 'human', 50)])?.id,
+    ], [undefined, undefined, undefined, undefined, 'h2', 'h2', 'h1', undefined, 'newest'])
 
     assert.deepEqual([resolveEffectiveThinkingLevel(['minimal', 'high'], 'max'), resolveEffectiveThinkingLevel(['off', 'low'], 'xhigh'), resolveEffectiveThinkingLevel(['minimal', 'high'], '')], ['high', 'low', ''])
     const items = [{ id: 'a/1' }, { id: 'b/2' }, { id: 'c/3' }]
@@ -165,7 +166,10 @@ describe('composer-keybindings', () => {
       uiContributions: [{ pluginId: 'p1', surface: 'composer.completer', spec: { id: 'c1', label: '记忆', trigger: '@', source: { kind: 'doc', name: 'cat', itemsField: 'items' } } }],
       pluginDocs: { 'p1/cat': { items: [{ id: 'm1', label: '@记忆', insertText: '@记忆 ' }] } },
     })
-    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const composer = (conversation: ConversationSummary) => e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null }))
+    const root = await mountDomRoot(composer(conv))
+    mountedRoots.push(root)
+    const host = root.host
     const ta = findVisibleComposerEditor(host)!
 
     assert.ok(!(await actKey(ta, 'Tab', { shiftKey: true })).defaultPrevented && patched.length === 0)
@@ -206,6 +210,9 @@ describe('composer-keybindings', () => {
     await actKey(ta, 'ArrowUp')
     assert.ok(readComposerText(ta) === '' && q('.composer-edit-banner', host) === null)
     await act(async () => store.updateLive(prev => ({ ...prev, conversationLives: {} })))
+    await actKey(ta, 'ArrowUp')
+    assert.ok(q('.composer-edit-banner', host) === null)
+    await root.rerender(composer({ ...conv, status: 'done' }))
     let winEsc = 0
     const spy = (ev: KeyboardEvent) => { if (ev.key === 'Escape') winEsc++ }
     window.addEventListener('keydown', spy)

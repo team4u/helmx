@@ -161,6 +161,24 @@ function setGroup(h: Harness, group: string | null, active = true) {
   })))
 }
 
+test('automatic history edits keep their original CAS and retain the draft after a newer turn', async () => {
+  const api = stubApi()
+  const original = conv(1, { stateChangeSeq: 7 })
+  const h = await mount({ conversation: original })
+  const edit = { entryId: 9, expectedStateSeq: 7, text: 'Original question' }
+  act(() => h.api().applyHistoryEdit(edit))
+  act(() => h.api().setDraftState('Revised question'))
+  await h.rerender({ conversation: { ...original, stateChangeSeq: 8, lastEntryId: 15 } })
+  await actSend(h)
+  assert.deepEqual([api.submits.length, h.api().text, h.api().editingEntryId], [0, 'Revised question', 9])
+  assert.match(h.notices().at(-1)!.title, /conversation changed/)
+
+  // Choosing the exact history row again is an explicit edit of that entry.
+  await h.rerender({ prefill: { text: 'Revised question', entryId: 9, tick: 1 } })
+  await actSend(h)
+  assert.deepEqual(api.submits, [[1, { text: 'Revised question', entryId: 9, expectedStateSeq: 8 }]])
+})
+
 test('the personal assistant checks independent membership on send, rewrite and explicit input', async () => {
   const api = stubApi()
   const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })

@@ -12,6 +12,7 @@ export interface RecoverableComposerDraft extends ComposerDraftScope {
   text: string
   templateSession?: TemplateSessionState
   entryId?: number
+  expectedStateSeq?: number
   attachments: PendingAttachment[]
   references?: ContextReference[]
   kind: 'failed' | 'withdrawn' | 'draft' | 'prefill'

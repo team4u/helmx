@@ -284,13 +284,13 @@ export const Composer = memo(function Composer({
         const queue = externalStore?.getConversationLive(conversation.id)?.queuedInputs
         const queued = latestRecallableQueuedInput(queue)
         if (queued !== undefined) { e.preventDefault(); void sendState.withdrawQueuedInput(queued); return }
-        if (tailTrimmed || isQuiet(conversation) || queue?.some(item => !isQuiet(item))) return
+        if (working || conversation.pendingAskCount > 0 || tailTrimmed || isQuiet(conversation) || queue?.some(item => !isQuiet(item))) return
         const tailEntry = detail?.entries.at(-1)
         if (conversation.lastEntryId && (!tailEntry || entryEnd(tailEntry) < conversation.lastEntryId)) return
         const forkAnchor = resolveForkAnchorEntryId(conversation.forkedFrom ?? detail?.forkedFrom)
         const afterEntryId = Math.max(forkAnchor ?? 0, detail?.latestResetEntryId ?? 0)
         const target = lastEditableHumanInput(detail?.entries ?? [], { afterEntryId })
-        if (target !== undefined) { e.preventDefault(); sendState.applyHistoryEdit(target) }
+        if (target !== undefined) { e.preventDefault(); sendState.applyHistoryEdit({ ...target, expectedStateSeq: conversation.stateChangeSeq }) }
       }
     },
   })

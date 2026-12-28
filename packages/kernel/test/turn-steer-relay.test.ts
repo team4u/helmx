@@ -214,6 +214,9 @@ describe('TurnRequestContext mid-turn steer relay', () => {
       const around = await kernel.conversations.getConversationDetail(id, { view: 'dialogue', turns: 1, aroundEntryId: batch2[0]!.entryId })
       assert.equal(around.entries.filter(entry => entry.kind === 'helmx.input').length, 3)
       assert.ok(around.entries.every(entry => entry.readingTurnId === page.outline![0]!.entryId))
+      const steer = around.entries.find(entry => entry.id === batch2[0]!.entryId)
+      assert.equal(steer?.createdAt, batch2[0]!.timestamp)
+      assert.equal(steer?.model, undefined)
     }
     assert.deepEqual(turn1Ctx!.peekQueuedSteers!(), [])
     assert.deepEqual(await turn1Ctx!.consumeQueuedSteers!(), [])
@@ -246,6 +249,8 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     const inputs = page.entries.filter(e => e.kind === 'helmx.input')
     assert.equal(inputs.length, 3)
     assert.ok(inputs.every(e => e.readingTurnId === inputs[0]!.id && (e.data as { truncated?: boolean }).truncated))
+    const lastSteer = inputs.at(-1)!
+    assert.ok((lastSteer.createdAt ?? 0) > 0 && lastSteer.model === undefined)
     assert.ok(Buffer.byteLength(JSON.stringify(page)) < 2 * 1024 * 1024)
     const original = await kernel.conversations.getConversationEntry(id, inputs[1]!.id)
     assert.equal((original.data as { text: string }).text.length, body.length + 6)

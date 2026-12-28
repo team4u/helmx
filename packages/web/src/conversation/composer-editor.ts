@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
-import { sameJsonValue, type ContextReference, type ConversationAttachmentRef, type PromptModelScope } from '@helmx/protocol/browser'
+import { sameJsonValue, type PromptModelScope } from '@helmx/protocol/browser'
 import { getAuthTokenEpoch } from '../lib/api.js'
 import type { QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
@@ -25,8 +25,7 @@ export interface UploadFileTask {
   readonly mimeType: string; readonly status: 'uploading' | 'failed'; readonly error?: string
 }
 
-export interface ComposerPrefill {
-  text: string; entryId?: number; truncated?: true; attachments?: ConversationAttachmentRef[]; references?: ContextReference[]
+export interface ComposerPrefill extends Omit<EditRequestTarget, 'withdrawn'> {
   tick: number; onlyIfEmpty?: boolean; activateTemplate?: boolean; autoSend?: boolean
   model?: string; thinkingLevel?: string; modelScope?: PromptModelScope
 }
@@ -34,6 +33,7 @@ export interface ComposerPrefill {
 export interface ComposerDraft extends ComposerContent, ComposerDraftScope {
   attachments: PendingAttachment[]
   editingEntryId: number | null
+  expectedStateSeq?: number
   modelOverride?: NextTurnModelOverride
 }
 
@@ -52,6 +52,7 @@ export function editDraft(target: EditRequestTarget): ComposerDraft {
   return {
     text: target.text,
     editingEntryId: target.entryId ?? null,
+    expectedStateSeq: target.expectedStateSeq,
     attachments: attachmentsOfEditTarget(target),
     references: referencesOfEditTarget(target),
   }
@@ -59,14 +60,15 @@ export function editDraft(target: EditRequestTarget): ComposerDraft {
 
 export function withdrawnDraft(conversationId: number, target: EditRequestTarget): RecoverableComposerDraft {
   return {
-    ...target.withdrawn, conversationId, kind: 'withdrawn', text: target.text, entryId: target.entryId,
+    ...target.withdrawn, conversationId, kind: 'withdrawn', text: target.text, entryId: target.entryId, expectedStateSeq: target.expectedStateSeq,
     attachments: attachmentsOfEditTarget(target), references: referencesOfEditTarget(target),
   }
 }
 
 /** Compare recovered content, including its destination. In-flight callbacks use snapshot identity instead. */
 export function sameComposerDraft(a: ComposerDraft, b: ComposerDraft): boolean {
-  return a === b || (a.text === b.text && a.editingEntryId === b.editingEntryId && a.independent === b.independent &&
+  return a === b || (a.text === b.text && a.editingEntryId === b.editingEntryId &&
+    a.expectedStateSeq === b.expectedStateSeq && a.independent === b.independent &&
     sameComposerGroups(a.groups ?? [], b.groups ?? []) && sameJsonValue(a.commandOwner, b.commandOwner) &&
     sameJsonValue(a.templateSession, b.templateSession) && sameNextTurnOverride(a.modelOverride, b.modelOverride) &&
     a.attachments.length === b.attachments.length && a.attachments.every((file, i) => file.artifactId === b.attachments[i]!.artifactId) &&

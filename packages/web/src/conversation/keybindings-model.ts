@@ -41,7 +41,10 @@ export function latestRecallableQueuedInput(
   for (const item of queuedInputs) {
     if (!item || !isDirectHumanInput(item) || !Number.isSafeInteger(item.submissionId) || item.submissionId <= 0 || typeof item.text !== 'string') continue
     const ts = typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0
-    if (latest === undefined || ts >= latestTs) { latest = item; latestTs = ts }
+    if (latest === undefined || ts > latestTs || (ts === latestTs && item.submissionId > latest.submissionId)) {
+      latest = item
+      latestTs = ts
+    }
   }
   return latest
 }

@@ -111,9 +111,11 @@ describe('composer short-screen fold & env telemetry', () => {
         await actType(ta, '')
         await checkAfterBlur('true')
 
-        // Editing a history entry (ArrowUp recall on an empty draft) keeps the full composer; cancelling edit folds again.
+        // Only an explicit history edit keeps the composer open while an ask is pending.
         await act(async () => ta.focus()); await flushAct()
         await actKey(ta, 'ArrowUp')
+        assert.ok(q(host, '.composer-edit-banner') === null)
+        await show(conv(), { text: 'earlier prompt', entryId: 7, tick: 1 })
         await waitForComposerEditor(host)
         assert.ok(q(host, '.composer-edit-banner') !== null)
         await checkAfterBlur(null)

@@ -23,6 +23,7 @@ export interface EditRequestTarget {
   text: string
   withdrawn?: { groups: DraftScope[]; independent?: true }
   entryId?: number
+  expectedStateSeq?: number
   truncated?: true
   attachments?: ConversationAttachmentRef[]
   references?: ContextReference[]
@@ -93,7 +94,10 @@ export function editableInputTarget(entry: ConversationEntry): EditRequestTarget
   }
 }
 
-/** Automatic edits stop at the newest input. A reply action also needs that input to own the reply. */
+export const isSteeredInput = (entry: ConversationEntry): boolean =>
+  (entry.kind === 'helmx.input' || entry.kind === 'pi.user') && entry.readingTurnId !== undefined && entry.readingTurnId < entry.id
+
+/** Rewriting a turn drops all later entries, including any steer delivered during it. */
 export function lastEditableHumanInput(
   entries: ReadonlyArray<ConversationEntry>,
   { afterEntryId = 0, responseEntryId }: { afterEntryId?: number; responseEntryId?: number } = {},
@@ -101,12 +105,12 @@ export function lastEditableHumanInput(
   const active = filterRewoundEntries(entries)
   const response = responseEntryId === undefined ? undefined : active.find(entry => entry.id === responseEntryId)
   if (responseEntryId !== undefined && (!response || response.replySource || isQuiet(response))) return undefined
+  const owner = response?.readingTurnId
   for (let i = active.length - 1; i >= 0; i--) {
     const entry = active[i]!
     if (entry.id <= afterEntryId || isQuiet(entry) || entry.replySource || entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
     if (entry.kind !== 'helmx.input' && entry.kind !== 'pi.user') continue
-    if (response !== undefined && (entry.id >= response.id || (response.readingTurnId !== undefined && response.readingTurnId !== entry.id))) return undefined
-    if (response !== undefined && entry.readingTurnId !== undefined && entry.readingTurnId !== entry.id) return undefined
+    if (isSteeredInput(entry) || (response && entry.id >= response.id) || (owner !== undefined && entry.id !== owner)) return undefined
     return editableInputTarget(entry)
   }
   return undefined

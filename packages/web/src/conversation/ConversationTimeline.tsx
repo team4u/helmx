@@ -24,7 +24,7 @@ import { isEntryInInheritedForkContext } from './fork-context-model.js'
 import { containsProcessEntry, timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
 import { resolveContainmentClass, supportsTimelineContainment, type ContainmentExclusions } from './timeline-containment-model.js'
 import { collectToolCallsByName } from './timeline-plugins.js'
-import { lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
+import { isSteeredInput, lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
 import type { TimelineItem } from './timeline-model.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { askDockPendingKey, useAskDockPendingKey } from './ask-dock-model.js'
@@ -173,7 +173,12 @@ export function ConversationTimeline({
   const startersVisible = visibleStarters.length > 0 && onRequestStarter !== undefined && showEmptyState && conversationDetail?.nextCursor === undefined && conversation.status !== 'blocked' && (live?.queuedInputs?.length ?? 0) === 0
   const showQueuedIdleNotice = !isWorking && conversation.status !== 'blocked' && conversation.status !== 'error' && !isCompacting && !sendingPending && queuedCount > 0
 
-  const latestDialogueItem = !tailTrimmed && view.visibleItems.findLast(item => item.kind !== 'plugin-card')
+  const latestDialogueItem = !tailTrimmed && view.visibleItems.findLast(item => {
+    if (item.kind === 'plugin-card') return false
+    if (item.kind !== 'human' || item.entryId === undefined) return true
+    const entry = detailEntries.findLast(entry => entry.id === item.entryId)
+    return entry === undefined || !isSteeredInput(entry)
+  })
   const latestTurn = latestDialogueItem && latestDialogueItem.kind === 'assistant' && !latestDialogueItem.live &&
     !latestDialogueItem.endedWithFailure && !latestDialogueItem.replySource ? latestDialogueItem : undefined
   const latestAnswer = latestTurn && view.presentationFor(latestTurn)
@@ -190,9 +195,10 @@ export function ConversationTimeline({
   const failedEditTarget = useMemo(() => canEditFailedInput
     ? lastEditableHumanInput(detailEntries, { afterEntryId, responseEntryId: failureEntryId }) : undefined,
   [canEditFailedInput, detailEntries, afterEntryId, failureEntryId])
+  const expectedStateSeq = conversation.stateChangeSeq
   const errorNotice = showActiveError ? (
     <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
-      <TurnErrorNotice key={conversation.failureTaskId} failure={activeFailureSegment} conversation={conversation} editTarget={failedEditTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
+      <TurnErrorNotice key={conversation.failureTaskId} failure={activeFailureSegment} conversation={conversation} editTarget={failedEditTarget && { ...failedEditTarget, expectedStateSeq }} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
     </div>
   ) : undefined
 
@@ -203,7 +209,8 @@ export function ConversationTimeline({
   const regenerateTarget = useMemo(() => canRegenerate && responseEntryId !== undefined
     ? lastEditableHumanInput(detailEntries, { afterEntryId, responseEntryId }) : undefined,
   [canRegenerate, detailEntries, afterEntryId, responseEntryId])
-  const regenerateLatestTurn = useCallback(() => regenerateTarget ? entryActions.regenerateTurn(regenerateTarget) : Promise.resolve(), [entryActions.regenerateTurn, regenerateTarget])
+  const regenerateLatestTurn = useCallback(() => regenerateTarget ? entryActions.regenerateTurn({ ...regenerateTarget, expectedStateSeq }) : Promise.resolve(),
+  [entryActions.regenerateTurn, regenerateTarget, expectedStateSeq])
   const { id: conversationId, completionSeq } = conversation
   const answerKey = useMemo(() => ({ conversationId, completionSeq }), [conversationId, completionSeq])
   const visible = usePaneInteractionVisibility(rootRef, readingActive && footerEntryId !== undefined)
