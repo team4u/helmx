@@ -3,7 +3,7 @@ import { HelmxError } from './error.js'
 /** Only content-free, user-facing policy diagnostics may cross the model dispatch boundary. */
 export class ContentProtectionRejection extends HelmxError {}
 
-/** Single active provider. The host owns the boundaries, the provider owns policy and volatile state. */
+/** Single active provider. The host owns the boundaries, the provider owns policy and reference state. */
 export const CONTENT_PROTECTION_CAPABILITY_ID = 'helmx.content-protection'
 export interface ContentRequestScope {
   conversationId?: number
@@ -20,7 +20,7 @@ export interface ContentUse {
 }
 export interface ContentProtection {
   readonly revision?: string
-  /** Prepare a new volatile scope without disturbing the existing one if the durable reset fails. */
+  /** Prepare references for the handoff. Commit after the reset is durably placed. */
   prepareReset?(conversationId: number, handoff?: string): { handoff?: string; commit(): void }
   /** Capture before persistence. An absent conversation creates no reusable authority. */
   capture(conversationId: number | undefined, text: string, field?: string): string

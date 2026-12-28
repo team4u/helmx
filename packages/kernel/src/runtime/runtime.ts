@@ -264,6 +264,7 @@ export class KernelRuntime {
       currentTurn: (id) => this.svc.tracker.currentTurn(id),
       docs: this.documentStore,
       sessionDocs: this.sessionDocStore,
+      encryption: this.init.platform.encryption,
       kv: this.kvStore,
       config: this.svc.pluginConfig,
       buildProvider: this.init.buildProvider,

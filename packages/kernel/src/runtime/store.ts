@@ -1,5 +1,6 @@
 import type { ConversationOwnership, ConversationSearchResponse } from '@helmx/protocol'
 import type { NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
+import { ENCRYPTED_SESSION_DOC_PREFIX } from '../plugins/encrypted-session-doc.js'
 import type { KernelDiagnosticSink } from './diagnostics.js'
 import type { SearchOptions } from './fts-search.js'
 import type { HelmxDatabase } from './sqlite.js'
@@ -33,6 +34,9 @@ export class HelmxStore {
   private readonly tombstoneRepo: TombstoneRepo
   private readonly ftsRepo: FtsRepo
   ftsRedact: (text: string) => string = (t) => t
+  private encryptedDocWrite?: Promise<void>
+  private readonly sessionResets = new Map<number, number>()
+  get pendingEncryptedDocWrites(): Promise<void> | undefined { return this.encryptedDocWrite }
 
   constructor(database: HelmxDatabase, options: HelmxStoreOptions = {}) {
     this.db = database.db
@@ -91,6 +95,7 @@ export class HelmxStore {
     this.askRepo.deleteByConversationInMemory(id)
     if (!preserveArtifacts) this.artifactRepo.deleteByConversationInMemory(id)
     this.sessionDocRepo.deleteByConversationInMemory(id)
+    this.sessionResets.delete(id)
     this.queue.enqueue(() =>
       this.db.transaction(async (tx) => {
         await this.tombstoneRepo.insertInTx(tx, id, Date.now())
@@ -137,10 +142,22 @@ export class HelmxStore {
   getPluginSessionDoc(pluginId: string, name: string, conversationId: number): string | undefined { return this.sessionDocRepo.get(pluginId, name, conversationId) }
   putPluginSessionDoc(pluginId: string, name: string, conversationId: number, valueJson: string, options?: { prevalidated?: boolean }): void {
     this.sessionDocRepo.put(pluginId, name, conversationId, valueJson, options)
+    if (!name.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) return
+    const write = this.queue.flushPublic()
+    this.encryptedDocWrite = write
+    void write.then(() => {
+      if (this.encryptedDocWrite === write) this.encryptedDocWrite = undefined
+    }, () => { /* Keep the rejected barrier so the next transcript commit cannot proceed. */ })
   }
   deletePluginSessionDoc(pluginId: string, name: string, conversationId: number): void { this.sessionDocRepo.delete(pluginId, name, conversationId) }
   deletePluginSessionDocs(pluginId: string): void { this.sessionDocRepo.deleteByPlugin(pluginId) }
   listPluginSessionDocConversations(pluginId: string, name: string): number[] { return this.sessionDocRepo.listConversations(pluginId, name) }
+  encryptedSessionContexts() { return this.sessionDocRepo.encryptedContexts() }
+  clearEncryptedSessionContext(conversationId: number, resetEntryId: number): void {
+    this.sessionResets.set(conversationId, resetEntryId)
+    this.sessionDocRepo.clearEncryptedContext(conversationId)
+  }
+  lastSessionReset(conversationId: number): number | undefined { return this.sessionResets.get(conversationId) }
 
   getPluginKv(pluginId: string, namespace: string, key: string): { valueJson: string; updatedAt: number } | undefined { return this.kvRepo.get(pluginId, namespace, key) }
   putPluginKv(pluginId: string, namespace: string, key: string, valueJson: string, options?: { prevalidated?: boolean; updatedAt?: number }): number {

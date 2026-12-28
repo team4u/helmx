@@ -4,6 +4,7 @@
  * and optional conversation secondary-index maintenance.
  */
 import { compareCodeUnit } from '@helmx/protocol'
+import { ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocRecord } from '../../plugins/encrypted-session-doc.js'
 import { IndexedRows, mirrorSql, parseStoredJson } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
@@ -142,6 +143,21 @@ export class PluginSessionDocRepo extends ScopedJsonMirrorRepo<readonly [string,
 
   deleteByPlugin(pluginId: string): void {
     this.deleteByPrefix(`${pluginId}\0`, 'plugin_id = ?', pluginId)
+  }
+
+  *encryptedContexts(): Iterable<{ pluginId: string; storageName: string; conversationId: number; through: number }> {
+    for (const [key, row] of this.rows) {
+      const [pluginId, storageName] = key.split('\0')
+      if (!storageName?.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) continue
+      yield { pluginId: pluginId!, storageName, conversationId: row.conversationId!, through: encryptedSessionDocRecord(row.valueJson).through }
+    }
+  }
+
+  clearEncryptedContext(conversationId: number): void {
+    for (const address of this.byConv.get(conversationId) ?? []) {
+      const [pluginId, storageName] = address.split('\0')
+      if (storageName?.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) this.delete(pluginId!, storageName, conversationId)
+    }
   }
 
   listConversations(pluginId: string, name: string): number[] {

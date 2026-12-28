@@ -302,6 +302,9 @@ export function assembleRuntimeServices(
           store.indexFts(conversationId, entryId, store.getConv(conversationId)?.title ?? '', text)
         },
         onEntryCommitted: (conversationId, entry) => {
+          if (entry.kind === 'pi.reset') {
+            store.clearEncryptedSessionContext(conversationId, entry.id)
+          }
           if (entry.quiet) return events.dispatchInternalOnly('conversation.entry', { conversationId, entry })
           if (entry.kind === 'helmx.input') {
             const entryId = entry.id

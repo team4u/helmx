@@ -64,6 +64,7 @@ import type {
   JsonSchema,
   MaybePromise,
   PluginDocOptions,
+  PluginSessionDocOptions,
   PluginDoctorReport,
   PluginHumanChannelInfo,
   PluginInUseItem,
@@ -692,7 +693,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void
   doc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginDocHandle<TState>
-  sessionDoc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginSessionDocHandle<TState>
+  sessionDoc<TState>(name: string, initial: TState, opts?: PluginSessionDocOptions): PluginSessionDocHandle<TState>
   kv<T = unknown>(namespace: string): PluginKvHandle<T>
   provide<T>(capabilityId: string, impl: T): () => void
   consume<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>

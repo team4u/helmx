@@ -89,6 +89,7 @@ export type {
   ProviderKeyStore,
   SkillReader,
   SkillStorePort,
+  StorageEncryptionPort,
   TemplateSaveHooks,
   TemplateStorePort,
 } from './platform-ports.js';

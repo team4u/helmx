@@ -4,7 +4,7 @@
  */
 import type { ConversationRuntimeModelTarget } from '../../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
+import { LiveDoc, ResetEntry, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
   errorMessageOf,
@@ -232,7 +232,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   )
   const id = Number(conv.id)
   const convMeta = buildFreshConvMeta({
-    id, title: ctx.capture(id, init.title ?? ''), profileId, tags: init.tags ?? [], parentConversationId,
+    id, title: ctx.capture(undefined, init.title ?? ''), profileId, tags: init.tags ?? [], parentConversationId,
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
@@ -602,9 +602,24 @@ export async function resetConversation(
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
   ctx.checkGuards(id, guard, assertBeforeCommit)
-  const reset = ctx.contentProtection?.()?.prepareReset?.(id, safeText)
-  await conversation.reset(reset ? reset.handoff : safeText && ctx.capture(id, safeText), BACKGROUND_CONTEXT)
-  reset?.commit()
+  const protection = ctx.contentProtection?.()
+  const reset = safeText ? protection?.prepareReset?.(id, safeText) : undefined
+  if (reset?.handoff) {
+    const submission = await conversation.submit({ type: 'write', entry: {
+      kind: ResetEntry.kind, head: 'self', model: [{ role: 'user', content: reset.handoff, timestamp: Date.now() }],
+    } }, BACKGROUND_CONTEXT)
+    const result = await submission.wait(BACKGROUND_CONTEXT)
+    if (result.type !== 'write' || result.status !== 'done') {
+      throw new HelmxError('conversation_reset_unapplied', 'The conversation could not apply its context reset.', 409)
+    }
+    if (ctx.store.lastSessionReset(id) !== Number(result.entry)) {
+      throw new HelmxError('conversation_reset_superseded', 'The handoff no longer belongs to the current conversation context.', 409)
+    }
+    reset.commit()
+  } else {
+    await conversation.reset(reset ? reset.handoff : safeText && ctx.capture(id, safeText), BACKGROUND_CONTEXT)
+  }
+  await ctx.store.pendingEncryptedDocWrites
   ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
     ctx.runtimeModelOverrides.delete(id)
@@ -685,7 +700,7 @@ export async function forkConversation(
   await ctx.commitChildRegistration(explicitParentId, newId, () => {
     ctx.recordForkSource(newId, id, entryId)
     ctx.store.upsertConv(buildFreshConvMeta({
-      id: newId, title: ctx.capture(newId, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
+      id: newId, title: ctx.capture(undefined, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
     }))

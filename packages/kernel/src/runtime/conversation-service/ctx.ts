@@ -98,7 +98,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
 
   const ctx = {
     ...o,
-    capture(id: number, text: string) {
+    capture(id: number | undefined, text: string) {
       const safe = o.stash.redact(text)
       return o.contentProtection?.()?.capture(id, safe) ?? safe
     },

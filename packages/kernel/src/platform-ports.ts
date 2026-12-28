@@ -308,9 +308,15 @@ export interface PlatformHostPorts {
   addRedaction(secret: string): () => void
 }
 
+export interface StorageEncryptionPort {
+  seal(plaintext: string, binding: readonly string[]): string
+  open(ciphertext: string, binding: readonly string[]): string
+}
+
 /** Narrow platform capabilities the kernel consumes; assembled once by the composition root's factory and
  *  handed to specific consumers at assembly time (never exposed as a runtime-wide lookup surface). */
 export interface PlatformServices {
+  readonly encryption: StorageEncryptionPort
   readonly profiles: ProfileCatalogPort
   readonly templates: TemplateStorePort
   readonly skills: SkillStorePort

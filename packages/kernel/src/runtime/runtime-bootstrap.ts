@@ -11,6 +11,7 @@ import {
   type EnvTarget as HarnessEnvTarget,
   type Registry,
   type SessionEnd,
+  type Storage,
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
@@ -24,7 +25,7 @@ import type { ResolvedModelRef } from './model-registry.js'
 import { createModelTaskScope } from './model-task-scope.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
 import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } from './models.js'
-import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
+import { asConversationId, asEntryId, asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import { HelmxStore } from './store.js'
 import { initialConversationState } from './store/conversation-repo.js'
@@ -92,6 +93,23 @@ export interface BootstrappedKernelContext {
   setFatalStorageHandler(fn: (source: 'harness' | 'store', error: unknown) => void, isClosing: () => boolean): void
 }
 
+async function reconcileEncryptedSessionContexts(store: HelmxStore, storage: Pick<Storage, 'scanEntries'>): Promise<void> {
+  // A process can exit between a stored reset and the mirror's cleanup. Only the SDK history decides whether the row survived.
+  for (const { pluginId, storageName, conversationId, through } of store.encryptedSessionContexts()) {
+    const id = asConversationId(conversationId)
+    let cursor: Parameters<Storage['scanEntries']>[2]
+    do {
+      const page = await storage.scanEntries({ conversationId: id, minEntryId: asEntryId(through + 1), order: 'descending' }, 128, cursor, BACKGROUND_CONTEXT)
+      if (page.items.some(entry => entry.conversationId === id && entry.kind === 'pi.reset')) {
+        store.deletePluginSessionDoc(pluginId, storageName, conversationId)
+        break
+      }
+      cursor = page.next
+    } while (cursor !== undefined)
+  }
+  await store.flushPublic()
+}
+
 export async function bootstrapKernelRuntime(options: KernelBootOptions): Promise<BootstrappedKernelContext> {
   if (typeof options.platform !== 'function') {
     throw new HelmxError('platform_unavailable', 'KernelRuntime requires a platform factory (KernelRuntimeOptions.platform); inject the default implementation from @helmx/platform (createPlatform)', 501)
@@ -105,7 +123,8 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
   const normalizedPublicUrl = normalizePublicHubUrl(options.publicUrl)?.url
   const dataDir = resolveDataDir(options.dataDir)
   await ensureDataDir(dataDir)
-  const database = await openHelmxDatabase(dataDir)
+  let store: HelmxStore | undefined
+  const database = await openHelmxDatabase(dataDir, () => store?.pendingEncryptedDocWrites)
 
   const redactSlot = { current: (t: string) => t }
   const emitDiagnostic = createDiagnosticEmitter({ sink: options.onDiagnostic, redact: (t) => redactSlot.current(t) })
@@ -126,7 +145,6 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
   }
 
   let completed = false
-  let store: HelmxStore | undefined
   let harness: Harness | undefined
   try {
     await purgeUnreferencedTombstones({ db: database.db, dataDir, emitDiagnostic })
@@ -136,6 +154,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       redact: (t) => redactSlot.current(t),
     })
     await store.load()
+    await reconcileEncryptedSessionContexts(store, database.storage)
 
     const publishSlot: { current?: PlatformPublish } = {}
     const assertWritableSlot: { current: () => void } = {
