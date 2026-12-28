@@ -63,23 +63,18 @@ export class LockedJsonStore<State> extends WriteGuard {
   constructor(
     readonly path: string,
     options: PlatformWriteOptions,
-    private readonly normalize: (raw: unknown, path: string) => State,
+    private readonly readState: (path: string) => Promise<State>,
     private readonly file: {
       crossProcess?: boolean
       mode?: number
       encode?: (state: State) => unknown
-      read?: typeof readJsonFileOptional
+      checkPath?: (path: string) => Promise<unknown>
     } = {},
   ) { super(options) }
 
-  async readRaw() {
-    const raw = await (this.file.read ?? readJsonFileOptional)(this.path)
-    return { raw, state: this.normalize(raw, this.path) }
-  }
+  read(): Promise<State> { return this.readState(this.path) }
 
-  async read(): Promise<State> { return (await this.readRaw()).state }
-
-  protected async commit(prepare: () => Promise<State | undefined>): Promise<void> {
+  protected async commit(prepare: () => Promise<State | undefined>, onCommitted?: () => void): Promise<void> {
     this.check()
     const commit = async () => {
       this.check()
@@ -87,15 +82,23 @@ export class LockedJsonStore<State> extends WriteGuard {
       if (state === undefined) return
       const next = this.file.encode ? this.file.encode(state) : state
       await this.run(() => atomicWriteJson(this.path, next, { mode: this.file.mode }))
+      onCommitted?.()
     }
-    return withFileLock(this.path, () => this.file.crossProcess ? withProcessFileLock(this.path, commit) : commit())
+    return withFileLock(this.path, async () => {
+      // Cross-process lock naming resolves links. Validate before it can touch the target's lock file.
+      if (this.file.checkPath) {
+        this.check()
+        await this.file.checkPath(this.path)
+      }
+      return this.file.crossProcess ? withProcessFileLock(this.path, commit) : commit()
+    })
   }
 
-  mutate(edit: (current: State) => void | false) {
+  mutate(edit: (current: State) => void | false, onCommitted?: () => void) {
     return this.commit(async () => {
       const current = await this.read()
       return edit(current) === false ? undefined : current
-    })
+    }, onCommitted)
   }
 
   /** A full replacement can repair an unreadable catalog without decoding it. */
@@ -108,7 +111,7 @@ export class LockedJsonStore<State> extends WriteGuard {
 type Catalog = 'providers' | 'templates'
 export class CatalogStore<T extends { id: string }> extends LockedJsonStore<T[]> {
   constructor(dir: string, key: Catalog, options: PlatformWriteOptions, parse: (items: unknown[]) => T[]) {
-    super(join(dir, `${key}.json`), options, raw => parse(catalogEntries(raw, key)), {
+    super(join(dir, `${key}.json`), options, async path => parse(catalogEntries(await readJsonFileOptional(path), key)), {
       encode: items => ({ [key]: items }),
     })
   }

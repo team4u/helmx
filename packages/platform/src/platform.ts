@@ -48,7 +48,7 @@ export function createPlatform(host: PlatformHost) {
   const writable: PlatformWriteOptions = { assertWritable: () => host.assertWritable() }
   const providers = new ProviderService(host.dataDir, writable)
   const encryption = createEncryption(host.dataDir, writable.assertWritable)
-  const credentials = new CredentialService(host.dataDir, writable, encryption)
+  const credentials = new CredentialService(host.dataDir, writable, encryption, (secret) => host.addRedaction(secret))
   const accounts = new AccountService(host.dataDir, writable)
   const modelSource: PlatformModelSource = {
     listProviderConfigs: () => providers.list(),

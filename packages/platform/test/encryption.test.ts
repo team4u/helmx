@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readlink, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -153,6 +153,44 @@ test('concurrent processes publish one complete key and seal against the winning
   }
   assert.deepEqual((await readdir(dataDir)).sort(), ['keys', 'master.key.id'])
   assert.deepEqual((await readdir(join(dataDir, 'keys'))).sort(), ['master.key', 'master.key.id'])
+})
+
+test('credentials distinguish absent files, links and non-regular files on reads and writes', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-credentials-file-type-')
+  const { providerKeys, pluginSecrets } = platform(dataDir)
+  const path = credentialsPath(dataDir)
+  const synthetic = 'fixture-file-type-key'
+  const assertInvalid = async (message: RegExp) => {
+    const match = { code: 'credentials_invalid_file', message }
+    await assert.rejects(providerKeys.listAll(), match)
+    await assert.rejects(providerKeys.set('fixture', synthetic), match)
+    await assert.rejects(providerKeys.delete('fixture'), match)
+    await assert.rejects(pluginSecrets.setPluginSecret('test:fixture', 'key', synthetic), match)
+  }
+
+  assert.deepEqual(await providerKeys.listAll(), {})
+  await mkdir(path)
+  await assertInvalid(/regular file/)
+  assert.ok((await lstat(path)).isDirectory())
+  await rm(path, { recursive: true })
+
+  const target = join(dataDir, 'other-credentials.json')
+  try { await symlink(target, path, 'file') } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    t.skip('Windows test account cannot create file symlinks')
+    return
+  }
+  await assertInvalid(/symbolic link/)
+  assert.equal(await readlink(path), target)
+  await assert.rejects(lstat(target), { code: 'ENOENT' })
+  await writeFile(target, '{}')
+  await assertInvalid(/symbolic link/)
+  assert.equal(await readFile(target, 'utf8'), '{}')
+
+  await rm(path)
+  await providerKeys.set('fixture', synthetic)
+  assert.ok((await lstat(path)).isFile())
+  assert.deepEqual(await providerKeys.listAll(), { fixture: synthetic })
 })
 
 test('credentials share the platform key and preserve independent encrypted entries and unrelated fields', async (t) => {

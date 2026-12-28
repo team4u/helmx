@@ -2,10 +2,11 @@
  * CredentialService (`@helmx/platform`): manages model API keys and plugin secrets in `credentials.json`
  * (individually encrypted, mode 0600, two-layer lock, preserves unrecognized top-level keys like `cli`).
  */
-import { chmod } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
 import { join } from 'node:path'
-import { FileNotFoundError, FileParseError, isPrivateMode, readJsonFileOptional } from '@helmx/env-io'
-import { isJsonObject, REQUEST_SCHEMA_PATTERNS } from '@helmx/protocol'
+import { FileNotFoundError, FileParseError, withFileLock } from '@helmx/env-io'
+import { HelmxError, isJsonObject, REQUEST_SCHEMA_PATTERNS } from '@helmx/protocol'
 import { createEncryption, type PlatformEncryption } from './encryption.js'
 import { LockedJsonStore, type PlatformWriteOptions } from './write-guard.js'
 
@@ -57,11 +58,34 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
   return { ...raw, providers, pluginSecrets }
 }
 
-async function readCredentialsJson(path: string): Promise<unknown> {
-  try { return await readJsonFileOptional(path) } catch (error) {
-    if (error instanceof FileParseError) throw new FileParseError(path, 'invalid credentials.json syntax')
-    throw error
-  }
+const invalidFile = (message: string) => new HelmxError('credentials_invalid_file', message, 500)
+
+async function credentialsFileEntry(path: string) {
+  const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+  if (entry?.isSymbolicLink()) throw invalidFile('credentials.json must not be a symbolic link.')
+  if (entry && !entry.isFile()) throw invalidFile('credentials.json must be a regular file.')
+  return entry
+}
+
+async function readCredentialsJson(path: string, repairMode = false): Promise<CredentialStore> {
+  const entry = await credentialsFileEntry(path)
+  if (!entry) return normalizeStore(undefined, path)
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile() || (!constants.O_NOFOLLOW && (stat.dev !== entry.dev || stat.ino !== entry.ino))) {
+      throw invalidFile('credentials.json changed while it was being opened.')
+    }
+    const text = await handle.readFile('utf8')
+    let raw: unknown
+    try { raw = JSON.parse(text) } catch { throw new FileParseError(path, 'invalid credentials.json syntax') }
+    const store = normalizeStore(raw, path)
+    if (repairMode && process.platform !== 'win32' && (stat.mode & 0o077) !== 0) await handle.chmod(0o600)
+    return store
+  } finally { await handle.close() }
 }
 
 const providerBinding = (id: string) => ['credentials.json', 'providers', id, 'value']
@@ -69,42 +93,58 @@ const pluginBinding = (id: string, key: string) => ['credentials.json', 'pluginS
 
 export class CredentialService {
   private readonly store: LockedJsonStore<CredentialStore>
+  private readonly providerRedactions = new Map<string, () => void>()
 
   constructor(
     dataDir: string,
     options: PlatformWriteOptions = {},
     private readonly encryption: PlatformEncryption = createEncryption(dataDir, options.assertWritable),
+    private readonly addRedaction?: (secret: string) => () => void,
   ) {
-    this.store = new LockedJsonStore(credentialsPath(dataDir), options, normalizeStore, {
-      crossProcess: true, mode: 0o600, read: readCredentialsJson,
+    this.store = new LockedJsonStore(credentialsPath(dataDir), options, readCredentialsJson, {
+      crossProcess: true, mode: 0o600, checkPath: credentialsFileEntry,
     })
   }
 
   private openEntries(store: CredentialStore): CredentialStore {
-    const providers = Object.fromEntries(Object.entries(store.providers).map(([id, entry]) => [id, {
-      ...entry, value: this.encryption.open(entry.value, providerBinding(id)),
-    }]))
+    const providers: CredentialStore['providers'] = Object.create(null)
+    for (const [id, entry] of Object.entries(store.providers)) {
+      providers[id] = { ...entry, value: this.encryption.open(entry.value, providerBinding(id)) }
+    }
     const pluginSecrets = Object.fromEntries(Object.entries(store.pluginSecrets).map(([id, bucket]) => [id,
       Object.fromEntries(Object.entries(bucket).map(([key, value]) => [key, this.encryption.open(value, pluginBinding(id, key))])),
     ]))
     return { ...store, providers, pluginSecrets }
   }
 
-  private mutate(edit: (store: CredentialStore) => void | false): Promise<void> {
+  private syncProviderRedactions(providers: CredentialStore['providers']): void {
+    if (!this.addRedaction) return
+    const active = new Set(Object.values(providers).map(({ value }) => value).filter(Boolean))
+    for (const key of active) {
+      if (!this.providerRedactions.has(key)) this.providerRedactions.set(key, this.addRedaction(key))
+    }
+    for (const [key, release] of this.providerRedactions) {
+      if (active.has(key)) continue
+      release()
+      this.providerRedactions.delete(key)
+    }
+  }
+
+  private mutate(edit: (store: CredentialStore, providers: CredentialStore['providers']) => void | false): Promise<void> {
+    let providers: CredentialStore['providers']
     return this.store.mutate(store => {
       // Validate every persisted entry before a mutation can overwrite or remove it.
-      this.openEntries(store)
-      return edit(store)
-    })
+      providers = this.openEntries(store).providers
+      return edit(store, providers)
+    }, () => this.syncProviderRedactions(providers))
   }
 
   async list(): Promise<string[]> { return Object.keys((await this.readStore()).providers).sort() }
 
   async listAll(): Promise<Record<string, string>> {
     const store = await this.readStore()
-    const out: Record<string, string> = {}
-    for (const id of Object.keys(store.providers).sort()) if (store.providers[id]?.value) out[id] = store.providers[id]!.value
-    return out
+    return Object.fromEntries(Object.keys(store.providers).sort()
+      .map((id) => [id, store.providers[id]!.value] as const).filter(([, value]) => value))
   }
 
   async get(providerId: string): Promise<string | undefined> {
@@ -114,21 +154,23 @@ export class CredentialService {
 
   async set(providerId: string, value: string): Promise<void> {
     this.store.check(); assertId('providerId', providerId); assertNonEmpty('credential value', value)
-    await this.mutate((store) => {
+    await this.mutate((store, providers) => {
       const now = new Date().toISOString()
       store.providers[providerId] = {
         value: this.encryption.seal(value, providerBinding(providerId)),
         createdAt: store.providers[providerId]?.createdAt ?? now,
         updatedAt: now,
       }
+      providers[providerId] = { ...store.providers[providerId], value }
     })
   }
 
   async delete(providerId: string): Promise<void> {
     this.store.check(); assertId('providerId', providerId)
-    await this.mutate((store) => {
+    await this.mutate((store, providers) => {
       if (!store.providers[providerId]) throw new FileNotFoundError(providerId)
       delete store.providers[providerId]
+      delete providers[providerId]
     })
   }
 
@@ -163,12 +205,11 @@ export class CredentialService {
   }
 
   async readStore(): Promise<CredentialStore> {
-    const { raw, state } = await this.store.readRaw()
-    if (raw !== undefined && !(await isPrivateMode(this.store.path))) {
-      await chmod(this.store.path, 0o600)
-      if (!(await isPrivateMode(this.store.path))) throw new Error(`failed to repair credentials.json permissions (expected 0600): ${this.store.path}`)
-    }
-    return this.openEntries(state)
+    return withFileLock(this.store.path, async () => {
+      const opened = this.openEntries(await readCredentialsJson(this.store.path, true))
+      this.syncProviderRedactions(opened.providers)
+      return opened
+    })
   }
 
   async listPluginSecrets(): Promise<Record<string, Record<string, string>>> {
