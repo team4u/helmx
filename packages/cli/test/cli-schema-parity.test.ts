@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { REQUEST_SCHEMAS } from '@helmx/protocol'
+import { REQUEST_SCHEMAS, type ConversationTreeQueryResult } from '@helmx/protocol'
 import { coreCommands, type CommandSpec } from '../src/commands/index.js'
 import { makePluginSummary, openMockHubCli, useTempDir } from './helpers/cli-harness.js'
 
@@ -138,6 +138,25 @@ const NON_CORE_CLI_SCHEMAS: Readonly<Record<string, string>> = {
   profileStarter: 'Nested item sub-schema inside profileCreate/profileUpdate.starters (not a standalone HTTP body).',
   actionInvoke: 'Dispatched via dynamic plugin action CLI commands (POST /api/actions/:pluginId/:actionId), not static coreCommands().',
 }
+
+test('conversation query CLI forwards overview filters and translates --current into a row anchor', async (t) => {
+  const result = {
+    bootId: 'test', seq: 17, counts: { all: 0, quiet: 0, needs_attention: 0, unread_done: 0, running: 0, archived: 0 },
+    groups: [], page: null, coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] },
+    options: { profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false, sources: { human: 0, automated: 0, archived: 0 } },
+  } satisfies ConversationTreeQueryResult
+  const { json, lastHit, fail, hits } = await openMockHubCli(t, { 'POST /api/conversations/query': () => ({ body: result }) })
+  const args = ['conversations', 'query', '--group-by', 'node', '--node', 'local', '--q', '#42', '--limit', '5']
+  const current = { extraEnv: { HELMX_CONVERSATION_ID: '42' } }
+  assert.deepEqual(await json([...args, '--current'], current), result)
+  assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, anchorRowId: 42 })
+  await json([...args, '--group-key', 'flat', '--before', 'previous'])
+  assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupKey: 'flat', before: 'previous' })
+  const called = hits.length
+  await fail([...args, '--current', '--anchor-row-id', '42'], 'conflicting_flags', current)
+  await fail([...args, '--after', 'next'], 'invalid_flag_value')
+  assert.equal(hits.length, called)
+})
 
 test('REQUEST_SCHEMAS <-> coreCommands() parity guard and self-test', () => {
   const errors = collectSchemaCliParityErrors(REQUEST_SCHEMAS, coreCommands(), SCHEMA_CLI_MAPPINGS, NON_CORE_CLI_SCHEMAS)

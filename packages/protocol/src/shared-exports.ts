@@ -1,6 +1,8 @@
 // Contracts shared by both public entries. Keep this module browser-safe.
 
 export * from './conversation.js'
+export * from './conversation-tree.js'
+export type { ConversationTreeBucket, ConversationTreeCardConversation, ConversationTreeQuery, ConversationTreeQueryResult, ConversationTreeRow } from './conversation-tree-schemas.js'
 export * from './context-reference.js'
 export * from './external-agent-context.js'
 export * from './timing.js'

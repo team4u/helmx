@@ -12,6 +12,7 @@ import { describe, it, vi } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
+  ARCHIVED_TAG,
   assertSchemaCompilable,
   CONTENT_PROTECTION_CAPABILITY_ID,
   CORE_CLI_COMMAND_PATHS,
@@ -23,6 +24,8 @@ import {
   type ConversationListPage,
   type ConversationListQuery,
   type ConversationSummary,
+  type ConversationTreeQuery,
+  type ConversationTreeQueryResult,
   type HelmxHostApi,
   type HumanChannelHandle,
   type JsonSchema,
@@ -30,10 +33,11 @@ import {
 import { createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
+import { queryConversationTrees } from '../src/runtime/conversation-tree-query.js'
 import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-config-helpers.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
+import { deferred, makeConversationSummary, waitFor, type CleanupRegistrar } from './helpers.js'
 import { harnessOf, pauseInput, pauseLookup, trackerOf } from './helpers/conv-fixture.js'
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
@@ -109,6 +113,203 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     } finally {
       summaries.mockRestore()
       fullList.mockRestore()
+    }
+  })
+
+  it('queries one group in both directions and anchors to exact root or child rows', async (t) => {
+    const k = await useCoreRuntime(t)
+    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId })
+    const root = await create('query-fixture root')
+    const child = await create('query-fixture child', root.id)
+    const leaf = await create('query-fixture leaf', child.id)
+    const unrelated = await create(`query-fixture mentions #${leaf.id}`)
+    await k.conversations.updateConversation(root.id, { pinned: true })
+    const currentRoot = k.conversations.getConversation(root.id)
+    const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => postOk(k, 'conversations', 'query', input)
+    const filters = { q: 'query-fixture', groupBy: 'node', limit: 2 }
+    const first = await query(filters)
+    const ids = (r: ConversationTreeQueryResult) => r.page?.rows.map(row => row.rowId)
+    assert.deepEqual(first.groups, [{ key: 'node:local', kind: 'node', count: 4 }])
+    assert.deepEqual(first.counts, { all: 4, needs_attention: 0, running: 0, unread_done: 0, quiet: 4, archived: 0 })
+    assert.deepEqual(ids(first), [root.id, leaf.id])
+    assert.ok(first.page?.nextCursor)
+    assert.equal(first.page.rows[0]?.root.stateChangeSeq, currentRoot.stateChangeSeq)
+    assert.equal(first.bootId, k.events.bootId)
+    assert.equal(first.seq, k.events.seq)
+    const groupKey = first.page.groupKey
+    const second = await query({ ...filters, groupKey, after: first.page.nextCursor })
+    assert.deepEqual(ids(second), [child.id, unrelated.id])
+    assert.equal(second.page?.startIndex, 2)
+    assert.ok(second.page?.previousCursor)
+    assert.deepEqual(ids(await query({ ...filters, groupKey, before: second.page.previousCursor })), ids(first))
+    const anchored = await query({ ...filters, anchorRowId: child.id })
+    assert.deepEqual(ids(anchored), [leaf.id, child.id])
+    const exact = await query({ q: `#${leaf.id}` })
+    assert.deepEqual(ids(exact), [leaf.id])
+    const [row] = exact.page!.rows
+    assert.equal(row?.root.id, root.id)
+    assert.equal(row?.childMatch?.id, leaf.id)
+    assert.deepEqual(row?.ancestorPath.map(a => a.id), [root.id, child.id])
+    assert.equal(row?.targetStateChangeSeq, leaf.stateChangeSeq)
+    assert.deepEqual(ids(await query({ q: String(leaf.id) })), [leaf.id, unrelated.id])
+    for (const invalid of [
+      { ...filters, groupKey: 'node:other', after: first.page.nextCursor },
+      { ...filters, q: 'different', groupKey, after: first.page.nextCursor },
+      { ...filters, groupKey, before: 'invalid' },
+      { ...filters, after: first.page.nextCursor },
+      { ...filters, groupKey, after: first.page.nextCursor, anchorRowId: leaf.id },
+      { ...filters, limit: 101 },
+      { ...filters, timeZone: 'invalid' },
+    ]) {
+      await postErr(k, 'conversations', 'query', invalid, 400, 'validation_error')
+      await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', invalid)
+    }
+    await k.conversations.deleteConversation(leaf.id)
+    const resumed = await query({ ...filters, groupKey, after: first.page.nextCursor })
+    assert.deepEqual(ids(resumed), [child.id, unrelated.id])
+    assert.equal(resumed.counts.all, 3)
+    assert.equal(resumed.page?.startIndex, 1)
+    assert.ok(resumed.seq > first.seq)
+    await postErr(k, 'conversations', 'query', { ...filters, anchorRowId: leaf.id }, 404, 'not_found')
+    await k.conversations.deleteConversation(root.id)
+    assert.equal((await query({ q: `#${child.id}` })).page, null)
+    const emptied = await query({ ...filters, groupKey, before: second.page.previousCursor })
+    assert.deepEqual(ids(emptied), [])
+    assert.ok(emptied.page?.nextCursor)
+    assert.deepEqual(ids(await query({ ...filters, groupKey, after: emptied.page.nextCursor })), [unrelated.id])
+  })
+
+  it('uses registered public directories and keeps archived counts, root filters and options independent of paging', async (t) => {
+    const k = await useCoreRuntime(t)
+    const pluginId = 'ext:query-directory'
+    const directoryKey = `groups:${pluginId}/index`
+    const root = await k.conversations.createConversation({ title: 'query-scope live', cwd: k.dataDir })
+    const child = await k.conversations.createConversation({ title: 'query-scope nested', parentConversationId: root.id, cwd: `${k.dataDir}/child`, ownedBy: 'helmx' })
+    const automated = await k.conversations.createConversation({ title: 'query-scope background', ownedBy: 'helmx' })
+    const archive = await k.conversations.createConversation({ title: 'query-scope archived', tags: [ARCHIVED_TAG] })
+    const archiveChild = await k.conversations.createConversation({ title: 'query-scope archive child', parentConversationId: archive.id })
+    await k.conversations.createConversation({ title: 'query-scope hidden archive', tags: [ARCHIVED_TAG], ownedBy: 'helmx' })
+    await k.plugins.register(makeTestPlugin(pluginId, (ctx) => {
+      ctx.doc('index', {
+        revision: 1,
+        groups: [{ id: 'nested/group', label: 'Linked Workspace' }, { id: 'old', label: 'Old Directory', archived: true }],
+        byConversation: { [root.id]: 'nested/group', [archive.id]: 'old' },
+      }, { public: true })
+      ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${pluginId}/directory`,
+        conversationGroups: { doc: 'index', groupParam: 'group', label: 'Group' },
+      })
+    }))
+    const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
+    const scoped = await query({ scope: `${directoryKey}/nested/group`, q: 'query-scope', project: k.dataDir, groupBy: 'profile', limit: 1 })
+    assert.equal(scoped.counts.all, 2)
+    assert.equal(scoped.groups[0]?.count, 2)
+    assert.deepEqual(scoped.options.sources, { human: 1, automated: 0, archived: 0 })
+    assert.deepEqual(scoped.options.projects, [{ id: k.dataDir, label: k.dataDir.split('/').at(-1) }])
+    assert.equal(scoped.page?.rows.length, 1)
+    assert.deepEqual((await query({ q: 'linked workspace', groupBy: directoryKey })).groups.map(g => g.key), [`${directoryKey}/nested/group`])
+    assert.equal((await query({ q: 'old directory', bucket: 'archived' })).counts.archived, 0)
+    const unlinked = await query({ scope: `${directoryKey}/`, q: 'query-scope', source: 'all' })
+    assert.deepEqual(unlinked.page?.rows.map(row => row.rowId), [automated.id])
+    assert.equal(unlinked.groups[0]?.key, 'partition:automated')
+    assert.equal((await query({ scope: 'independent', q: `#${child.id}` })).counts.all, 0)
+    const archived = await query({ q: 'query-scope', bucket: 'archived', source: 'automated', limit: 1 })
+    assert.equal(archived.counts.archived, 2)
+    assert.equal(archived.counts.all, 1)
+    assert.equal(archived.groups[0]?.count, 2)
+    assert.equal(archived.page?.rows[0]?.root.id, archive.id)
+    const hit = await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })
+    assert.equal(hit.page?.rows[0]?.childMatch?.id, archiveChild.id)
+    assert.deepEqual(hit.coverage, { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] })
+    await k.plugins.disable(pluginId)
+    await postErr(k, 'conversations', 'query', { scope: `${directoryKey}/old` }, 400, 'validation_error')
+    assert.deepEqual((await query({ q: `#${root.id}` })).options.directories, [])
+    const unreadable = 'ext:query-unreadable'
+    await k.plugins.register(makeTestPlugin(unreadable, (ctx) => {
+      ctx.doc('private', { revision: 1, groups: [], byConversation: {} })
+      ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${unreadable}/directory`,
+        conversationGroups: { doc: 'private', groupParam: 'group', label: 'Private data' },
+      })
+    }))
+    assert.deepEqual((await query({})).coverage.unavailableDirectories, [`groups:${unreadable}/private`])
+    await postErr(k, 'conversations', 'query', { scope: 'independent' }, 409, 'conversation_directory_unavailable')
+    await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
+  })
+
+  it('projects native attention, viewed completions, date groups and surviving ancestry from the same tree facts', () => {
+    const now = Date.parse('2027-01-02T02:00:00Z')
+    const yesterday = Date.parse('2026-12-31T20:00:00Z')
+    const summaries = [
+      { id: 10, status: 'done', unread: true, updatedAt: now },
+      { id: 11, parentConversationId: 10, status: 'working', quiet: true, doing: 'internal progress', updatedAt: now },
+      { id: 20, updatedAt: yesterday },
+      { id: 21, parentConversationId: 20, status: 'working', doing: 'public progress', updatedAt: now },
+      { id: 22, parentConversationId: 20, status: 'blocked', pendingAskCount: 1, stateChangeSeq: 19, updatedAt: now },
+      { id: 23, parentConversationId: 20, status: 'error', lastError: 'child failure', updatedAt: now },
+      { id: 30, contextUsage: { tokens: null, compacting: true }, updatedAt: yesterday },
+      { id: 40, parentConversationId: 999, updatedAt: yesterday },
+      { id: 50, profileId: 'hidden', title: 'hidden conversation' },
+    ] satisfies Array<Partial<ConversationSummary>>
+    const query = (input: ConversationTreeQuery) => queryConversationTrees(input, {
+      conversations: summaries.map(makeConversationSummary), profiles: [{ id: 'hidden', name: 'Hidden', managedByPlugin: 'ext:disabled' }],
+      activePlugins: new Set(), directories: { directories: new Map(), unavailableDirectories: new Set() },
+      bootId: 'fixture', seq: 9, now, redact: text => text,
+    })
+    const attention = query({})
+    assert.deepEqual(attention.groups.map(g => [g.key, g.count]), [
+      ['bucket:needs_attention', 1], ['bucket:unread_done', 1], ['bucket:running', 1], ['bucket:quiet', 1],
+    ])
+    const card = attention.page?.rows[0]
+    assert.equal(card?.root.id, 20)
+    assert.equal(card?.representative.id, 23)
+    assert.equal(card?.activeSourceId, 21)
+    assert.equal(card?.targetConversationId, 22)
+    assert.equal(card?.targetStateChangeSeq, 19)
+    assert.deepEqual(card?.ancestorPath.map(a => a.id), [20])
+    assert.equal(query({ q: '#20' }).page?.rows[0]?.hasError, false)
+    assert.equal(query({ profileId: 'assistant' }).page?.rows[0]?.targetConversationId, 20)
+    assert.equal(query({ viewedConversationIds: [10] }).counts.unread_done, 0)
+    assert.equal(query({ q: 'internal progress' }).page, null)
+    assert.deepEqual(query({ q: 'child failure' }).page?.rows.map(row => row.rowId), [23])
+    assert.equal(query({ q: '#50' }).counts.all, 0)
+    const compacting = query({ bucket: 'running' }).page?.rows[0]
+    assert.equal(compacting?.root.id, 30)
+    assert.equal(compacting?.compacting, true)
+    const dates = query({ groupBy: 'date', timeZone: 'America/Los_Angeles', anchorRowId: 40 })
+    assert.deepEqual(dates.groups.map(group => [group.key, group.count]), [['date:today', 2], ['date:yesterday', 2]])
+    assert.equal(dates.page?.groupKey, 'date:yesterday')
+    assert.deepEqual(dates.page?.rows.find(row => row.rowId === 40)?.ancestorPath, [])
+  })
+
+  it('routes the overview query through the read gate and masks searchable secrets on every surface', async (t) => {
+    const k = await useCoreRuntime(t)
+    const secret = 'query-fixture-private-token'
+    const conversation = await k.conversations.createConversation({ title: `visible ${secret}`, ownedBy: 'helmx' })
+    k.stash.addRedaction(secret)
+    const input = { q: `#${conversation.id}`, source: 'all' } as const
+    const direct = await k.plugins.invokeAction('core:conversations', 'query', input, { conversationId: 1 }, { surface: 'run_action', intent: 'query' }) as ConversationTreeQueryResult
+    assert.equal(direct.page?.rows[0]?.rowId, conversation.id)
+    assert.ok(!JSON.stringify(direct).includes(secret))
+    const tool = await runActionTool(k, { actionId: 'core:conversations.query', input: { ...input, q: secret } }, 1)
+    assert.equal(tool.isError, undefined)
+    assert.equal((JSON.parse(tool.text) as ConversationTreeQueryResult).counts.all, 0)
+
+    const { token } = await k.auth.setup('query-fixture-password')
+    const handler = createHubHandler(k)
+    const call = (path: string, body: object, bearer?: string) => handler(new Request(`http://hub${path}`, {
+      method: 'POST', body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', ...(bearer && { authorization: `Bearer ${bearer}` }) },
+    }))
+    const path = '/api/conversations/query', action = `${actionPath('conversations', 'query')}?intent=query`
+    assert.equal((await call(path, input)).status, 401)
+    const restricted = k.processTokens.createScopedProcessToken({ nodeId: 'local', conversationId: 1, principal: 'query-restricted', allowActions: ['core:conversations.list'] })
+    const allowed = k.processTokens.createScopedProcessToken({ nodeId: 'local', conversationId: 1, principal: 'query-allowed', allowActions: ['core:conversations.query'] })
+    t.onTestFinished(() => { restricted.dispose(); allowed.dispose() })
+    assert.equal((await call(path, input, allowed.token)).status, 403)
+    assert.equal((await call(action, { input }, restricted.token)).status, 403)
+    for (const response of [await call(path, input, token), await call(path, input, k.processToken), await call(action, { input }, allowed.token)]) {
+      const result = await response.json() as ConversationTreeQueryResult
+      assert.equal(response.status, 200, JSON.stringify(result))
+      assert.deepEqual(result.page, direct.page)
     }
   })
 
@@ -961,7 +1162,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     const manifests = k.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
     assert.deepEqual(manifests.map((m) => m.id), [
-      'search', 'list', 'get', 'entry', 'queued_input', 'create', 'update', 'runtime_model', 'send', 'rewrite',
+      'search', 'list', 'query', 'get', 'entry', 'queued_input', 'create', 'update', 'runtime_model', 'send', 'rewrite',
       'continue', 'withdraw', 'promote', 'abort', 'reset', 'compact', 'fork',
       'delete', 'bulk_delete', 'artifacts_list', 'grep',
     ])

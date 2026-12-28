@@ -1,0 +1,97 @@
+import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
+import { CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_ANCESTORS, CONVERSATION_TREE_MAX_LIMIT } from './conversation-tree.js'
+import { HELMX_LOCALES } from './locale.js'
+import { s, type Infer } from './schema-builder.js'
+import { field } from './wire.js'
+
+const bucket = s.enum(CONVERSATION_TREE_BUCKETS)
+const POS = field.safePosInt
+const COUNT = field.safeNonNegInt
+const linkedKey = 'groups:[^/]+/[A-Za-z0-9._-]+'
+const groupKey = s.string({ minLength: 1, maxLength: 8192 })
+const cursor = s.string({ minLength: 1, maxLength: 256 })
+
+export const conversationTreeQuerySchema = s.object({
+  q: s.optional(s.string({ maxLength: 512 })),
+  source: s.optional(s.enum(['human', 'automated', 'all'] as const)),
+  bucket: s.optional(s.enum(['all', ...CONVERSATION_TREE_BUCKETS] as const)),
+  profileId: s.optional(field.nonWhitespace),
+  nodeId: s.optional(field.nodeId),
+  project: s.optional(s.string({ minLength: 1, maxLength: 8192 })),
+  scope: s.optional(s.string({ pattern: `^(?:independent|${linkedKey}/.*)$`, maxLength: 8192 })),
+  groupBy: s.optional(s.string({ pattern: `^(?:status|profile|node|project|date|${linkedKey})$`, maxLength: 160 })),
+  locale: s.optional(s.enum(HELMX_LOCALES)),
+  timeZone: s.optional(s.string({ minLength: 1, maxLength: 64 })),
+  viewedConversationIds: s.optional(s.array(POS, { maxItems: 100 })),
+  groupKey: s.optional(groupKey),
+  after: s.optional(cursor),
+  before: s.optional(cursor),
+  anchorRowId: s.optional(POS),
+  limit: s.optional(s.integer({ minimum: 1, maximum: CONVERSATION_TREE_MAX_LIMIT })),
+}, { not: { anyOf: [
+  { required: ['before', 'after'] },
+  { required: ['before', 'anchorRowId'] },
+  { required: ['after', 'anchorRowId'] },
+  { anyOf: [{ required: ['before'] }, { required: ['after'] }], not: { required: ['groupKey'] } },
+] } })
+
+const summary = CONVERSATION_DTO_SCHEMAS.summary.properties
+const cardConversation = s.object({
+  id: POS, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
+  parentConversationId: summary.parentConversationId, ownedBy: field.choice(['human', 'helmx'] as const),
+  status: summary.status, quiet: summary.quiet, unread: summary.unread, pinned: summary.pinned,
+  pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince,
+  stateChangeSeq: summary.stateChangeSeq, completionSeq: summary.completionSeq,
+  failureTaskId: summary.failureTaskId, lastEntryId: summary.lastEntryId,
+  runStartedAt: summary.runStartedAt, runDurationMs: summary.runDurationMs,
+  createdAt: summary.createdAt, updatedAt: summary.updatedAt,
+  doing: summary.doing, lastError: summary.lastError, archived: field.bool, compacting: field.bool,
+})
+const row = s.object({
+  rowId: POS,
+  root: cardConversation,
+  childMatch: s.optional(cardConversation),
+  ancestorPath: s.array(s.object({ id: POS, title: field.str }), { maxItems: CONVERSATION_TREE_MAX_ANCESTORS }),
+  ancestorPathTruncated: field.bool,
+  bucket, profileLabel: field.str,
+  targetConversationId: POS, targetStateChangeSeq: COUNT,
+  representative: cardConversation,
+  activeSourceId: field.optPosInt,
+  hasError: field.bool, hasWaiting: field.bool, compacting: field.bool,
+  descendantCount: COUNT, activeDescendantCount: COUNT,
+})
+const option = s.object({ id: field.nonEmpty, label: field.str })
+const group = s.object({
+  key: field.nonEmpty,
+  kind: s.enum(['flat', 'source', 'bucket', 'profile', 'node', 'project', 'date', 'linked'] as const),
+  label: field.optStr, count: COUNT,
+})
+export const conversationTreeQueryResultSchema = s.object({
+  bootId: field.nonEmpty, seq: COUNT,
+  coverage: s.object({
+    activity: s.literal('native'), tracking: s.literal('unavailable'),
+    unavailableDirectories: s.array(field.nonEmpty),
+  }),
+  counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, quiet: COUNT, archived: COUNT }),
+  options: s.object({
+    profiles: s.array(option), nodes: s.array(field.nonEmpty), projects: s.array(option),
+    hasUnspecifiedProject: field.bool,
+    sources: s.object({ human: COUNT, automated: COUNT, archived: COUNT }),
+    directories: s.array(s.object({
+      key: field.nonEmpty, label: field.str,
+      groups: s.array(s.object({ id: field.nonEmpty, label: field.str, archived: field.bool })),
+    })),
+  }),
+  groups: s.array(group),
+  page: s.union([s.null(), s.object({
+    groupKey: field.nonEmpty, startIndex: COUNT,
+    rows: s.array(row, { maxItems: CONVERSATION_TREE_MAX_LIMIT }),
+    nextCursor: s.optional(cursor), previousCursor: s.optional(cursor),
+  })]),
+})
+
+export type ConversationTreeQuery = Infer<typeof conversationTreeQuerySchema>
+export type ConversationTreeQueryResult = Infer<typeof conversationTreeQueryResultSchema>
+export type ConversationTreeRow = Infer<typeof row>
+export type ConversationTreeCardConversation = Infer<typeof cardConversation>
+export type ConversationTreeBucket = Infer<typeof bucket>

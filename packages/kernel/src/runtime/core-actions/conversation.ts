@@ -1,7 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { omitUndefined, CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type ConversationWithdrawRequest, type MaybePromise } from '@helmx/protocol'
+import { omitUndefined, CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationWithdrawRequest, type MaybePromise } from '@helmx/protocol'
 import {
   normalizeConversationCompactBody,
   normalizeConversationForkBody,
@@ -47,6 +47,7 @@ export type ConversationCommandsDeps = {
     | 'search'
   >
   readonly artifacts: Pick<ArtifactService, 'list'>
+  readonly queryConversationTrees: (input: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>
 }
 
 type MutationInput = { conversationId: number; expectedStateSeq?: number }
@@ -114,6 +115,8 @@ export function createConversationCommands(
     },
 
     'conversations.list': (input) => conversations.listConversationPage(input),
+
+    'conversations.query': (input) => deps.queryConversationTrees(input),
 
     'conversations.get': (input) => {
       const { conversationId, view = 'compact', ...page } = input

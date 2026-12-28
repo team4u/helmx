@@ -15,6 +15,7 @@ import {
   isPluginSummaryActive,
   type ConversationInput,
   type ConversationSummary,
+  type ConversationTreeQuery,
   type ForkCwdResolverCapability,
   type ForkInitializerCapability,
   type ModelsChangedEvent,
@@ -30,6 +31,7 @@ import { AssetReloader } from './asset-reloader.js'
 import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
+import { conversationTreeDirectories, queryConversationTrees } from './conversation-tree-query.js'
 import { ConversationTracker } from './conversations.js'
 import { projectPublicEntry } from './entry-projection.js'
 import { EventHub, SessionDocEventHub } from './events.js'
@@ -508,13 +510,30 @@ export function assembleRuntimeServices(
     },
   })
 
+  const queryTrees = async (input: ConversationTreeQuery) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const epoch = pluginPrefixEpoch
+      const profiles = await profilesSvc.list()
+      // Do not pair a stale profile catalog with a watermark that has already passed its change.
+      if (epoch !== pluginPrefixEpoch) continue
+      const plugins = pluginHost()
+      const activePlugins = new Set(plugins.list().filter(isPluginSummaryActive).map(p => p.id))
+      const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
+      const summaries = conversations.listConversations()
+      return queryConversationTrees(input, {
+        conversations: summaries, profiles, activePlugins, directories, bootId: events.bootId, seq: events.seq, now: Date.now(), redact,
+      })
+    }
+    throw new HelmxError('conversation_query_catalog_changed', 'The profile or plugin catalog changed during the query', 409)
+  }
+
   return {
     profilesSvc, templatesSvc, nodeCredentials, skillsSvc, scopedSkillsSvc, configSvc,
     providersSvc, providerKeysSvc, pluginSecrets, accounts, modelSource, processTokens,
     pluginConfig, uiPreferences, artifactsSvc, models, envFabric, nodeControl,
     disposeEnvFabric: () => fabric.dispose(),
     toolDeps, nodes, ownership, agentSpawn, events, sessionDocStreams,
-    sessionDocLifecycleRelease, asks, tracker, conversations, hookBridge,
+    sessionDocLifecycleRelease, asks, tracker, conversations, queryTrees, hookBridge,
     triggers, toolRegistry, assetReloader,
   }
 }
