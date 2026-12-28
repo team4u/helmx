@@ -160,7 +160,7 @@ describe('conversation-archive-menu', () => {
     conversations = [summary(target.id, { ...target.env, tags })]
     await mount(`#/c/${target.id}`)
     await archiveMenuAction('Archive conversation')
-    assert.deepEqual(patchRequests, [{ url: `/api/conversations/${target.id}`, method: 'PATCH', body: { tags: [...tags, ARCHIVED_TAG] } }])
+    assert.deepEqual(patchRequests, [{ url: `/api/conversations/${target.id}`, method: 'PATCH', body: { tags: [...tags, ARCHIVED_TAG], expectedStateSeq: 1 } }])
     assert.ok(observed?.notices.some(n => n.title === `Conversation #${target.id} archived`))
     expectStandby(target)
   })
@@ -180,7 +180,7 @@ describe('conversation-archive-menu', () => {
     conversations = [summary(1, { tags: ['important', ARCHIVED_TAG] })]
     await mount('#/c/1')
     await archiveMenuAction('Restore conversation')
-    assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important'] } }])
+    assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important'], expectedStateSeq: 1 } }])
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.ok(observed?.notices.some((n) => n.title === 'Conversation #1 restored'))
   })

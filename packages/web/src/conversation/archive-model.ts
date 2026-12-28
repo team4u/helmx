@@ -16,7 +16,7 @@ type ArchiveSnapshot = Pick<ConversationSummary, 'id' | 'tags' | 'stateChangeSeq
 
 /** Track archive changes for conversations with local undo history, independently of other edits. */
 export class ArchiveUndoHistory {
-  private readonly changes = new Map<number, { archived: boolean; observedSeq: number; archiveSeq: number }>()
+  private readonly changes = new Map<number, { archived: boolean; observedSeq: number; archiveSeq: number; snapshotGap?: true }>()
 
   track(summary: ArchiveSnapshot): void {
     if (!this.changes.has(summary.id)) this.recordMutation(summary, undefined)
@@ -25,7 +25,9 @@ export class ArchiveUndoHistory {
   recordMutation(ack: ArchiveSnapshot, live: ArchiveSnapshot | undefined): void {
     const previous = this.changes.get(ack.id)
     if (!previous || ack.stateChangeSeq >= previous.observedSeq) {
+      this.changes.delete(ack.id)
       this.changes.set(ack.id, { archived: isConversationArchived(ack), observedSeq: ack.stateChangeSeq, archiveSeq: ack.stateChangeSeq })
+      if (this.changes.size > 4096) this.changes.delete(this.changes.keys().next().value!)
     } else {
       previous.archiveSeq = Math.max(previous.archiveSeq, ack.stateChangeSeq)
     }
@@ -36,7 +38,6 @@ export class ArchiveUndoHistory {
     for (const id of this.changes.keys()) {
       const summary = summaries.get(id)
       if (summary) this.observe(summary)
-      else this.changes.delete(id)
     }
   }
 
@@ -49,8 +50,19 @@ export class ArchiveUndoHistory {
     current.observedSeq = summary.stateChangeSeq
   }
 
-  supersedes(ack: ArchiveSnapshot): boolean {
-    return (this.changes.get(ack.id)?.archiveSeq ?? ack.stateChangeSeq) > ack.stateChangeSeq
+  observeSnapshot(completeIds?: ReadonlySet<number>): void {
+    for (const [id, change] of this.changes) {
+      if (completeIds?.has(id) === false) this.changes.delete(id)
+      else change.snapshotGap = true
+    }
+  }
+
+  forget(id: number): void { this.changes.delete(id) }
+
+  supersedes(ack: ArchiveSnapshot, live?: ArchiveSnapshot): boolean {
+    const change = this.changes.get(ack.id)
+    if (live && (!change || change.snapshotGap) && live.stateChangeSeq > ack.stateChangeSeq) return true
+    return (change?.archiveSeq ?? ack.stateChangeSeq) > ack.stateChangeSeq
   }
 
   clear(): void { this.changes.clear() }

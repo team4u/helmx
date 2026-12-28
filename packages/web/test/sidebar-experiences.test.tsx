@@ -766,7 +766,7 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
     assert.ok(container.querySelector('.sidebar-swipe-left.is-ready') !== null)
     await touch(row, 'touchend', 90, 121)
     await flushMicrotasks()
-    assert.deepEqual(patches[1], { id: 2, body: { tags: [ARCHIVED_TAG] } })
+    assert.deepEqual(patches[1], { id: 2, body: { tags: [ARCHIVED_TAG], expectedStateSeq: 1 } })
     assert.equal(store.getNotices().find((n) => n.tag === 'archive-single:2')?.action?.label, '撤销')
   } finally { restore() }
 })

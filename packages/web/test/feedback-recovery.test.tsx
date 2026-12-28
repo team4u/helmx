@@ -116,11 +116,13 @@ test('undo skips a later archive of the same conversation and still merges unrel
     const retagged = makeConversation(1, { tags: ['peer-tag', ARCHIVED_TAG], stateChangeSeq: 3 })
     await setConvs(store, [retagged])
     assert.equal(history.supersedes(archived), false)
+    await setConvs(store, [])
 
     const restored = makeConversation(1, { tags: ['peer-tag'], stateChangeSeq: 4 })
     const archivedAgain = makeConversation(1, { tags: ['peer-tag', ARCHIVED_TAG], stateChangeSeq: 5 })
     store.runInBatch(() => {
       store.updateLive((state) => ({ ...state, conversations: [restored] }))
+      store.updateLive((state) => ({ ...state, conversations: [] }))
       store.updateLive((state) => ({ ...state, conversations: [archivedAgain] }))
     })
     history.recordMutation(restored, store.getConversationSummary(1))
@@ -145,7 +147,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
     const store = makeTestStore({ conversations: [conv1] })
     await withStoreRoot(store, e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: conv1 }), e(ToastOverlay)), async ({ host }) => {
       await openRowMenuAndClick(host, 'Archive conversation')
-      assert.deepEqual(calls1[0], { id: 1, body: { tags: ['important', ARCHIVED_TAG] } })
+      assert.deepEqual(calls1[0], { id: 1, body: { tags: ['important', ARCHIVED_TAG], expectedStateSeq: 3 } })
       assert.notEqual(document.querySelector('.toast-overlay')?.contains(document.activeElement), true)
 
       await setConvs(store, [makeConversation(1, { title: 'Task 1', tags: ['important', ARCHIVED_TAG, 'peer-tag'], stateChangeSeq: 7 })])
@@ -215,7 +217,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
       return s
     }
     await runSingle()
-    assert.deepEqual(calls4.slice(0, 2), [{ id: 1, body: { tags: ['keep', ARCHIVED_TAG] } }, { id: 1, body: { tags: ['keep'], expectedStateSeq: 10 } }])
+    assert.deepEqual(calls4.slice(0, 2), [{ id: 1, body: { tags: ['keep', ARCHIVED_TAG], expectedStateSeq: c1.stateChangeSeq } }, { id: 1, body: { tags: ['keep'], expectedStateSeq: 10 } }])
 
     const beforeDel = calls4.length
     const delStore = await runSingle((s) => s.updateLive((p) => ({ ...p, conversations: [] })))

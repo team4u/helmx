@@ -38,18 +38,19 @@ export interface SingleArchiveWithUndoOptions {
 
 type ArchiveContext = Omit<SingleArchiveWithUndoOptions, 'conversation'>
 
-export async function executeSingleArchiveWithUndo({ conversation, ...ctx }: SingleArchiveWithUndoOptions): Promise<ConversationSummary> {
+export async function executeSingleArchiveWithUndo({ conversation, ...ctx }: SingleArchiveWithUndoOptions): Promise<void> {
   const { targetArchived, getConversation, undoHistory, pushNotice, t } = ctx
-  const before = getConversation?.(conversation.id) ?? conversation
+  const live = getConversation?.(conversation.id)
+  const before = live && live.stateChangeSeq >= conversation.stateChangeSeq ? live : conversation
+  if (isConversationArchived(before) === targetArchived) return
   undoHistory?.track(before)
-  const updated = await patchConversationArchived(before, targetArchived)
+  const updated = await patchConversationArchived(before, targetArchived, { expectedStateSeq: before.stateChangeSeq })
   const tag = `archive-single:${conversation.id}`
   pushNotice({
     type: 'notification', level: 'success', tag, durationMs: ARCHIVE_UNDO_DURATION_MS,
     title: t(targetArchived ? 'shell.archive.archivedOne' : 'shell.archive.restoredOne', { id: conversation.id }),
     action: archiveUndo([updated], ctx, tag),
   })
-  return updated
 }
 
 // Only acknowledged changes belong to the undo snapshot. Read current tags and version at click time.
@@ -68,7 +69,7 @@ export function archiveUndo(succeeded: ConversationSummary[], ctx: ArchiveContex
       for (const item of succeeded) {
         const live = resolveUndoSnapshot(getConversation ? getConversation(item.id) : item, item)
         if (!live) missing = true
-        else if (isConversationArchived(live) === targetArchived && !undoHistory?.supersedes(item)) eligible.push(live)
+        else if (isConversationArchived(live) === targetArchived && !undoHistory?.supersedes(item, live)) eligible.push(live)
       }
       if (!eligible.length) {
         const warning = { type: 'notification', level: 'warning', title: t('shell.archive.undoMissingTitle') } as const

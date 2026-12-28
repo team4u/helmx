@@ -164,10 +164,12 @@ export class HelmxExternalStore {
       cursor: { bootId, seq },
       ...(complete && { completeIds: new Set(summaries.map(summary => summary.id)) }),
     }
+    this.archiveUndoHistory.observeSnapshot(this.conversationSnapshot.completeIds)
     this.conversationQueryEvidenceVersion++
   }
 
   observeConversationDeletion(id: number, seq: number): void {
+    this.archiveUndoHistory.forget(id)
     this.conversationDeletions.set(id, Math.max(seq, this.conversationDeletions.get(id) ?? -1))
     this.conversationQueryEvidenceVersion++
   }

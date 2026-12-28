@@ -144,7 +144,7 @@ describe('omnibox-modal', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 43 })
     await unmount()
     await store.getSnapshot().notices.find(notice => notice.action?.label === 'Undo')?.action?.onAction()
-    assert.deepEqual(patches, [{ tags: ['review'] }, { tags: ['review', 'added', ARCHIVED_TAG], expectedStateSeq: 7 }])
+    assert.deepEqual(patches, [{ tags: ['review'], expectedStateSeq: 5 }, { tags: ['review', 'added', ARCHIVED_TAG], expectedStateSeq: 7 }])
     assert.equal(summaryReads, 1)
     assert.deepEqual(store.getConversations(), [local])
   })
