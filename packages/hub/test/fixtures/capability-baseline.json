@@ -357,11 +357,13 @@
         "nodeId",
         "ownedBy",
         "parentConversationId",
+        "pinned",
         "profileId",
         "q",
         "sort",
         "status",
         "tag",
+        "withRevision",
         "withWatermark"
       ],
       "cliCommand": "conversations list",
@@ -375,11 +377,13 @@
         "nodeId",
         "ownedBy",
         "parentConversationId",
+        "pinned",
         "profileId",
         "q",
         "sort",
         "status",
         "tag",
+        "withRevision",
         "withWatermark"
       ]
     },
@@ -1754,6 +1758,17 @@
       "inputFields": [
         "conversationId",
         "workId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_owner_candidates",
+      "visibility": "public",
+      "inputFields": [
+        "after",
+        "candidateId",
+        "currentOwnerId",
+        "limit",
+        "q"
       ]
     },
     {
@@ -3594,11 +3609,13 @@
         "nodeId",
         "ownedBy",
         "parentConversationId",
+        "pinned",
         "profileId",
         "q",
         "sort",
         "status",
         "tag",
+        "withRevision",
         "withWatermark"
       ]
     },

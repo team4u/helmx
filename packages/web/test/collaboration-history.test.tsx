@@ -2,6 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
+import { isConversationArchived } from '@helmx/protocol/browser'
 import { actPointerDown, clickMenuItem, getByRole } from './helpers/dom-interactions.js'
 import { beforeAll, beforeEach, test } from 'vitest'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
@@ -98,7 +99,7 @@ const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet'
 function historyFixture() {
   const state = { notification: undefined as { id: string; reason: string; error: string } | undefined, phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, delay: undefined as Promise<void> | undefined, unavailable: [] as string[] }
-  const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
+  const h: ReturnType<typeof createBuiltinHostHarness> = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
       const { ownerConversationId, ownerVersion, phase, revision, reports } = state
       const operations = phase === 'completed' ? [] : phase === 'uncertain' ? state.stopping ? ['takeover', 'cancel'] : ['cancel']
@@ -111,6 +112,20 @@ function historyFixture() {
         assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
         return { total: 1, dispatches: [{ ...task, notification: state.notification, operations, ownerConversationId, ownerVersion, revision, phase, reports,
           changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
+      }
+      if (action === 'work_owner_candidates') {
+        const live = h.store.getLiveState()
+        const directory = live.pluginDocs[`${scope.pluginId}/directory`] as {
+          byConversation: Record<number, string>; groups: { id: string; label?: string; archived?: boolean }[]
+        } | undefined
+        return { items: live.conversations.flatMap(conversation => {
+          const { id, title, profileId } = conversation
+          if (conversation.ownedBy === 'helmx' || conversation.parentConversationId !== undefined || isConversationArchived(conversation)
+            || id === input.currentOwnerId || (input.candidateId !== undefined && id !== input.candidateId)) return []
+          const group = directory?.groups.find(group => group.id === directory.byConversation[id])
+          if (group?.archived) return []
+          return [{ id, title, profileId, scope: group ? { pluginId: scope.pluginId, id: group.id } : null, projectLabel: group?.label }]
+        }) }
       }
       if (action === 'work_retry_notification') { state.notification = undefined; return work }
       assert.equal(action, 'work_update')
@@ -422,14 +437,14 @@ test('a rename or project move requires a fresh choice, and a pending handoff lo
       await actClick(getByRole(dialog(), 'combobox', { name: 'New owner' }))
       await actClick(getByRole(document.body, 'option', { name }))
     }
-    const confirmBeforeRender = (update: () => void) => {
+    const confirmBeforeRender = async (update: () => void) => {
       const confirm = buttonByText(dialog(), 'Confirm handoff')
-      act(() => { update(); confirm.click() })
+      await act(async () => { update(); confirm.click() })
       assert.deepEqual(h.writes(), [])
     }
-    confirmBeforeRender(() => h.setConversationSummary(makeConversation(3, { title: 'Renamed' })))
+    await confirmBeforeRender(() => h.setConversationSummary(makeConversation(3, { title: 'Renamed' })))
     await pickAgain(/Renamed.*Independent/)
-    confirmBeforeRender(() => publish({ 3: scope.id }))
+    await confirmBeforeRender(() => publish({ 3: scope.id }))
     await pickAgain(/Renamed.*Design/)
     assert.deepEqual(h.writes(), [])
     const pending = deferred<void>()

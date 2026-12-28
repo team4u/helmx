@@ -28,7 +28,7 @@ async function withGrid(
   try {
     await withOverview(store, async ({ container }) => {
       if (group !== 'node') {
-        const more = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => /^Load more conversations/.test(button.textContent ?? ''))
+        const more = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.startsWith('Load more conversations'))
         for (let index = 0; index < 6 && more(); index++) await actClick(more())
         assert.ok(!more())
       }
