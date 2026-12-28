@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
+  ARCHIVED_TAG,
   DEFAULT_CONVERSATION_LIST_LIMIT,
   HelmxError,
   isConversationArchived,
@@ -15,6 +16,7 @@ import {
   type ConversationListFilter,
   type ConversationListPage,
   type ConversationListQuery,
+  type ConversationModelOverrideCounts,
   type ConversationPatch,
   type ConversationSummary,
   type GuardedMutationExpectation,
@@ -239,6 +241,18 @@ export class ConversationService {
       ...(hasMore && last !== undefined ? { nextCursor: `${scope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
       ...(withWatermark ? { watermark: { bootId: events.bootId, seq: events.seq } } : {}),
     }
+  }
+
+  countModelOverrides(profileId?: string): ConversationModelOverrideCounts {
+    const { store, runtimeModelOverrides } = this.ctx
+    let sessionOverrideCount = 0
+    let tempOverrideCount = 0
+    for (const conversation of store.scanConvs('id')) {
+      if ((profileId !== undefined && conversation.profileId !== profileId) || conversation.tags.includes(ARCHIVED_TAG)) continue
+      if (conversation.modelOverride?.trim()) sessionOverrideCount++
+      if (runtimeModelOverrides.has(conversation.id)) tempOverrideCount++
+    }
+    return { sessionOverrideCount, tempOverrideCount }
   }
 
   getConversation(id: number): ConversationSummary {

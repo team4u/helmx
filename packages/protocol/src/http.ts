@@ -103,7 +103,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'actions list',
   'artifacts list', 'artifacts put', 'artifacts get',
   'skills list', 'skills read', 'skills save', 'skills delete',
-  'models list', 'models default', 'models providers', 'models refresh', 'models test', 'models filter',
+  'models list', 'models default', 'models providers', 'models refresh', 'models test', 'models filter', 'models override-counts',
   'search', 'omnibox search', 'omnibox suggest', 'api',
 ] as const
 

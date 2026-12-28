@@ -1,4 +1,4 @@
-import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary, type HostModelsSlice } from '@helmx/protocol/browser'
+import { MODEL_TIER_PREFIX, parseModelTierRef, type HostModelsSlice } from '@helmx/protocol/browser'
 
 export function formatVersionTag(version: string | undefined | null): string | null {
   const trimmed = version?.trim() ?? ''
@@ -17,19 +17,4 @@ export function resolveTierModelTarget(
 ): string | undefined {
   if (!modelRef || parseModelTierRef(modelRef) === undefined) return undefined
   return catalog?.modelTiers?.find((item) => item.id === modelRef.slice(`${MODEL_TIER_PREFIX}/`.length))?.model || undefined
-}
-
-export function countConversationModelOverrides(
-  conversations: ReadonlyArray<ConversationSummary>,
-  profileId?: string,
-): { sessionOverrideCount: number; tempOverrideCount: number } {
-  let sessionOverrideCount = 0
-  let tempOverrideCount = 0
-  for (const c of conversations) {
-    if (c.tags?.includes('archived')) continue
-    if (profileId !== undefined && c.profileId !== profileId) continue
-    if (c.runtimeModelOverride === true) tempOverrideCount += 1
-    if (typeof c.modelOverride === 'string' && c.modelOverride.trim() !== '') sessionOverrideCount += 1
-  }
-  return { sessionOverrideCount, tempOverrideCount }
 }

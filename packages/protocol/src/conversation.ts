@@ -81,6 +81,11 @@ export const MAX_CONVERSATION_LIST_LIMIT = 500
 
 export interface ConversationListFilter extends Omit<ConversationListQuery, 'conversationIds' | 'cursor' | 'withWatermark'> {}
 
+export interface ConversationModelOverrideCounts {
+  sessionOverrideCount: number
+  tempOverrideCount: number
+}
+
 export interface ConversationListQuery extends RequestBody<'conversationListQuery'> {}
 
 export interface ConversationListPage extends ConversationRead<'list'> {}

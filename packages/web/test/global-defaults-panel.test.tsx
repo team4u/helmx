@@ -62,6 +62,7 @@ async function mountDefaultsPanel(savedMap: Record<string, string>, options: Mou
       savedDefaults.defaultThinkingLevel = typeof body.thinkingLevel === 'string' ? body.thinkingLevel : ''
       return jsonOk(defaultSavePayload({ defaultModel: savedDefaults.defaultModel, defaultThinkingLevel: savedDefaults.defaultThinkingLevel, modelThinkingLevels: { ...levels } }))
     }
+    if (path === '/api/models/override-counts') return jsonOk({ sessionOverrideCount: 7, tempOverrideCount: 2 })
     if (path === '/api/models') {
       return jsonOk({
         models: models.map((m) => ({ provider: m.provider, modelId: m.modelId, available: m.available })),
@@ -104,13 +105,17 @@ test('global-defaults-model: row conversion, validation, and tier override previ
   const overview = buildGlobalDefaultsOverrideOverview({
     globalModel: 'openai/gpt-4o-mini', globalThinkingLevel: 'medium',
     profiles: [{ id: 'coder', name: 'Coder', model: 'tier/coding', defaultModel: 'tier/coding' }],
-    conversations: [], previewProfileId: 'coder', catalog: { models: CATALOG_MODELS, modelTiers, modelThinkingLevels: {} },
+    overrideCounts: { sessionOverrideCount: 7, tempOverrideCount: 2 }, previewProfileId: 'coder', catalog: { models: CATALOG_MODELS, modelTiers, modelThinkingLevels: {} },
   }, (k) => k)
   assert.equal(overview.effectiveModelLabel, 'tier/coding (high) -> anthropic/claude-3-7-sonnet')
 })
 
 test('GlobalDefaultsPanel: per-model rows, validation block, precedence, tier clamping, and T13 compaction exclusion', async () => {
   await withDefaultsPanel({ 'anthropic/claude-3-7-sonnet': 'high' }, {}, async (panel) => {
+    assert.ok(panel.requestedPaths.includes('/api/models/override-counts'))
+    const overview = panel.container.querySelector('[data-search-anchor="models:defaults.override"]')?.textContent ?? ''
+    assert.match(overview, /7 conversations/)
+    assert.match(overview, /2 conversations/)
     const rowBtn = panel.container.querySelector<HTMLButtonElement>('#model-defaults-permodel-0')!
     assert.ok(rowBtn.textContent?.includes('claude-3-7-sonnet') && rowBtn.textContent?.includes('high') && panel.container.textContent?.includes('Per-model thinking defaults'))
     await actClick(panel.container.querySelector<HTMLButtonElement>('.model-defaults-row button[aria-label="Remove this entry"]')!)
@@ -242,8 +247,10 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
     locale: 'en', models: CATALOG_MODELS,
     modelDefaults: { defaultModel: 'openai/gpt-4o-mini', defaultThinkingLevel: 'medium', defaultCompactionModel: '', modelThinkingLevels: {} },
     profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', model: 'anthropic/claude-3-7-sonnet', defaultModel: 'anthropic/claude-3-7-sonnet' }],
-    conversations: [{ id: 1, profileId: 'assistant', title: 'Sess', createdAt: 1, updatedAt: 1, modelOverride: 'openai/gpt-4o-mini', runtimeModelOverride: true } as never],
+    conversations: [],
   })
+  const restoreCounts = stubFetch(async input => String(input) === '/api/models/override-counts'
+    ? jsonOk({ sessionOverrideCount: 1, tempOverrideCount: 1 }) : jsonOk([]))
   const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ModelCenter)))
   const { container } = mounted
   try {
@@ -268,6 +275,7 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
     await actType(searchInput, 'nonexistent-setting-xyz')
     assert.ok((container.textContent ?? '').includes('No matching settings'))
   } finally {
+    restoreCounts()
     localStorage.clear()
     mounted.unmount()
   }

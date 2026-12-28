@@ -92,7 +92,6 @@ export const useOptionalSkills = (): SkillSummary[] | undefined => useHelmxSelec
 export const usePluginConfigCatalog = (): PluginConfigCatalogEntry[] => useHelmxSelector((s) => s.catalog.pluginConfigCatalog)
 export const useTemplates = (): PromptTemplate[] => useHelmxSelector((s) => s.catalog.templates)
 export const useConversations = (): ConversationSummary[] => useHelmxSelector((s) => s.live.conversations)
-export const useOptionalConversations = (): ConversationSummary[] | undefined => useHelmxSelector((s) => s.live.conversations, () => undefined)
 export const usePendingAsks = (): AskSpec[] => useHelmxSelector((s) => s.live.pendingAsks)
 export const usePlugins = (): PluginSummary[] => useHelmxSelector((s) => s.live.plugins)
 export const useOptionalPlugins = (): PluginSummary[] | undefined => useHelmxSelector((s) => s.live.plugins, () => undefined)

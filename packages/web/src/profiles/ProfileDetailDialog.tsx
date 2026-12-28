@@ -9,7 +9,8 @@ import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, Status
 import { useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
-import { useConversations, useNodes, useProfilesSlice, useSkills } from '../lib/store-context.js'
+import { useNodes, useProfilesSlice, useSkills } from '../lib/store-context.js'
+import { useModelOverrideCounts } from '../models/use-model-override-counts.js'
 import { filterSkills } from '../skills/skill-center-model.js'
 import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
 import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
@@ -37,7 +38,6 @@ export function ProfileDetailDialog({
   const nodes = useNodes()
   const skills = useSkills() ?? []
   const { profiles } = useProfilesSlice()
-  const conversations = useConversations()
   const modelDefaults = useOptionalModelDefaults()
   const displayModel = useModelDisplay()
   const hostModels = useHostModels()
@@ -71,7 +71,11 @@ export function ProfileDetailDialog({
   const nodeOptions = useMemo(() => buildProfileNodeSelectOptions({ nodes, selectedNodeId: form.nodeId, t }), [nodes, form.nodeId, t])
   const visibleSkills = useMemo(() => filterSkills(skills, { query: skillQuery, categoryTab: 'all' }), [skills, skillQuery])
   const fieldHints = useMemo(() => validateProfileFieldHints({ form, isNew, existingProfileIds, nodes, t }), [form, isNew, existingProfileIds, nodes, t])
-  const overrideSummary = useMemo(() => buildProfileOverrideSummary({ form, modelDefaults, catalog: hostModels, displayModel, conversations, t }), [form, modelDefaults, hostModels, displayModel, conversations, t])
+  const overrideProfileId = profile?.id
+  const { counts: overrideCounts, error: overridesError, retry: retryOverrides } = useModelOverrideCounts(open && !isNew && !!overrideProfileId, overrideProfileId)
+  const overrideSummary = useMemo(() => buildProfileOverrideSummary({ form, modelDefaults, catalog: hostModels, displayModel,
+    overrideCounts: isNew ? { sessionOverrideCount: 0, tempOverrideCount: 0 } : overrideCounts, t,
+  }), [form, modelDefaults, hostModels, displayModel, isNew, overrideCounts, t])
   const isSearchingSettings = settingsQuery.trim() !== ''
   const matchedSections = useMemo(() => matchProfileDialogSections(settingsQuery, t), [settingsQuery, t])
   const titleText = isNew ? t('profiles.drawer.newTitle') : form.name || form.id || profile?.name || profile?.id || t('profiles.drawer.titleFallback')
@@ -127,6 +131,7 @@ export function ProfileDetailDialog({
               <OverrideChainStrip title={t('profiles.drawer.overrideTitle')} effectiveLabel={t('profiles.drawer.overrideEffectiveLabel')}
                 effectiveValue={overrideSummary.resolvedTierTarget ? `${overrideSummary.effectiveDisplay} -> ${overrideSummary.resolvedTierTarget}` : overrideSummary.effectiveDisplay}
                 effectiveSourceBadge={<Badge tone="neutral">{overrideSummary.sourceLabel}</Badge>} layers={overrideSummary.layers} />
+              {overridesError && <StatusCallout tone="err" onRetry={retryOverrides} retryLabel={t('common.retry')}>{overridesError}</StatusCallout>}
               <Field label={t('profiles.drawer.field.defaultNode')} htmlFor="profile-form-node" hint={fieldHints.nodeWarning ?? t('profiles.drawer.nodeHint')} layout="horizontal">
                 <Select id="profile-form-node" value={form.nodeId} options={nodeOptions} popoverClassName="helmx-select-popover-wide" className="w-full mono" inline={inline} placeholder={t('profiles.drawer.unboundNode')} onChange={(e) => patch({ nodeId: e.target.value })} />
               </Field>

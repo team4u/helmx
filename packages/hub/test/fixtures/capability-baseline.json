@@ -40,6 +40,7 @@
     "models default",
     "models filter",
     "models list",
+    "models override-counts",
     "models providers",
     "models refresh",
     "models test",
@@ -676,6 +677,18 @@
       "cliPositionals": [],
       "inputFields": [
         "q"
+      ]
+    },
+    {
+      "key": "models.override_counts",
+      "http": "GET /api/models/override-counts",
+      "queryParams": [
+        "profileId"
+      ],
+      "cliCommand": "models override-counts",
+      "cliPositionals": [],
+      "inputFields": [
+        "profileId"
       ]
     },
     {
@@ -3745,6 +3758,13 @@
       "visibility": "public",
       "inputFields": [
         "q"
+      ]
+    },
+    {
+      "qualifiedId": "core:models:override_counts",
+      "visibility": "public",
+      "inputFields": [
+        "profileId"
       ]
     },
     {

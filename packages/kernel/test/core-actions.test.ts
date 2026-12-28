@@ -680,7 +680,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const idsOf = (pid: string) => coreManifests.filter((m) => m.pluginId === pid).map((m) => m.id)
     assert.deepEqual(idsOf('core:templates'), ['list', 'save', 'delete'])
     assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'read_resource', 'create', 'update', 'delete'])
-    assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'default_get', 'default', 'filter'])
+    assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'override_counts', 'default_get', 'default', 'filter'])
     assert.deepEqual(idsOf('core:plugins'), [
       'list', 'config_catalog', 'manifest', 'doc', 'config_get', 'doctor', 'config_set', 'enable', 'disable', 'reload', 'rescan',
     ])
@@ -1336,6 +1336,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await k.conversations.abortConversation(noGuard.id, absent)
     await k.conversations.deleteConversation(noGuard.id, absent)
     assert.equal(k.conversations.listConversations().some((c) => c.id === noGuard.id), false)
+  })
+
+  it('counts model overrides by profile without projecting archived or unrelated conversations', async (t) => {
+    const k = await useCoreRuntime(t)
+    const live = await k.conversations.createConversation({ title: 'live override', model: 'faux/faux-1' })
+    await k.conversations.createConversation({ title: 'old override', model: 'faux/faux-1', tags: [ARCHIVED_TAG] })
+    await expectApi(k, 'PUT', `/api/conversations/${live.id}/runtime-model`, { model: 'faux/faux-1' })
+    const list = vi.spyOn(k.conversations, 'listConversations')
+    const counts = { sessionOverrideCount: 1, tempOverrideCount: 1 }
+    assert.deepEqual(await expectApi(k, 'GET', '/api/models/override-counts'), counts)
+    assert.deepEqual(await postOk(k, 'models', 'override_counts', { profileId: live.profileId }), counts)
+    assert.deepEqual(await expectApi(k, 'GET', '/api/models/override-counts?profileId=missing'), { sessionOverrideCount: 0, tempOverrideCount: 0 })
+    assert.equal(list.mock.calls.length, 0)
   })
 
   it('single-source parity across HTTP, core:* actions, schemas, runtime_model, bulk_delete, and grep', async (t) => {

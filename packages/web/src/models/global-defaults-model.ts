@@ -1,6 +1,6 @@
-import type { ConversationSummary, HostModelsSlice, ModelDisplayResolver, Profile } from '@helmx/protocol/browser'
+import type { ConversationModelOverrideCounts, HostModelsSlice, ModelDisplayResolver, Profile } from '@helmx/protocol/browser'
 import type { OverrideChainLayer } from '../centers/CenterPrimitives.js'
-import { countConversationModelOverrides, resolveTierModelTarget } from '../centers/center-utils.js'
+import { resolveTierModelTarget } from '../centers/center-utils.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { resolveEffectiveProfileModel } from '../profiles/profile-center-model.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
@@ -10,7 +10,7 @@ export type ModelThinkingRowIssue = { kind: 'missingLevel'; model: string } | { 
 export type GlobalDefaultsSettingSectionId = 'override' | 'defaultModel' | 'compaction' | 'perModel'
 export interface GlobalDefaultsOverrideOverview {
   layers: OverrideChainLayer[]; effectiveModelLabel: string; effectiveSourceLabel: string
-  profileOverrideCount: number; profileInheritCount: number; sessionOverrideCount: number; tempOverrideCount: number
+  profileOverrideCount: number; profileInheritCount: number; sessionOverrideCount?: number; tempOverrideCount?: number
 }
 
 export const rowsFromModelThinkingLevels = (map: Record<string, string> | undefined): ModelThinkingRow[] =>
@@ -62,7 +62,7 @@ export function buildGlobalDefaultsOverrideOverview(
   input: {
     displayModel?: ModelDisplayResolver
     globalModel: string; globalThinkingLevel: string; profiles: ReadonlyArray<Profile>
-    conversations: ReadonlyArray<ConversationSummary>; previewProfileId?: string
+    overrideCounts?: ConversationModelOverrideCounts; previewProfileId?: string
     catalog?: Pick<HostModelsSlice, 'models' | 'modelTiers' | 'modelThinkingLevels'>
   },
   t: WebMessageTranslator,
@@ -70,7 +70,8 @@ export function buildGlobalDefaultsOverrideOverview(
   const globalTrimmed = input.globalModel.trim()
   const profileOverrideCount = input.profiles.filter((p) => (p.defaultModel ?? p.model ?? '').trim() !== '').length
   const profileInheritCount = input.profiles.length - profileOverrideCount
-  const { sessionOverrideCount, tempOverrideCount } = countConversationModelOverrides(input.conversations)
+  const { sessionOverrideCount, tempOverrideCount } = input.overrideCounts ?? {}
+  const countLabel = (count?: number) => count === undefined ? '—' : count > 0 ? t('models.defaults.activeCount', { count }) : t('models.override.none')
 
   const title = (ref: string) => input.displayModel?.(ref).title ?? ref
   const fmt = (modelRef: string | undefined, level: string | undefined): string => {
@@ -99,8 +100,8 @@ export function buildGlobalDefaultsOverrideOverview(
         value: previewProfile ? (previewBound ? fmt(previewEffective?.model, previewEffective?.thinkingLevel) : t('models.defaults.inheritGlobalTag')) : t('models.defaults.profileSummaryCount', { overridden: profileOverrideCount, total: input.profiles.length }),
         state: previewProfile ? (previewBound ? 'active' : 'unset') : profileOverrideCount > 0 ? 'summary' : 'unset',
       },
-      { id: 'session', label: t('models.override.layerSession'), value: sessionOverrideCount > 0 ? t('models.defaults.activeCount', { count: sessionOverrideCount }) : t('models.override.none'), state: sessionOverrideCount > 0 ? 'summary' : 'unset' },
-      { id: 'temp', label: t('models.override.layerTemp'), value: tempOverrideCount > 0 ? t('models.defaults.activeCount', { count: tempOverrideCount }) : t('models.override.none'), state: tempOverrideCount > 0 ? 'summary' : 'unset' },
+      { id: 'session', label: t('models.override.layerSession'), value: countLabel(sessionOverrideCount), state: sessionOverrideCount ? 'summary' : 'unset' },
+      { id: 'temp', label: t('models.override.layerTemp'), value: countLabel(tempOverrideCount), state: tempOverrideCount ? 'summary' : 'unset' },
     ],
   }
 }

@@ -1,6 +1,7 @@
 /** Core Operation specifications for `models`, `providers`, and `credentials` (`providers.*`/`credentials.*` keep `action: false`). */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
-import { s } from '../schema-builder.js'
+import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
+import { field } from '../wire.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_ID_INPUT_SCHEMA,
@@ -34,6 +35,14 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: REQUEST_SCHEMAS.modelsTest,
     cli: { description: 'Run a read-only connection and model availability check for a configured provider (POST /api/models/test)', positional: reqPos('provider') },
     action: { idempotent: true },
+  }),
+  defineCoreOp('models.override_counts', {
+    description: 'Count permanent and temporary model overrides in unarchived conversations, optionally filtered by profileId.',
+    inputSchema: s.object({ profileId: field.optNonWhitespace }),
+    outputSchema: s.object({ sessionOverrideCount: SCHEMA_PRIMITIVES.safeNonNegativeInt, tempOverrideCount: SCHEMA_PRIMITIVES.safeNonNegativeInt }),
+    http: { strictQuery: true },
+    cli: { flagAliases: { profileId: 'profile' } },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('models.default_get', {
     description: 'Get global default model, thinking level, compaction defaults, and per-model thinking defaults',

@@ -212,7 +212,7 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
     '--parent-conversation-id <id>', '--instructions <text>', '--restrict-to-cwd',
     'run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })',
     'pluginId: "core:"', 'pluginId: "builtin:"', 'helmx actions list --json', 'run_action({ actionId, describe: true })',
-    'core:models.list', 'core:models.providers', 'core:models.refresh', 'core:models.test', 'core:models.default_get', 'core:models.default', 'core:models.filter',
+    'core:models.list', 'core:models.providers', 'core:models.refresh', 'core:models.test', 'core:models.override_counts', 'core:models.default_get', 'core:models.default', 'core:models.filter',
     'core:plugins.list', 'core:plugins.config_catalog', 'core:plugins.manifest', 'core:plugins.doc', 'core:plugins.config_get', 'core:plugins.doctor',
     'core:plugins.config_set', 'core:plugins.enable', 'core:plugins.disable', 'core:plugins.reload', 'core:plugins.rescan',
     'core:asks.list', 'core:asks.cancel',

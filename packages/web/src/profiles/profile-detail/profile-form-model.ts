@@ -1,8 +1,8 @@
-import { isAbsoluteTargetPath, type ConversationSummary, type HostModelsSlice, type ModelDisplayResolver, type NodeInfo, type ProfileResource } from '@helmx/protocol/browser'
+import { isAbsoluteTargetPath, type ConversationModelOverrideCounts, type HostModelsSlice, type ModelDisplayResolver, type NodeInfo, type ProfileResource } from '@helmx/protocol/browser'
 import type { SelectOption } from '@helmx/ui'
 import { shallow } from 'zustand/vanilla/shallow'
 import type { OverrideChainLayer } from '../../centers/CenterPrimitives.js'
-import { countConversationModelOverrides, resolveTierModelTarget } from '../../centers/center-utils.js'
+import { resolveTierModelTarget } from '../../centers/center-utils.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { buildNodeSelectOptions } from '../../modals/nodes-modal-model.js'
@@ -147,17 +147,17 @@ export function matchProfileDialogSections(query: string, t: WebMessageTranslato
 export function buildProfileOverrideSummary(input: {
   form: ProfileFormState; modelDefaults?: ModelCatalogDefaults; displayModel?: ModelDisplayResolver
   catalog?: Pick<HostModelsSlice, 'models' | 'modelTiers' | 'modelThinkingLevels'>
-  conversations: ReadonlyArray<ConversationSummary>; t: WebMessageTranslator
+  overrideCounts?: ConversationModelOverrideCounts; t: WebMessageTranslator
 }): ProfileOverrideSummary {
-  const { form, modelDefaults, catalog, conversations, t } = input
+  const { form, modelDefaults, catalog, t } = input
   const defaultInfo = modelDefaults?.defaultModel !== undefined || modelDefaults?.defaultThinkingLevel !== undefined
     ? { defaultModel: modelDefaults.defaultModel ?? '', defaultThinkingLevel: modelDefaults.defaultThinkingLevel ?? '' } : null
   const effective = resolveEffectiveProfileModel(
     { id: form.id || 'draft', model: form.model || undefined, defaultModel: form.model || undefined, thinkingLevel: form.thinkingLevel || undefined },
     defaultInfo, catalog,
   )
-  const profileId = form.id.trim()
-  const { sessionOverrideCount, tempOverrideCount } = profileId ? countConversationModelOverrides(conversations, profileId) : { sessionOverrideCount: 0, tempOverrideCount: 0 }
+  const { sessionOverrideCount, tempOverrideCount } = input.overrideCounts ?? {}
+  const countLabel = (count?: number) => count === undefined ? '—' : count > 0 ? t('profiles.override.activeCount', { count }) : t('profiles.override.none')
   const globalModel = modelDefaults?.defaultModel?.trim() ?? ''
   const profileBound = form.model.trim()
   const title = (ref: string) => input.displayModel?.(ref).title ?? ref
@@ -169,8 +169,8 @@ export function buildProfileOverrideSummary(input: {
     layers: [
       { id: 'global', label: t('profiles.override.layerGlobal'), value: title(globalModel) || t('profiles.drawer.overrideUnset'), state: !globalModel ? 'unset' : profileBound ? 'overridden' : 'active' },
       { id: 'profile', label: t('profiles.override.layerProfile'), value: title(profileBound) || t('profiles.override.followGlobal'), state: profileBound ? 'active' : 'unset' },
-      { id: 'session', label: t('profiles.override.layerSession'), value: sessionOverrideCount > 0 ? t('profiles.override.activeCount', { count: sessionOverrideCount }) : t('profiles.override.none'), state: sessionOverrideCount > 0 ? 'summary' : 'unset' },
-      { id: 'temp', label: t('profiles.override.layerTemp'), value: tempOverrideCount > 0 ? t('profiles.override.activeCount', { count: tempOverrideCount }) : t('profiles.override.none'), state: tempOverrideCount > 0 ? 'summary' : 'unset' },
+      { id: 'session', label: t('profiles.override.layerSession'), value: countLabel(sessionOverrideCount), state: sessionOverrideCount ? 'summary' : 'unset' },
+      { id: 'temp', label: t('profiles.override.layerTemp'), value: countLabel(tempOverrideCount), state: tempOverrideCount ? 'summary' : 'unset' },
     ],
   }
 }

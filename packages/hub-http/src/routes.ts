@@ -91,7 +91,7 @@ export type ConversationArtifactUploadTarget = Pick<AssetRoutesTarget, 'conversa
 export type ProfileRoutesTarget = ProfileCommandsDeps & { readonly plugins: Pick<PluginHost, 'consumeCapability'> }
 export type PreferenceRoutesTarget = PreferenceCommandsDeps
 export type TemplateRoutesTarget = TemplateCommandsDeps
-export interface ModelRoutesTarget {
+export interface ModelRoutesTarget extends ModelCommandsDeps {
   readonly models: ModelCommandsDeps['models'] & Pick<ModelRegistry, 'reloadModels'>
   readonly providers: Pick<ProviderCatalogPort, 'list' | 'save'>
   readonly credentials: Pick<ProviderKeyStore, 'list' | 'set' | 'delete'>

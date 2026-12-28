@@ -161,6 +161,7 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
 }
 
 export type ModelCommandsDeps = {
+  readonly conversations: Pick<ConversationService, 'countModelOverrides'>
   readonly models: Pick<
     ModelRegistry,
     'listModels' | 'listModelProviders' | 'refreshModels' | 'testProviderConnection' | 'setDisabledModels' | 'setDefaultModel' | 'setModelThinkingDefault'
@@ -182,6 +183,7 @@ export function createModelCommands(
       const result = await deps.models.testProviderConnection(provider)
       return redact ? redactJsonValue(result, redact) : result
     },
+    'models.override_counts': ({ profileId }) => deps.conversations.countModelOverrides(profileId),
     'models.default_get': () => getModelDefaults(deps.models),
     'models.default': async (input) => ({ ok: true, ...(await updateModelDefaults(deps.models, input)) }),
     'models.filter': async (input) => ({

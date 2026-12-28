@@ -6,12 +6,13 @@ import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, Sectio
 import { notify, useDialogTasks, useOptionalProfiles } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi } from '../lib/api.js'
-import { useOptionalConversations, useOptionalStoreActions } from '../lib/store-context.js'
+import { useOptionalStoreActions } from '../lib/store-context.js'
 import {
   buildGlobalDefaultsOverrideOverview, findInvalidModelThinkingRowIndices, matchGlobalDefaultsSections,
   modelThinkingLevelsFromRows, reviewModelThinkingRows, rowsFromModelThinkingLevels, type ModelThinkingRow,
 } from './global-defaults-model.js'
 import { resolveModelErrorRemediation } from './model-center-model.js'
+import { useModelOverrideCounts } from './use-model-override-counts.js'
 
 export interface DefaultModelInfo {
   defaultModel: string; defaultThinkingLevel: string; modelThinkingLevels?: Record<string, string>
@@ -45,7 +46,6 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
   const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const profiles = useOptionalProfiles() ?? []
-  const conversations = useOptionalConversations() ?? []
   const { t } = useWebLocale()
   const { pending, execute } = useDialogTasks<'save'>('defaults')
   const syncGenRef = useRef(0)
@@ -73,6 +73,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
 
   const isSearching = searchQuery.trim() !== ''
   const sec = useMemo(() => matchGlobalDefaultsSections(searchQuery, t), [searchQuery, t])
+  const { counts: overrideCounts, error: overridesError, retry: retryOverrides } = useModelOverrideCounts(sec.override)
   const invalidRowIndices = useMemo(() => findInvalidModelThinkingRowIndices(draft.rows), [draft.rows])
   const hasAdvancedConfigured = Boolean(defaultModelInfo?.defaultCompactionModel) || Object.keys(defaultModelInfo?.modelThinkingLevels ?? {}).length > 0 || draft.compactionModel !== '' || draft.rows.length > 0
   const ruleCount = draft.rows.filter((r) => r.model !== '').length
@@ -88,8 +89,8 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
 
   const overrideOverview = useMemo(() => buildGlobalDefaultsOverrideOverview({
     globalModel: draft.model, globalThinkingLevel: resolvedGlobalLevel,
-    profiles, conversations, previewProfileId, catalog: hostModels, displayModel,
-  }, t), [draft.model, resolvedGlobalLevel, profiles, conversations, previewProfileId, hostModels, displayModel, t])
+    profiles, overrideCounts, previewProfileId, catalog: hostModels, displayModel,
+  }, t), [draft.model, resolvedGlobalLevel, profiles, overrideCounts, previewProfileId, hostModels, displayModel, t])
 
   const handleSave = () => execute('save', async (isCurrent) => {
     const reqSyncGen = syncGenRef.current
@@ -124,6 +125,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
             {sec.override && (
               <div className={isSearching ? 'center-setting-match' : undefined} data-search-anchor="models:defaults.override">
                 <OverrideChainStrip title={t('models.defaults.overrideTitle')} effectiveLabel={t('models.defaults.effectiveLabel')} effectiveValue={overrideOverview.effectiveModelLabel} effectiveSourceBadge={<Badge tone="neutral">{overrideOverview.effectiveSourceLabel}</Badge>} layers={overrideOverview.layers} />
+                {overridesError && <StatusCallout tone="err" onRetry={retryOverrides} retryLabel={t('common.retry')}>{overridesError}</StatusCallout>}
                 {profiles.length > 0 && (
                   <div className="model-defaults-preview-row">
                     <Field label={t('models.defaults.previewProfileLabel')} htmlFor="model-defaults-preview-profile" layout="horizontal">

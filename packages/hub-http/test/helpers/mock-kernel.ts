@@ -206,6 +206,7 @@ export function createMockRoutesKernel() {
       getPublicSessionDoc: () => { throw new HelmxError('not_found', 'doc not found', 404) },
     },
     conversations: {
+      countModelOverrides: () => ({ sessionOverrideCount: 0, tempOverrideCount: 0 }),
       listConversations: () => [],
       alignProfileConversations: async () => {},
       getConversation: (id: number) => makeSummary(id),
