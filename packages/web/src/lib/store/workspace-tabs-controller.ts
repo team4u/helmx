@@ -638,7 +638,7 @@ export class StoreWorkspaceTabsController {
 
     const uiPrefsChanged = prev.prefs.uiPreferences !== current.prefs.uiPreferences
     const activityChanged = conversationsChanged || pluginsChanged || prev.profilesSlice.profiles !== current.profilesSlice.profiles ||
-      prev.conversationBackground !== current.conversationBackground || hasRelevantPluginDocChange(prev, current)
+      prev.conversationBackground !== current.conversationBackground || prev.trackedGroupMemberships !== current.trackedGroupMemberships || hasRelevantPluginDocChange(prev, current)
     const domainChanged =
       prev.nav.primaryTarget !== current.nav.primaryTarget || prev.homeLandingPending !== current.homeLandingPending ||
       activityChanged || uiPrefsChanged ||

@@ -370,8 +370,8 @@ export class UiSpecValidation {
     const { spec } = this;
     if (spec.visibleFor !== undefined) {
       const selector = spec.visibleFor;
-      if (!isPlainObject(selector)) this.reject('visibleFor requires a public doc and a byConversationField');
-      for (const key of ['doc', 'byConversationField']) {
+      if (!isPlainObject(selector)) this.reject('visibleFor requires a public document selector');
+      for (const key of 'sessionDoc' in selector ? ['sessionDoc', 'membershipField'] : ['doc', 'byConversationField']) {
         const field = selector[key];
         if (typeof field !== 'string' || !field.trim()) this.reject(`visibleFor.${key} must be a non-empty string`);
         if (FORBIDDEN_JSON_KEY_SET.has(field)) this.reject(`visibleFor.${key} must be a safe key`, { id: this.id, key });

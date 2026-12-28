@@ -58,7 +58,7 @@ export function createProjectsPlugin(): PluginDefinition {
       })
       ctx.ui.workbenchPanel({
         id: PROJECTS_PANEL_ID, label: { en: 'Project', 'zh-CN': '项目' }, icon: 'folder', order: 12,
-        visibleFor: { doc: PROJECT_DIRECTORY_DOC, byConversationField: 'byConversation' },
+        visibleFor: { sessionDoc: PROJECT_MEMBERSHIP_DOC, membershipField: 'projectId' },
         client: { module: 'index.tsx', export: 'ProjectsPanel' },
       })
       ctx.ui.slot({ id: 'project-reference-preview', target: REFERENCE_PREVIEW_SLOT, client: { module: 'index.tsx', export: 'ProjectReferencePreview' } })

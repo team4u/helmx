@@ -2,7 +2,7 @@ import { DEFAULT_PROFILE_ID, isPersonalAssistantConversation, isPluginSummaryAct
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { coreRpc } from '../lib/api.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
-import { readGroupDirectory } from '../lib/conversation-directory.js'
+import { readGroupCatalog, readGroupDirectory } from '../lib/conversation-directory.js'
 import { agentStandbyTarget } from '../lib/target-path-model.js'
 
 function memberships(state: HelmxZustandState) {
@@ -11,7 +11,12 @@ function memberships(state: HelmxZustandState) {
     if (!spec.conversationGroups) continue
     const plugin = state.pluginById.get(pluginId)
     if (!plugin || !isPluginSummaryActive(plugin)) continue
-    const directory = readGroupDirectory(state.live.pluginDocs[`${pluginId}/${spec.conversationGroups.doc}`])
+    const doc = state.live.pluginDocs[`${pluginId}/${spec.conversationGroups.doc}`]
+    if (spec.conversationGroups.membershipField) {
+      if (!readGroupCatalog(doc)) return
+      continue
+    }
+    const directory = readGroupDirectory(doc)
     if (!directory) return
     groups.push(directory.byConversation)
   }

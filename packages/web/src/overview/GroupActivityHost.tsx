@@ -6,21 +6,26 @@ import { useGroupedUi, useHelmxSelector, usePlugins, useProfilesSlice } from '..
 import { collectAttentionTrees, projectAttentionTree } from '../shell/attention-model.js'
 import { useActivityConversations, useActivityDocs } from '../shell/use-attention-indicator.js'
 import { compareAttention, treeAttention, type AttentionItem } from './tree-attention.js'
-import { useConversationGrouping } from './use-conversation-grouping.js'
+import { conversationRootFilter, resolveConversationScope } from './conversation-groups.js'
+import { useConversationGrouping, useDirectoryMembers } from './use-conversation-grouping.js'
 import { trackingSources, useConversationTracking } from './use-conversation-tracking.js'
 
 export function GroupActivityHost({ pluginId, directoryDoc, groupId, attentionLimit = 0, children }: GroupActivityProps & { pluginId: string }) {
-  const { scope, directories, includeRoot } = useConversationGrouping('status', `groups:${pluginId}/${directoryDoc}/${groupId}`)
+  const key = `groups:${pluginId}/${directoryDoc}/${groupId}`
+  const { scope: catalogScope, all } = useConversationGrouping('status', key)
   const plugins = usePlugins()
   const { pluginSlots } = useGroupedUi()
   const { profiles } = useProfilesSlice()
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const sources = useMemo(() => [...trackingSources(pluginSlots, plugins).values()], [pluginSlots, plugins])
-  const docs = useActivityDocs(sources, !!scope?.group)
+  const docs = useActivityDocs(sources, !!catalogScope?.group)
   const retainedIds = useMemo(() => new Set(conversationTrackingCandidates(Object.values(docs))), [docs])
-  const { conversations, background } = useActivityConversations(retainedIds, !!scope?.group)
-  const { attention, failures } = useConversationTracking(directories, scope, conversationIndex(conversations))
+  const { conversations, background } = useActivityConversations(retainedIds, !!catalogScope?.group)
   const trees = useMemo(() => collectAttentionTrees({ conversations, plugins, profiles, background }), [conversations, plugins, profiles, background])
+  const { directories } = useDirectoryMembers(all, trees.map(tree => tree.root.id))
+  const scope = useMemo(() => resolveConversationScope(directories, key), [directories, key])
+  const includeRoot = useMemo(() => conversationRootFilter(scope), [scope])
+  const { attention, failures } = useConversationTracking(directories, scope, conversationIndex(conversations))
   const counts = useMemo(() => {
     if (!scope?.group || !includeRoot) return
     const preview: { item: AttentionItem; row: GroupAttentionItem }[] = []

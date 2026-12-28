@@ -132,7 +132,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     type: 'notification', level: 'error', title, body: errorText(err), target: { kind: 'conversation', conversationId },
   }), [conversationId, pushNotice])
   const warnBlocked = useCallback(
-    (key: TemplateApplyReasonKey | 'composer.send.busyOrEmpty') => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
+    (key: TemplateApplyReasonKey | 'composer.send.busyOrEmpty' | 'composer.command.checkGroup') => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
     [conversationId, pushNotice, t],
   )
 
@@ -232,7 +232,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const submitCommandDraft = async (cmd: QualifiedCommand, args: string, source: 'menu' | 'slash', strict: boolean) => {
     const before = read().draft
     const revision = textRevision(before)
-    const current = readComposerGroups(externalStore, conversationId).groups
+    const membership = readComposerGroups(externalStore, conversationId)
+    const current = membership.groups
     const original = before.groups ?? current
     const { model, thinkingLevel, modelScope, attachments, references } = composerInput(before, before.attachments, before.modelOverride)
     const title = t('composer.command.failed', { command: `/${cmd.spec.slash}` })
@@ -240,7 +241,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     try {
       if (read().uploadTasks.length) throw new Error(t('composer.command.checkUploads'))
       if (read().envBlocker.blocked) throw new Error(t('composer.env.saveOrCancelFirst'))
-      if (original.length > 1 || !sameComposerGroups(original, current)) throw new Error(t('composer.command.checkGroup'))
+      if (!membership.ready || original.length > 1 || !sameComposerGroups(original, current)) throw new Error(t('composer.command.checkGroup'))
       if ((input.independent || before.independent) && !validAssistant()) throw new Error(t('shell.assistant.unavailable'))
       const invoked = commandRegistry?.invoke(cmd.pluginId, cmd.spec.id, {
         args, source, draft: {
@@ -409,6 +410,11 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (command) return executeCommand(command, 'clear', strict)
 
     let current = readComposerGroups(externalStore, conversationId)
+    if (!current.ready) {
+      const title = t('composer.command.checkGroup')
+      pushNotice({ type: 'notification', level: 'error', title, target })
+      return reject(title)
+    }
     if (before.groups && !sameComposerGroups(before.groups, current.groups)) {
       const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.ungrouped')
       const question = t('composer.send.groupChanged', { from: label(before.groups), to: label(current.groups) })
@@ -418,7 +424,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       finally { update({ sending: false }) }
       if (!confirmed || !editor.idle() || read().draft !== before) return reject(t('composer.send.groupCancelled'))
       const latest = readComposerGroups(externalStore, conversationId)
-      if (!sameComposerGroups(current.groups, latest.groups)) return reject(t('composer.send.groupCancelled'))
+      if (!latest.ready || !sameComposerGroups(current.groups, latest.groups)) return reject(t('composer.send.groupCancelled'))
       current = latest
       context = checkSend(before, false, strict)
       if (!context) return

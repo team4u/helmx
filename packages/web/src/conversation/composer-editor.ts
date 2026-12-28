@@ -7,7 +7,7 @@ import type { QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { clearComposerDirty, setComposerDirty, type ComposerDirtySnapshot } from './composer-dirty.js'
-import { readComposerGroups, sameComposerGroups } from './composer-groups.js'
+import { readComposerGroups, sameComposerGroups, useComposerMembership } from './composer-groups.js'
 import {
   attachmentsOfEditTarget, ENV_BLOCKER_CLEAR, patchComposerContent, referencesOfEditTarget,
   sameNextTurnOverride, textRevision, type ComposerContent, type NextTurnModelOverride, type PendingAttachment, type SessionEnvBlocker,
@@ -156,7 +156,8 @@ function createEditor(
         draft.groups = undefined
         draft.independent = undefined
       } else {
-        draft.groups ??= readComposerGroups(host, id).groups
+        const membership = readComposerGroups(host, id)
+        if (membership.ready) draft.groups ??= membership.groups
         if (independent()) draft.independent = true
       }
       // A pending prefill hides the saved-draft banner. Typing should not silently dismiss it.
@@ -195,6 +196,13 @@ export function useComposerEditor(conversationId: number, input: {
   const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account, independent, commands),
     [conversationId, externalStore, dirtySink, account, independent, commands])
   const state = useStore(editor.store)
+  const membershipRevision = useComposerMembership(conversationId)
+  useEffect(() => {
+    const { draft } = editor.read()
+    if (!editor.active() || !hasDraft(draft) || draft.groups !== undefined) return
+    const membership = readComposerGroups(externalStore, conversationId)
+    if (membership.ready) editor.patch({ groups: membership.groups })
+  }, [editor, externalStore, conversationId, membershipRevision])
   useLayoutEffect(() => {
     editor.mounted = true
     return () => { editor.mounted = false }

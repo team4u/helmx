@@ -327,6 +327,7 @@ export class HelmxExternalStore {
     const next = { ...previous, ...patch }
     if ((previous.auth !== next.auth || previous.live.plugins !== next.live.plugins) &&
       allowsLocalComposerInput(previous) !== allowsLocalComposerInput(next)) this.composerPersistenceEpoch += 1
+    if (previous.auth.kernelBootId !== next.auth.kernelBootId || !next.auth.sseConnected) next.trackedGroupMemberships = undefined
     this.pendingBatchState = next
   }
   /** @internal */ commit = this.commitInternal

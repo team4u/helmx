@@ -8,7 +8,7 @@ import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { composerGroupLabels, readComposerGroups, sameComposerGroups } from './composer-groups.js'
+import { composerGroupLabels, readComposerGroups, sameComposerGroups, useComposerMembership } from './composer-groups.js'
 
 type Action = Pick<SelectionAskAction, 'id' | 'label' | 'icon' | 'onSelect'>
 type Source = { retained?: ConversationSelectionSlotProps['retained']; conversationId: number; text: string; isSplit: boolean; entryId?: number; quotes: readonly ContextReference[] }
@@ -52,17 +52,24 @@ function SelectionInstance({ source, bar, draftGroups, registerMenuItems, action
   const { conversationId, entryId } = source
   const text = source.text || source.quotes[0]?.quote?.text
   const fromSelection = !!bar
-  const original = useMemo(() => draftGroups ?? (fromSelection && text ? readComposerGroups(store, conversationId).groups : []),
-    [draftGroups, store, conversationId, text, entryId, fromSelection])
+  useComposerMembership(conversationId)
+  useHelmxSelector(state => state.live.pluginDocs)
+  const current = readComposerGroups(store, conversationId)
+  const selectionKey = fromSelection && text ? JSON.stringify([conversationId, entryId, text]) : ''
+  const [frozen, freeze] = useState<{ key: string; groups: readonly DraftScope[] }>()
+  if (selectionKey && current.ready && frozen?.key !== selectionKey) freeze({ key: selectionKey, groups: current.groups })
+  const original = draftGroups ?? (selectionKey && frozen?.key === selectionKey ? frozen.groups : current.groups)
   const select = useStableCallback((action: Action) => {
-    onSelect?.(action.id, !bar && !draftGroups ? readComposerGroups(store, conversationId).groups : original)
+    const live = readComposerGroups(store, conversationId)
+    if (!live.ready) return
+    onSelect?.(action.id, !bar && !draftGroups ? live.groups : original)
     bar?.clear(true)
     action.onSelect()
   })
   useLayoutEffect(() => {
     if (!registerMenuItems || !actions.length) return
-    return registerMenuItems(actions.map(action => ({ ...action, onSelect: () => select(action) })))
-  }, [actions, registerMenuItems, select])
+    return registerMenuItems(actions.map(action => ({ ...action, onSelect: () => select(action), disabled: !current.ready })))
+  }, [actions, registerMenuItems, select, current.ready])
   const dismiss = useStableCallback((navigate = false) => {
     onDismiss?.()
     if (navigate) bar?.onNavigate?.()
@@ -70,24 +77,23 @@ function SelectionInstance({ source, bar, draftGroups, registerMenuItems, action
   useEffect(() => {
     if (actionId && !actions.some(action => action.id === actionId)) dismiss()
   }, [actionId, actions, dismiss])
-  const sourceIssue = useHelmxSelector(() => {
-    if (!onDismiss) return
-    const current = readComposerGroups(store, conversationId).groups
-    if (!sameComposerGroups(original, current)) {
+  let sourceIssue: string | undefined
+  if (onDismiss) {
+    if (!current.ready) sourceIssue = t('shell.scope.loading')
+    else if (!sameComposerGroups(original, current.groups)) {
       const label = (groups: readonly DraftScope[]) => composerGroupLabels(store, groups) || t('composer.send.ungrouped')
-      const from = label(original), to = label(current)
-      return locale === 'zh-CN' ? `会话归属已从「${from}」变为「${to}」。请返回原会话核对后再操作。`
+      const from = label(original), to = label(current.groups)
+      sourceIssue = locale === 'zh-CN' ? `会话归属已从「${from}」变为「${to}」。请返回原会话核对后再操作。`
         : `This conversation moved from “${from}” to “${to}”. Review the source conversation before continuing.`
-    }
-    if (current.length > 1) return locale === 'zh-CN' ? '无法确定唯一的会话归属。' : 'This conversation belongs to multiple groups.'
-  }, () => undefined)
+    } else if (current.groups.length > 1) sourceIssue = locale === 'zh-CN' ? '无法确定唯一的会话归属。' : 'This conversation belongs to multiple groups.'
+  }
   const expectedScope = original[0] ?? null
   return <>
     <PluginSlot ownerPluginId="builtin:conversation" name={CONVERSATION_SELECTION_SLOT} className="conversation-header-slot" inline
       conversationId={conversationId} slotProps={{ ...source, surface: bar ? 'selection' : 'draft', expectedScope, sourceIssue, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />
     {onSelect && bar && <SelectionAskBar open={!!text} selectionText={text ?? ''} anchorRect={bar.anchorRect}
       issue={source.quotes[0] && selectionSizeIssue(source.quotes[0], locale)} placement={bar.placement} locale={locale} onAskSelection={bar.onAskSelection} onDismiss={() => bar.clear(true)}
-      showActionLabels actions={actions.map(action => ({ ...action, onSelect: () => select(action) }))} />}
+      showActionLabels actions={current.ready ? actions.map(action => ({ ...action, onSelect: () => select(action) })) : []} />}
   </>
 }
 

@@ -1,10 +1,11 @@
+import { useGroupMembershipBatch, type GroupMembershipRead } from '@helmx/plugin-client'
 import type { ConversationSummary, ConversationTreeRow } from '@helmx/protocol/browser'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useAuthenticated, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
+import { useAuthConnection, useAuthenticated, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
-import { conversationRootFilter, isConversationGroupKey, readConversationDirectory, resolveConversationScope } from './conversation-groups.js'
+import { conversationRootFilter, isConversationGroupKey, readConversationDirectory, resolveConversationScope, withDirectoryMembers, type ConversationDirectory } from './conversation-groups.js'
 
 export type ScopeIssue = { status: 'loading' | 'invalid' } | { status: 'error'; retry: () => void }
 
@@ -48,7 +49,9 @@ export function useConversationScopeCheck(scopeKey?: string) {
       const directories = sources.flatMap(({ item, key }) => readConversationDirectory(item, store.getPluginDoc(key), store.getLocale()) ?? [])
       const scope = resolveConversationScope(directories, scopeKey)
       if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
-      const matches = conversationRootFilter(scope, directories)
+      // The server rechecks point-backed membership under its write reservation.
+      const point = scope ? !!scope.directory.membership : directories.some(directory => directory.membership)
+      const matches = point ? () => true : conversationRootFilter(scope, directories)
       const { summaryById } = store.getState()
       if (!matches || ids.some(id => {
         if (store.isConversationKnownDeleted(id)) return true
@@ -108,4 +111,15 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   const includeRoot = useMemo(() => unresolved || (independent && missing)
     ? () => false : conversationRootFilter(scope, independent ? all : undefined), [unresolved, independent, missing, all, scope])
   return { directories, groupingDirectory, groupingDirectoryRegistered, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
+}
+
+export function useDirectoryMembers(directories: readonly ConversationDirectory[], ids: readonly number[]) {
+  const { authenticated, sseConnected, kernelBootId } = useAuthConnection()
+  const { readGroupMemberships } = useStoreActions()
+  const read = useMemo<GroupMembershipRead>(() => (input, signal) => readGroupMemberships(input, signal), [kernelBootId, directories, readGroupMemberships])
+  const lookup = useGroupMembershipBatch(directories.flatMap(d => d.membership
+    ? [{ pluginId: d.pluginId, name: d.membership.name, revision: d.membership.revision }] : []), ids, read, authenticated && sseConnected)
+  const resolved = useMemo(() => lookup.values ? directories.map(d => withDirectoryMembers(d, lookup.values?.get(d.key.slice(7)))) : directories,
+    [directories, lookup.values])
+  return { directories: resolved, pending: lookup.pending, error: lookup.error, retry: lookup.retry }
 }

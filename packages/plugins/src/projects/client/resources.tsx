@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationSummary, ConversationTreeCardConversation } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryPickerModal, formatErrorMessage,
-  useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
+  useConversationSummaries, useDirectoryMembership, useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
@@ -55,24 +55,29 @@ function ResourceEditor({ project, item, close, saved }: {
     })} />
 }
 
-function canReadReference(c: ConversationSummary) {
+function canReadReference(c: Pick<ConversationSummary, 'parentConversationId' | 'tags' | 'ownedBy'>) {
   return c.parentConversationId === undefined && !isConversationArchived(c) && !isConsultation(c)
 }
 
 function ResourceConversationPicker({ members, source, select }: {
-  members: ReturnType<typeof useProjectMemberSummaries>; source?: ConversationSummary; select: (id: number) => void
+  members: ReturnType<typeof useProjectMemberSummaries>; source?: { id: number; title: string }; select: (id: number) => void
 }) {
   const t = useText()
-  const { rows, loading, error, reload } = members
+  const { rows, pending: loading, error, retry, previous, next } = members
   const choices = rows.filter(canReadReference)
+  const options = source && !choices.some(c => c.id === source.id) ? [source, ...choices] : choices
   return <>
-    {error ? <PluginQueryState query={{ error, retry: reload }} /> : loading && <LoadingState />}
-    {choices.length > 0 && <Field label={t('Read using a project conversation', '选择项目会话解析引用')}>
+    {error ? <PluginQueryState query={{ error, retry }} /> : loading && <LoadingState />}
+    {options.length > 0 && <Field label={t('Read using a project conversation', '选择项目会话解析引用')}>
       <Select searchable value={source ? String(source.id) : ''} placeholder={t('Choose a conversation', '选择会话')}
-        options={choices.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))}
+        options={options.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))}
         onChange={event => select(Number(event.target.value))} />
     </Field>}
-    {!choices.length && !loading && !error && <Callout tone="warn">{t('Link an active conversation to read this reference.', '请先关联一个未归档的项目会话，再读取此引用。')}</Callout>}
+    {(previous || next) && <Stack direction="horizontal" gap="sm">
+      <Button size="sm" disabled={!previous} onClick={previous}>{t('Previous page', '上一页')}</Button>
+      <Button size="sm" disabled={!next} onClick={next}>{t('Next page', '下一页')}</Button>
+    </Stack>}
+    {!options.length && !loading && !error && !next && <Callout tone="warn">{t('Link an active conversation to read this reference.', '请先关联一个未归档的项目会话，再读取此引用。')}</Callout>}
   </>
 }
 
@@ -86,9 +91,14 @@ function ResourceReader({ projectId, resource, directory, close }: {
   const [selected, setSelected] = useState<number>()
   const reference = resource.kind === 'reference'
   const members = useProjectMemberSummaries(projectId, reference ? directory : undefined)
-  const sourceState = selected === undefined ? undefined : members.byId.get(selected)
+  const { pluginId } = usePluginContext()
+  const selection = selected === undefined ? [] : [selected]
+  const membership = useDirectoryMembership(pluginId, 'directory', directory, selection)
+  const summaries = useConversationSummaries(selection)
+  const sourceState = selected === undefined ? undefined : summaries.byId.get(selected)
   const candidate = sourceState?.summary
-  const source = candidate && canReadReference(candidate) ? candidate : undefined
+  const owner = selected === undefined ? undefined : membership.get(selected)
+  const source = candidate && owner === projectId && canReadReference(candidate) ? candidate : undefined
   const conversationId = source?.id
   const query = usePluginQuery<ReadResourceResult>('read_resource', {
     projectId, resourceId: resource.id, offset, limit, ...(conversationId && { conversationId }),
@@ -103,7 +113,8 @@ function ResourceReader({ projectId, resource, directory, close }: {
       <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data?.nextOffset} icon="chevron-right" onClick={() => { if (data?.nextOffset) setPages([...pages, data.nextOffset]) }} />
     </>}>
     {reference && <ResourceConversationPicker members={members} source={source} select={id => { setSelected(id); setPages([1]) }} />}
-    {reference && selected !== undefined && (sourceState?.missing || (candidate && !source) || (directory && directory.byConversation[selected] !== projectId)) &&
+    {reference && selected !== undefined && membership.error && <PluginQueryState query={membership} />}
+    {reference && selected !== undefined && (sourceState?.missing || (owner !== undefined && owner !== projectId) || (candidate && !canReadReference(candidate))) &&
       <Callout tone="warn">{t('Conversation unavailable', '会话不可用')}</Callout>}
     {(!reference || conversationId !== undefined) && <PluginQueryState query={query} />}
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>
@@ -181,13 +192,13 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   const openLink = useProjectLink()
   const absolutePath = /^(\/|[a-z]:[\\/]|\\\\)/i
   const [fileToOpen, setFileToOpen] = useState<FileResource>()
-  const members = useProjectMemberSummaries(project.id, fileToOpen ? directory : undefined)
+  const members = useProjectMemberSummaries(project.id, fileToOpen ? directory : undefined, fileToOpen?.nodeId)
   useEffect(() => {
-    if (!fileToOpen || members.loading || members.error) return
+    if (!fileToOpen || members.pending || members.error) return
     setFileToOpen(undefined)
     const file = project.resources.find(r => r.id === fileToOpen.id)
     if (file?.kind !== 'file' || file.path !== fileToOpen.path || file.nodeId !== fileToOpen.nodeId) return
-    let member: ConversationSummary | undefined
+    let member: ConversationTreeCardConversation | undefined
     for (const c of members.rows) {
       if (isConsultation(c) || (c.nodeId ?? 'local') !== file.nodeId) continue
       if (!member || (Number(!!c.pinned) - Number(!!member.pinned) || c.updatedAt - member.updatedAt || c.id - member.id) > 0) member = c
@@ -211,7 +222,7 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
     allReferences: t('Reference materials', '参考资料') }
   const groups = quick ? ['workspace', 'allReferences'] as const : ['workspace', 'file', 'reference'] as const
   return <>
-    {members.error ? <PluginQueryState query={{ error: members.error, retry: members.reload }} /> : members.loading && <LoadingState />}
+    {members.error ? <PluginQueryState query={{ error: members.error, retry: members.retry }} /> : members.pending && <LoadingState />}
     {!project.resources.length && <EmptyState compact icon="folder" title={t('No resources yet', '还没有资料')} hint={t('Keep working directories, files and notes here.', '在这里集中管理工作目录、文件和笔记。')} />}
     {groups.map(kind => {
       const resources = project.resources.filter(r => kind === 'allReferences' ? r.kind !== 'workspace' : editorKind(r) === kind)

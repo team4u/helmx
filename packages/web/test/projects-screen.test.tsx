@@ -11,12 +11,12 @@ import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
-import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
+import { archiveQueryResponse, dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { GroupActivityHost } from '../src/overview/GroupActivityHost.js'
 import { ProfileResourcesCard } from '../src/profiles/profile-detail/ProfileResourcesCard.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { makeTestStore } from './helpers/store.js'
+import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import { deferred, makeAsk, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 
@@ -122,13 +122,14 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   })
   let directory: ProjectDirectory = {
     revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }],
-    byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' },
+    membership: 'session',
   }
+  let members: Record<string, string> = { 1: 'alpha', 2: 'alpha', 7: 'other' }
+  const membershipListeners = new Set<() => void>()
   const errors: Partial<Record<string, Error>> = {}
   const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[] }
   const seed = [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })]
   const candidates = new Map(seed.map(c => [c.id, c]))
-  let readDirectory = () => directory
   let summaries: ProjectSummary[] = [{ projectId: 'alpha', count: 2, running: 0, recent: conversation, waiting: review }]
   let revision = 0
   let libraryVaults = vaults
@@ -161,9 +162,9 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         case 'list': return { projects: [archive, state.project], summaries }
         case 'attach_candidates': {
           const needle = String(args.q ?? '').toLowerCase()
-          const rows = [...candidates.values()].filter(c => readDirectory().byConversation[c.id] !== args.projectId &&
+          const rows = [...candidates.values()].filter(c => members[c.id] !== args.projectId &&
             `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(needle))
-          const result: ProjectAttachCandidates = { items: rows }
+          const result: ProjectAttachCandidates = { items: rows.map(row => ({ ...row, projectId: members[row.id] ?? null })) }
           return result
         }
         case 'create': return { ...project, name: args.name }
@@ -183,7 +184,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
             ...items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').slice(0, preview),
           ] : items
           return { items: rows, total: rows.length, unavailable: state.unavailable,
-            ...(preview && { conversationCount: Object.values(readDirectory().byConversation).filter(id => id === args.projectId).length }) }
+            ...(preview && { conversationCount: Object.values(members).filter(id => id === args.projectId).length }) }
         }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
@@ -191,7 +192,25 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
-  readDirectory = () => h.store.getPluginDoc(`${pluginId}/directory`) as ProjectDirectory
+  const readGroupMemberships: typeof h.store.actions.readGroupMemberships = async ({ conversationIds }) => ({
+    items: conversationIds.map(conversationId => ({ conversationId, status: 'known', groupId: members[conversationId] ?? null })),
+  })
+  stubStoreActions(h.store, { readGroupMemberships })
+  h.port.readGroupMemberships = readGroupMemberships
+  h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
+    ...h.store.getLiveState(), activePlugins: new Set([pluginId]),
+    uiContributions: [{ pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
+      conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
+    membershipReader: () => id => members[id] ?? null,
+  })
+  const states = new Map<string | null, ReturnType<typeof h.port.getSessionDocState>>()
+  h.port.getSessionDocState = ({ conversationId }) => {
+    const projectId = members[conversationId] ?? null
+    if (!states.has(projectId)) states.set(projectId, { hasValue: true, connected: true, deleted: false,
+      value: projectId ? { projectId, joinedAt: 1 } : null })
+    return states.get(projectId)!
+  }
+  h.port.subscribeSessionDoc = (_key, listener) => { membershipListeners.add(listener); return () => membershipListeners.delete(listener) }
   h.port.subscribeConversations = () => assert.fail('Projects must not subscribe to all conversation summaries')
   const invalidateProject = (projectId = 'alpha') => act(async () => {
     revision++
@@ -217,10 +236,14 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     libraryVaults = vaults.map(v => v.id === 'work' ? { ...v, online, exists: online } : v)
     h.store.updateLive(live => ({ ...live, nodes: nodes.map(n => n.id === 'build' ? { ...n, online } : n) }))
   })
-  const revise = (patch?: Partial<ProjectDirectory>) => act(async () => {
-    directory = { ...directory, ...patch, revision: directory.revision + 1 }
+  const publishCatalog = (patch?: Partial<ProjectDirectory> & { byConversation?: Record<string, string> }) => {
+    const { byConversation, ...catalog } = patch ?? {}
+    if (byConversation) members = byConversation
+    directory = { ...directory, ...catalog, revision: directory.revision + 1 }
     h.publishDoc('directory', directory)
-  })
+    for (const listener of membershipListeners) listener()
+  }
+  const revise = (patch?: Parameters<typeof publishCatalog>[0]) => act(async () => publishCatalog(patch))
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
   const saveResources = async () => {
     await click('Save', dialog())
@@ -229,7 +252,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     assert.equal(update.expectedUpdatedAt, project.updatedAt)
     return update.resources as Project['resources']
   }
-  return { ...h, standby, revise, state, errors, last, setVaults, setOnline, enableNotes, saveResources, candidates, invalidateProject,
+  return { ...h, standby, revise, publishCatalog, state, errors, last, setVaults, setOnline, enableNotes, saveResources, candidates, invalidateProject,
     setSummaries: (rows: ProjectSummary[]) => { summaries = rows },
     updateConversation: (next: typeof conversation) => { candidates.set(next.id, next); return h.updateConversation(next) },
   }
@@ -506,7 +529,7 @@ test('confirm rechecks the live directory in the click batch and submits a move 
   await click(/Unassigned/, dialog())
   const link = buttonByText(confirm(), 'Link')
   await act(async () => {
-    h.publishDoc('directory', { revision: 2, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }], byConversation: { 8: 'other' } })
+    h.publishCatalog({ byConversation: { 8: 'other' } })
     link.click()
   })
   assert.ok(!h.last('attach'))
@@ -1209,16 +1232,13 @@ test('workbench membership events hide project resources even before a directory
     return () => listeners.delete(listener)
   }
   const assigned = { connected: true, hasValue: true, deleted: false, value: member }
-  const removed = { connected: true, hasValue: false, deleted: true }
+  const removed = { connected: true, hasValue: true, deleted: true, value: null }
   h.port.getSessionDocState = () => h.state.assigned ? assigned : removed
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.match(container.textContent!, /Recent artifacts/)
     h.state.assigned = false
     await act(async () => { for (const listener of listeners) listener() })
     assert.doesNotMatch(container.textContent!, /Recent artifacts/)
-    assert.match(container.textContent!, /Project membership changed/)
-    assert.doesNotMatch(container.textContent!, /Link this conversation to a project/)
-    await h.revise({ byConversation: {} })
     assert.match(container.textContent!, /Link this conversation to a project/)
   })
   assert.equal(listeners.size, 0)
@@ -1310,7 +1330,7 @@ function enableGroupActivity(h: ReturnType<typeof setup>) {
   h.store.updateLive(live => ({ ...live,
     plugins: [...live.plugins, makePlugin({ id: pluginId })],
     uiContributions: [...live.uiContributions, { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
-      conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } }],
+      conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
   }))
 }
 

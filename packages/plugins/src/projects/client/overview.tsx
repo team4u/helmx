@@ -37,7 +37,7 @@ function Unassigned({ conversation, refresh, open }: {
         {directory && (!groups.length ? <EmptyState compact title={t('No active projects', '没有活跃项目')} />
           : <List density="compact" label={label}>{groups.map(g => <ListRow key={g.id} title={g.label} description={g.cwd}
             leading={<HelmxIcon name="folder" size={14} />} trailing={<HelmxIcon name="link" size={13} />} disabled={pending}
-            selected={selected?.target.id === g.id} onSelect={() => choose(conversation, g)} />)}</List>)}
+            selected={selected?.target.id === g.id} onSelect={() => choose({ ...conversation, projectId: null }, g)} />)}</List>)}
       </>
     }}</ProjectAssignment>
   </Stack>
@@ -107,20 +107,17 @@ export function ProjectOverview(props: OverviewProps) {
   const revision = `${directory.data?.revision}/${membership.data?.projectId}`
   const current = usePluginQuery<CurrentProject>('current', { conversationId: conversation.id }, { revision })
   const candidate = current.data?.project
-  const root = directory.data?.byConversation[conversation.id]
-  // Membership, directory and action responses can arrive in any order during a transfer.
+  const root = membership.status === 'ready' ? membership.data?.projectId ?? null : undefined
   const matches = candidate && candidate.id === root && candidate.id === current.data?.membership?.projectId
-    && (membership.status === 'loading' || candidate.id === membership.data?.projectId)
-  // A directory refresh for another project must not unmount the report the user is reading.
-  const confirmed = current.ready || (membership.status === 'ready' && membership.data?.projectId === root)
-  const project = matches && confirmed ? candidate : undefined
-  const independent = candidate === null && !root && !membership.data
+    && directory.status === 'ready' && directory.data?.groups.some(group => group.id === root)
+  const project = matches ? candidate : undefined
+  const independent = candidate === null && root === null
   const open = (target: string) => { onNavigate?.(); ctx.openScreen(target) }
   return <Stack gap="sm">
     {directory.error && !independent && <PluginQueryState query={directory} />}
     {membership.error && <PluginQueryState query={membership} />}
     <ProjectDetailState query={current} />
-    {current.ready && !matches && !independent && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
+    {current.ready && root !== undefined && !matches && !independent && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
       <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
     </Callout>}
     {independent && !membership.error && <Unassigned key={conversation.id} conversation={conversation} refresh={current.retry} open={open} />}

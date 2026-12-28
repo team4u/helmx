@@ -1,7 +1,7 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
 import type { ContextReference, ConversationSelectionSlotProps, ConversationSummary, DraftScope } from '@helmx/protocol/browser'
 import {
-  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useConversationAttention, useConversationSummaries,
+  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useDirectoryMembership, useGroupMemberPage, useConversationAttention, useConversationSummaries,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery,
 } from '@helmx/plugin-client'
 import { Badge, Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
@@ -46,8 +46,9 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const jump = useConversationLink()
   const directory = usePluginDocState<Directory | null>(binding?.doc ?? 'scope-directory', binding?.pluginId)
   const data = binding ? directory.data : null
-  const ready = registry.status === 'ready' && (!binding || (directory.status === 'ready' && !!data))
-  const sourceId = data?.byConversation[conversationId]
+  const sourceMembership = useDirectoryMembership(binding?.pluginId, binding?.doc, directory.status === 'ready' ? data ?? undefined : undefined, [conversationId])
+  const sourceId = binding ? sourceMembership.get(conversationId) : null
+  const ready = registry.status === 'ready' && (!binding || (directory.status === 'ready' && !!data && sourceId !== undefined))
   // The menu has no composer snapshot. Capture its source once the directory is ready.
   const [scope, freeze] = useState(expectedScope)
   if (ready && scope === undefined) freeze(sourceId && binding ? { pluginId: binding.pluginId, id: sourceId } : null)
@@ -60,14 +61,18 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const read = discoverIndependent ? host.getConversations : noConversations
   const independent = useSyncExternalStore(discoverIndependent ? host.subscribeConversations : noSubscription, read, read)
   const projectMatches = project && choice.scope?.pluginId === binding?.pluginId
-  const candidateIds = !ready ? [] : targetConversationId ? [targetConversationId] : projectMatches && data
-    ? Object.keys(data.byConversation).map(Number).filter(id => isPosInt(id) && data.byConversation[id] === project.id && id !== conversationId) : []
+  const page = useGroupMemberPage(binding?.pluginId, binding?.doc,
+    ready && !targetConversationId && projectMatches && data?.membership === 'session' ? project.id : undefined, data?.revision)
+  const candidateIds = !ready ? [] : targetConversationId ? [targetConversationId] : projectMatches
+    ? page.rows?.map(row => row.root.id) ?? Object.entries(data?.byConversation ?? {}).flatMap(([id, group]) => group === project.id && isPosInt(Number(id)) ? [Number(id)] : []) : []
+  const destinationMembership = useDirectoryMembership(binding?.pluginId, binding?.doc, data ?? undefined,
+    [...candidateIds, ...(recipient ? [recipient] : [])])
   const summaries = useConversationSummaries([conversationId, ...candidateIds, ...(recipient ? [recipient] : [])])
   const sourceState = summaries.byId.get(conversationId)
   const source = sourceState?.summary && availableRoot(sourceState.summary) ? sourceState.summary : undefined
   const recipientState = recipient ? summaries.byId.get(recipient) : undefined
-  const waiting = !sourceState?.summary && !sourceState?.missing || !!recipient && !recipientState?.summary && !recipientState?.missing
-  const canVerify = ready && scope !== undefined && !waiting
+  const waiting = !sourceState?.summary && !sourceState?.missing || !!recipient && (!recipientState?.summary && !recipientState?.missing || destinationMembership.pending)
+  const canVerify = ready && scope !== undefined && !waiting && !(recipient && destinationMembership.error)
   const candidates = new Map(independent.map(c => [c.id, c]))
   for (const id of [...candidateIds, ...(recipient ? [recipient] : [])]) {
     const summary = summaries.byId.get(id)?.summary
@@ -76,11 +81,11 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   }
   const peers = [...candidates.values()].filter(c => availableRoot(c) && (!choice.scope || projectMatches)
     && c.id !== conversationId && (!targetConversationId || c.id === targetConversationId)
-    && data?.byConversation[c.id] === choice.scope?.id && (choice.scope || !c.hasGroupMembership))
+    && (!binding || (choice.scope || targetConversationId || c.id === recipient ? destinationMembership.get(c.id) === (choice.scope?.id ?? null) : !c.hasGroupMembership)) && (choice.scope || !c.hasGroupMembership))
     .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || b.id - a.id)
   const existing = peers.find(c => c.id === recipient)
   const stale = t('Destination changed. Choose again.', '目标会话已变更，请重新选择。')
-  const invalidSource = !source || scope?.id !== sourceId || (!scope && source.hasGroupMembership)
+  const invalidSource = !source || (scope?.id ?? null) !== sourceId || (!scope && source.hasGroupMembership)
     || (scope && (scope.pluginId !== binding?.pluginId || !projects.some(p => p.id === scope.id)))
   const issue = sourceIssue || (!canVerify ? undefined : invalidSource ? t('Source unavailable or moved.', '来源会话不可用或归属已变更。')
     : choice.scope && (!project || choice.scope.pluginId !== binding?.pluginId) ? t('Project unavailable.', '目标项目不可用。')
@@ -122,7 +127,7 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
       return
     }
     try {
-      jump(`conversation:${recipient}`, { draft: handoff.current })
+      jump(`conversation:${recipient}`, { draft: { ...handoff.current, expectedScope: choice.scope } })
       close(true)
     } catch (e) { setError(formatErrorMessage(e)) }
   } })
@@ -137,7 +142,8 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const again = t('Choose again', '重新选择')
   const go = t('Open conversation', '打开会话')
   const summaryError = [...summaries.byId.values()].find(state => state.loadError)?.loadError
-  const loading = registry.status !== 'ready' ? registry : !ready ? directory : waiting || summaryError ? { error: summaryError, retry: summaries.reload } : !result ? query : undefined
+  const loading = registry.status !== 'ready' ? registry : directory.status !== 'ready' && binding ? directory
+    : !ready ? sourceMembership : destinationMembership.error || destinationMembership.pending ? destinationMembership : page.error || page.pending ? page : waiting || summaryError ? { error: summaryError, retry: summaries.reload } : !result ? query : undefined
   const leftBehind = [retained?.attachments && t('attachments', '附件'), retained?.references && t('resource references', '资源引用'),
     retained?.model && t('model override', '临时模型设置')].filter(Boolean).join(t(', ', '、'))
   const excerpts = quotes.map((ref, i) => ref.quote && route.targetScope
@@ -166,6 +172,10 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
               value={recipient ? existing ? String(recipient) : '' : 'new'} placeholder={waiting ? t('Loading…', '加载中…') : again}
               options={[{ value: 'new', label: t('New conversation', '新建会话') }, ...peers.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))]}
               onChange={e => change({ scope: choice.scope, recipient: e.target.value === 'new' ? undefined : Number(e.target.value) })} />
+          </Stack>}
+          {(page.previous || page.next) && <Stack direction="horizontal" gap="sm">
+            <Button size="sm" disabled={locked || !page.previous} onClick={page.previous}>{t('Previous page', '上一页')}</Button>
+            <Button size="sm" disabled={locked || !page.next} onClick={page.next}>{t('Next page', '下一页')}</Button>
           </Stack>}
           {leftBehind && <Callout tone="warn">{t(`Kept in the original draft only: ${leftBehind}.`, `${leftBehind}仅保留在原草稿中。`)}</Callout>}
           {problem ? <Callout tone="err">{problem}</Callout> : loading && <PluginQueryState query={loading} />}

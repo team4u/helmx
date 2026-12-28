@@ -14,7 +14,7 @@ let uploadTaskSeq = 0
 
 export function useComposerUploads(
   editor: ComposerEditor, conversation: ConversationSummary, independent: boolean | undefined, t: WebMessageTranslator,
-  notifyError: (title: string, err: unknown) => void, warnBlocked: (key: 'composer.send.busyOrEmpty') => void,
+  notifyError: (title: string, err: unknown) => void, warnBlocked: (key: 'composer.send.busyOrEmpty' | 'composer.command.checkGroup') => void,
 ) {
   const externalStore = useHelmxExternalStore()
   const { id: conversationId, read, update, patch: patchDraft, isBusy } = editor
@@ -47,7 +47,9 @@ export function useComposerUploads(
     if (isBusy()) { warnBlocked('composer.send.busyOrEmpty'); return }
     const { draft, uploadTasks } = read()
     const privateUpload = independent || draft.independent || retry?.independent
-    const groups = retry?.groups ?? draft.groups ?? readComposerGroups(externalStore, conversationId).groups
+    const membership = readComposerGroups(externalStore, conversationId)
+    if (!membership.ready) { warnBlocked('composer.command.checkGroup'); return }
+    const groups = retry?.groups ?? draft.groups ?? membership.groups
     const created: UploadFileTask[] = files.map(file => ({
       groups, ...(privateUpload && { independent: true }),
       key: `up-${++uploadTaskSeq}`, file, name: file.name || t('composer.standby.unnamedFile'),

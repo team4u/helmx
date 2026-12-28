@@ -178,7 +178,7 @@ export type WorkbenchPanelWidth = (typeof WORKBENCH_PANEL_WIDTHS)[number]
 export const WORKBENCH_PANEL_PURPOSES = ['workspace-changes'] as const
 export type WorkbenchPanelPurpose = (typeof WORKBENCH_PANEL_PURPOSES)[number]
 
-/** visibleFor limits the panel to conversations present in the public document. */
+/** visibleFor limits the panel to conversations verified by its public document selector. */
 export interface WorkbenchPanelSpec extends UiSpecBase, SurfaceFields<'workbench.panel'> {
   label: LocalizedText
   icon?: string
@@ -784,7 +784,7 @@ export interface CallActionOptions {
 
 export interface OpenScreenOptions {
   /** Stage a draft in an existing conversation. Never submit it or replace an existing draft. */
-  draft?: { text: string; references?: readonly ContextReference[] }
+  draft?: { text: string; references?: readonly ContextReference[]; expectedScope?: DraftScope | null }
   /** Select this pending request in the destination conversation once, without saving it in history. */
   askId?: string
   tabMode?: 'preview' | 'pinned'
@@ -945,7 +945,7 @@ export const UI_SHARED_EXPORTS = [
 export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'captureMarkdownViewport', 'collectMarkdownBlocks', 'parseMarkdownViewport', 'restoreMarkdownViewport',
   'usePluginContext', 'usePluginLocale', 'usePluginTranslator',
-  'usePluginDoc', 'usePluginDocState', 'usePluginSessionDoc', 'usePluginSessionDocState',
+  'usePluginDoc', 'usePluginDocState', 'usePluginSessionDoc', 'usePluginSessionDocState', 'useDirectoryMembership', 'useGroupMemberPage',
   'useConversationAttention', 'useTimelineToolCalls', 'useConversations', 'useConversationSummaries', 'useConversation', 'usePlugins', 'usePluginConfig',
   'useScreenParams', 'useScreenDialog', 'nodeIssue', 'questionLabel', 'useEnvironmentCheck', 'useHostModels', 'useHostNodes', 'useHostProfiles', 'useSharedNowMs', 'usePluginAction', 'usePluginQuery', 'PluginQueryState',
   'ModelPickerControl', 'SchemaFieldControl', 'SchemaForm', 'TemplateSlotComposer',

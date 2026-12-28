@@ -46,7 +46,7 @@ export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readon
   return [...summaries.values()]
 }
 
-const linkCandidate = s.object({ ...conversationLabel, profileId: s.string(), cwd: s.string() })
+const linkCandidate = s.object({ ...conversationLabel, profileId: s.string(), cwd: s.string(), projectId: s.nullable(projectIdSchema) })
 const position = s.object({ updatedAt: s.number(), id: projectConversationIdSchema })
 const candidatesInput = s.object({
   projectId: projectIdSchema, q: s.optional(s.string({ maxLength: 1000 })), after: s.optional(position),
@@ -76,7 +76,7 @@ export function registerProjectAttachCandidates(ctx: HelmxPluginContext, store: 
       const page = rows.slice(0, pageSize)
       const last = page.at(-1)
       return {
-        items: page.map(({ id, title, profileId, cwd }) => ({ id, title, profileId, cwd })),
+        items: page.map(({ id, title, profileId, cwd }) => ({ id, title, profileId, cwd, projectId: store.membership(id)?.projectId ?? null })),
         ...(last && rows.length > pageSize && { next: { id: last.id, updatedAt: last.updatedAt } }),
       }
     },

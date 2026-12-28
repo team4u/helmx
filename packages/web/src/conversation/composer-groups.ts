@@ -1,22 +1,50 @@
+import { useMemo, useSyncExternalStore } from 'react'
+import { useGroupedUi, useHelmxExternalStore, usePlugins } from '../lib/store-context.js'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { draftGroup, readGroupDirectory } from '../lib/conversation-directory.js'
+import { draftGroup, readGroupDirectory, readSessionGroup } from '../lib/conversation-directory.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { conversationDraftProviders } from './agent-standby/conversation-draft-scope.js'
 
+export function useComposerMembership(conversationId: number) {
+  const store = useHelmxExternalStore()
+  const { sidebarItems } = useGroupedUi()
+  const plugins = usePlugins()
+  const keys = useMemo(() => store ? conversationDraftProviders(store).flatMap(({ pluginId, membershipDoc, membershipField }) =>
+    membershipDoc && membershipField ? [{ pluginId, docName: membershipDoc, conversationId }] : []) : [],
+    [store, sidebarItems, plugins, conversationId])
+  const subscribe = useMemo(() => (notify: () => void) => {
+    const release = store && keys.map(key => store.actions.subscribeSessionDoc(key, notify))
+    return () => release?.forEach(off => off())
+  }, [store, keys])
+  const read = () => JSON.stringify(keys.map(key => {
+    const doc = store?.actions.getSessionDocState(key)
+    return doc?.connected && doc.hasValue && !doc.error ? doc.value : undefined
+  }))
+  return useSyncExternalStore(subscribe, read, read)
+}
+
 export function readComposerGroups(store: HelmxExternalStore | null, conversationId: number) {
   const providers = new Map<string, string | null>()
+  let ready = true
   if (store) {
-    for (const { pluginId, doc } of conversationDraftProviders(store)) {
-      const directory = readGroupDirectory(store.getPluginDoc(`${pluginId}/${doc}`))
-      const group = directory?.byConversation.get(conversationId)
-      if (group || !providers.has(pluginId)) providers.set(pluginId, group?.id ?? null)
+    for (const { pluginId, doc, membershipDoc, membershipField } of conversationDraftProviders(store)) {
+      let groupId: string | null | undefined
+      if (membershipDoc && membershipField) {
+        const state = store.actions.getSessionDocState({ pluginId, docName: membershipDoc, conversationId })
+        if (state.connected && state.hasValue && !state.error) groupId = readSessionGroup(state.value, membershipField)
+      } else {
+        const directory = readGroupDirectory(store.getPluginDoc(`${pluginId}/${doc}`))
+        if (directory) groupId = directory.byConversation.get(conversationId)?.id ?? null
+      }
+      if (groupId === undefined) ready = false
+      else if (groupId || !providers.has(pluginId)) providers.set(pluginId, groupId)
     }
   }
-  // Empty providers still guard against a stale unlinked snapshot, but do not change the draft's identity.
+  // Null still guards against a stale unlinked snapshot, without changing the draft identity.
   const groups: DraftScope[] = []
   for (const [pluginId, id] of providers) if (id !== null) groups.push({ pluginId, id })
   const meta = Object.fromEntries(Array.from(providers, ([pluginId, scopeId]) => [pluginId, { scopeId }]))
-  return { groups, input: providers.size ? { meta } : {} }
+  return { groups, ready, input: providers.size ? { meta } : {} }
 }
 
 export function sameComposerGroups(a: readonly DraftScope[], b: readonly DraftScope[]): boolean {

@@ -25,7 +25,7 @@ test('restart preserves durable project records, memberships and memory', async 
     definePlugin(ctx) {
       ctx.ui.sidebarItem({
         id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`,
-        conversationGroups: { doc: PROJECT_DIRECTORY_DOC, label: 'Project', groupParam: 'projectId' },
+        conversationGroups: { doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC, membershipField: 'projectId', label: 'Project', groupParam: 'projectId' },
       })
       createProjectStore(ctx, { busy: () => false })
     },
@@ -54,21 +54,26 @@ test('restart preserves durable project records, memberships and memory', async 
   const memory = await kernel.plugins.invokeAction('builtin:memory', 'get', { projectId: project.id }) as { content: string }
   assert.equal(memory.content, text)
   const directory = () => kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
-  assert.deepEqual(directory().byConversation, { [id]: project.id })
+  assert.equal(directory().membership, 'session')
+  assert.ok(!Object.hasOwn(directory(), 'byConversation'))
   assert.deepEqual(kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value, membership)
   await kernel.plugins.invokeAction(pluginId, 'detach', target)
   await assertRejectsCode(() => kernel.conversations.submitInput(id, 'late', { meta }), 'input_blocked')
   await kernel.plugins.invokeAction(pluginId, 'attach', target)
   await kernel.plugins.disable(pluginId)
+  assert.equal(kernel.plugins.hasGroupMembership(id), true)
+  await assertRejectsCode(() => kernel.plugins.invokeAction('core:plugins', 'group_memberships', {
+    pluginId, name: PROJECT_DIRECTORY_DOC, conversationIds: [id],
+  }), 'conversation_directory_unavailable', 409)
   await kernel.conversations.deleteConversation(id)
   assert.equal(kernel.sessionDocStore.get(pluginId, PROJECT_MEMBERSHIP_DOC, id), undefined)
   await kernel.plugins.enable(pluginId)
-  assert.deepEqual(directory().byConversation, {})
   const next = await kernel.conversations.createConversation({})
   await kernel.plugins.invokeAction(pluginId, 'attach', { ...target, conversationId: next.id })
+  const revision = directory().revision
   await kernel.conversations.deleteConversation(next.id)
-  await waitFor(() => !directory().byConversation[next.id])
-  assert.deepEqual(directory().byConversation, {})
+  await waitFor(() => directory().revision > revision)
+  assert.equal(kernel.sessionDocStore.get(pluginId, PROJECT_MEMBERSHIP_DOC, next.id), undefined)
 })
 
 test('Projects blocks a membership change while that root is reserved for deletion', async t => {
@@ -115,7 +120,7 @@ test('restart keeps a damaged project and its membership without blocking health
   const { kernel } = await boot()
   const action = (name: string, input: object) => kernel.plugins.invokeAction(pluginId, name, input)
   const directory = kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
-  assert.deepEqual(directory.byConversation, { [id]: damaged.id })
+  assert.ok(!Object.hasOwn(directory, 'byConversation'))
   assert.deepEqual(directory.groups.map(group => group.id), [healthy.id])
   assert.deepEqual(await kernel.plugins.invokeAction('core:plugins', 'group_memberships', { pluginId, name: PROJECT_DIRECTORY_DOC, conversationIds: [id] }), {
     items: [{ conversationId: id, status: 'known', groupId: damaged.id }],

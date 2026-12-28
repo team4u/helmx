@@ -29,11 +29,14 @@ export async function withdrawForEdit(
 ) {
   const conversationId = conversation.id
   const stale = createDraftInvalidationCheck(store, conversationId)
-  const personal = independent || (store && canUseAssistant(store.zustand.getState(), conversationId, conversation))
-  const withdrawn: EditRequestTarget['withdrawn'] = {
-    groups: readComposerGroups(store, conversationId).groups, ...(personal && { independent: true }),
-  }
   const target = { kind: 'conversation', conversationId } as const
+  const membership = readComposerGroups(store, conversationId)
+  if (!membership.ready) {
+    pushNotice({ type: 'notification', level: 'warning', target, title: t('composer.command.checkGroup') })
+    return
+  }
+  const personal = independent || (store && canUseAssistant(store.zustand.getState(), conversationId, conversation))
+  const withdrawn: EditRequestTarget['withdrawn'] = { groups: membership.groups, ...(personal && { independent: true }) }
   try {
     const { status, entryId, input } = await conversationsApi.withdraw(conversationId, submissionId)
     if (stale()) return

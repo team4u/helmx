@@ -29,7 +29,7 @@ type Participants = {
 const beta = { ...scope, id: 'beta' }
 const unrelated = { sourceConversationId: 6, targetConversationId: 3, scope: beta, ownerConversationId: 6, ownerScope: beta }
 const local: Participants = { sourceConversationId: 1, targetConversationId: 2, ownerConversationId: 1, scope, ownerScope: scope }
-function fixture(routes?: Participants[]) {
+function fixture(routes?: Participants[], pointMembership = false) {
   const jumps: string[] = []
   const props = { scope, directoryDoc: 'directory', jump: (target: string) => jumps.push(target) }
   const state = {
@@ -65,12 +65,18 @@ function fixture(routes?: Participants[]) {
       ? [{ pluginId: changes.pluginId, contributionId: 'report-changes', spec: { id: 'report-changes', target, client: { module: 'slots.tsx', export: 'ReportChangesSlot' } } }] : [],
     renderItem: (_, { slotProps }) => <PluginClientContext.Provider value={changes}><Changes {...slotProps} /></PluginClientContext.Provider>,
   }
-  h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? state.directory : key === `${pluginId}/revision` ? state.revision : undefined
+  const compactDirectory = () => ({ revision: state.directory.revision, groups: [], membership: 'session' as const })
+  let published = pointMembership ? compactDirectory() : state.directory
+  h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? published : key === `${pluginId}/revision` ? state.revision : undefined
+  h.port.readGroupMemberships = async ({ conversationIds }) => ({ items: conversationIds.map(conversationId => ({
+    conversationId, status: 'known', groupId: (state.directory.byConversation as Record<number, string>)[conversationId] ?? null,
+  })) })
   const listeners = new Set<() => void>()
   h.port.subscribePluginDoc = (_, listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }
   const refresh = (members?: Record<number, string>) => act(async () => {
     if (members) state.directory = { revision: state.directory.revision + 1, byConversation: { ...state.directory.byConversation, ...members } }
     else state.revision = { revision: state.revision.revision + 1 }
+    if (members) published = pointMembership ? compactDirectory() : state.directory
     for (const listener of listeners) listener()
   })
   return { ...h, jumps, props, state, refresh }
@@ -189,8 +195,8 @@ test('紧凑入口只有计数按钮，列表按页读取，返回保留页码�
   })
 })
 
-test('目录移出即时撤下详情，切换项目丢弃迟到结果，再次进入不复活弹窗', async () => {
-  const h = fixture()
+test.each([false, true])('目录移出即时撤下详情，切换项目丢弃迟到结果，再次进入不复活弹窗（按需归属=%s）', async pointMembership => {
+  const h = fixture(undefined, pointMembership)
   await h.withMount(<Results {...h.props} />, async ({ container, rerender }) => {
     await openResults(container)
     await actClick(buttonByText(dialog(), /结果 0。/))

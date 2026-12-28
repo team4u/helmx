@@ -38,7 +38,7 @@ export type ProjectMembership = Infer<typeof membershipSchema>
 export interface ProjectDirectory {
   revision: number
   groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }>
-  byConversation: Record<string, string>
+  membership: 'session'
 }
 export interface ProjectContextCapability {
   resolve(conversationId: number): Project | undefined

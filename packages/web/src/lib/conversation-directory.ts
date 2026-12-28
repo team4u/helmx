@@ -1,4 +1,4 @@
-import { isRecord, parseCanonicalId, type DraftScope, type SidebarItemSpec } from '@helmx/protocol/browser'
+import { isPlainObject, isRecord, parseCanonicalId, type DraftScope, type SidebarItemSpec } from '@helmx/protocol/browser'
 
 export interface ConversationGroup {
   id: string
@@ -63,4 +63,10 @@ export function draftGroup(scope: DraftScope, items: ReadonlyArray<{ pluginId: s
     const group = groups?.get(scope.id)
     if (group) return group
   }
+}
+
+export function readSessionGroup(value: unknown, field: string): string | null | undefined {
+  if (value === null) return null
+  const group = isPlainObject(value) ? value[field] : undefined
+  return typeof group === 'string' && group.length ? group : undefined
 }
