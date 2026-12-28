@@ -13,6 +13,7 @@ import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, Time
 import { ConversationSelectionBar } from './ConversationSelection.js'
 import { extractMessageSelection } from './selection-source.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
+import { TimelineIncomingMessage } from './TimelineIncomingMessage.js'
 import { StarterPromptList } from './StarterPromptList.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
@@ -165,12 +166,20 @@ export function ConversationTimeline({
     const anchorId = timelineAnchorId(item)
     const ids = timelineEntryIds(item)
     const highlighted = anchorId === scroll.highlightEntryId
+    const origin = item.kind === 'human' || item.kind === 'plugin-card' ? item.origin : undefined
+    const incoming = origin === 'agent' || origin === 'trigger'
     const wrapper = {
       tabIndex: -1, 'data-entry-id': anchorId,
       'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || ids.length > 1 ? ids.join(',') : undefined,
-      className: [item.kind === 'human' && 'timeline-human-wrap', highlighted && 'entry-highlighted',
+      className: [incoming ? 'timeline-incoming' : item.kind === 'human' && 'timeline-human-wrap', highlighted && 'entry-highlighted',
         resolveContainmentClass(item, cvExclusions, containmentEnabled)].filter(Boolean).join(' '),
     }
+    if ((item.kind === 'human' || item.kind === 'plugin-card') && incoming) return (
+      <div key={item.key} {...wrapper} data-origin={origin}>
+        <TimelineIncomingMessage item={item} origin={origin} conversation={conversation} actions={entryActions} />
+        {renderRelated?.(item)}
+      </div>
+    )
     if (item.kind === 'human') {
       const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === editingEntryId
       return (

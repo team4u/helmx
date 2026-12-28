@@ -106,7 +106,7 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   assert.ok(/Steer · injected at the next step boundary/.test(queuedHtml) && /Queued · sent after the current turn ends/.test(queuedHtml) && /msg-human-pill-queued/.test(queuedHtml) && /先看这个报错/.test(queuedHtml) && /顺便再跑一次测试/.test(queuedHtml) && !/Fork a new conversation from this message/.test(queuedHtml))
 
   const normalHtml = renderTimeline('idle', { entries: [{ id: 9, kind: 'helmx.input', data: { id: 'k-1', text: '正式消息', origin: 'human', createdAt: 1 } }] })
-  assert.ok(!/msg-human-pill-queued|msg-human-row-external/.test(normalHtml) && /正式消息/.test(normalHtml) && /aria-label="Fork a new conversation from this message"/.test(normalHtml))
+  assert.ok(!/msg-human-pill-queued|timeline-incoming/.test(normalHtml) && /正式消息/.test(normalHtml) && /aria-label="Fork a new conversation from this message"/.test(normalHtml))
 
   const extHtml = renderTimeline('idle', {
     entries: [
@@ -114,7 +114,7 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
       { id: 11, kind: 'helmx.input', data: { id: 'a-1', text: '智能体汇报内容', origin: 'agent', createdAt: 2 } },
     ],
   })
-  assert.ok((extHtml.match(/msg-human-row-external/g) ?? []).length === 2 && /From trigger/.test(extHtml) && /From agent report/.test(extHtml) && /msg-human-pill/.test(extHtml) && /msg-human-footer/.test(extHtml) && /msg-origin-tag/.test(extHtml))
+  assert.ok((extHtml.match(/class="timeline-incoming(?=[ "])/g) ?? []).length === 2 && /Trigger/.test(extHtml) && /Agent message/.test(extHtml) && !/msg-human-pill/.test(extHtml))
 
   const pausedLive: ConversationLive = {
     conversationId: 1, text: '', tools: [], updatedAt: 5,
@@ -127,6 +127,6 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   assert.ok(/Queued · paused until next send/.test(idleHtml) && /Paused with 2 queued message\(s\)\./.test(idleHtml) && /Send queued/.test(idleHtml))
   assert.equal((idleHtml.match(/aria-label="Discard queued message"/g) ?? []).length, 2)
   assert.equal((idleHtml.match(/aria-label="Withdraw queue and edit"/g) ?? []).length, 2)
-  assert.equal((idleHtml.match(/msg-human-row-external/g) ?? []).length, 1)
+  assert.equal((idleHtml.match(/class="timeline-incoming(?=[ "])/g) ?? []).length, 1)
   for (const s of ['working', 'blocked', 'error'] as const) assert.doesNotMatch(renderTimeline(s, { live: pausedLive }), /Send queued/, s)
 })

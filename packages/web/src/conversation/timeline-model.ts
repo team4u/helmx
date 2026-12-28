@@ -227,7 +227,7 @@ export function buildSettledTimelinePrefix(
       if (time !== undefined) steerTimes.set(entry.id, time)
       const previous = items.at(-1)
       if (!deferred && renderer?.spec.coalesceAdjacent && items.length === previousLength &&
-          previous?.kind === 'plugin-card' && previous.entry.id !== undefined &&
+          previous?.kind === 'plugin-card' && previous.entry.id !== undefined && previous.origin === data?.origin &&
           previous.renderer.pluginId === renderer.pluginId && previous.renderer.spec.id === renderer.spec.id) {
         previous.entries ??= [previous.entry]
         previous.entries.push(entry)

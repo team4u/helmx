@@ -92,21 +92,42 @@ test('已发送消息直接复制、分叉、编辑并重发，快捷菜单顺�
       assert.deepEqual(copied, ['请检查 staged diff', '请检查 staged diff'])
       assert.ok(store.getNotices().some((n) => n.title === 'Copied'))
     })
-
-    const reportStore = makeTestStore({ conversations: [conv()] })
-    await withMountedRoot(e(HostStoreProviders, { value: reportStore }, e('div', null,
-      ...(['agent', 'trigger'] as const).map((origin) => e(TimelineHumanMessage, {
-        key: origin, item: { kind: 'human', key: `h:${origin}`, entryId: 9, text: `${origin} 报告`, origin, fallback: false }, conversation: conv(), onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {},
-      })))), async ({ host }) => {
-      for (const row of host.querySelectorAll('.msg-human-row')) {
-        assert.ok(row.querySelector('[data-msg-menu-surface].msg-origin-tag') !== null)
-        assert.deepEqual(actionLabels(row), ['Copy', 'Fork a new conversation from this message'])
-        await openContextMenu(row.querySelector('.msg-human-footer')!)
-        assert.deepEqual(menuLabels(), ['Copy message', 'Fork a new conversation from this message'])
-        await dismissMenu()
-      }
-    })
   })
+})
+
+test('已送达的智能体消息和触发器详情可读取完整记录并复制原文', async () => {
+  const trigger = '<external_event id="evt" source="webhook:build" untrusted="true">\nBuild &lt;passed&gt; &amp; archived\n</external_event>'
+  const entries: ConversationEntry[] = [
+    { id: 8, kind: 'helmx.input', data: { text: '摘要预览', origin: 'agent', truncated: true } },
+    { id: 9, kind: 'helmx.input', data: { text: trigger, origin: 'trigger' } },
+  ]
+  const calls: number[] = []
+  const original = conversationsApi.getEntry
+  conversationsApi.getEntry = (async (_conversationId, entryId) => {
+    calls.push(entryId)
+    return { id: entryId, kind: 'helmx.input', data: { text: '完整的智能体消息', origin: 'agent' } }
+  }) as typeof conversationsApi.getEntry
+  try {
+    await withMockClipboard(async ({ copied }) => {
+      await withMountedRoot(tree(conv(), entries), async ({ host }) => {
+        const rows = host.querySelectorAll('.timeline-incoming button[aria-haspopup="dialog"]')
+        assert.equal(rows.length, 2)
+        assert.deepEqual(calls, [])
+        await actClick(rows[0]!)
+        const modal = await findByRole(document.body, 'dialog', { name: 'Agent message' })
+        await waitForCondition(() => modal.textContent?.includes('完整的智能体消息') === true)
+        assert.deepEqual(calls, [8])
+        assert.ok(getByRole(modal, 'button', { name: 'Fork a new conversation from this message' }))
+        await actClick(getByRole(modal, 'button', { name: 'Copy' }))
+        await actClick(getByRole(modal, 'button', { name: 'Next record' }))
+        const triggerModal = await findByRole(document.body, 'dialog', { name: 'Trigger' })
+        assert.match(triggerModal.textContent ?? '', /Build <passed> & archived/)
+        assert.match(rows[1]!.textContent ?? '', /webhook:build · Build <passed>/)
+        await actClick(getByRole(triggerModal, 'button', { name: 'Copy' }))
+        assert.deepEqual(copied, ['完整的智能体消息', trigger])
+      })
+    })
+  } finally { conversationsApi.getEntry = original }
 })
 
 test('按每轮实际引用显示目录名称，切换同名模型时消歧，目录更新不改写历史', async () => {

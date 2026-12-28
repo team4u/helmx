@@ -10,58 +10,18 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
-import { isQuiet } from '../lib/quiet-turn.js'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TimedTurnIndicator } from './TurnLiveIndicator.js'
+import { TimelineQueuedHead } from './TimelineQueue.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
 import { assistantModelFullLabel } from './timeline-model-identity.js'
 import type { DividerItem, PluginCardItem, TurnFailureSegment } from './timeline-model.js'
 import type { EditRequestTarget } from './timeline-input.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
-
-export interface TimelineQueuedHeadProps {
-  mode: 'steer' | 'followUp'
-  submissionId: number
-  conversation: ConversationSummary
-  onPromoteQueued?: (subId: number) => Promise<void>
-}
-
-export function TimelineQueuedHead({ mode, submissionId, conversation, onPromoteQueued }: TimelineQueuedHeadProps) {
-  const { t } = useWebLocale()
-  const [promoting, setPromoting] = useState(false)
-  const isPausedQueue =
-    conversation.status !== 'working' && conversation.status !== 'blocked' && conversation.contextUsage?.compacting !== true
-  const canPromoteQueued = mode === 'followUp' && !isPausedQueue && !isQuiet(conversation) && onPromoteQueued !== undefined
-
-  return (
-    <div className="msg-queued-head">
-      <span className="msg-origin-tag" role="status">
-        <HelmxIcon name={isPausedQueue ? 'clock' : mode === 'steer' ? 'corner-down-right' : 'clock'} size={11} />
-        {isPausedQueue ? t('conv.queued.paused') : mode === 'steer' ? t('conv.queued.steer') : t('conv.queued.followUp')}
-      </span>
-      {canPromoteQueued ? (
-        <Button
-          variant="ghost"
-          size="xs"
-          icon="corner-down-right"
-          className="msg-queued-promote-btn"
-          pending={promoting}
-          title={t('conv.queued.flushNowHint')}
-          onClick={() => {
-            setPromoting(true)
-            void onPromoteQueued(submissionId).finally(() => setPromoting(false))
-          }}
-        >
-          {t('conv.queued.flushNow')}
-        </Button>
-      ) : null}
-    </div>
-  )
-}
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
   const { t } = useWebLocale()

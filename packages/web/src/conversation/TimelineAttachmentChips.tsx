@@ -1,7 +1,7 @@
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 /** Attachment image thumbnail and non-image chip rendering for timeline rows. */
 import { useState } from 'react'
-import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationAttachmentRef, ConversationSummary } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, LoadingState } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
@@ -9,6 +9,9 @@ import { formatBytes } from '../lib/format.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
 import { useKeepAliveBlobUrl } from './preview-blob-hooks.js'
+import { SelectionQuote } from './SelectionQuote.js'
+import { ContextReferenceChip } from './ContextReferenceChip.js'
+import { contextReferenceKey } from './context-references.js'
 
 function AttachmentImage({ att, onPreview }: { att: ConversationAttachmentRef; onPreview: (event: PreviewModifiers) => void }) {
   const [attempt, setAttempt] = useState(0)
@@ -80,4 +83,14 @@ export function AttachmentChips({ attachments, conversationId }: { attachments: 
       )}
     </div>
   )
+}
+
+export function ReferenceChips({ references, conversation }: { references: readonly ContextReference[]; conversation: ConversationSummary }) {
+  return references.map((ref, index) => ref.quote ? (
+    <SelectionQuote key={contextReferenceKey(ref)} reference={ref} surface="message" scope={conversation} />
+  ) : (
+    <ContextReferenceChip key={`${contextReferenceKey(ref)}:${index}`} surface="message" reference={ref} conversationId={conversation.id} scope={conversation}>
+      <HelmxIcon name={ref.icon ?? 'file-text'} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span>
+    </ContextReferenceChip>
+  ))
 }

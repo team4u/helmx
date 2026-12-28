@@ -104,7 +104,7 @@ function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: Tr
     const outcome = !running && !failed && askMeta ? ASK_OUTCOME_BADGE[askMeta.outcome] : undefined
     const askIcon = askMeta?.outcome === 'answered' ? 'check' : 'message-circle'
     return (
-      <div data-outline-card-id={tool.key}>
+      <div className="timeline-decision" data-outline-card-id={tool.key}>
         <TimelineDetailRow
           title={isAskUserRow ? t('conv.ask.questionRowTitle') : line.title}
           icon={failed ? 'x' : running ? 'loader' : isAskUserRow ? askIcon : line.icon}

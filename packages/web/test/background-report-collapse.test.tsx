@@ -1,5 +1,5 @@
 /**
- * 宿主通用时间线插件接管与 queued 长文本折叠测试。
+ * 宿主时间线的插件记录、消息详情与排队操作。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -13,7 +13,6 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
-import { queuedAgentTextCollapse } from '../src/conversation/timeline-input.js'
 import { buildConversationOutline } from '../src/conversation/outline-model.js'
 import { resolveContainmentClass } from '../src/conversation/timeline-containment-model.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
@@ -23,7 +22,6 @@ import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } fr
 import { actClick, actKey, buttonByText, flushAct, mustQuery, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { readHostStyles } from './helpers/host-styles.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 
 const e = React.createElement
@@ -67,7 +65,7 @@ async function withTimeline(
   await withStoreRoot(store, makeEl(conversation), async (m) => { await flushAct(); await fn({ ...m, store, renderConv: (c, l) => m.rerender(makeEl(c, l)) }) })
 }
 
-test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契约', () => {
+test('宿主派发、排队预览与 coalesceAdjacent 纯模型契约', () => {
   const renderers = groupUiContributions([makeRendererUi('sample:report', 'sample-report', 'sample:report-card', 'SampleReportCard', { kinds: ['helmx.input'] })]).timelineRenderers
   assert.ok(renderers.length === 1 && renderers[0]!.pluginId === 'sample:report')
   const dispatched = buildTimelineItems([
@@ -87,10 +85,6 @@ test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契�
   assert.ok(truncItems[0]!.kind === 'plugin-card' && truncItems[0]!.queuedTruncated === true && truncItems[0]!.queuedSubmissionId === 91)
   assert.ok(truncItems[1]!.kind === 'human' && truncItems[1]!.queuedTruncated === true && truncItems[1]!.queuedSubmissionId === 92)
   assert.ok(truncItems[2]!.kind === 'human' && truncItems[2]!.queuedTruncated === undefined)
-
-  assert.ok(!queuedAgentTextCollapse('短文本').collapsed && !queuedAgentTextCollapse('a'.repeat(600)).collapsed)
-  const long = queuedAgentTextCollapse(`引导语\n${'a'.repeat(700)}`)
-  assert.ok(long.collapsed && long.preview.endsWith('…') && queuedAgentTextCollapse(Array.from({ length: 10 }, (_, i) => `行${i}`).join('\n')).collapsed)
 
   const grouped = groupUiContributions([
     makeRendererUi('ext:reports', 'coalesced-report', 'ext:coalesced-report', 'Card', { coalesceAdjacent: true }),
@@ -113,76 +107,29 @@ test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契�
   assert.notEqual(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(), containerWidthPx: 800 }, true), '')
 })
 
-test('HumanMessage: 排队 agent 长文折叠可展开收起，复制入口保留；human 不折叠；统一灰色样式', async () => {
-  const reportText = `后台子代理任务已结算。\n${JSON.stringify({ runId: 'wf_q', status: 'completed', result: 'x'.repeat(700), otherRunningTasks: [] })}`
-  await withTimeline({ live: makeLive([
-    { id: 'fu-agent', submissionId: 30, text: reportText, mode: 'followUp', origin: 'agent', createdAt: 5 },
-    { id: 'fu-human', submissionId: 31, text: `人类排队长文：${'人'.repeat(700)}`, mode: 'followUp', origin: 'human', createdAt: 6 },
-  ], 9) }, async ({ host }) => {
-    const agentPill = mustQuery(host, '.msg-human-pill-collapsible')
-    const agentRow = agentPill.closest('.msg-human-row')!
-    assert.ok(agentRow.classList.contains('msg-human-row-external') && agentPill.classList.contains('msg-human-pill') && agentPill.classList.contains('msg-human-pill-queued') && agentRow.querySelector('.msg-origin-tag') !== null && agentRow.querySelector('.msg-human-footer') !== null)
-    assert.match(agentPill.querySelector('.msg-human-collapsed-text')?.textContent ?? '', /后台子代理任务已结算/)
-    assert.equal(agentPill.textContent?.includes('otherRunningTasks'), false)
-
-    const expand = buttonByText(host, 'Expand full text')!
-    assert.ok(expand.getAttribute('aria-expanded') === 'false' && document.getElementById(expand.getAttribute('aria-controls')!))
-    expand.focus(); await actClick(expand)
-    assert.ok(expand.isConnected && document.activeElement === expand)
-    const openPill = mustQuery(host, '.msg-human-pill-collapsible')
-    assert.ok(openPill.textContent?.includes('otherRunningTasks') && !openPill.textContent?.includes('Expand full text'))
-
-    const collapse = buttonByText(host, /^Collapse$/)!
-    assert.equal(collapse.getAttribute('aria-expanded'), 'true')
-    await actClick(collapse)
-    assert.ok(document.activeElement === expand && !host.querySelector('.msg-human-pill-collapsible')?.textContent?.includes('otherRunningTasks'))
-
-    const humanPills = [...host.querySelectorAll('.msg-human-pill')].filter((p) => p.textContent?.includes('人类排队长文'))
-    assert.ok(humanPills.length === 1 && !humanPills[0]!.closest('.msg-human-row')!.classList.contains('msg-human-row-external') && !humanPills[0]!.classList.contains('msg-human-pill-collapsible') && humanPills[0]!.textContent?.includes('人人人'))
+test('排队智能体消息只显示一级摘要，详情保留全文和复制，用户输入保留气泡', async () => {
+  const text = `后台子代理任务已结算。\n\n${'x'.repeat(700)}\notherRunningTasks`
+  await withMockClipboard(async ({ copied }) => {
+    await withTimeline({ live: makeLive([
+      { id: 'fu-agent', submissionId: 30, text, mode: 'followUp', origin: 'agent', createdAt: 5 },
+      { id: 'fu-human', submissionId: 31, text: `用户排队长文：${'人'.repeat(700)}`, mode: 'followUp', origin: 'human', createdAt: 6 },
+    ], 9) }, async ({ host }) => {
+      const row = mustQuery(host, '[data-origin="agent"]')
+      const trigger = mustQuery<HTMLButtonElement>(row, 'button[aria-haspopup="dialog"]')
+      assert.equal(trigger.querySelector('.helmx-timeline-row-summary')?.textContent, '后台子代理任务已结算。')
+      assert.equal(row.querySelector('[role="status"]')?.textContent, 'Queued')
+      assert.doesNotMatch(row.textContent ?? '', /otherRunningTasks/)
+      assert.match(mustQuery(host, '.msg-human-pill-queued').textContent ?? '', /用户排队长文/)
+      await actClick(trigger)
+      const detail = mustQuery(document.body, '[role="dialog"]')
+      assert.match(detail.textContent ?? '', /otherRunningTasks/)
+      await actClick(mustQuery<HTMLButtonElement>(detail, 'button[aria-label="Copy"]'))
+      assert.deepEqual(copied, [text])
+      await actKey(detail, 'Escape')
+      await waitForCondition(() => !document.body.querySelector('[role="dialog"]'))
+      assert.ok(document.activeElement === trigger)
+    })
   })
-
-  // Unified muted grey style across all origins x modes x lengths in light & dark themes
-  const style = document.createElement('style'); style.textContent = readHostStyles(); document.head.appendChild(style)
-  const origTheme = document.documentElement.getAttribute('data-theme')
-  const queuedInputs: NonNullable<ConversationLive['queuedInputs']> = []
-  for (const origin of ['human', 'agent', 'trigger'] as const) {
-    for (const mode of ['steer', 'followUp'] as const) {
-      for (const long of [false, true]) {
-        const id = `${origin}-${mode}-${long ? 'long' : 'short'}`
-        queuedInputs.push({ id, submissionId: queuedInputs.length + 1, origin, mode, createdAt: 5, text: `${id}: ${long ? '完整消息'.repeat(200) : '简短消息'}` })
-      }
-    }
-  }
-  try {
-    for (const theme of ['light', 'dark'] as const) {
-      document.documentElement.setAttribute('data-theme', theme)
-      await withTimeline({ live: makeLive(queuedInputs, 9) }, async ({ host }) => {
-        const palette = getComputedStyle(document.documentElement)
-        const [bg, fg] = [palette.getPropertyValue('--bg-subtle').trim(), palette.getPropertyValue('--fg-muted').trim()]
-        assert.ok(bg && fg)
-        const pills = [...host.querySelectorAll<HTMLElement>('.msg-human-pill')]
-        assert.ok(pills.length === queuedInputs.length && host.querySelectorAll('.msg-human-collapse-btn').length === 4)
-        const assertMuted = (pill: HTMLElement) => {
-          const cs = getComputedStyle(pill)
-          assert.ok(cs.backgroundColor === bg && cs.color === fg && cs.borderTopStyle === 'solid' && cs.borderLeftStyle === 'solid' && cs.borderTopWidth === '1px' && cs.borderLeftWidth === '1px' && cs.boxShadow === 'none' && Number(cs.opacity || '1') === 1 && cs.fontSize === '15px')
-          const body = pill.querySelector('.msg-human-collapsed-text') ?? pill.querySelector('.msg-ai-body')!
-          assert.ok(getComputedStyle(body).color === fg && getComputedStyle(body).fontSize === '15px')
-        }
-        for (const pill of pills) {
-          assertMuted(pill)
-          const toggle = pill.querySelector<HTMLButtonElement>('.msg-human-collapse-btn')
-          if (!toggle) continue
-          assert.equal(toggle.getAttribute('aria-expanded'), 'false')
-          await actClick(toggle); assert.equal(toggle.getAttribute('aria-expanded'), 'true'); assertMuted(pill)
-          await actClick(toggle); assert.equal(toggle.getAttribute('aria-expanded'), 'false'); assertMuted(pill)
-        }
-      })
-    }
-  } finally {
-    style.remove()
-    if (origTheme === null) document.documentElement.removeAttribute('data-theme')
-    else document.documentElement.setAttribute('data-theme', origTheme)
-  }
 })
 
 test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 followUp 转为插话契约', async () => {
@@ -315,9 +262,9 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
     await withStubbedQueueApi(async ({ promotes }) => {
       const baseConv = makeConv({ title: '测试排队卡片', status: 'working' })
       await withTimeline({ conversation: baseConv, live: makeLive([qSteer, qFollow1]), storeOpts: { uiContributions: rendererUi, plugins: [reportsPlugin] } }, async ({ host, store, renderConv }) => {
-        assert.ok(host.querySelectorAll('.timeline-plugin-card-queued').length === 2 && host.querySelectorAll('[data-testid="queued-report-card"]').length === 2 && host.querySelectorAll('.msg-human-pill').length === 0)
-        assert.match(host.textContent ?? '', /Steer · injected at the next step boundary/)
-        assert.match(host.textContent ?? '', /Queued · sent after the current turn ends/)
+        assert.ok(host.querySelectorAll('.timeline-incoming .timeline-queue-inline').length === 2 && host.querySelectorAll('[data-testid="queued-report-card"]').length === 2 && host.querySelectorAll('.msg-human-pill').length === 0)
+        assert.equal(host.querySelector('[role="status"][aria-label^="Steer ·"]')?.textContent, 'Steer pending')
+        assert.equal(host.querySelector('[role="status"][aria-label^="Queued ·"]')?.textContent, 'Queued')
         const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
         assert.equal(flushBtns.length, 1); await actClick(flushBtns[0]!); assert.deepEqual(promotes, [{ id: 1, submissionId: 92 }])
 
@@ -327,7 +274,7 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
 
         act(() => { store.updateLive((prev) => ({ ...prev, plugins: prev.plugins.map((p) => (p.id === 'ext:reports' ? { ...p, enabled: false, status: 'disabled' as const } : p)), uiContributions: [] })) })
         await flushAct()
-        assert.ok(host.querySelectorAll('[data-testid="queued-report-card"]').length === 0 && host.querySelectorAll('.msg-human-pill').length === 2)
+        assert.ok(host.querySelectorAll('[data-testid="queued-report-card"]').length === 0 && host.querySelectorAll('.timeline-incoming button[aria-haspopup="dialog"]').length === 2)
       })
     })
 
@@ -553,7 +500,7 @@ test('连续汇报保留各轮正文与原有派工行，详情按需挂载', as
       await flushAct()
       assert.ok(!first.hidden && first.isConnected && answer.isConnected)
       assert.deepEqual([...host.querySelectorAll('.msg-ai-block > .msg-ai-body')].map((el) => el.textContent), ['浏览器复测已通过', '重连修复已集成', '已合入主干'])
-      assert.deepEqual([...host.querySelectorAll('.timeline-inner > [data-entry-id] > .plugin-card')].map((el) => el.textContent), ['汇报 6', '汇报 8'])
+      assert.deepEqual([...host.querySelectorAll('.timeline-inner > .timeline-incoming .timeline-incoming-content')].map((el) => el.textContent), ['汇报 6', '汇报 8'])
       assert.ok(calls.every(row => row.isConnected && !row.hasAttribute('data-error') && !row.querySelector('.spin-slow')))
       assert.doesNotMatch(document.body.textContent ?? '', /详情 b/)
       await actClick(mustQuery(calls[1]!, 'button'))

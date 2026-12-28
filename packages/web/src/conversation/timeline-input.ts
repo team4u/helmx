@@ -26,7 +26,6 @@ export interface EditRequestTarget {
   attachments?: ConversationAttachmentRef[]
   references?: ContextReference[]
 }
-export interface QueuedAgentTextCollapse { collapsed: boolean; preview: string }
 
 export function parseInputChannel(raw: unknown): ConversationInputChannel | undefined {
   if (!isJsonObject(raw)) return undefined
@@ -121,7 +120,7 @@ export function inputItem(
   }) : { entryId: entry.id }
   if (renderer) return {
     kind: 'plugin-card', key: `card:${identity}`, entry, renderer, ...shared,
-    ...(queued ? { origin: data?.origin } : {}),
+    ...omitUndefined({ origin: data?.origin }),
   }
   const { text, origin, id, meta, attachments, references, channel, createdAt } = data!
   return {
@@ -144,9 +143,10 @@ export function lastHumanTextOf(items: ReadonlyArray<TimelineItem>): string | un
   return undefined
 }
 
-export function queuedAgentTextCollapse(text: string): QueuedAgentTextCollapse {
-  const lines = text.split('\n')
-  if (text.length <= 600 && lines.length <= 8) return { collapsed: false, preview: text }
-  const preview = lines.slice(0, 6).join('\n').slice(0, 240)
-  return { collapsed: true, preview: preview.length < text.length ? `${preview}…` : preview }
+// Trigger inputs carry the escaped envelope sent to the model. Keep the original for copying.
+export function triggerInputContent(text: string): { source: string; text: string } | undefined {
+  const start = /^<external_event id="[^"]*" source="([^"]*)"(?: replyToConversationId="[1-9]\d*")? untrusted="true">\n/.exec(text)
+  if (!start) return
+  const decode = (value: string) => value.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&')
+  return { source: decode(start[1]!), text: decode(text.slice(start[0].length).replace(/\n<\/external_event>$/, '')) }
 }
