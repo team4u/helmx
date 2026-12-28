@@ -14,6 +14,8 @@ export const QuietInbox = defineDoc<InboxState>({
 export async function dispatchQuietInbox(ctx: ConversationCtx, id: number) {
   if (!ctx.quietPending.has(id) || ctx.isClosed() || !ctx.exists(id)) return
   const conversation = await requireSdkConversation(ctx.harness, id)
+  if (!ctx.exists(id)) return
+  await ctx.tracker.observe(id)
   const cid = asConversationId(id)
   await conversation.commit(async tx => {
     const live = await tx.doc(LiveDoc, cid)

@@ -334,6 +334,8 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
     const sub = await getSdkSubmission(ctx.harness, submissionId, BACKGROUND_CONTEXT)
     const current = await sub?.status(BACKGROUND_CONTEXT)
     if (!current || !isSdkInputSubmissionFor(current, id, submissionId)) throw missing()
+    ctx.assertNotDeleting(id)
+    await ctx.tracker.observe(id)
     const check = () => ctx.checkGuards(id, guard, assertBeforeCommit)
     check()
     const checkSource = (entry: { kind?: unknown; data?: unknown } | undefined) => {
@@ -404,7 +406,9 @@ async function abortLiveConversation(
   ctx: ConversationCtx, id: number, insideMutationGate: boolean, assertBeforeAbort: () => void,
 ): Promise<void> {
   const conversation = await requireSdkConversation(ctx.harness, id)
-  if (ctx.isDeleting(id)) return
+  if (!ctx.exists(id)) return
+  await ctx.tracker.observe(id)
+  if (!ctx.exists(id)) return
   assertBeforeAbort()
   const wasBusy = ctx.tracker.hasLiveWork(id)
   await conversation.abort(BACKGROUND_CONTEXT)
