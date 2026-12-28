@@ -4,7 +4,7 @@
 import { s, type ConversationScope, type ConversationSummary, type Infer } from '@helmx/protocol/browser'
 import type { PluginClientAssets } from '../asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId } from '../shared-helpers.js'
-import { PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, PLAN_TITLE_MAX_CHARS } from './plan-values.js'
+import { PLAN_HANDOFF_SOURCE_ROLES, PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, PLAN_TITLE_MAX_CHARS } from './plan-values.js'
 
 export * from './plan-values.js'
 export { asConversationEntryEvent, asDeletedConversationId as asPlanDeletedConversationId }
@@ -114,7 +114,7 @@ export const PLAN_HANDOFF_OUTPUT_SCHEMA = s.object({
 
 export const PLAN_HANDOFF_SOURCE_SCHEMA = s.object({
   entryId: s.integer({ minimum: 1, description: 'Source conversation entry id that the goal-driven draft was distilled from' }),
-  role: s.enum(['user', 'assistant', 'tool'], { description: 'Speaker of the source entry' }),
+  role: s.enum(PLAN_HANDOFF_SOURCE_ROLES, { description: 'Speaker or input source of the entry' }),
 })
 
 /** `handoff_draft` output: the exact opening message (`draft`) plus where it would be sent. Nothing is created. */

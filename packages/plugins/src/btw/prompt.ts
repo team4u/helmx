@@ -1,5 +1,6 @@
 /** Pure prompt-guard constants and timeline-entry extraction helpers for `builtin:btw`. */
 import { omitUndefined, escapeXml, HelmxError, isJsonObject, type ConversationEntry } from '@helmx/protocol'
+import { evidenceEntryModel, evidenceInputRole, evidenceReplySource, isVisibleEvidenceEntry } from '../conversation-evidence.js'
 import { textBlocks } from '../conversation-text.js'
 import {
   BTW_MAX_ERROR_CHARS, BTW_MAX_JOIN_PAYLOAD_CHARS, BTW_MAX_TOOL_SUMMARY_CHARS,
@@ -156,9 +157,9 @@ export function extractBtwTurnSnapshot(turnEntries: ReadonlyArray<ConversationEn
 }
 
 function extractEntryAssistantText(entry: ConversationEntry, redact: (text: string) => string): string {
-  if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) return ''
+  if (entry.kind !== 'pi.assistant') return ''
   const chunks: string[] = []
-  for (const msg of entry.model) {
+  for (const msg of evidenceEntryModel(entry)) {
     if (!isJsonObject(msg) || msg['role'] !== 'assistant' || msg['stopReason'] === 'error' || msg['stopReason'] === 'aborted') continue
     const chunk = collectAssistantMsgText(msg, redact)
     if (chunk !== undefined) chunks.push(chunk)
@@ -232,12 +233,15 @@ export function buildCrossProfileBtwPrompt(input: CrossProfileBtwPromptInput): s
   const start = input.parentEntries.findLastIndex(entry => entry?.kind === 'pi.reset') + 1
   const neutralLines: string[] = []
   for (const entry of input.parentEntries.slice(start)) {
+    if (!isVisibleEvidenceEntry(entry)) continue
     if (entry.kind === 'helmx.input' && isJsonObject(entry.data)) {
       const rawText = nonEmptyTrimmed(entry.data, 'text')
-      if (rawText) neutralLines.push(`${entry.data['origin'] === 'human' ? '[User]' : '[Input]'}: ${redact(rawText)}`)
+      if (rawText) neutralLines.push(`${evidenceInputRole(entry) === 'user' ? '[User]' : '[Input]'}: ${redact(rawText)}`)
     } else if (entry.kind === 'pi.assistant') {
       const assistantText = extractEntryAssistantText(entry, redact)
-      if (assistantText) neutralLines.push(`[Parent @${input.parentProfileId}]: ${assistantText}`)
+      const replySource = evidenceReplySource(entry, redact)
+      const speaker = replySource === undefined ? `Parent @${input.parentProfileId}` : `Public background reply: ${replySource}`
+      if (assistantText) neutralLines.push(`[${speaker}]: ${assistantText}`)
     }
   }
 

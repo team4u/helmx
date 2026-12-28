@@ -13,6 +13,7 @@ export const PLAN_TOOL_PROPOSE = 'plan_propose' as const
 export const PLAN_INPUT_META_KEY = PLAN_PLUGIN_ID
 export const PLAN_TITLE_MAX_CHARS = 120
 export const PLAN_HANDOFF_MAX_BYTES = 131_072
+export const PLAN_HANDOFF_SOURCE_ROLES = ['user', 'agent', 'trigger', 'input', 'assistant', 'tool'] as const
 
 function ownField(value: unknown, key: string): unknown {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, key)

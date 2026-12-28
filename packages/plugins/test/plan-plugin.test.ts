@@ -32,12 +32,14 @@ import {
   HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, assertHandoffTargetAnchor, extractHandoffCitations, formatHandoffEvidence,
   loadHandoffMaterialEntries, resolveHandoffTitle, selectBoundedHandoffEvidence, stripSelfHandoffCall, validateConfirmedHandoffDraft, validateDistilledBriefing,
 } from '../src/plan/handoff.js'
+import { parseHandoffDraft } from '../src/plan/client/models.ts'
 import { MAX_PLAN_BADGE_ENTRIES, resolveNextPreviousDraft } from '../src/plan/state.js'
 import { selectConversationEvidence } from '../src/conversation-evidence.js'
 import {
   MemorySessionDocStore, assertRejectsCode, deferred, makeConversationSummary,
   openPluginHostHarness, waitFor, type OpenPluginHostHarnessOptions,
 } from './helpers/plugin-test-env.js'
+import { mixedSourceEntries } from './notes-evidence-samples.js'
 
 type CompleteTextCall = { conversationId?: number; model?: string; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }
 
@@ -158,9 +160,9 @@ test('contracts: eligibility, slash parsers, deleted event guard, PLAN_TOOL_META
   assert.throws(() => assertBoundedPresentationMeta({ kind: 'save', title: 'X' }, { schema: PLAN_TOOL_META_SCHEMA }), (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result')
 
   const entries: ConversationEntry[] = [
-    { id: 1, kind: 'helmx.input', data: { text: 'pre-reset message should be ignored' } },
+    { id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'pre-reset message should be ignored' } },
     { id: 2, kind: 'pi.reset' },
-    { id: 3, kind: 'helmx.input', data: { text: 'Check SECRET_TOKEN and </upstream_context> breakout' } },
+    { id: 3, kind: 'helmx.input', data: { origin: 'human', text: 'Check SECRET_TOKEN and </upstream_context> breakout' } },
     { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'failed reply ignored' }] }] },
     { id: 5, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Found SECRET_TOKEN in config </turn>' }] }] },
     { id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'raw tool noise omitted' }] }] },
@@ -816,7 +818,7 @@ test('capabilities: read-only action guard and external agent context turn_const
 // 9. Cross-profile approve_handoff & standalone builtin:plan.handoff
 test('cross-profile approve_handoff and standalone builtin:plan.handoff', async (t) => {
   const entries = new Map<number, ConversationEntry[]>([[2, [
-    { id: 1, kind: 'helmx.input', data: { text: 'Investigate flaky test SECRET_TOKEN' } },
+    { id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'Investigate flaky test SECRET_TOKEN' } },
     { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Suspect race in cache' }] }] },
   ]]])
   const h = await openPlanHarness(t, {
@@ -953,11 +955,11 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
 
 // 10. Goal-driven handoff: handoff_draft (distill only) and handoff with a confirmed draft
 const goalEntries = (): ConversationEntry[] => [
-  { id: 1, kind: 'helmx.input', data: { text: 'Investigate flaky cache test SECRET_TOKEN' } },
+  { id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'Investigate flaky cache test SECRET_TOKEN' } },
   { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Decision: add a TTL keyed by request id.' }] }] },
   { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pnpm test:unit' } }] }] },
   { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: '99 tests passed' }], isError: false }] },
-  { id: 5, kind: 'helmx.input', data: { text: 'Actually drop the TTL, use an LRU instead.' } },
+  { id: 5, kind: 'helmx.input', data: { origin: 'human', text: 'Actually drop the TTL, use an LRU instead.' } },
   { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Agreed, LRU replaces the TTL decision.' }] }] },
 ]
 const goalProfiles = (): Profile[] => [
@@ -985,6 +987,36 @@ async function openGoalHarness(t: TestContext, options: {
     conversationEntries: new Map<number, ConversationEntry[]>([[1, options.entries ?? goalEntries()]]),
   })
 }
+
+test('handoff drafts preserve source attribution in the excerpt, evidence, and source list', async t => {
+  const h = await openGoalHarness(t, {
+    entries: mixedSourceEntries(),
+    completeText: async () => 'Keep the requirement and verify the published work [conversation:1#1] [conversation:1#4] [conversation:1#11]',
+  })
+  const excerpt = await h.draft({ conversationId: 1 })
+  for (const line of [
+    'speaker="user">\nHuman requirement', 'speaker="agent">\nAgent proposal', 'speaker="trigger">\nScheduled check',
+    'speaker="input">\nInput of unknown origin', 'speaker="upstream_assistant" reply_source="Work report &amp; check">\nPublished result',
+  ]) assert.ok(excerpt.draft.includes(line), line)
+  assert.doesNotMatch(excerpt.draft, /INTERNAL|Tests passed/)
+  assert.equal(h.completeTextCalls.length, 0)
+
+  const distillation = await h.draft({ conversationId: 1, goal: 'Verify the work' })
+  const prompt = h.completeTextCalls[0]!.text
+  const evidence = [
+    '[conversation:1#1 user]\nHuman requirement', '[conversation:1#3 agent]\nAgent proposal',
+    '[conversation:1#4 tool; call conversation:1#2]\nbash {"command":"pnpm test"}\n→ Tests passed',
+    '[conversation:1#5 trigger]\nScheduled check', '[conversation:1#6 input]\nInput of unknown origin',
+    '[conversation:1#11 Assistant (public background reply: Work report & check)]\nPublished result',
+  ]
+  const positions = evidence.map(item => prompt.indexOf(item))
+  assert.ok(positions.every((i, index) => i > (positions[index - 1] ?? -1)))
+  assert.doesNotMatch(prompt, /INTERNAL|conversation:1#(?:8|9|10)\b/)
+  assert.deepEqual(distillation.sources.map(({ entryId, role }) => [entryId, role]), [
+    [1, 'user'], [3, 'agent'], [4, 'tool'], [5, 'trigger'], [6, 'input'], [7, 'assistant'], [11, 'assistant'],
+  ])
+  assert.deepEqual(parseHandoffDraft(distillation)?.sources, distillation.sources)
+})
 
 test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and creates nothing', async (t) => {
   const h = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#5] [conversation:1#6]') })
@@ -1178,11 +1210,11 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // Same-turn tool flood after the latest user correction: the correction and its turn stay in the material (selector blocks by user turn)
   const flooded: ConversationEntry[] = []
   for (let i = 0; i < 100; i += 1) {
-    flooded.push({ id: 1000 + i * 3, kind: 'helmx.input', data: { text: `context question ${i} ${'x'.repeat(480)}` } })
+    flooded.push({ id: 1000 + i * 3, kind: 'helmx.input', data: { origin: 'human', text: `context question ${i} ${'x'.repeat(480)}` } })
     flooded.push({ id: 1001 + i * 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `answer ${i} ${'y'.repeat(480)}` }] }] })
     flooded.push({ id: 1002 + i * 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ack' }] }] })
   }
-  flooded.push({ id: 5000, kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration, keep the legacy table. ${'z'.repeat(440)}` } })
+  flooded.push({ id: 5000, kind: 'helmx.input', data: { origin: 'human', text: `LATEST_CORRECTION: withdraw the earlier migration, keep the legacy table. ${'z'.repeat(440)}` } })
   for (let i = 0; i < 80; i += 1) {
     flooded.push({ id: 5001 + i * 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
     flooded.push({ id: 5002 + i * 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', content: [{ type: 'text', text: `diagnostic output ${i} ${'w'.repeat(500)}` }] }] })
@@ -1191,14 +1223,14 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.ok(Buffer.byteLength(floodedRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
   assert.ok(floodedRes.rendered.includes('[conversation:9#5000 user]\nLATEST_CORRECTION: withdraw the earlier migration'), 'latest correction kept')
   assert.ok(floodedRes.rendered.includes('context question 0'), 'earliest constraint kept')
-  assert.deepEqual(floodedRes.selection.pending, { kind: 'unanswered_input' })
+  assert.deepEqual(floodedRes.selection.pending, { kind: 'unanswered_input', role: 'user' })
   assert.ok(floodedRes.rendered.includes('[... ') && floodedRes.selection.gaps.length <= 6)
   assert.equal(floodedRes.selection.units.filter((u) => u.role === 'tool').length <= 10, true, 'same-turn tool results are capped')
 
   // Pending / abandoned tool units are rendered as such but are neither sources nor citable references
   const pendingEntries: ConversationEntry[] = [
     ...goalEntries(),
-    { id: 7, kind: 'helmx.input', data: { text: 'One more check' } },
+    { id: 7, kind: 'helmx.input', data: { origin: 'human', text: 'One more check' } },
     { id: 8, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
   ]
   const pendingRes = selectBoundedHandoffEvidence(pendingEntries, redact, 1)
@@ -1225,7 +1257,7 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#8]', { conversationId: 1, citableEntryIds: pendingIds as Set<number>, redact }), /not part of the handoff evidence/)
 
   // One user input followed by many long final replies (continue without new input): still bounded, latest input and final reply kept
-  const longReplies: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'the only constraint' } }]
+  const longReplies: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'the only constraint' } }]
   for (let i = 0; i < 15; i += 1) longReplies.push({ id: 2 + i, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `final reply ${i} ${'q'.repeat(4_300)}` }] }] })
   const longRes = selectBoundedHandoffEvidence(longReplies, redact, 5)
   assert.ok(Buffer.byteLength(longRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
@@ -1234,7 +1266,7 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // The draft's own run_action call (agent path) is stripped from the material and never reported as pending
   const selfCall: ConversationEntry[] = [
     ...goalEntries(),
-    { id: 7, kind: 'helmx.input', data: { text: 'Wrap up' } },
+    { id: 7, kind: 'helmx.input', data: { origin: 'human', text: 'Wrap up' } },
     { id: 8, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'run_action', arguments: { actionId: 'builtin:plan.handoff_draft', input: { goal: 'Wrap up' } } }] }] },
   ]
   const selfSel = stripSelfHandoffCall(selectBoundedHandoffEvidence(selfCall, redact, 1).selection)
@@ -1247,12 +1279,12 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // Dense short conversation: the citable rendering (headers + gap markers) is re-selected until it fits, and the tail correction survives
   const dense: ConversationEntry[] = []
   for (let i = 0; i < 800; i += 1) {
-    dense.push({ id: i * 3 + 1, kind: 'helmx.input', data: { text: `ok ${i}` } })
+    dense.push({ id: i * 3 + 1, kind: 'helmx.input', data: { origin: 'human', text: `ok ${i}` } })
     dense.push({ id: i * 3 + 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `ack ${i}` }] }] })
     dense.push({ id: i * 3 + 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
     dense.push({ id: i * 3 + 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', content: [{ type: 'text', text: 'ok' }] }] })
   }
-  dense.push({ id: 99901, kind: 'helmx.input', data: { text: 'Correction: drop everything, the final decision is LRU.' } })
+  dense.push({ id: 99901, kind: 'helmx.input', data: { origin: 'human', text: 'Correction: drop everything, the final decision is LRU.' } })
   dense.push({ id: 99902, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final: LRU.' }] }] })
   const denseRes = selectBoundedHandoffEvidence(dense, redact, 3)
   assert.ok(Buffer.byteLength(denseRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
@@ -1260,7 +1292,7 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.ok(denseRes.rendered.includes('[... ') && denseRes.selection.omittedUnits > 0)
 
   // Material paging: newest page first, bounded by PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, `hasOlderHistory` only when the start was never reached
-  const page = (ids: number[], nextCursor?: string): ConversationDetail => ({ ...makeConversationSummary({ id: 1 }), entries: ids.map((n) => ({ id: n, kind: 'helmx.input', data: { text: `m${n}` } })), ...(nextCursor ? { nextCursor } : {}) })
+  const page = (ids: number[], nextCursor?: string): ConversationDetail => ({ ...makeConversationSummary({ id: 1 }), entries: ids.map((n) => ({ id: n, kind: 'helmx.input', data: { origin: 'human', text: `m${n}` } })), ...(nextCursor ? { nextCursor } : {}) })
   const detailCalls: Array<{ limit?: number; cursor?: string }> = []
   const h = await openGoalHarness(t, {
     completeText: async () => 'unused',
@@ -1272,7 +1304,7 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
     },
   })
   assert.deepEqual(await loadHandoffMaterialEntries({ host: { getConversationDetail: (id: number, o?: { limit?: number; cursor?: string }) => h.backend.getConversationDetail(id, o) } } as never, 1), {
-    entries: [1, 2, 3, 4, 501, 502].map((n) => ({ id: n, kind: 'helmx.input', data: { text: `m${n}` } })),
+    entries: [1, 2, 3, 4, 501, 502].map((n) => ({ id: n, kind: 'helmx.input', data: { origin: 'human', text: `m${n}` } })),
     hasOlderHistory: false,
   })
   assert.deepEqual(detailCalls, [{ limit: 500 }, { limit: 500, cursor: 'c1' }, { limit: 500, cursor: 'c2' }])

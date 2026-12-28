@@ -8,7 +8,7 @@ import {
 import type { BadgeTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  PLAN_HANDOFF_MAX_BYTES, PLAN_TITLE_MAX_CHARS,
+  PLAN_HANDOFF_MAX_BYTES, PLAN_HANDOFF_SOURCE_ROLES, PLAN_TITLE_MAX_CHARS,
   type PlanApprovedInfo, type PlanDraftSummary, type PlanHandoffDraft, type PlanHandoffKind,
   type PlanHandoffSource, type PlanProposeOutcome, type PlanSessionView,
 } from './types.ts'
@@ -108,8 +108,8 @@ function parseHandoffSources(raw: unknown): PlanHandoffSource[] {
   const out: PlanHandoffSource[] = []
   for (const item of raw) {
     if (!isPlainObject(item) || !isPosInt(item['entryId'])) continue
-    const role = item['role']
-    if (role !== 'user' && role !== 'assistant' && role !== 'tool') continue
+    const role = PLAN_HANDOFF_SOURCE_ROLES.find(value => value === item['role'])
+    if (role === undefined) continue
     out.push({ entryId: item['entryId'], role })
   }
   return out
