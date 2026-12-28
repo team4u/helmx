@@ -143,7 +143,7 @@ test('conversation query CLI forwards overview filters and translates --current 
   const result = {
     bootId: 'test', seq: 17, rowsRevision: 'rows', counts: { all: 0, quiet: 0, needs_attention: 0, unread_done: 0, running: 0, archived: 0 },
     groups: [], page: null, coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] },
-    options: { profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false, sources: { human: 0, automated: 0, archived: 0 } },
+    options: { profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false, sources: { human: 0, automated: 0, archived: 0 }, automatedNeedsAttention: 0 },
   } satisfies ConversationTreeQueryResult
   const { json, lastHit, fail, hits } = await openMockHubCli(t, { 'POST /api/conversations/query': () => ({ body: result }) })
   const args = ['conversations', 'query', '--group-by', 'node', '--node', 'local', '--q', '#42', '--limit', '5']

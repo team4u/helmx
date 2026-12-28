@@ -27,6 +27,11 @@ async function withGrid(
   window.ResizeObserver = ResizeObserver
   try {
     await withOverview(store, async ({ container }) => {
+      if (group !== 'node') {
+        const more = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => /^Load more conversations/.test(button.textContent ?? ''))
+        for (let index = 0; index < 6 && more(); index++) await actClick(more())
+        assert.ok(!more())
+      }
       const grid = container.querySelector<HTMLElement>('.overview-sections')!
       const scroller = container.querySelector<HTMLElement>('.screen-host-body')!
       Object.defineProperty(scroller, 'scrollHeight', { get: () => Number.parseFloat(grid.querySelector<HTMLElement>('.helmx-virtual-rows')!.style.height) })
@@ -63,18 +68,17 @@ test('总览共享窗口覆盖大量单卡分组，折叠裁切批量全选，�
     await act(async () => buttons(container)[0]!.focus())
     await actKey(document.activeElement, 'End')
     await actClick(document.activeElement, { shiftKey: true })
-    assert.ok(bar.textContent?.includes('300 selected'))
+    assert.ok(bar.textContent?.includes('8 selected'))
     await actKey(document.activeElement, 'Home')
-    await actClick(buttonByText(bar, 'Clear'))
     await actClick(buttonByText(bar, 'Select all'))
-    assert.ok(bar.textContent?.includes('300 selected'))
+    await waitForCondition(() => bar.textContent?.includes('300 selected') === true)
     const second = container.querySelectorAll('.overview-section')[1]!
     await actClick(second.querySelector('.screen-section-toggle'))
     assert.ok(bar.textContent?.includes('299 selected'))
     assert.equal(buttons(second).length, 0)
     await act(async () => buttons(container)[0]!.focus())
     await moveFocus('ArrowDown', '#298')
-    await moveFocus('End', '#1')
+    await moveFocus('End', '#292')
     assert.equal(document.activeElement?.getAttribute('aria-pressed'), 'true')
     await moveFocus('Home', '#300')
     assert.ok(container.querySelectorAll('.overview-section').length < 40)

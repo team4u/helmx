@@ -1,12 +1,13 @@
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
-import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile } from '@helmx/protocol'
+import { isPluginSummaryActive, type ConversationSummary, type ConversationTreeQuery, type HelmxSnapshot, type PluginSummary, type PluginUiContribution, type Profile } from '@helmx/protocol'
 import type { SseFrameSender } from './sse-stream.js'
 import { modelRoutes, snapshotRoute } from './shell-api.js'
 import { mountDomRoot, waitForCondition, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, type FetchJsonStubHandle, type RecordedFetchCall } from './fetch-stub.js'
 import { makeConversation } from './fixtures.js'
+import { archiveQueryResponse } from './overview-harness.js'
 import { isApplePlatform, SIDEBAR_COLLAPSED_STORAGE_KEY, type HelmxShortcutDetail } from '../../src/shell/shortcuts-model.js'
 import { resetStandbyDrafts } from '../../src/conversation/agent-standby/standby-drafts.js'
 import { clearWindowUiStateStorage } from './store.js'
@@ -17,6 +18,7 @@ export interface FetchHarnessOptions {
   profiles?: Profile[]
   plugins?: PluginSummary[]
   ui?: PluginUiContribution[]
+  pluginDocs?: HelmxSnapshot['pluginDocs']
   onActionPost?: (url: string) => void
 }
 
@@ -71,12 +73,19 @@ export function createShortcutsAppHarness(_createRootFn: ((container: Element) =
       makeShortcutConversation(2, { status: 'working', title: '分屏会话' }),
     ]
     const profiles = options.profiles ?? [{ id: 'assistant', name: 'Assistant' }]
+    const { plugins = [], ui = [], pluginDocs = [] } = options
+    const bootId = 'shortcuts-test-boot'
 
     fetchStub = stubFetchJson([
       { match: '/api/auth/status', respond: { configured: true, authenticated } },
       { match: '/api/profiles', method: 'GET', respond: profiles },
       ...modelRoutes.map(route => ({ ...route, method: 'GET' })),
-      snapshotRoute({ bootId: 'shortcuts-test-boot', conversations, plugins: options.plugins ?? [], ui: options.ui ?? [] },
+      { match: '/api/conversations/query', method: 'POST', respond: ({ json }: RecordedFetchCall) => archiveQueryResponse(json as ConversationTreeQuery, {
+        bootId, seq: 1, conversations, profiles, uiContributions: ui,
+        activePlugins: new Set(plugins.filter(isPluginSummaryActive).map(plugin => plugin.id)),
+        pluginDocs: Object.fromEntries(pluginDocs.map(doc => [`${doc.pluginId}/${doc.name}`, doc.value])),
+      }) },
+      snapshotRoute({ bootId, conversations, plugins, ui, pluginDocs },
         send => { sendEvent = send }, () => { sendEvent = undefined }),
       { match: /^\/api\/conversations\/(\d+)\/abort$/, method: 'POST', respond: ({ url }: RecordedFetchCall) => {
         abortCalls.push(Number(/^\/api\/conversations\/(\d+)\/abort$/.exec(url)![1]))

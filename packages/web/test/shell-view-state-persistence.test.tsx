@@ -16,6 +16,7 @@ ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { SidebarConversationList } = await import('../src/shell/SidebarConversationList.js')
 const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+const { stubOverviewQuery } = await import('./helpers/overview-harness.js')
 const { ProfileCenter } = await import('../src/profiles/ProfileCenter.js')
 const { ModelCenter } = await import('../src/models/ModelCenter.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
@@ -141,7 +142,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     }
   })
 
-  test('ConversationOverview persists collapsed groups across refresh with primary/split isolation', async () => {
+  test('ConversationOverview persists collapsed groups across refresh with primary/split isolation', async t => {
     const local = createMemoryStorage(), session = createMemoryStorage()
     const appStore = makeAppStore({
       profiles: [{ id: 'assistant', name: 'Assistant' }],
@@ -152,6 +153,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
       ],
       primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'overview' },
     })
+    t.onTestFinished(stubOverviewQuery(appStore).restore)
     const renderOv = (uiStore: UiStateStore, isSplit: boolean) => wrapHosted(appStore, uiStore, e(ConversationOverview, { isSplit }))
     const runToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')
 

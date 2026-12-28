@@ -14,6 +14,7 @@ import { actClick, actEvent, actKey, buttonByText, mockMatchMedia, mustQuery, re
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
+import { withOverviewStoreRoot } from './helpers/overview-harness.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 const projects = 'builtin:projects'
@@ -188,7 +189,7 @@ test('sidebar and split overview menus navigate to the selected row’s project 
   } } }))
   const resources = 'screen:builtin:projects/projects?projectId=b'
   const targets = ['overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fb&fixed=1', `${resources}&dialog=conversation-2`]
-  await withStoreRoot(h.store, h.view, async ({ host, rerender }) => {
+  await withOverviewStoreRoot(h.store, h.view, async ({ host, rerender }) => {
     for (const split of [false, true]) {
       if (split) await rerender(<ConversationOverview isSplit />)
       for (const label of split ? ['View all conversations', 'Project conversation details'] : ['Project conversation details']) {

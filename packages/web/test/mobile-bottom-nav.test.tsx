@@ -304,6 +304,7 @@ describe('mobile-bottom-nav', () => {
     const host = await mountChat({
       conversations: [makeShortcutConversation(3)],
       plugins,
+      pluginDocs: [{ pluginId, name: 'roster', value: { ...pluginDocs['demo:teams/roster'], byConversation: {} } }],
       profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
       ui: [
         ...uiContributions,
@@ -311,7 +312,6 @@ describe('mobile-bottom-nav', () => {
         { pluginId, surface: 'commandPalette', spec: { id: 'create', title: 'Create team', create: true, target: 'screen:demo:teams/list?create=1' } },
       ],
     })
-    await act(async () => sendPluginDocEvent(2, pluginId, 'roster', { ...pluginDocs['demo:teams/roster'], byConversation: {} }))
     await actHashChange('#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa&sp.fixed=1')
     const editor = await waitForComposerEditor(host, '.agent-standby-embedded textarea.composer-textarea')
     const hash = window.location.hash

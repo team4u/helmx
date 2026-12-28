@@ -132,10 +132,18 @@ function treeActivity(root: ConversationSummary, members: readonly ConversationS
   if (archived) return {
     bucket: 'archived' as const, representative: root, targetConversationId: root.id, activeSourceId: undefined,
     hasError: false, hasWaiting: false, compacting: false, activeDescendantCount: 0, backgroundActive: false, backgroundIds: undefined,
+    waitingSince: undefined, runningSince: undefined,
   }
   const backgroundIds = new Set<number>()
   let hasCompacting = false
+  let waitingSince: number | undefined, descendantRunningSince: number | undefined
   for (const c of members) {
+    if (c.pendingAskCount > 0 && c.pendingAskSince !== undefined) {
+      waitingSince = Math.min(waitingSince ?? c.pendingAskSince, c.pendingAskSince)
+    }
+    if (c.id !== root.id && isVisibleConversationRun(c) && c.runStartedAt !== undefined) {
+      descendantRunningSince = Math.min(descendantRunningSince ?? c.runStartedAt, c.runStartedAt)
+    }
     const isCompacting = compacting(c)
     hasCompacting ||= isCompacting
     if (isCompacting || pluginBackground?.(c)) backgroundIds.add(c.id)
@@ -153,7 +161,9 @@ function treeActivity(root: ConversationSummary, members: readonly ConversationS
   }
   const bucket: ConversationTreeBucket = facts.hasError || facts.hasWaiting ? 'needs_attention' : facts.hasMachineActive ? 'running'
     : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread && !viewed.has(root.id) ? 'unread_done' : 'quiet'
-  return { ...facts, bucket, representative, activeSourceId: active?.id, compacting: hasCompacting, backgroundActive: backgroundIds.size > 0, backgroundIds }
+  const runningSince = (isVisibleConversationRun(root) ? root.runStartedAt : undefined) ?? descendantRunningSince
+  return { ...facts, bucket, representative, activeSourceId: active?.id, waitingSince, runningSince,
+    compacting: hasCompacting, backgroundActive: backgroundIds.size > 0, backgroundIds }
 }
 
 type Tree = ReturnType<typeof treeActivity> & {
@@ -254,7 +264,12 @@ function projectRow(candidate: Candidate, read: ReadConversation, query: ReturnT
     ancestorPath: ancestorPath.reverse(), ancestorPathTruncated: parentId !== undefined,
     targetConversationId: target.id, targetStateChangeSeq: target.stateChangeSeq,
     representative: cardConversation(rootHit || candidate.representativeId === rootId ? root : requireRow(candidate.representativeId), redact),
-    activeSourceId: candidate.activeSourceId, compacting: candidate.compacting,
+    activeSourceId: candidate.activeSourceId,
+    activeSource: candidate.activeSourceId !== undefined && candidate.activeSourceId !== rootId && (rootHit || candidate.activeSourceId !== candidate.representativeId)
+      ? cardConversation(requireRow(candidate.activeSourceId), redact) : undefined,
+    waitingConversationId: hasWaiting && !rootHit ? candidate.targetConversationId : undefined,
+    runningSince: candidate.runningSince, waitingSince: rootHit ? root.pendingAskSince : candidate.waitingSince,
+    compacting: candidate.compacting,
     backgroundActive: candidate.backgroundActive || undefined, childBackgroundActive: candidate.childBackgroundActive,
     tracking: candidate.tracking, trackedAttention: rootHit ? undefined : candidate.trackedAttention,
     trackedFailure: rootHit ? undefined : candidate.trackedFailure,
@@ -338,7 +353,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const tracking = snapshot.trackingDocs && projectConversationTracking({
     docs: snapshot.trackingDocs, directories: [...directories.values()], byId, scope: trackingScope,
   })
-  let rowCount = 0
+  let rowCount = 0, automatedNeedsAttention = 0
   for (const [root, members] of collectTrees(byId)) {
     const profile = profileCatalog.get(root.profileId)
     if (rootsOnly && root.parentConversationId !== undefined || !acceptsRoot(root.id) || !isProfileOwnerActive(profile?.managedByPlugin, activePlugins)) continue
@@ -350,15 +365,16 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     nodes.add(rootNode)
     projects.add(rootProject)
     sources[archived ? 'archived' : automated ? 'automated' : 'human']++
-    if (profileId && profileId !== rootProfile || nodeId && nodeId !== rootNode || project && project !== rootProject) continue
-    if (!archived && source !== 'all' && (source === 'automated') !== automated) continue
+    const matchesFilters = (!profileId || profileId === rootProfile) && (!nodeId || nodeId === rootNode) && (!project || project === rootProject)
+    const matchesSource = archived || source === 'all' || (source === 'automated') === automated
+    if (!automated && (!matchesFilters || !matchesSource)) continue
     const rootMatches = !needle || matches(root) || (!exactId && (
       includes(profileLabel) || includes(rootNode) || includes(rootProject) || searchDirectories.some(directory => {
         const group = directory.byConversation.get(root.id)
         return group && !group.archived && [group.label, group.nodeId, group.cwd].some(includes)
       })
     ))
-    if (rootsOnly && !rootMatches) continue
+    if (rootsOnly && !rootMatches && !automated) continue
     const activity = treeActivity(root, members, viewed, archived, snapshot.pluginBackground)
     const tree: Tree = { ...activity, root, profileLabel, project: rootProject, nodeId: rootNode, descendantCount: members.length - Number(members.includes(root)) }
     if (!archived) {
@@ -368,6 +384,8 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
           .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || b.id - a.id)[0] : undefined
       Object.assign(tree, projectConversationAttention(tree, tracking?.attention, tracking?.failures, pending?.id))
     }
+    if (automated && tree.bucket === 'needs_attention') automatedNeedsAttention++
+    if (!matchesFilters || !matchesSource || (rootsOnly && !rootMatches)) continue
     function count(child?: ConversationSummary) {
       counts[tree.bucket]++
       if (!archived) counts.all++
@@ -391,6 +409,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       let section = sections.get(group.key)
       if (!section) sections.set(group.key, section = { group: { ...group, count: 0 }, candidates: [] })
       section.group.count++
+      if (!child && tree.bucket === 'unread_done') section.group.unreadRootCount = (section.group.unreadRootCount ?? 0) + 1
       section.candidates.push(candidateOf(tree, child))
       rowCount++
     }
@@ -420,7 +439,11 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const rowHash = createHash('sha256').update(query.digest)
   for (const { key } of groups) {
     rowHash.update(`\n${JSON.stringify(key)}`)
-    for (const { position } of sections.get(key)!.candidates) rowHash.update(`\n${position.join(',')}`)
+    for (const row of sections.get(key)!.candidates) rowHash.update(`\n${JSON.stringify([
+      row.position, row.representativeId, row.targetConversationId, row.activeSourceId, row.hasError, row.hasWaiting,
+      row.backgroundActive, row.childBackgroundActive, row.tracking, row.trackedAttention, row.trackedFailure,
+      row.descendantCount, row.activeDescendantCount, row.runningSince, row.waitingSince, row.compacting,
+    ])}`)
   }
   const rowsRevision = rowHash.digest('base64url')
   const duplicateLabels = new Map<string, number>()
@@ -430,7 +453,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     coverage: { activity: 'native', tracking: tracking?.complete && !unavailableDirectories.size ? 'public' : 'unavailable', unavailableDirectories: [...unavailableDirectories] },
     options: {
       profiles: Array.from(profileLabels, ([id, label]) => ({ id, label: duplicateLabels.get(label)! > 1 ? `${label} · @${id}` : label })),
-      nodes: [...nodes], projects: Array.from(projectLabels, ([id, label]) => ({ id, label })), hasUnspecifiedProject: projects.has(''), sources,
+      nodes: [...nodes], projects: Array.from(projectLabels, ([id, label]) => ({ id, label })), hasUnspecifiedProject: projects.has(''), sources, automatedNeedsAttention,
       directories: Array.from(directories.values(), ({ key, label, groups }) => ({
         key, label, groups: Array.from(groups, ([id, { label, archived }]) => ({ id, label, archived })),
       })),
@@ -447,7 +470,7 @@ function metadataPage(index: ConversationTreeIndex, input: ConversationTreeQuery
   if (!catalog) {
     const { coverage, options } = index.metadata
     const hash = createHash('sha256').update(JSON.stringify([digest, withOptions, coverage.tracking,
-      withOptions ? [options.hasUnspecifiedProject, options.sources] : null]))
+      withOptions ? [options.hasUnspecifiedProject, options.sources, options.automatedNeedsAttention] : null]))
     const pages = new Map<number, MetadataPage>()
     const newPage = (): MetadataPage => ({
       groups: [], coverage: { ...coverage, unavailableDirectories: [] },

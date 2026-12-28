@@ -1,3 +1,4 @@
+import type { ConversationSummary, ConversationTreeRow } from '@helmx/protocol/browser'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -20,6 +21,19 @@ export function directorySources(sidebarItems: ReturnType<typeof useGroupedUi>['
   })
 }
 
+function matchesAncestorPath(byId: ReadonlyMap<number, ConversationSummary>, id: number, rootId: number,
+  path: ConversationTreeRow['ancestorPath']) {
+  if (path[0]?.id !== rootId || byId.get(rootId)?.parentConversationId !== undefined) return false
+  let current = id
+  for (let index = path.length - 1; index >= 0; index--) {
+    const ancestor = path[index]!.id
+    const live = byId.get(current)
+    if (live && live.parentConversationId !== ancestor) return false
+    current = ancestor
+  }
+  return true
+}
+
 // Each outgoing batch is checked against the latest store snapshot, even before React commits a directory update.
 export function useConversationScopeCheck(scopeKey?: string) {
   const store = useHelmxExternalStore()
@@ -27,7 +41,7 @@ export function useConversationScopeCheck(scopeKey?: string) {
   return useMemo(() => {
     if (!scopeKey) return
     const error = t('shell.overview.scopeChanged')
-    return (ids: readonly number[], knownRootId?: number) => {
+    return (ids: readonly number[], knownRootId?: number, ancestorPath?: ConversationTreeRow['ancestorPath']) => {
       if (!store || !store.getAuthSlice().sseConnected) return t('shell.connection.cannotConnect')
       const sources = directorySources(store.getGroupedUi().sidebarItems, store.getPlugins())
       const independent = scopeKey === 'independent'
@@ -36,7 +50,13 @@ export function useConversationScopeCheck(scopeKey?: string) {
       if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
       const matches = conversationRootFilter(scope, directories)
       const { summaryById } = store.getState()
-      if (!matches || ids.some(id => !matches({ id: summaryById.has(id) ? resolveNotificationRootId(summaryById, id) : knownRootId ?? id }))) return error
+      if (!matches || ids.some(id => {
+        if (store.isConversationKnownDeleted(id)) return true
+        let rootId = summaryById.has(id) ? resolveNotificationRootId(summaryById, id) : knownRootId ?? id
+        if (knownRootId !== undefined && ancestorPath && rootId !== knownRootId &&
+          !ancestorPath.some(parent => store.isConversationKnownDeleted(parent.id)) && matchesAncestorPath(summaryById, id, knownRootId, ancestorPath)) rootId = knownRootId
+        return !matches({ id: rootId })
+      })) return error
     }
   }, [store, scopeKey, t])
 }

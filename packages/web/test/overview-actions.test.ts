@@ -342,7 +342,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
       assert.equal(input.getAttribute('aria-label'), 'Search overview by title or summary')
 
       await actType(input, '调研')
-      assert.ok(container.querySelectorAll('.overview-card').length === 1 && container.textContent?.includes('Matches (1)'))
+      await waitForCondition(() => container.querySelectorAll('.overview-card').length === 1 && container.textContent?.includes('Matches (1)') === true)
       await waitForCondition(() => { const t = searchStore.getNavSlice().primaryTarget; return t.kind === 'overview' && t.params?.q === '调研' })
       await actClick(container.querySelector<HTMLButtonElement>('.overview-search-box .search-box-clear')!)
       assert.deepEqual(searchStore.getNavSlice().primaryTarget, { kind: 'overview' })
@@ -360,7 +360,8 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
       assert.ok(container.textContent?.includes('2 selected'))
 
       await actType(input, '安静')
-      assert.ok(container.querySelectorAll('.overview-card').length === 1 && quietToggle().getAttribute('aria-expanded') === 'true')
+      await waitForCondition(() => container.querySelectorAll('.overview-card').length === 1)
+      assert.equal(quietToggle().getAttribute('aria-expanded'), 'true')
       await actClick(container.querySelector<HTMLButtonElement>('.overview-search-box .search-box-clear')!)
       assert.ok(quietToggle().getAttribute('aria-expanded') === 'false' && container.querySelectorAll('.overview-card').length === 2)
     })
