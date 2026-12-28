@@ -119,7 +119,7 @@ export function useGlobalAttention() {
     () => globalIndicator(trees, background, viewedConversationIds),
     [trees, background, viewedConversationIds],
   )
-  return { indicator, background, viewedConversationIds, trees }
+  return { indicator, background, viewedConversationIds }
 }
 
 // Only conversation aliases depend on the live conversation list. Screen targets are static.

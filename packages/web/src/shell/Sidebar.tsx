@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react'
 import {
-  Badge, Button,
+  Badge,
   Dialog,
   DialogContent,
   DialogOverlay,
@@ -30,18 +30,14 @@ import {
   useWindowHeader,
   type OverlayLayer,
 } from '@helmx/ui'
-import { recentAssistantId } from '../assistant/personal.js'
-import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
-  useConversationSummary,
   useFocusMode,
   useGroupedUi,
   useHelmxExternalStore,
-  useHelmxSelector,
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
@@ -433,7 +429,7 @@ export function Sidebar({
   const plugins = usePlugins()
   const conversations = useConversations()
   const { profiles } = useProfilesSlice()
-  const { setActiveModal, openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
+  const { openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
   const { locale, t } = useWebLocale()
 
   const openSidebarTarget = useCallback(
@@ -452,10 +448,7 @@ export function Sidebar({
   const navigation = useSidebarNavigation(primaryTarget, conversationDrawer)
   const isQuickEntrySpace = !conversationDrawer && !groupScreen && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
-  const { indicator: attentionIndicator, background, viewedConversationIds, trees } = useGlobalAttention()
-  const assistantId = useHelmxSelector(recentAssistantId)
-  const assistant = useConversationSummary(assistantId)
-  const assistantTree = useMemo(() => assistantId === undefined ? undefined : trees.find(tree => tree.root.id === assistantId), [trees, assistantId])
+  const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
 
@@ -623,28 +616,6 @@ export function Sidebar({
             {onClose && <IconButton variant="ghost" size="sm" className="mobile-sidebar-close" icon={<HelmxIcon name="x" size={14} />} label={t('shell.nav.closeNav')} onClick={onClose} />}
           </div>
         </div>
-        {contextSpace === 'conversations' && <div className="assistant-nav">
-          <Button size="sm" variant="ghost" icon="orbit" aria-label={t('shell.assistant.title')} title={assistant ? `#${assistant.id} ${assistant.title}`.trim() : undefined}
-            onClick={() => { openTarget({ kind: 'assistant' }, { tabMode: 'pinned' }); handleNavigate?.() }}>
-            <span>{t('shell.assistant.title')}</span>
-            {assistant && <span className="assistant-destination truncate">{assistant.title || `#${assistant.id}`}</span>}
-            {assistant && <ConversationStatusLight conv={assistant} showDone={assistant.unread && !viewedConversationIds.has(assistant.id)}
-              aggregate={assistantTree && {
-                activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting),
-                needsAttention: assistantTree.trackedAttention,
-              }}
-              background={assistantTree && { active: assistantTree.backgroundActive, summary: assistantTree.backgroundSummary }} />}
-          </Button>
-          <Tooltip content={t('shell.overview.title')} side="bottom">
-            <IconButton size="sm" icon="layout-grid" className="sidebar-global-overview" aria-label={t('shell.overview.title')}
-              aria-current={primaryTarget.kind === 'overview' && primaryTarget.params?.fixed !== '1' ? 'page' : undefined}
-              onClick={() => { openTarget({ kind: 'overview' }); handleNavigate?.() }} />
-          </Tooltip>
-          <IconButton size="sm" icon="activity" label={t('shell.assistant.activity')}
-            onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette', initialScope: 'activity' }))} />
-          {compactRail && <IconButton size="sm" icon="search" label={t('shell.globalSearch')}
-            onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette' }))} />}
-        </div>}
         <div className="sidebar-scroll">
           {contextSpace === 'conversations' ? (
             <SidebarConversationBrowser navigation={navigation} store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} />

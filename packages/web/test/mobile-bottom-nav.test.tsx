@@ -173,9 +173,9 @@ describe('mobile-bottom-nav', () => {
     assert.equal(tabsBtn.getAttribute('aria-pressed'), 'false')
     await navigateHash('#/c/1', () => window.location.hash === '#/c/1')
 
-    await clickAndWait(chatsBtn, () => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    await actClick(host.querySelector<HTMLButtonElement>('.assistant-nav .sidebar-global-overview')!)
-    await waitForCondition(() => window.location.hash === '#/overview')
+    const drawer = await openChats(host)
+    const overview = getByRole(drawer, 'button', { name: 'Global overview', exact: true, selector: '.sidebar-working-set-header button' })
+    await clickAndWait(overview, () => window.location.hash === '#/overview' && !host.querySelector('.sidebar-open'))
 
     await returnToChat(host)
 

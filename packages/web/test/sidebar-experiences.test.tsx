@@ -98,6 +98,8 @@ test('独立会话与项目列表互斥，下钻不导航，项目名、项目�
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview', params: { scope: 'independent', fixed: '1' } })
   assert.equal(container.querySelector('.sidebar-view-all-btn')?.textContent, 'All independent conversations')
+  await actClick(buttonByText(container, 'Global overview'))
+  assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview' })
   await actClick(tab(container, 1))
   assert.deepEqual(rootIds(container), [])
   assert.deepEqual(store.getSidebarWorkingSet(), [])
@@ -127,6 +129,8 @@ test('独立会话与项目列表互斥，下钻不导航，项目名、项目�
   assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'all', teamId: 'a', dialog: 'settings' } })
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(open.mock.lastCall?.[0], overview)
+  await actClick(buttonByText(container, 'Global overview'))
+  assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview' })
   await act(async () => store.updateLive(prev => ({ ...prev, plugins: prev.plugins.map(p => ({ ...p, enabled: false })) })))
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
   assert.ok(!container.querySelector('.sidebar-scope-tabs, .sidebar-directory-heading'))
@@ -550,9 +554,6 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     await openMenuAndClick(dupRow.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]'), '置顶会话', { clickTrigger: true })
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 1, body: { pinned: true } })
-
-    await actClick(container.querySelector('.sidebar-view-all-btn'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   } finally { restore() }
 })
 

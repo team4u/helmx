@@ -54,17 +54,14 @@ function setup() {
   })
 }
 
-test('the assistant shortcut reuses one real conversation tab, with a status light and one ordinary sidebar row', async () => {
+test('the assistant route reuses one real conversation tab and one ordinary sidebar row', async () => {
   viewport.set(1280)
   const linked = makeConversation(7, { title: 'Linked', status: 'working', updatedAt: 100 })
   const store = makeTestStore({ conversations: [linked, makeConversation(8, { title: 'Independent', updatedAt: 90 })], primaryTarget: { kind: 'conversation', conversationId: 8 } })
   await withStoreRoot(store, <Sidebar />, async ({ host }) => {
-    const entry = buttonByText(host, /My assistant/)
-    assert.ok(entry.querySelector('[role="status"]'))
     assert.match(host.textContent!, /Independent/)
     assert.equal(host.querySelectorAll('[data-conversation-id="7"]').length, 1)
-    await actClick(entry)
-    assert.equal(entry.getAttribute('aria-current'), null)
+    act(() => store.actions.openTarget('assistant', { tabMode: 'pinned' }))
     assert.equal(host.querySelector('[data-conversation-id="7"] .nav-open')?.getAttribute('aria-current'), 'page')
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
     act(() => store.actions.openTarget('assistant'))
@@ -75,7 +72,6 @@ test('the assistant shortcut reuses one real conversation tab, with a status lig
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
     assert.match(host.textContent!, /Linked/)
     assert.equal(host.querySelectorAll('[data-conversation-id="8"]').length, 1)
-    assert.equal(entry.getAttribute('aria-current'), null)
   }, { tooltip: true })
 })
 
@@ -167,7 +163,7 @@ test('a scoped assistant keeps project changes while the shortcut opens an indep
   store.actions.openTarget('conversation:1')
   await withStoreRoot(store, <><Sidebar /><ChangesButton conversationId={1} /></>, async ({ host }) => {
     assert.ok(host.querySelector('[aria-label="关联 · 整个项目 3"]'))
-    await actClick(mustQuery(host, '[aria-label="我的助手"]'))
+    act(() => store.actions.openTarget('assistant'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
     await actClick(mustQuery(host, '.sidebar-new-topic-btn'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
