@@ -6,6 +6,7 @@ import type {
   BeforeTurnHookPayload,
   ConsumedTurnSteer,
   ConversationSummary,
+  ContentProtection,
   ConversationTurnContextEvent,
   HookName,
   HookPayloadMap,
@@ -15,7 +16,7 @@ import type {
   QueuedTurnSteer,
   TurnRequestContext, QuietReplyInputs,
 } from '@helmx/protocol'
-import { errorMessageOf, KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from '@helmx/protocol'
+import { assertJsonSafe, errorMessageOf, KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
@@ -409,9 +410,27 @@ export class HookBridge {
 
 export async function prepareToolResultWith(
   artifacts: HookBridgeOptions['artifacts'], redact: (text: string) => string,
-  conversationId: number, result: ToolExecutionResult, options?: GuardToolResultOptions,
+  conversationId: number, result: ToolExecutionResult, options?: GuardToolResultOptions, protection?: ContentProtection,
 ): Promise<ToolExecutionResult> {
-  const safe = guardToolExecutionResult(result, redact, options)
+  let safe = guardToolExecutionResult(result, redact, options)
+  if (protection) {
+    const capture = (text: string, field?: string) => protection.capture(conversationId, text, field)
+    const project = (raw: unknown) => assertJsonSafe(raw, {
+      redactValue: (text, parent, key) => {
+        if (key === 'data' && parent && 'mimeType' in parent && String(parent.mimeType).startsWith('image/')) return text
+        return capture(text, key)
+      },
+    }) as JsonValue
+    // Resolve structured values first so the same value is protected in free-form echoes.
+    safe = {
+      ...safe,
+      ...(safe.structuredOutput !== undefined ? { structuredOutput: project(safe.structuredOutput) } : {}),
+      ...(safe.details !== undefined ? { details: project(safe.details) } : {}),
+      ...(safe.output ? { output: safe.output.map(part => part.type === 'text' ? { ...part, text: capture(part.text) } : part) } : {}),
+      ...(safe.diagnostics ? { diagnostics: safe.diagnostics.map(d => ({ ...d, message: capture(d.message) })) } : {}),
+      ...(safe.control?.handoff ? { control: { ...safe.control, handoff: capture(safe.control.handoff) } } : {}),
+    }
+  }
   if (options?.toolName !== undefined && SELF_BOUNDED_OUTPUT_TOOLS.has(options.toolName)) return safe
   const output = safe.output ?? []
   const text = output.filter((b) => b.type === 'text').map((b) => b.text).join('\n')

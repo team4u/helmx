@@ -511,7 +511,8 @@ async function driveTurn(
   structured: PreparedStructuredOutput | undefined,
   gateCwd: string,
 ): Promise<unknown> {
-  const effectivePrompt = deps.redact ? deps.redact(request.prompt) : request.prompt
+  const safePrompt = deps.redact ? deps.redact(request.prompt) : request.prompt
+  const effectivePrompt = deps.contentProtection?.()?.capture(childId, safePrompt) ?? safePrompt
   const contractSuffix = structured
     ? `<structured_output_contract>\nAfter finishing your answer, call the register_structured_output tool to submit your final structured result (the output parameter must satisfy the JSON Schema below).\nSchema: ${JSON.stringify(structured.session.schema)}\n</structured_output_contract>`
     : undefined

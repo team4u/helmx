@@ -42,6 +42,7 @@ export function preparePluginDefinition(input: PluginDefinition): PluginDefiniti
   if (typeof definePlugin !== 'function') throw new HelmxError('invalid_plugin_definition', `plugin ${id} missing definePlugin function`, 400);
   // Pin the queue key before registration yields. Class plugins still need their original receiver.
   const def: PluginDefinition = {
+    protectsContent: input.protectsContent, enabledByDefault: input.enabledByDefault,
     id, name: input.name, description: input.description, icon: input.icon, version: input.version,
     dependencies: input.dependencies, clientRoot: input.clientRoot, prebuiltClientDir: input.prebuiltClientDir,
     clientEntries: input.clientEntries, npmDependencies: input.npmDependencies, definePlugin: definePlugin.bind(input),
@@ -50,6 +51,9 @@ export function preparePluginDefinition(input: PluginDefinition): PluginDefiniti
     if (def[field] !== undefined && parseNonEmptyLocalizedText(def[field]) === undefined) {
       throw new HelmxError('invalid_plugin_definition', `Plugin ${def.id} ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`, 400, { pluginId: def.id, field });
     }
+  }
+  if ((def.protectsContent !== undefined && def.protectsContent !== true) || (def.enabledByDefault !== undefined && def.enabledByDefault !== false)) {
+    throw new HelmxError('invalid_plugin_definition', `Invalid content protection or activation declaration for ${id}`, 400);
   }
   def.dependencies = normalizeDependencies(def);
   if (def.clientEntries !== undefined) {
@@ -388,7 +392,7 @@ export async function runRegisterTransaction(definition: PluginDefinition, optio
   if (persisted !== undefined && typeof persisted !== 'boolean') {
     throw new HelmxError('plugin_enabled_state_invalid', `Plugin ${pluginId} has invalid persisted enablement state (expected boolean, got ${typeof persisted})`, 500, { pluginId, persisted: String(persisted) });
   }
-  const wantsEnabled = persisted ?? (options.enabled !== false);
+  const wantsEnabled = persisted ?? options.enabled ?? definition.enabledByDefault ?? true;
   if (wantsEnabled) assertDependenciesSatisfied(ctx.plugins, pluginId, dependencies);
 
   const dataDir = pluginDataDir(ctx.dataDir, pluginId);

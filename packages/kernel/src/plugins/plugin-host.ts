@@ -8,6 +8,7 @@ import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   CORE_CONVERSATION_GROUPS,
+  CONTENT_PROTECTION_CAPABILITY_ID, type ContentProtection,
   HelmxError,
   compareCodeUnit,
   isBuiltinNamespace,
@@ -281,6 +282,25 @@ export class PluginHost {
     return out.sort((a, b) => compareCodeUnit(a.pluginId, b.pluginId));
   }
   assertProviderAvailable(pluginId: string): void { assertProviderAvailable(this.plugins.get(pluginId), pluginId); }
+  contentProtection(): ContentProtection | undefined {
+    this.assertNotDisposed();
+    let owner: string | undefined;
+    for (const state of this.plugins.values()) {
+      if (!state.definition.protectsContent || !state.enabled) continue;
+      if (owner || !isPluginStateActive(state) || state.servicesStopped) {
+        throw new HelmxError('content_protection_unavailable', 'Content protection needs one active provider. Nothing was sent.', 503);
+      }
+      owner = state.definition.id;
+    }
+    if (!owner) return undefined;
+    const providers = this.consumeCapability<ContentProtection>(CONTENT_PROTECTION_CAPABILITY_ID);
+    const provider = providers[0];
+    if (providers.length !== 1 || provider?.pluginId !== owner || typeof provider.impl.capture !== 'function' ||
+        typeof provider.impl.request !== 'function' || typeof provider.impl.authorize !== 'function') {
+      throw new HelmxError('content_protection_unavailable', 'Content protection is unavailable. Nothing was sent.', 503);
+    }
+    return provider.impl;
+  }
   requiresHostTools(conversationId: number): boolean {
     return this.capabilityServiceRegistry.some<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, ({ pluginId, impl }) => {
       const state = this.plugins.get(pluginId);

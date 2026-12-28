@@ -15,7 +15,7 @@ export interface ContentUse {
 }
 export interface ContentProtection {
   /** Capture before persistence. An absent conversation creates no reusable authority. */
-  capture(conversationId: number | undefined, text: string): string
+  capture(conversationId: number | undefined, text: string, field?: string): string
   /** Project a private copy for just this provider. Call finish before sending, even on a blocked request. */
   request(scope: ContentRequestScope): { project(text: string): string; finish(): void }
   /** Resolve only explicitly granted uses. Never insert values into shell source. */

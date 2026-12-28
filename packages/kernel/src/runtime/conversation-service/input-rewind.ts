@@ -374,7 +374,7 @@ function assertRequestId(requestId: string | undefined): void {
 }
 
 export async function prepareInput(
-  host: Pick<ConversationCtx, 'runInputHook' | 'resolvePluginContextResolver' | 'resolveAuthorizedAttachments'> & {
+  host: Pick<ConversationCtx, 'contentProtection' | 'runInputHook' | 'resolvePluginContextResolver' | 'resolveAuthorizedAttachments'> & {
     stash: Pick<ConversationCtx['stash'], 'redact'>
   },
   id: number, text: string, opts: SubmitInputOptions | undefined, initialAttachments: ResolvedAttachment[] | undefined,
@@ -382,7 +382,11 @@ export async function prepareInput(
   const { stash, runInputHook, resolvePluginContextResolver, resolveAuthorizedAttachments } = host
   const origin = opts?.origin ?? 'human'
   assertRequestId(opts?.requestId)
-  const redact = (t: string): string => stash.redact(t)
+  const protection = host.contentProtection?.()
+  const redact = (t: string): string => {
+    const safe = stash.redact(t)
+    return protection?.capture(id, safe) ?? safe
+  }
   const inputId = opts?.requestId ?? randomUUID()
   const safeMeta = opts?.meta !== undefined ? (redactJsonValue(opts.meta, redact) as Record<string, unknown>) : undefined
   const channel = opts?.channel
@@ -396,7 +400,7 @@ export async function prepareInput(
   const payload: { conversationId: number; input: ConversationInput } = {
     conversationId: id,
     input: {
-      id: inputId, text, origin, whenBusy: opts?.whenBusy, createdAt: Date.now(),
+      id: inputId, text: protection ? redact(text) : text, origin, whenBusy: opts?.whenBusy, createdAt: Date.now(),
       ...(opts?.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),
       ...(safeMeta !== undefined ? { meta: safeMeta } : {}),
       ...(initialAttachments !== undefined ? { attachments: initialAttachments.map((r) => r.ref) } : {}),
@@ -440,6 +444,7 @@ export async function prepareInput(
   else input.channel = safeChannel
   const finalIds = input.attachments?.map((a) => a.id) ?? []
   const resolvedAttachments = finalIds.length > 0 ? await resolveAuthorizedAttachments(id, finalIds) : undefined
+  if (protection !== host.contentProtection?.()) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
   input.text = redact(input.text)
   const redactedRefs = input.references?.length ? redactAndDedupeContextReferences(input.references, redact) : undefined
   if (input.meta !== undefined) input.meta = redactJsonValue(input.meta, redact) as Record<string, unknown>
@@ -600,6 +605,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   const initialAttachments = opts.attachments?.length ? await ctx.resolveAuthorizedAttachments(id, opts.attachments) : undefined
   if (opts.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
   assertAccess()
+  const protection = ctx.contentProtection?.()
   const prepared = await prepareInput(ctx, id, text, opts, initialAttachments)
   if (opts.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   assertBeforeCommit()
@@ -624,7 +630,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
       getConversationSummary: (cid) => { requireConv(ctx.store, cid); return ctx.summaryWithOwnership(cid) },
       listConversationArtifacts: (cid) => ctx.artifactsSvc.list(cid),
       resolvePluginContextResolver: ctx.resolvePluginContextResolver,
-      redact: (t) => ctx.stash.redact(t),
+      redact: (t) => ctx.capture(id, t),
     })
     referencesBlock = resolved.block
     assertReferences = resolved.assertBeforeCommit
@@ -633,7 +639,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
 
   const promptParts = [skillBlock, referencesBlock].filter((p): p is string => p !== undefined)
   if (userBody.trim() !== '' || promptParts.length === 0) promptParts.push(userBody)
-  const modelPromptText = promptParts.join('\n\n')
+  const modelPromptText = ctx.capture(id, promptParts.join('\n\n'))
   const content = resolvedAttachments !== undefined ? await buildAttachmentContent(ctx, modelPromptText, resolvedAttachments) : modelPromptText
 
   // A session configuration commit advances both CAS probes, but no other change may advance them.
@@ -647,6 +653,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   const check = () => {
     ctx.assertNotDeleting(id)
     assertBeforeCommit()
+    if (protection !== ctx.contentProtection?.()) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
     if (idleRewrite) assertNoPendingAsks(ctx, id, 'rewrite')
     else if (rejectAsk) assertNoPendingAsks(ctx, id)
   }

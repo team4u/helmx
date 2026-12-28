@@ -2,7 +2,7 @@
  * AskService: AskDoc lifecycle + atomic CAS check against persisted watermark and live conversation stateChangeSeq.
  */
 import type { AskCreateSpec, AskResponse, AskListFilter, AskResult, AskSpec } from '@helmx/protocol'
-import { HelmxError, isPlainObject } from '@helmx/protocol'
+import { assertJsonSafe, HelmxError, isPlainObject, type ContentProtection } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { createKeyedMutex } from '@helmx/env-io'
 
@@ -23,6 +23,7 @@ export class AskService {
     store: HelmxStore
     onEvent: (type: string, payload: unknown) => void
     onConvPendingChanged: (conversationId: number) => void
+    contentProtection?: () => ContentProtection | undefined
     validateConversation?: (conversationId: number) => boolean | Promise<boolean>
     assertWritable?: () => void
     redact?: (text: string) => string
@@ -168,7 +169,14 @@ export class AskService {
     }
 
     const safeSpec = this.checkCurrentSecrets(spec)
-    await this.settle(id, 'answered', validateAskAnswer(safeSpec, response, this.redact))
+    const result = validateAskAnswer(safeSpec, response, this.redact)
+    const protection = this.options.contentProtection?.()
+    if (protection) {
+      result.answers = assertJsonSafe(result.answers, {
+        redactValue: (text, _, key) => protection.capture(row.conversationId, text, key),
+      }) as AskResponse['answers']
+    }
+    await this.settle(id, 'answered', result)
     return this.checkCurrentSecrets({ ...safeSpec, status: 'answered' })
   }
 

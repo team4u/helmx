@@ -232,7 +232,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   )
   const id = Number(conv.id)
   const convMeta = buildFreshConvMeta({
-    id, title: init.title ?? '', profileId, tags: init.tags ?? [], parentConversationId,
+    id, title: ctx.capture(id, init.title ?? ''), profileId, tags: init.tags ?? [], parentConversationId,
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
@@ -300,7 +300,8 @@ export function updateConversationConfiguration(
     const latest = requireConv(ctx.store, id)
     ctx.store.upsertConv({
       ...latest,
-      ...pickDefinedFields(patch, 'title', 'profileId', 'tags', 'nodeId'),
+      ...pickDefinedFields(patch, 'profileId', 'tags', 'nodeId'),
+      ...(patch.title !== undefined ? { title: ctx.capture(id, patch.title) } : {}),
       ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}),
       model: effectiveModel ?? '', thinkingLevel: nextThinking ?? '', thinkingLevelOverride: clampedOverride, modelOverride: nextOverride,
       ...flags,
@@ -581,7 +582,7 @@ async function prepareContextOp(
   ctx.assertNotDeleting(id)
   requireConv(ctx.store, id)
   const conversation = await requireSdkConversation(ctx.harness, id)
-  return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.stash.redact(raw) : undefined }
+  return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.capture(id, raw) : undefined }
 }
 
 function settleContextOp(ctx: ConversationCtx, id: number): ConversationSummary {
@@ -681,7 +682,7 @@ export async function forkConversation(
   await ctx.commitChildRegistration(explicitParentId, newId, () => {
     ctx.recordForkSource(newId, id, entryId)
     ctx.store.upsertConv(buildFreshConvMeta({
-      id: newId, title, profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
+      id: newId, title: ctx.capture(newId, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
     }))
