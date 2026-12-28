@@ -37,9 +37,18 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
     [`${scope.pluginId}/directory`, { revision: 1, groups: [{ id: 'one', label: 'Design' }, { id: 'two', label: 'Mobile' }], byConversation: options.byConversation ?? { 1: 'one', 2: 'one' } }],
   ])
   const asks = createKeyedReactivePort<number, AskSpec[]>()
+  const summaryState = new WeakMap<ConversationSummary, { summary: ConversationSummary }>()
   const host = createProxyMock<PluginClientHostPort>({
     getAuthenticated: () => true, getConversations: conversations.get, subscribeConversations: conversations.subscribe,
     getConversationSummary: (id: number) => conversations.get().find(summary => summary.id === id),
+    getConversationSummaryState: (id: number) => {
+      const summary = conversations.get().find(value => value.id === id)
+      if (!summary) return undefined
+      let state = summaryState.get(summary)
+      if (!state) summaryState.set(summary, state = { summary })
+      return state
+    },
+    subscribeConversationSummaryState: (_id: number, notify: () => void) => conversations.subscribe(notify),
     getPluginDocValue: docs.get, hasPluginDoc: undefined, subscribePluginDoc: docs.subscribe,
     getConversationPendingAsks: (id: number) => asks.get(id) ?? [], subscribeConversationPendingAsks: asks.subscribe,
   })

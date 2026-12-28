@@ -311,6 +311,8 @@ export function createWorkflowHostHarness(init: {
     return cur
   }
 
+  const summaryStates = new WeakMap<ConversationSummary, SDKTypes.ConversationSummaryState>()
+  const getConversationSummary = (id: number) => currentConversations.find(c => c.id === id)
   const details = init.conversationDetails ?? {}
   const lives = init.conversationLives ?? {}
   const loadErrors = init.loadErrors ?? {}
@@ -333,8 +335,17 @@ export function createWorkflowHostHarness(init: {
     ...(init.nodes !== undefined ? { getNodes: () => init.nodes!, subscribeNodes: subscribeHost } : {}),
     ...(init.listNodeDirs !== undefined ? { listNodeDirs: init.listNodeDirs } : {}),
     ...(init.profiles !== undefined ? { getProfiles: () => init.profiles!, subscribeProfiles: subscribeHost } : {}),
-    getConversationSummary: (id: number) => currentConversations.find((c) => c.id === id),
+    getConversationSummary,
     subscribeConversationSummary: (_id: number, listener: () => void) => subscribeHost(listener),
+    getConversationSummaryState: (id: number) => {
+      const summary = getConversationSummary(id)
+      if (!summary) return undefined
+      let state = summaryStates.get(summary)
+      if (!state) summaryStates.set(summary, state = { summary })
+      return state
+    },
+    subscribeConversationSummaryState: (_id: number, listener: () => void) => subscribeHost(listener),
+    reloadConversationSummary: NOOP,
     getConversationDetail: (id: number) => details[id],
     getConversationLive: (id: number) => lives[id],
     subscribeConversationLive: (id: number) => { log.liveSubscriptions.push(id); return NOOP },

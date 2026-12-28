@@ -69,6 +69,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     subscribePrefs: sub((s) => s.prefs, (a, b) => a.theme === b.theme && a.locale === b.locale),
     getConversations: store.getConversations,
     subscribeConversations: sub((s) => s.live.conversations),
+    ...store.requestActions.conversationSummaries,
     getConversationSummary: store.getConversationSummary,
     subscribeConversationSummary: store.subscribeConversationSummary,
     getConversationDetail: store.getConversationDetail,

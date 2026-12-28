@@ -35,6 +35,8 @@ export class StoreRequestManager {
   private readonly prevVisibleConversationIds = new Set<number>()
   readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined || this.inFlight(`history:${id}`) !== undefined }
   onDetailLoadCleared?: (conversationId: number) => void
+  onConversationForgotten?: (conversationId: number) => void
+  onSessionReset?: (scope: 'snapshot' | 'logout') => void
   private assetsController?: AbortController
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
 
@@ -96,6 +98,7 @@ export class StoreRequestManager {
   forgetConversation(id: number): void {
     this.artifactsWatermarks.delete(id)
     this.prevVisibleConversationIds.delete(id)
+    this.onConversationForgotten?.(id)
   }
 
   syncVisibleConversations(nextVisible: Set<number>): void {
@@ -165,6 +168,7 @@ export class StoreRequestManager {
         this.prevVisibleConversationIds.clear()
       }
       this.failedDocs.clear()
+      this.onSessionReset?.(scope)
     } finally {
       this.resetting = outer
     }
