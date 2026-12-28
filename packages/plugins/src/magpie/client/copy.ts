@@ -32,7 +32,9 @@ export const MAGPIE_COPY = {
   composerDefaultAccount: { en: 'Default account', 'zh-CN': '默认账号' },
   composerQuotaNaShort: { en: 'Quota n/a', 'zh-CN': '配额不可用' },
   composerNoWindowData: { en: 'No quota window reported', 'zh-CN': '网关未返回配额窗口' },
-  composerRoutingGroupPrefix: { en: 'Primary route source:', 'zh-CN': '主路由源：' },
+  composerQuotaProviders: { en: 'Quota providers', 'zh-CN': '额度提供方' },
+  composerGatewayQuotas: { en: 'Gateway quotas', 'zh-CN': '网关额度' },
+  composerGatewayQuotaScope: { en: 'Routing group members unknown', 'zh-CN': '路由组成员未知' },
   composerJustNow: { en: 'just now', 'zh-CN': '刚刚' },
 } as const satisfies Record<string, LocalizedText>
 

@@ -61,16 +61,17 @@ function PopoverWindowRow({ win }: { win: FormattedQuotaWindow }): ReactNode {
   )
 }
 
-function PopoverAccountSection({ account, isPrimary, showActiveBadge }: {
-  account: ModelQuotaAccount; isPrimary: boolean; showActiveBadge: boolean
+function PopoverAccountSection({ account, showProvider, showActiveBadge }: {
+  account: ModelQuotaAccount; showProvider: boolean; showActiveBadge: boolean
 }): ReactNode {
   const t = usePluginTranslator()
-  const displayName = account.account ?? t(C.composerDefaultAccount)
+  const name = account.account ?? t(C.composerDefaultAccount)
+  const displayName = showProvider ? `${account.provider} · ${name}` : name
   return (
     <div className="magpie-quota-account flex-col gap-1">
       <div className="flex-between">
         <span className="magpie-quota-account-name text-sm font-medium truncate" title={displayName}>{displayName}</span>
-        {showActiveBadge && isPrimary ? <Badge tone="neutral">{t(C.composerActiveAccount)}</Badge> : null}
+        {showActiveBadge ? <Badge tone="neutral">{t(C.composerActiveAccount)}</Badge> : null}
       </div>
       {account.windows.length > 0 ? (
         account.windows.map((win, idx) => <PopoverWindowRow key={`${win.label}:${idx}`} win={win} />)
@@ -132,7 +133,8 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
   const status = parseStatus(doc)
   const summary = selectModelQuotas(activeModel, status, nowMs)
   const activeError = refreshAction.error ?? status.quotasError ?? pollError ?? (status.reachable ? undefined : status.lastError)
-  if (!summary.primary && activeError === undefined) return null
+  const gatewayQuota = summary.gateway !== undefined
+  if (summary.accounts.length === 0 && activeError === undefined) return null
 
   const freshnessAt = lastCheckedAt !== undefined && (summary.updatedAt === undefined || lastCheckedAt > summary.updatedAt) ? lastCheckedAt : summary.updatedAt
   const ageLabel = magpieRelativeAgeLabel(freshnessAt, nowMs, locale)
@@ -144,9 +146,16 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
     ? ' helmx-toolbar-pill--err magpie-quota-trigger--err'
     : triggerTone === 'warn' ? ' helmx-toolbar-pill--warn magpie-quota-trigger--warn' : ''
   const hasMultipleAccounts = summary.extraAccountCount > 0
+  const gatewayLabel = t(C.composerGatewayQuotas)
   const triggerTitle = stale
-    ? magpieQuotaStaleTitle(quotaSummaryText(summary), activeError, locale)
-    : hasMultipleAccounts ? magpieMoreAccountsTitle(summary.accounts.length, locale) : t(C.composerQuotaAria)
+    ? magpieQuotaStaleTitle(gatewayQuota ? gatewayLabel : quotaSummaryText(summary), activeError, locale)
+    : gatewayQuota ? gatewayLabel
+      : hasMultipleAccounts ? magpieMoreAccountsTitle(summary.accounts.length, locale) : t(C.composerQuotaAria)
+  const subtitle = gatewayQuota
+    ? `${gatewayLabel} · ${summary.gateway} · ${t(C.composerGatewayQuotaScope)}`
+    : activeModel.isRoutingGroup && summary.providers.length > 0
+      ? `${t(C.composerQuotaProviders)} · ${summary.providers.join(', ')}`
+      : undefined
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -162,7 +171,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
           {summary.primary ? (
             <InlineWindowItems account={summary.primary} />
           ) : (
-            <span className="magpie-quota-trigger-item shrink-0">{t(C.composerQuotaNaShort)}</span>
+            <span className="magpie-quota-trigger-item shrink-0">{gatewayQuota ? gatewayLabel : t(C.composerQuotaNaShort)}</span>
           )}
           {hasMultipleAccounts ? (
             <span className="magpie-quota-trigger-more shrink-0 mono tabular-nums">
@@ -183,11 +192,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
           className="magpie-quota-popover-header"
           title={<span className="magpie-quota-popover-title truncate" title={model.title}>{model.label ?? activeModel.displayModelName}</span>}
           subtitle={
-            activeModel.isRoutingGroup && summary.providers.length > 0 ? (
-              <span className="magpie-quota-popover-subtitle text-xs truncate">
-                {t(C.composerRoutingGroupPrefix)} {summary.providers.join(', ')}
-              </span>
-            ) : undefined
+            subtitle ? <span className="magpie-quota-popover-subtitle text-xs truncate" title={subtitle}>{subtitle}</span> : undefined
           }
           trailing={
             <div className="flex-row-sm shrink-0">
@@ -200,8 +205,12 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
         {activeError !== undefined ? <div className="magpie-quota-popover-error break-word" role="alert">{activeError}</div> : null}
         {summary.accounts.length > 0 ? (
           <div className="flex-col gap-2">
-            {summary.accounts.map((account, index) => (
-              <PopoverAccountSection key={account.key} account={account} isPrimary={index === 0} showActiveBadge={summary.accounts.length > 1} />
+            {summary.accounts.map((account) => (
+              <PopoverAccountSection
+                key={account.key} account={account}
+                showProvider={gatewayQuota || summary.providers.length > 1}
+                showActiveBadge={hasMultipleAccounts && summary.providers.length === 1 && account === summary.primary}
+              />
             ))}
           </div>
         ) : (

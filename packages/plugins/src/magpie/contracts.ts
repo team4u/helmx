@@ -12,6 +12,7 @@ export const DEFAULT_MAGPIE_REFRESH_INTERVAL_SEC = 5
 export const MAX_MAGPIE_REFRESH_INTERVAL_SEC = 3600
 export const DEFAULT_MAGPIE_SHOW_QUOTA_STATUS = true
 export const MAGPIE_STATUS_DOC = 'status'
+export const MAGPIE_QUOTA_SCOPES = ['provider', 'gateway', 'unknown'] as const
 
 export interface MagpiePluginConfig {
   gatewayUrl?: string
@@ -63,6 +64,7 @@ export interface MagpieStatusDoc {
   quotasError?: string
   summaryText: string
   modelOwners: Record<string, string>
+  modelQuotaProviders: Record<string, string[]>
   quotas: MagpieStatusQuota[]
   diagnostics: string[]
 }

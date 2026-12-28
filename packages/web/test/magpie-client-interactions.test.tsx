@@ -166,6 +166,42 @@ describe('magpie-client-interactions', () => {
     })
   })
 
+  test('串联路由组缺少成员信息时显示网关额度，已声明成员时显示对应读数', async () => {
+    const model = 'm/auto/gpt-6.2-sol'
+    const status = {
+      ...STATUS_DOC,
+      modelOwners: { [model]: 'm' },
+      quotas: [
+        { provider: 'm/codex', account: 'Codex A', windowLabel: '7 days', remainingPercent: 99, last: true },
+        { provider: 'm/codex', account: 'Codex B', windowLabel: '7 days', remainingPercent: 88 },
+        { provider: 'm/claude', account: 'Claude', windowLabel: '7 days', remainingPercent: 61 },
+        { provider: 'm/~keys', account: 'Gateway key', windowLabel: 'Limit', remainingPercent: -1, unlimited: true },
+        { provider: 'workbuddy', account: 'WorkBuddy', windowLabel: 'Credits', remainingPercent: 30 },
+      ],
+    }
+    const config = { refreshIntervalSec: 0 }
+    const props = { conversation: makeConv(`magpie/${model}`) }
+    await withComposerQuota({ docs: { status }, config }, makeSpyCtx(), props, async (host) => {
+      const trigger = assertTextQuotaTrigger(host)
+      assert.equal(trigger.textContent, 'Gateway quotas')
+      await actClick(trigger)
+      const popover = mustQuery(document.body, '.magpie-quota-popover')
+      assert.match(popover.textContent ?? '', /Routing group members unknown/)
+      assert.match(popover.textContent ?? '', /Codex A.*99%.*Codex B.*88%.*Claude.*61%/)
+      assert.doesNotMatch(popover.textContent ?? '', /WorkBuddy|Gateway key|\bactive\b/)
+    })
+
+    const declared = { ...status, modelQuotaProviders: { [model]: ['m/codex'] } }
+    await withComposerQuota({ docs: { status: declared }, config }, makeSpyCtx(), props, async (host) => {
+      const trigger = assertTextQuotaTrigger(host)
+      assert.match(trigger.textContent ?? '', /99%.*\+1/)
+      await actClick(trigger)
+      const popover = mustQuery(document.body, '.magpie-quota-popover')
+      assert.match(popover.textContent ?? '', /m\/codex/)
+      assert.doesNotMatch(popover.textContent ?? '', /Claude|WorkBuddy|Gateway key/)
+    })
+  })
+
   test('showQuotaStatus 开关、非 Magpie 模型隐藏、单/多账号状态栏与 Popover、待命 tier 解引用与报错', async () => {
     assert.deepEqual([resolveShowQuotaStatus(undefined), resolveShowQuotaStatus({}), resolveShowQuotaStatus({ showQuotaStatus: true }), resolveShowQuotaStatus({ showQuotaStatus: false })], [true, true, true, false])
 

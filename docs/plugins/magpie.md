@@ -42,7 +42,7 @@ helmx magpie quota --model magpie/anthropic/claude-sonnet-4-6 --json
 
 ### 2. 状态栏配额与自适应刷新
 
-- **按当前模型与账号聚合展示**。已建会话与新建待命页都通过 `COMPOSER_STATUS_SLOT` 展示 `magpie/*` 模型的配额，也支持解析 `tier/<id>` 档位。状态栏与 `quota --model` 共用供应商匹配规则。模型 ID 包含串联网关的上游供应商路径时，优先匹配已返回额度的最具体路径，例如 `office/codex`。状态栏还按模型池（`pool`）筛选窗口，优先展示仍有余量的账号，多账号时显示 `+N`。点击可查看所有关联账号的剩余额度与重置时间。切换至非 Magpie 模型或关闭 `showQuotaStatus` 后隐藏。
+- **按当前模型与账号聚合展示**。已建会话与新建待命页都通过 `COMPOSER_STATUS_SLOT` 展示 `magpie/*` 模型的配额，也支持解析 `tier/<id>` 档位。状态栏与 `quota --model` 共用额度归属规则。网关声明 `magpie_cards` 时使用声明的供应商。普通模型匹配最具体的供应商路径，例如 `office/codex`。串联路由组缺少成员信息时，状态栏显示「网关额度」，点击可查看所属网关返回的额度及其来源。确认供应商时，状态栏按模型池（`pool`）筛选窗口，优先展示仍有余量的账号，多账号时显示 `+N`。网关密钥限额在网关详情中查看。切换至非 Magpie 模型或关闭 `showQuotaStatus` 后隐藏。
 - **增量轮询与回合结算刷新**：前台可见且使用 Magpie 模型时，按 `refreshIntervalSec`（默认 `5` 秒，多窗格共享单飞锁）静默轮询；当 `/v1/models` 指纹（`catalogFingerprint`）未变时跳过磁盘重写与 `models.changed` 广播，避免写放大。每次回合结算（`onTurnSettled`）后也会以 `?kept=1` 静默同步最新缓存配额，不额外打扰上游供应商。
 
 ### 3. 诚实性契约与快照代数守卫
@@ -56,9 +56,9 @@ helmx magpie quota --model magpie/anthropic/claude-sonnet-4-6 --json
 
 | 动作 | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
-| `status` | `helmx magpie status` | 返回网关可达性、是否显式配置（`configuredRoot`）、是否本机回环（`local`）、模型数、`modelOwners`、`quotas` 与 `diagnostics`；配置刚切换且未刷新时如实返回新地址的空快照 |
+| `status` | `helmx magpie status` | 返回网关可达性、是否显式配置（`configuredRoot`）、是否本机回环（`local`）、模型数、`modelOwners`、`modelQuotaProviders`、`quotas` 与 `diagnostics`；配置刚切换且未刷新时如实返回新地址的空快照 |
 | `refresh` | `helmx magpie refresh` | 强制刷新 `/v1/models` 与实时配额；支持可选 `{ onlyIfChanged: true }` 仅在目录变化时重写；不可达报 `502 magpie_gateway_unreachable`，配置中途变更报 `409 magpie_gateway_changed` |
-| `quota` | `helmx magpie quota [--model <id>]` | 实时请求 `GET /v1/magpie/quotas` 并更新状态文档；可按模型（支持带或不带 `magpie/` 前缀）过滤所属提供方；远端网关会额外附带只能读取网关自身上报配额的 `note` |
+| `quota` | `helmx magpie quota [--model <id>]` | 实时请求 `GET /v1/magpie/quotas` 并更新状态文档；可按模型（支持带或不带 `magpie/` 前缀）查询并返回 `scope`。`provider` 表示关联供应商额度，`gateway` 表示成员未知并附 `gateway` 路径，`unknown` 表示无可关联记录。远端网关另附 `note` |
 
 ### UI 扩展与受管技能
 

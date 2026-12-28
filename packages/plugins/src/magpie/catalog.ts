@@ -2,6 +2,7 @@
  * Magpie gateway model catalog (`GET /v1/models`) -> pi-ai `Model` conversion.
  */
 import type { Model, Provider } from '@earendil-works/pi-ai'
+import { parseQuotaProviderPaths } from './quota.js'
 
 export interface MagpieModelEntry {
   id: string
@@ -15,6 +16,7 @@ export interface MagpieModelEntry {
   supported_reasoning_levels?: Array<{ effort?: string }>
   native_endpoints?: string[]
   owned_by?: string
+  magpie_cards?: string[]
 }
 
 const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -26,6 +28,7 @@ const DEFAULT_MAX_TOKENS = 16_384
 
 export type PiMagpieModel = Model<MagpieApi> & {
   magpieOwnedBy?: string
+  magpieQuotaProviders?: string[]
   helmxContextWindowKnown?: boolean
 }
 
@@ -83,6 +86,8 @@ export function toPiModel(entry: MagpieModelEntry, root: string): PiMagpieModel 
     maxTokens: positive(entry.max_output_tokens) ?? DEFAULT_MAX_TOKENS,
   }
   if (entry.owned_by) model.magpieOwnedBy = entry.owned_by
+  const quotaProviders = parseQuotaProviderPaths(entry.magpie_cards)
+  if (quotaProviders !== undefined) model.magpieQuotaProviders = quotaProviders
   const levels = thinkingLevelMap(efforts, api === 'anthropic-messages')
   if (levels) model.thinkingLevelMap = levels
   if (api === 'anthropic-messages' && adaptiveThinking(entry.id)) model.compat = { forceAdaptiveThinking: true }

@@ -3,6 +3,7 @@
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import type { MagpieStatusDoc, MagpieStatusQuota } from '../contracts.js'
+import { parseQuotaProviderPaths } from '../quota.js'
 import { magpieBoolLabel } from './copy.ts'
 
 export type MagpieStatusQuotaView = MagpieStatusQuota
@@ -10,7 +11,7 @@ export type MagpieStatusView = MagpieStatusDoc
 
 const EMPTY: MagpieStatusView = {
   gatewayUrl: '', configuredRoot: false, local: true, reachable: false, modelCount: 0,
-  summaryText: '', modelOwners: {}, quotas: [], diagnostics: [],
+  summaryText: '', modelOwners: {}, modelQuotaProviders: {}, quotas: [], diagnostics: [],
 }
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const asNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
@@ -22,6 +23,16 @@ function parseModelOwners(raw: unknown): Record<string, string> {
     if (typeof v === 'string' && v.trim() !== '') out[k] = v.trim()
   }
   return out
+}
+
+function parseModelQuotaProviders(raw: unknown): Record<string, string[]> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const providers = new Map<string, string[]>()
+  for (const [model, value] of Object.entries(raw)) {
+    const paths = parseQuotaProviderPaths(value)
+    if (paths !== undefined) providers.set(model, paths)
+  }
+  return Object.fromEntries(providers)
 }
 
 export function parseStatus(doc: Partial<MagpieStatusView> | undefined): MagpieStatusView {
@@ -39,6 +50,7 @@ export function parseStatus(doc: Partial<MagpieStatusView> | undefined): MagpieS
     quotasError: asStr(doc.quotasError),
     summaryText: asStr(doc.summaryText) ?? '',
     modelOwners: parseModelOwners(doc.modelOwners),
+    modelQuotaProviders: parseModelQuotaProviders(doc.modelQuotaProviders),
     quotas: Array.isArray(doc.quotas) ? doc.quotas : [],
     diagnostics: Array.isArray(doc.diagnostics) ? doc.diagnostics.filter((d) => typeof d === 'string') : [],
   }

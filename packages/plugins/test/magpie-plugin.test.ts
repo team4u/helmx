@@ -305,7 +305,6 @@ test('按模型查询串联网关的额度时，选最具体的供应商路径',
     models: { data: [
       { id: 'office/home/codex/gpt-6', owned_by: 'office' },
       { id: 'office/home/claude/sonnet', owned_by: 'office' },
-      { id: 'office/group/fast', owned_by: 'office' },
       { id: 'codex/gpt-6', owned_by: 'codex' },
     ] },
     quotas: { data: ['office', 'office/home', 'office/home/codex', 'office/home/claude-other', 'codex'].map((provider) => ({
@@ -322,7 +321,6 @@ test('按模型查询串联网关的额度时，选最具体的供应商路径',
     const expected = [
       ['magpie/office/home/codex/gpt-6', 'office/home/codex'],
       ['office/home/claude/sonnet', 'office/home'],
-      ['office/group/fast', 'office'],
       ['codex/gpt-6', 'codex'],
     ] as const
     for (const [model, provider] of expected) {
@@ -332,6 +330,50 @@ test('按模型查询串联网关的额度时，选最具体的供应商路径',
     }
     assert.equal(statusDoc(env).quotas.length, 5)
   })
+})
+
+test('按模型查询区分串联路由组成员、网关额度和未知归属', async () => {
+  const backend: FakeBackend = {
+    models: { data: [
+      { id: 'm/auto/gpt-6.2-sol', owned_by: 'm' },
+      { id: 'm/group/fast', owned_by: 'm', magpie_cards: ['m/codex', 'office/claude'] },
+      { id: 'm/home/group/fast', owned_by: 'm' },
+      { id: 'm/other/group/fast', owned_by: 'm' },
+      { id: 'm/gemini/pro', owned_by: 'm' },
+      { id: 'm/group/empty', owned_by: 'm', magpie_cards: [] },
+      { id: 'group/unknown', owned_by: 'group' },
+    ] },
+    quotas: { data: ['workbuddy', 'm/codex', 'm/codex', 'm/claude', 'm/home/codex', 'm/home2/gemini', 'm2/codex', 'office/claude', 'm/~keys'].map((provider) => ({
+      provider, windows: [{ name: '7 days', remaining: 99 }],
+    })) },
+  }
+  await withEnv(async (env) => {
+    await env.host.enable(MAGPIE)
+    await waitFor(() => statusDoc(env).reachable)
+
+    const expected = [
+      ['magpie/m/auto/gpt-6.2-sol', 'gateway', ['m/codex', 'm/codex', 'm/claude', 'm/home/codex', 'm/home2/gemini'], 'm'],
+      ['m/group/fast', 'provider', ['m/codex', 'm/codex', 'office/claude']],
+      ['m/home/group/fast', 'gateway', ['m/home/codex'], 'm/home'],
+      ['m/other/group/fast', 'unknown', []],
+      ['m/gemini/pro', 'unknown', []],
+      ['m/group/empty', 'unknown', []],
+      ['group/unknown', 'unknown', []],
+    ] as const
+    const quota = (model?: string) => invokeMagpie<{ scope?: string; gateway?: string; quotas: Array<{ provider: string }> }>(env, 'quota', model ? { model } : {})
+    for (const [model, scope, providers, gateway] of expected) {
+      const result = await quota(model)
+      assert.equal(result.scope, scope, model)
+      assert.deepEqual(result.quotas.map((q) => q.provider), providers, model)
+      assert.equal(result.gateway, gateway, model)
+    }
+    assert.ok((await quota()).quotas.some((q) => q.provider === 'm/~keys'))
+
+    const models = backend.models as { data: Array<Record<string, unknown>> }
+    models.data = models.data.map((model) => model.id === 'm/group/fast' ? { ...model, magpie_cards: ['m/claude'] } : model)
+    await invokeMagpie(env, 'refresh', { onlyIfChanged: true })
+    assert.deepEqual((await quota('m/group/fast')).quotas.map((q) => q.provider), ['m/claude'])
+  }, { backendAtDefault: backend })
 })
 
 test('magpie17-19 & 23: turn_settled 仅刷 magpie/、配额失败 diagnostics、UI spec 无 Emoji、client 编译与 quotaRows 边界', async () => {

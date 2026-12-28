@@ -12,11 +12,11 @@ import { errorMessageOf } from './shared-helpers.js'
 import { servedByRoot, toPiModels, type PiMagpieModel } from './magpie/catalog.js'
 import {
   DEFAULT_MAGPIE_REFRESH_INTERVAL_SEC, DEFAULT_MAGPIE_ROOT, DEFAULT_MAGPIE_SHOW_QUOTA_STATUS,
-  MAGPIE_PLUGIN_ID, MAGPIE_PROVIDER_ID, MAGPIE_STATUS_DOC, MAX_MAGPIE_REFRESH_INTERVAL_SEC,
+  MAGPIE_PLUGIN_ID, MAGPIE_PROVIDER_ID, MAGPIE_QUOTA_SCOPES, MAGPIE_STATUS_DOC, MAX_MAGPIE_REFRESH_INTERVAL_SEC,
   sameGateway, type MagpieGatewayRef, type MagpiePluginConfig, type MagpieStatusDoc,
 } from './magpie/contracts.js'
 import { fetchCatalog, fetchQuotas, gatewayGuard, resolveGateway } from './magpie/gateway.js'
-import { directProviderOf, quotaProviderForModel, quotaRows } from './magpie/quota.js'
+import { directProviderOf, matchModelQuotas, quotaRows } from './magpie/quota.js'
 import { createMagpieProvider } from './magpie/provider.js'
 
 export const MAGPIE_SKILL_ID = 'magpie' as const
@@ -27,7 +27,7 @@ const STATUS_OUTPUT_SCHEMA = s.object({
   gatewayUrl: s.string(), configuredRoot: s.boolean(), local: s.boolean(), reachable: s.boolean(),
   modelCount: s.number(), lastRefreshedAt: s.optional(s.number()), lastError: s.optional(s.string()),
   quotasRefreshedAt: s.optional(s.number()), quotasUpdatedAt: s.optional(s.number()), quotasError: s.optional(s.string()),
-  summaryText: s.string(), modelOwners: s.record(s.string()),
+  summaryText: s.string(), modelOwners: s.record(s.string()), modelQuotaProviders: s.record(s.array(s.string())),
   quotas: QUOTAS_SCHEMA, diagnostics: s.array(s.string()),
 })
 const REFRESH_INPUT_SCHEMA = s.object({
@@ -38,14 +38,15 @@ const REFRESH_INPUT_SCHEMA = s.object({
 const REFRESH_OUTPUT_SCHEMA = s.object({
   refreshed: s.boolean(), modelCount: s.number(), reachable: s.boolean(), lastError: s.optional(s.string()),
 })
-const QUOTA_INPUT_SCHEMA = s.object({ model: s.optional(s.string({ description: 'Filter by the model-owning provider (optional)' })) })
+const QUOTA_INPUT_SCHEMA = s.object({ model: s.optional(s.string({ description: 'Find quotas associated with the model or its gateway (optional)' })) })
 const QUOTA_OUTPUT_SCHEMA = s.object({
   quotas: QUOTAS_SCHEMA, local: s.boolean(), note: s.optional(s.string()),
+  scope: s.optional(s.enum(MAGPIE_QUOTA_SCOPES)), gateway: s.optional(s.string()),
 })
 
 const emptyStatus = (gatewayUrl: string): MagpieStatusDoc => ({
   gatewayUrl, configuredRoot: false, local: true, reachable: false, modelCount: 0,
-  summaryText: 'Magpie · not connected', modelOwners: {}, quotas: [], diagnostics: [],
+  summaryText: 'Magpie · not connected', modelOwners: {}, modelQuotaProviders: {}, quotas: [], diagnostics: [],
 })
 
 const sanitizeErrorText = (error: unknown, redact?: (text: string) => string): string => {
@@ -53,19 +54,22 @@ const sanitizeErrorText = (error: unknown, redact?: (text: string) => string): s
   return (redact ? redact(stripped) : stripped).slice(0, 300)
 }
 
-function modelOwnersOf(models: readonly PiMagpieModel[]): Record<string, string> {
-  const owners: Record<string, string> = {}
+function modelQuotaCatalog(models: readonly PiMagpieModel[]): Pick<MagpieStatusDoc, 'modelOwners' | 'modelQuotaProviders'> {
+  const modelOwners = new Map<string, string>()
+  const modelQuotaProviders = new Map<string, string[]>()
   for (const m of models) {
     const owner = m.magpieOwnedBy?.trim() || directProviderOf(m.id)
-    if (owner) owners[m.id] = owner
+    if (owner) modelOwners.set(m.id, owner)
+    if (m.magpieQuotaProviders !== undefined) modelQuotaProviders.set(m.id, m.magpieQuotaProviders)
   }
-  return owners
+  return { modelOwners: Object.fromEntries(modelOwners), modelQuotaProviders: Object.fromEntries(modelQuotaProviders) }
 }
 
 const catalogFingerprint = (models: readonly PiMagpieModel[]): string =>
   JSON.stringify([...models].sort((a, b) => a.id.localeCompare(b.id)).map((m) => ({
     id: m.id, name: m.name, api: m.api, baseUrl: m.baseUrl, reasoning: m.reasoning, input: m.input,
     contextWindow: m.contextWindow, maxTokens: m.maxTokens, magpieOwnedBy: m.magpieOwnedBy,
+    magpieQuotaProviders: m.magpieQuotaProviders,
     helmxContextWindowKnown: m.helmxContextWindowKnown, thinkingLevelMap: m.thinkingLevelMap,
     compat: 'compat' in m ? m.compat : undefined,
   })))
@@ -129,7 +133,7 @@ function registerMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch)
     if (lifetime.signal.aborted) return
     const currentModels = modelsForSnapshot(snapshot)
     const common = {
-      reachable, modelCount: currentModels.length, modelOwners: modelOwnersOf(currentModels),
+      reachable, modelCount: currentModels.length, ...modelQuotaCatalog(currentModels),
       summaryText: summaryTextOf(reachable, currentModels.length),
     }
     writeStatus(
@@ -173,7 +177,7 @@ function registerMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch)
     const quotaOk = quotaErr === undefined
     const now = Date.now()
     writeStatus(snapshot, {
-      quotas, diagnostics, modelOwners: modelOwnersOf(modelsForSnapshot(snapshot)),
+      quotas, diagnostics, ...modelQuotaCatalog(modelsForSnapshot(snapshot)),
       ...(quotaOk ? { quotasUpdatedAt: now } : {}),
       ...(quotaOk && !options.kept ? { quotasRefreshedAt: now } : {}),
       ...(quotaErr !== undefined ? { quotasError: quotaErr } : {}),
@@ -192,7 +196,7 @@ function registerMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch)
       const cached = modelsForSnapshot(initial)
       status.set({
         ...emptyStatus(initial.root), configuredRoot: initial.configuredRoot, local: initial.local,
-        modelCount: cached.length, modelOwners: modelOwnersOf(cached), summaryText: summaryTextOf(false, cached.length),
+        modelCount: cached.length, ...modelQuotaCatalog(cached), summaryText: summaryTextOf(false, cached.length),
       })
       void (async () => {
         try {
@@ -246,10 +250,10 @@ function registerMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch)
     handler: () => {
       const snapshot = gateway()
       const doc = status.get()
-      const base = { ...doc, configuredRoot: snapshot.configuredRoot, local: snapshot.local }
-      if (doc.gatewayUrl !== snapshot.root) return { ...base, gatewayUrl: snapshot.root, reachable: false, modelCount: 0, modelOwners: {} }
+      const gatewayStatus = { configuredRoot: snapshot.configuredRoot, local: snapshot.local }
+      if (doc.gatewayUrl !== snapshot.root) return { ...emptyStatus(snapshot.root), ...gatewayStatus }
       const currentModels = modelsForSnapshot(snapshot)
-      return { ...base, modelCount: currentModels.length, modelOwners: modelOwnersOf(currentModels) }
+      return { ...doc, ...gatewayStatus, modelCount: currentModels.length, ...modelQuotaCatalog(currentModels) }
     },
   })
 
@@ -287,17 +291,17 @@ function registerMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch)
     idempotent: true, inputSchema: QUOTA_INPUT_SCHEMA, outputSchema: QUOTA_OUTPUT_SCHEMA,
     handler: async (input) => {
       const snapshot = gateway()
-      let rows = await fetchAndPublishQuotas(snapshot, { kept: false, throwOnError: true })
+      const rows = await fetchAndPublishQuotas(snapshot, { kept: false, throwOnError: true })
       assertCurrentGateway(snapshot)
-      if (input.model) {
-        const bareModel = input.model.startsWith(`${MAGPIE_PROVIDER_ID}/`) ? input.model.slice(MAGPIE_PROVIDER_ID.length + 1) : input.model
-        const provider = quotaProviderForModel(bareModel, modelOwnersOf(modelsForSnapshot(snapshot)), rows)
-        if (provider) rows = rows.filter((row) => row.provider === provider)
-      }
-      return {
-        quotas: rows, local: snapshot.local,
+      const common = {
+        local: snapshot.local,
         ...(snapshot.local ? {} : { note: 'non-local gateway: only quotas reported by that gateway itself are readable' }),
       }
+      if (!input.model) return { ...common, quotas: rows }
+
+      const model = input.model.trim()
+      const bareModel = model.startsWith(`${MAGPIE_PROVIDER_ID}/`) ? model.slice(MAGPIE_PROVIDER_ID.length + 1) : model
+      return { ...common, ...matchModelQuotas(bareModel, modelQuotaCatalog(modelsForSnapshot(snapshot)), rows) }
     },
   })
 }

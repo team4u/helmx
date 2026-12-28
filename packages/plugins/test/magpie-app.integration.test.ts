@@ -31,7 +31,7 @@ async function gatewayFixture() {
       res.end(JSON.stringify({ data: [
         { id: 'fixture/responses', native_endpoints: ['/v1/responses'], context_length: 200000, max_output_tokens: 8192 },
         { id: 'anthropic/claude-sonnet-4-6', native_endpoints: ['/v1/messages'], reasoning: true },
-        { id: 'group/fixture-smart', native_endpoints: ['/v1/chat/completions'] },
+        { id: 'remote-fixture/group/fixture-smart', owned_by: 'remote-fixture', native_endpoints: ['/v1/chat/completions'] },
       ] }))
       return
     }
@@ -66,7 +66,13 @@ async function gatewayFixture() {
         return
       }
     }
-    if (path === '/v1/magpie/quotas') { res.end(JSON.stringify({ data: [] })); return }
+    if (path === '/v1/magpie/quotas') {
+      res.end(JSON.stringify({ data: [
+        { provider: 'remote-fixture/codex', windows: [{ name: '7 days', remaining: 99 }] },
+        { provider: 'remote-fixture/~keys', windows: [{ name: 'Limit', unlimited: true }] },
+      ] }))
+      return
+    }
     res.writeHead(404).end(JSON.stringify({ error: 'fixture route absent' }))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -122,13 +128,13 @@ test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→�
   assert.ok(summary && summary.pluginId === 'builtin:magpie' && summary.dynamic === true && summary.modelCount === 3)
   const magpieModels = (await h1.kernel.models.listModels()).models.filter((m) => m.provider === 'magpie')
   assert.deepEqual(magpieModels.map((m) => m.modelId).sort(),
-    ['anthropic/claude-sonnet-4-6', 'fixture/responses', 'group/fixture-smart'])
+    ['anthropic/claude-sonnet-4-6', 'fixture/responses', 'remote-fixture/group/fixture-smart'])
   assert.ok(magpieModels.every((m) => m.available))
   assert.ok(!h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
   assert.ok(!h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'composer.pill'))
 
   for (const [model, text, path] of [
-    ['group/fixture-smart', 'fixture chat reply', '/v1/chat/completions'],
+    ['remote-fixture/group/fixture-smart', 'fixture chat reply', '/v1/chat/completions'],
     ['fixture/responses', 'fixture responses reply', '/v1/responses'],
     ['anthropic/claude-sonnet-4-6', 'fixture anthropic reply', '/v1/messages'],
   ] as const) {
@@ -165,6 +171,11 @@ test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→�
   assert.equal(status.gatewayUrl, gateway.root)
   assert.equal(status.reachable, true)
   assert.equal(gateway.requests.includes('/v1/magpie/trace'), false)
+  const quota = await cli(['magpie', 'quota', '--model', 'magpie/remote-fixture/group/fixture-smart'])
+  assert.deepEqual(quota, {
+    local: true, scope: 'gateway', gateway: 'remote-fixture',
+    quotas: [{ provider: 'remote-fixture/codex', windowLabel: '7 days', remainingPercent: 99 }],
+  })
   await cli(['models', 'refresh', '--provider', 'magpie'])
   assert.equal((await cli(['plugins', 'config', 'builtin:magpie'])).values.apiKey, '******')
   assert.equal((await cli(['models', 'providers'])).find((p: { id: string }) => p.id === 'magpie')?.pluginId,

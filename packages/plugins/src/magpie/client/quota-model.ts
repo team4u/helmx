@@ -11,7 +11,7 @@ import {
   MAX_MAGPIE_REFRESH_INTERVAL_SEC as MAX_REFRESH_INTERVAL_SEC,
   DEFAULT_MAGPIE_SHOW_QUOTA_STATUS as DEFAULT_SHOW_QUOTA_STATUS,
 } from '../contracts.js'
-import { formatReset, quotaProviderForModel } from '../quota.js'
+import { formatReset, matchModelQuotas, routingGroupGateway } from '../quota.js'
 
 export { DEFAULT_REFRESH_INTERVAL_SEC, MAX_REFRESH_INTERVAL_SEC, DEFAULT_SHOW_QUOTA_STATUS }
 
@@ -26,7 +26,7 @@ export interface ModelQuotaAccount {
   lastServedAtMs?: number; readAtMs?: number; windows: FormattedQuotaWindow[]; error?: string; tone: QuotaTone
 }
 export interface ModelQuotaSummary {
-  model: ResolvedMagpieModel; providers: string[]; accounts: ModelQuotaAccount[]
+  model: ResolvedMagpieModel; providers: string[]; accounts: ModelQuotaAccount[]; gateway?: string
   primary: ModelQuotaAccount | null; extraAccountCount: number; triggerTone: QuotaTone; updatedAt?: number
 }
 
@@ -65,7 +65,7 @@ export function resolveEffectiveMagpieModel(rawModel: string | undefined, modelT
   return {
     bareModelId,
     displayModelName: slash > 0 && slash < bareModelId.length - 1 ? bareModelId.slice(slash + 1) : bareModelId,
-    isRoutingGroup: bareModelId.startsWith('auto/') || bareModelId.startsWith('group/'),
+    isRoutingGroup: routingGroupGateway(bareModelId) !== undefined,
   }
 }
 
@@ -209,11 +209,10 @@ const parseTimestampMs = (raw: string | undefined): number | undefined => {
 }
 
 export function selectModelQuotas(model: ResolvedMagpieModel, status: MagpieStatusView, nowMs?: number): ModelQuotaSummary {
-  const provider = quotaProviderForModel(model.bareModelId, status.modelOwners, status.quotas)
-  const providers = provider ? [provider] : []
+  const match = matchModelQuotas(model.bareModelId, status, status.quotas)
+  const providers = [...new Set(match.quotas.map((row) => row.provider))]
   const grouped = new Map<string, MagpieStatusQuotaView[]>()
-  for (const row of status.quotas) {
-    if (row.provider !== provider) continue
+  for (const row of match.quotas) {
     const key = `${row.provider}\0${row.account ?? ''}`
     const group = grouped.get(key)
     if (group) group.push(row)
@@ -223,7 +222,7 @@ export function selectModelQuotas(model: ResolvedMagpieModel, status: MagpieStat
   const accounts: ModelQuotaAccount[] = []
   for (const [key, rows] of grouped) {
     const { provider, account } = rows[0]!
-    const filtered = filterAccountRowsForModel(rows, model)
+    const filtered = match.scope === 'gateway' ? rows : filterAccountRowsForModel(rows, model)
     if (!filtered.length) continue
     const errorRow = filtered.find(r => r.error !== undefined)
     const windows = filtered.filter(hasWindowMetrics).map((r) => formatWindow(r, nowMs)).sort((a, b) => a.sortRank - b.sortRank)
@@ -252,10 +251,11 @@ export function selectModelQuotas(model: ResolvedMagpieModel, status: MagpieStat
     (b.lastServedAtMs ?? -1) - (a.lastServedAtMs ?? -1),
   )
 
-  const primary = accounts[0] ?? null
+  const primary = match.scope === 'provider' ? (accounts[0] ?? null) : null
   const updatedAt = status.quotasRefreshedAt ?? status.quotasUpdatedAt ?? status.lastRefreshedAt
   return {
-    model, providers, accounts, primary, extraAccountCount: Math.max(0, accounts.length - 1),
+    model, providers, accounts, primary, extraAccountCount: primary ? accounts.length - 1 : 0,
+    ...(match.scope === 'gateway' ? { gateway: match.gateway } : {}),
     triggerTone: primary ? primary.tone : status.quotasError ? 'warn' : 'neutral',
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   }

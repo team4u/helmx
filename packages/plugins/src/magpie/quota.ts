@@ -3,7 +3,7 @@
  * Non-percentage windows keep `remainingPercent: -1` and express real text via `displayText` / `unlimited`.
  */
 
-import type { MagpieStatusQuota } from './contracts.js'
+import type { MagpieStatusDoc, MagpieStatusQuota } from './contracts.js'
 
 interface QuotaWindow {
   name?: string
@@ -49,28 +49,64 @@ export function directProviderOf(modelId: string): string | undefined {
   return !prefix || isRoutingNamespace(prefix) ? undefined : prefix
 }
 
-export function quotaProviderForModel(
+export function parseQuotaProviderPaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return [...new Set(value.map(nonEmpty).filter((path): path is string => path !== undefined))]
+}
+
+/** The gateway path above a routing namespace. An empty path means a group on the connected gateway. */
+export function routingGroupGateway(modelId: string): string | undefined {
+  const parts = modelId.split('/')
+  const namespace = parts.slice(0, -1).findIndex(isRoutingNamespace)
+  return namespace < 0 ? undefined : parts.slice(0, namespace).join('/')
+}
+
+const parentPath = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+const isWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`)
+
+function closestQuotaProvider(path: string, providers: ReadonlySet<string>, root = ''): string | undefined {
+  for (let candidate = path; candidate && (!root || isWithin(candidate, root)); candidate = parentPath(candidate)) {
+    if (providers.has(candidate)) return candidate
+  }
+  return undefined
+}
+
+type ModelQuotaMatch =
+  | { scope: 'provider'; quotas: MagpieStatusQuota[] }
+  | { scope: 'gateway'; gateway: string; quotas: MagpieStatusQuota[] }
+  | { scope: 'unknown'; quotas: [] }
+
+export function matchModelQuotas(
   modelId: string,
-  modelOwners: Readonly<Record<string, string>>,
-  rows: readonly Pick<MagpieStatusQuota, 'provider'>[],
-): string | undefined {
+  { modelOwners, modelQuotaProviders }: Pick<MagpieStatusDoc, 'modelOwners' | 'modelQuotaProviders'>,
+  rows: readonly MagpieStatusQuota[],
+): ModelQuotaMatch {
+  // Magpie reports gateway key limits alongside provider quotas under a reserved card ID.
+  const quotas = rows.filter((row) => !row.provider.endsWith('/~keys'))
+  const providers = new Set(quotas.map((row) => row.provider))
+  const unknown: ModelQuotaMatch = { scope: 'unknown', quotas: [] }
+  const members = Object.hasOwn(modelQuotaProviders, modelId) ? modelQuotaProviders[modelId] : undefined
+  if (members !== undefined) {
+    // Magpie quota cards can sit at a parent of a declared provider path.
+    const memberProviders = new Set(members.map((path) => closestQuotaProvider(path, providers)))
+    const matched = quotas.filter((row) => memberProviders.has(row.provider))
+    return matched.length > 0 ? { scope: 'provider', quotas: matched } : unknown
+  }
+
   const declared = Object.hasOwn(modelOwners, modelId) ? modelOwners[modelId]?.trim() : undefined
   const owner = declared && !isRoutingNamespace(declared) ? declared : directProviderOf(modelId)
-  if (!owner) return undefined
+  if (!owner) return unknown
 
-  // Remote Magpie puts the whole upstream provider path before the model name.
-  const providerPath = modelId.slice(0, modelId.lastIndexOf('/'))
-  const ownerPrefix = `${owner}/`
-  if (!providerPath.startsWith(ownerPrefix)) return owner
-  // Routing group names carry no upstream provider path.
-  if (providerPath.slice(ownerPrefix.length).split('/').some(isRoutingNamespace)) return owner
-
-  let candidate = providerPath
-  while (candidate.startsWith(ownerPrefix)) {
-    if (rows.some((row) => row.provider === candidate)) return candidate
-    candidate = candidate.slice(0, candidate.lastIndexOf('/'))
+  const gateway = routingGroupGateway(modelId)
+  if (gateway) {
+    if (!isWithin(gateway, owner)) return unknown
+    const matched = quotas.filter((row) => isWithin(row.provider, gateway))
+    return matched.length > 0 ? { scope: 'gateway', gateway, quotas: matched } : unknown
   }
-  return owner
+
+  const path = parentPath(modelId)
+  const provider = closestQuotaProvider(isWithin(path, owner) ? path : owner, providers, owner)
+  return provider ? { scope: 'provider', quotas: quotas.filter((row) => row.provider === provider) } : unknown
 }
 
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
