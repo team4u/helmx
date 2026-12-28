@@ -51,8 +51,8 @@ export type ConversationCommandsDeps = {
   readonly queryConversationTrees: (input: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>
 }
 
-type MutationInput = { conversationId: number; expectedStateSeq?: number; expectedScope?: string }
-type MutationAccess = ConversationMutationAccess & { assertScope?: () => void }
+type MutationInput = { conversationId: number; expectedStateSeq?: number; expectedScope?: string | string[] }
+type MutationAccess = ConversationMutationAccess & { assertScope?: () => number }
 type SelfMutationAction = 'rewrite' | 'continue' | 'abort' | 'reset' | 'delete'
 
 const settleSubmission = (
@@ -85,7 +85,13 @@ export function createConversationCommands(
     const { conversationId, expectedStateSeq, expectedScope, ...body } = mutation
     const value = prepare(body)
     const access = resolveConversationMutationAccess({ conversations }, conversationId, { expectedStateSeq })
-    const assertScope = expectedScope === undefined ? undefined : () => plugins.assertConversationGroupScope(conversationId, expectedScope)
+    const assertScope = expectedScope === undefined ? undefined : () => {
+      let root = conversationId
+      for (const scope of typeof expectedScope === 'string' ? [expectedScope] : expectedScope) {
+        root = plugins.assertConversationGroupScope(conversationId, scope)
+      }
+      return root
+    }
     return run(conversationId, value, { ...access, assertScope }, caller)
   }
   const commitOptions = ({ assertExpectedStateSeq }: ConversationMutationAccess, assertScope?: () => void) =>

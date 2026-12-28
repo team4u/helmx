@@ -80,7 +80,7 @@ async function runBatchPatch<T extends BatchPatchTarget>(
   targets: ReadonlyArray<T>,
   patch: { unread?: boolean; clearError?: boolean; pinned?: boolean },
   checkScope?: (ids: readonly number[]) => string | undefined,
-  expectedScope?: string,
+  expectedScope?: string | string[],
 ): Promise<BatchMutationOutcome> {
   if (!targets.length) return { attempted: 0, fulfilled: 0, rejected: 0, failedIds: [] }
   // Store failures by request index so completion order cannot change the first diagnostic.
@@ -131,7 +131,7 @@ export function unreadResultTargets<Root extends ReadTarget>(cards: readonly Res
 export const markConversationsRead = (
   conversations: readonly ReadTarget[],
   checkScope?: (ids: readonly number[]) => string | undefined,
-  expectedScope?: string,
+  expectedScope?: string | string[],
 ): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter(c => unreadCompletion(c)), { unread: false }, checkScope, expectedScope)
 
 export const acknowledgeConversationErrors = (

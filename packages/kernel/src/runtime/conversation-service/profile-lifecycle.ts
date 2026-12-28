@@ -165,8 +165,8 @@ export async function alignConversations(ctx: ConversationCtx, profileId?: strin
 // Lifecycle CRUD & runtime model override
 // ------------------------------------------------------------------
 
-const isDisplayFlagPatch = (p: ConversationPatch): boolean =>
-  p.title === undefined && p.tags === undefined && p.profileId === undefined && p.nodeId === undefined &&
+const isMetadataOnlyPatch = (p: ConversationPatch): boolean =>
+  p.title === undefined && p.profileId === undefined && p.nodeId === undefined &&
   p.cwd === undefined && p.model === undefined && p.thinkingLevel === undefined
 
 function resolveInitialCwd(
@@ -259,12 +259,13 @@ export function updateConversationConfiguration(
       ...pickDefinedFields(patch, 'pinned', 'unread'),
       ...(patch.clearError === undefined ? {} : { failureAckTaskId }),
     }
-    if (isDisplayFlagPatch(patch)) {
+    if (isMetadataOnlyPatch(patch)) {
       const hasPendingAsks = ctx.store.countAsksByConversation(id, 'pending') > 0
       ctx.store.upsertConv({
         ...meta,
         ...flags,
-        stateChangeSeq: guard === undefined && hasPendingAsks ? meta.stateChangeSeq : meta.stateChangeSeq + 1,
+        ...pickDefinedFields(patch, 'tags'),
+        stateChangeSeq: patch.tags === undefined && guard === undefined && hasPendingAsks ? meta.stateChangeSeq : meta.stateChangeSeq + 1,
       })
       return publishUpsert(ctx, id)
     }
@@ -445,12 +446,12 @@ interface DeletionOptions {
   guard?: GuardedMutationExpectation
   allowActive?: boolean
   expectedSubtree?: string
-  assertScope?: () => void
+  assertScope?: () => number
   assertBeforeCommit?: () => void
   callerId?: number
 }
 
-async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options: DeletionOptions): Promise<number[]> {
+async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options: DeletionOptions) {
   const { guard, allowActive, assertBeforeCommit, assertScope, callerId, expectedSubtree } = options
   for (;;) {
     ctx.assertNotDeleting(id)
@@ -467,7 +468,7 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
         assertNotSelfConversationId(callerId, callerId, 'conversation deletion', { requestedConversationId: id })
       }
       for (const nodeId of current) ctx.assertNotDeleting(nodeId)
-      assertScope?.()
+      const membershipRoot = assertScope?.()
       assertBeforeCommit?.()
       for (const nodeId of current) ctx.management.assertDeletable(nodeId, id)
       if (guard !== undefined) {
@@ -489,10 +490,10 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
           }
         }
       }
-      ctx.markDeleting(current, guard === undefined ? 'unguarded' : 'guarded')
-      return { retry: false as const, subtree: current }
+      const release = ctx.reserveDeletion(current, guard === undefined ? 'unguarded' : 'guarded', membershipRoot)
+      return { retry: false as const, subtree: current, release }
     })
-    if (!outcome.retry) return outcome.subtree
+    if (!outcome.retry) return outcome
   }
 }
 
@@ -536,7 +537,7 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
 }
 
 export async function deleteConversation(ctx: ConversationCtx, id: number, options: DeletionOptions, settled?: Set<number>): Promise<void> {
-  const subtree = await reserveDeletionSubtree(ctx, id, options)
+  const { subtree, release } = await reserveDeletionSubtree(ctx, id, options)
   const { guard } = options
   try {
     for (const target of subtree) {
@@ -551,7 +552,7 @@ export async function deleteConversation(ctx: ConversationCtx, id: number, optio
       await deleteOneConversation(ctx, target, check)
       settled?.add(target)
     }
-  } finally { ctx.unmarkDeleting(subtree) }
+  } finally { release() }
 }
 
 export async function bulkDeleteConversations(

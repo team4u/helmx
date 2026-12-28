@@ -224,7 +224,9 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
         const root = selection.rootOf(row)
         return root ? unreadResultTarget({ root, bucket: row.bucket }) ?? [] : []
       })
-      const outcome = await markConversationsRead(targets, checkScope, scopeKey)
+      const linkedScope = selection.sections.find(section => section.key === groupKey)?.group?.kind === 'linked' ? groupKey : undefined
+      const expectedScope = linkedScope && scopeKey && linkedScope !== scopeKey ? [scopeKey, linkedScope] : linkedScope ?? scopeKey
+      const outcome = await markConversationsRead(targets, checkScope, expectedScope)
       if (outcome.attempted) pushNotice(markReadBatchNotice(outcome, t))
     } catch (error) {
       if (!controller.signal.aborted) reportSelectionError(error)

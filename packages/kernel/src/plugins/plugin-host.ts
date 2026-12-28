@@ -152,6 +152,11 @@ export class PluginHost {
         encryption: options.encryption,
         contextId: options.sessionContextId,
         assertConversationExists: (id) => options.host.getConversation(id),
+        assertSessionDocWritable: (pluginId, name, id) => {
+          if (this.plugins.get(pluginId)?.conversationGroups?.some(group => group.membershipDoc === name)) {
+            options.assertMembershipWritable?.(id);
+          }
+        },
         emitSessionDocUpdated: (doc) => {
           if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {
             this.conversationProjectionVersion += 1;
@@ -559,7 +564,7 @@ export class PluginHost {
     }
   }
 
-  assertConversationGroupScope(id: number, scope: string): void {
+  assertConversationGroupScope(id: number, scope: string): number {
     const conflict = () => new HelmxError('conversation_scope_changed', `Conversation #${id} is outside the requested scope`, 409, { conversationId: id, scope });
     const visited = new Set<number>();
     let root = this.options.host.getConversation(id);
@@ -574,7 +579,7 @@ export class PluginHost {
         if (!(error instanceof HelmxError) || error.code !== 'input_blocked') throw error;
         throw conflict();
       }
-      return;
+      return root.id;
     }
     for (const [pluginId, state] of this.plugins) {
       if (!isPluginStateActive(state)) continue;
@@ -584,13 +589,13 @@ export class PluginHost {
         const groupId = scope.slice(prefix.length);
         const read = this.conversationGroupMembershipReader(pluginId, doc);
         if (read) {
-          if (read(root.id) === (groupId || null)) return;
+          if (read(root.id) === (groupId || null)) return root.id;
           throw conflict();
         }
         const catalog = this.getPublicDoc(pluginId, doc).value;
         if (!isPlainObject(catalog) || !Array.isArray(catalog.groups) || !isPlainObject(catalog.byConversation)) throw conflict();
         const membership = ownValue(catalog.byConversation, String(root.id));
-        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return;
+        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return root.id;
         throw conflict();
       }
     }

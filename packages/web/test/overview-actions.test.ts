@@ -180,6 +180,32 @@ test('部分取消置顶失败只保留失败项，重试不会把成功项重�
   }))
 })
 
+test.each([false, true])('项目分组全部已读携带该分组和页面范围（固定范围 %s）', async fixed => {
+  const fixture = groupDirectoryFixture()
+  const group = 'groups:demo:teams/roster'
+  const linkedScope = `${group}/a`
+  const scope = fixed ? 'groups:demo:areas/roster/a' : undefined
+  const team = fixture.uiContributions[0]!
+  const area = { ...team, pluginId: 'demo:areas', spec: { ...team.spec, target: 'screen:demo:areas/list' } }
+  const store = overviewStore({
+    plugins: [...fixture.plugins, { ...fixture.plugins[0]!, id: area.pluginId }], uiContributions: [...fixture.uiContributions, area],
+    pluginDocs: { ...fixture.pluginDocs, 'demo:areas/roster': fixture.pluginDocs['demo:teams/roster'] },
+    conversations: [conv({ id: 1, status: 'done', unread: true }), conv({ id: 2, status: 'done', unread: true })],
+    primaryTarget: { kind: 'overview', params: { group, ...(scope && { fixed: '1', scope }) } },
+  })
+  const writes: unknown[] = []
+  await withFetchJson({ 'PATCH /api/conversations/1': ({ json }: RecordedFetchCall) => {
+    writes.push(json)
+    return { ...store.getConversationSummary(1), unread: false }
+  } }, () => withOverview(store, async ({ container }) => {
+    const mark = container.querySelector<HTMLButtonElement>(`[data-group-key="${linkedScope}"] .overview-mark-all-read-btn`)
+    assert.ok(mark)
+    await actClick(mark)
+    assert.deepEqual(writes, [{ unread: false, expectedStateSeq: store.getConversationSummary(1)?.stateChangeSeq,
+      expectedScope: scope ? [scope, linkedScope] : linkedScope }])
+  }))
+})
+
 test.each(['groups:demo:teams/roster/a', 'independent'])('批量删除在下一批发出前复核最新目录 %s', async scope => {
   const fixture = groupDirectoryFixture()
   const conversations = Array.from({ length: 1001 }, (_, i) => conv({ id: i + 1, tags: [ARCHIVED_TAG] }))

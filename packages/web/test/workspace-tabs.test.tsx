@@ -865,12 +865,12 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     } finally { store.dispose() }
   })
 
-  test('a new topic reads the cold root membership and waits for an authoritative absence', async () => {
+  test('a new topic looks up a cold source and its root and waits for an authoritative absence', async () => {
     const child = makeConv(3, { parentConversationId: 1, profileId: 'assistant' })
     const root = makeConv(1, { profileId: 'coder' })
     const group = { id: 'alpha', label: 'Alpha', cwd: '/alpha' }
     const store = topicStore({
-      primaryTarget: convT(child.id), conversations: [child],
+      primaryTarget: convT(child.id), conversations: [],
       pluginDocs: { 'team/groups': { revision: 1, groups: [group] } },
       uiContributions: [{ pluginId: 'team', surface: 'sidebar.item', spec: {
         id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: {
@@ -883,7 +883,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     let groupId: string | null = 'alpha'
     let failure = false
     const stub = stubFetchJson({
-      'GET /api/conversations': { conversations: [root], watermark: { bootId: 'boot', seq: 0 } },
+      'GET /api/conversations': ({ search }: RecordedFetchCall) => {
+        const ids = JSON.parse(new URLSearchParams(search).get('conversationIds')!) as number[]
+        assert.equal(ids.length, 1)
+        return { conversations: [root, child].filter(row => ids.includes(row.id)), watermark: { bootId: 'boot', seq: 0 } }
+      },
       'POST /api/plugins/group-memberships': async ({ json }: RecordedFetchCall) => {
         assert.deepEqual(json, { pluginId: 'team', name: 'groups', conversationIds: [root.id] })
         if (failure) return jsonOk({ error: { code: 'conversation_directory_unavailable', message: 'unavailable' } }, 409)

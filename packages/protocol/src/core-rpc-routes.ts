@@ -133,7 +133,7 @@ const routes = {
   ),
   'conversations.grep': rpc<Http.ConversationGrepOptions, Http.ConversationGrepResponse>()('POST', '/api/conversations/grep', REQUIRED),
   'conversations.create': rpc<ConversationInit, ConversationSummary>()('POST', '/api/conversations', REQUIRED),
-  'conversations.update': rpc<ScopedConvMutation & ConversationPatch, ConversationSummary>()(
+  'conversations.update': rpc<ConvMutation & ConversationPatch & { expectedScope?: string | string[] }, ConversationSummary>()(
     'PATCH', '/api/conversations/:id', CONVERSATION_BODY,
   ),
   'conversations.runtime_model': rpc<ConvMutation & Http.ConversationRuntimeModelRequest, ConversationSummary>()(

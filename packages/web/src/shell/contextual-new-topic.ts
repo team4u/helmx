@@ -36,7 +36,7 @@ export function defaultTopicProfile(store: HelmxExternalStore) {
   return fallback.kind === 'agent' ? fallback.profileId : undefined
 }
 
-type TopicMembership = { rootId: number; memberships: ReadonlyMap<string, string | null> }
+type TopicMembership = { source: ConversationSummary; rootId: number; memberships: ReadonlyMap<string, string | null> }
 
 /** Resolve explicit membership from the directory provider. */
 export function contextualTopicTarget(store: HelmxExternalStore, options: TopicOptions = {}, lookup?: TopicMembership): ResolvedTarget | undefined {
@@ -58,7 +58,7 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
   if (options.scope) return fromScope(options.scope)
   if (source.kind === 'overview' && source.params?.scope === 'independent') return standalone()
   if (source.kind === 'conversation') {
-    const c = store.getConversationSummary(source.conversationId) ?? store.getConversationDetail(source.conversationId)
+    const c = store.getConversationSummary(source.conversationId) ?? store.getConversationDetail(source.conversationId) ?? lookup?.source
     if (!c) return
     const root = lookup?.rootId ?? resolveNotificationRootId(store.zustand.getState().summaryById, c.parentConversationId ?? c.id)
     const providers = conversationDraftProviders(store)
@@ -152,7 +152,7 @@ async function pointTopicMembership(store: HelmxExternalStore, sourceId: number)
       const live = store.getConversationSummary(row.id)
       return store.isConversationKnownDeleted(row.id) || (live && live.parentConversationId !== row.parentConversationId)
     })) return
-    return { rootId: id, memberships }
+    return { source: path[0]!, rootId: id, memberships }
   } catch { return }
 }
 

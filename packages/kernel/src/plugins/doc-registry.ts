@@ -37,6 +37,7 @@ export interface PluginSessionDocStore {
 export interface PluginDocRegistryOptions {
   sessionStore?: PluginSessionDocStore
   assertConversationExists?: (conversationId: number) => { lastEntryId?: number } | void
+  assertSessionDocWritable?: (pluginId: string, name: string, conversationId: number) => void
   encryption?: StorageEncryptionPort
   contextId?: (conversationId: number) => number
   emitSessionDocUpdated?: (doc: PublicPluginSessionDoc) => void
@@ -205,6 +206,7 @@ export class PluginDocRegistry {
     }
     const write = (conversationId: number, next: T) => {
       const { value, json } = encode(next, conversationId)
+      this.options.assertSessionDocWritable?.(pluginId, name, conversationId)
       if (transient) transient.set(conversationId, value)
       else if (encrypted) writeEncrypted(conversationId, json)
       else store!.put(pluginId, storageName, conversationId, json)
@@ -228,6 +230,7 @@ export class PluginDocRegistry {
       },
       delete: (id) => {
         guard(id)
+        this.options.assertSessionDocWritable?.(pluginId, name, id)
         if (transient) transient.delete(id)
         else store!.delete(pluginId, storageName, id)
         publish(id, fallback, true)

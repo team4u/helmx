@@ -9,7 +9,7 @@ import {
   type ConversationBulkDeleteRequest,
   type ConversationSummary,
 } from '@helmx/protocol'
-import { booleanPositionalHint, flagValue } from '../args.js'
+import { booleanPositionalHint, flagValue, parseValue } from '../args.js'
 import { runWithSignalAbort } from '../stream.js'
 import { CliError, describeError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
@@ -184,10 +184,16 @@ export const conversations = {
     formatHuman: printConversationRecord,
   },
   'conversations.update': {
-    extraFlags: [...nullableModelFlags, { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
+    extraFlags: [
+      ...nullableModelFlags,
+      { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' },
+      { name: 'expected-scope', type: 'string', help: 'verify one scope or all scopes in a JSON array' },
+    ],
     validateInput: (input, ctx) => {
       const next = bindTags(bindModel(input, ctx), ctx)
-      if (!Object.keys(next).some((k) => k !== 'conversationId')) {
+      const expectedScope = flagValue<string>(ctx.flags, 'expected-scope')?.trim()
+      if (expectedScope !== undefined) next.expectedScope = expectedScope.startsWith('[') ? parseValue(expectedScope, 'json', '--expected-scope') : expectedScope
+      if (!Object.keys(next).some(k => !['conversationId', 'expectedStateSeq', 'expectedScope'].includes(k))) {
         throw new CliError('no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread/--clear-error)', 'missing_update_fields')
       }
       return next

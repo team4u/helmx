@@ -150,10 +150,11 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
 
 export const plugins = {
   'plugins.group_memberships': {
-    extraFlags: [CURRENT_CONVERSATION_FLAG],
+    extraFlags: [CURRENT_CONVERSATION_FLAG, schemaFlag(operation('plugins.group_memberships'), 'conversation-ids', { required: false })],
     mutuallyExclusive: [['current', 'conversation-ids']],
     validateInput: (input, ctx) => {
-      if (ctx.flags.get('current') === true) input['conversationIds'] = [resolveConversationTarget(ctx.flags, undefined, ctx.env)]
+      input['conversationIds'] = ctx.flags.get('current') === true
+        ? [resolveConversationTarget(ctx.flags, undefined, ctx.env)] : ctx.flags.get('conversation-ids')
     },
     formatHuman: (ctx, result) => {
       for (const item of result.items) ctx.io.out(`#${item.conversationId}: ${item.status === 'known' ? item.groupId ?? 'unlinked' : item.status}\n`)

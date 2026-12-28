@@ -40,7 +40,7 @@ import { indexConversationTreeQuery, prepareConversationTreeQuery, readConversat
 import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-config-helpers.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { deferred, makeConversationSummary, waitFor, type CleanupRegistrar } from './helpers.js'
+import { createBarrier, deferred, makeConversationSummary, waitFor, type CleanupRegistrar } from './helpers.js'
 import { harnessOf, pauseInput, pauseLookup, trackerOf } from './helpers/conv-fixture.js'
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
@@ -577,25 +577,50 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       items: [{ conversationId: root.id, status: 'known', groupId: 'a' }],
     })
 
-    const patchBarrier = pauseLookup(t, k, 'conversation', root.id)
-    const archive = apiErr(k, 'PATCH', `/api/conversations/${root.id}`, 409, 'conversation_scope_changed', { tags: [ARCHIVED_TAG], expectedScope: scope })
+    const patchBarrier = createBarrier(t)
+    const gate = k.conversations.withMutationGate(root.id, () => patchBarrier.wait())
     await patchBarrier.entered
-    move(root.id, 'b')
-    patchBarrier.release()
+    const updating = vi.spyOn(k.conversations, 'updateConversation')
+    const lookup = vi.spyOn(harnessOf(k), 'conversation')
+    t.onTestFinished(() => { updating.mockRestore(); lookup.mockRestore() })
+    const archive = apiErr(k, 'PATCH', `/api/conversations/${root.id}`, 409, 'conversation_scope_changed', { tags: [ARCHIVED_TAG], expectedScope: scope })
+    try {
+      await waitFor(() => updating.mock.calls.length === 1)
+      move(root.id, 'b')
+    } finally { patchBarrier.release() }
+    await gate
     await archive
     assert.ok(!k.conversations.getConversation(root.id).tags.includes(ARCHIVED_TAG))
+    const scopeB = `groups:${pluginId}/${name}/b`
+    const archived = await expectApi(k, 'PATCH', `/api/conversations/${root.id}`, { tags: [ARCHIVED_TAG], expectedScope: scopeB })
+    assert.ok(archived.tags.includes(ARCHIVED_TAG))
+    assert.equal(lookup.mock.calls.length, 0)
+    lookup.mockRestore()
+    await expectApi(k, 'PATCH', `/api/conversations/${root.id}`, { tags: [], expectedScope: scopeB })
     assert.equal((await query()).page, null)
-    const update = await expectApi(k, 'PATCH', `/api/conversations/${child.id}`, { unread: false, expectedScope: `groups:${pluginId}/${name}/b` })
+    const update = await expectApi(k, 'PATCH', `/api/conversations/${child.id}`, { unread: false, expectedScope: scopeB })
     assert.equal(update.id, child.id)
+    await apiErr(k, 'PATCH', `/api/conversations/${child.id}`, 409, 'conversation_scope_changed', { unread: false, expectedScope: [scopeB, scope] })
     await apiErr(k, 'DELETE', `/api/conversations/${child.id}`, 409, 'conversation_scope_changed', { expectedScope: scope })
 
-    move(first.id, 'a')
+    const leaf = await k.conversations.createConversation({ parentConversationId: root.id })
+    const childDeletion = pauseLookup(t, k, 'conversation', leaf.id)
+    const deletingChild = expectApi(k, 'DELETE', `/api/conversations/${leaf.id}`, { expectedScope: scopeB })
+    try {
+      await childDeletion.entered
+      assert.throws(() => move(root.id, 'a'), isHelmxError('conversation_scope_reserved', 409))
+      assert.throws(() => move(root.id), isHelmxError('conversation_scope_reserved', 409))
+    } finally { childDeletion.release() }
+    await deletingChild
     move(root.id, 'a')
+    move(first.id, 'a')
     const deleteBarrier = pauseLookup(t, k, 'conversation', first.id)
     const deleting = expectApi(k, 'POST', '/api/conversations/bulk-delete', { ids: [first.id, root.id], expectedScope: scope })
-    await deleteBarrier.entered
-    move(root.id, 'b')
-    deleteBarrier.release()
+    try {
+      await deleteBarrier.entered
+      assert.throws(() => move(first.id, 'b'), isHelmxError('conversation_scope_reserved', 409))
+      move(root.id, 'b')
+    } finally { deleteBarrier.release() }
     const result = await deleting
     assert.deepEqual(result.deleted, [first.id])
     assert.deepEqual(result.failures.map(({ id, code }: { id: number; code: string }) => [id, code]), [[root.id, 'conversation_scope_changed']])
@@ -1652,7 +1677,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const subOut: JsonSchema = { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'], additionalProperties: true }
     const objOut: JsonSchema = { type: 'object' }
     const specs: Array<[string, string[], JsonSchema, string[], Record<string, JsonSchema>?, Record<string, unknown>?]> = [
-      ['update', ['conversations', 'update'], objOut, ['conversationId'], { expectedScope: { type: 'string' } }],
+      ['update', ['conversations', 'update'], objOut, ['conversationId'], { expectedScope: {} }],
       ['runtime_model', ['conversations', 'runtime-model'], objOut, ['conversationId', 'model'], undefined, { model: 'faux/faux-1' }],
       ['send', ['send'], subOut, ['conversationId', 'text'], { wait: { type: 'boolean' } }, { text: 'hello' }],
       ['continue', ['conversations', 'continue'], subOut, ['conversationId'], { wait: { type: 'boolean' } }],

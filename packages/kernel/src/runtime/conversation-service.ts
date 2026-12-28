@@ -171,6 +171,10 @@ export class ConversationService {
     }
   }
 
+  assertMembershipWritable(id: number): void {
+    this.ctx.assertMembershipWritable(id)
+  }
+
   deletingModeOf(id: number): 'guarded' | 'unguarded' | undefined {
     return this.ctx.deletingConversations.get(id)
   }
@@ -356,7 +360,7 @@ export class ConversationService {
   // Tag writes must serialize with deletion even without an expectedStateSeq.
   updateConversation = this.writable<ConversationPatch, ConversationSummary>(lifecycle.updateConversationConfiguration, (patch) => patch.tags !== undefined)
   updateConversationGuarded = this.guarded(lifecycle.updateConversationConfiguration)
-  async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void; assertScope?: () => void; callerId?: number }): Promise<void> {
+  async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void; assertScope?: () => number; callerId?: number }): Promise<void> {
     this.ctx.assertWritable()
     return lifecycle.deleteConversation(this.ctx, id, extra ?? {})
   }
@@ -366,7 +370,7 @@ export class ConversationService {
     return lifecycle.deleteConversation(this.ctx, id, { guard, allowActive: opts.allowActive === true })
   }
   async deleteConversations(ids: readonly number[], callerId?: number, expectedArchived?: boolean,
-    expectedSubtrees?: ConversationBulkDeleteRequest['expectedSubtrees'], assertScope?: (id: number) => void): Promise<ConversationBulkDeleteResponse> {
+    expectedSubtrees?: ConversationBulkDeleteRequest['expectedSubtrees'], assertScope?: (id: number) => number): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
     const expected = expectedSubtrees && new Map(expectedSubtrees.map(({ id, revision }) => [id, revision]))
     if (expected && (expected.size !== expectedSubtrees!.length || expected.size !== new Set(ids).size || ids.some(id => !expected.has(id)))) {

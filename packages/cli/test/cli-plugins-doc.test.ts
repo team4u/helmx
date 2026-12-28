@@ -5,6 +5,23 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { assertMatches, openMockHubCli } from './helpers/cli-harness.js'
 
+test('plugins group-memberships binds current or explicit IDs before validation', async t => {
+  const items = [{ conversationId: 42, status: 'known', groupId: 'alpha' }]
+  const { hub, json, fail, lastHit } = await openMockHubCli(t, {
+    'POST /api/plugins/group-memberships': () => ({ body: { items } }),
+  })
+  const command = ['plugins', 'group-memberships', 'p:sd', 'directory']
+  const expected = { pluginId: 'p:sd', name: 'directory', conversationIds: [42] }
+  assert.deepEqual(await json([...command, '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '42' } }), { items })
+  assert.deepEqual(lastHit()?.body, expected)
+  assert.deepEqual(await json([...command, '--conversation-ids', '[42]']), { items })
+  assert.deepEqual(lastHit()?.body, expected)
+  const calls = hub.hits.length
+  await fail([...command, '--current', '--conversation-ids', '[42]'], 'conflicting_flags')
+  await fail(command, 'invalid_flag_value')
+  assert.equal(hub.hits.length, calls)
+})
+
 test('plugins doc: --conversation, --current, --watch SSE, mutual exclusion, missing target, and 404 error', async (t) => {
   const doc7 = { pluginId: 'p:sd', name: 'metrics', conversationId: 7, value: { n: 3 } }
   const doc42 = { pluginId: 'p:sd', name: 'metrics', conversationId: 42, value: 'text-value' }

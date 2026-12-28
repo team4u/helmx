@@ -92,6 +92,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
   const mutationMutex = createKeyedMutex<number>()
   const conversationChanges = createKeyedMutex<number>()
   const deletingConversations = new Map<number, 'guarded' | 'unguarded'>()
+  const reservedMemberships = new Map<number, number>()
   const runtimeModelOverrides = new Map<number, RuntimeModelOverride>()
   const effectiveModelRefs = new Map<number, string>()
   const forkSources = new Map<number, ConversationForkSource>()
@@ -128,11 +129,21 @@ export function createConversationCtx(o: ConversationServiceOptions) {
         throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
       }
     },
-    markDeleting: (ids: readonly number[], mode: 'guarded' | 'unguarded') => {
-      for (const id of ids) deletingConversations.set(id, mode)
+    assertMembershipWritable(id: number) {
+      if (deletingConversations.has(id) || reservedMemberships.has(id)) {
+        throw new HelmxError('conversation_scope_reserved', `Conversation #${id} has a deletion in progress`, 409, { conversationId: id })
+      }
     },
-    unmarkDeleting: (ids: readonly number[]) => {
-      for (const id of ids) deletingConversations.delete(id)
+    reserveDeletion(ids: readonly number[], mode: 'guarded' | 'unguarded', membershipRoot?: number): () => void {
+      for (const id of ids) deletingConversations.set(id, mode)
+      if (membershipRoot !== undefined) reservedMemberships.set(membershipRoot, (reservedMemberships.get(membershipRoot) ?? 0) + 1)
+      return () => {
+        for (const id of ids) deletingConversations.delete(id)
+        if (membershipRoot === undefined) return
+        const remaining = reservedMemberships.get(membershipRoot)! - 1
+        if (remaining) reservedMemberships.set(membershipRoot, remaining)
+        else reservedMemberships.delete(membershipRoot)
+      }
     },
     requireAttachableParent(parentId: number) {
       const parent = ctx.store.getConv(parentId)

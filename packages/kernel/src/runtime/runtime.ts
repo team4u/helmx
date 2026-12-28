@@ -269,6 +269,7 @@ export class KernelRuntime {
       sessionDocs: this.sessionDocStore,
       encryption: this.init.platform.encryption,
       sessionContextId: (id) => this.store.lastSessionReset(id) ?? 0,
+      assertMembershipWritable: (id) => this.conversations.assertMembershipWritable(id),
       kv: this.kvStore,
       config: this.svc.pluginConfig,
       buildProvider: this.init.buildProvider,

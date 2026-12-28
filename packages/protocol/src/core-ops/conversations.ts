@@ -129,7 +129,9 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.update', {
     description: 'Partially update conversation metadata, profile, model, thinking level, node, or cwd; or acknowledge the latest turn failure',
-    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPatch, { expectedScope: conversationGroupScopeSchema }),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPatch, {
+      expectedScope: s.union([conversationGroupScopeSchema, s.array(conversationGroupScopeSchema, { minItems: 1, maxItems: 2, uniqueItems: true })]),
+    }),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { positional: CONV_POS, flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
