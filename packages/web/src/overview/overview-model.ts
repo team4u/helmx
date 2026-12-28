@@ -708,9 +708,12 @@ export function buildSidebarGroupedWorkingSet(input: {
   for (const card of cards) {
     if (card.automated) continue
     totalRootCount++
-    const target = card.root.pinned ? pinned : unpinned
-    if (searchActive) search.appendMatches(target, card)
-    else target.push(card)
+    const { root, profileLabel } = card
+    if (searchActive && (root.parentConversationId !== undefined || !search.inScope(root))) continue
+    // The tree summary can contain activity from children. Search the root's own fields.
+    if (search.needle && !search.matchesRoot({ root, profileLabel })) continue
+    const target = root.pinned ? pinned : unpinned
+    target.push(card)
   }
   const single = searchActive && pinned.length + unpinned.length === 1 ? pinned[0] ?? unpinned[0] : undefined
   if (pinned.length) {
@@ -728,5 +731,5 @@ export function buildSidebarGroupedWorkingSet(input: {
     }
     groups.push(group)
   }
-  return { groups, totalRootCount, searchActive, ...(single && { singleMatchId: overviewRowId(single) }) }
+  return { groups, totalRootCount, searchActive, ...(single && { singleMatchId: single.root.id }) }
 }

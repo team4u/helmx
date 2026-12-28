@@ -218,7 +218,6 @@ export function resolveLocateConversationTarget(input: {
 
   const owningCard = input.allCards.find(c => c.root.id === candidateId || c.tree.members.some(member => member.id === candidateId))
   if (!owningCard) return { kind: 'none' }
-  if (input.hasRow(candidateId)) return { kind: 'locate', targetId: candidateId, needsClearSearch: false }
   const rootId = owningCard.root.id
   return { kind: 'locate', targetId: rootId, needsClearSearch: input.searchActive && !input.hasRow(rootId) }
 }

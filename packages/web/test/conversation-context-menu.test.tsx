@@ -9,7 +9,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { TooltipProvider, useContextMenuTrigger } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { hasConversationRowActions } from '../src/overview/conversation-item-model.js'
-import { actClick, actEvent, actKey, actType, buttonByText, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, buttonByText, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
@@ -42,12 +42,12 @@ async function withSidebarList(conversations: ConversationSummary[], fn: (ctx: {
 
 afterEach(() => disposeOverviewTestEnv())
 
-test('SidebarConversationList: root and search result menus, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10 guards', async () => {
+test('SidebarConversationList: root row menu, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10 guards', async () => {
   const stub = installConversationMutationStub()
   try {
     await withSidebarList(
       [conv({ id: 1, title: '根会话 A', createdAt: 9000, updatedAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '子代理 Alpha', status: 'blocked', createdAt: 9100, updatedAt: 9200 })],
-      async ({ store, container }) => {
+      async ({ container }) => {
         const rootBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="根会话 A"]')!
         const rootRow = rootBtn.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
 
@@ -57,24 +57,13 @@ test('SidebarConversationList: root and search result menus, shared ··· state
         await dismissMenu()
         assert.ok(rootRow.getAttribute('data-context-menu-open') === null && document.activeElement === rootBtn)
 
-        await actClick(container.querySelector('.sidebar-filter-toggle'))
-        const search = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
-        await actType(search, '#11')
-        const match = container.querySelector<HTMLElement>('[data-conversation-id="11"]')!
-        assert.equal((await rightClick(match, { clientX: 96, clientY: 112 })).defaultPrevented, true)
-        assert.ok(match.getAttribute('data-context-menu-open') === 'true' && menuLabels().includes('Open in workbench') && !menuLabels().includes('Archive conversation'))
-        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' })); await flushMacrotask(0)
-        assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
-        await actType(search, '')
-        const restoredRoot = container.querySelector<HTMLElement>('[data-conversation-id="1"]')!
-
-        await actPointerDown(restoredRoot.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks(); assert.equal(menuCount(), 1)
-        await rightClick(restoredRoot, { clientX: 120, clientY: 80 })
-        assert.ok(menuCount() === 1 && restoredRoot.getAttribute('data-context-menu-open') === 'true')
+        await actPointerDown(rootRow.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks(); assert.equal(menuCount(), 1)
+        await rightClick(rootRow, { clientX: 120, clientY: 80 })
+        assert.ok(menuCount() === 1 && rootRow.getAttribute('data-context-menu-open') === 'true')
 
         await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
         const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
-        assert.ok(dialog && document.activeElement !== restoredRoot.querySelector('.nav-open'))
+        assert.ok(dialog && document.activeElement !== rootBtn)
         assert.ok(!(await rightClick(dialog, { clientX: 200, clientY: 200 })).defaultPrevented && menuCount() === 0)
         await actClick(buttonByText(dialog, /^Delete conversation$/))
         await overviewSettle(); assert.deepEqual(stub.deletes, [1])

@@ -146,10 +146,10 @@ test('搜索按根角色和工作目录限定整棵树，每个命中独立打�
   assert.deepEqual(groupOverviewCards(results, 'profile', enT).map(g => [g.key, g.cards.length]), [['profile:assistant', 3]])
   assert.equal(overviewBucketCounts(cards, { ...base, query: '期' }).needs_attention, 2)
   const list = (query: string, profileId = 'assistant') => buildSidebarGroupedWorkingSet({ cards, profileId, query, t: enT })
-  assert.deepEqual(list('上线').groups.flatMap(g => g.cards.map(c => c.targetConversationId)), [4, 5, 3])
+  assert.deepEqual(list('上线').groups, [])
   assert.equal(list('上线').singleMatchId, undefined)
-  assert.equal(list('日期').singleMatchId, 3)
-  assert.equal(list(' #3 ', '').singleMatchId, 3)
+  assert.equal(list('日期').singleMatchId, undefined)
+  assert.equal(list(' #3 ', '').singleMatchId, undefined)
   assert.equal(list('#3', 'coder').singleMatchId, undefined)
   assert.equal(list('#1').singleMatchId, 1)
   assert.equal(list('  ').singleMatchId, 1)
@@ -165,12 +165,16 @@ test('子会话错误只命中自身，普通数字继续搜索标题、目录�
     conv({ id: 1, title: 'Design', cwd: '/srv/release-2025' }),
     conv({ id: 2, title: 'Log service', parentConversationId: 1, status: 'error', lastError: 'HTTP 502' }),
     conv({ id: 3, title: '502 guide' }),
+    conv({ id: 4, parentConversationId: 404, title: 'Detached child' }),
   ])
   const find = (query: string) => buildSidebarGroupedWorkingSet({ cards, query, t: enT })
-  assert.equal(find('HTTP').singleMatchId, 2)
+  const overview = (query: string) => filterOverviewCards(cards, { bucket: 'all', profileId: '', nodeId: '', query }).map(overviewRowId)
+  assert.deepEqual(overview('HTTP'), [2])
+  assert.equal(find('HTTP').singleMatchId, undefined)
   assert.equal(find('2025').singleMatchId, 1)
-  assert.deepEqual(find('502').groups.flatMap(group => group.cards.map(overviewRowId)), [2, 3])
+  assert.deepEqual(find('502').groups.flatMap(group => idsOf(group.cards)), [3])
   assert.deepEqual(find('#502').groups, [])
+  assert.deepEqual(find('#4').groups, [])
 })
 
 test('parseOverviewFilterParams / Repair / groupOverviewCards / URL hash 往返', () => {

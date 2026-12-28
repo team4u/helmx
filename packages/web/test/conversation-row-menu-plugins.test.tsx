@@ -10,7 +10,7 @@ import { ConversationOverview } from '../src/overview/ConversationOverview.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
 import { SidebarConversationList } from '../src/shell/SidebarConversationList.js'
-import { actClick, actEvent, actKey, actType, buttonByText, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, buttonByText, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -75,14 +75,6 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     assert.equal(h.listeners.size, 0)
     assert.ok(!host.querySelector('[data-plugin-id]'))
-    await actClick(mustQuery(host, '.sidebar-filter-toggle'))
-    const search = mustQuery<HTMLInputElement>(host, '.sidebar-search-input')
-    await actType(search, '#4')
-    await rightClick(row(4))
-    assert.ok(!item('Discuss separately') && !item('Link to project'))
-    assert.equal(h.listeners.size, 0)
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' }))
-    await actType(search, '')
     await actPointerDown(more(2))
     assert.deepEqual([...h.listeners.values()], [2])
     for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Discuss separately', 'Remove from project']) assert.ok(item(label), label)

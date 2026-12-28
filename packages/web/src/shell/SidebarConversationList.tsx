@@ -40,18 +40,14 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
-  buildConversationDescendantModel,
   buildConversationTreeItemModel,
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
   conversationProfileOptions,
-  overviewRowId,
   projectViewedOverviewCards,
   type OverviewCard,
-  type OverviewDescendant,
   type SidebarWorkingSetGroup,
 } from '../overview/overview-model.js'
-import { ConversationAncestorPath } from '../overview/ConversationAncestorPath.js'
 import { ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
@@ -145,7 +141,7 @@ const EMPTY_VIEWED_IDS: ReadonlySet<number> = new Set()
 
 function useConversationRow(
   ctx: SidebarRowContext, conversation: ConversationSummary, renaming: boolean, pending: boolean,
-  shouldSuppressClick: () => boolean = () => false,
+  shouldSuppressClick: () => boolean,
 ) {
   const { t } = useWebLocale()
   const renamable = isConversationRenamable(conversation)
@@ -276,50 +272,6 @@ function SidebarHoverPreviewContent({
     </ConversationPreviewCard>
   )
 }
-
-const SidebarWorkingSetSearchMatch = memo(function SidebarWorkingSetSearchMatch({
-  descendant, navigation, viewedConversationIds, ctx, renaming, renamePending, located, project,
-}: {
-  descendant: OverviewDescendant
-  project?: RowProject
-  navigation: Parameters<typeof getConversationPresence>[0]
-  viewedConversationIds: ReadonlySet<number>
-  ctx: SidebarRowContext
-  renaming: boolean
-  renamePending: boolean
-  located: boolean
-}): ReactNode {
-  const { t } = useWebLocale()
-  const pathId = useId()
-  const presence = getConversationPresence(navigation, descendant.conv.id)
-  const { titleText, status } = buildConversationDescendantModel(descendant, viewedConversationIds, t)
-  const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
-    ctx, descendant.conv, renaming, renamePending,
-  )
-
-  return (
-    <WorkingSetRow
-      data-conversation-id={descendant.conv.id}
-      data-located={located ? 'true' : undefined}
-      active={presence.active} split={presence.splitSecondary} located={located} renaming={renaming}
-      className={`nav-item sidebar-overview-item${presenceNavClassSuffix(presence)}`}
-      {...rowHandlers}
-      {...contextMenu.triggerProps}
-      headClassName="sidebar-overview-head"
-      titleSlot={titleSlot} title={titleText}
-      triggerClassName="nav-item-main nav-open sidebar-overview-open"
-      titleClassName="nav-item-label"
-      triggerProps={{ ...buttonHandlers, 'aria-describedby': pathId, 'aria-current': presence.active ? 'page' : undefined, title: titleText }}
-      titleTrailing={project && !renaming && <ProjectTag project={project} onSelect={ctx.onSelectProject} />}
-      headMetaClassName="nav-item-meta sidebar-overview-head-meta"
-      statusSlotClassName="sidebar-status-slot"
-      status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} showDone={status.showDone} /> : undefined}
-      actionsClassName="nav-item-row-actions" actions={actions}
-      meta={<ConversationAncestorPath id={pathId} conversation={descendant.conv} />}
-      metaClassName="sidebar-overview-meta"
-    />
-  )
-})
 
 const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
   card, tracking, workLabel, viewedConversationIds, active, split, navClassSuffix,
@@ -706,10 +658,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
       entries.push({ key: group.key, group })
       if (activeCollapsedKeys.has(group.key)) continue
       for (const card of group.cards) {
-        const id = overviewRowId(card)
-        if (!card.childMatch) renderedRoots.push(card.root)
-        workingIds.push(id)
-        entries.push({ key: id, group, card })
+        renderedRoots.push(card.root)
+        workingIds.push(card.root.id)
+        entries.push({ key: card.root.id, group, card })
       }
     }
     return { entries, renderedRoots, workingIds }
@@ -812,7 +763,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingLocate}"]`)
     if (!row) {
       // Clearing a search restores the saved collapsed sections before locating the row.
-      const owner = cardGroups.find(g => g.cards.some(card => overviewRowId(card) === pendingLocate))
+      const owner = cardGroups.find(g => g.cards.some(card => card.root.id === pendingLocate))
       if (owner && activeCollapsedKeys.has(owner.key)) { toggleGroupCollapsed(owner.key); return }
     } else {
       if (listWindow.apiRef.current) listWindow.apiRef.current.scrollToIndex(entries.findIndex(entry => entry.key === pendingLocate))
@@ -846,7 +797,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     const res = resolveLocateConversationTarget({
       conversationId, allCards,
-      hasRow: id => cardGroups.some(group => group.cards.some(card => overviewRowId(card) === id)),
+      hasRow: id => cardGroups.some(group => group.cards.some(card => card.root.id === id)),
       searchActive: workingSet.searchActive, conversations: store.conversations,
     })
     handledLocate.current = locateRequest
@@ -885,12 +836,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
   )
 
   const renderCard = (card: OverviewCard) => {
-    if (card.childMatch) {
-      const id = card.childMatch.conv.id
-      return <SidebarWorkingSetSearchMatch key={id} descendant={card.childMatch} navigation={store}
-        viewedConversationIds={effectiveViewedIds} ctx={rowCtx} project={rowProject(card.root.id)} renaming={renamingId === id}
-        renamePending={renamePendingId === id} located={locatedConversationId === id} />
-    }
     const rootPresence = getConversationPresence(store, card.root.id)
     return (
       <SidebarWorkingSetRootRow
@@ -941,7 +886,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const estimateRow = (index: number) => {
     const { card } = entries[index]!
     if (!card) return index ? 34 : 26
-    return card.childMatch || card.bucket === 'needs_attention' || card.bucket === 'running' || (card.bucket !== 'quiet' && profileAmbiguous) ||
+    return card.bucket === 'needs_attention' || card.bucket === 'running' || (card.bucket !== 'quiet' && profileAmbiguous) ||
       (card.root.nodeId && card.root.nodeId !== 'local') ? 48 : 32
   }
   const renderEntry = (index: number) => {
