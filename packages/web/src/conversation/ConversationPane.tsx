@@ -43,9 +43,10 @@ export interface ConversationPaneProps {
   isSplit?: boolean
   staged?: boolean
   initialEntryId?: number
+  initialAskId?: string
 }
 
-export function ConversationPane({ conversationId, initialEntryId, isSplit, staged = true }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, initialEntryId, initialAskId, isSplit, staged = true }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -239,7 +240,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
         />
         <Composer key={`composer-${conversation.id}`} conversation={conversation} independent={assistant} prefill={prefill}
           onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onDraftTargetChange={setDraftTarget}
-          onNewThread={startNewThread}
+          onNewThread={startNewThread} initialAskId={initialAskId}
           isSplit={isSplit} staged={staged} />
       </ConversationVisibilityContext.Provider>
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />

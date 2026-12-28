@@ -37,6 +37,17 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     return cachedTranslator
   }
   const resolveSplit = (prefer: boolean): boolean => prefer && !(store.getRightStage().tabs.length === 0 && isNarrowViewportForSplit())
+  const openWithAsk = (open: () => void, conversationId?: number, askId?: string): void => {
+    if (askId === undefined) return open()
+    if (conversationId === undefined || !store.getConversationPendingAsks(conversationId).some(ask => ask.id === askId && ask.status === 'pending')) {
+      store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
+      return
+    }
+    store.runInBatch(() => {
+      open()
+      store.patchNav({ requestedAsk: { conversationId, id: askId } })
+    })
+  }
   const resolveStandbyProfile = (profileId?: string): string => {
     const explicit = profileId?.trim()
     if (explicit) return explicit
@@ -150,15 +161,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
           groups: readComposerGroups(store, link.conversationId).groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
-      if (id === undefined) return open()
-      if (link?.kind !== 'conversation' || !store.getConversationPendingAsks(link.conversationId).some(a => a.id === id && a.status === 'pending')) {
-        store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
-        return
-      }
-      store.runInBatch(() => {
-        open()
-        store.patchNav({ requestedAsk: { conversationId: link.conversationId, id } })
-      })
+      openWithAsk(open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {
@@ -207,8 +210,10 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         },
       })
     },
-    openConversationInSplit: (id, entryId) => entryId === undefined ? store.actions.openRightConversation(id)
-      : store.actions.openTarget({ kind: 'conversation', conversationId: id, entryId }, { split: true }),
+    openConversationInSplit: (id, entryId, askId) => openWithAsk(() => {
+      if (entryId === undefined) store.actions.openRightConversation(id)
+      else store.actions.openTarget({ kind: 'conversation', conversationId: id, entryId }, { split: true })
+    }, id, askId),
     openArtifactPreview: (artifactId, conversationId, mode) => store.actions.openArtifactPreview({ artifactId, ...(mode ? { mode } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }),
     openWorkspaceFile: async (opts) =>
       (await openWorkspaceFileVerified(

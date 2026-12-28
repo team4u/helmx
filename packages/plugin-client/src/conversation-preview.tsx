@@ -11,6 +11,7 @@ export type ConversationPreviewProps = {
   draft?: ReactNode
   closeDisabled?: boolean
   entryId?: number
+  askId?: string
   title: string
   mobile?: boolean
   status?: ReactNode
@@ -25,7 +26,7 @@ export type ConversationPreviewProps = {
   | { view: 'chat'; artifacts?: never; onViewChange?: never }
 )
 
-export function ConversationPreview({ conversationId, draft, closeDisabled, entryId, title, status, actions, openLabel, suspended, onSuspendedChange, mobile, view, artifacts, onViewChange, onClose, onCloseAutoFocus }: ConversationPreviewProps) {
+export function ConversationPreview({ conversationId, draft, closeDisabled, entryId, askId, title, status, actions, openLabel, suspended, onSuspendedChange, mobile, view, artifacts, onViewChange, onClose, onCloseAutoFocus }: ConversationPreviewProps) {
   const zh = usePluginLocale() === 'zh-CN'
   const filesLabel = zh ? '产物' : 'Artifacts'
   const host = usePluginClientHost()
@@ -33,8 +34,10 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   const error = useKeyedHostSubscription(host, conversationId === undefined ? undefined : `conversation:${conversationId}`,
     host.subscribeLoadError, host.getLoadError, undefined)
   const parent = useContext(ConversationPreviewContext)
-  const [anchor, locate] = useState({ conversationId, entryId, current: entryId })
-  if (anchor.conversationId !== conversationId || anchor.entryId !== entryId) locate({ conversationId, entryId, current: entryId })
+  const [anchor, locate] = useState({ conversationId, entryId, askId, current: entryId, currentAsk: askId })
+  if (anchor.conversationId !== conversationId || anchor.entryId !== entryId || anchor.askId !== askId) {
+    locate({ conversationId, entryId, askId, current: entryId, currentAsk: askId })
+  }
   const chatOnly = onViewChange === undefined
   const chat = view === 'chat'
   // Visiting files first should not load the conversation. Keep its composer mounted after first use.
@@ -45,8 +48,11 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   const navigate = (split: boolean) => {
     if (creating) return
     dismiss()
-    if (split) host.openConversationInSplit(conversationId, anchor.current)
-    else host.openTarget(`conversation:${conversationId}${anchor.current ? `?entry=${anchor.current}` : ''}`, { tabMode: 'pinned', history: 'push' })
+    const target = `conversation:${conversationId}${anchor.current ? `?entry=${anchor.current}` : ''}`
+    const pendingAsk = anchor.currentAsk !== undefined && host.getConversationPendingAsks(conversationId).some(ask => ask.id === anchor.currentAsk && ask.status === 'pending')
+      ? anchor.currentAsk : undefined
+    if (split) host.openConversationInSplit(conversationId, anchor.current, pendingAsk)
+    else host.openTarget(target, { askId: pendingAsk, tabMode: 'pinned', history: 'push' })
   }
   const tools = creating || error ? actions : <>
     {actions}
@@ -63,15 +69,15 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   </>
   const body = creating ? <div className="conversation-preview-draft">{draft}</div> : <>
     {visited && <div className="conversation-preview-chat" hidden={!chat}>
-      <ConversationPreviewContext.Provider value={{ dismiss, open(id, entry, origin) {
+      <ConversationPreviewContext.Provider value={{ dismiss, open(id, entry, origin, options) {
         if (id === conversationId) {
-          if (entry !== undefined) locate({ conversationId, entryId, current: entry })
+          if (entry !== undefined || options?.askId !== undefined) locate({ ...anchor, current: entry, currentAsk: options?.askId })
           return
         }
         onClose()
-        parent.open(id, entry, origin)
+        parent.open(id, entry, origin, options)
       } }}>
-        <Pane key={conversationId} conversationId={conversationId} entryId={anchor.current} staged={chat} />
+        <Pane key={conversationId} conversationId={conversationId} entryId={anchor.current} askId={anchor.currentAsk} staged={chat} />
       </ConversationPreviewContext.Provider>
     </div>}
     {!chat && <div className="conversation-preview-files" role="region" tabIndex={0} aria-label={filesLabel}>{artifacts}</div>}

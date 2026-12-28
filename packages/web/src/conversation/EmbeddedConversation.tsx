@@ -14,7 +14,7 @@ import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
 
 /** A pane inside a plugin owns its composer, shortcuts and header independently of the enclosing pane. */
-export function EmbeddedConversation({ conversationId, entryId, staged }: { conversationId: number; entryId?: number; staged: boolean }) {
+export function EmbeddedConversation({ conversationId, entryId, askId, staged }: { conversationId: number; entryId?: number; askId?: string; staged: boolean }) {
   const id = useId()
   const store = useHelmxExternalStore()
   // Activity disconnects subscriptions on suspension, but the reader still needs its loaded history.
@@ -32,7 +32,7 @@ export function EmbeddedConversation({ conversationId, entryId, staged }: { conv
           <ScreenTopbarNavigationContext.Provider value={{}}>
             <ScreenTopbarTrailingContext.Provider value={null}>
               <ConversationDirtySinkContext.Provider value={null}>
-                <ConversationPane conversationId={conversationId} initialEntryId={entryId} isSplit staged={staged} />
+                <ConversationPane conversationId={conversationId} initialEntryId={entryId} initialAskId={askId} isSplit staged={staged} />
               </ConversationDirtySinkContext.Provider>
             </ScreenTopbarTrailingContext.Provider>
           </ScreenTopbarNavigationContext.Provider>

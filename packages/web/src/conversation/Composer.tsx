@@ -79,6 +79,7 @@ export interface ComposerDraftTarget {
 export interface ComposerProps {
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
+  initialAskId?: string
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
   onDraftTargetChange?: (target: ComposerDraftTarget) => void
@@ -101,6 +102,7 @@ function isComposerInputFocused(wrapper: HTMLElement): boolean {
 export const Composer = memo(function Composer({
   conversation,
   prefill,
+  initialAskId,
   onEditingEntryIdChange,
   onSendingChange,
   onDraftTargetChange,
@@ -422,7 +424,7 @@ export const Composer = memo(function Composer({
                 references={sendState.references} hasAttachments={!!(sendState.attachments.length || sendState.uploadTasks.length)}
                 hasModelOverride={!!draftModel} registerMenuItems={canUseDraft && !isCommand ? registerMenuItems : undefined} />
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
-              <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
+              <AskDock conversationId={conversation.id} initialAskId={initialAskId} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} resources={conversationProfile?.resources} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
               ) : envTelemetry.visible || hasEnvSlot ? (

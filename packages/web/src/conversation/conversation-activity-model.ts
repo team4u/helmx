@@ -62,12 +62,13 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 }
 
 /** Running calls take priority for space, but keep their original position as peers settle. */
-export function recentProcessRows(records: Iterable<ProcessRecord | ToolRecord>, maxLines: number): ActivityRow[] {
+export function recentProcessRows(records: Iterable<ProcessRecord | ToolRecord>, maxLines: number, includeNotes = true): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const record of records) {
     if (record.kind === 'failure' || record.kind === 'range') continue
     if (record.kind === 'tool' && (record.placement === 'log' || isAnswerPlacement(record.placement))) continue
     if (record.kind === 'text') {
+      if (!includeNotes) continue
       const text = publicLine(record.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
       if (!text) continue
       rows.push({ kind: 'note', key: record.key, text })
@@ -92,15 +93,15 @@ function withCommandProgress(rows: ActivityRow[], maxLines: number) {
   while (rows.length > maxLines) rows.splice(rows.findIndex(row => !isRunningTool(row) && row.kind !== 'output'), 1)
 }
 
-export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {
+export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1, compact = false) {
   // A background banner has no separate row for always-visible actions or decisions.
-  const rows = recentProcessRows(turn ? turnRecords(turn) : [], maxLines)
+  const rows = recentProcessRows(turn ? turnRecords(turn) : [], maxLines, !compact)
   const latest = rows.at(-1)
   const running = rows.findLast(isRunningTool)
   // Only the current-activity line uses a live excerpt. Ordered rows never need the thought body.
   const thought = !running && turn?.segments.findLast(s => s.kind === 'thinking' && s.thinking.active)
   const active = running ?? (thought && thought.kind === 'thinking' ? { kind: 'thinking' as const, ...thought.thinking } : undefined)
-  if (maxLines > 1 && running) withCommandProgress(rows, maxLines)
+  if (!compact && maxLines > 1 && running) withCommandProgress(rows, maxLines)
   const content = live?.generation?.message?.content
   const last = content?.at(-1)
   const text = last?.type === 'text' ? last.text : !content ? live?.text : undefined
@@ -109,7 +110,7 @@ export function selectConversationActivity(turn: AssistantTurn | undefined, live
   const current: ConversationActivity = active ?? (failed && !text?.trim() ? latest : { kind: 'generating', text })
   if (current.kind === 'generating') {
     if (latest?.kind === 'note' && text?.trim()) rows.pop()
-    rows.push({ ...current, key: 'generating' })
+    rows.push({ ...current, text: compact ? undefined : current.text, key: 'generating' })
   }
   return { current, rows: rows.slice(-maxLines) }
 }

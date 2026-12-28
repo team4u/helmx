@@ -40,7 +40,10 @@
 .overview-card-meta-slot { min-width: 0; max-width: 100%; }
 :is(.overview-card-meta-slot, .overview-card-progress-slot):empty,
 :is(.overview-card-meta-slot, .overview-card-progress-slot):has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
-.overview-card-running > .overview-card-sub { flex-direction: column; align-items: stretch; line-height: 1.5; }
+.overview-card-running > .overview-card-sub,
+.overview-card-sub:has(> .overview-card-result) { flex-direction: column; align-items: stretch; line-height: 1.5; }
+.overview-card-metadata { display: flex; align-items: center; flex: 1; min-width: 0; gap: 5px; }
+.overview-card-result { font-size: var(--control-font-sm); color: var(--fg-secondary); }
 .overview-running-source { color: var(--fg); font-size: var(--control-font-sm); font-weight: 500; }
 .overview-running-activity { color: var(--fg-secondary); min-height: var(--control-h-xs); line-height: 1.5; }
 .overview-running-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; }
