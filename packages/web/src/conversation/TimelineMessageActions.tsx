@@ -1,4 +1,4 @@
-import { DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton, CopyButton, PointDropdownMenu } from '@helmx/ui'
+import { DropdownMenuItem, DropdownMenuLabel, IconButton, CopyButton, PointDropdownMenu, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import type { useMessageMenu } from './use-touch-context-menu.js'
@@ -32,7 +32,9 @@ export function TimelineMessageActions({ kind, menu, copyText, sentAt, trailing 
     <span className="msg-hover-bar">
       {copyText ? <CopyButton text={copyText} className="btn btn-ghost btn-icon-xs" /> : null}
       {actions.map(({ icon, label, pending, disabled, run }) => (
-        <IconButton key={icon} icon={<HelmxIcon name={icon} size={12} />} size="xs" label={label} pending={pending} disabled={disabled} onClick={run} />
+        <Tooltip key={icon} content={label}>
+          <IconButton icon={icon} size="xs" aria-label={label} pending={pending} disabled={disabled} onClick={run} />
+        </Tooltip>
       ))}
       <PointDropdownMenu {...menu.menuProps} className="pane-more-popover" aria-label={t('conv.message.moreActions')}>
         {sentAt ? <DropdownMenuLabel className="tabular-nums">{sentAt}</DropdownMenuLabel> : null}
