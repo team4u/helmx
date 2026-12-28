@@ -401,11 +401,17 @@ try {
   assert.match(await browser('eval', 'getSelection().toString()'), /Reading guide/)
   await browser('eval', `document.querySelector('.skill-reader-scroll').scrollTop = 1e5`)
   const atEnd = `(() => { const el = document.querySelector('.skill-reader-scroll'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 1 })()`
-  await browser('wait', '--fn', atEnd)
+  const expectReaderEnd = async (stage) => {
+    try { await browser('wait', '--fn', atEnd) } catch (error) {
+      const position = await browser('eval', `(() => { const el = document.querySelector('.skill-reader-scroll'); return [el.scrollTop, el.scrollHeight, el.clientHeight] })()`)
+      throw new Error(`Skill reader lost the last page ${stage}: ${position}`, { cause: error })
+    }
+  }
+  await expectReaderEnd('in the sheet')
   await click('Fullscreen')
-  await browser('wait', '--fn', atEnd)
+  await expectReaderEnd('after expanding')
   await click('Exit fullscreen')
-  await browser('wait', '--fn', atEnd)
+  await expectReaderEnd('after restoring the sheet')
   await clickAt(200, 50)
   await browser('wait', '--fn', `!document.querySelector('.skill-preview-modal') && !location.hash.includes('modal=skill')`)
   assert.equal(await browser('eval', 'history.length'), historyLength)

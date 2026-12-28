@@ -379,6 +379,7 @@ test('reading positions recover after a zero-height mount, yield during resize a
   }
   const view = (instance: number) => <UiStateProvider store={store}><Reader key={instance} /></UiStateProvider>
   await withMountedRoot(view(1), async ({ host, root }) => {
+    assert.ok(root)
     const element = host.firstElementChild as HTMLElement
     assert.equal(element.scrollTop, 0)
     await React.act(() => { height = 400; observer.triggerEl(element) })

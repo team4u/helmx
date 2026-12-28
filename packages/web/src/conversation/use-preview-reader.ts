@@ -69,8 +69,9 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
         if (preview.view !== position.view || wrapped !== position.wrapped) return false
         if (position.range && (range?.start !== position.range.start || range.end !== position.range.end)) restoreRange?.(position.range)
       }
-      if (position.viewport) restoreMarkdownViewport(body, getBlocks(body), position.viewport, 0, { sourceLine: position.matchSourceLine })
-      else body.scrollTop = position.top
+      if (position.viewport) {
+        restoreMarkdownViewport(body, getBlocks(body), position.viewport, 0, { sourceLine: position.matchSourceLine, preserveEnd: reason === 'layout' })
+      } else body.scrollTop = position.top
       const pre = body.querySelector('.preview-modal-code .code-block-pre')
       if (pre) pre.scrollLeft = position.left
       preview.refreshMarkdownReadingPosition()

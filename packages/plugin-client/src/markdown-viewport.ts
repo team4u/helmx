@@ -162,11 +162,16 @@ export function captureMarkdownViewport(scroller: HTMLElement, blocks: readonly 
   return { scrollTop, scrollRatio, contentHeight, block, neighbors }
 }
 
-export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], snapshot: MarkdownViewport, inset = 0, options?: { sourceLine?: boolean }): HTMLElement | null {
+export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], snapshot: MarkdownViewport, inset = 0, options?: { sourceLine?: boolean; preserveEnd?: boolean }): HTMLElement | null {
   const scrollerRect = scroller.getBoundingClientRect()
   const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
   if (snapshot.scrollTop <= TOP_EPS_PX) {
     scroller.scrollTop = 0
+    return null
+  }
+
+  if (options?.preserveEnd && snapshot.scrollRatio === 1 && snapshot.contentHeight === scroller.scrollHeight) {
+    scroller.scrollTop = maxScrollTop
     return null
   }
 

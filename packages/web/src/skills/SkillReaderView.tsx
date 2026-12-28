@@ -187,7 +187,7 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
         setDisplay({ key: fileKey, source: snapshot.source, wrapped: snapshot.wrapped })
         return false
       }
-      restoreMarkdownViewport(el, getBlocks(), snapshot, 0, { sourceLine: snapshot.matchSourceLine })
+      restoreMarkdownViewport(el, getBlocks(), snapshot, 0, { sourceLine: snapshot.matchSourceLine, preserveEnd: reason === 'layout' })
     },
   })
   const changeDisplay = (source: boolean, wrapped: boolean) => {
