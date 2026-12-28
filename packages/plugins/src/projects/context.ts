@@ -4,11 +4,12 @@ import {
   s, resourcePageSchema, resourceReadFields, type ConversationSummary, type ExternalAgentContextCapability, type ExternalAgentContextMcpInfo,
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
-import { PROJECTS_PLUGIN_ID, projectIdSchema, type Project } from './contracts.js'
-import { remainingTurnContext } from '../shared-helpers.js'
+import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project } from './contracts.js'
+import { getConversationOrUndefined, remainingTurnContext } from '../shared-helpers.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
 import { registerProjectDiscovery } from './references.js'
 import type { ProjectStore } from './store.js'
+import { isConsultation } from './visibility.js'
 
 const readInput = s.object({
   projectId: projectIdSchema, ...resourceReadFields,
@@ -81,8 +82,27 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
   return lines.join('\n')
 }
 
-export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve' | 'list'>): void {
+const fileConversationInput = s.object({ projectId: projectIdSchema, resourceId: resourceReadFields.resourceId })
+const fileConversationOutput = s.object({ conversationId: s.nullable(projectConversationIdSchema) })
+export type ProjectFileConversation = Infer<typeof fileConversationOutput>
+
+export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve' | 'list' | 'members'>): void {
   const discover = registerProjectDiscovery(ctx, store)
+  ctx.action<Infer<typeof fileConversationInput>, ProjectFileConversation>({
+    id: 'file_conversation', description: 'Find the preferred project conversation on the same node as a registered file.',
+    idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: fileConversationInput, outputSchema: fileConversationOutput,
+    handler({ projectId, resourceId }) {
+      const file = store.require(projectId).resources.find(resource => resource.id === resourceId)
+      if (file?.kind !== 'file') throw new HelmxError('not_found', '项目文件不存在', 404)
+      let best: ConversationSummary | undefined
+      for (const id of store.members(projectId)) {
+        const candidate = getConversationOrUndefined(ctx.host, id)
+        if (!candidate || candidate.parentConversationId !== undefined || isConsultation(candidate) || (candidate.nodeId ?? 'local') !== file.nodeId) continue
+        if (!best || (Number(!!candidate.pinned) - Number(!!best.pinned) || candidate.updatedAt - best.updatedAt || candidate.id - best.id) > 0) best = candidate
+      }
+      return { conversationId: best?.id ?? null }
+    },
+  })
   ctx.action<Infer<typeof readInput>, Infer<typeof resourcePageSchema>>({
     id: 'read_resource', description: 'Read a project file or note. For references outside a conversation, supply conversationId to resolve them. For noteScope, list current entries, search with query, or read one note with path. Page by line using offset (starts at 1) and limit.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: readInput, outputSchema: resourcePageSchema,

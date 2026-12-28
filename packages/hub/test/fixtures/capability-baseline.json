@@ -2507,6 +2507,14 @@
       ]
     },
     {
+      "qualifiedId": "builtin:projects:file_conversation",
+      "visibility": "public",
+      "inputFields": [
+        "projectId",
+        "resourceId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:projects:get",
       "visibility": "public",
       "inputFields": [

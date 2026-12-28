@@ -81,6 +81,26 @@ for (const [count, oldBytes] of [[1_000, 58_108], [10_000, 580_108], [36_155, 2_
   })
 }
 
+test('file lookup chooses across all same-node project members in pinned and update order', async t => {
+  const seedConversations = [
+    makeConversationSummary({ id: 1, nodeId: file.nodeId, updatedAt: 10, pinned: true }),
+    makeConversationSummary({ id: 2, nodeId: file.nodeId, updatedAt: 20, ownedBy: 'helmx' }),
+    makeConversationSummary({ id: 3, nodeId: 'local', updatedAt: 99, pinned: true }),
+    makeConversationSummary({ id: 4, nodeId: file.nodeId, updatedAt: 99, pinned: true }),
+    ...Array.from({ length: 51 }, (_, i) => makeConversationSummary({ id: 5 + i, nodeId: file.nodeId, updatedAt: 100 + i, ownedBy: 'helmx', tags: ['consult'] })),
+  ]
+  const { host, conversations } = await openPluginHostHarness(t, { plugins: [createProjectsPlugin()], seedConversations })
+  const invoke = (action: string, input: object) => host.invokeAction(pluginId, action, input)
+  const { id: projectId } = await invoke('create', { name: 'Files', resources: [file] }) as Project
+  for (const { id } of seedConversations) if (id !== 4) await invoke('attach', { projectId, conversationId: id })
+  const lookup = () => invoke('file_conversation', { projectId, resourceId: file.id })
+  assert.deepEqual(await lookup(), { conversationId: 1 })
+  conversations.get(1)!.pinned = false
+  assert.deepEqual(await lookup(), { conversationId: 2 })
+  for (const conversationId of [1, 2]) await invoke('detach', { projectId, conversationId })
+  assert.deepEqual(await lookup(), { conversationId: null })
+})
+
 test('the command palette opens the project create dialog, mobile New omits it, and standby keeps the project picker', async t => {
   const { host } = await openPluginHostHarness(t, { plugins: [createProjectsPlugin()] })
   const { ui } = host.getManifest(pluginId)

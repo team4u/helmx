@@ -38,13 +38,14 @@ const items: ProjectArtifactPage['items'] = ['report', 'draft'].map((id, i) => (
 function setup() {
   const directory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }], membership: 'session' }
   const members: Record<number, string> = { 1: 'alpha' }
-  const state = { path: '/notes', fail: false, cold: [] as ReturnType<typeof makeConversation>[] }
+  const state = { path: '/notes', fail: false, cold: [] as ReturnType<typeof makeConversation>[], fileSource: undefined as Promise<number | null> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 8, conversations: [makeConversation(8), makeConversation(1), makeConversation(9, { parentConversationId: 1 })],
     plugins: [makePlugin({ id: note.provider })], docs: { directory, 'query-revision': { generation: 'test', revision: 0, base: 0, byProject: {} } },
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }],
     uiContributions: [{ pluginId: 'builtin:memory', surface: 'plugin.slot', spec: { id: 'p', target: `${pluginId}/memory`, client: { module: 'test', export: 'Memory' } } }],
     onAction: (_, action, input) => {
       if (action === 'vaults') return { vaults: [{ id: 'default', nodeId: 'local', path: state.path, online: true, exists: true }] }
+      if (action === 'file_conversation') return state.fileSource?.then(conversationId => ({ conversationId })) ?? { conversationId: input.resourceId === 'doc' ? 1 : null }
       if (action !== 'artifacts') throw new Error(`Unexpected action ${action}`)
       if (state.fail) throw new Error('project_membership_changed')
       if (input.q) return { total: 0, items: [] }
@@ -122,25 +123,21 @@ test('artifact pagination and filtering are server-owned and failed refresh clea
   })
 })
 
-test('opening an absolute file waits for a scoped member page and uses a pinned cold source', async () => {
+test('opening an absolute file waits for the server to choose a cold source', async () => {
   const h = setup()
-  Object.assign(h.members, { 10: 'alpha', 11: 'alpha', 12: 'other' })
-  const cold = makeConversation(10, { pinned: true, updatedAt: 1 })
-  const gate = deferred<void>()
-  const query = vi.fn<NonNullable<typeof h.port.queryConversationTrees>>(async (input, signal) => {
-    await gate.promise
-    return h.queryMembers(input, signal)
-  })
+  const gate = deferred<number>()
+  h.state.fileSource = gate.promise
+  const query = vi.fn(h.queryMembers)
   h.port.queryConversationTrees = query
+  const lookups = () => h.logs.actions.filter(call => call.actionId === 'file_conversation').map(call => call.input)
   await h.withMount(<Quick project={project} />, async () => {
-    assert.equal(query.mock.calls.length, 0)
+    assert.deepEqual(lookups(), [])
     await click(/Manual/)
     assert.deepEqual(h.logs.workspaceFileOpens, [])
-    assert.deepEqual(query.mock.calls.map(([input]) => [input.scope, input.nodeId, input.limit]),
-      [[`groups:${pluginId}/directory/alpha`, 'local', 50]])
-    h.state.cold.push(cold)
-    await act(async () => gate.resolve())
+    assert.deepEqual(lookups(), [{ projectId: 'alpha', resourceId: 'doc' }])
+    await act(async () => gate.resolve(10))
     assert.deepEqual(h.logs.workspaceFileOpens, [{ path: '/code/manual.txt', conversationId: 10 }])
+    assert.equal(query.mock.calls.length, 0)
   })
 })
 

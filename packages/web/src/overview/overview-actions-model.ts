@@ -75,12 +75,13 @@ export function resolveUnreadFinalResultTarget(
 }
 
 type BatchPatchTarget = Pick<ConversationSummary, 'id'> & { stateChangeSeq?: number }
+type ExpectedScope = string | string[] | ((id: number) => string | undefined)
 
 async function runBatchPatch<T extends BatchPatchTarget>(
   targets: ReadonlyArray<T>,
   patch: { unread?: boolean; clearError?: boolean; pinned?: boolean },
   checkScope?: (ids: readonly number[]) => string | undefined,
-  expectedScope?: string | string[],
+  expectedScope?: ExpectedScope,
 ): Promise<BatchMutationOutcome> {
   if (!targets.length) return { attempted: 0, fulfilled: 0, rejected: 0, failedIds: [] }
   // Store failures by request index so completion order cannot change the first diagnostic.
@@ -95,7 +96,8 @@ async function runBatchPatch<T extends BatchPatchTarget>(
       try {
         const error = checkScope?.([conv.id])
         if (error) throw new Error(error)
-        await conversationsApi.patch(conv.id, expectedScope === undefined ? body : { ...body, expectedScope })
+        const scope = typeof expectedScope === 'function' ? expectedScope(conv.id) : expectedScope
+        await conversationsApi.patch(conv.id, scope === undefined ? body : { ...body, expectedScope: scope })
       } catch (reason) {
         failures[idx] = { id: conv.id, reason }
       }
@@ -131,7 +133,7 @@ export function unreadResultTargets<Root extends ReadTarget>(cards: readonly Res
 export const markConversationsRead = (
   conversations: readonly ReadTarget[],
   checkScope?: (ids: readonly number[]) => string | undefined,
-  expectedScope?: string | string[],
+  expectedScope?: ExpectedScope,
 ): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter(c => unreadCompletion(c)), { unread: false }, checkScope, expectedScope)
 
 export const acknowledgeConversationErrors = (

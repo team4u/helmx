@@ -433,7 +433,7 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     assert.ok(buttonByText(dialog, '直达结果'))
     assert.equal(patch.mock.calls.length, 0)
     await actClick(buttonByText(dialog, '标为已读'))
-    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
+    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14, expectedScope: 'groups:team/groups/one' }]])
     assert.match(dialog.textContent!, /Older.*现在发布吗？/)
     assert.doesNotMatch(dialog.textContent!, /Found three cases|标为已读/)
     assert.match(dialog.textContent!, /空闲.*Audit/)
@@ -476,7 +476,10 @@ test('a plugin-rendered completion keeps the host read actions without a second 
 test('work-only peers keep native receipts and requests in scope, an exact external receipt never reveals sibling activity', async () => {
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, completionSeq: 12 })
   const remote = makeConversation(4, { title: 'External', status: 'done', unread: true, completionSeq: 9, stateChangeSeq: 19 })
-  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue({ ...remote, unread: false })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async (id, input) => {
+    if (id === 3 && input.expectedScope === 'groups:team/groups/one') throw new Error('Project membership changed')
+    return { ...remote, unread: false }
+  })
   const task = { pluginId, trackingDoc: 'tasks', workId: 'build' }
   function Threads({ registerChanges }: ConversationThreadsSlotProps) {
     useLayoutEffect(() => registerChanges?.([
@@ -503,7 +506,13 @@ test('work-only peers keep native receipts and requests in scope, an exact exter
     assert.ok(!card(4).querySelector('.conv-activity-line'))
     assert.ok(card(4).querySelector('.status-dot-done'))
     assert.ok(card(3).querySelector('.overview-unread-mark-btn'))
-    assert.ok(buttonByText(dialog, 'Mark all read (2)'))
+    await actClick(buttonByText(dialog, 'Mark all read (2)'))
+    assert.deepEqual(patch.mock.calls.sort(([a], [b]) => a - b), [
+      [3, { unread: false, expectedStateSeq: 1, expectedScope: 'groups:team/groups/one' }],
+      [4, { unread: false, expectedStateSeq: 19 }],
+    ])
+    assert.match(mustQuery(dialog, '[role="alert"]').textContent!, /Project membership changed/)
+    patch.mockClear()
     act(() => store.updateLive(s => ({ ...s, pendingAsks: [makeAsk({ conversationId: 3, id: 'native', title: 'Allow audit?' }),
       makeAsk({ conversationId: 4, id: 'remote', title: 'Unrelated approval' })] })))
     assert.ok(card(3).querySelector('[data-request-key="ask:native"]'))
@@ -706,7 +715,7 @@ test('a late project receipt cannot change a new result or the active related ra
     assert.ok(!dialog.querySelector('[role="alert"]'))
     assert.ok(!mustQuery<HTMLButtonElement>(dialog, '.overview-unread-mark-btn').disabled)
     assert.equal(store.getConversationSummary(3)?.unread, true)
-    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
+    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14, expectedScope: 'groups:team/groups/one' }]])
   })
 })
 

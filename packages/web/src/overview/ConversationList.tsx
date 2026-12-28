@@ -478,8 +478,8 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey)
-  // Embedded work can expose a narrowly authorized receipt outside the viewer's group.
-  const expectedScope = page ? scopeKey : undefined
+  // Embedded work can expose a receipt outside the viewer's group. Only that receipt is exempt.
+  const scopeForRead = useCallback((id: number) => embedded?.receipt(id) === undefined ? scopeKey : undefined, [embedded, scopeKey])
   const checkTargets = useCallback<NonNullable<ReturnType<typeof useConversationScopeCheck>>>((ids, knownRootId, path) => {
     const viewer = embedded?.viewerId
     const scoped = viewer ? [viewer] : []
@@ -497,23 +497,23 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     setPending(id)
     setError('')
     try {
-      const outcome = await markConversationsRead(targets, checkTargets, expectedScope)
+      const outcome = await markConversationsRead(targets, checkTargets, scopeForRead)
       if (embedded) setError(outcome.rejected ? outcome.firstError || t('shell.overview.markReadFailedTitle') : '')
       else if (outcome.rejected || typeof id === 'string' && outcome.attempted) pushNotice(markReadBatchNotice(outcome, t))
     } finally { setPending(undefined) }
-  }, [checkTargets, expectedScope, pending, t, pushNotice, embedded])
+  }, [checkTargets, scopeForRead, pending, t, pushNotice, embedded])
   const clear = useCallback<CardContext['onClearErrors']>(async (members, rootId, path) => {
-    const outcome = await acknowledgeConversationErrors(members, ids => checkTargets(ids, rootId, path), expectedScope)
+    const outcome = await acknowledgeConversationErrors(members, ids => checkTargets(ids, rootId, path), scopeKey)
     if (outcome.rejected) pushNotice(clearErrorBatchNotice(outcome, t))
-  }, [pushNotice, t, checkTargets, expectedScope])
+  }, [pushNotice, t, checkTargets, scopeKey])
   const batch = page?.batch
   const notifyScopeError = useCallback((title: string) => pushNotice({ type: 'notification', level: 'error', title }), [pushNotice])
   const cardCtx = useMemo<CardContext>(() => ({
     batchMode: !!batch?.batchMode, viewedConversationIds: viewed, getDetail: store?.getConversationDetail,
     isSplit, onOpenTarget: onTarget, onOpenSplit: onSplit,
-    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, expectedScope, notifyScopeError, mark, pending, embedded,
+    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, expectedScope: scopeKey, notifyScopeError, mark, pending, embedded,
     onToggleSelect: batch?.toggleSelect,
-  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, expectedScope, notifyScopeError, mark, pending, embedded])
+  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, scopeKey, notifyScopeError, mark, pending, embedded])
   const { docs } = useConversationTrackingDocs()
   const { resolved, error: trackingError, retry: retryTracking } = useTrackingHistory(docs, page ? sections.flatMap(section => section.collapsed ? [] :
     section.items.filter(card => !card.childMatch && card.root.parentConversationId === undefined).map(card => card.root.id)) : [])

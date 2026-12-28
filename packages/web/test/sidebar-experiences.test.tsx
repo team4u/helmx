@@ -445,6 +445,50 @@ test('项目筛选保留会话上限、编号搜索和全局总览', async () =>
   })
 })
 
+test('定位冷会话在点查归属完成后才决定是否清除项目筛选', async () => {
+  const fixture = groupDirectoryFixture()
+  const { pluginId, surface, spec } = fixture.uiContributions[0]!
+  const cold = conv({ id: 42, title: 'Cold Alpha' })
+  const lookup = deferred<void>()
+  const requested = vi.fn()
+  const onHandled = vi.fn()
+  const store = makeTestStore({ ...fixture, conversations: [], profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, kernelBootId: 'locate-boot',
+    uiContributions: [{ pluginId, surface, spec: { ...spec, conversationGroups: { ...spec.conversationGroups, membershipDoc: 'membership', membershipField: 'teamId' } } }],
+    pluginDocs: { 'demo:teams/roster': { groups: fixture.pluginDocs['demo:teams/roster'].groups, revision: 1, membership: 'session' } },
+  })
+  const snapshot = makeSnapshot({ bootId: 'locate-boot', conversationCoverage: 'sparse', conversations: [], plugins: fixture.plugins,
+    ui: store.getLiveState().uiContributions, pluginDocs: [{ pluginId, name: 'roster', value: store.getLiveState().pluginDocs['demo:teams/roster'] }],
+  })
+  store.observeConversationSnapshot(snapshot, snapshot.conversations)
+  store.updateLive(prev => applySnapshot(prev, snapshot))
+  const fetchBefore = globalThis.fetch
+  const reads = stubFetchJson({
+    'GET /api/conversations?*': () => ({ conversations: [cold], watermark: { bootId: 'locate-boot', seq: store.getLiveState().seq } }),
+    'POST /api/plugins/group-memberships': async ({ json }: RecordedFetchCall) => {
+      assert.deepEqual(json, { pluginId, name: 'roster', conversationIds: [cold.id] })
+      requested()
+      await lookup.promise
+      return { items: [{ conversationId: cold.id, status: 'known', groupId: 'a' }] }
+    },
+  }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
+  try {
+    queryStore = store
+    const { host, rerender } = await mount(<ConnectedList />, store, true)
+    await filterByProject(host, 'Alpha')
+    await actClick(host.querySelector('.sidebar-filter-toggle'))
+    assert.match(host.querySelector('.sidebar-filter-chips')?.textContent ?? '', /Alpha/)
+    await rerender(<ConnectedList locateRequest={{ conversationId: cold.id, onHandled }} />)
+    await waitForCondition(() => requested.mock.calls.length > 0)
+    assert.equal(onHandled.mock.calls.length, 0)
+    assert.deepEqual(rootIds(host), [])
+    assert.match(host.querySelector('.sidebar-filter-chips')?.textContent ?? '', /Alpha/)
+    await act(async () => lookup.resolve())
+    await waitForCondition(() => !!host.querySelector('[data-conversation-id="42"][data-located="true"]'))
+    assert.equal(onHandled.mock.calls.length, 1)
+    assert.match(host.querySelector('.sidebar-filter-chips')?.textContent ?? '', /Alpha/)
+  } finally { reads.restore() }
+})
+
 test('稀疏快照按项目读取最近八个安静根，并保留快照外的关注和定位目标', async () => {
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']

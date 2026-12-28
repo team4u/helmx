@@ -884,9 +884,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
   useEffect(() => {
     if (!locateRequest || handledLocate.current === locateRequest) return
     const { conversationId, onHandled } = locateRequest
-    if (activeScope && baseCards.some(card => card.tree.members.some(member => member.id === conversationId)) && !allCards.some(card => card.tree.members.some(member => member.id === conversationId))) {
-      setSelectedScope('')
-      return
+    const base = activeScope && baseCards.find(card => card.tree.members.some(member => member.id === conversationId))
+    if (base && !allCards.some(card => card.root.id === base.root.id)) {
+      const scopedDirectories = activeScope === 'independent' ? directories : resolvedScope ? [resolvedScope.directory] : []
+      if (scopeIssue || membership.pending || membership.error) return
+      if (scopedDirectories.every(({ membership }) => !membership || membership.values?.has(base.root.id))) {
+        setSelectedScope('')
+        return
+      }
     }
     const directHit = searchCards.find(card => card.root.id === conversationId)
     if (!directHit && retainedSummaries.pending.has(conversationId)) return
@@ -905,7 +910,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     if (res.needsClearSearch) { clearFilters(); setPicker(undefined); setFilterOpen(false) }
     setPendingLocate({ conversationId, rootId: res.targetId })
-  }, [locateRequest, activeScope, baseCards, allCards, searchCards, setSelectedScope, cardGroups,
+  }, [locateRequest, activeScope, scopeIssue, membership.pending, membership.error, directories, resolvedScope, baseCards, allCards, searchCards, setSelectedScope, cardGroups,
     workingSet.searchActive, store, t, clearFilters, setFilterOpen, focusToggle,
     retainedSummaries.summaries, retainedSummaries.pending, remoteSearch.loading])
 

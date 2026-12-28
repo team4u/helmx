@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { ConversationSummary, ConversationTreeCardConversation } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryPickerModal, formatErrorMessage,
@@ -9,7 +9,7 @@ import {
   Badge, Button, Callout, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
   LoadingState, ModalDialog, ScreenSection, Select, Stack,
 } from '@helmx/ui'
-import type { ReadResourceResult } from '../context.js'
+import type { ProjectFileConversation, ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
 import type { NoteScopeChoice, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
@@ -192,18 +192,16 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   const openLink = useProjectLink()
   const absolutePath = /^(\/|[a-z]:[\\/]|\\\\)/i
   const [fileToOpen, setFileToOpen] = useState<FileResource>()
-  const members = useProjectMemberSummaries(project.id, fileToOpen ? directory : undefined, fileToOpen?.nodeId)
+  const fileSource = usePluginQuery<ProjectFileConversation>('file_conversation', {
+    projectId: project.id, resourceId: fileToOpen?.id,
+  }, { enabled: fileToOpen !== undefined, revision: directory?.revision })
   useEffect(() => {
-    if (!fileToOpen || members.pending || members.error) return
+    const source = fileSource.data
+    if (!fileToOpen || !fileSource.ready || !source) return
     setFileToOpen(undefined)
     const file = project.resources.find(r => r.id === fileToOpen.id)
     if (file?.kind !== 'file' || file.path !== fileToOpen.path || file.nodeId !== fileToOpen.nodeId) return
-    let member: ConversationTreeCardConversation | undefined
-    for (const c of members.rows) {
-      if (isConsultation(c) || (c.nodeId ?? 'local') !== file.nodeId) continue
-      if (!member || (Number(!!c.pinned) - Number(!!member.pinned) || c.updatedAt - member.updatedAt || c.id - member.id) > 0) member = c
-    }
-    if (!member || !ctx.openWorkspaceFile) { preview(file); return }
+    if (source.conversationId === null || !ctx.openWorkspaceFile) { preview(file); return }
     const openWorkspaceFile = ctx.openWorkspaceFile
     const { path } = file
     async function open(conversationId: number) {
@@ -211,8 +209,8 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
         if (await openWorkspaceFile({ conversationId, path, ...(onNavigate && { mode: 'modal' }) })) onNavigate?.()
       } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
     }
-    void open(member.id)
-  }, [fileToOpen, members, project.resources, ctx, onNavigate, preview])
+    void open(source.conversationId)
+  }, [fileToOpen, fileSource, project.resources, ctx, onNavigate, preview])
   const openFile = (file: FileResource) => {
     // Relative files cannot be resolved from another conversation's working directory.
     if (absolutePath.test(file.path) && ctx.openWorkspaceFile) setFileToOpen(file)
@@ -222,7 +220,7 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
     allReferences: t('Reference materials', '参考资料') }
   const groups = quick ? ['workspace', 'allReferences'] as const : ['workspace', 'file', 'reference'] as const
   return <>
-    {members.error ? <PluginQueryState query={{ error: members.error, retry: members.retry }} /> : members.pending && <LoadingState />}
+    {fileToOpen && <PluginQueryState query={fileSource} />}
     {!project.resources.length && <EmptyState compact icon="folder" title={t('No resources yet', '还没有资料')} hint={t('Keep working directories, files and notes here.', '在这里集中管理工作目录、文件和笔记。')} />}
     {groups.map(kind => {
       const resources = project.resources.filter(r => kind === 'allReferences' ? r.kind !== 'workspace' : editorKind(r) === kind)

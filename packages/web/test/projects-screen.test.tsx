@@ -176,6 +176,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
           ? { total: 1, dispatches: [{ dispatchId: 'review', ownerConversationId:1,revision:1, text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
           : { total: 0, dispatches: [] }
         case 'artifacts': return { total: 0, items: [] }
+        case 'file_conversation': return { conversationId: args.resourceId === 'readme' ? 1 : null }
         case 'activity': {
           const items = args.rootId ? state.items.filter(i => i.conversation.id === args.rootId) : state.items
           const preview = Number(args.previewLimit)

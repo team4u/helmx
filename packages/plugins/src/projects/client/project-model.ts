@@ -72,8 +72,8 @@ export function useProjectQueryRevision(projectId?: string) {
   return { ...doc, revision }
 }
 
-export function useProjectMemberSummaries(projectId: string, directory?: ProjectDirectory, nodeId?: string) {
+export function useProjectMemberSummaries(projectId: string, directory?: ProjectDirectory) {
   const { pluginId } = usePluginContext()
-  const page = useGroupMemberPage(pluginId, 'directory', directory ? projectId : undefined, directory?.revision, nodeId)
+  const page = useGroupMemberPage(pluginId, 'directory', directory ? projectId : undefined, directory?.revision)
   return { ...page, rows: page.rows?.map(row => row.root) ?? [] }
 }
