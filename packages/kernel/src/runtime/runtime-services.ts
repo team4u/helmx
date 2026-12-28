@@ -34,7 +34,7 @@ import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
 import {
-  ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, conversationTreeTrackingDocs, indexConversationTreeQuery,
+  ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, conversationTreeTracking, conversationTreeTrackingDocs, indexConversationTreeQuery,
   prepareConversationTreeQuery, readConversationTreeQuery,
 } from './conversation-tree-query.js'
 import { ConversationTracker } from './conversations.js'
@@ -562,11 +562,12 @@ export function assembleRuntimeServices(
       if (current) return project(current)
       const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
-      const trackingDocs = conversationTreeTrackingDocs(plugins)
+      const trackingHistory = conversationTreeTracking(plugins)
       const pluginBackground = conversationTreeBackground(plugins)
       const pendingAskConversationIds = new Set(asks.listAsks('pending').map(ask => ask.conversationId))
       const index = indexConversationTreeQuery(prepared, {
-        conversations: conversations.listConversations(), profiles, activePlugins, directories, trackingDocs, pendingAskConversationIds, pluginBackground, redact,
+        conversations: conversations.listConversations(), profiles, activePlugins, directories,
+        trackingDocs: trackingHistory.docs, trackingHistory, pendingAskConversationIds, pluginBackground, redact,
       })
       cache.set(prepared.digest, index)
       return project(index)

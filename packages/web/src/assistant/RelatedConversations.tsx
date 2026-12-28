@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
+import { Button, EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
@@ -10,6 +10,7 @@ import { ConversationSection } from '../overview/ConversationCard.js'
 import { ConversationList, ConversationRequests } from '../overview/ConversationList.js'
 import { conversationItemTitle, conversationSections } from '../overview/overview-model.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
+import { trackingWithHistory, useTrackingHistory } from '../overview/use-tracking-history.js'
 import { ActivityEntry } from './ActivityEntry.js'
 import { useActivityCopy } from './activity-copy.js'
 import { relatedConversations, type RelatedDetails, type useRelationOutlets } from './related-conversations.js'
@@ -76,13 +77,16 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   const model = useMemo(() => relatedConversations(items, relations, t, sources, names, include, currentId),
     [items, relations, t, sources, names, include, currentId])
   const { local, details } = model
+  const { resolved, error, retry } = useTrackingHistory(sources.trackingDocs,
+    model.cards.flatMap(({ root }) => details.get(root.id)?.visible && root.parentConversationId === undefined ? [root.id] : []))
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
   const expandedCards = useExpandedCards('related-expanded-cards')
   const sections = useMemo(() => {
-    const sections = conversationSections(model.cards, t, { ...model, collapsed: collapsed ?? new Set() })
+    const tracking = { get: (id: number) => trackingWithHistory(model.tracking.get(id), resolved, id) }
+    const sections = conversationSections(model.cards, t, { ...model, tracking, collapsed: collapsed ?? new Set() })
     if (!collapsed && sections.length > 1) for (const section of sections) section.collapsed = section.key === 'bucket:resolved'
     return sections
-  }, [model, t, collapsed])
+  }, [model, t, collapsed, resolved])
   const resolvedCards = useMemo(() => new Set(sections.filter(s => s.group?.trackingGroup === 'resolved').flatMap(s => s.items.map(card => card.root.id))), [sections])
   const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => details.get(c.root.id)?.result).map(c => c.root.id)).slice(0, 4))
   const toggle = (key: string) => setCollapsed(new Set(sections.filter(section => section.key === key ? !section.collapsed : section.collapsed).map(section => section.key)))
@@ -92,10 +96,11 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   }
   if (showEmpty && !sections.length && !local) return <EmptyState compact title={copy.quiet} />
   return <ConversationRowMenuHost roots={model.cards.filter(card => details.get(card.root.id)?.visible).map(card => card.root)}>
+    {error && <EmptyState compact title={t('shell.overview.trackingUnavailable')} action={<Button size="sm" onClick={retry}>{t('common.retry')}</Button>} />}
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ ...expandedCards, viewerId: sources.scope?.id, receipt: id => {
+      embedded={{ ...expandedCards, resolvedTracking: resolved, viewerId: sources.scope?.id, receipt: id => {
         const card = details.get(id)
         return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
       }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,

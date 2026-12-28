@@ -6,7 +6,7 @@ import { OVERVIEW_CARD_META_SLOT, type HelmxEventFrame } from '@helmx/protocol/b
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 import { useConversationGrouping } from '../src/overview/use-conversation-grouping.js'
 import { useConversationTracking } from '../src/overview/use-conversation-tracking.js'
-import { ensureHappyDom } from './helpers/dom-harness.js'
+import { ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { archiveQueryFixture, cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
 import { makeTestStore } from './helpers/store.js'
@@ -145,7 +145,15 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
       id: 'badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'index.tsx', export: 'Badge' },
     } }],
     conversations: Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, i === 2 ? { status: 'done', unread: true } : {})),
-    pluginDocs: { 'tasks/live': { byConversation: { 1: 'open', 3: 'open' }, attentionScopes: { 1: [null] }, work } },
+    pluginDocs: { 'tasks/live': { byConversation: { 1: 'open', 3: 'open' }, attentionScopes: { 1: [null] }, work,
+      history: { sessionDoc: 'tracking', action: 'tracking_by_ids', generation: 'sidebar-history', revision: 1 } } },
+    actionOverrides: { invokePluginAction: async (pluginId, actionId, input) => {
+      assert.equal(pluginId, 'tasks')
+      assert.equal(actionId, 'tracking_by_ids')
+      const { conversationIds } = input as { conversationIds: number[] }
+      assert.ok(conversationIds.every(id => id >= 1 && id <= 7))
+      return { items: conversationIds.map(conversationId => ({ conversationId, tracking: conversationId === 7 ? 'resolved' : null })) }
+    } },
   })
   const tones = ['blocked', 'blocked', 'done', null, null, null]
   function Probe() {
@@ -164,7 +172,10 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
     const summary = () => JSON.parse(host.querySelector('output')!.textContent!)
     assert.deepEqual(summary(), [3, [[1, 'blocked'], [2, 'blocked'], [3, 'done']]])
     assert.deepEqual(work.map(({ targetConversationId: id }) => host.querySelector(`[data-conversation-id="${id}"] .sidebar-status-slot [data-tone]`)?.getAttribute('data-tone') ?? null), tones)
+    const resolved = () => host.querySelector('[data-conversation-id="7"] .sidebar-tracking')?.getAttribute('title')
+    await waitForCondition(() => resolved() === 'Resolved')
     act(() => store.updateLive(s => ({ ...s, plugins: [] })))
+    assert.equal(resolved(), undefined)
     assert.deepEqual(summary(), [1, [[3, 'done']]])
   }, { tooltip: true })
 })

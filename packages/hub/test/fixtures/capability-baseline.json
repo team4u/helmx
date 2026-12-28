@@ -1708,6 +1708,13 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:tracking_by_ids",
+      "visibility": "public",
+      "inputFields": [
+        "conversationIds"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:work",
       "visibility": "public",
       "inputFields": [

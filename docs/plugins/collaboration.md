@@ -214,6 +214,7 @@ helmx collaboration topics --conversation-id 18 --json
 helmx collaboration bring_back --input '{"conversationId":18,"sourceConversationId":12,"text":"在 Linux 节点执行发布构建。","scope":null,"expectedCreatedAt":null,"requestId":"release-linux-1"}' --json
 helmx collaboration track --input '{"conversationId":12,"tracking":"open"}' --json
 helmx collaboration tracking --conversation-id 12 --json
+helmx collaboration tracking_by_ids --conversation-ids '[12,18]' --json
 helmx collaboration list_tracking --tracking open --json
 helmx collaboration activity --conversation-ids '[12,18]' --json
 helmx collaboration artifacts --conversation-ids '[12,18]' --q '设计' --limit 10 --json
@@ -228,7 +229,7 @@ helmx collaboration work_update --conversation-id 12 --work-id "$DISPATCH_ID" --
 helmx collaboration close_dispatch --conversation-id 12 --dispatch-id "$PENDING_ID" --expected-revision 1 --json
 ```
 
-`track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。
+`track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。`tracking_by_ids` 每次读取最多 100 个会话 ID。返回 `tracking: null` 表示顶层会话未跟进，子会话和已删除的会话省略。浏览器按当前显示范围查询已解决状态。查询完整历史时用 `list_tracking` 分页。
 
 `suggest_discussion` 的 `suggestions` 始终为数组，每次 1–5 项。每项必填 `title`（最多 120 字符）和 `draft`（最多 2,000 字符）。可选的 `description` 用一句话解释讨论的目的，最多 240 字符。标题和说明须为非空白单行文本。指定项目时填写 `targetScope`，可同时用 `targetConversationId` 指向已核实的项目成员。未指定项目时，目标会话须与来源归属相同。
 

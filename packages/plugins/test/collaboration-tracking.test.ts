@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { CONVERSATION_TRACKING_LOOKUP_LIMIT, type ConversationTrackingDoc } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID as pluginId, type FollowUps } from '../src/collaboration/contracts.js'
-import { registerTracking } from '../src/collaboration/tracking.js'
-import { assertRejectsCode, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
+import { registerTracking, TRACKING_DOC } from '../src/collaboration/tracking.js'
+import { assertRejectsCode, makeConversationSummary, MemorySessionDocStore, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
 async function setup(t: Parameters<typeof openPluginHostHarness>[0]) {
   let follow!: FollowUps
@@ -36,6 +37,9 @@ test('tracking is independent of execution, scoped to top-level conversations an
   assert.equal(h.follow.get(1), undefined)
   assert.equal(h.revision(), 3)
   assert.deepEqual(await h.act('list_tracking', {}), { total: 1, items: [resolved] })
+  assert.deepEqual(await h.act('tracking_by_ids', { conversationIds: [2, 999, 3, 1, 2] }), {
+    items: [resolved, { conversationId: 1, tracking: null }],
+  })
   for (const action of h.host.listActions().filter(a => a.pluginId === pluginId)) {
     assert.equal(action.visibility, 'public')
     assert.equal(action.readOnly === true, action.id !== 'track')
@@ -51,7 +55,45 @@ test('invalid inputs, child conversations and missing conversations cannot chang
   }
   await assertRejectsCode(() => h.act('track', { conversationId: 3, tracking: 'resolved' }), 'conversation_scope_violation')
   await assertRejectsCode(() => h.act('tracking', {}, 3), 'conversation_scope_violation')
+  for (const conversationIds of [[], [0], Array(CONVERSATION_TRACKING_LOOKUP_LIMIT + 1).fill(1)]) {
+    await assertRejectsCode(() => h.act('tracking_by_ids', { conversationIds }), 'validation_error')
+  }
   await assertRejectsCode(() => h.follow.set(999, 'open'), 'not_found')
   assert.equal(h.follow.get(999), undefined)
   assert.equal(h.revision(), 0)
+})
+
+for (const { count, oldBytes } of [
+  { count: 1_000, oldBytes: 30_020 },
+  { count: 10_000, oldBytes: 300_020 },
+  { count: 69_904, oldBytes: 2_097_140 },
+  { count: 69_905, oldBytes: 2_097_170 },
+]) test(`resolved history of ${count} records stays out of public documents (previously ${oldBytes} bytes)`, async t => {
+  const sessionDocs = new MemorySessionDocStore()
+  const firstId = 1_000_000_000_000_000
+  const seedConversations = Array.from({ length: count }, (_, index) => {
+    const id = firstId + index
+    sessionDocs.put(pluginId, 'tracking', id, '"resolved"')
+    return makeConversationSummary({ id })
+  })
+  const legacy = { byConversation: Object.fromEntries(seedConversations.map(({ id }) => [id, 'resolved'])) }
+  assert.equal(Buffer.byteLength(JSON.stringify(legacy)), oldBytes)
+  const { host } = await openPluginHostHarness(t, {
+    sessionDocs, seedConversations,
+    plugins: [{ id: pluginId, definePlugin(ctx) { registerTracking(ctx, () => {}) } }],
+  })
+  const index = () => host.listPublicDocs().find(doc => doc.pluginId === pluginId && doc.name === TRACKING_DOC)?.value as ConversationTrackingDoc
+  assert.deepEqual(index().byConversation, {})
+  assert.equal(Buffer.byteLength(JSON.stringify(index())), 149)
+  const lastId = firstId + count - 1
+  const invoke = (action: string, input: object) => host.invokeAction(pluginId, action, input)
+  assert.deepEqual(await invoke('list_tracking', { limit: 1, offset: count - 1, tracking: 'resolved' }), {
+    total: count, items: [{ conversationId: lastId, tracking: 'resolved' }],
+  })
+  assert.deepEqual(await invoke('tracking_by_ids', { conversationIds: [lastId] }), { items: [{ conversationId: lastId, tracking: 'resolved' }] })
+  await invoke('track', { conversationId: lastId, tracking: 'open' })
+  assert.deepEqual(index().byConversation, { [lastId]: 'open' })
+  await invoke('track', { conversationId: lastId, tracking: null })
+  assert.deepEqual(index().byConversation, {})
+  assert.deepEqual(await invoke('tracking_by_ids', { conversationIds: [lastId] }), { items: [{ conversationId: lastId, tracking: null }] })
 })

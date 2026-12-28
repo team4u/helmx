@@ -25,7 +25,7 @@ beforeAll(async () => {
 })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
-function setup() {
+function setup(readTracking?: (ids: number[]) => Promise<unknown>) {
   const calls: unknown[] = []
   const { listeners, update, actions } = trackingSession()
   const store = makeTestStore({
@@ -42,6 +42,7 @@ function setup() {
         calls.push([action, input, id])
         if (action === 'discussion_source') return { conversationId: id, profileId: 'author', scope: null, reference: { provider: pluginId, id: '2', label: 'Two', target: 'conversation:2' } }
         if (action === 'work') return { total: 0, items: [], unavailable: [] }
+        if (action === 'tracking_by_ids') return readTracking?.((input as { conversationIds: number[] }).conversationIds)
         return input
       },
       ...actions,
@@ -198,8 +199,17 @@ test('the conversation menu opens a blank discussion without projects and reacts
   })
 })
 
-test('status headings suppress matching tracking badges without hiding metadata in other views', async () => {
-  const h = setup()
+test('status headings suppress matching badges and the node view reads resolved metadata for loaded root IDs', async () => {
+  let resolveOld!: (value: unknown) => void
+  const old = new Promise(resolve => { resolveOld = resolve })
+  let read = 0
+  const h = setup(async ids => {
+    assert.deepEqual(ids, [1, 2])
+    read++
+    if (read === 1) return { items: [{ conversationId: 1, tracking: 'open' }, { conversationId: 2, tracking: 'resolved' }] }
+    if (read === 2) return old
+    return { items: ids.map(conversationId => ({ conversationId, tracking: conversationId === 1 ? 'open' : null })) }
+  })
   const { store } = h
   store.actions.openTarget({ kind: 'overview' })
   store.updateLive(live => ({ ...live, conversations: [makeConversation(1), makeConversation(2), makeConversation(3, { parentConversationId: 2 })],
@@ -212,10 +222,22 @@ test('status headings suppress matching tracking badges without hiding metadata 
     assert.doesNotMatch(card(2).textContent!, /Resolved/)
     assert.doesNotMatch(card(1).textContent!, /Following/)
     await act(async () => store.actions.openTarget({ kind: 'overview', params: { group: 'node' } }))
-    await waitForCondition(() => !!card(2).textContent?.includes('Resolved'))
+    const publish = (revision: number) => act(async () => store.updateLive(live => ({ ...live, pluginDocs: {
+      ...live.pluginDocs, [`${pluginId}/tracking-index`]: { byConversation: { 1: 'open' },
+        history: { sessionDoc: 'tracking', action: 'tracking_by_ids', generation: 'history-test', revision } },
+    } })))
+    await publish(1)
+    await waitForCondition(() => read === 1 && !!card(2).textContent?.includes('Resolved'))
     assert.match(card(1).textContent!, /Following/)
     const metadata = mustQuery(card(2), '.overview-card-context')
     assert.equal(metadata.textContent, 'Resolved')
+    assert.equal(h.listeners.size, 0)
+    await publish(2)
+    await waitForCondition(() => read === 2)
+    await publish(3)
+    await waitForCondition(() => read === 3 && !card(2).textContent?.includes('Resolved'))
+    await act(async () => { resolveOld({ items: [{ conversationId: 2, tracking: 'resolved' }] }) })
+    assert.doesNotMatch(card(2).textContent!, /Resolved/)
     await h.disable()
     assert.doesNotMatch(card(2).textContent!, /Resolved/)
     assert.ok(card(2).querySelector('.overview-card-open'))

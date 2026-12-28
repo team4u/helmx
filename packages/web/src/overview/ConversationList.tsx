@@ -33,6 +33,8 @@ import {
 } from './overview-model.js'
 
 import { useConversationScopeCheck } from './use-conversation-grouping.js'
+import { useConversationTrackingDocs } from './use-conversation-tracking.js'
+import { useTrackingHistory, type ResolvedConversationTracking } from './use-tracking-history.js'
 import { conversationScopeKey, projectOf, type ConversationDirectory } from './conversation-groups.js'
 import type { PendingRequests } from './tree-attention.js'
 
@@ -47,6 +49,7 @@ const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewC
 
 type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
 interface EmbeddedList {
+  resolvedTracking?: ResolvedConversationTracking
   viewerId?: number
   receipt: (id: number) => number | undefined
   preview: (id: number) => void
@@ -253,11 +256,12 @@ interface CardProps {
   selected?: boolean
   expanded?: boolean
   ctx: CardContext
+  resolvedTrackingDocs?: ReadonlySet<string>
   extra?: ReturnType<EmbeddedList['supplement']>
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, trackingGroup, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
+  card, trackingGroup, resolvedTrackingDocs, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
 }: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
@@ -397,7 +401,7 @@ const OverviewCardView = memo(function OverviewCardView({
       </> : undefined}
       context={<>
         {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id}
-          slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id), trackingGroup }} className="overview-card-meta-slot" />}
+          slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id), trackingGroup, resolvedTrackingDocs }} className="overview-card-meta-slot" />}
         {collapseByDefault && descToggle}
       </>}
       {...contextMenu.triggerProps}
@@ -496,6 +500,10 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, notifyScopeError, mark, pending, embedded,
     onToggleSelect: batch?.toggleSelect,
   }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, notifyScopeError, mark, pending, embedded])
+  const { docs } = useConversationTrackingDocs()
+  const { resolved } = useTrackingHistory(docs, page ? sections.flatMap(section => section.collapsed ? [] :
+    section.items.filter(card => !card.childMatch && card.root.parentConversationId === undefined).map(card => card.root.id)) : [])
+  const resolvedTracking = embedded?.resolvedTracking ?? resolved
   const pendingAsksByConv = page?.pendingAsksByConv
   const renderCards = (list: ReadonlyArray<OverviewCard>, trackingGroup?: ConversationTracking, tabStop?: OverviewCard) => list.map((card) => {
     const id = overviewRowId(card)
@@ -514,6 +522,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         key={card.root.id}
         card={card}
         trackingGroup={trackingGroup}
+        resolvedTrackingDocs={resolvedTracking.get(card.root.id)}
         tabIndex={card === tabStop ? 0 : -1}
         workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
         cardPendingAsks={asks}

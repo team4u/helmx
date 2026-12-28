@@ -3,7 +3,7 @@ import {
   CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
   collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection,
   normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive, OVERVIEW_CARD_META_SLOT,
-  isRecord, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution,
+  isPlainObject, isRecord, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution, readConversationTrackingHistory,
   projectConversationAttention, projectConversationTracking, resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
   type ConversationTrackingScope, type ConversationTracking, type ConversationSummary, type ConversationTreeBucket, type ConversationTreeCardConversation, type ConversationTreeQuery,
   type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
@@ -72,9 +72,9 @@ export function conversationTreeDirectories(host: DirectoryHost, locale: NonNull
   return { directories, unavailableDirectories }
 }
 
-export function conversationTreeTrackingDocs(host: DirectoryHost): unknown[] {
+function conversationTreeTrackingSources(host: DirectoryHost) {
   const seen = new Set<string>()
-  const docs: unknown[] = []
+  const sources: { pluginId: string; doc: unknown }[] = []
   for (const raw of host.listUi()) {
     if (raw.surface !== 'plugin.slot') continue
     const item = parsePluginUiContribution(raw)
@@ -82,9 +82,45 @@ export function conversationTreeTrackingDocs(host: DirectoryHost): unknown[] {
     const key = `${item.pluginId}/${item.spec.trackingDoc}`
     if (seen.has(key)) continue
     seen.add(key)
-    docs.push(publicQueryDoc(host, item.pluginId, item.spec.trackingDoc))
+    sources.push({ pluginId: item.pluginId, doc: publicQueryDoc(host, item.pluginId, item.spec.trackingDoc) })
   }
-  return docs
+  return sources
+}
+
+export function conversationTreeTrackingDocs(host: DirectoryHost): unknown[] {
+  return conversationTreeTrackingSources(host).map(({ doc }) => doc)
+}
+
+export function conversationTreeTracking(host: DirectoryHost & Pick<PluginHost, 'getManifest' | 'getPublicSessionDoc'>) {
+  const sources = conversationTreeTrackingSources(host)
+  let complete = true
+  const histories = sources.flatMap(({ pluginId, doc }) => {
+    const history = isPlainObject(doc) && readConversationTrackingHistory(doc)
+    if (!history) return []
+    if (host.getManifest(pluginId).docs.some(entry => entry.kind === 'sessionDoc' && entry.public && entry.name === history.sessionDoc)) {
+      return [{ pluginId, name: history.sessionDoc }]
+    }
+    complete = false
+    return []
+  })
+  return {
+    docs: sources.map(({ doc }) => doc),
+    get complete() { return complete },
+    isResolved(id: number) {
+      let resolved = false
+      for (const { pluginId, name } of histories) {
+        try {
+          const { value } = host.getPublicSessionDoc(pluginId, name, id)
+          if (value === 'resolved') resolved = true
+          else if (value !== null && value !== 'open') complete = false
+        } catch (error) {
+          if (!(error instanceof HelmxError && ['plugin_doc_not_found', 'global_doc_unexpected_conversation', 'not_found'].includes(error.code))) throw error
+          complete = false
+        }
+      }
+      return resolved
+    },
+  }
 }
 
 export function conversationTreeBackground(host: DirectoryHost) {
@@ -353,6 +389,7 @@ interface QuerySnapshot {
   activePlugins: ReadonlySet<string>
   directories: ReturnType<typeof conversationTreeDirectories>
   trackingDocs?: Iterable<unknown>
+  trackingHistory?: Pick<ReturnType<typeof conversationTreeTracking>, 'isResolved' | 'complete'>
   pendingAskConversationIds?: ReadonlySet<number>
   pluginBackground?: (conversation: ConversationSummary) => boolean
   redact: Redact
@@ -435,6 +472,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     if (!rootsOnly && rootMatches && root.parentConversationId === undefined) {
       tree.subtreeRevision = conversationSubtreeRevision(root.id, members.map(member => member.id))
     }
+    let trackingRead = archived || root.parentConversationId !== undefined || tree.tracking !== undefined
     function count(child?: ConversationSummary) {
       counts[tree.bucket]++
       if (!archived) counts.all++
@@ -447,6 +485,10 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
         recent.sort((a, b) => comparePosition(a.position, b.position))
         if (recent.length > recentQuiet) recent.pop()
         return
+      }
+      if (!trackingRead) {
+        trackingRead = true
+        if (snapshot.trackingHistory?.isResolved(root.id)) tree.tracking = 'resolved'
       }
       let group: Omit<Group, 'count'>
       if (source === 'all' && automated) group = { key: 'partition:automated', kind: 'source' }
@@ -476,6 +518,10 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   }
 
   if (recent.length) {
+    for (const candidate of recent) {
+      if (!candidate.tracking && byId.get(candidate.rootId)?.parentConversationId === undefined &&
+        snapshot.trackingHistory?.isResolved(candidate.rootId)) candidate.tracking = 'resolved'
+    }
     const group: Group = { key: 'bucket:quiet', kind: 'bucket', count: recent.length }
     sections.set(group.key, { group, candidates: recent })
     rowCount = recent.length
@@ -519,7 +565,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   for (const label of profileLabels.values()) duplicateLabels.set(label, (duplicateLabels.get(label) ?? 0) + 1)
   return { sections, rowCount, rowsRevision, catalogs: new Map(), metadata: {
     counts, groups,
-    coverage: { activity: 'native', tracking: tracking?.complete && !unavailableDirectories.size ? 'public' : 'unavailable', unavailableDirectories: [...unavailableDirectories] },
+    coverage: { activity: 'native', tracking: tracking?.complete && snapshot.trackingHistory?.complete !== false && !unavailableDirectories.size ? 'public' : 'unavailable', unavailableDirectories: [...unavailableDirectories] },
     options: {
       profiles: orderedOptions(profileOrder).map(id => {
         const label = profileLabels.get(id)!

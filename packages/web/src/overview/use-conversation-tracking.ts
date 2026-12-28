@@ -20,22 +20,27 @@ export function trackingSources(pluginSlots: ReturnType<typeof useGroupedUi>['pl
   return refs
 }
 
-export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope, queryRoots?: ReadonlyMap<number, ConversationSummary>) {
-  const { phases, attention: attentionLabel } = useActivityCopy()
+export function useConversationTrackingDocs() {
   const { pluginSlots } = useGroupedUi()
   const plugins = usePlugins()
   const authenticated = useAuthenticated()
   const { ensurePluginDoc } = useStoreActions()
   const sources = useMemo(() => trackingSources(pluginSlots, plugins), [pluginSlots, plugins])
   const docs = usePluginDocsSubset([...sources.keys()])
-  const hasWork = useMemo(() => Object.values(docs).some(doc => isPlainObject(doc) && Array.isArray(doc.work) && doc.work.length), [docs])
-  const byId = useHelmxSelector(s => hasWork && s.auth.sseConnected && s.auth.authenticated ? s.summaryById : undefined)
   useEffect(() => {
     if (!authenticated) return
     for (const [key, { pluginId, doc }] of sources) {
       if (!Object.hasOwn(docs, key)) void ensurePluginDoc(pluginId, doc)
     }
   }, [authenticated, sources, docs, ensurePluginDoc])
+  return { docs, ready: Object.keys(docs).length === sources.size }
+}
+
+export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope, queryRoots?: ReadonlyMap<number, ConversationSummary>) {
+  const { phases, attention: attentionLabel } = useActivityCopy()
+  const { docs, ready } = useConversationTrackingDocs()
+  const hasWork = useMemo(() => Object.values(docs).some(doc => isPlainObject(doc) && Array.isArray(doc.work) && doc.work.length), [docs])
+  const byId = useHelmxSelector(s => hasWork && s.auth.sseConnected && s.auth.authenticated ? s.summaryById : undefined)
   return useMemo(() => {
     const workLabels = new Map<number, string>()
     const lookup: SummaryLookup | undefined = byId && queryRoots?.size ? {
@@ -49,8 +54,8 @@ export function useConversationTracking(directories: readonly ConversationDirect
         workLabels.set(id, work.requiresUser || work.executionFailed ? work.summary || attentionLabel : phases.review!)
       },
     })
-    return { tracking, attention, failures, workLabels, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
-  }, [docs, directories, scope, byId, phases, attentionLabel, sources, queryRoots])
+    return { tracking, attention, failures, workLabels, trackingDocs: docs, ready }
+  }, [docs, directories, scope, byId, phases, attentionLabel, ready, queryRoots])
 }
 
 // Both tab strips observe the same unscoped tracking and execution trees, even with the sidebar closed.

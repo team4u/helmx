@@ -37,7 +37,7 @@ Use `builtin:collaboration.bring_back` only on request. First save from the disc
 
 ## Check progress
 
-- `builtin:collaboration.track` takes `conversationId` and `builtin:collaboration.tracking` of `open`, `resolved` or `null` to stop. Query `tracking` or `builtin:collaboration.list_tracking`. Follow-up belongs to the conversation. Verify delivery separately even if the turn ended or follow-up was resolved.
+- Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved` or `null`. Read one follow-up with `builtin:collaboration.tracking`, up to 100 selected conversation IDs with `builtin:collaboration.tracking_by_ids`, or a page of history with `builtin:collaboration.list_tracking`. Follow-up belongs to the conversation. Verify delivery separately even if the turn ended or follow-up was resolved.
 - `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Verify authorship at the source. Read text with `read_artifact`.
 - `builtin:collaboration.dispatches` with `orderBy: "resultAt"` lists results newest first. Filter by `scope`, use `preview: true` for summaries or `limit: 0` for counts. Page with the last result's `createdAt` and `dispatchId` in `afterResult`. Check pending and blocked requests separately.
 
