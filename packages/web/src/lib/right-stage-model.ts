@@ -516,28 +516,57 @@ export function collectRightStageConversationFrameIds(stage: RightStageState): n
   return [...ids]
 }
 
-/**
- * Frames that stay mounted. Dirty frames (`dirtyKeys`) are never evicted regardless of the LRU
- * limit: their unsaved drafts only exist in the live instance, so evicting one silently loses it.
- */
-export function computeRightStageKeptAliveKeys(
-  stage: RightStageState,
-  limit = MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
-  dirtyKeys: ReadonlySet<string> = new Set(),
-): Set<string> {
-  const open = new Set(stage.tabs.map(rightStageFrameKey))
-  const kept = new Set([...open].filter((key) => dirtyKeys.has(key)))
-  if (limit <= 0) return kept
-  if (open.has(stage.activeKey)) kept.add(stage.activeKey)
-  for (const key of normalizeTabMru(stage.mru, open)) {
-    if (!(kept.size < Math.floor(limit))) break
-    kept.add(key)
+export type RightStagePreviewFrame = Extract<RightStageFrame, { kind: 'file' | 'artifact' }>
+export const isRightStagePreview = (frame: RightStageFrame): frame is RightStagePreviewFrame =>
+  frame.kind === 'file' || frame.kind === 'artifact'
+
+export interface RightStageWindow {
+  readonly id: number
+  readonly ownerKey: string
+  readonly frameKey: string
+  readonly frame: RightStageFrame
+}
+
+export function computeRightStageWindows({ stage, ownerKey, open, previous, dirtyKeys, getParkedStage, nextId }: {
+  stage: RightStageState
+  ownerKey: string
+  open: boolean
+  previous: readonly RightStageWindow[]
+  dirtyKeys: ReadonlySet<string>
+  getParkedStage: (key: string) => RightStageState | undefined
+  nextId: () => number
+}): readonly RightStageWindow[] {
+  const live = new Map(stage.tabs.map(frame => [rightStageFrameKey(frame), frame]))
+  // Dirty live frames have reserved slots and stay mounted even if they exhaust the budget.
+  const reserved = [...live.keys()].filter(key => dirtyKeys.has(key)).length
+  const windows: RightStageWindow[] = []
+  const selectedLiveKeys = new Set<string>()
+  const selectLive = (frameKey: string, frame: RightStageFrame, entry?: RightStageWindow) => {
+    if (selectedLiveKeys.has(frameKey) || dirtyKeys.has(frameKey)) return
+    selectedLiveKeys.add(frameKey)
+    windows.push(entry?.frame === frame ? entry : { id: entry?.id ?? nextId(), ownerKey, frameKey, frame })
   }
-  for (const key of open) {
-    if (kept.size >= limit) break
-    kept.add(key)
+  const active = live.get(stage.activeKey)
+  if (active && (open || !isRightStagePreview(active))) {
+    selectLive(stage.activeKey, active, previous.find(entry => entry.ownerKey === ownerKey && entry.frameKey === stage.activeKey))
   }
-  return kept
+  for (const entry of previous) {
+    if (reserved + windows.length >= MAX_RIGHT_STAGE_KEEPALIVE_FRAMES) break
+    if (entry.ownerKey === ownerKey) {
+      const frame = live.get(entry.frameKey)
+      if (frame) selectLive(entry.frameKey, frame, entry)
+    } else if (isRightStagePreview(entry.frame)) {
+      const frame = getParkedStage(entry.ownerKey)?.tabs.find(frame => rightStageFrameKey(frame) === entry.frameKey)
+      if (frame) windows.push(frame === entry.frame ? entry : { ...entry, frame })
+    }
+  }
+  for (const key of normalizeTabMru(stage.mru, new Set(live.keys()), live.keys())) {
+    if (reserved + windows.length >= MAX_RIGHT_STAGE_KEEPALIVE_FRAMES) break
+    const frame = live.get(key)!
+    // Restoring a layout can bring back many tabs that have yet to be viewed.
+    if (!isRightStagePreview(frame)) selectLive(key, frame)
+  }
+  return windows
 }
 
 export function isOpeningCenterDrawer(prev: RightStageFrame | ResolvedTarget, next: RightStageFrame | ResolvedTarget): boolean {

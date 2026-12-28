@@ -292,7 +292,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   // One persistent right-stage instance serves both the inline pane and the narrow overlay: the
   // shell keeps frames mounted while collapsed and only moves their DOM host between the two.
   const rememberedDrafts = useRememberedRightDrafts()
-  const mountRightStage = rightStage.tabs.length > 0 || rememberedDrafts.length > 0 || hasRememberedRight
+  const hasRightStageWindows = useHelmxSelector(s => s.rightStageWindows.length > 0)
+  const mountRightStage = rightStage.tabs.length > 0 || rememberedDrafts.length > 0 || hasRememberedRight || hasRightStageWindows
   const showOverlayRightStage = rightOpen && !isInlineRightStage
   const mobileKeyboardOpen = useMobileKeyboardOpen(isDrawerViewport && authenticated && !homeLandingPending && !focusMode)
   const shortViewport = useMediaQuery('(max-height: 450px)')

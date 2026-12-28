@@ -1,6 +1,6 @@
 import { PreviewModeContext } from '../lib/preview-model.js'
 /** Unified right-stage host container (`RightStageShell`). */
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Badge, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
@@ -14,8 +14,8 @@ import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   activeRightStageFrame, bindRightWorkbenchFrames, canPromoteRightFrame, collectRightStageConversationFrameIds,
-  collectOpenWorkbenchTabs, computeRightStageKeptAliveKeys, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
-  rightFrameParamsEqual, resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageFrame, type RightStageState,
+  collectOpenWorkbenchTabs, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, isRightStagePreview,
+  rightFrameParamsEqual, resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageFrame, type RightStagePreviewFrame, type RightStageState,
 } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
@@ -245,7 +245,7 @@ function RightStageConversationFrameHost({ conversationId, isActive }: {
 function RightStageAuxiliaryFrameHost({
   frameKey, frame, isActive, isVisible, primaryConversationId, renderTargetPane, onPinTab, onCloseTab,
 }: {
-  frameKey: string; frame: Exclude<RightStageFrame, { kind: 'conversation' }>; isActive: boolean; isVisible: boolean
+  frameKey: string; frame: Exclude<RightStageFrame, RightStagePreviewFrame | { kind: 'conversation' }>; isActive: boolean; isVisible: boolean
   primaryConversationId: number | undefined
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
   onPinTab: () => void
@@ -287,14 +287,6 @@ function RightStageAuxiliaryFrameHost({
       conversationId={workbenchConversationId} tab={frame.tab} params={frame.params} visible={isVisible}
       onDirtyChange={handleDirtyChange} onParamsChange={updateWorkbenchParams} onResetInvalidTab={setWorkbenchTab}
     /> : <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
-  ) : frame.kind === 'file' ? (
-    <div className="right-stage-target-frame" data-right-frame-kind="file" data-conversation-id={frame.conversationId} data-file-path={frame.path} data-start-line={frame.startLine} data-end-line={frame.endLine}>
-      <WorkspaceFileSurface conversationId={frame.conversationId} path={frame.path} startLine={frame.startLine} endLine={frame.endLine} active={isVisible} />
-    </div>
-  ) : frame.kind === 'artifact' ? (
-    <div className="right-stage-target-frame" data-right-frame-kind="artifact" data-artifact-id={frame.artifactId} data-conversation-id={frame.conversationId}>
-      <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={isVisible} />
-    </div>
   ) : (
     <div className="right-stage-target-frame">
       {renderTargetPane(frame, {
@@ -305,6 +297,37 @@ function RightStageAuxiliaryFrameHost({
   )
   return <RightStageFrameWrapper active={isActive} visible={isVisible}><PreviewModeContext value="preview">{body}</PreviewModeContext></RightStageFrameWrapper>
 }
+
+const RightStagePreviewHost = memo(function RightStagePreviewHost({ frame, visible, navigation }: {
+  frame: RightStagePreviewFrame; visible: boolean; navigation: ScreenTopbarNavigationState
+}) {
+  const body = useRef<HTMLDivElement>(null)
+  useIsomorphicLayoutEffect(() => {
+    if (visible) return
+    for (const media of body.current?.querySelectorAll<HTMLMediaElement>('audio, video') ?? []) {
+      if (!media.paused) media.pause()
+    }
+  }, [visible])
+  // Hiding an Activity reconnects the decoder effect on wake. These readers already gate
+  // file watching, HTML execution and selection on visibility, so park the mounted DOM instead.
+  return (
+    <div ref={body} className="right-stage-frame" data-right-frame-visible={visible} hidden={!visible} inert={!visible} aria-hidden={!visible || undefined}>
+      <ScreenTopbarNavigationContext.Provider value={navigation}>
+        <PreviewModeContext value="preview">
+          {frame.kind === 'file' ? (
+            <div className="right-stage-target-frame" data-right-frame-kind="file" data-conversation-id={frame.conversationId} data-file-path={frame.path} data-start-line={frame.startLine} data-end-line={frame.endLine}>
+              <WorkspaceFileSurface conversationId={frame.conversationId} path={frame.path} startLine={frame.startLine} endLine={frame.endLine} active={visible} />
+            </div>
+          ) : (
+            <div className="right-stage-target-frame" data-right-frame-kind="artifact" data-artifact-id={frame.artifactId} data-conversation-id={frame.conversationId}>
+              <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={visible} />
+            </div>
+          )}
+        </PreviewModeContext>
+      </ScreenTopbarNavigationContext.Provider>
+    </div>
+  )
+})
 
 const STAGE_LAYER_TRIGGER_SELECTOR = '[data-state="open"][aria-haspopup], [data-state="open"][aria-controls]'
 
@@ -340,6 +363,8 @@ export function RightStageShell({
   const conversations = useConversations()
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
+  const rightStageWindows = useHelmxSelector(s => s.rightStageWindows)
+  const ownerKey = useHelmxSelector(({ nav, groupedUi }) => nav.rightLockKey ?? targetToWorkspaceTabKey(nav.primaryTarget, groupedUi.screens))
   const { locale, t } = useWebLocale()
   const actions = useStoreActions()
   // Persistent DOM host for the frame subtree (see the collapse-keep-alive note at the bottom).
@@ -433,8 +458,9 @@ export function RightStageShell({
     dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t,
   }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t])
 
-  // Dirty frames are never evicted from keep-alive: their drafts only live in the mounted instance.
-  const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES, dirtyTabKeySet), [rightStage, dirtyTabKeySet])
+  const keptAliveKeys = useMemo(() => new Set(rightStageWindows.filter(entry => entry.ownerKey === ownerKey).map(entry => entry.frameKey)), [rightStageWindows, ownerKey])
+  // Keep mounted media and document nodes in place as their priority changes.
+  const previewWindows = useMemo(() => rightStageWindows.filter(entry => isRightStagePreview(entry.frame)).sort((a, b) => a.id - b.id), [rightStageWindows])
   const activeAriaLabel = useMemo(() => activeFrame !== undefined
     ? resolveRightStageAriaLabel({ activeFrame, conversations, activeConversationDetailTitle: activeConvDetail?.title, artifactNames, groupedUi, locale, t })
     : t('common.workbench'),
@@ -448,7 +474,16 @@ export function RightStageShell({
   const [stageSwitcherOpen, setStageSwitcherOpen] = useState(false)
   useEffect(() => { if (!mergedNavigation && stageSwitcherOpen) setStageSwitcherOpen(false) }, [mergedNavigation, stageSwitcherOpen])
 
-  const renderAuxFrame = (frame: Exclude<RightStageFrame, { kind: 'conversation' }>, key: string) => (
+  // A newly narrow workbench must not cover an existing reader or take its focus.
+  const hasOverlay = useHasOpenOverlay()
+  const [wasInline, setWasInline] = useState(inline)
+  const [deferred, setDeferred] = useState(false)
+  if (wasInline !== inline) setWasInline(inline)
+  const deferOverlay = !inline && isVisibleStage && hasOverlay && (wasInline || deferred)
+  if (deferred !== deferOverlay) setDeferred(deferOverlay)
+  const overlayOpen = !inline && isVisibleStage && !deferOverlay
+
+  const renderAuxFrame = (frame: Exclude<RightStageFrame, RightStagePreviewFrame | { kind: 'conversation' }>, key: string) => (
     <RightStageAuxiliaryFrameHost
       key={frame.kind === 'workbench' && !frame.conversationId ? rightStageFrameKey({ ...frame, conversationId: activeConversationId }) : key}
       frameKey={key} frame={frame} isActive={key === rightStage.activeKey} isVisible={isVisibleStage && key === rightStage.activeKey}
@@ -495,7 +530,10 @@ export function RightStageShell({
       }
     }
   }, [])
-  useIsomorphicLayoutEffect(restoreScroll, [restoreScroll, inline, isVisibleStage, rightStage.activeKey])
+  useIsomorphicLayoutEffect(restoreScroll, [restoreScroll, inline, isVisibleStage, ownerKey, rightStage.activeKey])
+  useIsomorphicLayoutEffect(() => {
+    for (const el of scrollPositions.current.keys()) if (!stageHostRef.current?.contains(el)) scrollPositions.current.delete(el)
+  }, [rightStageWindows])
 
   const stageInner = (
     <>
@@ -515,9 +553,14 @@ export function RightStageShell({
           <RightStageConversationFrameHost key={conversationId} conversationId={conversationId} isActive={conversationId === activeConvId} />
         ))}
         {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
-          if (frame.kind === 'conversation') return null
+          if (frame.kind === 'conversation' || isRightStagePreview(frame)) return null
           const key = rightStageFrameKey(frame)
           return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null
+        })}
+        {previewWindows.map(({ id, ownerKey: owner, frameKey, frame }) => {
+          if (!isRightStagePreview(frame)) return null
+          const visible = isVisibleStage && !deferOverlay && owner === ownerKey && frameKey === rightStage.activeKey
+          return <RightStagePreviewHost key={id} frame={frame} visible={visible} navigation={visible ? navigationValue ?? EMPTY_TOPBAR_NAVIGATION : EMPTY_TOPBAR_NAVIGATION} />
         })}
       </div>
     </>
@@ -567,14 +610,6 @@ export function RightStageShell({
   // Collapse is not close: frames (and their unsaved drafts) stay mounted in ONE persistent DOM
   // host that only moves between the inline pane and the overlay dialog, so collapsing, reopening
   // or crossing the inline/overlay breakpoint never remounts an editor.
-  // A newly narrow workbench must not cover an existing reader or take its focus.
-  const hasOverlay = useHasOpenOverlay()
-  const [wasInline, setWasInline] = useState(inline)
-  const [deferred, setDeferred] = useState(false)
-  if (wasInline !== inline) setWasInline(inline)
-  const deferOverlay = !inline && isVisibleStage && hasOverlay && (wasInline || deferred)
-  if (deferred !== deferOverlay) setDeferred(deferOverlay)
-  const overlayOpen = !inline && isVisibleStage && !deferOverlay
   const stagePointerDowns = useRef(new WeakSet<Event>())
   // Editors are portals. Native capture follows the stage DOM even when React ancestry changes.
   useIsomorphicLayoutEffect(() => {
@@ -633,18 +668,22 @@ export function RightStageShell({
   // are still mounted and able to close in the same batch as the collapse.
   useEffect(() => {
     if (!externalStore) return
-    let prevOpen = externalStore.getRightOpen()
-    return externalStore.zustand.subscribe((s) => s.nav.rightOpen, (rightOpen) => {
-      const wasOpen = prevOpen
-      prevOpen = rightOpen
-      if (wasOpen && !rightOpen) dismissStageLayers()
+    return externalStore.zustand.subscribe((s) => s.nav, (nav, previous) => {
+      if (!previous.rightOpen) return
+      if (!nav.rightOpen) { dismissStageLayers(); return }
+      const frame = activeRightStageFrame(previous.rightStage)
+      if (!frame || !isRightStagePreview(frame)) return
+      const screens = externalStore.getState().groupedUi.screens
+      const owner = nav.rightLockKey ?? targetToWorkspaceTabKey(nav.primaryTarget, screens)
+      const previousOwner = previous.rightLockKey ?? targetToWorkspaceTabKey(previous.primaryTarget, screens)
+      if (owner !== previousOwner || nav.rightStage.activeKey !== previous.rightStage.activeKey) dismissStageLayers()
     })
   }, [externalStore, dismissStageLayers])
   useIsomorphicLayoutEffect(() => {
     if (!isVisibleStage && stageSwitcherOpen) setStageSwitcherOpen(false)
   }, [isVisibleStage, stageSwitcherOpen])
 
-  if (!hasLiveRightTabs && !rememberedDrafts.length && !convWindows.length) return null
+  if (!hasLiveRightTabs && !rememberedDrafts.length && !convWindows.length && !rightStageWindows.length) return null
 
   // The persistent stage portal has its own React ancestry. Put its floating layers in the
   // overlay's DOM for hit testing and focus, and use the default body portal in the inline pane.
