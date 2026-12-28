@@ -174,9 +174,9 @@
     "test": "node ../../scripts/test-suites.mjs --package plugins"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
     "@helmx/env-io": "workspace:*",
     "@helmx/protocol": "workspace:*",
     "@openuidev/lang-core": "1.4.2",

@@ -252,13 +252,9 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     }
   })
 
-  it.for([
-    { contextWindow: 128_000, expected: 13_107 },
-    { contextWindow: 500_000, expected: 26_214 },
-    { contextWindow: 1_000_000, expected: 26_214 },
-  ])('sizes the native summary budget for a $contextWindow token window', async ({ contextWindow, expected }, t) => {
+  it('leaves the native summary request uncapped so the provider sizes its output', async (t) => {
     const k = await openTestRuntime(t, {
-      fauxOptions: { models: [{ id: 'faux-1', contextWindow, maxTokens: 128_000 }] },
+      fauxOptions: { models: [{ id: 'faux-1', contextWindow: 500_000, maxTokens: 128_000 }] },
       externalSkillRoots: [],
     })
     await seedLargeContext(k, k.__faux)
@@ -269,23 +265,24 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     }])
     await k.conversations.compactConversation(1)
     await k.conversations.waitForIdle(1)
-    assert.deepEqual(budgets, [expected])
+    // PI sizes the summary from the model limit and the request context; a cap derived from reserveTokens cut high-thinking summaries short.
+    assert.deepEqual(budgets, [undefined])
   })
 
   it('uses global compactionModel & compactionThinkingLevel across restarts; no silent fallback', async (t) => {
     const dir = useTempDir(t, 'helmx-compact-global-model-')
     const fauxOptions = { models: [{ id: 'faux-1', reasoning: true, maxTokens: 128_000, contextWindow: 500_000 }, { id: 'faux-2', reasoning: true, maxTokens: 2_048, contextWindow: 128_000 }] }
-    const seen: Array<{ modelId: string; maxTokens?: number; reasoning?: unknown }> = []
+    const seen: Array<{ modelId: string; reasoning?: unknown }> = []
 
     await withResource(openRuntime(dir, { fauxOptions, externalSkillRoots: [] }), async (k1) => {
       await k1.models.setDefaultModel(undefined, 'high', 'faux/faux-2', 'low')
       const cat = await k1.models.listModels()
       assert.ok(cat.defaultCompactionModel === 'faux/faux-2' && cat.defaultCompactionThinkingLevel === 'low')
       await seedLargeContext(k1, k1.__faux)
-      k1.__faux.setResponses([async (_c, opts, _s, m) => { seen.push({ modelId: m.id, maxTokens: opts?.maxTokens, reasoning: opts?.reasoning }); return fauxAssistantMessage('summary faux-2') }])
+      k1.__faux.setResponses([async (_c, opts, _s, m) => { seen.push({ modelId: m.id, reasoning: opts?.reasoning }); return fauxAssistantMessage('summary faux-2') }])
       await k1.conversations.compactConversation(1)
       await waitFor(() => seen.length === 1 && k1.conversations.getConversation(1).contextUsage?.compacting === undefined, 20_000)
-      assert.ok(seen[0]?.modelId === 'faux-2' && seen[0]?.reasoning === 'low' && (seen[0]?.maxTokens ?? 0) <= 2_048)
+      assert.ok(seen[0]?.modelId === 'faux-2' && seen[0]?.reasoning === 'low')
     })
 
     const k2 = await openTestRuntime(t, { dir, fauxOptions, externalSkillRoots: [] })

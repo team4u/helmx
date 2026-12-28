@@ -313,7 +313,8 @@ export class ModelRegistry {
     if (this.compactionCache?.epoch === this.alignmentEpoch) return this.compactionCache.settings
     const modelOverrides: Record<string, Partial<CompactionPolicy>> = {}
     for (const model of this.modelsCurrent.getModels()) {
-      // PI also uses 80% of the reserve for summaries. Keep native thresholds on smaller windows.
+      // The reserve only decides when compaction starts; PI sizes summary output from the model limit itself.
+      // Keep native thresholds on smaller windows.
       if ((knownContextWindowOf(model) ?? 0) >= 500_000) {
         modelOverrides[`${model.provider}/${model.id}`] = { reserveTokens: 32_768 }
       }
