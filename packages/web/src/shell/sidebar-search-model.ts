@@ -6,7 +6,7 @@ import { aggregateAttentionTree } from './attention-tree-index.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
 export interface SidebarSearchRow { row: ConversationTreeRow; seq: number }
-export interface SidebarSearchResult { seq: number; rows: readonly SidebarSearchRow[] }
+export interface SidebarSearchResult { seq: number; rows: readonly SidebarSearchRow[]; total: number }
 
 export function mergeSidebarSearchCards(input: CardScope & {
   liveCards: readonly OverviewCard[]
@@ -24,7 +24,7 @@ export function mergeSidebarSearchCards(input: CardScope & {
       live.stateChangeSeq === wire.stateChangeSeq && liveSeq >= seq) ? live : wire
   }
   const byRoot = new Map(liveCards.map(card => [card.root.id, card]))
-  const cards = liveSeq > result.seq ? new Map(byRoot) : new Map<number, OverviewCard>()
+  const cards = new Map<number, OverviewCard>()
   for (const { row, seq } of result.rows) {
     const root = latest(row.root, seq)
     if (root.parentConversationId !== undefined || root.ownedBy === 'helmx' || isConversationArchived(root) ||

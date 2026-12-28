@@ -257,6 +257,7 @@ export const shellMessages = defineMessages({
   'shell.sidebar.following': ['Following', '跟进中'],
   'shell.sidebar.resolved': ['Resolved', '已解决'],
   'shell.sidebar.groupActions': ['More actions for {label}', '{label} 的更多操作'],
+  'shell.sidebar.loadMoreConversations': ['Load more conversations', '加载更多会话'],
   'shell.sidebar.pinGroup': ['Pin {name}', '置顶{name}'],
   'shell.sidebar.unpinGroup': ['Unpin {name}', '取消置顶{name}'],
   'shell.overview.groupByProfile': ['By agent', '按角色'],

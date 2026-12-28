@@ -651,10 +651,13 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const scopedCards = useMemo(() => includeRoot ? baseCards.filter(card => includeRoot(card.root)) : baseCards, [baseCards, includeRoot])
   const liveSeq = externalStore?.getLiveState().seq ?? 0
   const allCards = useMemo(() => projectViewedOverviewCards(scopedCards, effectiveViewedIds), [scopedCards, effectiveViewedIds])
-  const searchCards = useMemo(() => remoteSearch.result ? projectViewedOverviewCards(mergeSidebarSearchCards({
-    liveCards: scopedCards, liveById: conversationIndex(effectiveConversations), liveSeq, result: remoteSearch.result,
-    includeRoot, background, attention, failures, asks, t,
-  }), effectiveViewedIds) : allCards, [remoteSearch.result, scopedCards, effectiveConversations, liveSeq,
+  const searchCards = useMemo(() => {
+    if (!remoteSearch.result) return query || profileId ? [] : allCards
+    return projectViewedOverviewCards(mergeSidebarSearchCards({
+      liveCards: scopedCards, liveById: conversationIndex(effectiveConversations), liveSeq, result: remoteSearch.result,
+      includeRoot, background, attention, failures, asks, t,
+    }), effectiveViewedIds)
+  }, [remoteSearch.result, query, profileId, scopedCards, effectiveConversations, liveSeq,
     includeRoot, background, attention, failures, asks, t, effectiveViewedIds, allCards])
   const rowProject = (id: number) => {
     if (activeScope) return
@@ -997,7 +1000,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
               if (listWindow.enabled) { e.preventDefault(); listWindow.focusIndex(entries.findIndex(row => row.card)); return }
               const first = rovingContainerRef.current?.querySelector<HTMLButtonElement>('.nav-item-main.nav-open:not(:disabled)')
               if (first) { e.preventDefault(); first.focus() }
-            } else if (e.key === 'Enter' && !remoteSearch.loading && !remoteSearch.error && singleMatchId !== undefined) {
+            } else if (e.key === 'Enter' && remoteSearch.result?.total === 1 && !remoteSearch.loading && !remoteSearch.error && singleMatchId !== undefined) {
               e.preventDefault()
               openConversation(singleMatchId)
             } else if (e.key === 'Escape') {
@@ -1012,7 +1015,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
       {filterOpen && !scopeIssue && directoryIssue?.status === 'error' && <Button size="sm" variant="inline" onClick={directoryIssue.retry}>
         {t('shell.sidebar.retryProjects')}
       </Button>}
-      <div className="sidebar-working-set-scroll" key={scopeKey} ref={rovingContainerRef}>
+      <div className="sidebar-working-set-scroll" key={scopeKey} ref={rovingContainerRef} onScroll={event => {
+        const { scrollTop, scrollHeight, clientHeight } = event.currentTarget
+        if (scrollTop > 0 && scrollHeight - scrollTop - clientHeight < 120 && !remoteSearch.error) remoteSearch.loadMore()
+      }}>
         {scopeIssue ? <ConversationScopeStatus issue={scopeIssue} onClear={() => setSelectedScope('')} /> : !dataReady && !remoteSearch.error ? (
           <LoadingState label={t('shell.overview.loading')} iconSize={12} className="sidebar-search-empty" />
         ) : (
@@ -1033,7 +1039,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
             {remoteSearch.error ? <EmptyState compact className="sidebar-search-empty" title={remoteSearch.error}
               action={<Button size="sm" variant="inline" onClick={remoteSearch.retry}>{t('common.retry')}</Button>} />
               : remoteSearch.loading ? <LoadingState label={t('shell.overview.loading')} iconSize={12} className="sidebar-search-empty" />
-                : !cardGroups.length && (filtersActive
+                : remoteSearch.hasMore ? <Button size="sm" variant="inline" onClick={remoteSearch.loadMore}>{t('shell.sidebar.loadMoreConversations')}</Button>
+                  : !cardGroups.length && (filtersActive
               ? <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')}
                   action={<Button size="sm" variant="inline" onClick={resetFilters}>{t('shell.agents.clearFilter')}</Button>} />
               : !workingSet.totalRootCount && <EmptyState compact className="sidebar-overview-empty" title={t('shell.sidebar.overviewEmpty')} />)}

@@ -183,7 +183,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
   const project = groupDirectoryFixture()
   const roster = project.pluginDocs['demo:teams/roster']
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 }, kernelBootId: 'sidebar-boot' })
-  const snapshot = makeSnapshot({ bootId: 'sidebar-boot', conversations: [warm, other], plugins: [...project.plugins, plugin],
+  const snapshot = makeSnapshot({ bootId: 'sidebar-boot', conversationCoverage: 'sparse', conversations: [warm, other], plugins: [...project.plugins, plugin],
     ui: [...project.uiContributions, { pluginId: plugin.id, surface: 'plugin.slot', spec: {
       id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'index', client: { module: 'index.tsx', export: 'Badge' },
     } }], pluginDocs: [
@@ -241,6 +241,14 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
     assert.deepEqual([request.rootsOnly, request.source, request.bucket, request.includeDirectoryMatches], [true, 'human', 'all', false])
 
     await actType(input, 'release')
+    const more = () => [...container.querySelectorAll('button')].find(button => /Load more conversations|加载更多会话/.test(button.textContent))
+    await waitForCondition(() => more() !== undefined)
+    assert.ok(!stub.calls.some(call => { const input = call.json as ConversationTreeQuery | undefined; return input?.q === 'release' && input.after }))
+    await actKey(input, 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    await actClick(more())
+    await waitForCondition(() => more() !== undefined)
+    await actClick(more())
     await waitForCondition(() => rootIds(container).length === 2)
     assert.deepEqual(store.getSidebarWorkingSet(), [42, 1])
     const releaseCalls = stub.calls.map(call => call.json as ConversationTreeQuery | undefined).filter(call => call?.q === 'release')
@@ -846,7 +854,7 @@ test('App mobile drawer swipe-left archive keeps Undo toast reachable and restor
   })
 })
 
-test('万条会话默认显示最近八条和当前会话，搜索时恢复全量虚拟列表和跨窗口键盘导航', async () => {
+test('万条会话默认保留工作集，搜索随滚动续页并支持跨窗口键盘导航', async () => {
   const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(680)
   const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(32)
   try {
@@ -860,14 +868,18 @@ test('万条会话默认显示最近八条和当前会话，搜索时恢复全�
     await actClick(container.querySelector('.sidebar-filter-toggle'))
     const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
     await actType(input, '会话')
-    assert.equal(store.getSidebarWorkingSet().length, count)
+    assert.equal(store.getSidebarWorkingSet().length, 100)
     assert.ok(mountedIds().includes(count) && !mountedIds().includes(1) && mountedIds().length < 80)
-    await requestLocate(1)
-    await flushMicrotasks()
+    const scroll = container.querySelector<HTMLElement>('.sidebar-working-set-scroll')!
+    scroll.scrollTop = 4000
+    await actEvent(scroll, new Event('scroll'))
+    await waitForCondition(() => store.getSidebarWorkingSet().length === 200)
     const activeId = () => document.activeElement?.closest<HTMLElement>('[data-conversation-id]')?.dataset.conversationId
-    assert.equal(activeId(), '1')
+    await actKey(input, 'ArrowDown')
+    await actKey(document.activeElement!, 'End')
+    assert.equal(activeId(), '9801')
     await actKey(document.activeElement!, 'ArrowUp')
-    assert.equal(activeId(), '2')
+    assert.equal(activeId(), '9802')
     await actKey(document.activeElement!, 'Home')
     assert.ok(document.activeElement?.matches('.sidebar-overview-section-toggle'))
     const heading = document.activeElement!
@@ -877,9 +889,11 @@ test('万条会话默认显示最近八条和当前会话，搜索时恢复全�
     assert.ok(document.activeElement === heading && heading.getAttribute('aria-expanded') === 'true')
     const first = findRowByTitle(container, `会话 ${count}`)
     await actKey(first.querySelector('.nav-open'), 'End')
-    assert.equal(activeId(), '1')
+    assert.equal(activeId(), '9801')
     assert.ok(mountedIds().length < 80)
-    await actKey(input, 'Escape')
+    await requestLocate(1)
+    await flushMicrotasks()
+    assert.equal(activeId(), '1')
     assert.equal(mountedIds().length, 9)
   } finally { height.mockRestore(); rowHeight.mockRestore() }
 })
