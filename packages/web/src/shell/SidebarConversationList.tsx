@@ -540,7 +540,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   }
 
   const showDescendantToggle = overviewDescendantRows(card).direct.length > 0
-  const childCount = card.tree.members.length - 1
+  const childCount = card.tree.descendantCount
   const activeDescCount = card.activeDescendantCount
   const descToggleLabel = activeDescCount > 0
     ? t('shell.sidebar.overviewSubBadgeWithActivity', { active: activeDescCount, total: childCount })

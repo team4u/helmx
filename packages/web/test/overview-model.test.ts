@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
+import { MAX_ANCESTRY_DEPTH } from '../src/conversation/ancestry-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import {
@@ -86,6 +87,17 @@ test('buildOverviewCards：桶序+倒序、信号优先后代、memberIds 与暴
 
   const byId = new Map(buildCards([conv({ id: 1, status: 'working' }), conv({ id: 11, parentConversationId: 1 }), conv({ id: 3, tags: [ARCHIVED_TAG] }), conv({ id: 4 })]).map((c) => [c.root.id, c]))
   assert.deepEqual([byId.get(1)!.tree.members.map(member => member.id), byId.get(4)!.tree.members.map(member => member.id), byId.has(3), byId.get(1)!.automated], [[1, 11], [4], false, false])
+})
+
+test('深层会话的投影组只有一个后代时保留计数和后代入口', () => {
+  const depth = MAX_ANCESTRY_DEPTH + 2
+  const conversations = Array.from({ length: depth }, (_, i) => conv({ id: i + 1, parentConversationId: i || undefined }))
+  const cards = buildCards(conversations, new Map([[depth, { active: true, summary: 'Running' }]]))
+  const card = cards.find(c => c.root.id === 2)!
+  assert.equal(card.bucket, 'running')
+  assert.deepEqual(card.tree.members.map(c => c.id), [depth])
+  assert.equal(card.tree.descendantCount, 1)
+  assert.deepEqual(overviewDescendantRows(card).all.map(row => [row.conv.id, row.backgroundActive]), [[depth, true]])
 })
 
 test('filterOverviewCards / overviewBucketCounts：多维 AND 组合、query 检索与上下文计数', () => {

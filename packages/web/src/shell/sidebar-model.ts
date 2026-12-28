@@ -179,7 +179,7 @@ export function buildConversationHoverPreview(input: {
   const model = input.displayModel?.(conv.model)
   const baseModel = model?.label ? (ref === conv.model ? model.title : `${ref} → ${model.title}`) : ref
   const thinking = conv.thinkingLevel && conv.thinkingLevel !== 'off' ? conv.thinkingLevel : ''
-  const subCount = card.tree.members.length - 1
+  const subCount = card.tree.descendantCount
   return {
     title: conv.title.trim() || t('conv.labelWithId', { id: conv.id }),
     idText: `#${conv.id}`,

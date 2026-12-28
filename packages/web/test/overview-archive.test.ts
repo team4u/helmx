@@ -69,7 +69,7 @@ test('归档按需取页，受限候选窗口继续游标，分组计数和全�
 })
 
 test('归档滚动续页只召回一次，折叠停止预取，失败后可以手动重试', async () => {
-  const conversations = archived(101)
+  const conversations = [conv({ id: 1, profileId: 'coder', tags: [ARCHIVED_TAG] }), ...archived(100).map(c => ({ ...c, id: c.id + 1 }))]
   const store = overviewStore({ conversations, primaryTarget: { kind: 'overview', params: { bucket: 'archived', group: 'profile' } } })
   const requests: Array<string | null> = []
   const observers: Array<() => void> = []
@@ -83,7 +83,7 @@ test('归档滚动续页只召回一次，折叠停止预取，失败后可以�
   try {
     await withFetchJson({ 'GET /api/conversations': (call: RecordedFetchCall) => {
       requests.push(new URLSearchParams(call.search).get('cursor'))
-      if (requests.length === 2) throw new Error('archive unavailable')
+      if (requests.length === 2) return Response.json({ error: { code: 'archive_unavailable', message: '' } }, { status: 503 })
       return archiveListFixture(conversations, call.search)
     } }, () => withOverview(store, async ({ container }) => {
       const group = container.querySelector('[data-group-key="profile:assistant"] .screen-section-toggle')!
@@ -95,7 +95,7 @@ test('归档滚动续页只召回一次，折叠停止预取，失败后可以�
       const nextPage = observers.at(-1)!
       await act(async () => { nextPage(); nextPage() })
       assert.deepEqual(requests, [null, '50'])
-      assert.ok(container.textContent?.includes('archive unavailable'))
+      assert.ok(container.textContent?.includes('archive_unavailable'))
       await act(async () => nextPage())
       assert.deepEqual(requests, [null, '50'])
       await actClick(buttonByText(container, 'Retry'))

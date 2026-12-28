@@ -78,6 +78,7 @@ export interface OverviewCard {
 
 interface OverviewCardTree {
   members: readonly ConversationSummary[]
+  descendantCount: number
   backgroundIds?: ReadonlySet<number>
 }
 
@@ -177,7 +178,6 @@ function sortOverviewDescendants(
   rootId: number,
   backgroundIds?: ReadonlySet<number>,
 ): OverviewDescendant[] {
-  if (members.length === 1 && members[0]!.id === rootId) return []
   const byParent = new Map<number, ConversationSummary[]>()
   for (const m of members) {
     if (m.parentConversationId === undefined) continue
@@ -228,7 +228,7 @@ const noDescendants = { all: EMPTY_DESCENDANTS, direct: EMPTY_DESCENDANTS }
 
 export function overviewDescendantRows(card: OverviewCard) {
   const { tree, root } = card
-  if (card.searchMatch || tree.members.length <= 1) return noDescendants
+  if (card.searchMatch || !tree.descendantCount) return noDescendants
   const cached = descendantRows.get(tree)
   if (cached) return cached
   const all = sortOverviewDescendants(tree.members, root.id, tree.backgroundIds)
@@ -239,13 +239,15 @@ export function overviewDescendantRows(card: OverviewCard) {
   return rows
 }
 
-function overviewCardTree(members: readonly ConversationSummary[], background: ConversationBackgroundIndex): OverviewCardTree {
+function overviewCardTree(rootId: number, members: readonly ConversationSummary[], background: ConversationBackgroundIndex): OverviewCardTree {
   // A cached card only retains background signals for its own execution tree.
   let backgroundIds: Set<number> | undefined
   if (background.size) for (const { id } of members) {
     if (background.get(id)?.active) (backgroundIds ??= new Set()).add(id)
   }
-  return { members, backgroundIds }
+  // A depth-limited group can contain descendants without the ancestor row.
+  const descendantCount = members.length - Number(members.some(member => member.id === rootId))
+  return { members, descendantCount, backgroundIds }
 }
 
 export const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
@@ -287,7 +289,7 @@ export function cardFromTree(agg: AttentionTreeAggregate, background: Conversati
     const { members, hasMachineActive: _, ...summary } = agg
     card = {
       ...summary,
-      tree: overviewCardTree(members, background),
+      tree: overviewCardTree(agg.root.id, members, background),
       ...conversationCardState(agg),
       profileLabel,
       summaryText: composeHonestTreeSummary({ ...summary, t }),
@@ -353,7 +355,7 @@ export function buildArchivedOverviewCards(input: AttentionTreeInput, rootIds?: 
       profileLabel: profileNames.get(root.profileId) ?? root.profileId,
       summaryText: '',
       automated: false,
-      tree: overviewCardTree(members, input.background),
+      tree: overviewCardTree(root.id, members, input.background),
       errorMembers: EMPTY_MEMBERS,
       waitingMembers: EMPTY_MEMBERS,
     })

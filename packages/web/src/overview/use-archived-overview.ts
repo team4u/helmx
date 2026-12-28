@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ARCHIVED_TAG, DEFAULT_CONVERSATION_LIST_LIMIT, isConversationArchived } from '@helmx/protocol/browser'
+import { ARCHIVED_TAG, CoreRpcError, DEFAULT_CONVERSATION_LIST_LIMIT, isConversationArchived } from '@helmx/protocol/browser'
 import { coreRpc } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useHelmxSelector } from '../lib/store-context.js'
@@ -57,7 +57,9 @@ function useArchivePage(ids: number[], restricted: boolean) {
       for (const { id } of conversations) loaded.add(id)
       setPage({ ...page, loaded, cursor: nextCursor, loading: false, offset: nextCursor ? offset : offset + (conversationIds?.length ?? ids.length) })
     }).catch((error: unknown) => {
-      if (!signal.aborted) setPage({ ...page, loading: false, error: errorText(error) })
+      if (signal.aborted) return
+      const message = errorText(error).trim() || (error instanceof CoreRpcError ? error.code || `HTTP ${error.status}` : 'archive_load_failed')
+      setPage({ ...page, loading: false, error: message })
     })
     return () => controller.abort()
   }, [page, ids, restricted])

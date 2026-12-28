@@ -211,10 +211,12 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
   const archiveMoreRef = useRef<HTMLDivElement>(null)
   const { hasMore: archiveHasMore, loading: archiveLoading, error: archiveError, load: loadArchive } = archivePage
-  const expandedArchiveHasMore = isArchivedView && sections.some(section => !section.collapsed && section.items.length < section.rows.length)
+  // The archive cursor advances across all groups. A collapsed group can own
+  // every new row and leave the sentinel in view after arbitrarily many pages.
+  const canAutoLoadArchive = isArchivedView && !sections.some(section => section.collapsed && section.items.length < section.rows.length)
   useEffect(() => {
     const target = archiveMoreRef.current
-    if (!target || !dataReady || !expandedArchiveHasMore || !archiveHasMore || archiveLoading || archiveError || typeof IntersectionObserver !== 'function') return
+    if (!target || !dataReady || !canAutoLoadArchive || !archiveHasMore || archiveLoading || archiveError || typeof IntersectionObserver !== 'function') return
     let observing = true
     const stop = () => {
       observing = false
@@ -227,7 +229,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     }, { root: target.closest('.screen-host-body'), rootMargin: '0px 0px 160px' })
     observer.observe(target)
     return stop
-  }, [dataReady, expandedArchiveHasMore, archiveHasMore, archiveLoading, archiveError, loadArchive])
+  }, [dataReady, canAutoLoadArchive, archiveHasMore, archiveLoading, archiveError, loadArchive])
   const hasGroupConversations = useMemo(() => !!directory && !!fixedGroup && Array.from(directory.byConversation.values()).includes(fixedGroup), [directory, fixedGroup])
   const groupLinks = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly)
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
