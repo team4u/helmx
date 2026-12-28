@@ -41,6 +41,9 @@ test('conversations list (protocol-driven): queryParams mapping and client-side 
     [['--parent', '3'], '/api/conversations?parentConversationId=3', page],
     [['--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parentConversationId=3', page],
     [['--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top', page],
+    [['--pinned'], '/api/conversations?pinned=true', page],
+    [['--pinned=false'], '/api/conversations?pinned=false', page],
+    [['--with-revision'], '/api/conversations?withRevision=true', { ...page, revision: 'test-boot:3' }],
     [['--level', 'all', '--parent', '3', '--limit', '2', '--cursor', 'page2'], '/api/conversations?parentConversationId=3&level=all&limit=2&cursor=page2', page],
   ])
   for (const bad of ['abc', '0', '-1', '2.5']) {

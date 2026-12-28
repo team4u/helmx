@@ -114,6 +114,7 @@ const listPage = s.object({
   conversations: s.array(summary),
   nextCursor: field.optNonEmpty,
   watermark: s.optional(s.object({ bootId: field.nonEmpty, seq: field.safeNonNegInt })),
+  revision: s.optional(field.nonEmpty),
 })
 
 const queuedInput = s.object({

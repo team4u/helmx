@@ -79,7 +79,7 @@ export const CONVERSATION_LIST_OWNERS = ['human', 'helmx', 'all'] as const
 export const DEFAULT_CONVERSATION_LIST_LIMIT = 50
 export const MAX_CONVERSATION_LIST_LIMIT = 500
 
-export interface ConversationListFilter extends Omit<ConversationListQuery, 'conversationIds' | 'cursor' | 'withWatermark'> {}
+export interface ConversationListFilter extends Omit<ConversationListQuery, 'conversationIds' | 'cursor' | 'withWatermark' | 'withRevision'> {}
 
 export interface ConversationModelOverrideCounts {
   sessionOverrideCount: number

@@ -1,9 +1,9 @@
-import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
+import type { DraftScope } from '@helmx/protocol/browser'
 import { useState } from 'react'
-import { isConversationArchived, PluginQueryState, useConversationSummaries, useConversations, usePluginClientHost, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginAction, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, Card, EmptyState, Field, KvGrid, ScreenSection, Select, Stack, ToolDetailText } from '@helmx/ui'
-import type { ScopeDirectory } from '../discussion.ts'
-import { requestStatus, type Directory, type Request } from './topic-model.ts'
+import type { WorkOwnerCandidatePage } from '../work-owner-candidates.ts'
+import { requestStatus, type Request } from './topic-model.ts'
 import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
 import { currentReport, phaseStatus, type WorkView } from './work-model.ts'
 
@@ -13,76 +13,68 @@ type Props = {
 }
 
 type OwnerOption = { id: number; scope: DraftScope | null; value: string; label: string }
+type Candidate = WorkOwnerCandidatePage['items'][number]
 
-export function WorkHandoff(props: Props) {
-  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
-  if (binding.status !== 'ready') return <PluginQueryState query={binding} />
-  return binding.data ? <ScopedPicker {...props} binding={binding.data} /> : <Picker {...props} />
-}
-
-function ScopedPicker({ binding, ...props }: Props & { binding: ScopeDirectory }) {
-  const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
-  if (directory.status !== 'ready' || !directory.data) return <PluginQueryState query={directory} />
-  return <Picker {...props} directory={directory.data} binding={binding} />
-}
-
-function Picker({ task, work, directory, binding, ownerIssue, pending, error, clearError, submit, close }: Props & { directory?: Directory; binding?: ScopeDirectory }) {
+export function WorkHandoff({ task, work, ownerIssue, pending, error, clearError, submit, close }: Props) {
   const t = useText()
   const [selection, select] = useState<OwnerOption | null>()
-  const host = usePluginClientHost()
-  const { pluginId } = usePluginContext()
-  // The picker allows any eligible root, including independent conversations with no directory entry.
-  const conversations = useConversations()
-  const summaries = useConversationSummaries(selection ? [selection.id] : [])
-  const selectedState = selection ? summaries.byId.get(selection.id) : undefined
-  const awaitingSelection = !!selection && !selectedState?.summary && !selectedState?.missing
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState<{ after: NonNullable<WorkOwnerCandidatePage['next']>; previous: Candidate[] }>()
+  const currentOwnerId = task.ownerConversationId
+  const q = search.trim()
+  const query = usePluginQuery<WorkOwnerCandidatePage>('work_owner_candidates', {
+    currentOwnerId, q: q || undefined, after: page?.after,
+  }, { enabled: open, delay: q && !page ? 180 : 0 })
+  const data = query.ready ? query.data : undefined
+  const rows = [...(data?.restarted ? [] : page?.previous ?? []), ...(data?.items ?? [])]
+  const selectionInput = { currentOwnerId, candidateId: selection?.id }
+  const verification = usePluginQuery<WorkOwnerCandidatePage>('work_owner_candidates', selectionInput, { enabled: !!selection, revision: selection?.value })
+  const recheck = usePluginAction<WorkOwnerCandidatePage>()
+  const busy = pending || recheck.pending
   const ownerTitle = useRootSummary(task.ownerConversationId, c => c.title)
   const workerTitle = useRootSummary(task.targetConversationId, c => c.title)
   const describe = (id: number, title?: string) => [`#${id}`, title].filter(Boolean).join(' · ')
-  const ownerOption = (doc?: Directory) => {
-    const groups = new Map(doc?.groups.map(group => [group.id, group]))
-    return (c: ConversationSummary): OwnerOption[] => {
-      if (c.id === task.ownerConversationId || c.parentConversationId !== undefined || c.ownedBy !== 'human' || isConversationArchived(c)) return []
-      const project = doc?.byConversation[c.id]
-      const group = project && groups.get(project)
-      if ((project || c.hasGroupMembership) && (!group || group.archived)) return []
-      const label = [`#${c.id}`, c.title, c.profileId, group ? group.label : t('Independent', '独立会话')].filter(Boolean).join(' · ')
-      const scope = project && binding ? { pluginId: binding.pluginId, id: project } : null
-      return [{ id: c.id, scope, value: JSON.stringify([c.id, scope, label]), label }]
-    }
+  const option = ({ id, title, profileId, scope, projectLabel }: Candidate): OwnerOption => {
+    const label = [`#${id}`, title, profileId, projectLabel ?? t('Independent', '独立会话')].filter(Boolean).join(' · ')
+    return { id, scope, value: JSON.stringify([id, scope?.pluginId, scope?.id, label]), label }
   }
-  const toOption = ownerOption(directory)
-  const selectedSummary = selectedState?.summary
-  const options = conversations.flatMap(c => c.id === selection?.id && selectedSummary ? toOption(selectedSummary) : toOption(c))
-  const candidate = selectedSummary && toOption(selectedSummary)[0]
-  if (candidate && !options.some(o => o.id === candidate.id)) options.push(candidate)
-  // A renamed, moved or archived destination must be selected again, even if its ID survives.
-  const target = candidate?.value === selection?.value ? candidate : undefined
-  if (selection && !target && !awaitingSelection) select(null)
+  const options = rows.map(option)
+  const verified = verification.ready ? verification.data?.items[0] : undefined
+  const target = verified && option(verified).value === selection?.value ? selection : undefined
+  if (selection && verification.ready && !target) select(null)
   const confirm = () => {
-    if (!target || pending) return
-    // An SSE update can precede the click in the same render batch.
-    const key = `${pluginId}/scope-directory`
-    const latest = host.getPluginDocValue(key) as ScopeDirectory | null | undefined
-    const docKey = binding && `${binding.pluginId}/${binding.doc}`
-    const current = docKey ? host.getPluginDocValue(docKey) as Directory | undefined : undefined
-    const state = host.getConversationSummaryState(target.id)
-    if (!state?.summary && !state?.missing) return
-    const conversation = state.summary
-    if (host.getLoadError(`doc:${key}`) || latest === undefined || latest?.pluginId !== binding?.pluginId || latest?.doc !== binding?.doc ||
-      (docKey && (!current || host.getLoadError(`doc:${docKey}`))) || !conversation || ownerOption(current)(conversation)[0]?.value !== selection?.value) {
-      select(null)
-      return
-    }
-    submit(target.id, target.scope)
+    if (!target || busy) return
+    void recheck.run('work_owner_candidates', selectionInput, { onSuccess: result => {
+      const row = result.items[0]
+      if (!row || option(row).value !== target.value) select(null)
+      else submit(target.id, target.scope)
+    } })
   }
   const title = t('New owner', '新负责会话')
+  const next = data?.next
+  const loadingMore = !!page && !data && !query.error
   return <Stack className="w-full" gap="sm">
-    {options.length ? <Field label={title}>
-      <Select searchable className="w-full" aria-label={title} value={target?.value ?? ''} options={options} disabled={pending}
-        placeholder={t('Choose an existing conversation', '选择已有会话')} onChange={e => { clearError(); select(options.find(option => option.value === e.target.value)) }} />
-    </Field> : !awaitingSelection && <EmptyState compact title={t('No other active conversations available', '没有其他可用的会话')} />}
-    {awaitingSelection && <PluginQueryState query={{ error: selectedState?.loadError, retry: summaries.reload }} />}
+    <Field label={title}>
+      <Select className="w-full" aria-label={title} value={selection?.value ?? ''} selectedOption={selection ?? undefined} options={options} disabled={busy}
+        open={open} onOpenChange={next => { setOpen(next); if (!next) { setSearch(''); setPage(undefined) } }}
+        remoteSearch={{
+          value: search,
+          onChange: value => { setSearch(value.slice(0, 256)); setPage(undefined) },
+          empty: data && !data.next ? <EmptyState compact title={q ? t('No matching conversations', '没有匹配的会话')
+            : t('No other active conversations available', '没有其他可用的会话')} />
+            : data ? false : <PluginQueryState query={query} />,
+          footer: options.length > 0 && query.error ? <PluginQueryState query={query} /> : undefined,
+          loadMore: next || (options.length > 0 && loadingMore) ? {
+            label: t('Load more conversations', '加载更多会话'), pending: loadingMore,
+            onLoad: () => { if (next) setPage({ after: next, previous: rows }) },
+          } : undefined,
+        }}
+        placeholder={t('Choose an existing conversation', '选择已有会话')} onChange={e => {
+          clearError(); recheck.clearError(); select(options.find(option => option.value === e.target.value))
+        }} />
+    </Field>
+    {selection && !verification.ready && <PluginQueryState query={verification} />}
     {selection === null && <Callout tone="warn">{t('Destination changed. Choose a new owner again.', '目标会话已变化，请重新选择负责人。')}</Callout>}
     {target && <Card variant="subtle" title={t('Handoff summary', '交接摘要')}>
       <KvGrid items={[
@@ -97,10 +89,10 @@ function Picker({ task, work, directory, binding, ownerIssue, pending, error, cl
         <Stack gap="sm"><HandoffContext task={task} work={work} /></Stack>
       </ScreenSection>
     </Card>}
-    {error && <Callout tone="err">{error}</Callout>}
+    {(recheck.error || error) && <Callout tone="err">{recheck.error || error}</Callout>}
     <Stack direction="horizontal" justify="end" wrap gap="sm">
-      <Button size="sm" variant="ghost" disabled={pending} onClick={close}>{t('Cancel', '取消')}</Button>
-      <Button size="sm" variant="primary" disabled={!target} pending={pending} onClick={confirm}>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{t('Cancel', '取消')}</Button>
+      <Button size="sm" variant="primary" disabled={!target} pending={busy} onClick={confirm}>
         {t('Confirm handoff', '确认交接')}
       </Button>
     </Stack>

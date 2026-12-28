@@ -186,6 +186,54 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
   })
 })
 
+test('Remote Select keeps search available without local matches and preserves the selected label across pages', async () => {
+  const searches: string[] = []
+  const selected = { value: 'selected', label: 'Previous selection' }
+  const renderSelect = (value: string, options: SelectOption<string>[]) => e(Select, {
+    value: selected.value, selectedOption: selected, open: true, inline: true, options, onChange: noop,
+    remoteSearch: { value, onChange: (term: string) => searches.push(term), empty: e('div', { role: 'status' }, 'Loading'), footer: e('button', null, 'Load more') },
+  })
+  await withMountedRoot(renderSelect('', []), async ({ host, rerender }) => {
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    assert.equal(host.querySelector('button[role="combobox"]')?.textContent, selected.label)
+    assert.equal(host.querySelector('[role="status"]')?.textContent, 'Loading')
+    await actType(input, 'project')
+    assert.deepEqual(searches, ['project'])
+    await rerender(renderSelect('project', [{ value: '1', label: 'Server result' }]))
+    assert.equal(host.querySelector('[role="option"]')?.textContent, 'Server result')
+    assert.ok(host.querySelector('[role="listbox"] + button'))
+    await actKey(input, 'Escape')
+    assert.deepEqual(searches, ['project', ''])
+  })
+})
+
+test('Remote Select returns keyboard focus to search when load more disappears on the final page', async () => {
+  const first = { value: 'first', label: 'First owner' }
+  const last = { value: 'last', label: 'Last owner' }
+  const changed: string[] = []
+  let requests = 0
+  const select = (options: SelectOption<string>[], loadMore: boolean) => e(Select, {
+    value: '', open: true, inline: true, options, onChange: (event: SelectChangeEvent<string>) => changed.push(event.target.value),
+    remoteSearch: { value: '', onChange: noop, loadMore: loadMore ? { label: 'Load more', onLoad: () => { requests++ } } : undefined },
+  })
+  await withMountedRoot(select([first], true), async ({ host, rerender }) => {
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    const load = [...host.querySelectorAll('button')].find(button => button.textContent === 'Load more')!
+    await actRender(() => load.focus())
+    assert.ok(document.activeElement === load)
+    assert.equal((await actKey(load, 'Enter')).defaultPrevented, false)
+    await actClick(load)
+    assert.equal(requests, 1)
+    await rerender(select([first, last], false))
+    assert.ok(!load.isConnected)
+    assert.ok(document.activeElement === input)
+    await actKey(input, 'ArrowDown')
+    assert.equal(document.getElementById(input.getAttribute('aria-activedescendant')!)?.textContent, last.label)
+    await actKey(input, 'Enter')
+    assert.deepEqual(changed, [last.value])
+  })
+})
+
 test('Searchable Select requires a new highlight when options shrink past the active index', async () => {
   const options = [...FIVE_OPTIONS, { value: 'f', label: 'Foxtrot' }]
   const changed: string[] = []

@@ -85,6 +85,18 @@ async function assertSearchResolvesEntry(
 }
 
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('filters pinned and unpinned conversation list pages on HTTP', async (t) => {
+    const k = await useCoreRuntime(t)
+    const tag = 'pin-filter'
+    const pinned = await k.conversations.createConversation({ tags: [tag] })
+    const unpinned = await k.conversations.createConversation({ tags: [tag] })
+    await k.conversations.updateConversation(pinned.id, { pinned: true })
+    for (const [filter, id] of [[true, pinned.id], [false, unpinned.id]] as const) {
+      const page = await expectApi(k, 'GET', `/api/conversations?tag=${tag}&pinned=${filter}`) as ConversationListPage
+      assert.deepEqual(page.conversations.map(c => c.id), [id])
+    }
+  })
+
   it('returns the hub event watermark for opt-in ID reads on HTTP and the shared action', async (t) => {
     const k = await useCoreRuntime(t)
     const conv = await k.conversations.createConversation({ title: 'Before' })
