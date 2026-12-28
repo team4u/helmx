@@ -220,6 +220,51 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(ids(await query({ ...filters, groupKey, after: emptied.page.nextCursor })), [unrelated.id])
   })
 
+  it('reads a bounded recent quiet root page within a public directory before projecting summaries', async (t) => {
+    const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-quiet-recent-' })
+    const olderCreation = await k.conversations.createConversation({ title: 'Updated most recently' })
+    const tiedCreation = await k.conversations.createConversation({ title: 'Newer creation' })
+    const resolved = await k.conversations.createConversation({ title: 'Resolved' })
+    const following = await k.conversations.createConversation({ title: 'Following' })
+    const pinned = await k.conversations.createConversation({ title: 'Pinned' })
+    await k.conversations.updateConversation(pinned.id, { pinned: true })
+    const archived = await k.conversations.createConversation({ title: 'Archived', tags: [ARCHIVED_TAG] })
+    const automated = await k.conversations.createConversation({ title: 'Automated', ownedBy: 'helmx' })
+    const child = await k.conversations.createConversation({ parentConversationId: olderCreation.id })
+    const independent = await k.conversations.createConversation({ title: 'Outside' })
+    const roots = [olderCreation, tiedCreation, resolved, following, pinned, archived, automated, child]
+    const baseTime = Date.now()
+    for (const [index, conv] of [...roots, independent].entries()) {
+      const meta = k['store'].getConv(conv.id)!
+      k['store'].upsertConv({ ...meta, createdAt: baseTime + [1, 3, 2, 4, 5, 6, 7, 8, 9][index]!,
+        updatedAt: baseTime + [200, 100, 100, 300, 300, 300, 300, 50, 400][index]! })
+    }
+    const pluginId = 'ext:quiet-recent'
+    const clientRoot = join(k.dataDir, 'quiet-recent-client')
+    mkdirSync(clientRoot)
+    writeFileSync(join(clientRoot, 'index.tsx'), 'export function Tracking() { return null }\n')
+    await k.plugins.register(makeTestPlugin(pluginId, ctx => {
+      ctx.doc('directory', { revision: 1, groups: [{ id: 'project', label: 'Project' }],
+        byConversation: Object.fromEntries(roots.map(root => [root.id, 'project'])) }, { public: true })
+      ctx.doc('tracking', { byConversation: { [following.id]: 'open', [resolved.id]: 'resolved' } }, { public: true })
+      ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${pluginId}/directory`,
+        conversationGroups: { doc: 'directory', groupParam: 'group', label: 'Group' } })
+      ctx.ui.slot({ id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking', client: { module: 'index.tsx', export: 'Tracking' } })
+    }, { clientRoot }))
+    const read = vi.spyOn(k.conversations, 'getConversation')
+    t.onTestFinished(() => { read.mockRestore() })
+    const request = { recentQuiet: true, scope: `groups:${pluginId}/directory/project`, limit: 2 } as const
+    const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
+    const first = await query(request)
+    assert.deepEqual(first.page?.rows.map(row => row.root.id), [olderCreation.id, tiedCreation.id])
+    assert.deepEqual(read.mock.calls, [[olderCreation.id], [tiedCreation.id]])
+    assert.equal(first.page?.nextCursor, undefined)
+    assert.deepEqual(await postOk(k, 'conversations', 'query', request), first)
+    assert.deepEqual((await query({ ...request, limit: 8 })).page?.rows.map(row => row.root.id), [olderCreation.id, tiedCreation.id, resolved.id])
+    assert.equal((await query({ ...request, scope: 'independent' })).page?.rows[0]?.root.id, independent.id)
+    await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'following' })
+  })
+
   it('reuses archive group indexes across pages and refreshes only when relevant data changes', async (t) => {
     const k = await useCoreRuntime(t)
     const first = await k.conversations.createConversation({ title: 'alpha scope', tags: [ARCHIVED_TAG, 'retain'] })

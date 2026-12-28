@@ -7,7 +7,7 @@ import { coreRpc } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useAuthConnection, useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { getOverviewSearchDebounceMs } from '../overview/overview-timing.js'
-import type { SidebarSearchResult, SidebarSearchRow } from './sidebar-search-model.js'
+import { SIDEBAR_RECENT_LIMIT, type SidebarSearchResult, type SidebarSearchRow } from './sidebar-search-model.js'
 
 const ROWS_CHANGED = 'conversation_query_rows_changed'
 const rowsChanged = () => new CoreRpcError(ROWS_CHANGED, 'The conversation results changed while loading', 409)
@@ -19,6 +19,16 @@ type SearchPage = { catalog: SearchCatalog; result: SidebarSearchResult; remaini
 async function readRootMatches(input: ConversationTreeQuery, bootId: string | null, previous: SearchPage | undefined,
   signal: AbortSignal, store: ReturnType<typeof useHelmxExternalStore>): Promise<SearchPage> {
   const first = previous ? undefined : await coreRpc.call('conversations.query', input, { signal })
+  if (input.recentQuiet && first) {
+    const { page } = first
+    const rows = page?.rows ?? []
+    const ids = new Set(rows.map(row => row.root.id))
+    if ((bootId !== null && first.bootId !== bootId) || rows.length > SIDEBAR_RECENT_LIMIT || ids.size !== rows.length ||
+        (page && (page.groupKey !== 'bucket:quiet' || page.startIndex !== 0 || page.nextCursor || page.previousCursor)) ||
+        rows.some(row => row.childMatch || row.rowId !== row.root.id || row.root.parentConversationId !== undefined ||
+          row.bucket !== 'quiet' || row.root.pinned || row.tracking === 'open' || store?.isConversationQueryRowObsolete(row.root.id, first))) throw rowsChanged()
+    return { catalog: first, result: { seq: first.seq, rows: rows.map(row => ({ row, seq: first.seq })), total: rows.length }, remaining: [] }
+  }
   const catalog = previous?.catalog ?? first!
   const minSeq = previous?.result.seq ?? first!.seq
   if ((bootId !== null && catalog.bootId !== bootId) || catalog.groups.reduce((sum, group) => sum + group.count, 0) !== catalog.counts.all) throw rowsChanged()
@@ -56,19 +66,27 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
   blocked: boolean
   includeRoot?: (root: ConversationSummary) => boolean
   profiles: readonly Profile[]
+  recentRevision: string
+  trackingDocs: Readonly<Record<string, unknown>>
 }) {
   const { q, scope, profileId, locale, blocked, includeRoot, profiles } = input
   const store = useHelmxExternalStore()
   const { authenticated, kernelBootId, sseConnected } = useAuthConnection()
   const evidence = useHelmxSelector(() => store?.getConversationQueryEvidenceVersion())
   const [attempt, setAttempt] = useState(0)
-  const query = useMemo(() => authenticated && !blocked && (q || profileId) ? {
-    q, scope, profileId, locale, rootsOnly: true, includeDirectoryMatches: false,
-    bucket: 'all', source: 'human', includeOptions: false, limit: CONVERSATION_TREE_MAX_LIMIT,
-  } satisfies ConversationTreeQuery : undefined, [authenticated, blocked, q, scope, profileId, locale])
+  const query = useMemo((): ConversationTreeQuery | undefined => {
+    if (!authenticated || blocked) return
+    if (q || profileId) return {
+      q, scope, profileId, locale, rootsOnly: true, includeDirectoryMatches: false,
+      bucket: 'all', source: 'human', includeOptions: false, limit: CONVERSATION_TREE_MAX_LIMIT,
+    }
+    if (scope) return { scope, locale, rootsOnly: true, recentQuiet: true, limit: SIDEBAR_RECENT_LIMIT }
+  }, [authenticated, blocked, q, scope, profileId, locale])
+  const recentRevision = query?.recentQuiet ? input.recentRevision : undefined
+  const trackingDocs = query?.recentQuiet ? input.trackingDocs : undefined
   // Snapshot and deletion evidence invalidates the view. An ID missing from SSE can still be a valid hit.
-  const request = useMemo(() => query && { query, kernelBootId, sseConnected, evidence, includeRoot, profiles, attempt },
-    [query, kernelBootId, sseConnected, evidence, includeRoot, profiles, attempt])
+  const request = useMemo(() => query && { query, kernelBootId, sseConnected, evidence, includeRoot, profiles, recentRevision, trackingDocs, attempt },
+    [query, kernelBootId, sseConnected, evidence, includeRoot, profiles, recentRevision, trackingDocs, attempt])
   type Continuation = { request: NonNullable<typeof request>; page: SearchPage }
   const [state, setState] = useState<{ request: typeof request; continuation?: Continuation; page?: SearchPage; error?: string }>()
   const [nextRead, setNextRead] = useState<Continuation>()
@@ -110,6 +128,7 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
   }
   return {
     result: current?.page?.result, error: loading ? undefined : current?.error, loading, hasMore, loadMore,
+    recent: query?.recentQuiet === true,
     retry: () => { if (hasMore) loadMore(); else setAttempt(n => n + 1) },
   }
 }

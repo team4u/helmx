@@ -519,7 +519,10 @@ export function assembleRuntimeServices(
     },
   })
 
-  const queryTrees = async (input: ConversationTreeQuery) => {
+  const queryTrees = async (request: ConversationTreeQuery) => {
+    const input: ConversationTreeQuery = request.recentQuiet
+      ? { ...request, rootsOnly: true, includeDirectoryMatches: false, includeOptions: false, limit: request.limit ?? 8 }
+      : request
     const prepared = prepareConversationTreeQuery(input, events.bootId, Date.now())
     const cache = prepared.bucket === 'archived' ? archiveQueries : activeQueries
     const plugins = pluginHost()
@@ -540,7 +543,33 @@ export function assembleRuntimeServices(
         }
         return visited.get(id)
       }
-      return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
+      const evidence = { bootId: events.bootId, seq: events.seq, read, redact }
+      if (!input.recentQuiet) return readConversationTreeQuery(input, prepared, index, evidence)
+
+      // The regular tree index already applies the public directory and tracking rules.
+      // Select the recent page from metadata order before projecting any summaries.
+      type Candidate = NonNullable<ReturnType<typeof index.sections.get>>['candidates'][number]
+      const candidates = new Map<number, Candidate>()
+      for (const key of ['bucket:quiet', 'bucket:resolved']) {
+        for (const candidate of index.sections.get(key)?.candidates ?? []) {
+          candidates.set(candidate.rootId, candidate)
+        }
+      }
+      const recent: { candidate: Candidate; updatedAt: number; createdAt: number }[] = []
+      const limit = input.limit!
+      for (const { id, updatedAt, createdAt, pinned } of store.scanConvs('updatedAt')) {
+        if (!candidates.size || recent.length === limit && updatedAt < recent.at(-1)!.updatedAt) break
+        const candidate = candidates.get(id)
+        if (!candidate) continue
+        candidates.delete(id)
+        if (pinned) continue
+        recent.push({ candidate, updatedAt, createdAt })
+        recent.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.candidate.rootId - a.candidate.rootId)
+        if (recent.length > limit) recent.pop()
+      }
+      const group = { key: 'bucket:quiet', kind: 'bucket' as const, count: recent.length }
+      const sections = new Map(recent.length ? [[group.key, { group, candidates: recent.map(({ candidate }) => candidate) }]] : [])
+      return readConversationTreeQuery({ ...input, groupKey: group.key }, prepared, { ...index, sections }, evidence)
     }
     const cached = cache.get(prepared.digest, revision())
     if (cached) return project(cached)

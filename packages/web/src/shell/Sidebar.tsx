@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   Badge,
   Dialog,
@@ -34,7 +35,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
-  useConversations,
+  useHelmxSelector,
   useGroupedUi,
   useHelmxExternalStore,
   useLocationTargets,
@@ -425,7 +426,6 @@ export function Sidebar({
   const sidebarCollapsed = useSidebarCollapsed()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
-  const conversations = useConversations()
   const { profiles } = useProfilesSlice()
   const { openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -435,8 +435,8 @@ export function Sidebar({
     [externalStore, groupedUi.screens, openTarget],
   )
   const sidebarStore = useMemo<SidebarStoreView>(
-    () => ({ primaryTarget, rightTarget, rightOpen, focusedPanel, conversations, profiles, plugins, groupedUi, locale, openTarget, pushNotice, uiPreferences }),
-    [primaryTarget, rightTarget, rightOpen, focusedPanel, conversations, profiles, plugins, groupedUi, locale, openTarget, pushNotice, uiPreferences],
+    () => ({ primaryTarget, rightTarget, rightOpen, focusedPanel, profiles, plugins, groupedUi, locale, openTarget, pushNotice, uiPreferences }),
+    [primaryTarget, rightTarget, rightOpen, focusedPanel, profiles, plugins, groupedUi, locale, openTarget, pushNotice, uiPreferences],
   )
   const { entries: canonicalScreenEntries, pinned: railQuickEntries, unpinned } = useSidebarViews()
   const viewItems = useDirectoryViews()
@@ -527,7 +527,8 @@ export function Sidebar({
 
   const isModalDrawerOpen = drawerMode && drawerOpen
 
-  const clientSidebarItems = groupedUi.sidebarItems.filter((item) => item.spec.client !== undefined && resolveTargetString(item.spec.target ?? '', conversations) === null)
+  const clientSidebarItems = useHelmxSelector(useShallow(({ live, groupedUi }) => groupedUi.sidebarItems.filter(item =>
+    item.spec.client !== undefined && resolveTargetString(item.spec.target ?? '', live.conversations) === null)))
   const hasSidebarViews = canonicalScreenEntries.length > 0 || clientSidebarItems.length > 0
   const compactRail = drawerMode && mobileBottomNavVisible
   const showRail = !compactRail || hasSidebarViews

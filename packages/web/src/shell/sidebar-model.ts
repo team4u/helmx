@@ -79,7 +79,7 @@ export interface SidebarTargetPresence {
 
 export type SidebarStoreView = Pick<
   HelmxStoreValue,
-  'primaryTarget' | 'rightTarget' | 'rightOpen' | 'focusedPanel' | 'conversations' | 'profiles' | 'plugins' | 'groupedUi' | 'locale' | 'openTarget' | 'pushNotice'
+  'primaryTarget' | 'rightTarget' | 'rightOpen' | 'focusedPanel' | 'profiles' | 'plugins' | 'groupedUi' | 'locale' | 'openTarget' | 'pushNotice'
 > & { uiPreferences?: UiPreferences }
 
 export interface ConversationHoverPreviewData {

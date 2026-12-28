@@ -28,6 +28,7 @@ export const conversationTreeQuerySchema = s.object({
   metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
   metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
   rootsOnly: s.optional(s.boolean({ description: 'Match only roots and keep their tree activity on each row.' })),
+  recentQuiet: s.optional(s.literal(true, { description: 'Return a single updatedAt-ordered page of unpinned quiet human roots in scope, including resolved roots and excluding open follows.' })),
   includeDirectoryMatches: s.optional(s.boolean({ description: 'Match text against linked directory labels, nodes and paths. Defaults to true.' })),
   rowsRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Require the rows and sort keys to match a previous response.' })),
   groupKey: s.optional(groupKey),
@@ -36,6 +37,13 @@ export const conversationTreeQuerySchema = s.object({
   anchorRowId: s.optional(POS),
   limit: s.optional(s.integer({ minimum: 1, maximum: CONVERSATION_TREE_MAX_LIMIT })),
 }, { not: { anyOf: [
+  { required: ['recentQuiet'], anyOf: [
+    { required: ['q'] }, { required: ['bucket'] }, { required: ['source'] }, { required: ['groupBy'] },
+    { required: ['groupsOnly'] }, { required: ['groupKey'] }, { required: ['rowsRevision'] },
+    { required: ['before'] }, { required: ['after'] }, { required: ['anchorRowId'] },
+    { required: ['rootsOnly'], properties: { rootsOnly: { const: false } } },
+    { required: ['includeOptions'], properties: { includeOptions: { const: true } } },
+  ] },
   { required: ['metadataOffset'], not: { required: ['metadataRevision', 'groupsOnly'], properties: { groupsOnly: { const: true } } } },
   { required: ['metadataRevision'], not: { required: ['metadataOffset'] } },
   { required: ['before', 'after'] },
