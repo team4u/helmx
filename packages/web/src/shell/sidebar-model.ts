@@ -179,7 +179,7 @@ export function buildConversationHoverPreview(input: {
   const model = input.displayModel?.(conv.model)
   const baseModel = model?.label ? (ref === conv.model ? model.title : `${ref} → ${model.title}`) : ref
   const thinking = conv.thinkingLevel && conv.thinkingLevel !== 'off' ? conv.thinkingLevel : ''
-  const subCount = card.descendants.length
+  const subCount = card.tree.members.length - 1
   return {
     title: conv.title.trim() || t('conv.labelWithId', { id: conv.id }),
     idText: `#${conv.id}`,
@@ -221,7 +221,7 @@ export function resolveLocateConversationTarget(input: {
     if (rootConv.ownedBy === 'helmx') return { kind: 'automated', conversationId: candidateId }
   }
 
-  const owningCard = input.allCards.find((c) => c.root.id === candidateId || c.memberIds.includes(candidateId))
+  const owningCard = input.allCards.find(c => c.root.id === candidateId || c.tree.members.some(member => member.id === candidateId))
   if (!owningCard) return { kind: 'none' }
   const renderedGroup = input.groups.find((g) => g.cards.some((c) => c.root.id === owningCard.root.id))
   const groupKey = renderedGroup?.key ?? null

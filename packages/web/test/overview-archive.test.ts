@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act } from 'react'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { actClick, buttonByText } from './helpers/dom-harness.js'
@@ -66,6 +66,45 @@ test('归档按需取页，受限候选窗口继续游标，分组计数和全�
     await actClick(buttonByText(container, 'Restore (101)')!)
     assert.deepEqual(restored.sort((a, b) => a - b), roots.map(c => c.id))
   }))
+})
+
+test('归档滚动续页只召回一次，折叠停止预取，失败后可以手动重试', async () => {
+  const conversations = archived(101)
+  const store = overviewStore({ conversations, primaryTarget: { kind: 'overview', params: { bucket: 'archived', group: 'profile' } } })
+  const requests: Array<string | null> = []
+  const observers: Array<() => void> = []
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(scrollIntoView: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      observers.push(() => scrollIntoView([{ isIntersecting: true }]))
+    }
+    observe() {}
+    disconnect() {}
+  })
+  try {
+    await withFetchJson({ 'GET /api/conversations': (call: RecordedFetchCall) => {
+      requests.push(new URLSearchParams(call.search).get('cursor'))
+      if (requests.length === 2) throw new Error('archive unavailable')
+      return archiveListFixture(conversations, call.search)
+    } }, () => withOverview(store, async ({ container }) => {
+      const group = container.querySelector('[data-group-key="profile:assistant"] .screen-section-toggle')!
+      const beforeCollapse = observers.at(-1)!
+      await actClick(group)
+      await act(async () => beforeCollapse())
+      assert.deepEqual(requests, [null])
+      await actClick(group)
+      const nextPage = observers.at(-1)!
+      await act(async () => { nextPage(); nextPage() })
+      assert.deepEqual(requests, [null, '50'])
+      assert.ok(container.textContent?.includes('archive unavailable'))
+      await act(async () => nextPage())
+      assert.deepEqual(requests, [null, '50'])
+      await actClick(buttonByText(container, 'Retry'))
+      assert.deepEqual(requests, [null, '50', '50'])
+      await act(async () => observers.at(-1)!())
+      assert.deepEqual(requests, [null, '50', '50', '100'])
+      assert.doesNotMatch(container.textContent ?? '', /Load more archived/)
+    }))
+  } finally { vi.unstubAllGlobals() }
 })
 
 test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载的整组，折叠后排除该组', async () => {

@@ -45,6 +45,7 @@ import {
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
   conversationProfileOptions,
+  overviewDescendantRows,
   overviewRowId,
   projectViewedOverviewCards,
   resolveSidebarOverviewDescendants,
@@ -538,11 +539,12 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('status.idle'))
   }
 
-  const showDescendantToggle = card.directDescendants.length > 0
+  const showDescendantToggle = overviewDescendantRows(card).direct.length > 0
+  const childCount = card.tree.members.length - 1
   const activeDescCount = card.activeDescendantCount
   const descToggleLabel = activeDescCount > 0
-    ? t('shell.sidebar.overviewSubBadgeWithActivity', { active: activeDescCount, total: card.descendants.length })
-    : t('shell.sidebar.overviewSubBadge', { count: card.descendants.length })
+    ? t('shell.sidebar.overviewSubBadgeWithActivity', { active: activeDescCount, total: childCount })
+    : t('shell.sidebar.overviewSubBadge', { count: childCount })
   const subtreeSignals = [card.hasError ? t('shell.overview.hasError') : '', card.hasWaiting ? t('shell.overview.waitingForYou') : ''].filter(Boolean)
   const showUpdatedTime = !showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && card.root.updatedAt > 0
   const runningTimer = card.bucket === 'running' && runningSince !== undefined
@@ -562,7 +564,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
           >
             <HelmxIcon name="git-branch" size={10} />
-            <span>{String(card.descendants.length)}</span>
+            <span>{String(childCount)}</span>
           </button>
         </Tooltip>
       )}
@@ -825,10 +827,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
         if (!card.childMatch) renderedRoots.push(card.root)
         workingIds.push(card.targetConversationId)
         entries.push({ key: id, group, card })
-        if (!card.directDescendants.length) continue
+        const branches = overviewDescendantRows(card)
+        if (!branches.direct.length) continue
         const { visible } = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(id), activeConversationIds })
         // Normally only direct branches are listed. A deep link also needs a focusable destination.
-        for (const d of card.descendants) if (!d.direct && activeConversationIds.has(d.conv.id)) visible.push(d)
+        for (const d of branches.all) if (!d.direct && activeConversationIds.has(d.conv.id)) visible.push(d)
         visibleByRoot.set(id, visible)
         for (const descendant of visible) entries.push({ key: descendant.conv.id, group, card, descendant })
       }
@@ -933,7 +936,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingLocate}"]`)
     if (!row) {
       // Clearing a search restores the saved collapsed sections before locating the row.
-      const owner = cardGroups.find(g => g.cards.some(card => query ? overviewRowId(card) === pendingLocate : card.memberIds.includes(pendingLocate)))
+      const owner = cardGroups.find(g => g.cards.some(card => query ? overviewRowId(card) === pendingLocate : card.tree.members.some(member => member.id === pendingLocate)))
       if (owner && activeCollapsedKeys.has(owner.key)) { toggleGroupCollapsed(owner.key); return }
     } else {
       if (listWindow.apiRef.current) listWindow.apiRef.current.scrollToIndex(entries.findIndex(entry => entry.key === pendingLocate))
@@ -946,7 +949,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const currentProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group?.id && primary.draftScope?.pluginId === scope?.directory.pluginId
-    ? primary.profileId : primaryId && allCards.some(c => c.memberIds.includes(primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
+    ? primary.profileId : primaryId && allCards.some(c => c.tree.members.some(member => member.id === primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
   const topicProfile = profileId || scope?.group?.profileId || currentProfile
   const lastPrimary = useRef(primaryId)
   useEffect(() => {
@@ -961,7 +964,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   useEffect(() => {
     if (!locateRequest || handledLocate.current === locateRequest) return
     const { conversationId, onHandled } = locateRequest
-    if (activeScope && baseCards.some(card => card.memberIds.includes(conversationId)) && !allCards.some(card => card.memberIds.includes(conversationId))) {
+    if (activeScope && baseCards.some(card => card.tree.members.some(member => member.id === conversationId)) && !allCards.some(card => card.tree.members.some(member => member.id === conversationId))) {
       setSelectedScope('')
       return
     }
@@ -1018,7 +1021,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const rootPresence = getConversationPresence(store, card.root.id)
     const visibleDescendants = visibleByRoot.get(card.root.id) ?? EMPTY_DESCENDANTS
     const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
-    const branchActive = !query && !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
+    const branchActive = !query && !rootPresence.active && !rootPresence.splitSecondary && card.tree.members.some(member => member.id !== card.root.id && activeConversationIds.has(member.id))
     return (
       <SidebarWorkingSetTreeItem
         key={card.root.id}
@@ -1037,7 +1040,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         project={rowProject(card.root.id)}
         profileAmbiguous={profileAmbiguous}
         renamingId={renamingId}
-        renamePending={renamePendingId !== null && (renamePendingId === card.root.id || card.descendants.some((d) => d.conv.id === renamePendingId))}
+        renamePending={renamePendingId !== null && (card.tree.members.some(member => member.id === renamePendingId))}
         locatedConversationId={locatedConversationId}
       />
     )

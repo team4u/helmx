@@ -12,6 +12,7 @@ import {
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
   buildOverviewCards,
+  overviewDescendantRows,
   overviewSearch,
   conversationItemTitle,
   conversationRemoteNodeId,
@@ -30,7 +31,7 @@ const conv = (partial: Partial<ConversationSummary> & { id: number }): Conversat
 })
 const buildCard = (conversations: ConversationSummary[], rootId: number): OverviewCard =>
   buildOverviewCards({ conversations, background: new Map(), profiles: [], plugins: [], t: enT }).find((c) => c.root.id === rootId)!
-const descOf = (card: OverviewCard, id: number): OverviewDescendant => card.descendants.find((d) => d.conv.id === id)!
+const descOf = (card: OverviewCard, id: number): OverviewDescendant => overviewDescendantRows(card).all.find(d => d.conv.id === id)!
 
 test('title fallback, remote node tag & batch ARIA labels', () => {
   assert.deepEqual([conversationItemTitle({ id: 7, title: '' }, enT), conversationItemTitle({ id: 7, title: '' }, zhT), conversationItemTitle({ id: 7, title: '重构计划' }, enT)], ['Conversation #7', '会话 #7', '重构计划'])

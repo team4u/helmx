@@ -209,6 +209,25 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
+  const archiveMoreRef = useRef<HTMLDivElement>(null)
+  const { hasMore: archiveHasMore, loading: archiveLoading, error: archiveError, load: loadArchive } = archivePage
+  const expandedArchiveHasMore = isArchivedView && sections.some(section => !section.collapsed && section.items.length < section.rows.length)
+  useEffect(() => {
+    const target = archiveMoreRef.current
+    if (!target || !dataReady || !expandedArchiveHasMore || !archiveHasMore || archiveLoading || archiveError || typeof IntersectionObserver !== 'function') return
+    let observing = true
+    const stop = () => {
+      observing = false
+      observer.disconnect()
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (!observing || !entries.some(entry => entry.isIntersecting)) return
+      stop()
+      loadArchive()
+    }, { root: target.closest('.screen-host-body'), rootMargin: '0px 0px 160px' })
+    observer.observe(target)
+    return stop
+  }, [dataReady, expandedArchiveHasMore, archiveHasMore, archiveLoading, archiveError, loadArchive])
   const hasGroupConversations = useMemo(() => !!directory && !!fixedGroup && Array.from(directory.byConversation.values()).includes(fixedGroup), [directory, fixedGroup])
   const groupLinks = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly)
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
@@ -506,7 +525,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
             searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv }} />
       )}
       {isArchivedView && archivePage.hasMore && dataReady && (
-        <div className="overview-empty">
+        <div ref={archiveMoreRef} className="overview-empty">
           {archivePage.error && <span role="alert">{archivePage.error}</span>}
           <Button size="sm" pending={archivePage.loading} onClick={archivePage.load}>
             {archivePage.error ? t('common.retry') : t('shell.overview.loadMoreArchived', { count: visibleCards.length, total: bucketCounts.archived })}

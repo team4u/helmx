@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ARCHIVED_TAG, DEFAULT_CONVERSATION_LIST_LIMIT, isConversationArchived } from '@helmx/protocol/browser'
 import { coreRpc } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -61,10 +61,10 @@ function useArchivePage(ids: number[], restricted: boolean) {
     })
     return () => controller.abort()
   }, [page, ids, restricted])
-  return {
-    loaded: page.loaded, loading: page.loading, error: page.error, hasMore: page.offset < ids.length,
-    load: () => setPage(prev => ({ ...prev, error: undefined, loading: true })),
-  }
+  const load = useCallback(() => {
+    setPage(prev => prev.loading || prev.offset >= prev.ids.length ? prev : { ...prev, error: undefined, loading: true })
+  }, [])
+  return { loaded: page.loaded, loading: page.loading, error: page.error, hasMore: page.offset < ids.length, load }
 }
 
 export function useArchivedOverview({ conversations, background, profiles, plugins, filters, enabled, includeRoot }: ArchiveInput) {

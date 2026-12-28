@@ -26,7 +26,7 @@ import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchToggleLabel,
   buildConversationDescendantModel, buildConversationTreeItemModel, clearErrorBatchNotice, isOverviewLongRunning, isOverviewLongWaiting, isRunningOverviewDescendant, markConversationsRead,
-  markReadBatchNotice, overviewRowId,
+  markReadBatchNotice, overviewDescendantRows, overviewRowId,
   resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget, unreadResultTarget, unreadResultTargets,
   type ConversationListSection, type ConversationOpenRequest, type OverviewCard, type OverviewDescendant,
@@ -315,9 +315,10 @@ const OverviewCardView = memo(function OverviewCardView({
     ctx.onOpenTarget({ conversationId: card.targetConversationId }, origin)
   }
   const buttonLabel = batchMode ? batchToggleLabel(titleText, t) : `${ctx.embedded?.previewLabel ?? t('shell.overview.previewConversation')} · ${titleText}`
-  const runningDescendants = running && ctx.embedded ? card.descendants : undefined
+  const branches = ctx.embedded ? overviewDescendantRows(card) : undefined
+  const runningDescendants = running ? branches?.all : undefined
   const activeCount = runningDescendants?.filter(isRunningOverviewDescendant).length ?? 0
-  const descendants = ctx.embedded ? card.directDescendants : []
+  const descendants = branches?.direct ?? []
   const collapseByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
   const shownDescendants = running ? [] : expanded ? descendants : collapseByDefault ? [] : descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT)
   const hiddenCount = Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT)
@@ -389,7 +390,7 @@ const OverviewCardView = memo(function OverviewCardView({
       </> : undefined}
       context={<>
         {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id}
-          slotProps={{ rootConversation: card.root, memberIds: card.memberIds, trackingGroup }} className="overview-card-meta-slot" />}
+          slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id), trackingGroup }} className="overview-card-meta-slot" />}
         {collapseByDefault && descToggle}
       </>}
       {...contextMenu.triggerProps}
@@ -492,8 +493,8 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     const id = overviewRowId(card)
     // Search renders matching descendants separately. Keep their requests off the parent card.
     const asks = !pendingAsksByConv?.size ? EMPTY_PENDING_ASKS
-      : (page?.searching ? [id] : card.memberIds).flatMap(member => pendingAsksByConv.get(member) ?? [])
-        .filter(ask => ask.status === 'pending')
+      : (page?.searching ? pendingAsksByConv.get(id) ?? []
+        : card.tree.members.flatMap(member => pendingAsksByConv.get(member.id) ?? [])).filter(ask => ask.status === 'pending')
     const extra = embedded?.supplement(card)
     const owner = page?.projectDirectories.length ? projectOf(page.projectDirectories, card.root.id) : undefined
     const project = owner?.group && !extra?.restricted

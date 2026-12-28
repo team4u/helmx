@@ -18,7 +18,7 @@ import {
   isConversationArchivable, isConversationBulkDeletable, isConversationBulkSelectable,
   isConversationDeletable, partitionSidebarUi, resolveSidebarTargetPresence,
 } from '../src/shell/sidebar-model.js'
-import { buildArchivedOverviewCards } from '../src/overview/overview-model.js'
+import { buildArchivedOverviewCards, overviewDescendantRows } from '../src/overview/overview-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { actKey, makeRect, withMountedRoot } from './helpers/dom-harness.js'
 import { makeTestStore as makeHostTestStore } from './helpers/fixtures.js'
@@ -195,7 +195,7 @@ test('归档 tags、批量勾选/删除口径、已归档总览卡片与全选�
   ]
   const cards = buildArchivedOverviewCards({ conversations: archived, background: new Map(), profiles: [{ id: 'assistant', name: '个人助理' }], plugins: [] })
   assert.deepEqual(cards.map((i) => i.root.id), [2, 1])
-  assert.ok(cards[0]?.profileLabel === '个人助理' && cards[1]?.descendants.length === 1)
+  assert.ok(cards[0]?.profileLabel === '个人助理' && cards[1] !== undefined && overviewDescendantRows(cards[1]).all.length === 1)
   assert.equal(buildAgentStandings({ locale: 'en', profiles: [{ id: 'assistant', name: '个人助理' }], conversations: archived, plugins: [] })[0]?.conversations.some((i) => i.id === 1), false)
 
   const allDeletableIds = buildAgentStandings({

@@ -69,12 +69,15 @@ export interface OverviewCard {
   profileLabel: string
   summaryText: string
   automated: boolean
-  memberIds: number[]
-  errorMembers: ConversationSummary[]
-  waitingMembers: ConversationSummary[]
-  descendants: OverviewDescendant[]
-  directDescendants: OverviewDescendant[]
-  hiddenDescendantCount: number
+  tree: OverviewCardTree
+  errorMembers: readonly ConversationSummary[]
+  waitingMembers: readonly ConversationSummary[]
+  searchMatch?: true
+}
+
+interface OverviewCardTree {
+  members: readonly ConversationSummary[]
+  backgroundIds?: ReadonlySet<number>
 }
 
 export interface OverviewCardFilter {
@@ -171,7 +174,7 @@ export const overviewNodeKey = (conv: Pick<ConversationSummary, 'nodeId'>): stri
 function sortOverviewDescendants(
   members: ReadonlyArray<ConversationSummary>,
   rootId: number,
-  background: ConversationBackgroundIndex,
+  backgroundIds?: ReadonlySet<number>,
 ): OverviewDescendant[] {
   if (members.length === 1 && members[0]!.id === rootId) return []
   const byParent = new Map<number, ConversationSummary[]>()
@@ -181,7 +184,7 @@ function sortOverviewDescendants(
     if (list) list.push(m)
     else byParent.set(m.parentConversationId, [m])
   }
-  const makeEntry = (conv: ConversationSummary): OverviewDescendant => ({ conv, backgroundActive: background.get(conv.id)?.active === true })
+  const makeEntry = (conv: ConversationSummary): OverviewDescendant => ({ conv, backgroundActive: backgroundIds?.has(conv.id) === true })
   const directChildren = byParent.get(rootId) ?? []
   const directEntries = directChildren.map((member) => {
     const subtree = new Set<number>()
@@ -196,7 +199,7 @@ function sortOverviewDescendants(
       subtree.add(id)
       if (c.status === 'error') subtreeErrorCount += 1
       if (c.status === 'blocked' || c.pendingAskCount > 0) subtreeWaitingCount += 1
-      if (isVisibleRun(c) || c.status === 'blocked' || background.get(c.id)?.active === true) subtreeActiveCount += 1
+      if (isVisibleRun(c) || c.status === 'blocked' || backgroundIds?.has(c.id)) subtreeActiveCount += 1
       for (const child of byParent.get(id) ?? []) queue.push(child)
     }
     return {
@@ -210,9 +213,38 @@ function sortOverviewDescendants(
     }
   })
   const deeper = members.filter((m) => m.id !== rootId && m.parentConversationId !== rootId).map(makeEntry)
-  return [...directEntries, ...deeper].sort(
-    (a, b) => Number(isOverviewDescendantActive(b)) - Number(isOverviewDescendantActive(a)) || b.conv.createdAt - a.conv.createdAt || b.conv.id - a.conv.id,
-  )
+  return [...directEntries, ...deeper].sort(compareDescendants)
+}
+
+function compareDescendants(a: OverviewDescendant, b: OverviewDescendant) {
+  return Number(isOverviewDescendantActive(b)) - Number(isOverviewDescendantActive(a)) || b.conv.createdAt - a.conv.createdAt || b.conv.id - a.conv.id
+}
+
+const EMPTY_DESCENDANTS: readonly OverviewDescendant[] = []
+const EMPTY_MEMBERS: readonly ConversationSummary[] = []
+const descendantRows = new WeakMap<OverviewCardTree, { all: readonly OverviewDescendant[]; direct: readonly OverviewDescendant[] }>()
+const noDescendants = { all: EMPTY_DESCENDANTS, direct: EMPTY_DESCENDANTS }
+
+export function overviewDescendantRows(card: OverviewCard) {
+  const { tree, root } = card
+  if (card.searchMatch || tree.members.length <= 1) return noDescendants
+  const cached = descendantRows.get(tree)
+  if (cached) return cached
+  const all = sortOverviewDescendants(tree.members, root.id, tree.backgroundIds)
+  const direct = all.filter(row => row.direct)
+    .sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
+  const rows = { all, direct }
+  descendantRows.set(tree, rows)
+  return rows
+}
+
+function overviewCardTree(members: readonly ConversationSummary[], background: ConversationBackgroundIndex): OverviewCardTree {
+  // A cached card only retains background signals for its own execution tree.
+  let backgroundIds: Set<number> | undefined
+  if (background.size) for (const { id } of members) {
+    if (background.get(id)?.active) (backgroundIds ??= new Set()).add(id)
+  }
+  return { members, backgroundIds }
 }
 
 export const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
@@ -252,17 +284,15 @@ export function cardFromTree(agg: AttentionTreeAggregate, background: Conversati
   let card = cached?.card
   if (!card || cached?.t !== t || card.profileLabel !== profileLabel) {
     const { members, hasMachineActive: _, ...summary } = agg
-    const tree = overviewMembers(members, agg.root.id, background)
-    tree.directDescendants.sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
     card = {
       ...summary,
-      ...tree,
+      tree: overviewCardTree(members, background),
       ...conversationCardState(agg),
       profileLabel,
       summaryText: composeHonestTreeSummary({ ...summary, t }),
       automated: agg.root.ownedBy === 'helmx',
-      errorMembers: members.filter((m) => m.status === 'error').sort(byRecency),
-      waitingMembers: members.filter((m) => m.status === 'blocked' || m.pendingAskCount > 0).sort(byRecency),
+      errorMembers: agg.hasError ? members.filter(m => m.status === 'error').sort(byRecency) : EMPTY_MEMBERS,
+      waitingMembers: agg.hasWaiting ? members.filter(m => m.status === 'blocked' || m.pendingAskCount > 0).sort(byRecency) : EMPTY_MEMBERS,
     }
     cardsByTree.set(agg, { t, card })
   }
@@ -294,16 +324,6 @@ export function buildOverviewCards(input: AttentionTreeInput & CardScope & {
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 
-function overviewMembers(members: readonly ConversationSummary[], rootId: number, background: ConversationBackgroundIndex) {
-  const descendants = sortOverviewDescendants(members, rootId, background)
-  return {
-    memberIds: members.map(m => m.id),
-    descendants,
-    directDescendants: descendants.filter(d => d.direct === true),
-    hiddenDescendantCount: Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT),
-  }
-}
-
 export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewCard[] {
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
   const cards: OverviewCard[] = []
@@ -322,9 +342,9 @@ export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewC
       profileLabel: profileNames.get(root.profileId) ?? root.profileId,
       summaryText: '',
       automated: false,
-      ...overviewMembers(members, root.id, input.background),
-      errorMembers: [],
-      waitingMembers: [],
+      tree: overviewCardTree(members, input.background),
+      errorMembers: EMPTY_MEMBERS,
+      waitingMembers: EMPTY_MEMBERS,
     })
   }
   return cards.sort((a, b) => b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
@@ -365,11 +385,17 @@ export function overviewSearch(filters: Partial<OverviewCardFilter>) {
       const { root } = card
       const errorMembers = card.errorMembers.filter(member => member.id === root.id)
       const waitingMembers = card.waitingMembers.filter(member => member.id === root.id)
-      out.push({ ...card, targetConversationId: root.id, directOpen: true, directDescendants: [], representative: root,
+      out.push({ ...card, targetConversationId: root.id, directOpen: true, searchMatch: true, representative: root,
         errorMembers, waitingMembers, hasError: !!errorMembers.length, hasWaiting: !!waitingMembers.length })
     }
-    for (const { conv, backgroundActive } of card.descendants) {
-      if (matches(conv)) out.push({ ...card, childMatch: { conv, backgroundActive }, targetConversationId: conv.id, directOpen: true, directDescendants: [] })
+    let children: OverviewDescendant[] | undefined
+    for (const conv of card.tree.members) {
+      if (conv.id === card.root.id || !matches(conv)) continue
+      (children ??= []).push({ conv, backgroundActive: card.tree.backgroundIds?.has(conv.id) === true })
+    }
+    if (!children) return
+    for (const childMatch of children.sort(compareDescendants)) {
+      out.push({ ...card, childMatch, targetConversationId: childMatch.conv.id, directOpen: true, searchMatch: true })
     }
   }
   return { needle, inScope, matches, matchesRoot, appendMatches }
@@ -694,7 +720,7 @@ export function buildSidebarGroupedWorkingSet(input: {
     if (!searchActive && recent && group.cards.length > 8) {
       // Keep open panes and inline edits reachable, even when they refer to a deep child.
       group.cards = group.cards.filter((card, index) =>
-        index < 8 || (retainedIds?.size && card.memberIds.some(id => retainedIds.has(id))))
+        index < 8 || (retainedIds?.size && card.tree.members.some(({ id }) => retainedIds.has(id))))
     }
     groups.push(group)
   }
@@ -707,7 +733,7 @@ export function resolveSidebarOverviewDescendants(input: {
   activeConversationIds: ReadonlySet<number>
 }): SidebarOverviewDescendantsSlice {
   const { card, expanded, activeConversationIds } = input
-  const descendants = card.directDescendants
+  const descendants = overviewDescendantRows(card).direct
   if (descendants.length === 0) return { visible: [], hiddenCount: 0, hasCollapsibleQuiet: false }
 
   const branchByConv = new Map<number, number>()

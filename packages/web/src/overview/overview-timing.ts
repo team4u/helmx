@@ -31,13 +31,12 @@ function waitingAnchorOf(conv: Pick<ConversationSummary, 'status' | 'pendingAskC
 
 export function resolveOverviewCardWaitingSince(card: OverviewCard): number | undefined {
   if (card.bucket !== 'needs_attention' || !card.hasWaiting) return undefined
-  let earliest: number | undefined
-  const check = (conv: ConversationSummary) => {
-    const anchor = waitingAnchorOf(conv)
+  let earliest = waitingAnchorOf(card.root)
+  for (const member of card.tree.members) {
+    if (member.id === card.root.id) continue
+    const anchor = waitingAnchorOf(member)
     if (anchor !== undefined) earliest = earliest === undefined ? anchor : Math.min(earliest, anchor)
   }
-  check(card.root)
-  for (const d of card.descendants) check(d.conv)
   return earliest
 }
 
@@ -45,9 +44,9 @@ export function resolveOverviewCardRunStartedAt(card: OverviewCard): number | un
   if (card.bucket !== 'running') return undefined
   if (isVisibleRun(card.root) && isFiniteTime(card.root.runStartedAt)) return card.root.runStartedAt
   let earliest: number | undefined
-  for (const d of card.descendants) {
-    if (isVisibleRun(d.conv) && isFiniteTime(d.conv.runStartedAt)) {
-      earliest = earliest === undefined ? d.conv.runStartedAt : Math.min(earliest, d.conv.runStartedAt)
+  for (const member of card.tree.members) {
+    if (member.id !== card.root.id && isVisibleRun(member) && isFiniteTime(member.runStartedAt)) {
+      earliest = earliest === undefined ? member.runStartedAt : Math.min(earliest, member.runStartedAt)
     }
   }
   return earliest
