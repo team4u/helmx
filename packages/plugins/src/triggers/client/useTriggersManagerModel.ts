@@ -16,7 +16,7 @@ export type WorkflowTriggerEditor = { kind: 'cron'; job?: CronJobRow } | { kind:
 export type TriggersManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
 
 export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
-  const { ctx, locale, actions, jobs, hooks, conversations, runs, trigger, cronsLoading, webhooksLoading } = useTriggerData()
+  const { ctx, locale, actions, jobs, hooks, runs, trigger, cronsLoading, webhooksLoading } = useTriggerData()
 
   const hosted = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TriggersManagerTab>('cron')
@@ -107,7 +107,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
 
   return {
     ctx, actions, locale, cronsLoading, webhooksLoading,
-    jobs, hooks, conversations, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
+    jobs, hooks, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
     selectedCron, selectedWebhook, dialogVisible, selectedRuns: dialog.itemId ? runs.get(dialog.itemId) : undefined,
     editor, editorKey: dialog.itemId,
     openEditor: (kind: TriggersManagerTab) => openItem(`new-${kind}`),

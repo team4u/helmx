@@ -2,13 +2,13 @@
  * Detail dialog for `builtin:triggers` (`TriggerDetailDialog`).
  * Fast Refresh compliant: exports only React components and TypeScript types.
  */
-import { useMemo, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ModalDialog, IconButton, KvGrid, List, ListRow, ScreenSection,
   Stack, StatusLight, Switch, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
 } from '@helmx/ui'
-import { usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
+import { useConversationSummaries, usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
 import {
   formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel, TRIGGER_NOTIFY_COPY,
   type CronJobRow, type TriggerDetailSelection, type WebhookRow,
@@ -61,7 +61,7 @@ function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
 }
 
 export interface TriggerDetailDialogProps {
-  cronJob?: CronJobRow; webhook?: WebhookRow; conversations: ReadonlyArray<ConversationSummary>
+  cronJob?: CronJobRow; webhook?: WebhookRow
   runs?: ReadonlyArray<ConversationSummary>; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
   notice?: string; triggeredRunId?: string; presetLabels?: ReadonlyMap<string, string>
   onToggleCron?: (job: CronJobRow) => void; onEdit?: (target: TriggerDetailSelection) => void
@@ -69,7 +69,7 @@ export interface TriggerDetailDialogProps {
 }
 
 export function TriggerDetailDialog({
-  cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, notice, triggeredRunId, presetLabels,
+  cronJob, webhook, runs = [], inline, busy, pendingKey, error, notice, triggeredRunId, presetLabels,
   onToggleCron, onEdit, onTrigger, onClose, onRequestDelete,
 }: TriggerDetailDialogProps): ReactNode {
   const ctx = usePluginContext()
@@ -87,13 +87,11 @@ export function TriggerDetailDialog({
     targetFields.push({ key: t(TRIGGERS_COPY.notifyField), value: t(TRIGGER_NOTIFY_COPY[trigger?.notify ?? 'inherit'].label) })
     if (webhook) targetFields.push({ key: t(TRIGGERS_COPY.passPayload), value: t(webhook.passPayload ? TRIGGERS_COPY.on : TRIGGERS_COPY.off) })
   }
-  const targetConversationId = cronJob?.targetConversationId ?? webhook?.targetConversationId
-
-  const targetConversation = useMemo(
-    () => (targetConversationId !== undefined ? conversations.find((c) => c.id === targetConversationId) : undefined),
-    [conversations, targetConversationId],
-  )
-  const nowMs = useSharedNowMs(runs.some((r) => r.status === 'working' || r.status === 'blocked' || r.pendingAskCount > 0))
+  const targetConversationId = trigger?.targetConversationId
+  const { byId } = useConversationSummaries(targetConversationId === undefined ? [] : [targetConversationId])
+  const targetConversation = targetConversationId === undefined ? undefined : byId.get(targetConversationId)?.summary
+  const ticking = (run: ConversationSummary) => run.status === 'working' || run.status === 'blocked' || run.pendingAskCount > 0
+  const nowMs = useSharedNowMs(targetConversationId === undefined ? runs.some(ticking) : !!targetConversation && ticking(targetConversation))
   const peekConversation = (id: number): void => ctx.openConversationInSplit(id)
   const openConversation = (id: number): void => ctx.openScreen(`conversation:${id}`)
   const deleteTarget: TriggerDetailSelection | undefined = cronJob

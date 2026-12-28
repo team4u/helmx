@@ -7,14 +7,16 @@ import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { deferred } from '@helmx/test-kit'
 import type { TriggersManagerModel, TriggersManagerScreenProps } from '../../plugins/src/triggers/client/useTriggersManagerModel.ts'
 import type { TriggerDetailSelection } from '../../plugins/src/triggers/client/models.ts'
 import {
   clickBuiltinControl as click, createBuiltinModelHarness, loadBuiltinExports,
-  runBuiltinAction as runAndFlush, withBuiltinContext as withElement,
+  createBuiltinHostHarness, runBuiltinAction as runAndFlush, withBuiltinContext as withElement,
 } from './helpers/builtin-clients.js'
 import { buttonByText, ensureHappyDom, mustQuery, queryByText } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
+import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 
 import { CRONS_DOC, WEBHOOKS_DOC } from './helpers/triggers-fixture.js'
 
@@ -52,7 +54,7 @@ describe('triggers-manager-model', () => {
     await withModel({ docs: { crons: CRONS_DOC }, conversations: SAMPLE_RUNS }, ctx, ({ model }) => assert.deepEqual([model.cronsLoading, model.webhooksLoading, model.activeTab], [false, true, 'webhook']), { tab: 'webhook' })
 
     await withModel(sample, ctx, async (h) => {
-      assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.conversations.length, h.model.dialogVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
+      assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.runs.size, h.model.dialogVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
 
       act(() => h.model.setActiveTab('webhook'))
       assert.deepEqual(h.patches.at(-1), { patch: { tab: 'webhook' }, options: undefined })
@@ -134,7 +136,7 @@ describe('triggers-manager-model', () => {
     const ctx = makeSpyCtx()
     let source!: TriggersManagerModel
     await withModel(sample, ctx, ({ model }) => { source = model })
-    const { jobs, hooks, conversations, runs } = source
+    const { jobs, hooks, runs } = source
     const rosterProps = (kind: TriggerDetailSelection['kind'], overrides: Record<string, unknown> = {}) => ({
       kind, loading: false, hasItems: true, runs, selectedId: undefined, busy: false, pendingKey: undefined,
       rows: kind === 'cron' ? jobs : hooks,
@@ -191,7 +193,7 @@ describe('triggers-manager-model', () => {
     const [requests, dTriggers]: [TriggerDetailSelection[], string[]] = [[], []]
     let closes = 0
     await withElement(sample, ctx, e(loaded.TriggerDetailDialog, {
-      cronJob: jobs[0]!, conversations, runs: runs.get('cron:daily-report'), inline: true, busy: false, pendingKey: undefined, error: 'cron_trigger failed: hub unreachable',
+      cronJob: jobs[0]!, runs: runs.get('cron:daily-report'), inline: true, busy: false, pendingKey: undefined, error: 'cron_trigger failed: hub unreachable',
       onTrigger: (id: string) => dTriggers.push(id), onClose: () => { closes += 1 }, onRequestDelete: (t: TriggerDetailSelection) => requests.push(t),
     }), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
@@ -208,7 +210,7 @@ describe('triggers-manager-model', () => {
     })
 
     await withElement(sample, ctx, e(loaded.TriggerDetailDialog, {
-      webhook: hooks[0]!, conversations, runs: runs.get('webhook:ci'), inline: true, busy: true, pendingKey: 'webhook-delete:ci', error: undefined,
+      webhook: hooks[0]!, runs: runs.get('webhook:ci'), inline: true, busy: true, pendingKey: 'webhook-delete:ci', error: undefined,
       onTrigger: () => assert.fail('no trigger'), onClose: () => assert.fail('no close'), onRequestDelete: () => assert.fail('busy'),
     }), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
@@ -216,13 +218,34 @@ describe('triggers-manager-model', () => {
       for (const re of [/Webhook/, /Configured \(plaintext protected/, /Recent runs \(1\)/, /Webhook · ci · 09:05/]) assert.match(drawer.textContent ?? '', re)
       assert.ok(queryByText(drawer, /^Trigger now$/, 'button') === null && buttonByText(drawer, /^Delete$/).disabled)
     })
+  })
 
-    await withElement(sample, ctx, e(loaded.TriggerDetailDialog, {
-      cronJob: { ...jobs[0]!, targetConversationId: 901 }, conversations, inline: true, busy: false, pendingKey: undefined, error: undefined,
+  test('explicit target hydrates a cold summary and keeps navigation available while it loads', async () => {
+    const h = createBuiltinHostHarness({ pluginId: 'builtin:triggers', conversations: [SAMPLE_RUNS[0]!] })
+    const cold = makeRun(903, { title: 'Delivery target outside the live catalog', status: 'working', tags: [] })
+    const reply = deferred<Response>()
+    const element = e(loaded.TriggerDetailDialog, {
+      cronJob: { ...CRONS_DOC.jobs[0]!, targetConversationId: cold.id }, inline: true, busy: false,
       onTrigger: () => assert.fail('no trigger'), onClose: () => assert.fail('no close'), onRequestDelete: () => assert.fail('no delete'),
-    }), (host) => {
-      const t = mustQuery(host, '[role="dialog"]').textContent ?? ''
-      assert.ok(/Target conversation/.test(t) && !/Recent runs/.test(t))
+    })
+    await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+      await h.withMount(element, async ({ container }) => {
+        const drawer = mustQuery(container, '[role="dialog"]')
+        assert.match(drawer.textContent ?? '', /Target conversation/)
+        assert.doesNotMatch(drawer.textContent ?? '', /Recent runs/)
+        assert.deepEqual(calls.map(call => Object.fromEntries(new URLSearchParams(call.search))), [
+          { conversationIds: '[903]', limit: '1', withWatermark: 'true' },
+        ])
+        await click(buttonByText(drawer, /^Open conversation$/))
+        await act(async () => reply.resolve(jsonOk({ conversations: [cold], watermark: { bootId: 'boot', seq: 0 } })))
+        const row = mustQuery(drawer, '[data-run-id="903"]')
+        assert.match(row.textContent ?? '', /Delivery target outside the live catalog/)
+        assert.equal(mustQuery(row, '.helmx-status-light').getAttribute('data-tone'), 'working')
+        await click(mustQuery(row, '.helmx-list-row-trigger'))
+        assert.deepEqual(h.logs.splitScreens, ['conversation:903'])
+        assert.deepEqual(h.logs.screens, ['conversation:903'])
+        assert.deepEqual(h.store.getConversations().map(c => c.id), [901])
+      })
     })
   })
 })

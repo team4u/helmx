@@ -16,6 +16,7 @@ import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore } from './helpers/store.js'
 import { deferred, makeAsk, makeConversation, makePlugin } from './helpers/fixtures.js'
+import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
@@ -1106,20 +1107,28 @@ test('refreshing another member preserves an open confirmation in project conver
   assert.deepEqual(h.last('detach'), { ...detail, conversationId: 5 })
 })
 
-test('a detail link in resources loads only the member and can be dismissed after a transfer', async () => {
+test('a detail link reads only the selected member, overlays a newer cold summary and handles transfer', async () => {
   const h = setup()
-  const { container } = await mountPage({ ...detail, dialog: 'conversation-4' }, h, <SplitProjects />)
-  assert.match(dialog().textContent!, /Monitor/)
-  assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'activity').map(a => a.input), [{ ...detail, rootId: 4 }])
-  h.state.items = h.state.items.filter(item => item.conversation.id !== 4)
-  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 4: 'other' } })
-  assert.ok(!document.querySelector('[role="dialog"]'))
-  assert.match(container.textContent!, /Conversation unavailable/)
-  await click('Close', container)
-  assert.deepEqual(h.logs.paramUpdates.at(-1)?.patch, { dialog: undefined })
-  assert.match(container.textContent!, /Memory for alpha/)
-  await actClick(labeled('View all conversations'))
-  assert.deepEqual(h.logs.splitScreens, [allConversations])
+  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 4: 'alpha', 40: 'alpha' } })
+  const reply = deferred<Response>()
+  await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+    const { container } = await mountPage({ ...detail, dialog: 'conversation-4' }, h, <SplitProjects />)
+    assert.match(dialog().textContent!, /Monitor/)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'activity').map(a => a.input), [{ ...detail, rootId: 4 }])
+    assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[4]'])
+    await act(async () => reply.resolve(jsonOk({ conversations: [makeConversation(4, { title: 'Monitor live', updatedAt: 80 })],
+      watermark: { bootId: 'boot', seq: 0 } })))
+    assert.match(dialog().textContent!, /Monitor live/)
+    h.state.items = h.state.items.filter(item => item.conversation.id !== 4)
+    await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 4: 'other' } })
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.match(container.textContent!, /Conversation unavailable/)
+    await click('Close', container)
+    assert.deepEqual(h.logs.paramUpdates.at(-1)?.patch, { dialog: undefined })
+    assert.match(container.textContent!, /Memory for alpha/)
+    await actClick(labeled('View all conversations'))
+    assert.deepEqual(h.logs.splitScreens, [allConversations])
+  })
 })
 
 test('project resources retry failures and allow linking an existing conversation', async () => {

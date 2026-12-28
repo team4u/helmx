@@ -67,7 +67,7 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
 
       {model.dialogVisible && (
         <TriggerDetailDialog
-          cronJob={model.selectedCron} webhook={model.selectedWebhook} conversations={model.conversations} runs={model.selectedRuns}
+          cronJob={model.selectedCron} webhook={model.selectedWebhook} runs={model.selectedRuns}
           inline={props.inlineDialog} busy={actions.pending} pendingKey={actions.pendingKey} error={actions.error}
           notice={model.triggerNotice} triggeredRunId={model.triggeredRunId} presetLabels={presetLabels}
           onTrigger={(id) => model.triggerNow(id, true)} onToggleCron={model.toggleCron} onEdit={model.editTrigger}

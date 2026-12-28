@@ -1,7 +1,8 @@
 import { useState } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
-  DirectoryPickerModal, formatErrorMessage, useConversations,
+  DirectoryPickerModal, formatErrorMessage, isPosInt, useConversations, useConversationSummaries,
   useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
@@ -54,6 +55,24 @@ function ResourceEditor({ project, item, close, saved }: {
     })} />
 }
 
+function canReadReference(c: ConversationSummary) {
+  return c.parentConversationId === undefined && !isConversationArchived(c) && !isConsultation(c)
+}
+
+function ResourceConversationPicker({ projectId, directory, source, select }: {
+  projectId: string; directory?: ProjectDirectory; source?: ConversationSummary; select: (id: number) => void
+}) {
+  const t = useText()
+  const conversations = useConversations()
+  const choices = conversations.filter(c => c.id === source?.id || (directory?.byConversation[c.id] === projectId && canReadReference(c)))
+  if (source && !choices.some(c => c.id === source.id)) choices.push(source)
+  return choices.length ? <Field label={t('Read using a project conversation', '选择项目会话解析引用')}>
+    <Select searchable value={source ? String(source.id) : ''} placeholder={t('Choose a conversation', '选择会话')}
+      options={choices.map(c => ({ value: String(c.id), label: `${c.id === source?.id ? source.title : c.title} #${c.id}` }))}
+      onChange={event => select(Number(event.target.value))} />
+  </Field> : <Callout tone="warn">{t('Link an active conversation to read this reference.', '请先关联一个未归档的项目会话，再读取此引用。')}</Callout>
+}
+
 function ResourceReader({ projectId, resource, directory, close }: {
   projectId: string; resource: ReadableResource; directory?: ProjectDirectory; close: () => void
 }) {
@@ -61,12 +80,14 @@ function ResourceReader({ projectId, resource, directory, close }: {
   const [pages, setPages] = useState([1])
   const offset = pages.at(-1)!
   const limit = 200
-  const [selected, setSelected] = useState('')
-  const conversations = useConversations()
+  const [selected, setSelected] = useState<number>()
   const reference = resource.kind === 'reference'
-  const members = reference ? conversations.filter(c => directory?.byConversation[c.id] === projectId
-    && c.parentConversationId === undefined && !isConversationArchived(c) && !isConsultation(c)) : []
-  const conversationId = members.find(c => String(c.id) === selected)?.id
+  const selectedId = reference && isPosInt(selected) && directory?.byConversation[selected] === projectId ? selected : undefined
+  const { byId, reload } = useConversationSummaries(selectedId === undefined ? [] : [selectedId])
+  const sourceState = selectedId === undefined ? undefined : byId.get(selectedId)
+  const candidate = sourceState?.summary
+  const source = candidate && canReadReference(candidate) ? candidate : undefined
+  const conversationId = source?.id
   const query = usePluginQuery<ReadResourceResult>('read_resource', {
     projectId, resourceId: resource.id, offset, limit, ...(conversationId && { conversationId }),
   }, { enabled: !reference || !!conversationId })
@@ -79,12 +100,10 @@ function ResourceReader({ projectId, resource, directory, close }: {
       <IconButton size="sm" label={t('Previous page', '上一页')} disabled={offset === 1} icon="chevron-left" onClick={() => setPages(pages.slice(0, -1))} />
       <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data?.nextOffset} icon="chevron-right" onClick={() => { if (data?.nextOffset) setPages([...pages, data.nextOffset]) }} />
     </>}>
-    {reference && (members.length ? <Field label={t('Read using a project conversation', '选择项目会话解析引用')}>
-      <Select searchable value={conversationId ? selected : ''} placeholder={t('Choose a conversation', '选择会话')}
-        options={members.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))}
-        onChange={event => { setSelected(event.target.value); setPages([1]) }} />
-    </Field> : <Callout tone="warn">{t('Link an active conversation to read this reference.', '请先关联一个未归档的项目会话，再读取此引用。')}</Callout>)}
-    <PluginQueryState query={query} />
+    {reference && <ResourceConversationPicker projectId={projectId} directory={directory} source={source}
+      select={id => { setSelected(id); setPages([1]) }} />}
+    {sourceState?.loadError ? <PluginQueryState query={{ error: sourceState.loadError, retry: reload }} />
+      : (!reference || conversationId !== undefined || (selectedId !== undefined && !sourceState)) && <PluginQueryState query={query} />}
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>
       {data.truncated && <Badge>{t('Partial preview', '部分预览')}</Badge>}
       {data.readMoreHint && <Callout tone="info">{data.readMoreHint}</Callout>}</>}
@@ -157,15 +176,23 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
 }) {
   const t = useText()
   const ctx = usePluginContext()
-  const conversations = useConversations()
+  const { getConversationSummaryState } = usePluginClientHost()
   const openLink = useProjectLink()
   const projectId = project.id
   const openFile = async (file: FileResource) => {
     // Relative files cannot be resolved from another conversation's working directory.
     const absolute = /^(\/|[a-z]:[\\/]|\\\\)/i.test(file.path)
-    const member = absolute && conversations.find(c => directory?.byConversation[c.id] === projectId && !isConsultation(c)
-      && (c.nodeId ?? 'local') === file.nodeId)
-    if (!member || !ctx.openWorkspaceFile) { preview(file); return }
+    if (!absolute || !ctx.openWorkspaceFile) { preview(file); return }
+    // Preserve the workbench's choice of pinned, then most recently updated, member.
+    let member: ConversationSummary | undefined
+    for (const [key, group] of Object.entries(directory?.byConversation ?? {})) {
+      if (group !== projectId) continue
+      const id = Number(key)
+      const c = isPosInt(id) ? getConversationSummaryState(id)?.summary : undefined
+      if (!c || isConsultation(c) || (c.nodeId ?? 'local') !== file.nodeId) continue
+      if (!member || (Number(!!c.pinned) - Number(!!member.pinned) || c.updatedAt - member.updatedAt || c.id - member.id) > 0) member = c
+    }
+    if (!member) { preview(file); return }
     try {
       if (await ctx.openWorkspaceFile({ conversationId: member.id, path: file.path, ...(onNavigate && { mode: 'modal' }) })) onNavigate?.()
     } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }

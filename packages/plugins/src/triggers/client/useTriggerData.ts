@@ -15,6 +15,7 @@ export function useTriggerData() {
   })
   const crons = usePluginDoc<{ jobs?: unknown }>('crons')
   const webhooks = usePluginDoc<{ webhooks?: unknown }>('webhooks')
+  // Tagged roots supply history and the highest-priority status across all runs.
   const conversations = useConversations()
   const jobs = useMemo(() => parseCronJobs(crons), [crons])
   const hooks = useMemo(() => parseWebhooks(webhooks), [webhooks])
@@ -28,5 +29,5 @@ export function useTriggerData() {
       },
     })
   }
-  return { ctx, locale, actions, jobs, hooks, conversations, runs, trigger, cronsLoading: crons === undefined, webhooksLoading: webhooks === undefined }
+  return { ctx, locale, actions, jobs, hooks, runs, trigger, cronsLoading: crons === undefined, webhooksLoading: webhooks === undefined }
 }

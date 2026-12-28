@@ -2,7 +2,7 @@ import type { DeleteFolderResult, NoteRenameResult, RenameFolderResult } from '.
 import type { ActionInput, ActionOutput, NoteAction } from '../actions.js'
 import { splitNoteLines } from '../text-primitives.js'
 import type { MouseEvent } from 'react'
-import type { ContextReference } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationListPage, ConversationListQuery } from '@helmx/protocol/browser'
 import { copyToClipboard, resolveLocalizedText } from '@helmx/ui'
 import { formatErrorMessage, parseNavigationTarget, selectionReference, selectionSizeIssue, type MarkdownViewProps } from '@helmx/plugin-client'
 import {
@@ -1361,11 +1361,24 @@ export class NotesWorkspaceStore {
     }
   }
 
-  openAssistant = (): void => {
-    const hasTopLevel = this.host.conversations.some((c) => c.profileId === NOTES_PROFILE_ID && c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human')
-    const target = hasTopLevel ? `conversation:profile:${NOTES_PROFILE_ID}` : `agent:${NOTES_PROFILE_ID}`
-    if (this.host.isSplit) this.host.ctx.openScreen(target)
-    else this.host.ctx.openSplitScreen(target)
+  openAssistant = async (): Promise<void> => {
+    const seq = ++this.linkOpenSeq
+    const { ctx, getConversations, isSplit } = this.host
+    const open = isSplit ? ctx.openScreen : ctx.openSplitScreen
+    const hasTopLevel = () => getConversations().some(c => c.profileId === NOTES_PROFILE_ID
+      && c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human')
+    const profileTarget = `conversation:profile:${NOTES_PROFILE_ID}`
+    // The host's profile navigation preserves the order of its live catalog, including pins.
+    if (hasTopLevel()) { open(profileTarget); return }
+    try {
+      const input = { profileId: NOTES_PROFILE_ID, level: 'top', ownedBy: 'human', limit: 1 } satisfies ConversationListQuery
+      const { conversations } = await ctx.callAction('list', input, { pluginId: 'core:conversations', intent: 'query' }) as ConversationListPage
+      if (seq !== this.linkOpenSeq || !this.mounted || !this.host.hostTabActive) return
+      const id = conversations[0]?.id
+      open(hasTopLevel() ? profileTarget : id === undefined ? `agent:${NOTES_PROFILE_ID}` : `conversation:${id}`)
+    } catch (error) {
+      if (seq === this.linkOpenSeq && this.mounted && this.host.hostTabActive) ctx.notify(notesActionFailed(error, this.host.locale), 'error')
+    }
   }
 
   askAiForNote = (tabKey: string): void => {

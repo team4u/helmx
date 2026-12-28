@@ -26,7 +26,8 @@ describe('notes-client-interactions', () => {
 
   test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, and relative folder hide', async () => {
     const mem = createNotesMemoryActions()
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, conversations: [], metaRev: 1, onAction: mem.onAction }, {}, async ({ host, stageHost, sidebarSlot, getParams, harness }) => {
+    await withNotesMounted({ locale: 'en', hostedSidebar: true, conversations: [], metaRev: 1,
+      onAction: (id, input) => id === 'list' ? { conversations: [] } : mem.onAction(id, input) }, {}, async ({ host, stageHost, sidebarSlot, getParams, harness }) => {
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
       for (const sel of ['select', 'input[type="search"]', 'button button', '.screen-toolbar', '.helmx-master-detail']) assert.equal(host.querySelectorAll(sel).length, 0)
       assert.ok(sidebarSlot?.querySelector('.notes-sidebar-inner') !== null && sidebarSlot?.querySelector('.notes-sidebar-heading-row button[aria-label="Refresh"]') !== null)
@@ -597,10 +598,31 @@ describe('notes-client-interactions', () => {
 
   })
 
-  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', async () => {
+  test('Open Notes Assistant scopes a cold lookup to one human root and opens its ID', async () => {
     const nonHuman: ConversationSummary[] = [{ ...makeNotesConv(11, 'notes'), parentConversationId: 1, ownedBy: 'helmx' }, { ...makeNotesConv(12, 'notes'), ownedBy: 'helmx' }]
-    await withNotesMounted({ locale: 'en', isSplit: false, hostedSidebar: true, conversations: nonHuman, metaRev: 0, onAction: (id) => (id === 'index' ? structuredClone(SAMPLE_INDEX) : {}) }, {}, async ({ stageHost, harness }) => {
-      await actClick(buttonByText(stageHost, 'Assistant')); assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
+    const mem = createNotesMemoryActions()
+    let result: { conversations: ConversationSummary[] } | Error = { conversations: [] }
+    await withNotesMounted({ locale: 'en', isSplit: false, hostedSidebar: true, conversations: nonHuman, metaRev: 0,
+      onAction: (id, input) => {
+        if (id !== 'list') return mem.onAction(id, input)
+        if (result instanceof Error) throw result
+        return result
+      },
+    }, {}, async ({ stageHost, harness }) => {
+      const assistant = buttonByText(stageHost, 'Assistant')
+      assert.deepEqual(harness.calls('list'), [])
+      await actClick(assistant)
+      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
+      assert.deepEqual(harness.logs.actions.filter(a => a.actionId === 'list'), [
+        { pluginId: 'core:conversations', actionId: 'list', input: { profileId: 'notes', level: 'top', ownedBy: 'human', limit: 1 } },
+      ])
+      result = { conversations: [makeNotesConv(13, 'notes')] }
+      await actClick(assistant)
+      assert.deepEqual(harness.logs.splitScreens, ['agent:notes', 'conversation:13'])
+      result = new Error('Hub unreachable')
+      await actClick(assistant)
+      assert.equal(harness.logs.splitScreens.length, 2)
+      assert.match(harness.logs.notices.at(-1)?.message ?? '', /Hub unreachable/)
     })
   })
 
