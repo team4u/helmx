@@ -113,6 +113,7 @@ const INFO_NOTICE_DURATION_MS = 6000
 const BRIEF_NOTICE_DURATION_MS = 2500
 const NOTICE_RESUME_GRACE_MS = 800
 const MISSING_PLUGIN_DOC = Symbol('missing-plugin-doc')
+const CONVERSATION_DELETION_EVIDENCE_LIMIT = 4096
 
 interface NoticeTimerEntry {
   timer: ReturnType<typeof setTimeout> | null
@@ -150,6 +151,7 @@ export class HelmxExternalStore {
   sseCursor: SseCursor | null = null
   private conversationSnapshot?: { cursor: SseCursor; completeIds?: ReadonlySet<number> }
   private readonly conversationDeletions = new Map<number, number>()
+  private conversationQueryFloor = -1
   private conversationQueryEvidenceVersion = 0
 
   getConversationQueryEvidenceVersion = (): number => this.conversationQueryEvidenceVersion
@@ -159,7 +161,7 @@ export class HelmxExternalStore {
     summaries: readonly ConversationSummary[],
   ): void {
     const complete = conversationCoverage !== 'sparse'
-    if (complete || this.conversationSnapshot?.cursor.bootId !== bootId) this.conversationDeletions.clear()
+    if (complete || this.conversationSnapshot?.cursor.bootId !== bootId) this.resetConversationDeletionEvidence()
     this.conversationSnapshot = {
       cursor: { bootId, seq },
       ...(complete && { completeIds: new Set(summaries.map(summary => summary.id)) }),
@@ -170,7 +172,15 @@ export class HelmxExternalStore {
 
   observeConversationDeletion(id: number, seq: number): void {
     this.archiveUndoHistory.forget(id)
-    this.conversationDeletions.set(id, Math.max(seq, this.conversationDeletions.get(id) ?? -1))
+    const deletedAt = Math.max(seq, this.conversationDeletions.get(id) ?? -1)
+    this.conversationDeletions.delete(id)
+    this.conversationDeletions.set(id, deletedAt)
+    if (this.conversationDeletions.size > CONVERSATION_DELETION_EVIDENCE_LIMIT) {
+      const oldest = this.conversationDeletions.entries().next().value!
+      this.conversationDeletions.delete(oldest[0])
+      // A dropped tombstone invalidates older queries, without claiming that any individual ID was deleted.
+      this.conversationQueryFloor = Math.max(this.conversationQueryFloor, oldest[1])
+    }
     this.conversationQueryEvidenceVersion++
   }
 
@@ -182,6 +192,11 @@ export class HelmxExternalStore {
     }
   }
 
+  private resetConversationDeletionEvidence(): void {
+    this.conversationDeletions.clear()
+    this.conversationQueryFloor = -1
+  }
+
   isConversationKnownDeleted(id: number): boolean {
     return this.conversationDeletions.has(id)
   }
@@ -189,7 +204,7 @@ export class HelmxExternalStore {
   isConversationQueryRowObsolete(id: number, { bootId, seq }: SseCursor): boolean {
     const snapshot = this.conversationSnapshot
     return snapshot?.cursor.bootId === bootId && (
-      (this.conversationDeletions.get(id) ?? -1) >= seq ||
+      seq < this.conversationQueryFloor || (this.conversationDeletions.get(id) ?? -1) >= seq ||
       (snapshot.cursor.seq >= seq && snapshot.completeIds?.has(id) === false)
     )
   }
@@ -715,7 +730,7 @@ export class HelmxExternalStore {
     this.uiState.clearAll()
     this.sseCursor = null
     this.conversationSnapshot = undefined
-    this.conversationDeletions.clear()
+    this.resetConversationDeletionEvidence()
     this.conversationQueryEvidenceVersion++
     resetStandbyDrafts()
     resetRecoverableDrafts()

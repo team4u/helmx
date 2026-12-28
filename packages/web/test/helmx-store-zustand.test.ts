@@ -17,6 +17,20 @@ import { createMemoryUiStateStorage, makeTestStore } from './helpers/store.js'
 const e = React.createElement
 
 describe('HelmxExternalStore Zustand backend contract', () => {
+  test('limits deletion evidence while rejecting pages from before a discarded deletion', () => {
+    const store = makeTestStore()
+    try {
+      store.observeConversationSnapshot({ bootId: 'first', seq: 1, conversationCoverage: 'sparse' }, [])
+      for (let id = 1; id <= 5000; id++) store.observeConversationDeletion(id, id + 1)
+      assert.equal(store.isConversationKnownDeleted(1), false)
+      assert.equal(store.isConversationKnownDeleted(5000), true)
+      assert.equal(store.isConversationQueryRowObsolete(1, { bootId: 'first', seq: 1 }), true)
+      assert.equal(store.isConversationQueryRowObsolete(5001, { bootId: 'first', seq: 5001 }), false)
+      store.observeConversationSnapshot({ bootId: 'second', seq: 1, conversationCoverage: 'sparse' }, [])
+      assert.equal(store.isConversationQueryRowObsolete(1, { bootId: 'second', seq: 1 }), false)
+    } finally { store.dispose() }
+  })
+
   test('exposes zustand StoreApi, memoizes getSnapshot(), isolates per-conv live updates, and GCs conv:<id> on delete', async () => {
     const store = makeTestStore({
       conversations: [makeConversation(1, { title: 'A', cwd: '/ws' }), makeConversation(2, { title: 'B', cwd: '/ws' })],

@@ -26,10 +26,10 @@ function removedIds<T>(previous: ReadonlySet<T>, current: ReadonlySet<T>): Set<T
 /** A restored tab can be stale on first load. A fresh navigation can precede
  * its directory entry, so subsequent passes act only on observed deletions. */
 export class WorkspaceTabCatalogTracker {
-  private conversationSnapshot?: { ids: Set<number>; coverage: SnapshotConversationCoverage }
+  private conversationSnapshot?: { completeIds?: Set<number> }
   private checkedConversationSnapshot?: typeof this.conversationSnapshot
   readonly missingConversations = {
-    has: (id: number): boolean => this.conversationSnapshot?.coverage === 'complete' && !this.conversationSnapshot.ids.has(id),
+    has: (id: number): boolean => this.conversationSnapshot?.completeIds?.has(id) === false,
   }
 
   private checkedPlugins = false
@@ -54,17 +54,18 @@ export class WorkspaceTabCatalogTracker {
   }
 
   acceptConversationSnapshot(ids: Set<number>, coverage: SnapshotConversationCoverage): ReadonlySet<number> {
-    const previous = this.conversationSnapshot
-    this.conversationSnapshot = { ids, coverage }
-    return coverage === 'complete' && previous ? removedIds(previous.ids, ids) : new Set()
+    const previous = this.conversationSnapshot?.completeIds
+    const completeIds = coverage === 'complete' ? ids : undefined
+    this.conversationSnapshot = { completeIds }
+    return completeIds && previous ? removedIds(previous, completeIds) : new Set()
   }
 
   observeConversationUpsert(id: number): void {
-    this.conversationSnapshot?.ids.add(id)
+    this.conversationSnapshot?.completeIds?.add(id)
   }
 
   observeConversationDeletion(id: number): void {
-    this.conversationSnapshot?.ids.delete(id)
+    this.conversationSnapshot?.completeIds?.delete(id)
   }
 
   private updateDirectories(catalog: WorkspaceTabsCatalog, dirtyKeys: ReadonlySet<string>) {
@@ -109,7 +110,7 @@ export class WorkspaceTabCatalogTracker {
   }
 
   update(catalog: WorkspaceTabsCatalog, pluginsChanged: boolean, dirtyKeys: ReadonlySet<string>) {
-    const firstConversationSnapshot = this.conversationSnapshot?.coverage === 'complete' && this.checkedConversationSnapshot?.coverage !== 'complete'
+    const firstConversationSnapshot = !!this.conversationSnapshot?.completeIds && !this.checkedConversationSnapshot?.completeIds
     this.checkedConversationSnapshot = this.conversationSnapshot
     const checkPlugins = catalog.pluginsLoaded && (!this.checkedPlugins || pluginsChanged)
     this.checkedPlugins ||= checkPlugins
