@@ -119,6 +119,8 @@ test('activity mutations, viewed children, project recency, visibility and archi
   assert.deepEqual(collectAttentionTrees(ctx).map(tree => tree.root.id), [5, 3, 2, 1])
   const archived = buildArchivedOverviewCards(ctx)
   assert.deepEqual(archived.map(c => c.tree.members.map(member => member.id)), [[7, 6]])
+  assert.deepEqual(buildArchivedOverviewCards(ctx, new Set([6])), archived)
+  assert.deepEqual(buildArchivedOverviewCards(ctx, new Set([7])), [])
   assert.equal(filterOverviewCards(archived, { bucket: 'archived', profileId: '', nodeId: '', query: '#7' })[0]?.targetConversationId, 7)
   assert.equal(buildArchivedOverviewCards({ ...ctx, includeRoot: () => false }).length, 0)
   const hidden = { ...ctx, profiles: [{ id: 'assistant', managedByPlugin: 'demo' }] }

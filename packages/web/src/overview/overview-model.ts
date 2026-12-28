@@ -1,7 +1,8 @@
 import type { ConversationSummary, ConversationTracking } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { collectAttentionTrees, composeHonestTreeSummary, projectAttentionTree, type CardScope, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
-import { isVisibleRun, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { conversationSubtreeIds, isVisibleRun, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { compareSummaries, conversationIndex } from '../lib/conversation-index.js'
 import { groupVisibleTrees, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
@@ -324,11 +325,21 @@ export function buildOverviewCards(input: AttentionTreeInput & CardScope & {
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 
-export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewCard[] {
+export function buildArchivedOverviewCards(input: AttentionTreeInput, rootIds?: ReadonlySet<number>): OverviewCard[] {
+  let candidates = input.conversations
+  if (rootIds) {
+    const byId = conversationIndex(input.conversations)
+    const members: ConversationSummary[] = []
+    for (const id of conversationSubtreeIds(input.conversations, rootIds, true)) {
+      const member = byId.get(id)
+      if (member) members.push(member)
+    }
+    candidates = members.sort(compareSummaries)
+  }
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
   const cards: OverviewCard[] = []
-  for (const [root, members] of groupVisibleTrees(input, true)) {
-    if (!members) continue
+  for (const [root, members] of groupVisibleTrees(input, true, candidates)) {
+    if (!members || (rootIds && !rootIds.has(root.id))) continue
     cards.push({
       root,
       bucket: 'archived',

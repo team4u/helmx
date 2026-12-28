@@ -106,7 +106,7 @@ export function useArchivedOverview({ conversations, background, profiles, plugi
   const page = useArchivePage(ids, enabled && ids.length !== candidates.length)
   const cards = useMemo(() => {
     if (!page.loaded.size) return []
-    const loaded = buildArchivedOverviewCards({ conversations, profiles, plugins, background, includeRoot: root => page.loaded.has(root.id) })
+    const loaded = buildArchivedOverviewCards({ conversations, profiles, plugins, background }, page.loaded)
     return search.needle ? filterOverviewCards(loaded, { ...filters, bucket: 'archived', source: 'human' }) : loaded
   }, [page.loaded, conversations, profiles, plugins, background, filters, search.needle])
   return { ...page, roots, matching, cards }
