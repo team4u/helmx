@@ -240,7 +240,7 @@ export function ConversationTimeline({
     if (item.kind === 'human') {
       const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === editingEntryId
       return (
-        <div key={item.key} {...wrapper} data-origin={item.origin}>
+        <div key={item.key} {...wrapper} data-origin={item.fallback ? undefined : item.origin}>
           <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={highlighted} inherited={isEntryInInheritedForkContext(item.entryId, forkPartition.anchorEntryId)} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
           {renderRelated?.(item)}
         </div>

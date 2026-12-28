@@ -96,8 +96,8 @@
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
 | `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`、`--owned-by <human\|helmx>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
 | `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
-| `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）。撤回尚在队列中未执行的提交 |
-| `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |
+| `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）、`--require-direct-human`。撤回尚在队列中未执行的提交 |
+| `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）、`--require-direct-human`。将排队中的 `followUp` 提交转为插话，在下一步骤边界投递 |
 | `helmx conversations queued-input [id]` | `--current`、`--submission-id <n>`（必填）。读取一条仍在队列中的输入的完整未截断正文与元数据（实时预览超限时会裁剪）；提交已离开队列时输出提示，改用 `conversations entry` 读取已落地条目 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
 
@@ -105,13 +105,15 @@
 
 CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时仍汇总 `deleted` 和 `failures`，退出码为 1。请求中断后停止发送，`--json` 的标准错误输出在 `error.details` 中保留已确认的结果，并列出结果未知的 `unknownIds` 和尚未发送的 `skippedIds`。重试前请先核实状态。
 
+队列操作传 `--require-direct-human` 时，内核只处理用户直接发送的提交。其他来源返回 `409 submission_source_mismatch`。
+
 ### 对话提交、中止与搜索
 
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx ask [text]` | 一次性问答（建会话 -> 提交并等待回复；支持与非 TTY stdin 拼接）。标志：`--profile <id>`、`--node <nodeId>`、`--title <t>`、`--cwd <dir>`、`--model <m>`、`--tags <csv\|json>`、`--timeout <ms>`、`--delete-on-success`（失败始终保留会话供排查） |
 | `helmx send [id] [text]` | 向已有会话发送消息（支持 `human` 与 `helmx` 会话；使用受管 `process` Token 时服务端锁定 `origin: 'agent'`；传入 `--references`/`--references-file` 或 `--attach` 时可省略 `[text]`）。标志：`--current`、`--model <provider/model\|tier/<id>>`（要求会话空闲）、`--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max\|''>`（要求会话空闲）、`--when-busy <steer\|followUp\|reject>`、`--when-pending-ask <supersede\|reject>`、`--meta <json>`、`--attach <id1,id2>`、`--references <json>`、`--references-file <path\|->`（与 `--references` 互斥）、`--wait`（阻塞等待结果并打印答复） |
-| `helmx conversations rewrite [id]` | `--current`、`--entry-id <n>`、`--expected-state-seq <n>`、`--text <text>`、`--wait`。在空闲会话中替换指定的人类输入，并按新输入重新执行。版本来自最近读取的 `stateChangeSeq` |
+| `helmx conversations rewrite [id]` | `--current`、`--entry-id <n>`、`--expected-state-seq <n>`、`--text <text>`、`--wait`。在空闲会话中替换本会话直接收到的用户输入并重新执行。版本来自最近读取的 `stateChangeSeq`。进程凭据与智能体操作自身会话返回 `409 self_mutation_forbidden` |
 | `helmx abort [id]` | `--current`。中止正在运行中的会话当前轮次（受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx search <query>` | 会话全文搜索（FTS5，覆盖标题与消息正文）。标志：`--profile <id>`、`--owned-by <human\|helmx>`、`--top-level`、`--conversation <id>` 或 `--conversation-ids '[3,7]'`（互斥，JSON 数组最多 1000 个正整数，自动去重，`[]` 返回空页）、`--tag <tag>`、`--updated-after <ms>`、`--updated-before <ms>`（会话更新时间窗，epoch 毫秒）、`--limit <1-100>`、`--offset <0-10000>`、`--max-per-conversation <1-20>`（默认每个会话 2 条，`--conversation` 默认不限）。`GET /api/search` 的 `conversationIds` 查询参数使用 URL 编码的 JSON 数组。返回 `{ hits, hasMore }`，每条命中含 `conversationId`、`entryId?`、`title?`、`profileId?`、`ownedBy?`、`updatedAt?`、`snippet` 与 `highlights`；人类表格在还有下一页时提示下一次的 `--offset` |
 | `helmx omnibox search <query>` | 上下文感知联合搜索（`GET /api/omnibox/search`，融合会话全文搜索与活跃 `helmx.search` 插件提供方）。标志：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`、`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`（纯字符串键值对 JSON 对象，最多 8 键、每键/值上限 128 字符，拒绝原型键）、`--context-only`（仅查当前界面亲和提供方及界面作用域 FTS）、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |

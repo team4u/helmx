@@ -210,7 +210,7 @@ describe('global-activity-ui', () => {
       }
       if (method === 'POST' && url.includes('/api/actions/')) { actions.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> }); return jsonOk({ cleared: 1 }) }
       if (url.includes('/api/conversations/20?limit=8')) return jsonOk({ entries: [
-        { id: 1, kind: 'pi.user', model: [{ role: 'user', content: 'Run integration checks' }] },
+        { id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'Run integration checks' } },
         { id: 2, kind: 'helmx.input', data: { origin: 'agent', text: 'A worker report' } },
         { id: 3, kind: 'helmx.input', data: { origin: 'trigger', text: '<external_event id="test" source="cron:checks" untrusted="true">\nScheduled checks\n</external_event>' } },
         { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Blocked awaiting approval for schema drop.' }] },

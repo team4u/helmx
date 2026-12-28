@@ -104,7 +104,7 @@ export function extractOmniboxPreviewTurns(entries: ReadonlyArray<ConversationEn
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
       const data = isJsonObject(entry.data) ? entry.data : undefined
       if (data?.quiet === true) continue
-      const role = entry.kind === 'pi.user' ? 'human' : parseInputOrigin(data?.origin) ?? 'input'
+      const role = parseInputOrigin(data?.origin) ?? 'input'
       const raw = typeof data?.text === 'string' ? data.text : extractUserMessageText(entry)
       const trigger = role === 'trigger' ? triggerInputContent(raw) : undefined
       const clean = (trigger?.text ?? raw).trim()

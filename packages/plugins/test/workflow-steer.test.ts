@@ -90,7 +90,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(call.conversationId, 42)
     assert.ok(call.text.includes('请优先补测试') && call.text.includes('wf_run0000000001'))
     assert.deepEqual(call.opts, {
-      origin: 'agent', whenBusy: 'steer', whenIdle: 'reject',
+      whenBusy: 'steer', whenIdle: 'reject',
       meta: {
         kind: 'subagent_steer', runId: 'wf_run0000000001', renderer: 'workflow:subagent-steer',
         steer: { runId: 'wf_run0000000001', guidance: '请优先补测试', parentConversationId: 1, callerConversationId: 1 },
@@ -235,7 +235,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     const call = backend.submitted[0]!
     assert.ok(call.conversationId === 42 && call.text.includes('优先修复失败的测试') && call.text.includes(runId))
     assert.deepEqual(call.opts, {
-      origin: 'agent', whenBusy: 'steer', whenIdle: 'reject',
+      whenBusy: 'steer', whenIdle: 'reject',
       meta: {
         kind: 'subagent_steer', runId, renderer: 'workflow:subagent-steer',
         steer: { runId, guidance: '优先修复失败的测试', parentConversationId: 1, callerConversationId: 1 },

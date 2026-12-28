@@ -130,7 +130,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
 
   const isQueued = item.queuedMode !== undefined
   const queuedSubmissionId = item.queuedSubmissionId
-  const canEdit = !inherited && isDirectHumanInput(item)
+  const canEdit = !inherited && !item.fallback && isDirectHumanInput(item)
   const editRequest = () => {
     if (!canEdit || item.entryId === undefined) return
     onRequestEdit({ text: item.text, entryId: item.entryId, ...(item.truncated ? { truncated: true } : {}), ...(hasAttachments ? { attachments: item.attachments } : {}), ...(references.length ? { references } : {}) })

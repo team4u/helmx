@@ -27,7 +27,7 @@ interface SteerPorts extends ChildEligibilityPorts {
   submitInputGuarded(
     conversationId: number,
     text: string,
-    opts: { origin: 'agent'; whenBusy: 'steer'; whenIdle: 'reject'; meta: Record<string, unknown> },
+    opts: { whenBusy: 'steer'; whenIdle: 'reject'; meta: Record<string, unknown> },
     guard: { expectedOwnership: 'helmx'; expectedStateSeq: number },
   ): Promise<unknown>
   getRun(runId: string): WorkflowRunSummary
@@ -121,7 +121,6 @@ export async function steerBackgroundSubagent(
     childId,
     `父会话插话纠偏（后台运行 ${runId}）：\n${text}`,
     {
-      origin: 'agent',
       whenBusy: 'steer',
       whenIdle: 'reject',
       meta: {

@@ -81,20 +81,14 @@ export function editableInputTarget(entry: ConversationEntry): EditRequestTarget
   const entryId = entry.id
   if (!isSafePositiveInt(entryId) || isQuiet(entry)) return undefined
   const truncated = isJsonObject(entry.data) && entry.data.truncated === true ? { truncated: true as const } : {}
-  if (entry.kind === 'helmx.input') {
-    if (!isDirectHumanInput(entry.data)) return undefined
-    const data = parseHelmxInputData(entry.data)
-    if (!data) return undefined
-    if (data.text.trim() === '' && !data.attachments?.length && !data.references?.length && !truncated.truncated) return undefined
-    return {
-      text: data.text, entryId, ...truncated,
-      ...(data.attachments?.length ? { attachments: data.attachments } : {}),
-      ...(data.references?.length ? { references: data.references } : {}),
-    }
+  if (entry.kind !== 'helmx.input' || !isDirectHumanInput(entry.data)) return undefined
+  const data = parseHelmxInputData(entry.data)
+  if (!data || (data.text.trim() === '' && !data.attachments?.length && !data.references?.length && !truncated.truncated)) return undefined
+  return {
+    text: data.text, entryId, ...truncated,
+    ...(data.attachments?.length ? { attachments: data.attachments } : {}),
+    ...(data.references?.length ? { references: data.references } : {}),
   }
-  if (entry.kind !== 'pi.user') return undefined
-  const text = extractUserMessageText(entry)
-  return text.trim() !== '' ? { text, entryId, ...truncated } : undefined
 }
 
 /** Automatic edits stop at the newest input. A reply action also needs that input to own the reply. */

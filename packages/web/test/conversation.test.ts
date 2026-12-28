@@ -357,7 +357,7 @@ test('filterRewoundEntries、buildTimelineItems rewind 过滤与 lastEditableHum
   assert.equal(lastEditableHumanInput([currentQuestion, response, humanEntry(6, '随后发出的消息')], { responseEntryId: 5 }), undefined)
   assert.equal(lastEditableHumanInput([entry(3, 'helmx.input', { data: { text: '汇报', origin: 'agent' } })]), undefined)
   assert.equal(lastEditableHumanInput([humanEntry(1, '旧输入'), entry(2, 'pi.reset', {})]), undefined)
-  assert.deepEqual(lastEditableHumanInput([entry(3, 'pi.user', { model: [{ role: 'user', content: '裸消息' }] })]), { text: '裸消息', entryId: 3 })
+  assert.equal(lastEditableHumanInput([entry(3, 'pi.user', { model: [{ role: 'user', content: '原生输入' }] })]), undefined)
   assert.equal(lastEditableHumanInput([]), undefined)
 })
 

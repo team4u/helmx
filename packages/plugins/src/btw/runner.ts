@@ -678,7 +678,7 @@ export class BtwRunner {
           assertMembership()
         }
         await host.submitInputGuarded(btwId, submittedText, {
-          origin: 'agent', whenBusy: 'reject', requestId: `btw:${runId}`,
+          whenBusy: 'reject', requestId: `btw:${runId}`,
           ...(attachments ? { attachments } : {}),
           ...pickDefinedFields(input, 'references'),
           ...(nextTurnModel !== undefined ? { model: nextTurnModel } : {}),

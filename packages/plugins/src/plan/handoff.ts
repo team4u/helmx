@@ -630,7 +630,7 @@ async function distillGoalHandoff(
 
 /** No plan and no goal: hand off the bounded neutral `<upstream_context>` excerpt of recent turns. */
 async function buildContextHandoff({ ctx, sourceConv, redact }: ResolvedHandoffRequest) {
-  const detail = await ctx.host.getConversationDetail(sourceConv.id, { turns: PLAN_HANDOFF_RECENT_TURNS, view: 'full' })
+  const detail = await ctx.host.getConversationDetail(sourceConv.id, { turns: PLAN_HANDOFF_RECENT_TURNS, view: 'dialogue' })
   let artifactCount = 0
   try {
     const arts = await ctx.host.invokeAction('core:conversations', 'artifacts_list', { conversationId: sourceConv.id })

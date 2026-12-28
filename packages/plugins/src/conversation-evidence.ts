@@ -27,12 +27,14 @@ export function evidenceInputRole(entry: ConversationEntry): EvidenceInputRole {
 }
 
 export const isVisibleEvidenceEntry = (entry: ConversationEntry): boolean =>
-  entry.quiet !== true || (entry.kind === 'pi.assistant' && entry.replySource !== undefined)
+  (entry.kind === 'pi.assistant' && entry.replySource !== undefined) ||
+  (entry.quiet !== true && !(entry.kind === 'helmx.input' && isPlainObject(entry.data) && entry.data.quiet === true))
 
 export function evidenceEntryModel(entry: ConversationEntry): ReadonlyArray<unknown> {
   const model = Array.isArray(entry.model) ? entry.model : []
-  // A published answer can share a record with internal model messages.
-  return entry.replySource === undefined ? model : model.filter(msg => isPlainObject(msg) && msg.role === 'assistant' && msg.helmxQuiet !== true)
+  // An entry can carry both a published answer and internal material.
+  return model.filter(msg => isPlainObject(msg) && msg.helmxQuiet !== true &&
+    (entry.replySource === undefined || msg.role === 'assistant'))
 }
 
 export function evidenceReplySource(entry: ConversationEntry, redact: (text: string) => string): string | undefined {
@@ -414,7 +416,7 @@ function renderedSize(units: ReadonlyArray<ConversationEvidenceUnit>, selected: 
   return size
 }
 
-/** One user turn (a new `helmx.input` starts a block; in-place steers and late results stay in the current block). */
+/** A new input turn starts a block. In-place steers and late tool results stay in the current block. */
 interface EvidenceBlock { start: number; end: number; dialogue: ConversationEvidenceUnit[]; tools: ConversationEvidenceUnit[] }
 
 function buildBlocks(units: ReadonlyArray<ConversationEvidenceUnit>): EvidenceBlock[] {
@@ -422,7 +424,7 @@ function buildBlocks(units: ReadonlyArray<ConversationEvidenceUnit>): EvidenceBl
   let prevTurn = 0
   for (const u of units) {
     const last = blocks[blocks.length - 1]
-    if (last === undefined || (u.role === 'user' && u.turn > prevTurn)) blocks.push({ start: u.index, end: u.index, dialogue: [], tools: [] })
+    if (last === undefined || (isInputUnit(u) && u.turn > prevTurn)) blocks.push({ start: u.index, end: u.index, dialogue: [], tools: [] })
     const block = blocks[blocks.length - 1]!
     block.end = u.index
     ;(u.role === 'tool' ? block.tools : block.dialogue).push(u)

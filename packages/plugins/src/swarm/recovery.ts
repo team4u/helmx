@@ -91,7 +91,7 @@ export function submitWorkerInput(
   host: Pick<HelmxHostApi, 'submitInputGuarded'>, conversationId: number, body: string, requestId: string,
   stateChangeSeq: number | undefined, meta: NonNullable<Parameters<HelmxHostApi['submitInputGuarded']>[2]>['meta'],
 ) {
-  return host.submitInputGuarded(conversationId, body, { origin: 'agent', whenBusy: 'followUp', requestId, meta }, {
+  return host.submitInputGuarded(conversationId, body, { whenBusy: 'followUp', requestId, meta }, {
     expectedOwnership: 'helmx', ...(stateChangeSeq !== undefined ? { expectedStateSeq: stateChangeSeq } : {}),
   })
 }
