@@ -40,8 +40,11 @@ export function canResetPluginConfigField(field: SchemaFormFieldSpec, sources: u
   return source === 'configured' || (source === undefined && field.secret === true && secretConfigured(savedValue))
 }
 
-export function buildResetFieldPayload(path: readonly string[]): Record<string, unknown> {
-  return path.reduceRight<Record<string, unknown> | null>((patch, key) => ({ [key]: patch }), null) ?? {}
+export function buildResetFieldPayload(path: readonly string[], sibling?: string): Record<string, unknown> {
+  const key = path.at(-1)
+  if (key === undefined) return {}
+  const reset = { [key]: null, ...(sibling !== undefined && { [sibling]: null }) }
+  return path.slice(0, -1).reduceRight<Record<string, unknown>>((patch, parent) => ({ [parent]: patch }), reset)
 }
 
 export function matchesPluginConfigSearch(query: string, field: SchemaFormFieldSpec, path: readonly string[]): boolean {

@@ -57,6 +57,7 @@ export interface PluginConfigMetadata {
   placeholder?: LocalizedText
   collapsed?: boolean
   nodeRef?: string
+  thinkingLevelField?: string
 }
 
 export type PluginStatus = 'active' | 'disabled' | 'failed'

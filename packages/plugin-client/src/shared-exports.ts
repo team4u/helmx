@@ -4,7 +4,7 @@ export {
   DEFAULT_SCHEMA_FORM_COPY, SCHEMA_FORM_ENUM_UNSET_VALUE, ZH_CN_SCHEMA_FORM_COPY,
   allowsUnsetChoice, buildSchemaFormInitialState, buildSchemaFormInitialValues, extractSchemaFormFields,
   hydrateSchemaFormValuesFromJson, mergeSchemaFormCopy, resolveSchemaFieldPlaceholder, resolveSchemaFormCopy,
-  serializeSchemaFormValuesToJson, toSchemaFieldSpec, validateAndBuildSchemaFormPayload,
+  schemaFormThinkingLevelFields, serializeSchemaFormValuesToJson, toSchemaFieldSpec, validateAndBuildSchemaFormPayload,
 } from './ui/schema-form-model.js'
 export type {
   ExtractedSchemaForm, HydrateSchemaFormErrorReason, HydrateSchemaFormResult, SchemaFormCopy,

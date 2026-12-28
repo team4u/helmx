@@ -26,6 +26,7 @@ export interface SchemaFieldControlProps {
   spec: SchemaFieldSpec
   value: SchemaFieldDraftValue | number | undefined
   onChange: (next: SchemaFieldDraftValue) => void
+  modelThinking?: { level?: string; onChange: (model: string, level: string | null) => void }
   id?: string
   ariaLabel?: string
   placeholder?: string
@@ -193,13 +194,15 @@ function TagsField({ value, onChange, locale, size, ...input }: DraftInputProps<
   </Stack>
 }
 
-function ModelFieldControl({ spec, value, id, ariaLabel, size, invalid, disabled, copy, onNotice, onChange }: {
+function ModelFieldControl({ spec, value, id, ariaLabel, size, invalid, disabled, copy, onNotice, onChange, modelThinking }: {
   spec: Extract<SchemaFieldSpec, { kind: 'model' }>
   copy: SchemaFieldControlCopy
   onNotice?: SchemaFieldControlProps['onNotice']
+  modelThinking?: SchemaFieldControlProps['modelThinking']
   ariaLabel?: string
 } & Omit<DraftInputProps, 'locale' | 'aria-label' | 'placeholder'>) {
   const port = useContext(PluginClientHostContext)
+  const applyModel = modelThinking?.onChange ?? onChange
   const unsetText = spec.placeholderLabel ?? copy.modelUnset
   if (port === null) {
     return <Input id={id} type="text" size={size} invalid={invalid} disabled aria-label={ariaLabel} placeholder={unsetText} value={value} readOnly />
@@ -208,10 +211,10 @@ function ModelFieldControl({ spec, value, id, ariaLabel, size, invalid, disabled
     <ModelPickerControl
       variant="field" size={size} invalid={invalid} buttonId={id} buttonAriaLabel={ariaLabel}
       placeholderLabel={unsetText} effectiveModel={value || undefined}
-      activeThinkingLevel="" showResetDefault={spec.allowReset !== false}
+      activeThinkingLevel={modelThinking?.level ?? ''} showResetDefault={spec.allowReset !== false}
       resetLabel={spec.resetLabel ?? copy.modelUnset} resetTitle={spec.resetTitle ?? copy.modelResetTitle}
-      enableShortcut={false} showThinkingLevels={false} disabled={disabled} copy={copy.modelPicker}
-      onNotice={onNotice} onApply={onChange} onResetDefault={() => onChange('')}
+      enableShortcut={false} showThinkingLevels={modelThinking !== undefined} disabled={disabled} copy={copy.modelPicker}
+      onNotice={onNotice} onApply={applyModel} onResetDefault={() => applyModel('', null)}
     />
   )
 }
@@ -226,7 +229,7 @@ export function SchemaFieldControl(props: SchemaFieldControlProps): React.JSX.El
 /** SchemaForm resolves locale and nested model-picker overrides once for the whole form. */
 export function ResolvedSchemaFieldControl({
   spec, value, onChange, id, ariaLabel, placeholder, size = 'md', invalid, disabled = false,
-  inline = false, popoverClassName = 'helmx-select-popover-wide', browseNodeId, browseDisabledReason,
+  inline = false, popoverClassName = 'helmx-select-popover-wide', browseNodeId, browseDisabledReason, modelThinking,
   locale, copy, onNotice,
 }: SchemaFieldControlProps & { locale: HelmxLocale; copy: SchemaFieldControlCopy }): React.JSX.Element {
   const control = { id, invalid, disabled, 'aria-label': ariaLabel }
@@ -267,7 +270,7 @@ export function ResolvedSchemaFieldControl({
     return <Input {...input} type="number" size={size} min={spec.minimum} max={spec.maximum} step={spec.integer === true ? 1 : 'any'} />
   }
   if (spec.kind === 'model') {
-    return <ModelFieldControl {...draft} spec={spec} ariaLabel={ariaLabel} copy={copy} onNotice={onNotice} />
+    return <ModelFieldControl {...draft} spec={spec} ariaLabel={ariaLabel} copy={copy} onNotice={onNotice} modelThinking={modelThinking} />
   }
   if (spec.kind === 'directory' || spec.kind === 'file') {
     return <DirectoryInput {...draft} inline={inline} mode={spec.kind} ariaLabel={ariaLabel} placeholder={placeholder}

@@ -39,6 +39,8 @@ export interface SchemaFormFieldSpec {
   placeholder?: string
   collapsed?: boolean
   nodeRef?: string
+  thinkingLevelField?: string
+  thinkingLevelOptions?: readonly SchemaFormEnumOption[]
   secret?: boolean
   condition?: { rule: SchemaFieldCondition; selector: Pick<SchemaFormFieldSpec, 'kind' | 'options' | 'defaultValue' | 'hasDefault' | 'required'> }
 }
@@ -77,6 +79,10 @@ export function schemaRowPaths(parent: string, kind: SchemaFormCollectionDraft['
     const key = dictionary ? name : String(index)
     return { name, key, invalid, path: schemaFormPath(parent, invalid ? index : key), label: dictionary ? name : `${label} ${index + 1}` }
   }
+}
+
+export function schemaFormThinkingLevelFields(fields: readonly SchemaFormFieldSpec[]): ReadonlySet<string> {
+  return new Set(fields.flatMap(field => field.thinkingLevelField ?? []))
 }
 
 export function isStructuredField({ kind }: SchemaFormFieldSpec) {
@@ -265,10 +271,19 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
       const field = extract(prop, key, required.has(key), depth)
       return field === undefined ? [] : [field]
     })
-    if (!rule) return fields
-    const selector = fields.find((field) => field.key === rule.field)
+    const linkedFields = fields.map(field => {
+      if (field.thinkingLevelField === undefined) return field
+      const level = fields.find(sibling => sibling.key === field.thinkingLevelField && sibling !== field && !sibling.secret)
+      if (level?.kind === 'string') return field
+      if (level?.kind === 'enum' && level.options?.every(option => typeof option.raw === 'string')) {
+        return { ...field, thinkingLevelOptions: level.options }
+      }
+      return { ...field, thinkingLevelField: undefined }
+    })
+    if (!rule) return linkedFields
+    const selector = linkedFields.find((field) => field.key === rule.field)
     if (selector?.kind !== 'enum' && selector?.kind !== 'boolean') { issue = 'unsupported_condition'; return [] }
-    return fields.map((field) => rule.matched.required.has(field.key) || rule.matched.forbidden.has(field.key) || rule.otherwise.required.has(field.key) || rule.otherwise.forbidden.has(field.key)
+    return linkedFields.map((field) => rule.matched.required.has(field.key) || rule.matched.forbidden.has(field.key) || rule.otherwise.required.has(field.key) || rule.otherwise.forbidden.has(field.key)
       ? { ...field, condition: { rule, selector } } : field)
   }
   const extract = (prop: Record<string, unknown>, key: string, required: boolean, depth: number): SchemaFormFieldSpec | undefined => {
@@ -300,6 +315,7 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
       unit: unit === 'ms' || unit === 's' || unit === 'min' || unit === 'h' ? unit : undefined,
       placeholder: placeholder === undefined ? undefined : resolveLocalizedText(placeholder, options.locale ?? DEFAULT_HELMX_LOCALE),
       collapsed: metadata?.['collapsed'] === true, nodeRef: dOptionalTrimmedString(metadata?.['nodeRef']), secret,
+      thinkingLevelField: kind === 'model' ? dOptionalTrimmedString(metadata?.['thinkingLevelField']) : undefined,
     }
   }
   const root = asRecord(schema)
