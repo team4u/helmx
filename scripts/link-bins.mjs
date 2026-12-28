@@ -51,7 +51,7 @@ function wrapper(entry) {
   return [
     '#!/bin/sh',
     `# ${MARKER} — do not edit by hand; run pnpm unlink:bins to undo`,
-    `exec "${tsx}" "${path.join(ROOT, entry)}" "$@"`,
+    `exec "${tsx}" --tsconfig "${path.join(ROOT, 'tsconfig.dev.json')}" "${path.join(ROOT, entry)}" "$@"`,
     '',
   ].join('\n')
 }

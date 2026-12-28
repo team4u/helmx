@@ -70,12 +70,15 @@ export async function loadSdkTypesBundle(): Promise<SdkTypesBundle> {
   }
   const generatorUrl = new URL(['..', '..', 'scripts', 'generate-sdk-types.mjs'].join('/'), import.meta.url).href
   try {
-    const gen = (await import(generatorUrl)) as { verifyBuiltSdkTypesSnapshot?: () => { outFile: string } | null; buildSdkTypesBundle?: () => unknown }
+    const gen = (await import(generatorUrl)) as {
+      verifyBuiltSdkTypesSnapshot?: () => { outFile: string } | null
+      buildSdkTypesBundle?: (options: { fromSource: boolean }) => unknown
+    }
     if (typeof gen.verifyBuiltSdkTypesSnapshot !== 'function' || typeof gen.buildSdkTypesBundle !== 'function') {
       throw new CliError('workspace SDK types generator does not export verifyBuiltSdkTypesSnapshot/buildSdkTypesBundle', 'sdk_types_unavailable')
     }
     const verified = gen.verifyBuiltSdkTypesSnapshot()
-    if (!verified) return (cachedBundle = validateSdkTypesBundle(gen.buildSdkTypesBundle()))
+    if (!verified) return (cachedBundle = validateSdkTypesBundle(gen.buildSdkTypesBundle({ fromSource: true })))
     try {
       const mod = (await import(pathToFileURL(verified.outFile).href)) as { EMBEDDED_SDK_TYPES_PAYLOAD?: unknown }
       if (typeof mod.EMBEDDED_SDK_TYPES_PAYLOAD !== 'string' || !mod.EMBEDDED_SDK_TYPES_PAYLOAD) {

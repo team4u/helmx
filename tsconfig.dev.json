@@ -3,12 +3,24 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
+      "@helmx/env-io": ["packages/env-io/src/index.ts"],
+      "@helmx/env-io/hub-payload": ["packages/env-io/src/hub-payload.ts"],
+      "@helmx/env-io/internal/host-files": ["packages/env-io/src/host-files.ts"],
+      "@helmx/env-io/internal/pipe": ["packages/env-io/src/pipe-transport.ts"],
+      "@helmx/env-io/internal/ws": ["packages/env-io/src/birpc-events.ts"],
+      "@helmx/env-io/text-edit-diff": ["packages/env-io/src/text-edit-diff.ts"],
+      "@helmx/envfabric": ["packages/envfabric/src/index.ts"],
+      "@helmx/envfabric/testing": ["packages/envfabric/src/testing.ts"],
+      "@helmx/hub-http": ["packages/hub-http/src/index.ts"],
       "@helmx/kernel": ["packages/kernel/src/index.ts"],
       "@helmx/kernel/testing": ["packages/kernel/src/testing.ts"],
       "@helmx/platform": ["packages/platform/src/index.ts"],
       "@helmx/platform/testing": ["packages/platform/src/testing.ts"],
+      "@helmx/plugin-build": ["packages/plugin-build/src/index.ts"],
       "@helmx/plugins": ["packages/plugins/src/index.ts"],
-      "@helmx/plugins/*": ["packages/plugins/src/*"]
+      "@helmx/plugins/*": ["packages/plugins/src/*"],
+      "@helmx/protocol": ["packages/protocol/src/index.ts"],
+      "@helmx/protocol/browser": ["packages/protocol/src/browser.ts"]
     }
   }
 }
