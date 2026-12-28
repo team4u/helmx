@@ -125,13 +125,18 @@ export class ModelStreamObserver {
     target: AssistantMessageEventStream, meta: ModelStreamRequestMeta, signal: AbortSignal | undefined, clearActive: () => void,
   ): AsyncGenerator<AssistantMessageEvent> {
     let ended = false
-    const emitEnd = (stopReason: string, usageOutput: number | undefined, at: number): void => {
+    const emitEnd = (stopReason: string, usage: AssistantMessage['usage'] | undefined, at: number): void => {
       if (ended) return
       ended = true
       clearActive()
+      const usageOutput = posOutputOf(usage?.output)
+      const reasoning = usage?.reasoning
       this.safeEmit({
         type: 'conversation.stream', kind: 'response_end', ...meta,
-        stopReason: stopReason || 'stop', ...(usageOutput !== undefined ? { usageOutput } : {}), at,
+        stopReason: stopReason || 'stop', at,
+        ...(usageOutput !== undefined ? { usageOutput } : {}),
+        ...(reasoning !== undefined && Number.isSafeInteger(reasoning) && reasoning >= 0 &&
+            usageOutput !== undefined && reasoning <= usageOutput ? { usageReasoning: reasoning } : {}),
       })
     }
     try {
@@ -147,13 +152,13 @@ export class ModelStreamObserver {
 
   private handleStreamEvent(
     meta: ModelStreamRequestMeta, event: AssistantMessageEvent,
-    emitEnd: (stopReason: string, usageOutput: number | undefined, at: number) => void,
+    emitEnd: (stopReason: string, usage: AssistantMessage['usage'] | undefined, at: number) => void,
   ): void {
     try {
       const at = this.now()
       if (event.type === 'start') return
-      if (event.type === 'done') { emitEnd(event.reason || 'stop', posOutputOf(event.message.usage?.output), at); return }
-      if (event.type === 'error') { emitEnd(event.reason || 'error', posOutputOf(event.error.usage?.output), at); return }
+      if (event.type === 'done') { emitEnd(event.reason || 'stop', event.message.usage, at); return }
+      if (event.type === 'error') { emitEnd(event.reason || 'error', event.error.usage, at); return }
       const mapped = BLOCK_EVENTS[event.type]
       if (!mapped) return
       const [kind, blockType] = mapped

@@ -169,6 +169,10 @@ export function validateConversationStreamEvent(payload: unknown): ConversationS
   if ('usageOutput' in parsed && parsed.usageOutput !== undefined && !Number.isFinite(parsed.usageOutput)) {
     failEvent('conversation.stream usageOutput must be a finite positive number')
   }
+  if (parsed.kind === 'response_end' && parsed.usageReasoning !== undefined &&
+      (parsed.usageOutput === undefined || parsed.usageReasoning > parsed.usageOutput)) {
+    failEvent('conversation.stream response_end requires usageReasoning within usageOutput')
+  }
   if (parsed.kind === 'block_start' && parsed.cjkChars !== undefined && (parsed.chars === undefined || parsed.cjkChars > parsed.chars)) {
     failEvent('conversation.stream block_start requires chars >= cjkChars >= 0')
   }

@@ -14,12 +14,18 @@ export { CONTEXT_INVALIDATION_ENTRY_KINDS } from '../context-receipt/session-con
 
 export type TokenSpeedSource = 'provider' | 'estimate' | 'mixed'
 export type TokenSpeedBasis = 'decode' | 'end_to_end'
+export interface TokenSpeedRate {
+  tps: number
+  basis: TokenSpeedBasis
+  tokens: number
+  ms: number
+  source: TokenSpeedSource
+  excludesUnobservedReasoning?: true
+}
 export interface TokenSpeedStatus {
   phase: 'decoding' | 'tools' | 'settled'
-  tps?: number
-  basis?: TokenSpeedBasis
+  rate?: TokenSpeedRate
   outputTokens: number
-  decodeMs: number
   source: TokenSpeedSource
   ttftMs?: number
   windowMs: number
@@ -73,9 +79,12 @@ export function asConversationStreamEvent(payload: unknown): ConversationStreamE
     case 'block_end':
       if (!isBlockType(payload.blockType)) return undefined
       return { ...base, kind: 'block_end', blockType: payload.blockType, ...optUsage }
-    case 'response_end':
+    case 'response_end': {
       if (typeof payload.stopReason !== 'string' || payload.stopReason === '') return undefined
-      return { ...base, kind: 'response_end', stopReason: payload.stopReason, ...optUsage }
+      const reasoning = payload.usageReasoning
+      if (reasoning !== undefined && (!isNonNegInt(reasoning) || rawUsage === undefined || reasoning > rawUsage)) return undefined
+      return { ...base, kind: 'response_end', stopReason: payload.stopReason, ...optUsage, ...(reasoning !== undefined ? { usageReasoning: reasoning } : {}) }
+    }
     default:
       return undefined
   }

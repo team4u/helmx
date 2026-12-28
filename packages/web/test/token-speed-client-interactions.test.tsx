@@ -23,9 +23,13 @@ let TokenSpeedStatusBadge: (props: ComposerStatusSlotProps) => React.ReactElemen
 
 const CONV = 10
 const LIVE: TokenSpeedStatus = {
-  phase: 'decoding', tps: 52.35, basis: 'decode', outputTokens: 500, decodeMs: 4_000, source: 'mixed', ttftMs: 180, windowMs: 1000, updatedAt: 5_000,
+  phase: 'decoding', rate: { tps: 52.35, basis: 'decode', tokens: 45, ms: 860, source: 'mixed' },
+  outputTokens: 500, source: 'mixed', ttftMs: 180, windowMs: 1000, updatedAt: 5_000,
 }
-const SETTLED: TokenSpeedStatus = { ...LIVE, phase: 'settled', tps: 125, outputTokens: 1_200, decodeMs: 9_600, updatedAt: 12_000 }
+const SETTLED: TokenSpeedStatus = {
+  ...LIVE, phase: 'settled', rate: { tps: 125, basis: 'decode', tokens: 1_000, ms: 8_000, source: 'provider', excludesUnobservedReasoning: true },
+  outputTokens: 1_200, source: 'provider', updatedAt: 12_000,
+}
 
 async function withBadge(
   ctx: PluginClientContextType, initial: TokenSpeedStatus | undefined,
@@ -51,7 +55,7 @@ describe('token-speed-client-interactions', () => {
     const ctx = makeSpyHost({ pluginId: TOKEN_SPEED_PLUGIN_ID, conversationId: CONV, theme: 'dark', locale: 'en' })
     await withBadge(ctx, undefined, async (container, badge, publish) => {
       assert.equal(container.innerHTML, '')
-      for (const empty of [null, { ...LIVE, tps: undefined }, { ...LIVE, tps: 0 }]) {
+      for (const empty of [null, { ...LIVE, rate: undefined }, { ...LIVE, rate: { ...LIVE.rate!, tps: 0 } }]) {
         await publish(empty)
         assert.ok(badge() === null)
       }
@@ -59,11 +63,11 @@ describe('token-speed-client-interactions', () => {
       const live = badge()!
       assert.ok(live !== null && live.classList.contains('mono') && live.classList.contains('tabular-nums') && live.tagName === 'SPAN')
       assert.equal(live.textContent, '52 t/s')
-      assert.match(live.getAttribute('title') ?? '', /^Live decode 52 tok\/s \(1\.0s sliding-window rate, basis provider usage \+ CJK-aware char estimate; excludes TTFT and tool execution; 500 tok generated \/ 4\.0s net decode; TTFT 180ms\)$/)
+      assert.equal(live.getAttribute('title'), 'Live decode 52 tok/s (45 tok / 860 ms · provider usage + CJK-aware char estimate · TTFT 180 ms)')
 
-      await publish({ ...LIVE, phase: 'tools', tps: 61.6 })
+      await publish({ ...LIVE, phase: 'tools', rate: { ...LIVE.rate!, tps: 62, tokens: 31, ms: 500 } })
       assert.equal(badge()!.textContent, '62 t/s')
-      assert.match(badge()!.getAttribute('title') ?? '', /^Timer paused during tools · latest decode 62 tok\/s/)
+      assert.match(badge()!.getAttribute('title') ?? '', /^Tools running · latest decode 62 tok\/s/)
     })
   })
 
@@ -71,26 +75,28 @@ describe('token-speed-client-interactions', () => {
     const zh = makeSpyHost({ pluginId: TOKEN_SPEED_PLUGIN_ID, conversationId: CONV, theme: 'dark', locale: 'zh-CN' })
     await withBadge(zh, SETTLED, (_, badge) => {
       assert.equal(badge()!.textContent, '125 t/s')
-      assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（对账累计 1200 tok，解码净耗时 9\.6s，口径 供应商 usage \+ 中英字符估算混合；不含首字延迟与工具执行；首字延迟 180ms）$/)
+      assert.equal(badge()!.getAttribute('title'), '最近回合解码 125 tok/s（1000 token / 8.0 s · 供应商 usage · 扣除未能计时的推理 token · 累计输出 1200 token · 首字延迟 180 ms）')
     })
 
     await withBadge(zh, LIVE, async (_, badge, publish) => {
       const live = badge()!
       assert.equal(live.textContent, '52 t/s')
       const title = live.getAttribute('title') ?? ''
-      assert.match(title, /^实时解码 52 tok\/s（1\.0s 滑动窗口速率，口径 供应商 usage \+ 中英字符估算混合；不含首字延迟与工具执行；已生成 500 tok \/ 解码 4\.0s；首字延迟 180ms）$/)
+      assert.equal(title, '实时解码 52 tok/s（45 token / 860 ms · 供应商 usage + 中英字符估算混合 · 首字延迟 180 ms）')
       assert.equal(EMOJI_RE.test(title), false)
 
       // Turn settlement keeps the reconciled last-turn rate in the row; the tooltip switches from live decode to the settled reconciliation.
       await publish(SETTLED)
       assert.equal(badge()!.textContent, '125 t/s')
-      assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（对账累计 1200 tok，解码净耗时 9\.6s/)
+      assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（1000 token \/ 8\.0 s/)
 
       // A new turn's first live frame replaces the settled reading without remount noise.
-      await publish({ ...LIVE, phase: 'decoding', tps: 30.2, outputTokens: 20, decodeMs: 600, ttftMs: undefined })
+      await publish({ ...LIVE, rate: undefined, outputTokens: 1, ttftMs: undefined })
+      assert.ok(badge() === null)
+      await publish({ ...LIVE, rate: { ...LIVE.rate!, tps: 30, tokens: 18, ms: 600 }, outputTokens: 20, ttftMs: undefined })
       assert.equal(badge()!.textContent, '30 t/s')
-      assert.doesNotMatch(badge()!.getAttribute('title') ?? '', /；首字延迟 \d+ms/)
-      assert.match(badge()!.getAttribute('title') ?? '', /已生成 20 tok \/ 解码 0\.6s）$/)
+      assert.doesNotMatch(badge()!.getAttribute('title') ?? '', /首字延迟 \d+ ms/)
+      assert.match(badge()!.getAttribute('title') ?? '', /（18 token \/ 600 ms · 供应商 usage \+ 中英字符估算混合）$/)
     })
   })
 })

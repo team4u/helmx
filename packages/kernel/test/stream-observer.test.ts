@@ -84,6 +84,7 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
         s.push({ type: 'toolcall_delta', contentIndex: 2, delta: '{"cmd":"pwd"}', partial: p })
         s.push({ type: 'toolcall_end', contentIndex: 2, toolCall: { type: 'toolCall', id: 'c1', name: 'bash', arguments: { cmd: 'pwd' } }, partial: p })
         const fin = dummyMsg('toolUse', 35)
+        fin.usage.reasoning = 8
         s.push({ type: 'done', reason: 'toolUse', message: fin })
         s.end(fin)
       })
@@ -112,7 +113,7 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
     const end = emitted[10] as Extract<ConversationStreamEvent, { kind: 'response_end' }>
     assert.ok(toolStart.blockType === 'toolCall' && toolStart.chars === 4 && toolStart.cjkChars === 0)
     assert.ok(thinkDelta.blockType === 'thinking' && thinkDelta.chars === 4 && thinkDelta.cjkChars === 2)
-    assert.ok(end.stopReason === 'toolUse' && end.usageOutput === 35)
+    assert.ok(end.stopReason === 'toolUse' && end.usageOutput === 35 && end.usageReasoning === 8)
 
     // Unregistered completeSimple emits zero events.
     emitted.length = 0

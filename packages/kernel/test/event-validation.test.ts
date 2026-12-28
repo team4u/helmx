@@ -207,13 +207,17 @@ describe('live, session_doc, stream, turn_context, pruneUndefined & assertBodySc
     assert.equal(bs.kind, 'block_start')
     assert.equal('usageOutput' in bs, false)
     assert.equal(validateConversationStreamEvent({ ...base, kind: 'delta', blockType: 'text', chars: 6, cjkChars: 4, usageOutput: 12, at: 80 }).kind, 'delta')
-    assert.equal(validateConversationStreamEvent({ ...base, kind: 'response_end', stopReason: 'stop', usageOutput: 42, at: 120 }).kind, 'response_end')
+    const end = { ...base, kind: 'response_end', stopReason: 'stop', usageOutput: 42, at: 120 } as const
+    assert.deepEqual(validateConversationStreamEvent({ ...end, usageReasoning: 0 }), { ...end, usageReasoning: 0 })
+    assert.deepEqual(validateConversationStreamEvent({ ...end, usageReasoning: 12 }), { ...end, usageReasoning: 12 })
     for (const bad of [
       null, {}, { ...base, kind: 'request_start', conversationId: 0, at: 1 }, { ...base, kind: 'request_start', at: Number.NaN },
       { ...base, kind: 'request_start', at: -1 }, { ...base, kind: 'request_start', at: 1, extra: 'leak' },
       { ...base, kind: 'block_start', blockType: 'text', cjkChars: 1, at: 1 }, { ...base, kind: 'block_start', blockType: 'toolCall', chars: 2, cjkChars: 3, at: 1 },
       { ...base, kind: 'delta', blockType: 'text', chars: 2, cjkChars: 3, at: 1 }, { ...base, kind: 'delta', blockType: 'image', chars: 2, cjkChars: 0, at: 1 },
       { ...base, kind: 'block_end', blockType: 'thinking', usageOutput: 0, at: 1 }, { ...base, kind: 'response_end', stopReason: '', at: 1 },
+      { ...end, usageReasoning: -1 }, { ...end, usageReasoning: 0.5 }, { ...end, usageReasoning: 43 },
+      { ...end, usageOutput: undefined, usageReasoning: 1 },
     ]) {
       assert.throws(() => validateConversationStreamEvent(bad), HelmxError)
     }

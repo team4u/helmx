@@ -75,7 +75,7 @@ const specialPayloads = {
     streamVariant('block_start', { blockType: STREAM_BLOCK, chars: field.optNonNegInt, cjkChars: field.optNonNegInt, usageOutput: s.optional(POS_OUTPUT) }),
     streamVariant('delta', { blockType: STREAM_BLOCK, chars: field.safeNonNegInt, cjkChars: field.safeNonNegInt, usageOutput: s.optional(POS_OUTPUT) }),
     streamVariant('block_end', { blockType: STREAM_BLOCK, usageOutput: s.optional(POS_OUTPUT) }),
-    streamVariant('response_end', { stopReason: field.nonEmpty, usageOutput: s.optional(POS_OUTPUT) }),
+    streamVariant('response_end', { stopReason: field.nonEmpty, usageOutput: s.optional(POS_OUTPUT), usageReasoning: field.optNonNegInt }),
   ]),
   conversationTurnContext: s.object({
     type: s.literal('conversation.turn_context'),

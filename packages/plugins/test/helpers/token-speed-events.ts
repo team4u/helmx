@@ -14,5 +14,5 @@ export const chunk = (taskId: number, at: number, blockType: ConversationStreamB
   ({ ...frame(taskId, at), kind: 'delta', blockType, chars, cjkChars: 0, ...opts })
 export const blkEnd = (taskId: number, at: number, blockType: ConversationStreamBlockType, opts?: Options): ConversationStreamEvent =>
   ({ ...frame(taskId, at), kind: 'block_end', blockType, ...opts })
-export const respEnd = (taskId: number, at: number, stopReason: string, opts?: Options): ConversationStreamEvent =>
+export const respEnd = (taskId: number, at: number, stopReason: string, opts?: Options & { usageReasoning?: number }): ConversationStreamEvent =>
   ({ ...frame(taskId, at), kind: 'response_end', stopReason, ...opts })

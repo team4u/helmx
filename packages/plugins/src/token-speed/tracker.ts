@@ -1,38 +1,64 @@
-/**
- * Pure raw-stream token decoding speed tracker (no IO, injectable clock).
- * Segments key by `(taskId, attempt)`; completed segments fold into totals immediately while
- * failed/aborted/deferred attempts are discarded; mid-stream joins omit TTFT and settled rate.
- */
 import type { ConversationStreamEvent } from '@helmx/protocol'
 import {
   MIN_BUFFERED_REQUEST_MS, MIN_BUFFERED_TOKENS, MIN_SETTLED_DECODE_MS,
-  type TokenSpeedBasis, type TokenSpeedSource, type TokenSpeedStatus,
+  type TokenSpeedBasis, type TokenSpeedRate, type TokenSpeedSource, type TokenSpeedStatus,
 } from './contracts.js'
 
-interface Segment {
-  id: number; attempt: number; chars: number; cjkChars: number
-  providerOutput: number; tokens: number; usedEstimate: boolean; usedProvider: boolean
-  requestStartedAt?: number; firstActivityAt?: number; lastActivityAt?: number
-  hasTokenDelta: boolean; midStream: boolean; rateExcluded: boolean
-}
+type BlockEvent = Extract<ConversationStreamEvent, { blockType: string }>
+type EndEvent = Extract<ConversationStreamEvent, { kind: 'response_end' }>
+type RateSample = Omit<TokenSpeedRate, 'tps' | 'basis'>
 
-const COMPACT_AT = 5000
-const emptyTotals = () => ({
-  tokens: 0, decodeMs: 0, rateTokens: 0,
-  bufferedTokens: 0, bufferedRequestMs: 0, provider: false, estimate: false, count: 0,
-})
-const spanOf = (s: Segment): number =>
-  s.firstActivityAt === undefined || s.lastActivityAt === undefined ? 0 : Math.max(0, s.lastActivityAt - s.firstActivityAt)
+const MAX_DECODE_TPS = 10_000
+const SHORT_BURST_MS = 1_000
+const WAIT_TO_BURST_RATIO = 4
+const followsLongWait = (start: number, end: number, requestStart: number | undefined) =>
+  requestStart !== undefined && end - start < SHORT_BURST_MS && start - requestStart > WAIT_TO_BURST_RATIO * (end - start)
 
-/** CJK-aware lightweight output token estimate (CJK/fullwidth ~0.7 tok/char, non-CJK ~0.25 tok/char). */
+/** CJK/fullwidth ~0.7 tok/char, other characters ~0.25 tok/char. */
 export const estimateTokensOf = (chars: number, cjkChars = 0): number => {
   if (chars <= 0) return 0
   const cjk = Math.min(Math.max(0, cjkChars), chars)
   return Math.max(1, Math.ceil(cjk * 0.7 + (chars - cjk) * 0.25))
 }
 
+const sourceOf = (provider: boolean, estimate: boolean): TokenSpeedSource =>
+  provider ? (estimate ? 'mixed' : 'provider') : 'estimate'
+
+const rateOf = (sample: RateSample, basis: TokenSpeedBasis): TokenSpeedRate | undefined => {
+  const tps = 1000 * sample.tokens / sample.ms
+  if (!(tps > 0 && Number.isFinite(tps)) || basis === 'decode' && tps > MAX_DECODE_TPS) return undefined
+  return { ...sample, basis, tps }
+}
+
+/** Weighted timing distribution of actual content. Spread rejects a long span inflated by a few stray characters. */
+class ContentFlow {
+  first?: number
+  last = 0
+  private chars = 0
+  private meanOffset = 0
+  private squaredDeviation = 0
+
+  record(at: number, chars: number): void {
+    this.first ??= at
+    this.last = Math.max(this.last, at)
+    this.chars += chars
+    const offset = at - this.first
+    const delta = offset - this.meanOffset
+    this.meanOffset += delta * chars / this.chars
+    this.squaredDeviation += chars * delta * (offset - this.meanOffset)
+  }
+
+  get measured(): boolean {
+    if (this.first === undefined) return false
+    const span = this.last - this.first
+    return span >= MIN_SETTLED_DECODE_MS && this.squaredDeviation / this.chars >= (span / 4) ** 2
+  }
+}
+
+interface WindowEvent { time: number; provider: number; estimate: number }
+
 export class SlidingWindow {
-  private readonly events: Array<{ time: number; tokens: number; segment: number }> = []
+  private readonly events: WindowEvent[] = []
   private start = 0
   constructor(private windowMs: number, private readonly minSpanMs: number) {}
 
@@ -45,242 +71,249 @@ export class SlidingWindow {
   }
   reset(): void { this.events.length = 0; this.start = 0 }
 
-  private push(time: number, tokens: number, segment: number): void {
-    this.events.push({ time, tokens, segment })
-    if (this.start >= COMPACT_AT) { this.events.splice(0, this.start); this.start = 0 }
+  record(time: number, tokens: number, source: 'provider' | 'estimate'): void {
+    let last = this.events.at(-1)
+    if (!last || last.time < time) {
+      last = { time, provider: 0, estimate: 0 }
+      this.events.push(last)
+    }
+    last[source] += tokens
+    if (this.start >= 5000) { this.events.splice(0, this.start); this.start = 0 }
   }
 
-  /** Record a 0-token segment activity anchor (e.g. silent reasoning start) without inflating token sums. */
-  markAnchor(time: number, segment: number): void {
-    if (this.events[this.events.length - 1]?.segment !== segment) this.push(time, 0, segment)
-  }
-
-  record(time: number, tokens: number, segment: number): void { if (tokens > 0) this.push(time, tokens, segment) }
-
-  getTps(now: number): number {
+  sample(now: number): RateSample | undefined {
     const cutoff = now - this.windowMs
     while (this.start < this.events.length && this.events[this.start]!.time < cutoff) this.start += 1
-    if (this.start >= this.events.length) return 0
-    let tokens = 0
-    for (let i = this.start; i < this.events.length; i += 1) tokens += this.events[i]!.tokens
-    if (tokens <= 0) return 0
-    const first = this.events[this.start]!
-    const last = this.events[this.events.length - 1]!
-    const prev = this.start > 0 ? this.events[this.start - 1] : undefined
-    const spanStart = first.time === last.time && first.segment === last.segment && prev?.segment === first.segment ? prev.time : first.time
-    return (1000 * tokens) / Math.max(now - spanStart, this.minSpanMs)
+    const first = this.events[this.start]
+    const last = this.events.at(-1)
+    if (!first || !last) return undefined
+    const ms = last.time - first.time
+    if (ms < Math.min(this.minSpanMs, this.windowMs / 2)) return undefined
+    // The first arrival anchors the interval. Its tokens arrived before any measurable time elapsed.
+    let provider = 0, estimate = 0
+    const flow = new ContentFlow()
+    if (first.provider + first.estimate > 0) flow.record(first.time, first.provider + first.estimate)
+    for (let i = this.start + 1; i < this.events.length; i += 1) {
+      const event = this.events[i]!
+      provider += event.provider
+      estimate += event.estimate
+      if (event.provider + event.estimate > 0) flow.record(event.time, event.provider + event.estimate)
+    }
+    if (!flow.measured) return undefined
+    return { tokens: provider + estimate, ms, source: sourceOf(provider > 0, estimate > 0) }
   }
 }
 
+interface Segment {
+  attempt: number
+  requestStartedAt?: number
+  answer: ContentFlow
+  thinking: ContentFlow
+  openThinking?: { at: number; hasContent: boolean }
+  timedThinkingStart?: number
+  timedThinkingEnd?: number
+  thinkingUsage: boolean
+  chars: number
+  cjkChars: number
+  providerOutput: number
+  unmeteredContent: boolean
+  tokens: number
+  usedEstimate: boolean
+  usedProvider: boolean
+}
+
+const firstOf = (...values: (number | undefined)[]): number | undefined => {
+  const first = Math.min(...values.map((at) => at ?? Infinity))
+  return Number.isFinite(first) ? first : undefined
+}
+
+const mergeSample = (a: RateSample | undefined, b: RateSample): RateSample => a === undefined ? b : ({
+  tokens: a.tokens + b.tokens, ms: a.ms + b.ms,
+  source: a.source === b.source ? a.source : 'mixed',
+  ...(a.excludesUnobservedReasoning || b.excludesUnobservedReasoning ? { excludesUnobservedReasoning: true } : {}),
+})
+
 export class ConversationTokenSpeedTracker {
-  private segmentSeq = 0
-  private active?: Segment
-  private readonly pending = new Map<number, Segment>()
-  // Older task IDs are rejected outright, so only the newest task needs a replay guard.
+  private active?: { taskId: number; segment: Segment }
   private completedAttempt = 0
   private highestTaskId = 0
-  private readonly totals = emptyTotals()
   private readonly window: SlidingWindow
-  private liveRate?: { tps: number; basis: TokenSpeedBasis }
-  private sawContent = false
+  private liveRate?: TokenSpeedRate
+  private lastRate?: TokenSpeedRate
+  private lastPhase: 'decoding' | 'tools' = 'decoding'
+  private count = 0
+  private tokens = 0
+  private usedProvider = false
+  private usedEstimate = false
   private ttftMs?: number
-  private phase: 'decoding' | 'tools' = 'decoding'
+  private decoded?: RateSample
+  private buffered?: RateSample
 
   constructor(options: { windowMs: number; minSpanMs: number }) {
     this.window = new SlidingWindow(options.windowMs, options.minSpanMs)
   }
 
-  setWindowMs(windowMs: number): boolean { return this.window.setWindowMs(windowMs) }
+  setWindowMs(windowMs: number): boolean {
+    if (!this.window.setWindowMs(windowMs)) return false
+    this.liveRate = undefined
+    return true
+  }
 
   observeStream(event: ConversationStreamEvent): void {
-    if (event.taskId < this.highestTaskId || event.attempt <= (event.taskId === this.highestTaskId ? this.completedAttempt : 0)) return
-    const held = this.pending.get(event.taskId)
+    if (event.taskId < this.highestTaskId || event.taskId === this.highestTaskId && event.attempt <= this.completedAttempt) return
+    const held = this.active?.taskId === event.taskId ? this.active.segment : undefined
     if (held && event.attempt < held.attempt) return
     if (event.taskId > this.highestTaskId) this.completedAttempt = 0
     this.highestTaskId = event.taskId
 
     if (event.kind === 'request_start') {
-      this.phase = 'decoding'
-      if (held?.attempt === event.attempt) return
-      this.startSegment(event.taskId, event.attempt, { requestStartedAt: event.at, midStream: false, providerOutput: 0 })
+      if (held?.attempt !== event.attempt) this.startSegment(event.taskId, event.attempt, event.at, 0)
       return
     }
-
-    const seg = held?.attempt === event.attempt
-      ? held
-      : this.startSegment(event.taskId, event.attempt, {
-          midStream: true, providerOutput: event.kind !== 'response_end' ? (event.usageOutput ?? 0) : 0,
-        })
-    if (event.kind === 'response_end') { this.finishSegment(seg, event); return }
-
-    this.phase = 'decoding'
-    this.active = seg
-    this.captureFirstContent(seg, event.at, this.pending.size > 1)
-    seg.firstActivityAt ??= event.at
-    seg.lastActivityAt = Math.max(seg.lastActivityAt ?? event.at, event.at)
-    this.window.markAnchor(seg.firstActivityAt, seg.id)
-
-    const hasChars = event.kind === 'delta' || event.kind === 'block_start'
-    this.applyChunkTokens(seg, hasChars ? (event.chars ?? 0) : 0, hasChars ? (event.cjkChars ?? 0) : 0, event.usageOutput, event.at)
+    const seg = held?.attempt === event.attempt ? held : this.startSegment(
+      event.taskId, event.attempt, undefined, event.kind === 'response_end' ? 0 : event.usageOutput ?? 0,
+    )
+    if (event.kind === 'response_end') this.finishSegment(seg, event)
+    else this.observeBlock(seg, event)
   }
 
   liveStatus(now: number): TokenSpeedStatus | undefined {
-    const base = this.buildStatus(this.phase, now)
-    if (!base) return undefined
-    if (this.phase === 'decoding' && this.active?.hasTokenDelta) this.sampleWindow(now)
-    const rate = this.liveRate
-    if (!rate || !(rate.tps > 0)) return base
-    return rate.basis === 'end_to_end' ? { ...base, ...rate, decodeMs: this.totals.bufferedRequestMs } : { ...base, ...rate }
-  }
-
-  private sampleWindow(now: number): void {
-    const tps = this.window.getTps(now)
-    if (tps > 0) this.liveRate = { tps, basis: 'decode' }
+    const seg = this.active?.segment
+    if (!seg) return this.status(this.lastPhase, now, this.lastPhase === 'tools' ? this.lastRate : this.liveRate)
+    const first = firstOf(seg.answer.first, seg.thinking.first, seg.timedThinkingStart)
+    const last = Math.max(seg.answer.last, seg.thinking.last, seg.timedThinkingEnd ?? 0)
+    if (first !== undefined && !followsLongWait(first, last, seg.requestStartedAt)) {
+      const sample = this.window.sample(now)
+      const rate = sample && rateOf(sample, 'decode')
+      if (rate) this.liveRate = rate
+    }
+    return this.status('decoding', now, this.liveRate, seg)
   }
 
   settle(now: number): TokenSpeedStatus | undefined {
     this.active = undefined
-    return this.buildStatus('settled', now)
+    const rate = this.decoded ? rateOf(this.decoded, 'decode') : this.buffered && rateOf(this.buffered, 'end_to_end')
+    return this.status('settled', now, rate)
   }
 
-  resetChain(): void {
-    this.active = this.liveRate = this.ttftMs = undefined
-    this.sawContent = false
-    this.pending.clear()
-    this.completedAttempt = this.highestTaskId = this.segmentSeq = 0
-    Object.assign(this.totals, emptyTotals())
-    this.window.reset()
-    this.phase = 'decoding'
-  }
-
-  private computeRate(rateTokens: number, rateDecodeMs: number): { tps: number; basis: TokenSpeedBasis; decodeMs: number } | undefined {
-    if (rateTokens > 0 && rateDecodeMs > 0) {
-      const tps = (rateTokens / rateDecodeMs) * 1000
-      if (Number.isFinite(tps) && tps > 0) return { tps, basis: 'decode', decodeMs: rateDecodeMs }
-    }
-    if (this.totals.bufferedTokens >= MIN_BUFFERED_TOKENS && this.totals.bufferedRequestMs >= MIN_BUFFERED_REQUEST_MS) {
-      const tps = (this.totals.bufferedTokens / this.totals.bufferedRequestMs) * 1000
-      if (Number.isFinite(tps) && tps > 0) return { tps, basis: 'end_to_end', decodeMs: this.totals.bufferedRequestMs }
-    }
-    return undefined
-  }
-
-  private startSegment(taskId: number, attempt: number, init: { requestStartedAt?: number; midStream: boolean; providerOutput: number }): Segment {
-    const seg: Segment = {
-      id: ++this.segmentSeq, attempt, chars: 0, cjkChars: 0,
-      providerOutput: init.providerOutput, tokens: 0, usedEstimate: false, usedProvider: false,
-      ...(init.requestStartedAt !== undefined ? { requestStartedAt: init.requestStartedAt } : {}),
-      hasTokenDelta: false, midStream: init.midStream, rateExcluded: false,
+  private startSegment(taskId: number, attempt: number, requestStartedAt: number | undefined, providerOutput: number): Segment {
+    const segment: Segment = {
+      attempt, requestStartedAt, answer: new ContentFlow(), thinking: new ContentFlow(), thinkingUsage: false,
+      chars: 0, cjkChars: 0, providerOutput, unmeteredContent: false, tokens: 0, usedEstimate: false, usedProvider: false,
     }
     this.window.reset()
-    this.pending.set(taskId, seg)
-    this.active = seg
-    return seg
+    this.liveRate = undefined
+    this.active = { taskId, segment }
+    return segment
   }
 
-  private applyChunkTokens(seg: Segment, deltaChars: number, deltaCjk: number, usageOutput: number | undefined, at: number): void {
-    const prevChars = seg.chars, prevCjk = seg.cjkChars, prevTokens = seg.tokens
-    const addChars = Math.max(0, deltaChars)
-    seg.chars = prevChars + addChars
-    seg.cjkChars = prevCjk + Math.min(Math.max(0, deltaCjk), addChars)
+  private observeBlock(seg: Segment, event: BlockEvent): void {
+    const { at, blockType, usageOutput } = event
+    const chars = event.kind === 'block_end' ? 0 : event.chars ?? 0
+    const isThinking = blockType === 'thinking'
+    if (isThinking && event.kind === 'block_start') seg.openThinking = { at, hasContent: false }
+    const open = seg.openThinking
+    if (isThinking && open && !open.hasContent && (chars > 0 || event.kind === 'block_end')) {
+      if (at - open.at >= MIN_SETTLED_DECODE_MS) {
+        seg.timedThinkingStart ??= open.at
+        seg.timedThinkingEnd = at
+      }
+      if (chars > 0) open.hasContent = true
+    }
+    if (isThinking && event.kind === 'block_end') seg.openThinking = undefined
+    if (chars > 0) (isThinking ? seg.thinking : seg.answer).record(at, chars)
 
-    let deltaTokens = 0
-    if (usageOutput !== undefined && usageOutput > seg.providerOutput) {
-      deltaTokens = seg.midStream ? usageOutput - seg.providerOutput : Math.max(0, usageOutput - prevTokens)
-      seg.tokens = seg.midStream ? prevTokens + deltaTokens : usageOutput
+    const previous = seg.tokens
+    const previousEstimate = estimateTokensOf(seg.chars, seg.cjkChars)
+    seg.chars += chars
+    if (event.kind !== 'block_end') seg.cjkChars += event.cjkChars ?? 0
+    const estimate = estimateTokensOf(seg.chars, seg.cjkChars)
+    const provider = usageOutput !== undefined && usageOutput > seg.providerOutput
+    const usageDelta = provider ? usageOutput - seg.providerOutput : 0
+    // A usage update can cover earlier chunks. Use it for live timing only when it belongs to this interval.
+    const providerSample = provider && seg.providerOutput > 0 && !seg.unmeteredContent
+    if (provider) {
+      seg.tokens = seg.requestStartedAt === undefined ? previous + usageDelta : usageOutput
       seg.providerOutput = usageOutput
       seg.usedProvider = true
-    } else if (seg.chars > prevChars) {
-      const estTotal = estimateTokensOf(seg.chars, seg.cjkChars)
-      const target = seg.midStream
-        ? prevTokens + Math.max(0, estTotal - estimateTokensOf(prevChars, prevCjk))
-        : Math.max(seg.providerOutput, estTotal)
-      if (target > prevTokens) { deltaTokens = target - prevTokens; seg.tokens = target; seg.usedEstimate = true }
+      if (isThinking && event.kind !== 'block_start') seg.thinkingUsage = true
+    } else if (chars > 0) {
+      seg.tokens = seg.requestStartedAt === undefined ? previous + estimate - previousEstimate : Math.max(previous, estimate)
+      if (seg.tokens > previous) seg.usedEstimate = true
     }
-
-    if (deltaTokens > 0) {
-      seg.hasTokenDelta = true
-      this.window.record(at, deltaTokens, seg.id)
-      this.sampleWindow(at)
-    }
+    if (provider || chars > 0) seg.unmeteredContent = !provider
+    if (chars > 0) this.window.record(at, providerSample ? usageDelta : estimate - previousEstimate, providerSample ? 'provider' : 'estimate')
   }
 
-  private finishSegment(seg: Segment, event: Extract<ConversationStreamEvent, { kind: 'response_end' }>): void {
-    this.pending.delete(event.taskId)
+  private finishSegment(seg: Segment, event: EndEvent): void {
     this.completedAttempt = seg.attempt
-    if (this.active === seg) this.active = undefined
+    this.active = undefined
+    if (event.stopReason === 'error' || event.stopReason === 'aborted' || event.stopReason === 'deferred') { this.liveRate = undefined; return }
 
-    if (event.stopReason === 'error' || event.stopReason === 'aborted' || event.stopReason === 'deferred') {
-      this.window.reset()
-      if (this.totals.count === 0 && this.pending.size === 0) {
-        this.liveRate = this.ttftMs = undefined
-        this.sawContent = false
-      } else this.syncLiveBaselineFromTotals()
-      return
-    }
-
-    if (event.usageOutput !== undefined && event.usageOutput > 0) {
-      if (seg.midStream) seg.rateExcluded = true
-      seg.tokens = seg.providerOutput = event.usageOutput
+    if (event.usageOutput !== undefined) {
+      seg.tokens = event.usageOutput
       seg.usedProvider = true
       seg.usedEstimate = false
     }
-    if (seg.tokens > 0 && seg.requestStartedAt !== undefined && event.at >= seg.requestStartedAt) {
-      this.captureFirstContent(seg, event.at, this.pending.size > 0)
-    }
-    this.foldSegment(seg, event.at)
-    if (event.stopReason === 'toolUse') this.phase = 'tools'
-  }
+    if (this.count === 0) this.ttftMs = this.firstTokenMs(seg)
+    this.count += 1
+    this.tokens += seg.tokens
+    this.usedProvider ||= seg.usedProvider
+    this.usedEstimate ||= seg.usedEstimate
+    this.lastPhase = event.stopReason === 'toolUse' ? 'tools' : 'decoding'
+    this.lastRate = undefined
+    if (seg.requestStartedAt === undefined || seg.tokens <= 0) return
 
-  private syncLiveBaselineFromTotals(): void {
-    const rate = this.computeRate(this.totals.rateTokens, this.totals.decodeMs)
-    this.liveRate = rate && { tps: rate.tps, basis: rate.basis }
-  }
-
-  private captureFirstContent(seg: Segment, at: number, hasOtherPending: boolean): void {
-    if (this.sawContent) return
-    this.sawContent = true
-    if (!hasOtherPending && this.totals.count === 0 && seg.requestStartedAt !== undefined && at >= seg.requestStartedAt) {
-      this.ttftMs = at - seg.requestStartedAt
-    }
-  }
-
-  private foldSegment(seg: Segment, endedAt: number): void {
-    const span = spanOf(seg)
-    this.totals.count += 1
-    this.totals.tokens += seg.tokens
-    this.totals.provider ||= seg.usedProvider
-    this.totals.estimate ||= seg.usedEstimate
-    if (!seg.rateExcluded && span >= MIN_SETTLED_DECODE_MS && seg.tokens > 0) {
-      this.totals.decodeMs += span
-      this.totals.rateTokens += seg.tokens
-      this.liveRate = { tps: (seg.tokens * 1000) / span, basis: 'decode' }
+    const source = sourceOf(seg.usedProvider, seg.usedEstimate)
+    const sample = this.decodeSample(seg, source, event.usageReasoning)
+    const rate = sample && rateOf(sample, 'decode')
+    if (sample && rate) {
+      this.decoded = mergeSample(this.decoded, sample)
+      this.lastRate = rate
       return
     }
-    if (!seg.rateExcluded && seg.tokens >= MIN_BUFFERED_TOKENS && seg.requestStartedAt !== undefined && endedAt > seg.requestStartedAt) {
-      const reqMs = endedAt - seg.requestStartedAt
-      if (reqMs >= MIN_BUFFERED_REQUEST_MS) { this.totals.bufferedTokens += seg.tokens; this.totals.bufferedRequestMs += reqMs }
+    const ms = event.at - seg.requestStartedAt
+    if (seg.tokens >= MIN_BUFFERED_TOKENS && ms >= MIN_BUFFERED_REQUEST_MS) {
+      const buffered = { tokens: seg.tokens, ms, source }
+      this.buffered = mergeSample(this.buffered, buffered)
+      this.lastRate = rateOf(buffered, 'end_to_end')
     }
-    this.syncLiveBaselineFromTotals()
   }
 
-  private buildStatus(phase: TokenSpeedStatus['phase'], now: number): TokenSpeedStatus | undefined {
-    let { tokens, decodeMs, provider, estimate, rateTokens } = this.totals
-    let rateDecodeMs = decodeMs
-    for (const s of this.pending.values()) {
-      const span = spanOf(s)
-      tokens += s.tokens
-      decodeMs += span
-      provider ||= s.usedProvider
-      estimate ||= s.usedEstimate
-      if (phase === 'settled' && !s.rateExcluded && span >= MIN_SETTLED_DECODE_MS && s.tokens > 0) {
-        rateTokens += s.tokens
-        rateDecodeMs += span
-      }
+  private decodeSample(seg: Segment, source: TokenSpeedSource, usageReasoning?: number): RateSample | undefined {
+    const { answer, thinking } = seg
+    const timedThinking = thinking.measured || seg.timedThinkingStart !== undefined && (
+      thinking.first !== undefined || (usageReasoning ?? 0) > 0 || seg.thinkingUsage
+    )
+    const thinkingStart = timedThinking ? seg.timedThinkingStart ?? thinking.first : undefined
+    const untimedReasoning = timedThinking ? 0 : usageReasoning ?? 0
+    if (!timedThinking && thinking.first !== undefined) {
+      if (usageReasoning === undefined || untimedReasoning > 0 && answer.first !== undefined &&
+          thinking.first > answer.first && thinking.first < answer.last) return undefined
     }
-    if (tokens <= 0) return undefined
-    const source: TokenSpeedSource = provider && estimate ? 'mixed' : provider ? 'provider' : 'estimate'
-    const rate = phase === 'settled' ? this.computeRate(rateTokens, rateDecodeMs) : undefined
-    return { phase, outputTokens: tokens, decodeMs, source, ...(this.ttftMs !== undefined ? { ttftMs: this.ttftMs } : {}), windowMs: this.window.durationMs, updatedAt: now, ...rate }
+    if (answer.first !== undefined && !answer.measured) return undefined
+    const first = firstOf(answer.first, thinkingStart)
+    if (first === undefined) return undefined
+    const last = Math.max(answer.last, timedThinking ? Math.max(thinking.last, seg.timedThinkingEnd ?? 0) : 0)
+    if (followsLongWait(first, last, seg.requestStartedAt)) return undefined
+    return {
+      tokens: seg.tokens - untimedReasoning, ms: last - first, source,
+      ...(untimedReasoning > 0 ? { excludesUnobservedReasoning: true } : {}),
+    }
+  }
+
+  private firstTokenMs(seg: Segment): number | undefined {
+    const first = firstOf(seg.answer.first, seg.thinking.first, seg.timedThinkingStart)
+    return first !== undefined && seg.requestStartedAt !== undefined && first >= seg.requestStartedAt ? first - seg.requestStartedAt : undefined
+  }
+
+  private status(phase: TokenSpeedStatus['phase'], now: number, rate?: TokenSpeedRate, seg?: Segment): TokenSpeedStatus | undefined {
+    const outputTokens = this.tokens + (seg?.tokens ?? 0)
+    if (outputTokens <= 0) return undefined
+    const ttftMs = seg && this.count === 0 ? this.firstTokenMs(seg) : this.ttftMs
+    return {
+      phase, outputTokens, source: sourceOf(this.usedProvider || !!seg?.usedProvider, this.usedEstimate || !!seg?.usedEstimate),
+      ...(rate ? { rate } : {}), ...(ttftMs !== undefined ? { ttftMs } : {}), windowMs: this.window.durationMs, updatedAt: now,
+    }
   }
 }

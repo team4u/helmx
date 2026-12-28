@@ -59,12 +59,12 @@ test('token-speed 集成：多工具轮保持有效 TPS 与 publicConfig 脱敏/
     await app.kernel.conversations.submitInput(conv.id, '执行工具后回答')
     await entered.promise
     await new Promise((r) => setTimeout(r, 30))
-    const during = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'tools' && (s.tps ?? 0) > 0, 'tools TPS')
-    assert.ok(during!.tps! > 0 && during!.outputTokens > 0)
+    const during = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'tools' && (s.rate?.tps ?? 0) > 0, 'tools TPS')
+    assert.ok(during!.rate!.tps > 0 && during!.outputTokens > 0)
     gate.resolve()
     await app.kernel.conversations.waitForIdle(conv.id)
     const settled = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'settled', 'multi-tool settled', 5_000)
-    assert.ok(settled!.outputTokens >= 100 && settled!.source === 'provider' && settled!.tps! > 0 && settled!.decodeMs > 0)
+    assert.ok(settled!.outputTokens >= 100 && settled!.source === 'provider' && settled!.rate!.tps > 0 && settled!.rate!.ms > 0)
   } finally { gate.resolve(); await app.kernel.plugins.disable('test:speed-tool-probe').catch(() => {}) }
 
   // PluginSummary.publicConfig strips secret & external client.tsx compiles usePluginConfig
@@ -115,11 +115,11 @@ test('token-speed 集成：UI/流式测量/HTTP+SSE/publicConfig/reset/停用重
   faux.setResponses([fauxAssistantMessage(STREAM_TEXT)])
   const conv = await app.kernel.conversations.createConversation({ title: '集成测速' })
   await app.kernel.conversations.submitInput(conv.id, '流式生成')
-  const live = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'decoding' && (s.tps ?? 0) > 0, 'live TPS')
-  assert.ok(live!.outputTokens > 0 && live!.decodeMs >= 0)
+  const live = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'decoding' && (s.rate?.tps ?? 0) > 0, 'live TPS')
+  assert.ok(live!.outputTokens > 0 && live!.rate!.ms > 0)
   await app.kernel.conversations.waitForIdle(conv.id)
   const settled = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'settled', 'settled', 5_000)
-  assert.deepEqual([settled!.outputTokens, settled!.source, settled!.tps! > 0, settled!.decodeMs > 0], [STREAM_TOKENS, 'provider', true, true])
+  assert.deepEqual([settled!.outputTokens, settled!.source, settled!.rate!.tps > 0, settled!.rate!.ms > 0], [STREAM_TOKENS, 'provider', true, true])
 
   await withProcessApi(app.kernel, async request => {
     const base = `plugins/${encodeURIComponent(TOKEN_SPEED_PLUGIN_ID)}/docs/${TOKEN_SPEED_DOC}`
@@ -170,8 +170,8 @@ test('token-speed 集成：极快非思考短回复与短工具调用（< 100ms 
       await conversations.submitInput(id, text)
       await conversations.waitForIdle(id)
       const result = await pollSpeedDoc(env.app, id, s => s?.phase === 'settled', what, 5_000)
-      assert.ok(result && result.decodeMs >= minMs && (result.tps ?? 0) > 0, what)
-      assert.equal(result.basis, 'decode')
+      assert.ok(result && result.rate && result.rate.ms >= minMs && result.rate.tps > 0, what)
+      assert.equal(result.rate.basis, 'decode')
       return result
     }
     const reply = await shortTurn('非思考短回复测速', '短回复', 'short', 20, fauxAssistantMessage('f'.repeat(240)))
