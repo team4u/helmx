@@ -1,6 +1,6 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 
-export const MAX_ANCESTRY_DEPTH = 32
+export { CONVERSATION_TREE_MAX_ANCESTORS as MAX_ANCESTRY_DEPTH } from '@helmx/protocol/browser'
 
 export function collectSubtreeIds(conversations: ConversationSummary[], conversationId: number): Set<number> {
   const childrenOf = new Map<number, number[]>()

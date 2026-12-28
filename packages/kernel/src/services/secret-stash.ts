@@ -17,6 +17,8 @@ export class SecretStash {
   /** Global value-based redactions: value -> reference count (multiple registrations stack until all are disposed). */
   private readonly globalRedactions = new Map<string, number>()
   private redactionEpoch = 0
+  private revision = 0
+  get redactionRevision(): number { return this.revision }
   /** Lazily built literal matcher; invalidated whenever the distinct key set changes. */
   private matcher?: ReturnType<typeof compileLiteralRedactor>
 
@@ -29,7 +31,10 @@ export class SecretStash {
     if (typeof value !== 'string' || value === '') throw new Error('addRedaction requires a non-empty string')
     const prev = this.globalRedactions.get(value) ?? 0
     this.globalRedactions.set(value, prev + 1)
-    if (prev === 0) this.matcher = undefined
+    if (prev === 0) {
+      this.matcher = undefined
+      this.revision++
+    }
     const epoch = this.redactionEpoch
     let removed = false
     return () => {
@@ -39,6 +44,7 @@ export class SecretStash {
       if (count <= 1) {
         this.globalRedactions.delete(value)
         this.matcher = undefined
+        this.revision++
       } else {
         this.globalRedactions.set(value, count - 1)
       }
@@ -122,5 +128,6 @@ export class SecretStash {
     this.globalRedactions.clear()
     this.matcher = undefined
     this.redactionEpoch += 1
+    this.revision++
   }
 }

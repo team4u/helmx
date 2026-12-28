@@ -10,29 +10,19 @@ export function isVisibleConversationRun(conversation: Pick<ConversationSummary,
   return conversation.status === 'working' && conversation.quiet !== true
 }
 
-/** Match the overview's workspace filter across POSIX and Windows paths. */
-export function conversationTreeProjectKey(cwd: string): string {
-  const path = cwd.trim()
-  if (/^\/+$/u.test(path)) return '/'
-  if (/^\\+$/u.test(path)) return '\\'
-  if (/^[A-Za-z]:[/\\]+$/u.test(path)) return `${path[0]!.toUpperCase()}:${path.includes('\\') ? '\\' : '/'}`
-  return path.replace(/[/\\]+$/u, '')
-}
-
-export function conversationTreeProjectLabels(keys: Iterable<string>): Map<string, string> {
-  const labels = new Map<string, string>()
-  const segments = new Map<string, string[]>()
-  const occurrences = new Map<string, number>()
-  for (const key of new Set(keys)) {
-    if (!key) continue
-    const parts = key.split(/[/\\]+/u).filter(Boolean)
-    segments.set(key, parts)
-    const leaf = parts.at(-1) ?? key
-    occurrences.set(leaf, (occurrences.get(leaf) ?? 0) + 1)
+/** Follow the same bounded lineage for list rows, notifications and approval targets. */
+export function resolveConversationTreeRootId(
+  byId: ReadonlyMap<number, Pick<ConversationSummary, 'parentConversationId'>>, conversationId: number,
+): number {
+  let current = conversationId
+  let parent = byId.get(current)?.parentConversationId
+  if (parent === undefined) return current
+  const visited = new Set([current])
+  for (let depth = 0; depth < CONVERSATION_TREE_MAX_ANCESTORS && parent !== undefined; depth++) {
+    if (visited.has(parent) || !byId.has(parent)) break
+    visited.add(parent)
+    current = parent
+    parent = byId.get(current)?.parentConversationId
   }
-  for (const [key, parts] of segments) {
-    const leaf = parts.at(-1) ?? key
-    labels.set(key, parts.length > 1 && occurrences.get(leaf)! > 1 ? parts.slice(-2).join('/') : leaf)
-  }
-  return labels
+  return current
 }

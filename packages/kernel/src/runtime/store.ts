@@ -73,6 +73,7 @@ export class HelmxStore {
     }
   }
 
+  get conversationQueryRevision(): number { return this.convRepo.queryRevision }
   listConvs(): ConvMeta[] { return this.convRepo.list() }
   scanConvs(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]) {
     return this.convRepo.scan(sort, after, conversationIds)

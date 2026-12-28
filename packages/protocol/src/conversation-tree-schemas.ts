@@ -23,6 +23,7 @@ export const conversationTreeQuerySchema = s.object({
   locale: s.optional(s.enum(HELMX_LOCALES)),
   timeZone: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   viewedConversationIds: s.optional(s.array(POS, { maxItems: 100 })),
+  groupsOnly: s.optional(s.boolean({ description: 'Read group and filter counts without projecting any card page.' })),
   groupKey: s.optional(groupKey),
   after: s.optional(cursor),
   before: s.optional(cursor),
@@ -32,12 +33,16 @@ export const conversationTreeQuerySchema = s.object({
   { required: ['before', 'after'] },
   { required: ['before', 'anchorRowId'] },
   { required: ['after', 'anchorRowId'] },
+  { required: ['groupsOnly'], properties: { groupsOnly: { const: true } }, anyOf: [
+    { required: ['groupKey'] }, { required: ['before'] }, { required: ['after'] }, { required: ['anchorRowId'] },
+  ] },
   { anyOf: [{ required: ['before'] }, { required: ['after'] }], not: { required: ['groupKey'] } },
 ] } })
 
 const summary = CONVERSATION_DTO_SCHEMAS.summary.properties
 const cardConversation = s.object({
   id: POS, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
+  tags: summary.tags, model: summary.model, thinkingLevel: summary.thinkingLevel,
   parentConversationId: summary.parentConversationId, ownedBy: field.choice(['human', 'helmx'] as const),
   status: summary.status, quiet: summary.quiet, unread: summary.unread, pinned: summary.pinned,
   pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince,

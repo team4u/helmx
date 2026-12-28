@@ -1,4 +1,3 @@
-import { isQuiet } from '../lib/quiet-turn.js'
 import type { ConversationSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
 import { isProfileOwnerActive, isSkillOwnerActive } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -7,7 +6,7 @@ import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-stat
 export const unreadCompletion = (conv: ConversationSummary, viewed?: ReadonlySet<number>) =>
   conv.status === 'done' && conv.unread && !viewed?.has(conv.id)
 
-export const isVisibleRun = (conv: Pick<ConversationSummary, 'status'>) => conv.status === 'working' && !isQuiet(conv)
+export { isVisibleConversationRun as isVisibleRun } from '@helmx/protocol/browser'
 
 export interface ConversationBackgroundActivity {
   active: boolean

@@ -33,7 +33,7 @@ import {
 import { createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
-import { queryConversationTrees } from '../src/runtime/conversation-tree-query.js'
+import { indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '../src/runtime/conversation-tree-query.js'
 import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-config-helpers.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
@@ -179,6 +179,49 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(ids(await query({ ...filters, groupKey, after: emptied.page.nextCursor })), [unrelated.id])
   })
 
+  it('reuses archive group indexes across pages and refreshes only when relevant data changes', async (t) => {
+    const k = await useCoreRuntime(t)
+    const first = await k.conversations.createConversation({ title: 'alpha scope', tags: [ARCHIVED_TAG, 'retain'] })
+    const second = await k.conversations.createConversation({ title: 'alpha scope', tags: [ARCHIVED_TAG, 'retain'] })
+    const list = vi.spyOn(k.conversations, 'listConversations')
+    const read = vi.spyOn(k.conversations, 'getConversation')
+    t.onTestFinished(() => { list.mockRestore(); read.mockRestore() })
+    const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
+    const filters = { bucket: 'archived', q: 'alpha', groupBy: 'profile', limit: 1 } as const
+
+    const groups = await query({ ...filters, groupsOnly: true })
+    assert.equal(groups.page, null)
+    assert.equal(groups.counts.archived, 2)
+    assert.equal(read.mock.calls.length, 0)
+    assert.equal(list.mock.calls.length, 1)
+    const groupKey = groups.groups[0]!.key
+    await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, groupsOnly: true, groupKey })
+
+    const page = (await query({ ...filters, groupKey })).page!
+    assert.equal(page.rows[0]?.rowId, second.id)
+    assert.deepEqual(page.rows[0]?.root.tags, [ARCHIVED_TAG, 'retain'])
+    assert.equal(page.rows[0]?.root.model, second.model)
+    assert.equal(page.rows[0]?.root.thinkingLevel, second.thinkingLevel)
+    assert.deepEqual(read.mock.calls, [[second.id]])
+    k.events.publish('notification', { level: 'info', title: 'Independent event' })
+    k.events.publish('plugin.doc.updated', { doc: { pluginId: 'ext:unrelated', name: 'stats', value: {} } })
+    k['store'].setLastEntryId(first.id, 124)
+    trackerOf(k).mirrors.get(first.id)!.lastEntryId = 124
+    const next = await query({ ...filters, groupKey, after: page.nextCursor })
+    assert.deepEqual(read.mock.calls, [[second.id], [first.id]])
+    assert.equal(next.page?.rows[0]?.root.lastEntryId, 124)
+    assert.equal(next.seq, k.events.seq)
+    assert.equal(list.mock.calls.length, 1)
+
+    const removeRedaction = k.stash.addRedaction('alpha')
+    assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 0)
+    removeRedaction()
+    await k.conversations.updateConversation(second.id, { tags: ['retain'] })
+    assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 1)
+    await k.conversations.deleteConversation(first.id)
+    assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 0)
+  })
+
   it('uses registered public directories and keeps archived counts, root filters and options independent of paging', async (t) => {
     const k = await useCoreRuntime(t)
     const pluginId = 'ext:query-directory'
@@ -249,11 +292,18 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       { id: 40, parentConversationId: 999, updatedAt: yesterday },
       { id: 50, profileId: 'hidden', title: 'hidden conversation' },
     ] satisfies Array<Partial<ConversationSummary>>
-    const query = (input: ConversationTreeQuery) => queryConversationTrees(input, {
-      conversations: summaries.map(makeConversationSummary), profiles: [{ id: 'hidden', name: 'Hidden', managedByPlugin: 'ext:disabled' }],
-      activePlugins: new Set(), directories: { directories: new Map(), unavailableDirectories: new Set() },
-      bootId: 'fixture', seq: 9, now, redact: text => text,
-    })
+    const conversations = summaries.map(makeConversationSummary)
+    const byId = new Map(conversations.map(c => [c.id, c]))
+    const query = (input: ConversationTreeQuery) => {
+      const bootId = 'fixture'
+      const redact = (text: string) => text
+      const prepared = prepareConversationTreeQuery(input, bootId, now)
+      const index = indexConversationTreeQuery(prepared, {
+        conversations, profiles: [{ id: 'hidden', name: 'Hidden', managedByPlugin: 'ext:disabled' }],
+        activePlugins: new Set(), directories: { directories: new Map(), unavailableDirectories: new Set() }, redact,
+      })
+      return readConversationTreeQuery(input, prepared, index, { bootId, seq: 9, read: id => byId.get(id), redact })
+    }
     const attention = query({})
     assert.deepEqual(attention.groups.map(g => [g.key, g.count]), [
       ['bucket:needs_attention', 1], ['bucket:unread_done', 1], ['bucket:running', 1], ['bucket:quiet', 1],
@@ -271,6 +321,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(query({ q: 'internal progress' }).page, null)
     assert.deepEqual(query({ q: 'child failure' }).page?.rows.map(row => row.rowId), [23])
     assert.equal(query({ q: '#50' }).counts.all, 0)
+    const projects = [makeConversationSummary({ id: 60, cwd: 'none' }), makeConversationSummary({ id: 61, cwd: ' ' })]
+    const projectView = prepareConversationTreeQuery({ groupBy: 'project' }, 'fixture', now)
+    const projectIndex = indexConversationTreeQuery(projectView, {
+      conversations: projects, profiles: [], activePlugins: new Set(),
+      directories: { directories: new Map(), unavailableDirectories: new Set() }, redact: text => text,
+    })
+    assert.deepEqual(projectIndex.metadata.groups.map(group => [group.key, group.count]), [['project', 1], ['project:none', 1]])
     const compacting = query({ bucket: 'running' }).page?.rows[0]
     assert.equal(compacting?.root.id, 30)
     assert.equal(compacting?.compacting, true)

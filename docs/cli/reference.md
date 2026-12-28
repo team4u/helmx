@@ -83,7 +83,7 @@
 | --- | --- |
 | `helmx events watch` | 订阅全局 SSE 事件流（`/api/events`，快照与增量事件，`--json` 按帧输出 NDJSON） |
 | `helmx conversations list` | 默认列出所有层级与归属的会话，每页 50 条，按更新时间降序排列。`--level <top\|all>`、`--owned-by <human\|helmx\|all>` 与 `--parent <id>` 独立取交集。支持 `--profile <id>`、`--status <working\|idle\|done\|blocked\|error>`、`--tag <tag>`、`--q <keywords>`、`--node <nodeId>`、`--cwd <dir>`、`--conversation-ids '[1,2]'`（最多 500 个正整数，去重后与其他条件取交集，空数组无结果）、`--sort <updatedAt\|createdAt\|id>`（降序，同值按 ID 降序）、`--limit <1-500>`。用上一页的 `nextCursor` 作为 `--cursor` 继续读取 |
-| `helmx conversations query` | 读取会话总览的准确计数和单组卡片页。支持 `--q '#42'`、`--source human\|automated\|all`、`--bucket <bucket>`、`--profile <id>`、`--node <id>`、`--project <path>`、`--scope <key>`、`--group-by <dimension>`、`--group-key <key>`、`--limit <1-100>`。用 `--after` 或 `--before` 续页，用 `--anchor-row-id <id>` 或 `--current` 定位。`--json` 返回完整查询结果，详见下文 |
+| `helmx conversations query` | 读取会话总览的准确计数和单组卡片页。支持 `--q '#42'`、`--source human\|automated\|all`、`--bucket <bucket>`、`--profile <id>`、`--node <id>`、`--project <path>`、`--scope <key>`、`--group-by <dimension>`、`--group-key <key>`、`--limit <1-100>`。用 `--groups-only` 仅获取分组和计数。用 `--after` 或 `--before` 续页，用 `--anchor-row-id <id>` 或 `--current` 定位。`--json` 返回完整查询结果，详见下文 |
 | `helmx conversations get [id]` | 支持 `--current` 和 `--json`。`--view summary` 只读摘要。默认 `compact` 每页 30 条，省略思考和供应商元数据。`full` 返回展示条目。两者支持 `--limit <1-500>` 或 `--turns <1-50>`。`--view dialogue` 按问答读取正文、卡片和过程摘要，`--view outline` 返回问题与回答首句，可加 `--q <文本>` 跨历史检索。两者按 `--turns <1-50>` 翻页。`--view process` 必须提供 `--from-entry-id <id> --through-entry-id <id>` 两个包含端点，支持 `--limit <1-500>`。各历史视图用 `--around-entry-id <id>` 定位，或用 `--cursor` 传入 `nextCursor` 向前翻、`newerCursor` 向后翻 |
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |
 | `helmx conversations grep [id...]` | `--current`、`--pattern <text>`、`--roles <json>`、`--tool-name <name>`、`--tool-phase <call\|result>`、`--tool-call-id <id>`、`--is-error`、`--after-reset-only`、`--limit <1-100>`、`--cursor <str>`。`--current` 默认只查最近一次 `/clear` 之后的记录，传 `--after-reset-only=false` 可查更早记录。显式传入会话 ID 时默认搜索全部可见历史。在最多 20 个会话中查找脱敏的可见条目。文本按字面匹配，支持单独筛选工具调用或结果 |
@@ -104,11 +104,11 @@
 
 `POST /api/conversations/query` 与 `core:conversations.query` 接受同一份 JSON。比如 `{"q":"#42","bucket":"archived","anchorRowId":42,"limit":20}` 在归档中定位会话 42。子会话命中时，`rowId` 等于子会话 ID，范围与分组仍取自 `root`。`ancestorPath` 描述打开目标的祖先路径，从较远的祖先到直接父会话，最多保留最近 32 层。`targetStateChangeSeq` 对应 `targetConversationId`，可作为修改操作的 `expectedStateSeq`。
 
-- `groups` 返回选中标签下所有匹配组的键和行数。省略 `groupKey` 默认读取首组，传 `anchorRowId` 时自动选择锚点所在组。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
-- `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`scope` 支持 `independent`、`groups:<pluginId>/<doc>/<groupId>` 和以 `/` 结尾的目录未关联范围。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
+- `groups` 返回选中标签下所有匹配组的键和行数。`groupsOnly: true` 返回分组、计数和筛选选项，`page` 为 `null`。需要卡片时传 `groupKey` 读取指定分组，省略时读取首组。传 `anchorRowId` 时自动选择锚点所在组。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
+- `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，未指定工作目录的组键为 `project`。插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`scope` 支持 `independent`、`groups:<pluginId>/<doc>/<groupId>` 和以 `/` 结尾的目录未关联范围。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
 - 用同一组 `groupKey` 和筛选条件，将 `page.nextCursor` 传给 `after`，或将 `page.previousCursor` 传给 `before`。游标以排序键定位，边界行删除后仍可续读。排序变化可以使行跨页移动，客户端可用 `bootId` 与 `seq` 判断是否需要重读。Hub 重启后请从首页或锚点重新读取。日期分组请传浏览器的 `timeZone`，默认使用 UTC，跨日时重新读取。读取期间 Profile 或插件目录持续变更会返回 `409 conversation_query_catalog_changed`，客户端可重试。
 - `coverage.activity` 为 `native`，覆盖可见运行、阻塞和待审批、失败、原生压缩、未读完成。`viewedConversationIds` 可传当前打开的会话 ID。`coverage.tracking` 为 `unavailable`，插件跟进与失败投影、插件后台徽标，以及基于本地化摘要文案的搜索留在使用端。`coverage.unavailableDirectories` 列出不能用于文本匹配的公开目录。
-- 每次查询遍历当前会话候选以取得准确计数，按请求返回一组最多 100 条卡片。不同筛选或哈希视图的请求各自计算，`bootId` 与 `seq` 标记返回时的事件水位。
+- 首次查询遍历候选并计算准确计数。归档查询在预算内复用分组索引，滚动续页只读取当前页涉及的摘要。会话、角色和所用目录发生相关变化时重新计算。`bootId` 与 `seq` 标记返回时的事件水位。
 
 `POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。
 
