@@ -162,6 +162,66 @@ describe('conversation-right-stage-desktop', () => {
     assert.deepEqual(observed?.rightStage.tabs, [wbArt])
   })
 
+  test('文件与产物在空工作台后复用原预览，关闭或删除来源会释放实例', async () => {
+    const urls = trackObjectUrls('parked-preview')
+    const calls = { file: 0, artifact: 0, decode: 0 }
+    const fileWatches: AbortSignal[] = []
+    const markdown = (text: string) => {
+      const blob = new Blob([text], { type: 'text/markdown' })
+      const read = blob.text.bind(blob)
+      blob.text = () => { calls.decode++; return read() }
+      const response = new Response(blob)
+      response.blob = async () => blob
+      return response
+    }
+    try {
+      mockViewportWidth(true)
+      await mountReal('#/c/1', { onFetch: (url, init) => {
+        if (url.includes('/files/content')) { calls.file++; return markdown('# Workspace guide') }
+        if (url.includes('/files/watch')) {
+          if (init?.signal) fileWatches.push(init.signal)
+          return new Response(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'application/x-ndjson' } })
+        }
+        if (url.includes('/api/artifacts/parked-report/content')) { calls.artifact++; return markdown('# Artifact report') }
+      } }, { waitForRightStage: false })
+      await navHash(`#/c/1?right=${encodeURIComponent('file@1?path=guide.md')}`)
+      const fileHeading = () => q('[data-right-frame-kind="file"] .artifact-markdown-preview h1')
+      const artifactHeading = () => q('[data-right-frame-kind="artifact"] .artifact-markdown-preview h1')
+      await waitForCondition(() => !!fileHeading() && fileWatches.length === 1)
+      const file = fileHeading()!
+      await navHash(`#/c/1?right=${encodeURIComponent('artifact/parked-report?conv=1')}`)
+      await waitForCondition(() => !!artifactHeading() && fileWatches[0]!.aborted)
+      const artifact = artifactHeading()!
+      const stageUrls = urls.active()
+      assert.deepEqual(calls, { file: 1, artifact: 1, decode: 2 })
+
+      await navHash('#/c/999')
+      assert.equal(window.location.hash, '#/c/999')
+      assert.ok(file.isConnected && artifact.isConnected && file.closest('[inert]') && artifact.closest('[inert]'))
+      assert.equal(q('.right-stage-tab-bar'), null)
+      assert.deepEqual(urls.active(), stageUrls)
+
+      await actClick(q('.workspace-tab-bar [data-tab-key="c/1"] [role="tab"]'))
+      await waitForCondition(() => !!artifact.closest('[data-right-frame-visible="true"]'))
+      assert.ok(artifactHeading() === artifact)
+      assert.deepEqual(calls, { file: 1, artifact: 1, decode: 2 })
+      await actClick(q('.right-stage-tab-bar [data-tab-key="file:1:guide.md"] [role="tab"]'))
+      await waitForCondition(() => fileWatches.length === 2 && calls.file === 2)
+      await flushMacrotask(0)
+      assert.ok(fileHeading() === file)
+      assert.deepEqual(urls.active(), stageUrls)
+      assert.equal(calls.decode, 2)
+
+      await actClick(q('.right-stage-tab-bar [data-tab-key="artifact:parked-report"] .helmx-tab-strip-close'))
+      await waitForCondition(() => !artifact.isConnected && urls.active().length === 1)
+      await navHash('#/c/999')
+      assert.ok(file.isConnected && fileWatches[1]!.aborted)
+      await doAndSettle(() => sendSseEvent!(new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq: 2, event: { type: 'conversation.deleted', conversationId: 1 } })}\n\n`)))
+      await waitForCondition(() => !file.isConnected && urls.active().length === 0)
+      assert.equal(window.location.hash, '#/c/999')
+    } finally { urls.restore() }
+  })
+
   test('Markdown 预览跨分栏与覆盖层、手机后退再前进时恢复同一阅读容器的滚动位置', async () => {
     const urls = trackObjectUrls('stage-scroll')
     try {

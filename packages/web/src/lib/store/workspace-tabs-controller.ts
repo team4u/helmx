@@ -47,6 +47,7 @@ import {
   bindRightWorkbenchFrames,
   annotateRightStageFrame,
   closeRightStageTabSet,
+  computeRightStageWindows,
   isDuplicateOfPrimaryTarget,
   excludePrimaryTargetFrame,
   restoreRememberedRightStage,
@@ -125,6 +126,7 @@ export class StoreWorkspaceTabsController {
   private readonly unsubscribes: Array<() => void>
   private reconciling = false
   private rightMemoryChanged = false
+  private rightStageWindowId = 0
 
   constructor(
     private readonly store: HelmxExternalStore,
@@ -313,11 +315,26 @@ export class StoreWorkspaceTabsController {
       if (collision.kind === 'all-duplicate') this.store.patchNav({ rightCollapsed: true })
     }
     const current = this.state
-    if (!this.rightMemoryChanged && current.nav.rightStage === previous.nav.rightStage && current.rightTabMeta === previous.rightTabMeta) return
-    const { rememberedRightConversationIds, rememberedRightDrafts } = this.getRememberedRightFrames()
+    const framesChanged = this.rightMemoryChanged || current.nav.rightStage !== previous.nav.rightStage || current.rightTabMeta !== previous.rightTabMeta
     const patch: Partial<HelmxZustandState> = {}
-    if (!sameList(current.rememberedRightConversationIds, rememberedRightConversationIds)) patch.rememberedRightConversationIds = rememberedRightConversationIds
-    if (!sameList(current.rememberedRightDrafts, rememberedRightDrafts)) patch.rememberedRightDrafts = rememberedRightDrafts
+    if (framesChanged) {
+      const { rememberedRightConversationIds, rememberedRightDrafts } = this.getRememberedRightFrames()
+      if (!sameList(current.rememberedRightConversationIds, rememberedRightConversationIds)) patch.rememberedRightConversationIds = rememberedRightConversationIds
+      if (!sameList(current.rememberedRightDrafts, rememberedRightDrafts)) patch.rememberedRightDrafts = rememberedRightDrafts
+    }
+    if (framesChanged || current.nav.rightOpen !== previous.nav.rightOpen || current.nav.rightLockKey !== previous.nav.rightLockKey ||
+        current.nav.primaryTarget !== previous.nav.primaryTarget || current.workspaceTabs.targetByKey !== previous.workspaceTabs.targetByKey ||
+        current.auth.authenticated !== previous.auth.authenticated) {
+      const ownerKey = current.nav.rightLockKey ?? this.tabKeyOf(current.nav.primaryTarget)
+      const windows = this.live ? computeRightStageWindows({
+        stage: current.nav.rightStage, ownerKey, open: current.nav.rightOpen,
+        previous: current.rightStageWindows,
+        dirtyKeys: new Set([...current.rightTabMeta].filter(([, meta]) => meta.dirty).map(([key]) => key)),
+        getParkedStage: key => Object.hasOwn(current.workspaceTabs.targetByKey, key) ? this.tabs.owner.memory.get(key)?.stage : undefined,
+        nextId: () => ++this.rightStageWindowId,
+      }) : []
+      if (!sameList(current.rightStageWindows, windows)) patch.rightStageWindows = windows
+    }
     if (Object.keys(patch).length > 0) this.store.commitInternal(patch)
   }
 
@@ -837,11 +854,20 @@ export class StoreWorkspaceTabsController {
   }
 
   private removeRightTabs(keys: readonly string[], fallback?: string, veto?: string): void {
-    const { rightStage } = this.state.nav
-    const remaining = closeRightStageTabSet(rightStage, new Set(keys), fallback)
-    for (const key of keys) this.tabs.inFlight.split.delete(key)
-    if (veto) this.store.patchNav({ rightStage: activateRightStageTab(remaining, veto), rightCollapsed: false })
-    else if (remaining !== rightStage) this.store.patchNav({ rightStage: remaining })
+    this.store.runInBatch(() => {
+      const { nav, rightStageWindows } = this.state
+      const closing = new Set(keys)
+      const remaining = closeRightStageTabSet(nav.rightStage, closing, fallback)
+      for (const key of closing) this.tabs.inFlight.split.delete(key)
+      if (remaining !== nav.rightStage) {
+        const ownerKey = nav.rightLockKey ?? this.tabKeyOf(nav.primaryTarget)
+        // A same-key reopen can happen before React sees the close.
+        const windows = rightStageWindows.filter(entry => entry.ownerKey !== ownerKey || !closing.has(entry.frameKey))
+        if (windows.length !== rightStageWindows.length) this.store.commitInternal({ rightStageWindows: windows })
+      }
+      if (veto) this.store.patchNav({ rightStage: activateRightStageTab(remaining, veto), rightCollapsed: false })
+      else if (remaining !== nav.rightStage) this.store.patchNav({ rightStage: remaining })
+    })
   }
 
   private async closeInOrder(keys: readonly string[], fallback?: string): Promise<void> {

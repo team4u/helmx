@@ -6,7 +6,7 @@ import { groupUiContributions, type RightStageFrame } from '../src/lib/types.js'
 import {
   activateRightStageTab, activeRightConversationId, activeRightStageFrame, activeRightWorkbenchTab, annotateRightStageFrame, bindRightWorkbenchFrames,
   canPromoteRightFrame, closeRightStageTab, closeRightStageTabSet,
-  collectRightStageConversationFrameIds, collectRightStageConversationIds, computeRightStageKeptAliveKeys,
+  collectRightStageConversationFrameIds, collectRightStageConversationIds, computeRightStageWindows,
   DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame, isActiveRightWorkbench, isDuplicateOfPrimaryTarget,
   isOpeningCenterDrawer, isSkillsScopeChanged, MAX_REMEMBERED_TAB_RIGHT_STAGES, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
@@ -15,7 +15,7 @@ import {
   reorderRightStageTab, replaceActiveRightWorkbenchTab, replaceRightFrameParams, replaceRightStageTab,
   resolveRightWorkbenchConversationId, rightStageActiveAsResolvedTarget, rightStageFrameAsResolvedTarget,
   rightStageFrameKey, setRememberedTabRightStage, shouldPushRightStageFrameHistory,
-  type RememberedTabRightStage,
+  type RememberedTabRightStage, type RightStageState, type RightStageWindow,
 } from '../src/lib/right-stage-model.js'
 import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
 import {
@@ -121,14 +121,37 @@ test('帧键映射 + 页签打开/预览/固定/激活/关闭 + 容量淘汰 + �
   assert.deepEqual(collectRightStageConversationIds(nonConv), [5])
   assert.deepEqual(collectRightStageConversationFrameIds(nonConv), [])
 
-  assert.ok(MAX_RIGHT_STAGE_KEEPALIVE_FRAMES === 6 && DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT === 8)
-  const kept3 = computeRightStageKeptAliveKeys(s, 3)
-  assert.ok(kept3.size === 3 && kept3.has('c:5'))
-  let crowded = s
-  for (let i = 1; i <= 4; i += 1) crowded = openRightStageTab(crowded, { kind: 'file', conversationId: 5, path: `src/f${i}.ts` })
-  const keptDefault = computeRightStageKeptAliveKeys(crowded, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES)
-  assert.ok(keptDefault.size === MAX_RIGHT_STAGE_KEEPALIVE_FRAMES && keptDefault.has('file:5:src/f4.ts'))
+  assert.equal(DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, 8)
   assert.deepEqual(removeConversationFromRightStage(s, 5), EMPTY_RIGHT_STAGE)
+})
+
+test('跨主标签预览共用六帧预算，保留最近实例并裁剪已移除布局', () => {
+  const parked = new Map<string, RightStageState>()
+  let windows: readonly RightStageWindow[] = []
+  let id = 0
+  const visit = (ownerKey: string, stage: RightStageState) => {
+    windows = computeRightStageWindows({ stage, ownerKey, open: stage.tabs.length > 0, previous: windows,
+      dirtyKeys: new Set(), getParkedStage: key => parked.get(key), nextId: () => ++id })
+  }
+  const file = { kind: 'file', conversationId: 1, path: 'same.md' } as const
+  const stage = openRightStageTab(EMPTY_RIGHT_STAGE, file)
+  for (let i = 1; i <= MAX_RIGHT_STAGE_KEEPALIVE_FRAMES; i++) {
+    visit(`c/${i}`, stage)
+    parked.set(`c/${i}`, stage)
+  }
+  const expected = windows.slice(0, 5)
+  assert.equal(windows.length, 6)
+  const panel = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 7, tab: 'artifacts' })
+  visit('c/7', panel)
+  assert.equal(windows[0]?.frameKey, 'wb:7:artifacts')
+  assert.deepEqual(windows.slice(1), expected)
+  visit('c/8', EMPTY_RIGHT_STAGE)
+  assert.deepEqual(windows, expected)
+  parked.delete('c/6')
+  visit('c/8', EMPTY_RIGHT_STAGE)
+  assert.deepEqual(windows, expected.slice(1))
+  visit('c/5', stage)
+  assert.ok(windows[0] === expected[1])
 })
 
 test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
