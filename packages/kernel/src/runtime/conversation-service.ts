@@ -74,6 +74,7 @@ function matchesConversationListQuery(
 export class ConversationService {
   private readonly ctx: ConversationCtx
   private readonly detailOps: ConversationDetailService
+  private readonly pendingCreations = new Set<Promise<ConversationSummary>>()
   grepConversation
   getConversationEntry
   getConversationDetail
@@ -130,8 +131,26 @@ export class ConversationService {
   }
 
   assertMutationGuard(id: number, guard: GuardedMutationExpectation): void {
+    this.ctx.assertNotDeleting(id)
     this.ctx.management.assertNotExclusive(id)
     this.ctx.assertMutationGuard(id, guard)
+  }
+
+  withMutationGate<T>(id: number, mutate: () => Promise<T>): Promise<T> {
+    return this.ctx.withMutationGate(id, mutate)
+  }
+
+  private creation<A extends unknown[]>(op: (ctx: ConversationCtx, ...args: A) => Promise<ConversationSummary>) {
+    return async (...args: A): Promise<ConversationSummary> => {
+      const pending = op(this.ctx, ...args)
+      this.pendingCreations.add(pending)
+      try { return await pending }
+      finally { this.pendingCreations.delete(pending) }
+    }
+  }
+
+  async drainCreations(): Promise<void> {
+    await Promise.allSettled(this.pendingCreations)
   }
 
   private guarded<T, R>(op: Mutation<T, R>) {
@@ -333,7 +352,7 @@ export class ConversationService {
     return lifecycle.alignConversations(this.ctx, profileId)
   }
 
-  createConversation = this.operation(lifecycle.createConversation)
+  createConversation = this.creation(lifecycle.createConversation)
   // Tag writes must serialize with deletion even without an expectedStateSeq.
   updateConversation = this.writable<ConversationPatch, ConversationSummary>(lifecycle.updateConversationConfiguration, (patch) => patch.tags !== undefined)
   updateConversationGuarded = this.guarded(lifecycle.updateConversationConfiguration)
@@ -431,7 +450,7 @@ export class ConversationService {
   resetConversationGuarded: ContextOp<typeof lifecycle.resetConversation, GuardedMutationExpectation> = this.guarded(lifecycle.resetConversation)
   compactConversation: ContextOp<typeof lifecycle.compactConversation, CommitCheck> = this.writable(lifecycle.compactConversation)
   compactConversationGuarded: ContextOp<typeof lifecycle.compactConversation, GuardedMutationExpectation> = this.guarded(lifecycle.compactConversation)
-  forkConversation = this.operation(lifecycle.forkConversation)
+  forkConversation = this.creation(lifecycle.forkConversation)
 
   async dispatchQueuedReports(id?: number) {
     if (id !== undefined) return dispatchQuietInbox(this.ctx, id)

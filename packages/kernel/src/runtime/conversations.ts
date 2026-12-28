@@ -171,19 +171,25 @@ export class ConversationTracker {
     if (current !== undefined) this.stopObserving(id)
   }
 
-  async observe(id: number): Promise<void> {
-    if (this.isClosing) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
+  async observe(id: number, { finishRegistration = false } = {}): Promise<void> {
+    if (this.closed || (!finishRegistration && this.isClosing)) {
+      throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
+    }
+    if (this.o.store.isDeleted(id)) {
+      throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    }
     const mirror = this.mirrorOf(id)
-    if (mirror.attaching !== undefined) return mirror.attaching
-    if (mirror.detach !== undefined) return
-    const generation = Symbol('conversation observation')
-    mirror.observeGeneration = generation
-    const attaching = this.attach(id, mirror, generation)
-    mirror.attaching = attaching
-    try {
-      await attaching
-    } finally {
-      if (mirror.attaching === attaching) mirror.attaching = undefined
+    if (mirror.attaching !== undefined) await mirror.attaching
+    else if (mirror.detach === undefined) {
+      const generation = Symbol('conversation observation')
+      mirror.observeGeneration = generation
+      const attaching = this.attach(id, mirror, generation)
+      mirror.attaching = attaching
+      try { await attaching }
+      finally { if (mirror.attaching === attaching) mirror.attaching = undefined }
+    }
+    if (!finishRegistration && this.isClosing) {
+      throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
     }
   }
 
@@ -223,7 +229,9 @@ export class ConversationTracker {
         this.adopt(id, view, appended, Math.max(attachedAt, observedAt))
       }
       pending = undefined
-      if (this.isClosing || ended) throw new HelmxError('observation_ended', `observation ended during attachment: ${id}`, 503)
+      if (ended || this.closed) {
+        throw new HelmxError('observation_ended', `observation ended during attachment: ${id}`, 503)
+      }
       if (!isCurrent()) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
       // Resume uses the last published frame, even if a recovered tool stays silent indefinitely.
       if (mirror.live?.tools?.length || mirror.live?.nestedTools?.length) flushLiveNow(this.liveHost, id)

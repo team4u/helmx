@@ -344,7 +344,11 @@ export class RuntimeAgentSpawn {
       getModelOverride: (id) => store.getConv(id)?.modelOverride,
       getParentOfConversation: (id) => store.getConv(id)?.parentConversationId,
       getConversation: (id) => (store.getConv(id) ? conversations.withOwnership(tracker.summaryOf(id)) : undefined),
-      assertChildMutationGuard: (id) => conversations.assertMutationGuard(id, { expectedOwnership: 'helmx' }),
+      assertChildMutationGuard: (id) => {
+        this.deps.assertWritable?.()
+        conversations.assertMutationGuard(id, { expectedOwnership: 'helmx' })
+      },
+      withChildMutationGate: (id, mutate) => conversations.withMutationGate(id, mutate),
       updateChildConversationGuarded: (id, patch) => conversations.updateConversationGuarded(id, patch, { expectedOwnership: 'helmx' }),
       updateConversation: (id, patch) => this.deps.updateConversation(id, patch),
       installChildExtension: (ext) => registry.install(ext as never),

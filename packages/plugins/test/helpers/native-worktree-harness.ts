@@ -192,6 +192,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
     getLastAssistantText: (id) => lastTexts.get(id),
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),
     agentSessions: new Map(),
+    withChildMutationGate: (_id, mutate) => mutate(),
     registerChildConversation: async ({ childId, parentId, profileId, childCwd, modelMirror }) => {
       parents.set(childId, parentId)
       mirrors.set(childId, { profileId, cwd: childCwd, model: modelMirror, title: `子代理 ${childId}`, tags: [], createdAt: Date.now() })

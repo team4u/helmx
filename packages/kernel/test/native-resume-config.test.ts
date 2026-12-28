@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { fauxToolMsg, assertRejectsCode, useTempDir } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, createBarrier, useTempDir } from './helpers.js'
+import { trackerOf } from './helpers/conv-fixture.js'
 import { writeProfile } from './helpers/store-fixture.js'
-import { openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 
 interface RequestRecord { modelId: string; reasoning?: string }
@@ -37,6 +38,49 @@ async function assertBashCwd(kernel: TestRuntime, convId: number, expectedDir: s
   const text = items.flatMap((i) => i.content ?? []).map((c) => c.text ?? '').join('\n')
   assert.ok(text.includes(expectedDir.replace(/\/$/, '')), `bash cwd must include ${expectedDir}, got: ${text.slice(0, 300)}`)
 }
+
+it.for([false, true])('rejects delayed child input during or after deletion (finished: %s)', async (finished, t) => {
+  const kernel = await openTestRuntime(t)
+  kernel.__faux.setResponses([fauxAssistantMessage('initial spawn')])
+  const { childId } = await spawnChild(kernel, { prompt: 'initial spawn' })
+  const calls = kernel.__faux.state.callCount
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+WZ2cAAAAASUVORK5CYII=', 'base64')
+  const attachment = await kernel.conversations.createArtifact(1, { name: 'image.png', bytes: png })
+  const readBarrier = createBarrier(t)
+  const buildContent = kernel.conversations.buildAttachmentContent
+  const build = vi.spyOn(kernel.conversations, 'buildAttachmentContent').mockImplementation(async (...args) => {
+    const content = await buildContent(...args)
+    await readBarrier.wait()
+    return content
+  })
+  t.onTestFinished(() => { build.mockRestore() })
+  const deleteBarrier = createBarrier(t)
+  const deleteArtifacts = kernel.artifacts.deleteConversation.bind(kernel.artifacts)
+  const remove = vi.spyOn(kernel.artifacts, 'deleteConversation').mockImplementation(async (id) => {
+    if (id === childId) await deleteBarrier.wait()
+    return deleteArtifacts(id)
+  })
+  t.onTestFinished(() => { remove.mockRestore() })
+  const rejected = assertRejectsCode(() => kernel.agentSpawn.spawnAgent({
+    parentConversationId: 1, prompt: 'late input', resume: String(childId), attachments: [attachment.id],
+  }), 'not_found', 404)
+  await readBarrier.entered
+  const deleting = kernel.conversations.deleteConversation(childId)
+  try {
+    await deleteBarrier.entered
+    if (finished) {
+      deleteBarrier.release()
+      await deleting
+    }
+    readBarrier.release()
+    await rejected
+  } finally {
+    deleteBarrier.release()
+    await deleting
+  }
+  assert.equal(kernel.__faux.state.callCount, calls)
+  assert.equal(trackerOf(kernel).mirrors.has(childId), false)
+})
 
 describe('resume config baseline: original conversation cwd and Profile inheritance', () => {
   it('T1 custom cwd on initial spawn then resume without cwd: onResolved/Gate/SDK cwd all match', async (t) => {

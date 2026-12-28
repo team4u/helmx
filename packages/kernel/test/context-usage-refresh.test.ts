@@ -62,6 +62,7 @@ class FakeHarness {
 class FakeStore {
   readonly convs = new Map<number, ConvMeta>()
   getConv(id: number): ConvMeta | undefined { return this.convs.get(id) }
+  isDeleted(id: number): boolean { return !this.convs.has(id) }
   upsertConv(meta: ConvMeta): void { this.convs.set(meta.id, meta) }
 }
 

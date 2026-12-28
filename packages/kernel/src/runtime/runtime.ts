@@ -639,6 +639,7 @@ export class KernelRuntime {
     this.closeListeners.clear()
     this.startedListeners.clear()
     if (this.startPromise) await this.startPromise.catch(() => {})
+    await this.conversations.drainCreations()
     try {
       await teardownKernelRuntime({
         models: this.models,

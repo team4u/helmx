@@ -104,6 +104,7 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),
     agentSessions: sessions,
     structuredOutputSessions: new Map(),
+    withChildMutationGate: (_id, mutate) => mutate(),
     registerChildConversation: async ({ childId, parentId, profileId, childCwd, nodeId, modelMirror }) => {
       mirrors.set(childId, makeConversationSummary({
         id: childId,

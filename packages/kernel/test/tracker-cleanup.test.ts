@@ -3,12 +3,12 @@
  * instant-settle SDK ordering lock, settledRuns capacity eviction (64), and stopObserving cleanup.
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationEntry, ConversationInput, EncryptedPluginSessionDocHandle, TurnSettledPayload } from '@helmx/protocol'
 import { requireSdkConversation } from '../src/runtime/sdk-ids.js'
-import { withResource, fauxToolMsg, createBarrier, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { withResource, assertRejectsCode, fauxToolMsg, createBarrier, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { collectSettled, harnessOf, holdNextTurn, openTrackerHarness, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
@@ -18,6 +18,36 @@ const openRawHarness = (dir: string, settled: TurnSettledPayload[] = []) =>
   openTrackerHarness(dir, { autoResume: false, settings: { followUpMode: 'all' } }, {
     onTurnSettled: (p) => { settled.push(p) },
   })
+
+it('returns a committed fork while draining shutdown and preserves its history anchor', async (t) => {
+  const dir = useTempDir(t, 'helmx-tracker-closing-fork-')
+  const k = await openTestRuntime(t, { dir })
+  k.__faux.setResponses([fauxAssistantMessage('fork source')])
+  await submitAndWait(k.conversations, 1, 'fork source input')
+  const anchor = k.conversations.getConversation(1).lastEntryId
+  const harness = harnessOf(k)
+  const observe = harness.observeConversation.bind(harness)
+  const barrier = createBarrier(t)
+  const intercepted = vi.spyOn(harness, 'observeConversation').mockImplementation(async (...args) => {
+    const observation = await observe(...args)
+    await barrier.wait()
+    return observation
+  })
+  t.onTestFinished(() => { intercepted.mockRestore() })
+  const pending = k.conversations.forkConversation(1, { title: 'committed fork' })
+  await barrier.entered
+  const closing = k.close()
+  try {
+    await assertRejectsCode(() => k.conversations.createConversation(), 'runtime_closed', 503)
+  } finally { barrier.release() }
+  const fork = await pending
+  await closing
+  assert.equal(fork.lastEntryId, anchor)
+  assert.equal(trackerOf(k).mirrors.size, 0)
+  const recovered = await openTestRuntime(t, { dir })
+  assert.equal(recovered.conversations.getConversation(fork.id).lastEntryId, anchor)
+  assert.equal(trackerOf(recovered).mirrors.has(fork.id), false)
+})
 
 it('leaves 128 cold conversations unobserved at restart and observes before their first mutation', async (t) => {
   const dir = useTempDir(t, 'helmx-tracker-cold-')

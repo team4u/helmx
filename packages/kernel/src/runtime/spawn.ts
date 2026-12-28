@@ -100,6 +100,7 @@ export interface NativeSpawnDeps extends HelmxToolDeps {
   getParentOfConversation(childId: number): number | undefined
   getConversation(childId: number): ConversationSummary | undefined
   assertChildMutationGuard?(childId: number): void
+  withChildMutationGate<T>(childId: number, mutate: () => Promise<T>): Promise<T>
   updateChildConversationGuarded?(childId: number, patch: ConversationPatch): Promise<ConversationSummary>
   updateConversation(childId: number, patch: ConversationPatch): Promise<ConversationSummary>
   installChildExtension(extension: Extension): void
@@ -484,23 +485,27 @@ async function submitChildInput(
   childId: number,
   opts: { text: string; content: PromptContent; whenBusy: WhenBusy; requestId?: string; attachments?: ConversationAttachmentRef[] },
 ): Promise<Submission> {
-  const { submission } = await submitDurableInput({
-    harness: deps.harness,
-    conversation,
-    conversationId: childId,
-    content: opts.content,
-    input: {
-      id: opts.requestId ?? randomUUID(),
-      text: opts.text,
-      origin: 'agent',
-      whenBusy: opts.whenBusy,
-      createdAt: Date.now(),
-      ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
-    },
-    tracker: deps.tracker,
-    assertMutationGuard: () => assertChildOwnedByHelmx(deps, childId),
+  return deps.withChildMutationGate(childId, async () => {
+    const check = () => assertChildOwnedByHelmx(deps, childId)
+    check()
+    const { submission } = await submitDurableInput({
+      harness: deps.harness,
+      conversation,
+      conversationId: childId,
+      content: opts.content,
+      input: {
+        id: opts.requestId ?? randomUUID(),
+        text: opts.text,
+        origin: 'agent',
+        whenBusy: opts.whenBusy,
+        createdAt: Date.now(),
+        ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
+      },
+      tracker: deps.tracker,
+      assertMutationGuard: check,
+    })
+    return submission
   })
-  return submission
 }
 
 async function driveTurn(

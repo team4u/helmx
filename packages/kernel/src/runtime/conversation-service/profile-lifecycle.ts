@@ -241,7 +241,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   else await ctx.commitChildRegistration(parentConversationId, id, () => ctx.store.upsertConv(convMeta))
   await ctx.store.flushPublic()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
-  await ctx.tracker.observe(id)
+  await ctx.tracker.observe(id, { finishRegistration: true })
   return publishUpsert(ctx, id)
 }
 
@@ -706,7 +706,7 @@ export async function forkConversation(
   await ctx.store.flushPublic()
   await alignConversationModel(ctx, newId)
   if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)
-  await ctx.tracker.observe(newId)
+  await ctx.tracker.observe(newId, { finishRegistration: true })
   return publishUpsert(ctx, newId)
 }
 
