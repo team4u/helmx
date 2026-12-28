@@ -51,7 +51,7 @@ export function createProjectsPlugin(): PluginDefinition {
       })
       ctx.ui.command({
         id: 'create-project', title: { en: 'New project', 'zh-CN': '新建项目' },
-        create: true, createLabel: { en: 'Project', 'zh-CN': '项目' }, icon: 'folder',
+        icon: 'folder',
         target: `${target}?dialog=create`, keywords: ['project', 'create', '项目', '新建'],
       })
       ctx.ui.workbenchPanel({

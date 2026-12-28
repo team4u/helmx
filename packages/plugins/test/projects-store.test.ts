@@ -53,14 +53,15 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   return { ...h, store, pending, busy, act, create, directory, membership }
 }
 
-test('the global New menu opens the project management create dialog and standby keeps the project picker', async t => {
+test('the command palette opens the project create dialog, mobile New omits it, and standby keeps the project picker', async t => {
   const { host } = await openPluginHostHarness(t, { plugins: [createProjectsPlugin()] })
   const { ui } = host.getManifest(pluginId)
   const screen = ui.find(item => item.surface === 'screen')!.spec
-  const create = ui.find(item => item.surface === 'commandPalette' && item.spec.create === true)!.spec
-  assert.ok(typeof create.target === 'string')
-  assert.deepEqual(parseNavigationTarget(create.target), { kind: 'screen', pluginId, screenId: screen.id, params: { dialog: 'create' } })
-  assert.deepEqual(create.createLabel, { en: 'Project', 'zh-CN': '项目' })
+  const command = ui.find(item => item.surface === 'commandPalette' && item.spec.id === 'create-project')
+  assert.ok(command?.surface === 'commandPalette')
+  assert.ok(typeof command.spec.target === 'string')
+  assert.deepEqual(parseNavigationTarget(command.spec.target), { kind: 'screen', pluginId, screenId: screen.id, params: { dialog: 'create' } })
+  assert.ok(!ui.some(item => item.surface === 'commandPalette' && item.spec.create === true))
   assert.ok(ui.some(item => item.surface === 'plugin.slot' && item.spec.target === COMPOSER_TOOLBAR_SLOT && item.spec.id === 'project-picker'))
   await host.disable(pluginId)
   assert.ok(!host.listUi().some(item => item.pluginId === pluginId))
