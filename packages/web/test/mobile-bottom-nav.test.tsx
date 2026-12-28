@@ -247,6 +247,7 @@ describe('mobile-bottom-nav', () => {
     })
     await act(async () => sendPluginDocEvent(2, 'demo:teams', 'roster', pluginDocs['demo:teams/roster']))
     await actHashChange('#/views/demo:teams/list?sp.teamId=a')
+    assert.ok(host.querySelector('[data-testid="mobile-nav-apps"].active'))
     const group = await openChats(host)
     assert.ok(group.querySelector('[data-conversation-id="1"]') && group.querySelector('[data-conversation-id="3"]'))
     await actClick(group.querySelector('[data-conversation-id="1"] .sidebar-project-tag'))

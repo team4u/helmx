@@ -117,7 +117,7 @@ export function groupUiContributions(contributions: PluginUiContribution[]): Gro
     ;(grouped[bucket] as Array<QualifiedUiSpec<unknown>>).push({ pluginId: known.pluginId, spec: known.spec })
   }
   const byOrder = (a: QualifiedUiSpec<{ order?: number }>, b: QualifiedUiSpec<{ order?: number }>) => (a.spec.order ?? 100) - (b.spec.order ?? 100)
-  grouped.sidebarItems.sort(byOrder)
+  grouped.sidebarItems.sort((a, b) => byOrder(a, b) || `${a.pluginId}/${a.spec.id}`.localeCompare(`${b.pluginId}/${b.spec.id}`))
   grouped.workbenchPanels.sort(byOrder)
   grouped.settingsPanels.sort(byOrder)
   return grouped
