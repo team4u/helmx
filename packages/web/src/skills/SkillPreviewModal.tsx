@@ -1,12 +1,11 @@
-import { PluginSlot } from '@helmx/plugin-client'
+import { PluginSlot, useConversationSummaries } from '@helmx/plugin-client'
 import { SKILL_CATALOG_SLOT, type SkillCatalogSlotProps } from '@helmx/protocol/browser'
 import { useCallback, useMemo, type ReactNode } from 'react'
 import { ModalDialog, MonoId, type ModalDialogProps } from '@helmx/ui'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  useConversationDetail, useConversations, useConversationSummary,
-  useProfilesSlice, useSkills, useSseConnected, useStoreActions,
+  useConversationDetail, useProfilesSlice, useSkills, useStoreActions,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { skillsApi } from './skill-center-model.js'
@@ -28,11 +27,10 @@ export function SkillPreviewModal({
   const { t } = useWebLocale()
   const hubSkills = useSkills()
   const { assetsLoaded } = useProfilesSlice()
-  const conversations = useConversations()
-  const convSummary = useConversationSummary(conversationId)
   const convDetail = useConversationDetail(conversationId)
-  const conv = convSummary ?? convDetail
-  const sseConnected = useSseConnected()
+  const { byId } = useConversationSummaries(conversationId === undefined ? [] : [conversationId])
+  const summary = conversationId === undefined ? undefined : byId.get(conversationId)
+  const conv = summary?.missing ? undefined : summary?.summary ?? convDetail
   const actions = useStoreActions()
   const navigateAndClose = useCallback((target: ResolvedTarget) => {
     onClose()
@@ -48,8 +46,9 @@ export function SkillPreviewModal({
   let catalogError: string | null = null
   if (conversationId !== undefined) {
     if (conv === undefined) {
-      if (!sseConnected && conversations.length === 0) catalogLoading = true
-      else catalogError = t('skills.preview.conversationNotFound', { id: conversationId })
+      if (summary?.missing) catalogError = t('skills.preview.conversationNotFound', { id: conversationId })
+      else if (summary?.loadError !== undefined) catalogError = t('skills.preview.conversationLoadFailed', { id: conversationId, error: summary.loadError })
+      else catalogLoading = true
     } else if (scopedCatalog.loading || (scopedCatalog.catalog === null && scopedCatalog.error === null)) catalogLoading = true
     else if (scopedCatalog.error !== null) catalogError = t('skills.scope.loadFailed', { error: scopedCatalog.error })
   } else if (!assetsLoaded && hubSkills.length === 0) catalogLoading = true

@@ -1,6 +1,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
+import { deferred } from '@helmx/test-kit'
+import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import * as React from 'react'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMicrotasks, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSkill, stubStoreActions } from './helpers/fixtures.js'
@@ -108,11 +110,35 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
     const missingSkill = await mountModal({ skillId: 'missing-skill', inline: true, onClose: () => {} }, { skills: [] })
     assert.ok(missingSkill.host.querySelector('[role="alert"]')?.textContent?.includes('missing-skill'))
 
-    const missingConv = await mountModal(
-      { skillId: 'git-commit', conversationId: 999, inline: true, onClose: () => {} },
-      { conversations: [makeConversation(1)], skills: [makeSkill({ id: 'git-commit', source: 'agents' })] },
-    )
-    assert.ok(missingConv.host.querySelector('[role="alert"]')?.textContent?.includes('#999'))
+    await withFetchJson([{ match: '/api/conversations', respond: () => jsonOk({ conversations: [], watermark: { bootId: 'test', seq: 1 } }) }], async () => {
+      const missingConv = await mountModal(
+        { skillId: 'git-commit', conversationId: 999, inline: true, onClose: () => {} },
+        { conversations: [makeConversation(1)], skills: [makeSkill({ id: 'git-commit', source: 'agents' })] },
+      )
+      await waitForCondition(() => Boolean(missingConv.host.querySelector('[role="alert"]')?.textContent?.includes('#999 does not exist')))
+    })
+  })
+
+  it('loads the scope of a conversation outside the live catalog by ID', async () => {
+    const conversation = makeConversation(14, { nodeId: 'gpu-node', cwd: '/srv/archived' })
+    const reply = deferred<Response>()
+    await withFetchJson([{ match: '/api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+      const scoped = await mountModal({
+        skillId: 'repo-skill', conversationId: 14, inline: true, onClose: () => {},
+        catalogTransport: {
+          listCatalog: async (scope) => {
+            assert.deepEqual(scope, { conversationId: 14 })
+            return { nodeId: 'gpu-node', cwd: '/srv/archived', skills: [makeSkill({ id: 'repo-skill' })], shadowedNodeSkillIds: [] }
+          },
+        },
+        readTransport: { readFile: async () => ({ text: '# Conversation Skill' }) },
+      }, { conversations: [makeConversation(1)] })
+      assert.ok(scoped.host.querySelector('[role="alert"]') === null)
+      assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[14]'])
+      await React.act(async () => reply.resolve(jsonOk({ conversations: [conversation], watermark: { bootId: 'test', seq: 1 } })))
+      await waitForCondition(() => Boolean(scoped.host.querySelector('.skill-reader-doc')?.textContent?.includes('Conversation Skill')))
+      assert.deepEqual(scoped.store.getConversations().map(item => item.id), [1])
+    })
   })
 
   it('closes foreground modal before opening SkillCenter', async () => {

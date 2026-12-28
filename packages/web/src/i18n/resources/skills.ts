@@ -50,6 +50,7 @@ export const skillsMessages = defineMessages({
   'skills.preview.openInCenter': ['Open in Skills Center', '在技能中心打开'],
   'skills.preview.notFound': ['Skill "{id}" is not available in the current scope.', '当前作用域下未找到技能 "{id}"。'],
   'skills.preview.conversationNotFound': ['Conversation #{id} does not exist.', '会话 #{id} 不存在。'],
+  'skills.preview.conversationLoadFailed': ['Failed to load conversation #{id}: {error}', '加载会话 #{id} 失败：{error}'],
   'skills.reader.metadataHeading': ['Skill metadata', '技能元数据'],
   'skills.reader.mainFile': ['Main file', '主规程'],
   'skills.reader.filesHeader': ['Skill files', '技能文件'],
