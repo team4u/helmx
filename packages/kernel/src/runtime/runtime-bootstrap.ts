@@ -17,7 +17,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
 import { DEFAULT_PROFILE_ID, HelmxError, type ContentProtection, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
-import { ensureDataDir, resolveDataDir } from '../services/index.js'
+import { ensureDataDir, resolveDataDir, SecretStash } from '../services/index.js'
 import type { ConversationTracker } from './conversations.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticSink } from './diagnostics.js'
 import { normalizePublicHubUrl } from './hub-access.js'
@@ -80,6 +80,7 @@ export interface BootstrappedKernelContext {
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
+  stash: SecretStash
   onDiagnostic?: KernelDiagnosticSink
   emitDiagnostic: KernelDiagnosticEmitter
   setModels(m: Models): void
@@ -88,7 +89,6 @@ export interface BootstrappedKernelContext {
   setStreamObserver(observer: ModelStreamObserver): void
   setContentProtection(get: () => ContentProtection | undefined): void
   setEnvResolver(fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>): void
-  redactReport(fn: (text: string) => string): void
   bindPlatformHost(publish: PlatformPublish, assertWritable: () => void, addRedaction: (secret: string) => () => void): void
   setFatalStorageHandler(fn: (source: 'harness' | 'store', error: unknown) => void, isClosing: () => boolean): void
 }
@@ -126,8 +126,9 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
   let store: HelmxStore | undefined
   const database = await openHelmxDatabase(dataDir, () => store?.pendingEncryptedDocWrites)
 
-  const redactSlot = { current: (t: string) => t }
-  const emitDiagnostic = createDiagnosticEmitter({ sink: options.onDiagnostic, redact: (t) => redactSlot.current(t) })
+  const stash = new SecretStash()
+  const redact = (text: string) => stash.redact(text)
+  const emitDiagnostic = createDiagnosticEmitter({ sink: options.onDiagnostic, redact })
   const fatalHandlerSlot: { current?: (source: 'harness' | 'store', error: unknown) => void } = {}
   const isClosingSlot = { current: () => false }
   const pendingBootFailures: Array<{ source: 'harness' | 'store'; error: unknown }> = []
@@ -151,7 +152,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     store = new HelmxStore(database, {
       onError: (error) => dispatchFatalStorage('store', error),
       onDiagnostic: options.onDiagnostic,
-      redact: (t) => redactSlot.current(t),
+      redact,
     })
     await store.load()
     await reconcileEncryptedSessionContexts(store, database.storage)
@@ -177,11 +178,17 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
         return redactionSlot.current(secret)
       },
     })
+    redactionSlot.current = (secret) => stash.addRedaction(secret)
 
     const providerConfigs = await platform.modelSource.listProviderConfigs()
     const apiKeyCache = await platform.modelSource.listApiKeys()
     const modelsStore = createFileModelsStore(dataDir)
-    const modelsInstance = options.models ?? buildModels({ providers: providerConfigs, apiKeys: () => apiKeyCache, modelsStore })
+    const modelsInstance = options.models ?? buildModels({
+      providers: providerConfigs,
+      apiKeys: () => apiKeyCache,
+      readApiKeys: () => platform.modelSource.listApiKeys(),
+      modelsStore,
+    })
     if (!options.models) await assertModelsStoreHealthyAtBoot(modelsInstance)
 
     const registry = createRegistry()
@@ -196,7 +203,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     const modelContent = {
       get: () => getContentProtection?.(),
       resolveScope: modelTaskScope.resolve,
-      redact: (text: string) => redactSlot.current(text),
+      redact,
     }
     const envResolverSlot: { current: (t: HarnessEnvTarget, c: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined> } = { current: () => undefined }
 
@@ -253,6 +260,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       modelsInstance,
       modelsStore,
       apiKeyCache,
+      stash,
       onDiagnostic: options.onDiagnostic,
       emitDiagnostic,
       setModels: (m) => { modelsSlot.current = m },
@@ -261,7 +269,6 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       setStreamObserver: (o) => { streamObserverSlot.current = o },
       setContentProtection: (get) => { getContentProtection = get },
       setEnvResolver: (fn) => { envResolverSlot.current = fn },
-      redactReport: (fn) => { redactSlot.current = fn },
       bindPlatformHost: (publish, assertWritable, addRedaction) => {
         publishSlot.current = publish
         assertWritableSlot.current = assertWritable
@@ -282,6 +289,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       await harness?.close(BACKGROUND_CONTEXT).catch(() => {})
       await store?.close().catch(() => {})
       await database.close().catch(() => {})
+      stash.clear()
     }
   }
 }

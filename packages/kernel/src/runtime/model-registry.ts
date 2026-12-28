@@ -529,6 +529,7 @@ export class ModelRegistry {
     const models = buildModels({
       providers: providerConfigs,
       apiKeys: () => nextKeys,
+      readApiKeys: () => this.options.modelSource.listApiKeys(),
       modelsStore: this.options.modelsStore,
       extraProviders: [...this.runtimeEntries.values()].map((e) => e.provider),
     })
