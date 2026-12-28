@@ -55,6 +55,7 @@ const ALLOWED_BUILTIN_UI_ONLY_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:workflow.complete_workflows': 'Web Composer saved-workflow reference picker',
   'builtin:steps.dismiss': 'Web live checklist banner UI dismiss state action',
   'builtin:tiers.replace': 'Web Model Tiers Center atomic full-table form save',
+  'builtin:follow-up.generate': 'Ephemeral suggestions requested by the conversation answer footer',
 }
 
 let env: HubTestEnv

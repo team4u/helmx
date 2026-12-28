@@ -7,7 +7,7 @@
  */
 import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { runCleanDistCli } from '../../../scripts/lib/prune-dist.mjs';
+import { hasFlatPluginClient, runCleanDistCli } from '../../../scripts/lib/prune-dist.mjs';
 
 function isDir(dirPath) {
   try {
@@ -32,7 +32,7 @@ export function pruneStalePluginDistDirs(pkgRoot) {
     }
     const srcSubDir = join(srcDir, ent.name);
     const srcClientDir = join(srcSubDir, 'client');
-    if (!isDir(srcClientDir)) {
+    if (!isDir(srcClientDir) && !hasFlatPluginClient(srcSubDir)) {
       for (const leaf of ['client', 'dist-client']) {
         const staleLeaf = join(distSubDir, leaf);
         if (existsSync(staleLeaf)) {
