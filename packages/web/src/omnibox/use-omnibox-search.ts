@@ -1,8 +1,9 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import type { HelmxLocale, OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import type { ConversationListPage, HelmxLocale, OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { coreRpc, omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
+import { collectConversationAliases, readConversationAlias, readOmniboxConversationPage, resolvePluginConversationAliases } from './conversation-search.js'
 import { parseOmniboxQuery } from './matcher.js'
 import { isSurfaceSuggestEligible, serializeSurfaceCacheKey } from './surface-protocol.js'
 import type { OmniboxScope } from './types.js'
@@ -16,6 +17,9 @@ export const OMNIBOX_PRIMARY_PLUGIN_THRESHOLD = 12
 export const OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT = 24
 export const OMNIBOX_EXPANDED_REMOTE_LIMIT = 100
 const DEFAULT_SUGGEST_LIMIT = 12
+const CONVERSATION_PAGE_LIMIT = 32
+const EMPTY_CONVERSATION_PAGE: ConversationListPage = { conversations: [] }
+const EMPTY_ALIAS_TARGETS: ReadonlyMap<string, string> = new Map()
 
 const EMPTY_MESSAGES: OmniboxMessageHit[] = []
 const EMPTY_PLUGIN_HITS: OmniboxPluginHit[] = []
@@ -134,6 +138,8 @@ export interface UseOmniboxSearchOptions {
   workspaceKey?: string
   workspaceFileProviders?: ReadonlyArray<ResolvedWorkspaceFileProvider>
   authenticated?: boolean
+  kernelBootId?: string | null
+  conversationEvidenceVersion?: number
   surface: OmniboxSurfaceContext
   scope?: OmniboxScope
   contextOnly: boolean
@@ -147,7 +153,7 @@ export type OmniboxSearchState = ReturnType<typeof useOmniboxSearch>
 export function useOmniboxSearch({
   inputEl, searchDebounceMs, locale, conversationId, workspaceKey = '',
   workspaceFileProviders = EMPTY_WORKSPACE_PROVIDERS, authenticated = true,
-  surface, scope = 'all', contextOnly, expanded = false, enabledPluginsKey = '', suggestNow = Date.now,
+  kernelBootId, conversationEvidenceVersion, surface, scope = 'all', contextOnly, expanded = false, enabledPluginsKey = '', suggestNow = Date.now,
 }: UseOmniboxSearchOptions) {
   const [query, setQuery] = useState('')
   const [isComposing, setIsComposing] = useState(false)
@@ -162,8 +168,8 @@ export function useOmniboxSearch({
   const eligibleSuggest = allowSuggestions && parsed.trimmed === ''
   const workspaceProviderKey = useMemo(() => workspaceFileProviders.map((p) => `${p.pluginId}/${p.actionId}`).join('|'), [workspaceFileProviders])
   const surfaceCacheKey = useMemo(() => serializeSurfaceCacheKey(surface, locale, conversationId), [surface, locale, conversationId])
-  const suggestCacheKey = `${surfaceCacheKey}\0${enabledPluginsKey}`
-  const currentModeKey = `${effectiveContextOnly ? '1' : '0'}\0${parsed.prefixMode ?? ''}\0${surfaceCacheKey}\0${enabledPluginsKey}\0${workspaceKey}\0${workspaceProviderKey}`
+  const suggestCacheKey = `${surfaceCacheKey}\0${enabledPluginsKey}\0${kernelBootId ?? ''}`
+  const currentModeKey = `${effectiveContextOnly ? '1' : '0'}\0${parsed.prefixMode ?? ''}\0${suggestCacheKey}\0${workspaceKey}\0${workspaceProviderKey}`
 
   const previous = useRef({ enabledPluginsKey, workspaceProviderKey })
   useEffect(() => {
@@ -256,17 +262,108 @@ export function useOmniboxSearch({
 
   const canShowSuggest = eligibleSuggest && suggestSnap.settledKey === suggestCacheKey
   const { settled: _settled, ...results } = canShowSearch ? searchSnap : INITIAL_SEARCH
+  const historyProfile = effectiveContextOnly && surface.kind === 'agent' ? surface.profileId : undefined
+  const relevantHistory = !effectiveContextOnly || surface.kind === 'overview' || historyProfile !== undefined
+  const searchConversations = authenticated && !isComposing && parsed.tokens.length > 0 && relevantHistory &&
+    (parsed.effectiveScope === 'all' || parsed.effectiveScope === 'conversations')
+  const historyRequest = useMemo(() => searchConversations && remoteQuery
+    ? { q: remoteQuery, profileId: historyProfile, expanded, bootId: kernelBootId, conversationEvidenceVersion }
+    : undefined, [searchConversations, remoteQuery, historyProfile, expanded, kernelBootId, conversationEvidenceVersion])
+  const history = useConversationHistoryPage(historyRequest, searchDebounceMs)
+  const suggestions = canShowSuggest ? suggestSnap.items : EMPTY_PLUGIN_HITS
+  const aliases = usePluginConversationAliases(results.pluginItems, suggestions, conversationEvidenceVersion)
   return {
     ...results,
     query, setQuery, parsed, remoteQuery, isComposing, composingRef,
-    requestFailed: settledForCurrentSearch && searchSnap.requestFailed,
-    searching: searchSnap.searching,
+    conversationMatches: history.page.conversations,
+    moreConversationMatches: history.page.nextCursor !== undefined,
+    requestFailed: settledForCurrentSearch && (searchSnap.requestFailed || history.failed || aliases.failed),
+    searching: searchSnap.searching || history.loading || (remoteQuery !== '' && aliases.loading),
     settledQuery: settled.query,
     settledContextOnly: settled.contextOnly,
-    settledForCurrentSearch,
-    suggestItems: canShowSuggest ? suggestSnap.items : EMPTY_PLUGIN_HITS,
-    suggestLoading: eligibleSuggest ? suggestSnap.loading : false,
-    suggestFailed: canShowSuggest ? suggestSnap.failed : false,
+    settledForCurrentSearch: settledForCurrentSearch && !history.loading && !aliases.loading,
+    pluginItems: aliases.pluginItems,
+    suggestItems: aliases.suggestItems,
+    suggestLoading: eligibleSuggest && (suggestSnap.loading || aliases.loading),
+    suggestFailed: canShowSuggest && (suggestSnap.failed || aliases.failed),
     suggestFailedPlugins: canShowSuggest ? suggestSnap.failedPlugins : EMPTY_STRINGS,
+  }
+}
+
+interface HistoryRequest {
+  q: string
+  profileId?: string
+  expanded: boolean
+  bootId?: string | null
+  conversationEvidenceVersion?: number
+}
+
+function useConversationHistoryPage(request: HistoryRequest | undefined, debounceMs: number) {
+  const [result, setResult] = useState<{ request: HistoryRequest; page?: ConversationListPage; failed?: boolean }>()
+  const previous = request && result?.request.q === request.q && result.request.profileId === request.profileId &&
+    result.request.bootId === request.bootId && result.request.conversationEvidenceVersion === request.conversationEvidenceVersion
+    ? result.page : undefined
+  const load = useEffectEvent(async (request: HistoryRequest, signal: AbortSignal) => {
+    try {
+      const page = await readConversationHistoryPage(request, previous, signal)
+      if (!signal.aborted) setResult({ request, page })
+    } catch (error) {
+      if (!signal.aborted && !isAbortError(error)) setResult({ request, page: previous, failed: true })
+    }
+  })
+  useEffect(() => {
+    if (!request) { setResult(undefined); return }
+    const controller = new AbortController()
+    const { signal } = controller
+    const timer = setTimeout(() => void load(request, signal), request.expanded ? 0 : debounceMs)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [request, debounceMs])
+  return {
+    page: previous ?? EMPTY_CONVERSATION_PAGE,
+    loading: request !== undefined && result?.request !== request,
+    failed: request !== undefined && result?.request === request && result.failed === true,
+  }
+}
+
+async function readConversationHistoryPage({ q, profileId, expanded }: HistoryRequest, previous: ConversationListPage | undefined, signal: AbortSignal) {
+  const limit = expanded ? OMNIBOX_EXPANDED_REMOTE_LIMIT : CONVERSATION_PAGE_LIMIT
+  const input = { q, profileId, withRevision: true }
+  if (expanded && previous) {
+    if (!previous.nextCursor || previous.conversations.length >= limit) return previous
+    if (previous.revision) {
+      const next = await readOmniboxConversationPage({ ...input, cursor: previous.nextCursor, limit: limit - previous.conversations.length }, signal)
+      signal.throwIfAborted()
+      if (next.revision === previous.revision) return { ...next, conversations: [...previous.conversations, ...next.conversations] }
+    }
+  }
+  return readOmniboxConversationPage({ ...input, limit }, signal)
+}
+
+function usePluginConversationAliases(pluginItems: OmniboxPluginHit[], suggestItems: OmniboxPluginHit[], conversationEvidenceVersion: number | undefined) {
+  const key = useMemo(() => collectConversationAliases([...pluginItems, ...suggestItems]).join('\u0000'), [pluginItems, suggestItems])
+  const request = useMemo(() => key ? { key, conversationEvidenceVersion } : undefined, [key, conversationEvidenceVersion])
+  const [result, setResult] = useState<{ request: NonNullable<typeof request>; targets: ReadonlyMap<string, string>; failed: boolean }>()
+  useEffect(() => {
+    if (!request) { setResult(undefined); return }
+    const controller = new AbortController()
+    const { signal } = controller
+    const aliases = request.key.split('\u0000')
+    void Promise.allSettled(aliases.map(alias => readConversationAlias(alias, signal))).then(outcomes => {
+      if (signal.aborted) return
+      const targets = new Map<string, string>()
+      outcomes.forEach((outcome, index) => {
+        if (outcome.status === 'fulfilled' && outcome.value !== undefined) targets.set(aliases[index]!, outcome.value)
+      })
+      setResult({ request, targets, failed: outcomes.some(outcome => outcome.status === 'rejected') })
+    })
+    return () => controller.abort()
+  }, [request])
+  const current = request && result?.request === request ? result : undefined
+  const targets = current?.targets ?? EMPTY_ALIAS_TARGETS
+  return {
+    pluginItems: useMemo(() => resolvePluginConversationAliases(pluginItems, targets), [pluginItems, targets]),
+    suggestItems: useMemo(() => resolvePluginConversationAliases(suggestItems, targets), [suggestItems, targets]),
+    loading: request !== undefined && current === undefined,
+    failed: current?.failed === true,
   }
 }

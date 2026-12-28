@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
 import { recentAssistantId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay, type StatusLightTone } from '@helmx/ui'
@@ -9,7 +10,7 @@ import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js
 import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi } from '../lib/api.js'
+import { conversationsApi, coreRpc } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { openConversationLink } from '../lib/workbench-navigation.js'
@@ -22,6 +23,7 @@ import {
   useThemePreferencesState, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
@@ -31,6 +33,9 @@ import { higherActivityTone } from '../shell/activity-model.js'
 import { useActivityItems } from '../shell/use-activity-items.js'
 import { useWorkspaceTabClose, useWorkspaceTabHistory } from '../shell/use-group-tab-items.js'
 import { useGlobalActivity } from '../shell/use-global-activity.js'
+import { collectOpenWorkspaceConversationIds } from '../shell/use-task-sections.js'
+import { parseWorkspaceTabKeyToTarget, resolveWorkspaceTabTarget } from '../shell/workspace-tabs-model.js'
+import { MAX_OMNIBOX_CLOSED_TABS } from '../shell/workspace-tabs-omnibox.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
 import { buildAsyncPluginResourceItems } from './plugin-resources.js'
@@ -74,8 +79,8 @@ export function useOmniboxCatalog({
   inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false, locateConversation,
 }: UseOmniboxCatalogOptions) {
   const { activeTarget, activePanel, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
-  const conversations = useConversations()
-  const { authenticated } = useAuthConnection()
+  const workingSet = useConversations()
+  const { authenticated, kernelBootId } = useAuthConnection()
   const { primaryTarget, rightOpen, rightLocked } = useLocationTargets()
   const rightStage = useRightStage()
   const { workbenchOpen } = useWorkbenchState()
@@ -97,6 +102,7 @@ export function useOmniboxCatalog({
   const workspaceTabs = useWorkspaceTabs()
   const globalActivity = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
+  const queryEvidence = useHelmxSelector(() => externalStore?.getConversationQueryEvidenceVersion())
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -108,13 +114,52 @@ export function useOmniboxCatalog({
   const search = useOmniboxSearch({
     inputEl, searchDebounceMs, locale, conversationId: activeConversationId, workspaceFileProviders,
     workspaceKey: activeConversation ? `${activeConversation.id}:${activeConversation.nodeId ?? ''}:${activeConversation.cwd}` : '',
-    authenticated, surface: activeSurface, scope, contextOnly, expanded, enabledPluginsKey, suggestNow,
+    authenticated, kernelBootId, conversationEvidenceVersion: queryEvidence,
+    surface: activeSurface, scope, contextOnly, expanded, enabledPluginsKey, suggestNow,
   })
-  const { query, parsed, messages, pluginItems, workspaceFiles, suggestItems } = search
+  const { query, parsed, messages, pluginItems, workspaceFiles, suggestItems, conversationMatches } = search
   const directId = authenticated && !search.isComposing && (parsed.effectiveScope === 'all' || parsed.effectiveScope === 'conversations')
     ? parsed.exactConversationId ?? parsed.numericId : null
   const directResult = useConversationSummaryState(directId ?? undefined)
   const directSummary = directResult?.summary
+  const tabConversationIds = useMemo(() => {
+    const ids = collectOpenWorkspaceConversationIds(workspaceTabs)
+    for (const entry of workspaceTabs.recentlyClosed.slice(0, MAX_OMNIBOX_CLOSED_TABS)) {
+      const target = entry.target ?? parseWorkspaceTabKeyToTarget(entry.key)
+      if (target?.kind === 'conversation') ids.add(target.conversationId)
+    }
+    return ids
+  }, [workspaceTabs])
+  const tabSummaries = useRetainedConversationSummaries(tabConversationIds)
+  const knownConversations = useMemo(() => {
+    const byId = new Map(workingSet.map(summary => [summary.id, summary]))
+    for (const id of tabSummaries.missing) byId.delete(id)
+    for (const summary of tabSummaries.summaries) byId.set(summary.id, summary)
+    if (activeConversation) byId.set(activeConversation.id, activeConversation)
+    return byId
+  }, [workingSet, tabSummaries, activeConversation])
+  const conversations = useMemo(() => [...knownConversations.values()], [knownConversations])
+  const displayTabs = useMemo(() => ({
+    ...workspaceTabs,
+    strip: { ...workspaceTabs.strip, tabs: workspaceTabs.strip.tabs.map(tab => {
+      const target = resolveWorkspaceTabTarget(workspaceTabs, tab.key)
+      const label = target?.kind === 'conversation' ? knownConversations.get(target.conversationId)?.title.trim() : undefined
+      return label && label !== tab.label ? { ...tab, label, title: label } : tab
+    }) },
+  }), [workspaceTabs, knownConversations])
+  const historyMatches = useMemo(() => {
+    const byId = new Map<number, ConversationSummary>()
+    for (const summary of conversationMatches) {
+      if (!knownConversations.has(summary.id) && !externalStore?.isConversationKnownDeleted(summary.id)) byId.set(summary.id, summary)
+    }
+    if (directSummary && !knownConversations.has(directSummary.id)) byId.set(directSummary.id, directSummary)
+    return [...byId.values()]
+  }, [conversationMatches, directSummary, knownConversations, externalStore, queryEvidence])
+  const messageConversationIds = useMemo(() => {
+    const resolved = new Set(historyMatches.map(summary => summary.id))
+    return new Set(messages.map(hit => hit.conversationId).filter(id => Number.isSafeInteger(id) && id > 0 && !resolved.has(id)))
+  }, [historyMatches, messages])
+  const messageSummaries = useRetainedConversationSummaries(messageConversationIds)
 
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
   const [pendingConfirmAction, setPendingConfirmAction] = useState<OmniboxPluginActionIntent | null>(null)
@@ -209,7 +254,7 @@ export function useOmniboxCatalog({
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
     models, displayModel, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },
-    scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
+    scopedPluginCommands, workspaceTabs: displayTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
     locale, t, setWorkbenchOpen: actions.setWorkbenchOpen, closeRightStage: actions.closeRightStage,
     expandRightStage: actions.expandRightStage, toggleRightLocked: actions.toggleRightLocked,
     moveWorkspaceTabToRightStage: actions.moveWorkspaceTabToRightStage, reopenLastClosedWorkspaceTab: actions.reopenLastClosedWorkspaceTab,
@@ -220,7 +265,7 @@ export function useOmniboxCatalog({
     activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     assistantId, rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
     background, profiles, templates, providers, credentials, models, displayModel, skills, nodes, plugins, enabledPluginIds,
-    catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
+    catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, displayTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
     openShortcutsModal, openActivityModal, locateConversation,
   ])
@@ -228,17 +273,18 @@ export function useOmniboxCatalog({
   const { activityItems, dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox } = useActivityItems(globalActivity, showFeedback)
   const activityHighestTone = activityItems.reduce<StatusLightTone | null>((tone, item) => higherActivityTone(tone, item.activity?.statusTone), null)
 
-  const asyncMessageItems = useMemo(() => buildAsyncMessageItems(messages, conversations, t, activeConversation?.id), [messages, conversations, t, activeConversation?.id])
-  const asyncPluginItems = useMemo(() => buildAsyncPluginResourceItems(pluginItems, conversations, plugins, locale, groupedUi.screens), [pluginItems, conversations, plugins, locale, groupedUi.screens])
+  const asyncMessageItems = useMemo(() => buildAsyncMessageItems(
+    messages.filter(hit => !messageSummaries.missing.has(hit.conversationId) && !externalStore?.isConversationKnownDeleted(hit.conversationId)),
+    [...historyMatches, ...conversations, ...messageSummaries.summaries], t, activeConversationId,
+  ), [messages, historyMatches, conversations, messageSummaries, activeConversationId, externalStore, queryEvidence, t])
+  const asyncPluginItems = useMemo(() => buildAsyncPluginResourceItems(pluginItems, [], plugins, locale, groupedUi.screens), [pluginItems, plugins, locale, groupedUi.screens])
   const asyncFileItems = useMemo(() => buildAsyncWorkspaceFileItems(workspaceFiles, activeConversation, t), [workspaceFiles, activeConversation, t])
-  const asyncSuggestItems = useMemo(() => buildAsyncPluginResourceItems(suggestItems, conversations, plugins, locale, groupedUi.screens), [suggestItems, conversations, plugins, locale, groupedUi.screens])
+  const asyncSuggestItems = useMemo(() => buildAsyncPluginResourceItems(suggestItems, [], plugins, locale, groupedUi.screens), [suggestItems, plugins, locale, groupedUi.screens])
 
   const view = useMemo(() => buildOmniboxView({
     query, scope, contextOnly, expanded, activeSurface,
     ...domainCatalog,
-    conversationItems: directSummary && !domainCatalog.conversationItems.some(item => item.conv?.id === directSummary.id)
-      ? [...domainCatalog.conversationItems, ...buildLocalConversationItems([directSummary], t)]
-      : domainCatalog.conversationItems,
+    conversationItems: [...domainCatalog.conversationItems, ...buildLocalConversationItems(historyMatches, t)],
     activityItems,
     asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries,
     formatMatchedModelSubtitle: (model, sub) => {
@@ -250,7 +296,7 @@ export function useOmniboxCatalog({
     formatOverviewFilterLabel: () => t('modals.omnibox.filterInOverview'),
     formatActivityOverviewLabel: () => t('shell.activity.openOverview'),
     formatActivityMarkAllReadLabel: () => t('shell.activity.markAllDoneRead'),
-  }, parsed), [query, parsed, scope, contextOnly, expanded, activeSurface, domainCatalog, directSummary, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
+  }, parsed), [query, parsed, scope, contextOnly, expanded, activeSurface, domainCatalog, historyMatches, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
 
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {
@@ -345,11 +391,29 @@ export function useOmniboxCatalog({
   }, [showFeedback, t])
 
   const toggleArchiveConversationFromOmnibox = useCallback(async (item: OmniboxItem): Promise<void> => {
-    const conv = item.conv
+    const conv = item.conv && (externalStore?.requestActions.conversationSummaries.getConversationSummaryState(item.conv.id)?.summary ?? item.conv)
     if (!conv || !isConversationArchivable(conv)) return
     const nextArchived = !isConversationArchived(conv)
+    const getLive = externalStore?.getConversationSummary
+    let checked: ConversationSummary | undefined
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: nextArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice: showFeedback, t })
+      await executeSingleArchiveWithUndo({
+        conversation: conv, targetArchived: nextArchived, undoHistory: externalStore?.archiveUndoHistory, t,
+        getConversation: id => getLive?.(id) ?? checked,
+        pushNotice: notice => {
+          const action = notice.action
+          if (!action) { showFeedback(notice); return }
+          const onAction = async () => {
+            // Undo can outlive the palette and its scoped subscriptions.
+            if (!getLive?.(conv.id)) {
+              try { checked = await coreRpc.call('conversations.get', { conversationId: conv.id, view: 'summary' }) }
+              catch (error) { if (!(error instanceof CoreRpcError) || error.status !== 404) throw error }
+            }
+            await action.onAction()
+          }
+          showFeedback({ ...notice, action: { ...action, onAction } })
+        },
+      })
     } catch (err: unknown) {
       showFeedback({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: errorText(err) }) })
     }
@@ -374,7 +438,7 @@ export function useOmniboxCatalog({
     search, directSearchPending: directId !== null && directResult === undefined, directSearchFailed: directResult?.loadError !== undefined, primaryTarget, close,
     feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
     activeConversation, scopedPluginCommands, invokePluginCommand,
-    ...view, activityHighestTone,
+    ...view, hasMoreLocal: view.hasMoreLocal || search.moreConversationMatches, activityHighestTone,
     previewCmd, setPreviewCmd, pendingConfirmAction, confirmActionPending,
     confirmPendingAction, cancelPendingAction, openShortcutsModal, executeItem, closeWorkspaceTabFromOmnibox,
     renameConversationFromOmnibox, toggleArchiveConversationFromOmnibox, dismissItemIndicatorFromOmnibox,
