@@ -681,6 +681,7 @@ describe('helmx-store-shortcuts', () => {
       for (const [region, attr] of [[primaryPane, 'true'], [rightPane, 'true'], [previewBar, null], [sidebar, null]] as const) {
         dispatchWindowKey({ key: 'F6', code: 'F6' })
         assert.ok(region.contains(document.activeElement))
+        if (region !== previewBar) assert.equal(region.getAttribute('data-helmx-region-ping'), 'true')
         if (attr) assert.equal(region.getAttribute('data-helmx-panel-focused'), attr)
       }
       for (const region of [previewBar, rightPane]) {

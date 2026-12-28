@@ -181,8 +181,6 @@ export function createHelmxZustandStore(options: {
     rightLockKey: options.initialRightLockKey ?? null,
     focusedPanel: 'primary',
     sidebarCollapsed: getStoredSidebarCollapsed(),
-    focusMode: false,
-    focusModeSnapshot: null,
     pendingEscAbortConversationId: null,
     workbenchTab: DEFAULT_WORKBENCH_TAB,
     workbenchParams: null,

@@ -190,7 +190,6 @@ describe('builtin:terminal keyboard standard', () => {
       { key: 'ArrowDown', code: 'ArrowDown', altKey: true }, { key: '[', code: 'BracketLeft', altKey: true },
       { key: ']', code: 'BracketRight', altKey: true }, { key: 't', code: 'KeyT', altKey: true, shiftKey: true },
       { key: 'a', code: 'KeyA', altKey: true, shiftKey: true }, { key: 'Å', code: 'KeyA', altKey: true, shiftKey: true },
-      { key: 'f', code: 'KeyF', altKey: true, shiftKey: true },
     ]) {
       assert.equal(mac(new KeyboardEvent('keydown', evInit)), false)
       assert.equal(linux(new KeyboardEvent('keydown', evInit)), false)

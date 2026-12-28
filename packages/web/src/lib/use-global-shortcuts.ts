@@ -8,7 +8,7 @@ import {
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen,
   hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
   hasNonPlusMenuOverlayOpen, hasNonProfilePickerDialogOpen, hasNonWorkbenchDialogOpen,
-  isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey, isAltShiftFocusModeKey,
+  isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey,
   isAltShiftReopenTabKey, isAltTabStepKey, isBareSlashSearchKey, isConversationAbortable,
   isEditableShortcutTarget, isFocusRegionCycleKey, isInlineInputEscapeTarget,
   isModModifier, isRightStageTarget, isSemicolonShortcutKey, isSlashShortcutKey,
@@ -102,9 +102,6 @@ function handleEscape(ctx: ShortcutContext): void {
   if (preview && !inRightEditable) {
     consume()
     store.actions.closeRightTab(rightStage.activeKey)
-  } else if (!inEditable && store.getFocusMode()) {
-    consume()
-    store.actions.setFocusMode(false)
   } else {
     store.navActions.clearEscAbortPrompt()
   }
@@ -228,11 +225,6 @@ function handleWorkspaceShortcut(ctx: ShortcutContext, focusAfterNavigation: (pa
   }
   const tabStep = isAltTabStepKey(event)
   if (tabStep !== null) return stepTab(ctx, tabStep)
-  if (isAltShiftFocusModeKey(event)) {
-    consume()
-    store.actions.toggleFocusMode()
-    return
-  }
   if (isAltShiftReopenTabKey(event)) {
     if (!store.getWorkspaceTabs().recentlyClosed.length) return
     consume()
@@ -352,10 +344,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
     const onShortcut = (event: Event) => {
       if (!store.getAuthenticated() || hasBlockingAlertDialog()) return
       const action = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail?.action
-      if (action !== 'toggle-focus-mode' && action !== 'open-shortcuts') return
+      if (action !== 'open-shortcuts') return
       store.navActions.clearEscAbortPrompt()
-      if (action === 'toggle-focus-mode') store.actions.toggleFocusMode()
-      else store.actions.setActiveModal({ kind: 'shortcuts' })
+      store.actions.setActiveModal({ kind: 'shortcuts' })
     }
 
     window.addEventListener('keydown', keydown)

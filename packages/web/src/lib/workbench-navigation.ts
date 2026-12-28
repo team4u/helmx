@@ -36,7 +36,7 @@ function rightStageDirty({ nav, rightTabMeta }: HelmxZustandState): boolean {
 
 export function canCompareConversations(state: HelmxZustandState, inline = isInlineRightStageViewport()): boolean {
   const { nav } = state
-  return inline && !nav.rightMaximized && !nav.focusMode && !nav.rightLocked && !nav.activeModal && !rightStageDirty(state)
+  return inline && !nav.rightMaximized && !nav.rightLocked && !nav.activeModal && !rightStageDirty(state)
 }
 
 /** Reuse the editor holding the draft even if it now prevents opening new comparisons. */

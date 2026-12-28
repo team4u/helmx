@@ -336,13 +336,6 @@ try {
     await clearsControls(`${notice} button:first-child`, titlebar, height)
     await clearsControls(`${notice} button:last-child`, titlebar, height)
     assert.equal(await browser('eval', `document.querySelectorAll('.global-notice').length`), '1')
-    if (desktop) {
-      await browser('press', 'Alt+Shift+F')
-      await browser('wait', '.helmx-shell.is-focus-mode')
-      await insideWindow(notice, titlebarBottom, height)
-      await browser('press', 'Alt+Shift+F')
-      await browser('wait', '.workspace-tab-bar')
-    }
     if (width === 640) {
       await click('Dismiss update notice')
     } else {

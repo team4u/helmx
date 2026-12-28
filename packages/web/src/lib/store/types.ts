@@ -3,7 +3,6 @@ import type { HelmxStoreValue } from '../types.js'
 import type { StoreBootLocation } from '../url-hash-model.js'
 import type { BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
-import type { FocusModeLayoutSnapshot } from '../../shell/focus-mode-model.js'
 
 export type StoreListener = () => void
 export type StoreUpdater<T> = T | ((prev: T) => T)
@@ -36,13 +35,12 @@ export interface WorkbenchParamsState extends NonNullable<HelmxStoreValue['workb
 export interface WorkbenchSlice extends Pick<HelmxStoreValue, 'workbenchOpen' | 'workbenchTab' | 'workbenchParams'> {}
 
 export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice, Pick<HelmxStoreValue,
-  | 'rightStage' | 'sidebarCollapsed' | 'focusMode' | 'pendingEscAbortConversationId'
+  | 'rightStage' | 'sidebarCollapsed' | 'pendingEscAbortConversationId'
   | 'activeModal' | 'highlightedEntry' | 'searchFocusAnchor'
 > {
   /** A restored layout owns the right stage even when the URL omits right=. */
   restoredRightStage: boolean
   rightLockKey: string | null
-  focusModeSnapshot: FocusModeLayoutSnapshot | null
   requestedAsk?: { conversationId: number; id: string }
 }
 

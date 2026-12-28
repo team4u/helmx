@@ -115,9 +115,6 @@ test('首入判断读取实时状态，只有宽屏空白右栏能打开，不�
       live: { conversationId: 1, text: `token ${i}`, tools: [], updatedAt: 1000 + i },
     })))
     assert.equal(renders, before)
-    act(() => store.actions.setFocusMode(true))
-    assert.ok(!view.canCompare && !openIfEmpty())
-    act(() => store.actions.setFocusMode(false))
     act(() => store.actions.setActiveModal({ kind: 'shortcuts' }))
     assert.ok(!openIfEmpty())
     act(() => store.actions.setActiveModal(null))

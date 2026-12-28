@@ -35,7 +35,6 @@ import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
-  useFocusMode,
   useGroupedUi,
   useHelmxExternalStore,
   useLocationTargets,
@@ -423,7 +422,6 @@ export function Sidebar({
   const uiPreferences = useUiPreferences()
   const sidebarViewsPref = uiPreferences.sidebarViews
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
-  const focusMode = useFocusMode()
   const sidebarCollapsed = useSidebarCollapsed()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
@@ -501,12 +499,12 @@ export function Sidebar({
 
   const internalSidebarRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
-    if (focusMode || (drawerMode && !drawerOpen)) return
+    if (drawerMode && !drawerOpen) return
     const root = internalSidebarRef.current
     if (!root) return
     root.querySelector('.activity-rail [aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' })
     if (contextSpace !== 'conversations') root.querySelector('.sidebar-scroll [aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' })
-  }, [drawerMode, drawerOpen, focusMode, primaryTarget, contextSpace])
+  }, [drawerMode, drawerOpen, primaryTarget, contextSpace])
 
   const assignSidebarRef = useCallback((node: HTMLElement | null) => {
     internalSidebarRef.current = node
@@ -655,8 +653,6 @@ export function Sidebar({
           style={canResizeSidebar ? ({ '--helmx-sidebar-width': `${effectiveSidebarWidth}px` } as CSSProperties) : undefined}
           data-resizing={resizingSidebar || undefined}
           data-helmx-region="sidebar"
-          aria-hidden={focusMode || undefined}
-          inert={focusMode || undefined}
         >
           {sidebarContent}
         </aside>

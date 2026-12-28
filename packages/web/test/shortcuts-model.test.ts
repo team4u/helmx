@@ -180,7 +180,7 @@ test('buildShortcutCatalog: i18n, plugin commands, screen-scoped section, and co
   const expectedNavIds = [
     'nav:command-palette', 'nav:cycle-focus-region', 'nav:focus-search', 'nav:adjacent-conversation',
     'nav:switch-tab', 'nav:new-topic', 'nav:close-tab', 'nav:reopen-tab', 'nav:exit-right-panel',
-    'nav:toggle-sidebar', 'nav:toggle-activity', 'nav:focus-mode', 'nav:open-shortcuts',
+    'nav:toggle-sidebar', 'nav:toggle-activity', 'nav:open-shortcuts',
   ]
   const notesCmd = {
     pluginId: 'ext:notes',

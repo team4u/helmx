@@ -5,7 +5,6 @@
 import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
-import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
@@ -51,8 +50,6 @@ interface NavigationCommands {
   setFocusedPanel(panel: FocusedPanel): void
   setSidebarCollapsed(collapsed: boolean): void
   toggleSidebarCollapsed(): void
-  setFocusMode(enabled: boolean): void
-  toggleFocusMode(): void
   setScreenParams(patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }): void
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
@@ -134,11 +131,10 @@ export function createStoreNavActions(
     else closeSourceDetail(store.previews.origin)
   }
 
-  const showRightStage = (nav: NavSlice, rightStage: RightStageState, focus = true, patch?: NavigationChange) => {
+  const showRightStage = (rightStage: RightStageState, focus = true, patch?: NavigationChange) => {
     patchNav({
       rightStage, rightCollapsed: false,
       ...(focus !== false ? { focusedPanel: 'split' } : {}),
-      ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
       ...patch,
     })
   }
@@ -151,7 +147,7 @@ export function createStoreNavActions(
       if (dismiss) handOffDocument()
       else promote?.()
       const nav = store.getNavSlice()
-      showRightStage(nav, tabs.openRightFrame(nav.rightStage, frame, mode), focus, {
+      showRightStage(tabs.openRightFrame(nav.rightStage, frame, mode), focus, {
         ...patch, ...(dismiss && { activeModal: null }),
       })
     })
@@ -182,24 +178,10 @@ export function createStoreNavActions(
   const publicNavActions: PublicStoreNavActions = {
     setFocusedPanel: (panel) => patchNav({ focusedPanel: panel }),
     setSidebarCollapsed: (collapsed) => {
-      const nav = store.getNavSlice()
       persistSidebarCollapsed(collapsed)
-      if (nav.focusMode && !collapsed) {
-        const patch = exitFocusModePatch(nav, { sidebarCollapsed: false })
-        if (patch) { patchNav(patch); return }
-      }
       patchNav({ sidebarCollapsed: collapsed })
     },
-    toggleSidebarCollapsed: () => {
-      const { focusMode, sidebarCollapsed } = store.getNavSlice()
-      publicNavActions.setSidebarCollapsed(!focusMode && !sidebarCollapsed)
-    },
-    setFocusMode: (enabled) => {
-      const nav = store.getNavSlice()
-      const patch = enabled ? enterFocusModePatch(nav) : exitFocusModePatch(nav)
-      if (patch) patchNav(patch)
-    },
-    toggleFocusMode: () => publicNavActions.setFocusMode(!store.getNavSlice().focusMode),
+    toggleSidebarCollapsed: () => publicNavActions.setSidebarCollapsed(!store.getNavSlice().sidebarCollapsed),
 
     openRightConversation: (conversationId) => {
       const nav = store.getNavSlice()
@@ -208,7 +190,7 @@ export function createStoreNavActions(
         return
       }
       const frame: RightStageFrame = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === `c:${conversationId}`) ?? { kind: 'conversation', conversationId }
-      showRightStage(nav, tabs.openRightFrame(nav.rightStage, frame, 'pinned'))
+      showRightStage(tabs.openRightFrame(nav.rightStage, frame, 'pinned'))
     },
 
     openRightWorkbench: (opts) => {
@@ -255,8 +237,8 @@ export function createStoreNavActions(
     expandRightStage: () => {
       const nav = store.getNavSlice()
       if (nav.rightStage.tabs.length === 0) { publicNavActions.openRightWorkbench(); return }
-      if (nav.rightCollapsed || nav.focusMode) {
-        showRightStage(nav, nav.rightStage)
+      if (nav.rightCollapsed) {
+        showRightStage(nav.rightStage)
       }
     },
 
@@ -362,7 +344,7 @@ export function createStoreNavActions(
       const nextStage = replaceKey !== undefined
         ? replaceRightStageTab(nav.rightStage, replaceKey, frame, opts.tabMode ? { mode: opts.tabMode } : undefined)
         : tabs.openRightFrame(nav.rightStage, frame, opts.tabMode ?? 'pinned')
-      showRightStage(nav, nextStage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
+      showRightStage(nextStage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
     },
 
     openSpace: (space) => {
