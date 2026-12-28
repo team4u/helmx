@@ -2,6 +2,10 @@ import type { AssistantMessage, AssistantMessageEvent, Models } from '@earendil-
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { ConversationLiveModelIdentity, ConversationStreamBlockType, ConversationStreamEvent } from '@helmx/protocol'
 import type { ObservedLiveGeneration } from './entries.js'
+import {
+  captureModelError, captureModelResult, captureModelText, getModelContentProtection, ModelContentProtectionError,
+  openProtectedModelStream, protectModelStream, type HarnessModelProtection,
+} from './model-content-protection.js'
 import { normalizeModelQuotaError } from './models.js'
 
 export interface ModelStreamRequestMeta { readonly conversationId: number; readonly taskId: number; readonly attempt: number }
@@ -184,7 +188,8 @@ export class ModelStreamObserver {
 }
 
 export function wrapModelsForStreamObservation(
-  base: Models, getObserver: () => ModelStreamObserver | undefined, redactError: (text: string) => string, cache?: WeakMap<Models, Models>,
+  base: Models, getObserver: () => ModelStreamObserver | undefined, redactError: (text: string) => string,
+  cache?: WeakMap<Models, Models>, content?: HarnessModelProtection,
 ): Models {
   const cached = cache?.get(base)
   if (cached) return cached
@@ -199,10 +204,23 @@ export function wrapModelsForStreamObservation(
       if (prop === 'streamSimple') {
         return (model: Parameters<Models['streamSimple']>[0], context: Parameters<Models['streamSimple']>[1], options?: Parameters<Models['streamSimple']>[2]) => {
           const observer = getObserver(), meta = observer?.consumeRequest(options?.signal)
-          const open = () => target.streamSimple(model, context, options)
-          const stream = observer && meta
+          const observe = (open: () => AssistantMessageEventStream) => observer && meta
             ? observer.observeStream(meta, options?.signal, open, normalizeModelIdentity(model.provider, model.id, options?.reasoning))
             : open()
+          const protection = getModelContentProtection(content?.get)
+          if (protection && content) {
+            return protectModelStream(async () => {
+              const scope = await content.resolveScope(options, meta).catch(() => { throw new ModelContentProtectionError() })
+              const capture = captureModelText(protection, scope.conversationId, redactError)
+              try {
+                const stream = await openProtectedModelStream(target, model, context, options, protection, scope, redactError)
+                return { stream: observe(() => stream), capture }
+              } catch (error) {
+                throw captureModelError(error, capture)
+              }
+            }, model, options?.signal, normalizeModelQuotaError)
+          }
+          const stream = observe(() => target.streamSimple(model, context, options))
           return new Proxy(stream, {
             get(events, key) {
               if (key === 'result') return () => events.result().then(prepareResult)
@@ -213,7 +231,17 @@ export function wrapModelsForStreamObservation(
         }
       }
       if (prop === 'completeSimple') return (...args: Parameters<Models['completeSimple']>) => target.completeSimple(...args).then(prepareResult)
-      if (prop === 'fetchDeferred') return (...args: Parameters<Models['fetchDeferred']>) => target.fetchDeferred(...args).then(prepareResult)
+      if (prop === 'fetchDeferred') return async (...args: Parameters<Models['fetchDeferred']>) => {
+        const protection = getModelContentProtection(content?.get)
+        if (!protection || !content) return target.fetchDeferred(...args).then(prepareResult)
+        const scope = await content.resolveScope(args[2]).catch(() => { throw new ModelContentProtectionError() })
+        const capture = captureModelText(protection, scope.conversationId, redactError)
+        try {
+          return captureModelResult(normalizeModelQuotaError(await target.fetchDeferred(...args)), capture)
+        } catch (error) {
+          throw captureModelError(error, capture)
+        }
+      }
       const v = Reflect.get(target, prop, target)
       return typeof v === 'function' ? v.bind(target) : v
     },
