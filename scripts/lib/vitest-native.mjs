@@ -1,8 +1,8 @@
 /** Native ESM keeps application modules, dynamically loaded plugins and test helpers in
  * the same module graph. Always leave third-party code and external plugin loaders alone. */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { transformSync } from 'oxc-transform';
 
 const packages = new URL('../../packages/', import.meta.url).href;
@@ -10,10 +10,18 @@ const useDist = process.env.VITEST_USE_DIST === '1';
 const built = /^(?:protocol|env-io|envfabric|platform|plugin-build|kernel|hub-http)\/src\//;
 const workspace = (url) => url?.startsWith(packages) && !url.slice(packages.length).includes('/node_modules/');
 
+function resolveWorkspaceLink(resolved) {
+  const { url } = resolved;
+  if (!url.startsWith(packages) || !url.includes('/node_modules/@helmx/') || !/\.tsx?$/.test(url)) return resolved;
+  // A linked source export must reach the workspace transform before Node sees it as node_modules TypeScript.
+  const canonical = pathToFileURL(realpathSync.native(fileURLToPath(url))).href;
+  return workspace(canonical) ? { ...resolved, url: canonical } : resolved;
+}
+
 registerHooks({
   resolve(specifier, context, next) {
     const parent = context.parentURL;
-    if (!workspace(parent)) return next(specifier, context);
+    if (!workspace(parent)) return resolveWorkspaceLink(next(specifier, context));
     // Entry files have independent CAS records. Shared fixtures belong in a helper module.
     if (/\.test(?:\.[jt]sx?)?$/.test(specifier)) throw new Error(`Test entry imported by ${parent}: ${specifier}`);
     // CSS is a side effect only in browser modules. Preserve native import errors elsewhere.
@@ -43,7 +51,7 @@ registerHooks({
         }
       }
     }
-    return next(specifier, context);
+    return resolveWorkspaceLink(next(specifier, context));
   },
   load(url, context, next) {
     if (!workspace(url) || !/\.tsx?$/.test(url)) return next(url, context);

@@ -9,7 +9,28 @@ import { test } from 'vitest'
 import { buildTestWorkerEnv, createDiagLogger, DEFAULT_SUITE_TIMEOUT_MS, formatDiag, ISOLATED_SUITE_TIMEOUT_MS, parseSuiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, SIGNAL_EXIT_CODES, suiteTimeoutMs } from '../../../../scripts/lib/test-runtime.mjs'
 import { anyGroupAlive, buildParentDeathWatchdogScript, createParentDeathWatchdog, groupAlive, SIGNAL_EXIT_CODES as SUPERVISOR_SIGNAL_EXIT_CODES, signalToExitCode, superviseChild, terminateProcessTree, watchDrain } from '../../../../scripts/lib/process-supervisor.mjs'
 import { ALL_SUITE_ENTRIES, PACKAGE_TIERS, SUITES, TEST_SUFFIXES } from '../../../../scripts/lib/test-tiers.mjs'
-import { makeCyclicDomEl, repoRoot, runScriptSync } from './helpers.js'
+import { makeCyclicDomEl, repoRoot, runChildAsync, runScriptSync } from './helpers.js'
+
+test('native test loader resolves linked TypeScript exports to workspace source', async () => {
+  const result = await runChildAsync(process.execPath, [
+    '--preserve-symlinks', '--experimental-import-meta-resolve',
+    '--import', './scripts/lib/vitest-native.mjs', '--input-type=module', '--eval', `
+      import assert from 'node:assert/strict';
+      const parent = new URL('./packages/plugins/test/git-diff.test.ts', import.meta.url).href;
+      for (const [specifier, source] of [
+        ['@helmx/plugin-client', 'plugin-client/src/index.ts'],
+        ['@helmx/plugin-client/pure', 'plugin-client/src/pure.ts'],
+        ['@helmx/ui', 'ui/src/index.ts'],
+      ]) {
+        const expected = new URL('./packages/' + source, import.meta.url).href;
+        assert.equal(import.meta.resolve(specifier, parent), expected);
+        const linked = new URL('./packages/plugins/node_modules/@helmx/' + source, import.meta.url).href;
+        assert.equal(import.meta.resolve(linked), expected);
+      }
+    `,
+  ], { cwd: repoRoot })
+  assert.equal(result.status, 0, result.stderr)
+})
 
 const DOM_TAG = '[DOM <div#card.box.active>]'
 
