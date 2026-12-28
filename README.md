@@ -28,6 +28,7 @@ Each walkthrough gives the exact clicks and prompts, plus a result you can check
 
 ## Daily conversation and workbench ergonomics
 
+- **[Follow-up suggestions](docs/plugins/follow-up.md).** When enabled, the latest reply can offer up to two follow-up questions. Select one to edit it in the current conversation’s draft.
 - **Revisit long conversations.** Scroll up to load earlier exchanges. Select a question or the opening line of a reply in **Outline** to jump directly there. Expand a run to fetch its steps.
 - **Steer, queue, recall, and fork**: Press `Enter` while the agent is working to steer at the next step boundary, or `⌘/Ctrl+Enter` to queue a follow-up for after the turn. Press `↑` on an empty first line to withdraw a queued message or edit and resend history; fork a new thread from any message or turn.
 - **In-place retry & structured input**: Failed turns show **Retry** to resume in place without losing completed work (`helmx conversations continue`). Agents can ask up to 4 structured questions via `ask_user` cards (`single_select` / `multi_select` / `text` / `confirm`) without breaking flow.

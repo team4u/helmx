@@ -61,6 +61,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:notes` | [笔记](plugins/notes.md) | 内置 `notes` 个人知识中枢：本机与远端节点多笔记本平权挂载、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 静默沉淀（有界脱敏材料，验证引用只锚定对话中真实存在的工具结果）、阅读/编辑统一划词问 AI、及手动初始化 Git、查看历史与恢复版本 |
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
+| `builtin:follow-up` | [追问建议](plugins/follow-up.md) | 前台会话的最新回答下最多两条追问，点击填入当前草稿 |
 | `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
 | `builtin:btw` | [临时问 (/btw)](plugins/btw.md) | 不写入主历史的临时问（右舞台原生多轮对话、独立工具目录、一键转正或自动回收） |
 | `builtin:token-speed` | [Token 速率](plugins/token-speed.md) | 基于模型原始流计量的实时解码速率与首字延迟显示（失败或中止回合自动清零） |

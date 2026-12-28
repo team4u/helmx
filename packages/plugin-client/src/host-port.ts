@@ -112,7 +112,7 @@ export interface PluginClientActionPort {
   /** Read a current action contract by its run_action ID (`pluginId.actionId`) without issuing a request. */
   getActionManifest(qualifiedId: string): ActionManifest | undefined
   /** `opts.intent: 'query'` asks the server to run only `readOnly: true` actions (403 `action_not_read_only` otherwise). */
-  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query'; files?: readonly File[] }): Promise<unknown>
+  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query'; files?: readonly File[]; signal?: AbortSignal }): Promise<unknown>
   fetchPluginRoute?(pluginId: string, path: string, init?: RequestInit): Promise<Response>
   requestPluginChannelTicket?(pluginId: string, channelId: string, scope?: Record<string, unknown>): Promise<{ ticket: string; expiresAt: number }>
   submitConversationInput(conversationId: number, input: { text: string; whenBusy?: WhenBusy }): Promise<void>
@@ -229,7 +229,7 @@ export interface PluginClientRenderPort {
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>
-    renderItem(item: PluginSlotPortItem, options: { slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController; label: string }): ReactNode
+    renderItem(item: PluginSlotPortItem, options: { slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController; showLoading?: boolean; label: string }): ReactNode
   }
   markdown: { view: ComponentType<MarkdownViewProps>; codeBlock: ComponentType<CodeBlockViewProps> }
 }

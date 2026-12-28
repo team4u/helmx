@@ -44,7 +44,7 @@ import {
   editDraft, EMPTY_DRAFT, hasDraft, sameComposerDraft, uploadsInFlight, visibleAttachments,
   useComposerEditor, type ComposerDraft, type ComposerPrefill,
 } from './composer-editor.js'
-import { formatRecoverableDraftSummary } from './composer-recovery.js'
+import { formatRecoverableDraftSummary, getRecoverableDraft } from './composer-recovery.js'
 import { focusComposerInput, focusComposerInputWithCaret, takePendingCaret } from './composer-focus.js'
 import { useComposerEdits } from './use-composer-edits.js'
 import { loadFullEditTarget } from './history-edit.js'
@@ -457,6 +457,16 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const sendExplicit = useStableCallback((text: string, whenBusy?: WhenBusy) => submit(whenBusy, true, text))
 
   // Plugins retain the controller. Keep its identity stable and read edits made before React commits.
+  const draftAvailable = !sendInFlight && !hasDraft(draft) && !state.savedSessionDraft && !session.controls.recoverableDraft &&
+    !envBlocker.blocked && uploadTasks.length === 0
+  const insertEmptyDraft = useStableCallback((text: string): boolean => {
+    const current = read()
+    if (!editor.idle() || hasDraft(current.draft) || current.savedSessionDraft || getRecoverableDraft(conversationId) ||
+      current.envBlocker.blocked || current.uploadTasks.length > 0 || !text.trim()) return false
+    setDraftState(text)
+    focusComposerInputWithCaret(textareaRef, text.length)
+    return true
+  })
   const composer = useMemo<ComposerController>(() => {
     return {
       get draft() { return read().draft.text },
@@ -480,7 +490,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }, [editor, insertTextState, setDraftState, send, sendExplicit, textareaRef])
 
   return {
-    composer, ...edits, text, draftGroups: draft.groups, templateSession, attachments, uploadTasks: uploadTasks.filter(task => !task.hidden), references, editingEntryId, sending, uploading,
+    composer, draftAvailable, insertEmptyDraft, ...edits, text, draftGroups: draft.groups, templateSession, attachments, uploadTasks: uploadTasks.filter(task => !task.hidden), references, editingEntryId, sending, uploading,
     runningCommand, envBlocker, ...session.controls,
     sendInFlight,
     modelOverride, setModelOverride, clearModelOverride, insertTextState, applyStarter, applySlashTemplate, updateTemplateSlot,

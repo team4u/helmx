@@ -12,6 +12,7 @@ export interface PluginUiViewProps {
   conversationId?: number
   composer?: ComposerController
   label?: string
+  showLoading?: boolean
   errorContent?: ReactNode
 }
 
@@ -36,7 +37,7 @@ export function PluginUiView(props: PluginUiViewProps): ReactNode {
       conversationId={props.conversationId} composer={props.composer}
       label={props.label ?? t('ui.pluginUi.boundaryLabel')}
       errorContent={props.errorContent}
-      loading={() => <div className="callout"><LoadingState label={t('ui.pluginUi.loading', { pluginId })} iconSize={13} /></div>}
+      loading={() => props.showLoading === false ? null : <div className="callout"><LoadingState label={t('ui.pluginUi.loading', { pluginId })} iconSize={13} /></div>}
       error={(message, retry) => (
         <div className="callout callout-error" role="alert">
           <HelmxIcon name="alert-triangle" size={13} />
