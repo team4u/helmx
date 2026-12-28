@@ -11,7 +11,7 @@ import {
   MAX_MAGPIE_REFRESH_INTERVAL_SEC as MAX_REFRESH_INTERVAL_SEC,
   DEFAULT_MAGPIE_SHOW_QUOTA_STATUS as DEFAULT_SHOW_QUOTA_STATUS,
 } from '../contracts.js'
-import { directProviderOf, formatReset } from '../quota.js'
+import { formatReset, quotaProviderForModel } from '../quota.js'
 
 export { DEFAULT_REFRESH_INTERVAL_SEC, MAX_REFRESH_INTERVAL_SEC, DEFAULT_SHOW_QUOTA_STATUS }
 
@@ -67,12 +67,6 @@ export function resolveEffectiveMagpieModel(rawModel: string | undefined, modelT
     displayModelName: slash > 0 && slash < bareModelId.length - 1 ? bareModelId.slice(slash + 1) : bareModelId,
     isRoutingGroup: bareModelId.startsWith('auto/') || bareModelId.startsWith('group/'),
   }
-}
-
-export function resolveModelProviders(bareModelId: string, status: MagpieStatusView): string[] {
-  const declared = status.modelOwners[bareModelId]?.trim()
-  const owner = declared && declared !== 'group' && declared !== 'auto' ? declared : directProviderOf(bareModelId)
-  return owner ? [owner] : []
 }
 
 const tokenize = (input: string): string[] =>
@@ -215,10 +209,11 @@ const parseTimestampMs = (raw: string | undefined): number | undefined => {
 }
 
 export function selectModelQuotas(model: ResolvedMagpieModel, status: MagpieStatusView, nowMs?: number): ModelQuotaSummary {
-  const providers = resolveModelProviders(model.bareModelId, status)
+  const provider = quotaProviderForModel(model.bareModelId, status.modelOwners, status.quotas)
+  const providers = provider ? [provider] : []
   const grouped = new Map<string, MagpieStatusQuotaView[]>()
   for (const row of status.quotas) {
-    if (!providers.includes(row.provider)) continue
+    if (row.provider !== provider) continue
     const key = `${row.provider}\0${row.account ?? ''}`
     const group = grouped.get(key)
     if (group) group.push(row)

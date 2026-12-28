@@ -40,11 +40,37 @@ export interface QuotaEntry {
 
 export interface QuotaRow extends MagpieStatusQuota {}
 
+const isRoutingNamespace = (segment: string): boolean => segment === 'group' || segment === 'auto'
+
 export function directProviderOf(modelId: string): string | undefined {
   const slash = modelId.indexOf('/')
   if (slash <= 0) return undefined
   const prefix = modelId.slice(0, slash).trim()
-  return !prefix || prefix === 'group' || prefix === 'auto' ? undefined : prefix
+  return !prefix || isRoutingNamespace(prefix) ? undefined : prefix
+}
+
+export function quotaProviderForModel(
+  modelId: string,
+  modelOwners: Readonly<Record<string, string>>,
+  rows: readonly Pick<MagpieStatusQuota, 'provider'>[],
+): string | undefined {
+  const declared = Object.hasOwn(modelOwners, modelId) ? modelOwners[modelId]?.trim() : undefined
+  const owner = declared && !isRoutingNamespace(declared) ? declared : directProviderOf(modelId)
+  if (!owner) return undefined
+
+  // Remote Magpie puts the whole upstream provider path before the model name.
+  const providerPath = modelId.slice(0, modelId.lastIndexOf('/'))
+  const ownerPrefix = `${owner}/`
+  if (!providerPath.startsWith(ownerPrefix)) return owner
+  // Routing group names carry no upstream provider path.
+  if (providerPath.slice(ownerPrefix.length).split('/').some(isRoutingNamespace)) return owner
+
+  let candidate = providerPath
+  while (candidate.startsWith(ownerPrefix)) {
+    if (rows.some((row) => row.provider === candidate)) return candidate
+    candidate = candidate.slice(0, candidate.lastIndexOf('/'))
+  }
+  return owner
 }
 
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)

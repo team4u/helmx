@@ -147,6 +147,25 @@ describe('magpie-client-interactions', () => {
     })
   })
 
+  test('输入框显示串联网关当前模型的上游额度', async () => {
+    const model = 'office/home/codex/gpt-6'
+    const status = {
+      ...STATUS_DOC,
+      gatewayUrl: 'https://remote.example.com', local: false,
+      modelOwners: { [model]: 'office' },
+      quotas: [
+        { provider: 'office/home/codex', windowLabel: '7 days', remainingPercent: 64 },
+        { provider: 'office/home/claude', windowLabel: '7 days', remainingPercent: 8 },
+      ],
+    }
+    const data = { docs: { status }, config: { refreshIntervalSec: 0 } }
+    await withComposerQuota(data, makeSpyCtx(), { conversation: makeConv(`magpie/${model}`) }, (host) => {
+      const trigger = assertTextQuotaTrigger(host)
+      assert.match(trigger.textContent ?? '', /64%/)
+      assert.ok(trigger.querySelector('.magpie-quota-trigger-more') === null)
+    })
+  })
+
   test('showQuotaStatus 开关、非 Magpie 模型隐藏、单/多账号状态栏与 Popover、待命 tier 解引用与报错', async () => {
     assert.deepEqual([resolveShowQuotaStatus(undefined), resolveShowQuotaStatus({}), resolveShowQuotaStatus({ showQuotaStatus: true }), resolveShowQuotaStatus({ showQuotaStatus: false })], [true, true, true, false])
 

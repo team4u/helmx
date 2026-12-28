@@ -42,7 +42,7 @@ helmx magpie quota --model magpie/anthropic/claude-sonnet-4-6 --json
 
 ### 2. 状态栏配额与自适应刷新
 
-- **按当前模型与账号聚合展示**：注入 `COMPOSER_STATUS_SLOT`（同时覆盖已建会话与新建待命页）。当启用 `showQuotaStatus` 且当前选中 `magpie/*` 模型（自动解引用 `tier/<id>` 档位）时，依据 `modelOwners`（网关 `owned_by`）与模型池（`pool`）精准过滤关联配额；外层仅展示主生效账号摘要，存在多账号时优先展示仍有余量的账号并附 `+N` 角标，点击弹出 Radix `Popover` 列出全部关联账号、各窗口剩余额度与重置时间。切换至非 Magpie 模型或关闭开关后立即隐藏。
+- **按当前模型与账号聚合展示**。已建会话与新建待命页都通过 `COMPOSER_STATUS_SLOT` 展示 `magpie/*` 模型的配额，也支持解析 `tier/<id>` 档位。状态栏与 `quota --model` 共用供应商匹配规则。模型 ID 包含串联网关的上游供应商路径时，优先匹配已返回额度的最具体路径，例如 `office/codex`。状态栏还按模型池（`pool`）筛选窗口，优先展示仍有余量的账号，多账号时显示 `+N`。点击可查看所有关联账号的剩余额度与重置时间。切换至非 Magpie 模型或关闭 `showQuotaStatus` 后隐藏。
 - **增量轮询与回合结算刷新**：前台可见且使用 Magpie 模型时，按 `refreshIntervalSec`（默认 `5` 秒，多窗格共享单飞锁）静默轮询；当 `/v1/models` 指纹（`catalogFingerprint`）未变时跳过磁盘重写与 `models.changed` 广播，避免写放大。每次回合结算（`onTurnSettled`）后也会以 `?kept=1` 静默同步最新缓存配额，不额外打扰上游供应商。
 
 ### 3. 诚实性契约与快照代数守卫

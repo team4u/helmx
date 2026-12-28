@@ -16,7 +16,7 @@ import {
   sameGateway, type MagpieGatewayRef, type MagpiePluginConfig, type MagpieStatusDoc,
 } from './magpie/contracts.js'
 import { fetchCatalog, fetchQuotas, gatewayGuard, resolveGateway } from './magpie/gateway.js'
-import { directProviderOf, quotaRows } from './magpie/quota.js'
+import { directProviderOf, quotaProviderForModel, quotaRows } from './magpie/quota.js'
 import { createMagpieProvider } from './magpie/provider.js'
 
 export const MAGPIE_SKILL_ID = 'magpie' as const
@@ -288,10 +288,11 @@ function registerMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch)
     handler: async (input) => {
       const snapshot = gateway()
       let rows = await fetchAndPublishQuotas(snapshot, { kept: false, throwOnError: true })
+      assertCurrentGateway(snapshot)
       if (input.model) {
         const bareModel = input.model.startsWith(`${MAGPIE_PROVIDER_ID}/`) ? input.model.slice(MAGPIE_PROVIDER_ID.length + 1) : input.model
-        const primaryOwner = modelOwnersOf(modelsForSnapshot(snapshot))[bareModel] ?? directProviderOf(bareModel)
-        if (primaryOwner) rows = rows.filter((row) => row.provider === primaryOwner)
+        const provider = quotaProviderForModel(bareModel, modelOwnersOf(modelsForSnapshot(snapshot)), rows)
+        if (provider) rows = rows.filter((row) => row.provider === provider)
       }
       return {
         quotas: rows, local: snapshot.local,

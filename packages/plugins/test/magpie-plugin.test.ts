@@ -299,6 +299,41 @@ test('magpie9-14: 故障诚实性、未配置 loopback 静默空闲、onCatalogC
   }, { backendAtDefault: backend })
 })
 
+test('按模型查询串联网关的额度时，选最具体的供应商路径', async () => {
+  const gatewayUrl = 'https://remote.example.com'
+  const backend: FakeBackend = {
+    models: { data: [
+      { id: 'office/home/codex/gpt-6', owned_by: 'office' },
+      { id: 'office/home/claude/sonnet', owned_by: 'office' },
+      { id: 'office/group/fast', owned_by: 'office' },
+      { id: 'codex/gpt-6', owned_by: 'codex' },
+    ] },
+    quotas: { data: ['office', 'office/home', 'office/home/codex', 'office/home/claude-other', 'codex'].map((provider) => ({
+      provider, windows: [{ name: '7 days', remaining: 64 }],
+    })) },
+  }
+  await withEnv(async (env) => {
+    env.backends.set(gatewayUrl, backend)
+    await env.host.setConfig(MAGPIE, { gatewayUrl, apiKey: 'remote-key' })
+    await env.host.enable(MAGPIE)
+    await waitFor(() => statusDoc(env).reachable)
+
+    const quota = (model: string) => invokeMagpie<{ quotas: Array<{ provider: string }>; local: boolean }>(env, 'quota', { model })
+    const expected = [
+      ['magpie/office/home/codex/gpt-6', 'office/home/codex'],
+      ['office/home/claude/sonnet', 'office/home'],
+      ['office/group/fast', 'office'],
+      ['codex/gpt-6', 'codex'],
+    ] as const
+    for (const [model, provider] of expected) {
+      const result = await quota(model)
+      assert.equal(result.local, false)
+      assert.deepEqual(result.quotas.map((q) => q.provider), [provider])
+    }
+    assert.equal(statusDoc(env).quotas.length, 5)
+  })
+})
+
 test('magpie17-19 & 23: turn_settled 仅刷 magpie/、配额失败 diagnostics、UI spec 无 Emoji、client 编译与 quotaRows 边界', async () => {
   const backend: FakeBackend = { models: CATALOG, quotas: QUOTAS }
   await withEnv(async (env) => {
