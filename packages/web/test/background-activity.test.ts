@@ -354,16 +354,16 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
     locale: 'zh-CN',
     conversations: [conv({ id: 1, title: '活跃会话' }), conv({ id: 77, title: '已归档历史', tags: [ARCHIVED_TAG] })],
   }))
-  assert.ok(zhHtml.includes('查看全部会话') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史'))
+  assert.ok(zhHtml.includes('全部会话') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史'))
 
   const localeStore = sidebarStore({ locale: 'en', conversations: [conv({ id: 1, title: 'Project' })] })
   try {
     await withStoreRoot(localeStore, e(Sidebar), async ({ host }) => {
-      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent, 'View all conversations')
+      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent, 'All conversations')
       await act(async () => { localeStore.setLocale('zh-CN') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === '查看全部会话')
+      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === '全部会话')
       await act(async () => { localeStore.setLocale('en') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === 'View all conversations')
+      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-view-all-btn').textContent === 'All conversations')
     })
   } finally {
     localStorage.removeItem('helmx:locale')

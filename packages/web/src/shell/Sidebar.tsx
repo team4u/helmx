@@ -62,8 +62,7 @@ import {
   type SidebarStoreView,
   type SidebarViewItem,
 } from './sidebar-model.js'
-import { SidebarConversationBrowser, SidebarScopeTabs } from './SidebarConversationGroups.js'
-import { useSidebarNavigation } from './use-sidebar-navigation.js'
+import { SidebarConversationList } from './SidebarConversationList.js'
 import { SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
 import { RailToolsMenu } from './RailToolsMenu.js'
 import { SidebarResizeHandle } from './SidebarResizeHandle.js'
@@ -445,7 +444,6 @@ export function Sidebar({
   const activeQuickEntry = useMemo(() => railQuickEntries.find((e) => matchesScreenEntryTarget(primaryTarget, e.target)) ?? null, [railQuickEntries, primaryTarget])
   const groupScreen = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems)
   const conversationDrawer = drawerMode && drawerOpen && drawerSpace === 'conversations'
-  const navigation = useSidebarNavigation(primaryTarget, conversationDrawer)
   const isQuickEntrySpace = !conversationDrawer && !groupScreen && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
@@ -594,16 +592,14 @@ export function Sidebar({
       )}
       <div className="sidebar-context">
         <div ref={headerRef} className="sidebar-header">
-          {contextSpace === 'conversations' && navigation.directories.length > 0 ? (
-            <SidebarScopeTabs navigation={navigation} background={background} viewedConversationIds={viewedConversationIds} />
-          ) : <div className="sidebar-context-title">
+          <div className="sidebar-context-title">
             {showBackToViewsBtn ? (
               <Tooltip content={t('shell.sidebar.allViews')} side="bottom">
                 <IconButton variant="ghost" size="sm" className="sidebar-back-to-views-btn" icon="arrow-left" aria-label={t('shell.sidebar.allViews')} onClick={() => setShowViewsCatalog(true)} />
               </Tooltip>
             ) : <HelmxIcon name={headerIconName} size={14} />}
             <span>{pluginSidebarActive ? (sidebarClaim.title ?? spaceHeaderLabel) : spaceHeaderLabel}</span>
-          </div>}
+          </div>
           <div className="sidebar-header-actions">
             {contextSpace === 'views' && !pluginSidebarActive && !managingViews && canonicalScreenEntries.length > 0 && (
               <Tooltip content={t('shell.sidebar.viewsManageOpen')} side="bottom">
@@ -618,7 +614,7 @@ export function Sidebar({
         </div>
         <div className="sidebar-scroll">
           {contextSpace === 'conversations' ? (
-            <SidebarConversationBrowser navigation={navigation} store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} />
+            <SidebarConversationList store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} />
           ) : contextSpace === 'views' ? (
             pluginSidebarActive ? null : managingViews ? (
               <SidebarViewsManager

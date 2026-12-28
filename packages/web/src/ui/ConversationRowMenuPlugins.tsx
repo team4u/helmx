@@ -10,7 +10,7 @@ import { PluginClientLoader } from './PluginClientLoader.js'
 import { RowMenuContext, type RegisterMenuItems } from './use-conversation-menu-items.js'
 import { collectSlotItems } from './plugin-slot-model.js'
 
-type RowProps = Pick<ConversationHeaderSlotProps, 'conversation' | 'isSplit' | 'menuOpen' | 'registerMenuItems' | 'retainMenu'>
+type RowProps = Pick<ConversationHeaderSlotProps, 'conversation' | 'isSplit' | 'menuOpen' | 'registerMenuItems' | 'retainMenu' | 'rowMenuSurface'>
 
 function MenuLoadError({ pluginId, message, registerMenuItems }: {
   pluginId: string; message: string; registerMenuItems: ConversationHeaderSlotProps['registerMenuItems']
@@ -34,8 +34,8 @@ interface Menu {
 }
 
 // Status updates can move a row between sections while its picker or request is still active.
-export function ConversationRowMenuHost({ roots, isSplit = false, children }: {
-  roots: readonly ConversationHeaderSlotProps['conversation'][]; isSplit?: boolean; children: ReactNode
+export function ConversationRowMenuHost({ roots, isSplit = false, sidebar = false, children }: {
+  roots: readonly ConversationHeaderSlotProps['conversation'][]; isSplit?: boolean; sidebar?: boolean; children: ReactNode
 }) {
   const [menus, setMenus] = useState<Menu[]>([])
   const mount = useCallback((id: number, register: RegisterMenuItems) => {
@@ -54,7 +54,7 @@ export function ConversationRowMenuHost({ roots, isSplit = false, children }: {
     {menus.map(menu => {
       const conversation = roots.find(root => root.id === menu.id)
       return conversation && <ConversationRowMenuPlugins key={menu.id} conversation={conversation} isSplit={isSplit}
-        menuOpen={menu.open} registerMenuItems={menu.register} retainMenu={menu.retain} />
+        rowMenuSurface={sidebar ? 'sidebar' : 'overview'} menuOpen={menu.open} registerMenuItems={menu.register} retainMenu={menu.retain} />
     })}
   </RowMenuContext.Provider>
 }

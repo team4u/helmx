@@ -75,7 +75,7 @@ function ProjectNavigation({ group, count, conversation, mobile, navigateToConve
   </>
 }
 
-export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpen, registerMenuItems, retainMenu, onNavigate }: ConversationHeaderSlotProps) {
+export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, rowMenuSurface, menuOpen, registerMenuItems, retainMenu, onNavigate }: ConversationHeaderSlotProps) {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const { data, status, retry } = usePluginDocState<ProjectDirectory>('directory')
   const conversationId = conversation.id
@@ -106,14 +106,14 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
     } else {
       if (group && (menuOnly || navigateToConversations)) {
         const { conversations, details } = projectNavigation(t, group.id, conversationId, openScreen)
-        if (menuOnly) items.push({ ...conversations, disabled: pending })
+        if (rowMenuSurface === 'overview') items.push({ ...conversations, disabled: pending })
         items.push({ ...details, disabled: pending })
       }
       add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker(conversationId))
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }
     return registerMenuItems(items)
-  }, [menuOpen, menuOnly, navigateToConversations, registerMenuItems, conversationId, projectId, group, data, status, retry, pending, run, openScreen, locale])
+  }, [menuOpen, menuOnly, rowMenuSurface, navigateToConversations, registerMenuItems, conversationId, projectId, group, data, status, retry, pending, run, openScreen, locale])
 
   return <>
     {!menuOnly && group && data && <GroupActivity groupId={group.id} directoryDoc="directory">{counts =>

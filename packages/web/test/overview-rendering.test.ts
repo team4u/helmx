@@ -487,11 +487,10 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
     await actClick(container.querySelector('.sidebar-filter-toggle'))
     await actType(container.querySelector<HTMLInputElement>('.sidebar-search-input')!, '会话 60')
     await actClick(container.querySelector('.sidebar-view-all-btn'))
-    assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { q: '会话 60' } })
+    assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview' })
     await withArchiveOverview(sidebarStore, async ({ container: overview }) => {
       await actClick(segTab(overview, 'Archived'))
       assert.ok(cardById(overview, 60))
-      await actClick(overview.querySelector('.overview-search-box .search-box-clear'))
     })
     assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
 

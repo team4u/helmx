@@ -8,7 +8,6 @@ export interface ConversationDirectory {
   key: ConversationGroupKey
   pluginId: string
   label: string
-  tabLabel: string
   icon: string
   target: Extract<ResolvedTarget, { kind: 'screen' }>
   groupParam: string
@@ -36,7 +35,7 @@ export function readConversationDirectory(
     key: `groups:${pluginId}/${source.doc}`, pluginId, target, groupParam: source.groupParam,
     homeParams: source.homeParams,
     links: source.links?.map(link => ({ ...link, label: resolveLocalizedText(link.label, locale) })),
-    label: resolveLocalizedText(source.label, locale), tabLabel: resolveLocalizedText(spec.label, locale), icon: spec.icon ?? 'layers', groups, byConversation,
+    label: resolveLocalizedText(source.label, locale), icon: spec.icon ?? 'layers', groups, byConversation,
   }
 }
 

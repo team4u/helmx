@@ -6,7 +6,7 @@ import type { RowHeaderProps } from './row-header-props.js'
 
 /** The trigger and trailing actions must be siblings for roving focus and independent clicks. */
 export function RowHeader({
-  prefix, headLeading, status, actions, title, titleTitle, titleLeading, titleSlot, beforeTrigger,
+  prefix, headLeading, status, actions, title, titleTitle, titleLeading, titleSlot, beforeTrigger, afterTrigger,
   triggerProps, actionsProps, onSplitOpen, headClassName, triggerClassName, titleClassName,
   headMetaClassName, statusSlotClassName, actionsClassName,
 }: RowHeaderProps & {
@@ -15,6 +15,7 @@ export function RowHeader({
   titleLeading?: ReactNode
   titleSlot?: ReactNode
   beforeTrigger?: ReactNode
+  afterTrigger?: ReactNode
 }) {
   const hasLeading = hasRenderable(headLeading)
   const hasStatus = hasRenderable(status)
@@ -40,6 +41,7 @@ export function RowHeader({
           <span className={joinClass(`${prefix}-title`, titleClassName)}>{title}</span>
         </button>
       )}
+      {afterTrigger}
       {(hasLeading || hasStatus || hasActions) && (
         <div className={joinClass(`${prefix}-head-meta`, !hasLeading && !hasStatus && `${prefix}-head-meta-actions-only`, headMetaClassName)}>
           {headLeading}

@@ -27,8 +27,7 @@ ensureHappyDom()
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 const { createShellRoot } = await import('./helpers/shell-root.js')
-const { SidebarConversationBrowser, SidebarScopeTabs } = await import('../src/shell/SidebarConversationGroups.js')
-const { useSidebarNavigation } = await import('../src/shell/use-sidebar-navigation.js')
+const { SidebarConversationList } = await import('../src/shell/SidebarConversationList.js')
 const { useGlobalAttention } = await import('../src/shell/use-attention-indicator.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
 
@@ -39,9 +38,7 @@ const conv = (partial: Partial<ConversationSummary> & { id: number }): Conversat
 function ConnectedList({ onNavigate }: { onNavigate?: () => void }): React.ReactElement {
   const store = useHelmxStore()
   const { background, viewedConversationIds } = useGlobalAttention()
-  const navigation = useSidebarNavigation(store.primaryTarget)
-  const props = { store, background, viewedConversationIds, onNavigate, navigation }
-  return <>{!!navigation.directories.length && <SidebarScopeTabs {...props} />}<SidebarConversationBrowser {...props} /></>
+  return <SidebarConversationList store={store} background={background} viewedConversationIds={viewedConversationIds} onNavigate={onNavigate} />
 }
 
 const { render, dispose } = createShellRoot()
@@ -74,143 +71,105 @@ function stubConvPatch(onPatch?: (id: number, body: Record<string, unknown>) => 
   return { patches, restore: stub.restore }
 }
 
-const groupRow = (container: HTMLElement, id: string) => container.querySelector<HTMLElement>(`[data-sidebar-group="groups:demo:teams/roster/${id}"]`)
 const rootIds = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.sidebar-overview-item')].map(row => Number(row.dataset.conversationId))
-
-const tab = (container: HTMLElement, index: number) => container.querySelectorAll<HTMLButtonElement>('.sidebar-scope-tabs [role="tab"]')[index]!
-const enter = async (container: HTMLElement, id: string) => {
-  await actClick(tab(container, 1))
-  await actClick(groupRow(container, id)!.querySelector('.sidebar-directory-browse'))
+const filterToggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('.sidebar-filter-toggle')!
+const openFilters = async (container: HTMLElement) => {
+  const toggle = filterToggle(container)
+  if (toggle.getAttribute('aria-expanded') === 'false') await actClick(toggle)
 }
+async function selectFilter(container: HTMLElement, label: string, value: string) {
+  await openFilters(container)
+  const trigger = getByRole(container, 'combobox', { name: label })
+  await actClick(trigger)
+  await actClick(getByRole(document.body, 'option', { name: value }))
+  await waitForCondition(() => document.activeElement === trigger)
+}
+const filterByProject = (container: HTMLElement, project: string) => selectFilter(container, 'Filter by project', project)
+const filterByProfile = (container: HTMLElement, role: string) => selectFilter(container, 'Filter by agent', role)
 
-test('独立会话与项目列表互斥，下钻不导航，项目名、项目操作与归档按目标范围打开', async () => {
-  const fixture = groupDirectoryFixture()
-  Object.assign(fixture.uiContributions[0]!.spec.conversationGroups, { homeParams: { tab: 'home' }, links: [{ icon: 'settings', label: 'Team settings', params: { dialog: 'settings' } }] })
-  const open = vi.fn()
+test('统一侧栏混合独立和项目会话，项目标签原位筛选，底部直达全局总览', async () => {
   const navigate = vi.fn()
-  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
-    conversations: [conv({ id: 1 }), conv({ id: 11, parentConversationId: 1, status: 'blocked' }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, tags: [ARCHIVED_TAG] })],
-    actionOverrides: { openTarget: open },
+  const initial = { kind: 'conversation' as const, conversationId: 3 }
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: initial,
+    conversations: [conv({ id: 1 }), conv({ id: 11, parentConversationId: 1, status: 'blocked' }), conv({ id: 2 }), conv({ id: 3 })],
   })
   const container = await renderList(store, navigate)
-  assert.deepEqual(rootIds(container), [3])
-  assert.equal(tab(container, 1).querySelector('.sidebar-directory-pending')?.textContent, '1')
-  await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview', params: { scope: 'independent', fixed: '1' } })
-  assert.equal(container.querySelector('.sidebar-view-all-btn')?.textContent, 'All independent conversations')
-  await actClick(tab(container, 1))
-  assert.deepEqual(rootIds(container), [])
-  assert.deepEqual(store.getSidebarWorkingSet(), [])
-  assert.ok(!groupRow(container, 'c'))
-  const screen = { kind: 'screen', pluginId: 'demo:teams', screenId: 'list' }
-  await actClick(buttonByText(container, 'New Team'))
-  assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'all', dialog: 'create' } })
-  await openMenuAndClick(container.querySelector('.sidebar-directory-manage'), 'Archived (1)')
-  assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'all', archived: '1' } })
-  await openMenuAndClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-menu'), 'View all conversations')
-  const overview = { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1' } }
-  assert.deepEqual(open.mock.lastCall?.[0], overview)
-  navigate.mockClear()
-  await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-name'))
-  assert.equal(navigate.mock.calls.length, 1)
-  assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'home', teamId: 'a' } })
-  await actClick(container.querySelector('.sidebar-directory-back'))
-  await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-browse'))
-  assert.equal(navigate.mock.calls.length, 1)
-  assert.equal(container.querySelector('.sidebar-view-all-btn')?.textContent, 'All Team conversations')
+  assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
+  assert.ok(!container.querySelector('[data-conversation-id="3"] .sidebar-project-tag'))
+  const projectTag = container.querySelector<HTMLButtonElement>('[data-conversation-id="1"] .sidebar-project-tag')!
+  assert.equal(projectTag.textContent, 'Alpha')
+  await actClick(projectTag)
   assert.deepEqual(rootIds(container), [1])
   assert.deepEqual(store.getSidebarWorkingSet(), [11])
-  const alpha = groupRow(container, 'a')!
-  await actClick(alpha.querySelector('.sidebar-directory-name'))
-  assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'home', teamId: 'a' } })
-  await openMenuAndClick(alpha.querySelector('.sidebar-directory-menu'), 'Team settings')
-  assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'all', teamId: 'a', dialog: 'settings' } })
-  await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(open.mock.lastCall?.[0], overview)
+  assert.deepEqual(store.getPrimaryTarget(), initial)
+  assert.equal(navigate.mock.calls.length, 0)
+  assert.ok(container.querySelector('.sidebar-project-tag') === null)
+  assert.ok(document.activeElement === filterToggle(container))
+  const footer = container.querySelector('.sidebar-view-all-btn')!
+  assert.equal(footer.textContent, 'All conversations')
+  await actClick(footer)
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
+  assert.deepEqual(rootIds(container), [1])
+  await actClick(getByRole(container, 'button', { name: 'Remove filter Project: Alpha' }))
+  assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
+  await filterByProject(container, 'No project')
+  assert.deepEqual(rootIds(container), [3])
   await act(async () => store.updateLive(prev => ({ ...prev, plugins: prev.plugins.map(p => ({ ...p, enabled: false })) })))
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
-  assert.ok(!container.querySelector('.sidebar-scope-tabs, .sidebar-directory-heading'))
-  await actClick(buttonByText(container, 'View all conversations'))
-  assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview' })
+  assert.ok(!queryByRole(container, 'combobox', { name: 'Filter by project' }))
 })
 
-async function filterByProfile(container: HTMLElement, role: string) {
-  await actClick(container.querySelector('.sidebar-filter-toggle'))
-  await actClick(getByRole(container, 'combobox', { name: 'Filter by agent' }))
-  await actClick(getByRole(document.body, 'option', { name: role }))
-}
-
-test('角色筛选按根会话匹配，保留各范围的关键字并传给总览，定位能清除冲突条件', async () => {
+test('项目、角色和关键词叠加筛选，以根会话的项目和角色匹配子会话', async () => {
   const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
-    conversations: [conv({ id: 1 }), conv({ id: 4, profileId: 'coder', title: 'Deploy' }),
-      conv({ id: 3, pinned: true }), conv({ id: 5, profileId: 'coder' }),
-      conv({ id: 6, parentConversationId: 5, title: 'Deploy report' }), conv({ id: 7, profileId: 'coder' })],
+    conversations: [conv({ id: 1 }), conv({ id: 4, profileId: 'coder', title: 'Deploy' }), conv({ id: 3, pinned: true }),
+      conv({ id: 5, profileId: 'coder' }), conv({ id: 6, parentConversationId: 5, title: 'Deploy report' }),
+      conv({ id: 7, parentConversationId: 4, title: 'Deploy checks' })],
   })
   const container = await renderList(store)
   await filterByProfile(container, '编码专员')
-  assert.deepEqual(rootIds(container), [7, 5])
-  await actType(container.querySelector<HTMLInputElement>('.sidebar-search-input')!, 'Deploy')
+  const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+  await actType(input, 'Deploy checks')
+  await filterByProject(container, 'Alpha')
+  assert.deepEqual(rootIds(container), [7])
+  assert.equal(input.value, 'Deploy checks')
+  await actKey(input, 'Enter')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
+  await filterByProject(container, 'No project')
+  assert.deepEqual(rootIds(container), [])
+  await actType(input, 'Deploy')
   assert.deepEqual(rootIds(container), [6])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'independent', fixed: '1', profile: 'coder', q: 'Deploy' } })
-  await enter(container, 'a')
-  assert.deepEqual(rootIds(container), [4, 1])
-  await filterByProfile(container, '个人助理')
-  assert.deepEqual(rootIds(container), [1])
-  await actKey(container.querySelector<HTMLInputElement>('.sidebar-search-input')!, 'Enter')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-  await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1', profile: 'assistant' } })
-  act(() => store.actions.openTarget('conversation:3'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   assert.deepEqual(rootIds(container), [6])
-  await actClick(container.querySelector('[data-sidebar-action="locate"]'))
-  assert.deepEqual(rootIds(container), [3, 7, 5])
-  assert.ok(document.activeElement === container.querySelector('[data-conversation-id="3"] .nav-open'))
+  await withOverview(store, ({ container: overview }) => {
+    assert.ok(cardById(overview, 1) && cardById(overview, 3) && cardById(overview, 4))
+  })
 })
 
-test('收起筛选保留条件，新话题优先选中筛选角色，固定总览与侧栏同步清除', async () => {
+test('收起筛选保留条件，新话题使用选中的角色和项目', async () => {
   const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
     conversations: [conv({ id: 3 }), conv({ id: 5, profileId: 'coder', title: 'Release plan' }), conv({ id: 6, profileId: 'coder', title: 'Release notes' }),
       conv({ id: 1 }), conv({ id: 4, profileId: 'coder' })],
   })
   const container = await renderList(store)
-  const toggle = () => actClick(container.querySelector('.sidebar-filter-toggle'))
   const input = () => container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   const newTopic = () => actClick(container.querySelector('.sidebar-new-topic-btn'))
-  const chips = () => [...container.querySelectorAll('.sidebar-filter-chips button')].map(el => el.textContent)
   await filterByProfile(container, '编码专员')
   await actType(input(), 'Release')
-  await toggle()
-  assert.deepEqual(chips(), ['编码专员', 'Release'])
+  await actClick(filterToggle(container))
+  assert.ok(buttonByText(container.querySelector('.sidebar-filter-chips')!, '编码专员'))
   await newTopic()
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
   await actClick(buttonByText(container.querySelector('.sidebar-filter-chips')!, 'Release'))
-  assert.deepEqual(chips(), ['编码专员'])
-  await toggle()
-  await actType(input(), 'missing')
-  assert.deepEqual(rootIds(container), [])
-  await actClick(buttonByText(container, 'Clear filter'))
-  assert.deepEqual(rootIds(container), [6, 5, 3])
-  assert.ok(document.activeElement === input())
-  await toggle()
-  await filterByProfile(container, '编码专员')
-  await actType(input(), 'Release')
-  await actKey(input(), 'Enter')
-  const params = { scope: 'independent', fixed: '1' }
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, profile: 'coder', q: 'Release' } })
-  await withOverview(store, async ({ container: overview }) => {
-    await actType(input(), 'notes')
-    assert.equal(overview.querySelector<HTMLInputElement>('.overview-search-box input')?.value, 'notes')
-    await actClick(overview.querySelector('.overview-clear-filters-inline'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params })
-    assert.equal(input().value, '')
-  })
-  act(() => store.actions.openTarget('conversation:3'))
-  assert.deepEqual(rootIds(container), [6, 5, 3])
-  await enter(container, 'a')
+  await filterByProject(container, 'Alpha')
   await filterByProfile(container, '个人助理')
   await newTopic()
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
+  await actClick(filterToggle(container))
+  await actClick(buttonByText(container.querySelector('.sidebar-filter-chips')!, 'Alpha'))
+  assert.ok(getByRole(document.body, 'option', { name: 'Beta' }))
+  await actClick(getByRole(document.body, 'option', { name: 'Beta' }))
+  assert.equal(getByRole(container, 'combobox', { name: 'Filter by project' }).textContent, 'Beta')
 })
 
 test('总览与侧栏比较实际新建目标，显式选中默认角色也视为相同', async () => {
@@ -223,7 +182,7 @@ test('总览与侧栏比较实际新建目标，显式选中默认角色也视�
   assert.ok(!same())
   act(() => store.actions.setScreenParams({ profile: 'coder' }))
   assert.ok(same())
-  await enter(container, 'a')
+  await filterByProject(container, 'Alpha')
   assert.ok(!same())
   act(() => store.actions.setScreenParams({ scope: 'groups:demo:teams/roster/a' }))
   assert.ok(same())
@@ -264,6 +223,7 @@ test('按角色和编号查找会话时，孙会话的审批不会接管根行�
   assert.deepEqual(store.getSidebarWorkingSet(), [1])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   await withOverview(store, async ({ container: overview }) => {
+    await actType(overview.querySelector<HTMLInputElement>('.overview-search-box input')!, '#1')
     await actClick(cardById(overview, 1))
     assert.deepEqual(current(), { kind: 'conversation', conversationId: 1 })
   })
@@ -276,7 +236,7 @@ test('按角色和编号查找会话时，孙会话的审批不会接管根行�
   assert.deepEqual(current(), { kind: 'conversation', conversationId: 3 })
 })
 
-test('置顶独立分组，最近仅列八条，搜索、当前会话和项目总览可到达范围内其余会话', async () => {
+test('项目筛选保留会话上限、编号搜索和全局总览', async () => {
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']
   const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, pluginDocs: { 'demo:teams/roster': {
@@ -286,151 +246,68 @@ test('置顶独立分组，最近仅列八条，搜索、当前会话和项目�
     ...Array.from({ length: 11 }, (_, i) => conv({ id: i + 2, title: `Build ${i + 2}` })), conv({ id: 20, title: 'Outside' }),
   ] })
   const container = await renderList(store)
-  await enter(container, 'a')
+  await filterByProject(container, 'Alpha')
   const ids = [1, 2, 12, 11, 10, 9, 8, 7, 6, 5]
   assert.deepEqual(rootIds(container), ids)
-  const pinned = findRowByTitle(container, 'Design')
-  assert.ok(pinned.querySelector('.sidebar-pin-indicator'))
-  await actClick(pinned.querySelector('.nav-open'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-  await actClick(container.querySelector('.sidebar-filter-toggle'))
+  assert.ok(findRowByTitle(container, 'Design').querySelector('.sidebar-pin-indicator'))
   const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input, 'Build')
   assert.equal(rootIds(container).length, 11)
-  await actType(input, 'Build 3')
-  assert.deepEqual(rootIds(container), [3])
-  await actKey(input, 'Enter')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
-  await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: 'Build 3', fixed: '1', scope: 'groups:demo:teams/roster/a' } })
   await actType(input, 'Approval')
   assert.deepEqual(rootIds(container), [13])
   await actKey(input, 'ArrowDown')
   assert.ok(document.activeElement === container.querySelector('[data-conversation-id="13"] .nav-open'))
-  await actKey(input, 'Escape')
-  await actClick(container.querySelector('.sidebar-filter-toggle'))
-  assert.deepEqual(rootIds(container), ids)
+  await actType(input, '')
   await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 3 }) })
   assert.deepEqual(rootIds(container), [...ids, 3])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1' } })
   await withOverview(store, ({ container: overview }) => {
-    assert.equal(overview.querySelectorAll('.overview-card').length, 12)
-    assert.ok(cardById(overview, 3) && !cardById(overview, 20))
+    assert.equal(overview.querySelectorAll('.overview-card').length, 13)
+    assert.ok(cardById(overview, 3) && cardById(overview, 20))
   })
-  await actClick(tab(container, 0))
-  assert.deepEqual(rootIds(container), [20])
-  await actClick(tab(container, 1))
-  assert.deepEqual(rootIds(container), ids)
 })
 
-test('按根树统计两侧提醒，右侧对照不改变新话题范围', async () => {
+test('主栏和工作台导航保留项目筛选，项目归属变化更新会话列表', async () => {
   const fixture = groupDirectoryFixture()
-  const doc = fixture.pluginDocs['demo:teams/roster']
-  const directory = {
-    ...doc,
-    byConversation: { ...doc.byConversation, 3: 'a', 5: 'a', 11: 'a', 12: 'a' },
-  }
-  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES,
-    pluginDocs: { 'demo:teams/roster': directory },
-    primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 2 }, focusedPanel: 'split',
-    conversations: [conv({ id: 1 }), conv({ id: 11, parentConversationId: 1, status: 'blocked' }),
-      conv({ id: 12, parentConversationId: 1, pendingAskCount: 2 }), conv({ id: 2 }), conv({ id: 6, status: 'working' }),
-      conv({ id: 3, status: 'done', unread: true }), conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, status: 'error' })],
+  const directory = fixture.pluginDocs['demo:teams/roster']
+  const initial = { kind: 'overview' as const }
+  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, primaryTarget: initial,
+    conversations: [conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 11, parentConversationId: 1 })],
   })
   const container = await renderList(store)
-  assert.ok(tab(container, 0).querySelector('[data-tone="working"]'))
-  assert.equal(tab(container, 1).querySelector('.sidebar-directory-pending')?.textContent, '2')
-  await actClick(tab(container, 1))
-  const alpha = groupRow(container, 'a')!
-  assert.equal(alpha.querySelector('.sidebar-directory-pending')?.textContent, '2')
-  await actClick(alpha.querySelector('.sidebar-directory-name'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1' } })
-  await actClick(container.querySelector('.sidebar-new-topic-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
-  await act(async () => { store.actions.openRightConversation(2) })
-  assert.ok(groupRow(container, 'a'))
-  await actClick(findRowByTitle(container, '会话 3').querySelector('.nav-open'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
-  assert.deepEqual(rootIds(container).sort(), [1, 3, 5])
-  await actClick(tab(container, 0))
-  await actClick(container.querySelector('.sidebar-new-topic-btn'))
-  const target = store.getPrimaryTarget()
-  assert.ok(target.kind === 'agent' && !target.draftScope)
+  await filterByProject(container, 'Alpha')
+  await act(async () => store.actions.openRightConversation(2))
+  await act(async () => store.actions.openTarget({ kind: 'conversation', conversationId: 11 }))
+  assert.deepEqual(rootIds(container), [1])
+  const move = (team: string) => act(async () => store.updateLive(s => ({ ...s, pluginDocs: { 'demo:teams/roster': {
+    ...directory, revision: 2, byConversation: { ...directory.byConversation, 1: team },
+  } } })))
+  await move('b')
+  assert.deepEqual(rootIds(container), [])
+  await move('a')
+  assert.deepEqual(rootIds(container), [1])
+  assert.ok(container.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
 })
 
-test('各范围独立记住筛选、折叠和滚动，独立会话的搜索结果与总览一致', async () => {
-  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, conversations: [
-    conv({ id: 1, title: 'Design' }), conv({ id: 2, title: 'Other' }), conv({ id: 3, title: 'Tools review' }),
-    conv({ id: 4, title: 'Build', pinned: true }), conv({ id: 11, parentConversationId: 1, title: 'Tools QA' }),
-  ] })
+test('项目筛选分别记住折叠与滚动位置', async () => {
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, conversations: [conv({ id: 1 }), conv({ id: 2 })] })
   const container = await renderList(store)
-  await actClick(container.querySelector('.sidebar-filter-toggle'))
-  const input = () => container.querySelector<HTMLInputElement>('.sidebar-search-input')!
-  await actType(input(), 'tools')
-  await actClick(container.querySelector('.sidebar-view-all-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: 'tools', scope: 'independent', fixed: '1' } })
-  await withOverview(store, ({ container: overview }) => {
-    assert.equal(overview.querySelectorAll('.overview-card').length, 1)
-    assert.ok(cardById(overview, 3))
-  })
-  assert.deepEqual(rootIds(container), [3])
-  await enter(container, 'a')
-  await actClick(container.querySelector('[data-group-key="bucket:quiet"] .sidebar-overview-section-toggle'))
-  assert.deepEqual(rootIds(container), [4])
-  await actClick(container.querySelector('.sidebar-directory-back'))
-  await actClick(groupRow(container, 'b')!.querySelector('.sidebar-directory-browse'))
-  assert.deepEqual(rootIds(container), [2])
-  await actClick(container.querySelector('.sidebar-directory-back'))
-  await actClick(groupRow(container, 'a')!.querySelector('.sidebar-directory-browse'))
-  assert.ok(container.querySelector('[data-group-key="bucket:quiet"] [aria-expanded="false"]'))
-  await actClick(container.querySelector('.sidebar-filter-toggle'))
-  await actType(input(), 'Build')
   const scroller = () => container.querySelector<HTMLElement>('.sidebar-working-set-scroll')!
   const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
   try {
+    await filterByProject(container, 'Alpha')
     scroller().scrollTop = 126
     await actEvent(scroller(), new Event('scroll'))
-    await actClick(tab(container, 0))
-    assert.equal(input().value, 'tools')
+    await filterByProject(container, 'Beta')
     assert.equal(scroller().scrollTop, 0)
-    await actClick(tab(container, 1))
-    assert.equal(input().value, 'Build')
-    assert.deepEqual(rootIds(container), [4])
+    await filterByProject(container, 'Alpha')
     assert.equal(scroller().scrollTop, 126)
+    await actClick(container.querySelector('[data-group-key="bucket:quiet"] .sidebar-overview-section-toggle'))
+    await filterByProject(container, 'Beta')
+    assert.deepEqual(rootIds(container), [2])
+    await filterByProject(container, 'Alpha')
+    assert.ok(container.querySelector('[data-group-key="bucket:quiet"] [aria-expanded="false"]'))
   } finally { height.mockRestore() }
-})
-
-test('切换主标签与成员归属时跟随首页、待命与子会话，右侧焦点不抢范围', async () => {
-  const groups = Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), label: `Team ${i + 1}` }))
-  const home = (teamId: string) => ({ kind: 'screen' as const, pluginId: 'demo:teams', screenId: 'list', params: { teamId } })
-  const agent = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: '3' } }
-  const child = { kind: 'conversation' as const, conversationId: 11 }
-  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES,
-    pluginDocs: { 'demo:teams/roster': { revision: 1, groups, byConversation: Object.fromEntries(groups.map(g => [g.id, g.id])) } },
-    primaryTarget: home('1'), rightTarget: home('2'),
-    conversations: [...groups.map(g => conv({ id: Number(g.id) })), conv({ id: 11, parentConversationId: 1, updatedAt: 10 })],
-  })
-  const container = await renderList(store)
-  const current = () => [...container.querySelectorAll('.sidebar-directory-heading .sidebar-directory-name')].map(el => el.textContent)
-  assert.deepEqual(current(), ['Team 1'])
-  await act(async () => store.actions.setFocusedPanel('split'))
-  assert.deepEqual(current(), ['Team 1'])
-  await act(async () => store.actions.openTarget(agent, { split: true }))
-  assert.deepEqual(current(), ['Team 1'])
-  await act(async () => store.actions.openTarget(agent))
-  assert.deepEqual(current(), ['Team 3'])
-  await act(async () => store.actions.openTarget(child))
-  assert.deepEqual(current(), ['Team 1'])
-  const move = (id?: string) => act(async () => store.updateLive(s => ({ ...s, pluginDocs: { 'demo:teams/roster': { revision: 2, groups, byConversation: id ? { 1: id } : {} } } })))
-  await move('3')
-  assert.deepEqual(current(), ['Team 3'])
-  await move()
-  assert.deepEqual(current(), [])
-  assert.ok(rootIds(container).includes(1))
-  await move('1')
-  assert.deepEqual(current(), ['Team 1'])
-  assert.ok(container.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
 })
 
 test('侧栏保留并定位最近八条之外的当前会话', async () => {
@@ -443,82 +320,57 @@ test('侧栏保留并定位最近八条之外的当前会话', async () => {
   assert.equal(document.activeElement?.closest('[data-conversation-id]')?.getAttribute('data-conversation-id'), '1')
 })
 
-test('完整项目目录展示跨范围状态，支持置顶、键盘筛选与右键', async () => {
+test('筛选项目可搜索工作目录，置顶排在最近项目之前', async () => {
   const fixture = groupDirectoryFixture()
-  const groups = Array.from({ length: 9 }, (_, i) => ({ id: String(i + 1), label: `Team ${i + 1}` }))
-  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 12 },
-    pluginDocs: { 'demo:teams/roster': { revision: 1, groups, byConversation: Object.fromEntries(groups.map(g => [g.id, g.id])) } },
-    conversations: [
-      ...groups.filter(g => !['6', '7'].includes(g.id)).map(g => conv({ id: Number(g.id) })),
-      conv({ id: 11, parentConversationId: 1, updatedAt: 10 }), conv({ id: 12, parentConversationId: 11, updatedAt: 20 }),
-      conv({ id: 13, parentConversationId: 2, status: 'blocked', updatedAt: 30 }),
-      conv({ id: 6, status: 'done', unread: true }), conv({ id: 7, status: 'working' }),
-    ],
+  const doc = fixture.pluginDocs['demo:teams/roster']
+  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, pluginDocs: { 'demo:teams/roster': { ...doc,
+    groups: [...doc.groups, { id: 'd', label: 'Delta' }],
+  } },
+    conversations: [conv({ id: 1, updatedAt: 1 }), conv({ id: 2, updatedAt: 2, status: 'working' })],
   })
   const container = await renderList(store)
-  assert.ok(container.querySelector('[data-conversation-id="12"] .nav-open'))
-  await actClick(container.querySelector('.sidebar-directory-back'))
-  const names = () => [...container.querySelectorAll('.sidebar-directory-name')].map(el => el.textContent)
-  assert.deepEqual(names(), groups.map(group => group.label).reverse())
-  assert.ok(groupRow(container, '6')?.querySelector('[data-tone="done"]'))
-  assert.ok(groupRow(container, '7')?.querySelector('[data-tone="working"]'))
-  const row = groupRow(container, '1')!
-  const name = row.querySelector<HTMLButtonElement>('.sidebar-directory-name')!
-  name.focus()
-  const click = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 12, clientY: 42 })
-  await actEvent(name, click)
-  assert.ok(click.defaultPrevented && row.matches('[data-context-menu-open="true"]'))
-  assert.ok(queryByRole(document, 'menuitem', { name: 'View all conversations' }))
-  await actKey(document.querySelector('[role="menu"]'), 'Escape')
-  await flushMacrotask(0)
-  assert.ok(document.activeElement === name)
-  await openMenuAndClick(row.querySelector('.sidebar-directory-menu'), 'Pin Team')
-  assert.equal(names()[0], 'Team 1')
-  await openMenuAndClick(groupRow(container, '1')!.querySelector('.sidebar-directory-menu'), 'Unpin Team')
-  assert.equal(names()[0], 'Team 9')
-  await actClick(container.querySelector('.sidebar-filter-toggle'))
-  const input = container.querySelector<HTMLInputElement>('.sidebar-search input')!
-  await actType(input, 'Team 3')
-  await actKey(input, 'ArrowDown')
-  assert.ok(document.activeElement === groupRow(container, '3')?.querySelector('.sidebar-directory-name'))
-  await actClick(document.activeElement)
-  assert.deepEqual(rootIds(container), [3])
-  await actClick(container.querySelector('.sidebar-directory-back'))
-  assert.deepEqual(names(), ['Team 3'])
+  await openFilters(container)
+  const picker = () => getByRole(container, 'combobox', { name: 'Filter by project' })
+  const options = () => [...document.body.querySelectorAll('[role="option"]')]
+  await actClick(picker())
+  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['All projects', 'No project', 'Beta', 'Alpha', 'Delta'])
+  assert.ok(options()[2]?.querySelector('[data-tone="working"]'))
+  await actType(document.body.querySelector<HTMLInputElement>('.helmx-select-popover input')!, '/work/tools')
+  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['Alpha'])
+  await actClick(options()[0])
+  await actClick(getByRole(container, 'button', { name: 'Pin Alpha' }))
+  await actClick(picker())
+  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['All projects', 'No project', 'Alpha', 'Beta', 'Delta'])
 })
 
-test('空目录可新建，加载中和损坏的目录不会误判独立会话，项目草稿可找回', async () => {
-  const media = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 390 })
-  try {
-    const fixture = groupDirectoryFixture()
-    const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' }, cwd: '/first' }
-    const store = makeTestStore({ ...fixture, pluginDocs: {}, profiles: [{ id: 'coder', name: 'Coder' }], conversations: [conv({ id: 1 }), conv({ id: 2 })],
-      actionOverrides: { ensurePluginDoc: async () => undefined },
-    })
-    const container = await renderList(store)
-    const update = (doc: unknown) => act(async () => store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': doc } })))
-    assert.deepEqual(rootIds(container), [])
-    await update({ revision: 1, groups: [], byConversation: {} })
-    await actClick(tab(container, 1))
-    await actClick(buttonByText(container, 'New Team'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'demo:teams', screenId: 'list', params: { tab: 'all', dialog: 'create' } })
-    await act(async () => store.actions.openTarget(old))
-    await act(async () => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...old }), { text: 'previous' }) })
-    const directory = fixture.pluginDocs['demo:teams/roster']
-    await update(directory)
-    await actClick(container.querySelector('.sidebar-new-topic-btn'))
-    assert.deepEqual(store.getPrimaryTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools' })
-    assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
-    await act(async () => { await store.getNotices().at(-1)!.action!.onAction() })
-    assert.deepEqual(store.getPrimaryTarget(), old)
-    await update({ ...directory, groups: directory.groups.map(g => ({ ...g, archived: true })) })
-    assert.ok(!container.querySelector('.sidebar-new-topic-btn'))
-    await actClick(tab(container, 0))
-    assert.deepEqual(rootIds(container), [])
-    await update({ ...directory, groups: [null] })
-    assert.ok(!container.querySelector('.sidebar-directory'))
-    assert.deepEqual(rootIds(container), [])
-  } finally { media.restore() }
+test('目录未就绪时仍显示全部会话，已选项目不会失去草稿或误开其他项目', async () => {
+  const fixture = groupDirectoryFixture()
+  const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' }, cwd: '/first' }
+  const store = makeTestStore({ ...fixture, pluginDocs: {}, profiles: [{ id: 'coder', name: 'Coder' }], conversations: [conv({ id: 1 }), conv({ id: 2 })],
+    actionOverrides: { ensurePluginDoc: async () => undefined },
+  })
+  const container = await renderList(store)
+  const update = (doc: unknown) => act(async () => store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': doc } })))
+  assert.deepEqual(rootIds(container).sort(), [1, 2])
+  await openFilters(container)
+  await actClick(getByRole(container, 'combobox', { name: 'Filter by project' }))
+  assert.equal(getByRole(document.body, 'option', { name: 'No project' }).getAttribute('aria-disabled'), 'true')
+  await actKey(getByRole(document.body, 'listbox', { name: 'Filter by project' }), 'Escape')
+  const directory = fixture.pluginDocs['demo:teams/roster']
+  await update(directory)
+  await filterByProject(container, 'Alpha')
+  await act(async () => store.actions.openTarget(old))
+  await act(async () => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...old }), { text: 'previous' }) })
+  await actClick(container.querySelector('.sidebar-new-topic-btn'))
+  assert.deepEqual(store.getPrimaryTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools' })
+  assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
+  await act(async () => { await store.getNotices().at(-1)!.action!.onAction() })
+  assert.deepEqual(store.getPrimaryTarget(), old)
+  await update({ ...directory, groups: directory.groups.map(g => ({ ...g, archived: true })) })
+  assert.ok(!container.querySelector('.sidebar-new-topic-btn'))
+  await update({ ...directory, groups: [null] })
+  assert.deepEqual(rootIds(container), [])
+  assert.ok(buttonByText(container, 'Retry'))
 })
 
 test('pinning via row menu and trimmed duplicate meta + honest running status', async () => {

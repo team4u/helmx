@@ -174,7 +174,7 @@ describe('mobile-bottom-nav', () => {
     await navigateHash('#/c/1', () => window.location.hash === '#/c/1')
 
     const drawer = await openChats(host)
-    const overview = getByRole(drawer, 'button', { name: 'View all conversations', exact: true, selector: '.sidebar-view-all-btn' })
+    const overview = getByRole(drawer, 'button', { name: 'All conversations', exact: true, selector: '.sidebar-view-all-btn' })
     await clickAndWait(overview, () => window.location.hash === '#/overview' && !host.querySelector('.sidebar-open'))
 
     await returnToChat(host)
@@ -215,7 +215,7 @@ describe('mobile-bottom-nav', () => {
     await returnToChat(host)
   })
 
-  test('Chats selects the active project list, then opens the independent list over a pinned app', async () => {
+  test('Chats keeps its explicit project filter across project screens and pinned apps', async () => {
     setMobileViewport()
     const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()
     const host = await mountChat({
@@ -229,13 +229,14 @@ describe('mobile-bottom-nav', () => {
     await act(async () => sendPluginDocEvent(2, 'demo:teams', 'roster', pluginDocs['demo:teams/roster']))
     await actHashChange('#/views/demo:teams/list?sp.teamId=a')
     const group = await openChats(host)
+    assert.ok(group.querySelector('[data-conversation-id="1"]') && group.querySelector('[data-conversation-id="3"]'))
+    await actClick(group.querySelector('[data-conversation-id="1"] .sidebar-project-tag'))
     assert.ok(group.querySelector('[data-conversation-id="1"]') && !group.querySelector('[data-conversation-id="3"]'))
-    await actClick(group.querySelector('.sidebar-directory-back'))
     await actClick(group.querySelector('.mobile-sidebar-close'))
     await actHashChange('#/views/notes/index?sp.folder=work')
-    const independent = await openChats(host)
-    assert.ok(independent.querySelector('[data-conversation-id="3"]') && !independent.querySelector('[data-conversation-id="1"]'))
-    await clickAndWait(independent.querySelector('.rail-quick-btn[aria-label="Notes"]'), () => !host.querySelector('.sidebar-open'))
+    const filtered = await openChats(host)
+    assert.ok(filtered.querySelector('[data-conversation-id="1"]') && !filtered.querySelector('[data-conversation-id="3"]'))
+    await clickAndWait(filtered.querySelector('.rail-quick-btn[aria-label="Notes"]'), () => !host.querySelector('.sidebar-open'))
     assert.equal(window.location.hash, '#/views/notes/index?sp.folder=work')
     assert.ok((await openDrawer(host)).querySelector('.sidebar-group'))
   })
@@ -279,7 +280,10 @@ describe('mobile-bottom-nav', () => {
       assert.equal(window.location.hash, hash)
       assert.equal(editor.value, 'review this change')
     }
-    await actClick((await openChats(host)).querySelector('.sidebar-new-topic-btn'))
+    const drawer = await openChats(host)
+    await actClick(drawer.querySelector('.sidebar-filter-toggle'))
+    await openListboxAndClick(drawer.querySelector('[aria-label="Filter by project"]'), 'Alpha')
+    await actClick(drawer.querySelector('.sidebar-new-topic-btn'))
     await checkFocus()
     await openListboxAndClick((await openChats(host)).querySelector('.new-topic-profile-trigger'), 'Coder')
     await checkFocus()

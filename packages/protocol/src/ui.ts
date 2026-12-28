@@ -404,6 +404,7 @@ export interface ConversationHeaderSlotProps {
   menuOpen: boolean
   /** Only components declaring `supportsMenuOnly = true` receive this mode. Omit title UI and its effects. */
   menuOnly?: boolean
+  rowMenuSurface?: 'sidebar' | 'overview'
   /** Keep a row contribution mounted while its menu, dialog or request is active. Return the disposer from a layout effect. */
   retainMenu?: () => () => void
   /** Dismiss the containing sidebar after navigating from a menu or picker. */

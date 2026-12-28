@@ -9,8 +9,7 @@ import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugi
 import { ConversationOverview } from '../src/overview/ConversationOverview.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
-import { SidebarConversationBrowser, SidebarScopeTabs } from '../src/shell/SidebarConversationGroups.js'
-import { useSidebarNavigation } from '../src/shell/use-sidebar-navigation.js'
+import { SidebarConversationList } from '../src/shell/SidebarConversationList.js'
 import { actClick, actEvent, actKey, buttonByText, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -31,9 +30,7 @@ afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
 function SidebarRows() {
   const store = useHelmxStore()
-  const navigation = useSidebarNavigation(store.primaryTarget)
-  const props = { store, navigation, background: new Map(), viewedConversationIds: new Set<number>() }
-  return <>{!!navigation.directories.length && <SidebarScopeTabs {...props} />}<SidebarConversationBrowser {...props} /></>
+  return <SidebarConversationList store={store} background={new Map()} viewedConversationIds={new Set()} />
 }
 
 function setup(pending?: Promise<void>) {
@@ -172,12 +169,13 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
       assert.deepEqual(h.refreshed, [`${projects}/directory`])
       assert.equal(h.navigations(), 0)
       await rightClick(row(2))
-      await choose('View all conversations')
+      assert.ok(!item('View all conversations'))
+      await actKey(document.querySelector('[role="menu"]'), 'Escape')
       await actPointerDown(more(3))
       await choose('Link to project')
       await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'New project'))
-      assert.deepEqual(h.targets, [['overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fa&fixed=1', undefined], ['screen:builtin:projects/projects?dialog=create', undefined]])
-      assert.equal(h.navigations(), 2)
+      assert.deepEqual(h.targets, [['screen:builtin:projects/projects?dialog=create', undefined]])
+      assert.equal(h.navigations(), 1)
       await rightClick(row(2))
       await choose('Move to another project')
       assert.ok(document.querySelector('.helmx-mobile-sheet'))
@@ -197,15 +195,18 @@ test('sidebar and split overview menus navigate to the selected row’s project 
   await withStoreRoot(h.store, h.view, async ({ host, rerender }) => {
     for (const split of [false, true]) {
       if (split) await rerender(<ConversationOverview isSplit />)
-      for (const label of ['View all conversations', 'Project conversation details']) {
+      for (const label of split ? ['View all conversations', 'Project conversation details'] : ['Project conversation details']) {
         if (split) {
           const card = [...host.querySelectorAll('.overview-card')].find(c => c.querySelector('.overview-card-id')?.textContent === '#2')
           assert.ok(card)
           await actPointerDown(mustQuery(card, '.overview-card-actions button[aria-haspopup="menu"]'))
-        } else await rightClick(row(2))
+        } else {
+          await rightClick(row(2))
+          assert.ok(!item('View all conversations'))
+        }
         await choose(label)
       }
-      assert.deepEqual(h.targets.splice(0), targets.map(target => [target, split ? { split: true } : undefined]))
+      assert.deepEqual(h.targets.splice(0), (split ? targets : targets.slice(1)).map(target => [target, split ? { split: true } : undefined]))
     }
     assert.deepEqual(h.calls, [])
     assert.deepEqual(h.store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
@@ -236,8 +237,8 @@ test('a directory update can move the row out of its group before the write sett
     },
   }] }))
   await withStoreRoot(h.store, h.view, async ({ host }) => {
+    await actClick(row(2).querySelector('.sidebar-project-tag'))
     const original = row(2)
-    assert.equal(host.querySelector('.sidebar-directory-heading .sidebar-directory-name')?.textContent, 'Alpha')
     await rightClick(original)
     await choose('Move to another project')
     await actClick(buttonByText(mustQuery(document.body, '[role="dialog"]'), 'Beta'))

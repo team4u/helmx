@@ -59,6 +59,7 @@ export interface WorkingSetRowProps extends Omit<React.ComponentPropsWithoutRef<
   title?: React.ReactNode
   titleSlot?: React.ReactNode
   titleLeading?: React.ReactNode
+  titleTrailing?: React.ReactNode
   leading?: React.ReactNode
   meta?: React.ReactNode
   metaTrailing?: React.ReactNode
@@ -186,7 +187,7 @@ export const WorkingSetList = React.forwardRef<HTMLDivElement, WorkingSetListPro
 
 export const WorkingSetRow = React.forwardRef<HTMLDivElement, WorkingSetRowProps>(function WorkingSetRow(
   {
-    titleSlot, titleLeading, leading, meta, metaTrailing, quiet = false, active = false, split = false,
+    titleSlot, titleLeading, titleTrailing, leading, meta, metaTrailing, quiet = false, active = false, split = false,
     selected = false, located = false, renaming = false, onActivate, className, onClick,
     metaClassName, metaTextClassName, metaTrailingClassName,
     title,
@@ -223,6 +224,7 @@ export const WorkingSetRow = React.forwardRef<HTMLDivElement, WorkingSetRowProps
         {...header}
         prefix="helmx-working-set-row"
         beforeTrigger={leading}
+        afterTrigger={titleTrailing}
         titleSlot={titleSlot}
         titleLeading={titleLeading}
         title={title}

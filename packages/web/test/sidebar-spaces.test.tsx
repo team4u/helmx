@@ -55,7 +55,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
   assert.deepEqual(store.getActiveModal(), { kind: 'command-palette' })
   await act(async () => { store.actions.setActiveModal(null) })
 
-  const overview = getByRole(body, 'button', { name: 'View all conversations', exact: true, selector: '.sidebar-view-all-btn' })
+  const overview = getByRole(body, 'button', { name: 'All conversations', exact: true, selector: '.sidebar-view-all-btn' })
   assert.ok(!body.textContent!.includes('Herdr 终端'))
   await actClick(overview)
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
@@ -74,7 +74,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
   assert.equal(store.getRightTarget(), null)
 })
 
-test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色新话题入口', async () => {
+test('Sidebar 当前会话保留、独立筛选、全局总览入口与单/多角色新话题入口', async () => {
   const quietConvs = Array.from({ length: 11 }, (_, idx) =>
     conv({ id: idx + 100, title: `历史会话 ${idx + 100}`, profileId: idx === 0 ? 'coder' : 'assistant', createdAt: (idx + 100) * 1000, updatedAt: (idx + 100) * 1000 }))
   const store = makeTestStore({
@@ -90,7 +90,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   assert.ok(document.activeElement === input)
   await actType(input, '历史会话 101')
   assert.equal(findRow('历史会话 101').querySelector('time')?.getAttribute('datetime'), new Date(101000).toISOString())
-  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn')!.textContent!.includes('在会话总览中查看匹配'))
+  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn')!.textContent === '全部会话')
 
   await actKey(input, 'Enter', { isComposing: true })
   assert.equal(closeCount, 0)
@@ -106,7 +106,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   await actKey(input, 'Escape')
   assert.ok(document.body.querySelector('.sidebar-search-input') === null)
 
-  // Archived entry & search fallback
+  // The footer opens the same global overview with and without a sidebar filter.
   const archStore = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [
@@ -119,14 +119,14 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   })
   closeCount = 0
   await render(archStore, <Sidebar onClose={() => { closeCount += 1 }} />)
-  await actClick(buttonByText(document.body, '查看全部会话'))
+  await actClick(buttonByText(document.body, '全部会话'))
   assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview' })
   assert.equal(closeCount, 1)
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
   await actType(document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!, '旧方案封存')
   assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 0)
   await actClick(document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn')!)
-  assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview', params: { q: '旧方案封存' } })
+  assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview' })
   assert.equal(closeCount, 2)
 
   // Single vs multi-profile New Topic
@@ -135,7 +135,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   await render(singleStore, <Sidebar onClose={() => { closeCount += 1 }} />)
   const singleBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!
   assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null && document.body.querySelectorAll('button[aria-label="新话题"]').length === 1 && singleBtn.classList.contains('is-active'))
-  assert.ok(buttonByText(document.body, '查看全部会话'))
+  assert.ok(buttonByText(document.body, '全部会话'))
   await actClick(singleBtn)
   assert.deepEqual(singleStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   assert.equal(closeCount, 1)
@@ -274,7 +274,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await waitForCondition(() => store.getActiveModal()?.kind === 'hub-changelog')
   await act(async () => store.actions.setActiveModal(null))
   assert.equal(document.body.querySelector('.sidebar-context-title')?.textContent, '会话')
-  assert.ok(buttonByText(document.body, '查看全部会话'))
+  assert.ok(buttonByText(document.body, '全部会话'))
   const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages') ?? Object.getOwnPropertyDescriptor(navigator, 'languages')
   Object.defineProperty(navigator, 'languages', { value: ['zh-CN'], configurable: true })
   try { await act(async () => store.setLocalePreference('auto')) } finally {
