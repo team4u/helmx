@@ -4,6 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
+import type { ConversationTreeQuery } from '@helmx/protocol/browser'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -13,10 +14,10 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { archiveQueryFixture, cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
 import { makeAsk, makeAssistantEntry, makeConversationDetail } from './helpers/fixtures.js'
-import { withFetchJson } from './helpers/fetch-stub.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -952,7 +953,8 @@ test('总览搜索框 Enter 打开唯一命中，保留修饰键和输入法组�
 
 test('侧栏定位子会话时聚焦根会话并按需清除筛选', async () => {
   const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'conversation', conversationId: 3 } })
-  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container, rerender }) => {
+  patchOverviewSearchDebounceMs(0)
+  const render = () => withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container, rerender }) => {
     const locate = async (conversationId: number) => {
       await rerender(e(HostStoreProviders, { value: store }, e<SidebarProps>(Sidebar, { locateRequest: { conversationId, onHandled() {} } })))
       await rerender(e(HostStoreProviders, { value: store }, e(Sidebar)))
@@ -976,4 +978,5 @@ test('侧栏定位子会话时聚焦根会话并按需清除筛选', async () =>
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 5 })
     assert.ok(!container.querySelector('.sidebar-search-input'))
   })
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(store, json as ConversationTreeQuery) }, render)
 })
