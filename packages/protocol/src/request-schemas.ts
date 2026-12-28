@@ -14,6 +14,7 @@ import {
   MODEL_THINKING_LEVELS,
   CONVERSATION_LIST_LEVELS,
   CONVERSATION_LIST_OWNERS,
+  MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
   MAX_CONVERSATION_LIST_LIMIT,
 } from './conversation.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
@@ -208,6 +209,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     level: s.optional(field.choice(CONVERSATION_LIST_LEVELS, { description: 'Filter hierarchy (defaults to all)' })),
     pinned: s.optional(s.boolean({ description: 'Filter pinned or unpinned conversations (defaults to both)' })),
     q: s.optional(s.string({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source, description: 'Optional case-insensitive whitespace-tokenized AND filter matching title, cwd, profileId, or tags' })),
+    fuzzy: s.optional(s.boolean({ description: `Add Pinyin or acronym matching on titles, profiles and tags, and fuzzy title subsequence matching for a single term. Requires q of at most ${MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH} characters.` })),
     nodeId: s.optional(s.string({ pattern: NODE_ID_PATTERN, description: 'Optional compute node ID filter (exact match; unset conversation nodeId defaults to local)' })),
     cwd: s.optional(s.string({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source, description: 'Optional workspace directory filter (exact match or directory prefix)' })),
     conversationIds: s.optional(s.array(field.safePosInt, {
@@ -219,9 +221,11 @@ export const REQUEST_SCHEMAS = Object.freeze({
     cursor: s.optional(s.string({ minLength: 1, maxLength: 256, description: 'nextCursor from the previous page with the same sort and filters' })),
     withWatermark: s.optional(s.boolean({ description: 'Include the event stream watermark for this page. Requires conversationIds.' })),
     withRevision: s.optional(s.boolean({ description: 'Include a revision of the conversation metadata and order for detecting changes between list pages' })),
-  }, { not: {
-    required: ['withWatermark'], properties: { withWatermark: { const: true } }, not: { required: ['conversationIds'] },
-  } }),
+  }, { not: { anyOf: [
+    { required: ['withWatermark'], properties: { withWatermark: { const: true } }, not: { required: ['conversationIds'] } },
+    { required: ['fuzzy'], properties: { fuzzy: { const: true } },
+      not: { required: ['q'], properties: { q: { maxLength: MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH } } } },
+  ] } }),
   profileStarter: ProfileStarterSchema,
   templateSave: s.object({
     label: s.string({ description: 'Short human-readable display label shown in the template picker' }),

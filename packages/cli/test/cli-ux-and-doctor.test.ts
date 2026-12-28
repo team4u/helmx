@@ -120,11 +120,12 @@ test('secret hygiene, help overhaul, structured human diagnostics, and C9 behavi
   assert.match(listHelp.out, /^conversations list\n  List conversation summaries .* \(GET \/api\/conversations\)\n/)
   assert.deepEqual(
     listHelp.out.trimEnd().split('\n').slice(2).map((l) => l.trim().split(/\s{2,}/)[0]),
-    ['--profile <string>', '--status <string>', '--tag <string>', '--owned-by <string>', '--parent <number>', '--level <string>', '--pinned[=true|false]', '--q <string>', '--node <string>', '--cwd <string>', '--conversation-ids <json>', '--sort <string>', '--limit <number>', '--cursor <string>', '--with-watermark[=true|false]', '--with-revision[=true|false]'],
+    ['--profile <string>', '--status <string>', '--tag <string>', '--owned-by <string>', '--parent <number>', '--level <string>', '--pinned[=true|false]', '--q <string>', '--fuzzy[=true|false]', '--node <string>', '--cwd <string>', '--conversation-ids <json>', '--sort <string>', '--limit <number>', '--cursor <string>', '--with-watermark[=true|false]', '--with-revision[=true|false]'],
   )
   assertMatches(listHelp.out, [
     /--owned-by <string>\s+filter by ownership \(human\|helmx\|all, default all\)/,
     /--level <string>\s+filter by hierarchy \(top\|all, default all\)/,
+    /--fuzzy\[=true\|false\]\s+.*Pinyin or acronym matching.*Requires q of at most 512 characters/,
   ])
 
   const bareGroup = await off.run(['conversations'])

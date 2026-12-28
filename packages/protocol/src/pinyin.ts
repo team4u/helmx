@@ -1,5 +1,5 @@
 import { PINYIN_DICT_RAW } from './pinyin-dict.js'
-import type { SearchHighlightSpan } from './types.js'
+import type { SearchHighlightRange as SearchHighlightSpan } from './http.js'
 
 const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 const SEPARATORS_RE = /[\s\-_/:.&()[\]{},·]+/
@@ -31,7 +31,7 @@ function getCharPinyinIndex(): Map<string, ReadonlyArray<string>> {
   return (charPinyinIndex = map)
 }
 
-export function hasCjkChars(text: string): boolean {
+function hasCjkChars(text: string): boolean {
   return CJK_CHAR_RE.test(text)
 }
 
@@ -102,6 +102,8 @@ export function matchChinesePinyin(text: string, queryLower: string): PinyinMatc
   const units = tokenizeForPinyin(text)
   if (units.length === 0) return null
 
+  // Alternative readings can lead to the same dead end. The depth budget is fixed per start unit.
+  const failed = new Set<number>()
   const tryContiguousFrom = (
     unitIdx: number,
     qPos: number,
@@ -109,6 +111,8 @@ export function matchChinesePinyin(text: string, queryLower: string): PinyinMatc
   ): { spans: SearchHighlightSpan[]; completeCjkSyllables: number; multiCharCjkSteps: number } | null => {
     if (qPos >= queryLower.length) return { spans: [], completeCjkSyllables: 0, multiCharCjkSteps: 0 }
     if (unitIdx >= units.length || depth > 64) return null
+    const state = unitIdx * queryLower.length + qPos
+    if (failed.has(state)) return null
     const unit = units[unitIdx]!
     const remaining = queryLower.slice(qPos)
     for (const reading of unit.readings) {
@@ -131,11 +135,13 @@ export function matchChinesePinyin(text: string, queryLower: string): PinyinMatc
         }
       }
     }
+    failed.add(state)
     return null
   }
 
   for (let startIdx = 0; startIdx < units.length; startIdx += 1) {
     if (!units[startIdx]!.isBoundary && startIdx > 0) continue
+    failed.clear()
     const match = tryContiguousFrom(startIdx, 0, 0)
     if (match !== null && match.completeCjkSyllables >= 1 && match.multiCharCjkSteps >= 1 && match.spans.some((_, i) => units[startIdx + i]?.isCjk)) {
       const exactFull = startIdx === 0 && match.spans.length === units.length && match.completeCjkSyllables === units.filter((u) => u.isCjk).length

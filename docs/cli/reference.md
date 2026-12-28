@@ -102,6 +102,8 @@
 | `helmx conversations queued-input [id]` | `--current`、`--submission-id <n>`（必填）。读取一条仍在队列中的输入的完整未截断正文与元数据（实时预览超限时会裁剪）；提交已离开队列时输出提示，改用 `conversations entry` 读取已落地条目 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
 
+`helmx conversations list --q <keywords> --fuzzy` 在字面匹配之外查找标题、角色和标签中的拼音与首字母。单个检索词也可以匹配标题中的紧凑子序列。使用 `--fuzzy` 时，`--q` 最多 512 字符。
+
 `POST /api/conversations/query` 与 `core:conversations.query` 接受同一份 JSON。比如 `{"q":"#42","bucket":"archived","anchorRowId":42,"limit":20}` 在归档中定位会话 42。子会话命中时，`rowId` 等于子会话 ID，范围与分组仍取自 `root`。`ancestorPath` 描述打开目标的祖先路径，从较远的祖先到直接父会话，最多保留最近 32 层。`targetStateChangeSeq` 对应 `targetConversationId`，可作为修改操作的 `expectedStateSeq`。
 
 - `groupsOnly: true` 读取有序分组和筛选选项目录，`page` 为 `null`。仅需分组时传 `includeOptions: false`。存在 `nextMetadataOffset` 时，保持筛选条件和 `includeOptions`，同时传回 `metadataOffset` 与 `metadataRevision`。目录内容变化时返回 `409 conversation_query_metadata_changed`，从目录首片重读。跨片的 `groups`、筛选选项和不可用目录按返回顺序合并，同键目录的子分组合并到同一目录。

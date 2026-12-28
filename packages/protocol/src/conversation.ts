@@ -78,8 +78,9 @@ export const CONVERSATION_LIST_LEVELS = ['top', 'all'] as const
 export const CONVERSATION_LIST_OWNERS = ['human', 'helmx', 'all'] as const
 export const DEFAULT_CONVERSATION_LIST_LIMIT = 50
 export const MAX_CONVERSATION_LIST_LIMIT = 500
+export const MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH = 512
 
-export interface ConversationListFilter extends Omit<ConversationListQuery, 'conversationIds' | 'cursor' | 'withWatermark' | 'withRevision'> {}
+export interface ConversationListFilter extends Omit<ConversationListQuery, 'conversationIds' | 'cursor' | 'fuzzy' | 'withWatermark' | 'withRevision'> {}
 
 export interface ConversationModelOverrideCounts {
   sessionOverrideCount: number

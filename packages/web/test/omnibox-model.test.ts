@@ -3,6 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
+import { getCharPinyins, matchChinesePinyin } from '@helmx/protocol/browser'
 import type {
   ActionManifest,
   CommandSpec,
@@ -38,7 +39,6 @@ import {
   resolveTitleHighlightSegments,
 } from '../src/omnibox/matcher.js'
 import { buildAsyncWorkspaceFileItems, resolveWorkspaceFileSearchProviders } from '../src/omnibox/workspace-files.js'
-import { getCharPinyins, matchChinesePinyin } from '../src/omnibox/pinyin.js'
 import { fetchWorkspaceFilePreviewHead, OMNIBOX_PREVIEW_MAX_FILE_BYTES } from '../src/omnibox/preview-model.js'
 import { modalsMessages } from '../src/i18n/resources/modals.js'
 import { commonMessages } from '../src/i18n/resources/common.js'

@@ -43,6 +43,7 @@ test('conversations list (protocol-driven): queryParams mapping and client-side 
     [['--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top', page],
     [['--pinned'], '/api/conversations?pinned=true', page],
     [['--pinned=false'], '/api/conversations?pinned=false', page],
+    [['--q', 'chonggou', '--fuzzy'], '/api/conversations?q=chonggou&fuzzy=true', page],
     [['--with-revision'], '/api/conversations?withRevision=true', { ...page, revision: 'test-boot:3' }],
     [['--level', 'all', '--parent', '3', '--limit', '2', '--cursor', 'page2'], '/api/conversations?parentConversationId=3&level=all&limit=2&cursor=page2', page],
   ])
@@ -54,6 +55,7 @@ test('conversations list (protocol-driven): queryParams mapping and client-side 
   assert.equal(hub.hits.filter((h) => h.path.includes('parentConversationId=')).length, 3)
   for (const flag of ['--all', '--top-level']) await fail(['conversations', 'list', flag], 'unknown_flag')
   await fail(['conversations', 'list', '--owned-by', 'bot'], 'invalid_flag_value', { match: /ownedBy/ })
+  await fail(['conversations', 'list', '--fuzzy'], 'invalid_flag_value')
   await fail(['conversations', 'list', 'extra'], 'unexpected_positional')
 })
 
