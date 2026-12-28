@@ -266,7 +266,8 @@ function resolveTargetMetadata(repoRoot, target, ts, compiler) {
       ...(parsed.options.configFile.extendedSourceFiles ?? []),
       ...(parsed.projectReferences ?? []).map(ts.resolveProjectReferencePath),
     ],
-    rootFiles: parsed.fileNames,
+    // TypeScript uses forward slashes even on Windows. Match the paths resolved from build info.
+    rootFiles: parsed.fileNames.map((file) => path.normalize(file)),
     tsBuildInfoFile: path.join(path.dirname(parsed.options.tsBuildInfoFile), compiler, path.basename(parsed.options.tsBuildInfoFile)),
   };
 }
