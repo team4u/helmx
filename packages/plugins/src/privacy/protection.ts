@@ -218,7 +218,8 @@ export class PrivacyProtection implements ContentProtection {
   private persist(id: number | undefined, dict: Dictionary): void {
     if (id === undefined || !dict.changed) return
     try {
-      this.services.save?.(id, { actions: this.current.actions, entries: [...dict.values.values()] })
+      const entries = [...dict.values.values()].filter(entry => this.services.redact(entry.value) === entry.value)
+      this.services.save?.(id, { actions: this.current.actions, entries })
       dict.changed = false
     } catch (error) {
       this.forget(id)
@@ -271,7 +272,7 @@ export class PrivacyProtection implements ContentProtection {
       if (this.sessions.get(conversationId) !== dict || this.current !== policy) throw expired()
       for (const ref of refs) {
         const entry = dict.refs.get(ref)
-        if (!entry || this.services.redact(entry.value) !== entry.value || contentReferences(entry.value).length) throw expired()
+        if (!entry || entry.value.includes('[REDACTED]') || this.services.redact(entry.value) !== entry.value || contentReferences(entry.value).length) throw expired()
         if (entry.action === 'block') throw new ContentProtectionRejection('privacy_blocked', 'Privacy policy blocks use of this value.', 403)
         result.set(ref, entry.value)
       }

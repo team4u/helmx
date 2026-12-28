@@ -153,6 +153,7 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
   let stale: { value: string; updated_at: number }
   let ref: string
   const handoffValue = 'simulated-handoff-value'
+  let handoff!: { id: number; ref: string }
   try {
     const { kernel } = first
     await kernel.plugins.enable(plugin)
@@ -181,12 +182,8 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
     const next = await captureTurn(first, conv.id, 'continue the handoff')
     const [keep] = contentReferences(next.userTexts.join('\n'))
     assert.ok(keep && !next.userTexts.join('\n').includes(handoffValue))
+    handoff = { id: conv.id, ref: keep }
     await kernel.plugins.disable(plugin)
-    await kernel.conversations.deleteConversation(conv.id)
-    await kernel.sessionDocStore.flush()
-    const afterDelete = new DatabaseSync(dbPath, { readOnly: true })
-    try { assert.equal(readStoredValues(afterDelete, conv.id), undefined) }
-    finally { afterDelete.close() }
   } finally { await first.close() }
 
   // Model a process dying after the SDK stored the reset and before the session-doc mirror removed its old row.
@@ -198,10 +195,20 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
   try {
     await restarted.kernel.plugins.enable(plugin)
     const protection = restarted.kernel.plugins.contentProtection()!
-    await assert.rejects(protection.authorize({ conversationId: 1, nodeId: 'local', target: { kind: 'file', path: join(dataDir, 'target') } }, [ref]), { code: 'privacy_reference_expired' })
+    const use = { nodeId: 'local', target: { kind: 'file', path: join(dataDir, 'target') } } as const
+    await assert.rejects(protection.authorize({ ...use, conversationId: 1 }, [ref]), { code: 'privacy_reference_expired' })
+    const [allowed] = await Promise.all([
+      protection.authorize({ ...use, conversationId: handoff.id }, [handoff.ref]), decide(restarted, handoff.id, 'once'),
+    ])
+    assert.equal(allowed.get(handoff.ref), handoffValue)
+    await restarted.kernel.plugins.disable(plugin)
+    await restarted.kernel.conversations.deleteConversation(handoff.id)
+    await restarted.kernel.sessionDocStore.flush()
     const db = new DatabaseSync(dbPath, { readOnly: true })
-    try { assert.equal(readStoredValues(db, 1), undefined) }
-    finally { db.close() }
+    try {
+      assert.equal(readStoredValues(db, 1), undefined)
+      assert.equal(readStoredValues(db, handoff.id), undefined)
+    } finally { db.close() }
   } finally { await restarted.close() }
 })
 

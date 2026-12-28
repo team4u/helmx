@@ -171,7 +171,10 @@ export class PluginDocRegistry {
     const decode = (id: number, raw: string): T => {
       if (!encrypted) return JSON.parse(raw)
       const { through, ciphertext } = encryptedSessionDocRecord(raw)
-      return JSON.parse(encryption().open(ciphertext, encryptedSessionDocBinding(pluginId, name, id, through)))
+      const json = encryption().open(ciphertext, encryptedSessionDocBinding(pluginId, name, id, through))
+      try { return JSON.parse(json) } catch {
+        throw new HelmxError('encrypted_session_doc_invalid', 'Decrypted session document is not valid JSON.', 500)
+      }
     }
     const guard = (id: number) => { assertUsable(); assertSessionDocId(id); this.checkConversation(id) }
     const capture = (id: number, source = store): (() => T) => {
