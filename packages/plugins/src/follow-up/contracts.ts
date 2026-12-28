@@ -35,8 +35,8 @@ export const FOLLOW_UP_CONFIG_SCHEMA = s.object({
     'x-helmx': {
       title: { en: 'Follow-up model', 'zh-CN': '追问建议模型' },
       description: {
-        en: 'Choose a fast model or tier that supports direct text completion. Suggestions require a selection.',
-        'zh-CN': '请选择支持独立文本补全的轻量模型或档位。选择后才能生成追问建议。',
+        en: 'Select the model or tier used to generate follow-up suggestions.',
+        'zh-CN': '选择用于生成追问建议的模型或档位。',
       },
     },
   })),
