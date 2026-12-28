@@ -311,20 +311,25 @@ test('主总览和固定工作台各自取页，刷新事件水位与 Hub 重启
   const fixture = groupDirectoryFixture()
   const primary = { kind: 'overview', params: { bucket: 'archived', q: 'archive' } } as const
   const split = { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a', bucket: 'archived', q: '#201' } } as const
-  const store = overviewStore({ ...fixture, kernelBootId: 'first', primaryTarget: primary, rightTarget: split,
-    conversations: [...archived(60), conv({ id: 201, parentConversationId: 1, title: 'Scoped child' })],
-  })
+  const roots = archived(60)
+  const server = [...roots, conv({ id: 201, parentConversationId: 1, title: 'Scoped child' })]
+  const retained = roots.slice(1)
+  const store = overviewStore({ ...fixture, kernelBootId: 'first', primaryTarget: primary, rightTarget: split, conversations: retained })
+  store.observeConversationSnapshot({ bootId: 'first', seq: 6, conversationCoverage: 'sparse' }, retained)
   const requests: Array<{ input: ConversationTreeQuery; bootId: string }> = []
   let staleContinuation = true
   await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
     const input = query(call)
-    const result = archiveQueryFixture(store, input)
+    const result = archiveQueryFixture(store, input, server)
     requests.push({ input, bootId: result.bootId })
     const stale = input.after && staleContinuation
     if (stale) staleContinuation = false
     return { ...result, seq: result.bootId === 'first' ? stale ? 8 : input.after ? 10 : 9 : 1 }
   } }, () => withOverview(store, ({ container: main }) => withOverview(store, async ({ container: workbench }) => {
     assert.deepEqual(cards(workbench), ['#201'])
+    assert.equal(workbench.querySelector('.conversation-ancestor-path')?.textContent, 'Archive 1')
+    assert.equal(store.getConversationSummary(1), undefined)
+    assert.equal(store.getConversationSummary(201), undefined)
     assert.ok(requests.filter(r => r.input.q === '#201').every(r => r.input.scope === split.params.scope))
     assert.ok(!cards(main).includes('#201'))
     const firstCard = main.querySelector<HTMLButtonElement>('.overview-card-open')!
@@ -486,6 +491,76 @@ test('归档子命中跨过旧游标时，重读后每个命中仍有入口', as
   }))
 })
 
+test.each(['Restore', 'Pin'] as const)('归档批选 %s 在变更后拒绝向冷根发送写入', async action => {
+  const root = { ...archived(1)[0]!, title: 'Release root' }
+  const child = conv({ id: 3, parentConversationId: root.id, title: 'Release child' })
+  const store = overviewStore({ primaryTarget: { kind: 'overview', params: { bucket: 'archived', q: 'release' } } })
+  let server = [root, child]
+  let patches = 0
+  const requests: ConversationTreeQuery[] = []
+  await withFetchJson([
+    { match: '/api/conversations/query', method: 'POST', respond: (call: RecordedFetchCall) => {
+      const input = query(call)
+      requests.push(input)
+      return serverQuery(store, input, server)
+    } },
+    { match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: () => { patches++; return root } },
+  ], () => withOverview(store, async ({ container }) => {
+    assert.deepEqual(cards(container), ['#1', '#3'])
+    assert.equal(store.getConversationSummary(root.id), undefined)
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    const button = buttonByText(container, `${action} (1)`)
+    assert.ok(button)
+    server = [{ ...root, title: 'Renamed' }, child]
+    await actClick(button)
+    assert.equal(requests[2]?.groupsOnly, true)
+    assert.equal(requests[2]?.rowsRevision, requests[1]?.rowsRevision)
+    assert.equal(patches, 0)
+    assert.deepEqual(cards(container), ['#3'])
+    assert.match(store.getNotices().at(-1)?.title ?? '', /Archive results changed/)
+  }))
+})
+
+test('批选补页里的冷根收到删除事件后拒绝较早的验真响应', async () => {
+  const roots = archived(51)
+  const bootId = 'sparse-boot'
+  const store = overviewStore({ kernelBootId: bootId, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  store.observeConversationSnapshot({ bootId, seq: 1, conversationCoverage: 'sparse' }, [])
+  let server = roots
+  let seq = 2
+  let patches = 0
+  const validating = deferred<void>()
+  const release = deferred<void>()
+  await withFetchJson([
+    { match: '/api/conversations/query', method: 'POST', respond: async (call: RecordedFetchCall) => {
+      const input = query(call)
+      const result = { ...archiveQueryFixture(store, input, server), seq }
+      if (input.groupsOnly && input.rowsRevision) {
+        validating.resolve()
+        await release.promise
+      }
+      return result
+    } },
+    { match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: () => { patches++; return roots[0] } },
+  ], () => withOverview(store, async ({ container }) => {
+    assert.ok(!cards(container).includes('#1'))
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    await actClick(buttonByText(container, 'Restore (51)'))
+    await validating.promise
+    await act(async () => {
+      server = roots.slice(1)
+      store.observeConversationDeletion(1, ++seq)
+      store.updateLive(prev => ({ ...prev, seq }))
+      release.resolve()
+    })
+    assert.equal(patches, 0)
+    assert.ok(buttonByText(container, 'Restore (0)')?.disabled)
+    assert.match(store.getNotices().at(-1)?.title ?? '', /Archive results changed/)
+  }))
+})
+
 test('冷归档根的单条删除确认显示 HTTP 返回的级联数量', async () => {
   const root = archived(1)[0]!
   const child = conv({ id: 2, parentConversationId: root.id })
@@ -505,9 +580,18 @@ test('固定范围冷子命中打开工作台使用服务端根，已知父链�
   const [root, outside] = archived(2)
   const child = conv({ id: 3, parentConversationId: root!.id })
   const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', bucket: 'archived', q: '#3' }
-  const store = overviewStore({ ...fixture, conversations: [root!, outside!], primaryTarget: { kind: 'overview', params } })
-  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, query(call), [root!, outside!, child]) },
+  const kernelBootId = 'sparse-boot'
+  const store = overviewStore({ ...fixture, kernelBootId, primaryTarget: { kind: 'overview', params } })
+  store.observeConversationSnapshot({ bootId: kernelBootId, seq: 1, conversationCoverage: 'sparse' }, [])
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => ({
+    ...archiveQueryFixture(store, query(call), [root!, outside!, child]), seq: 2,
+  }) },
     () => withOverview(store, async ({ container }) => {
+      await waitForCondition(() => cards(container).includes('#3'))
+      assert.deepEqual(cards(container), ['#3'])
+      assert.equal(container.querySelector('.conversation-ancestor-path')?.textContent, root!.title)
+      assert.equal(store.getConversationSummary(root!.id), undefined)
+      assert.equal(store.getConversationSummary(child.id), undefined)
       const open = async () => {
         await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.overview-card-actions button')!)
         await overviewSettle()
@@ -518,7 +602,7 @@ test('固定范围冷子命中打开工作台使用服务端根，已知父链�
       assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 3 })
       await act(async () => {
         store.navActions.closeRightStage()
-        store.updateLive(prev => ({ ...prev, conversations: [...prev.conversations, { ...child, parentConversationId: outside!.id }] }))
+        store.updateLive(prev => ({ ...prev, conversations: [root!, outside!, { ...child, parentConversationId: outside!.id }] }))
       })
       await open()
       assert.equal(store.getRightTarget(), null)

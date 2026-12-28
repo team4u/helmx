@@ -10,12 +10,13 @@ import { isConversationBulkSelectable, resolveShiftRangeIds } from '../shell/sid
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { useConversationScopeCheck } from './use-conversation-grouping.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from './overview-actions-model.js'
-import type { ArchivePageRow, useArchivedOverview } from './use-archived-overview.js'
+import type { useArchivedOverview } from './use-archived-overview.js'
+import { OVERVIEW_ROWS_CHANGED, type OverviewSelectionRoot } from './use-overview-pages.js'
 
 type Patch = 'read' | 'pin'
 
 type ArchiveSelection = ReturnType<typeof useArchivedOverview>['selection']
-type GroupAdditions = ReadonlyMap<string, readonly ArchivePageRow[]>
+type GroupAdditions = ReadonlyMap<string, readonly OverviewSelectionRoot[]>
 
 const EMPTY_ADDITIONS: GroupAdditions = new Map()
 
@@ -49,19 +50,20 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], readTarg
   const groups = useMemo(() => archive && archiveGroups(archive, additions), [archive, additions])
   const pool = useMemo(() => groups?.flatMap(group => group.roots) ?? roots, [groups, roots])
   const reportSelectionError = useStableCallback((error: unknown) => {
-    if (error instanceof CoreRpcError && error.code === 'conversation_query_rows_changed') {
+    if (error instanceof CoreRpcError && error.code === OVERVIEW_ROWS_CHANGED) {
       archive?.refresh()
       pushNotice({ type: 'notification', level: 'warning', title: t('shell.overview.archiveSelectionChanged') })
     } else {
       pushNotice({ type: 'notification', level: 'error', title: t('shell.overview.archiveSelectionFailed'), body: errorText(error) })
     }
   })
-  const checkSelection = useStableCallback(async () => {
-    if (!archive) return false
+  const checkSelection = useStableCallback(async (): Promise<boolean> => {
+    if (!archive || preflight.current) return false
     const controller = new AbortController()
     preflight.current = controller
     try {
-      await archive.verifySelection(controller.signal)
+      const selectedRoots = [...additions.values()].flatMap(roots => roots.filter(({ root }) => selectedIds.has(root.id)))
+      await archive.verifySelection(controller.signal, selectedRoots)
       return !controller.signal.aborted
     } catch (error) {
       if (!controller.signal.aborted) reportSelectionError(error)
@@ -75,6 +77,14 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], readTarg
   const busy = resolving || !!patching || batch.deleting || batch.archiving
   const { selectable, selectedIds, archivable } = batch
   if (extra && (extra.version !== version || !batch.batchMode)) setExtra(undefined)
+  const executeBatchArchive = async () => {
+    if (busy) return
+    if (!archive) return batch.executeBatchArchive()
+    setResolving(true)
+    try {
+      if (await checkSelection()) await batch.executeBatchArchive()
+    } finally { setResolving(false) }
+  }
   useIsomorphicLayoutEffect(() => () => {
     selectionRequest.current?.abort()
     preflight.current?.abort()
@@ -153,6 +163,7 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], readTarg
     if (busy) return
     setPatching(action)
     try {
+      if (archive && !await checkSelection()) return
       const result = await (action === 'read' ? markConversationsRead(unread, checkScope) : setConversationsPinned(pinTargets, pin, checkScope))
       if (!result.attempted) return
       pushNotice(action === 'read' ? markReadBatchNotice(result, t) : batchResultNotice(t, result, {
@@ -169,6 +180,6 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], readTarg
     } finally { setPatching(undefined) }
   }
 
-  return { ...batch, busy, resolving, toggleSelect, toggleSelectAll, isAllSelected, haveMissingGroups, groupSelection,
+  return { ...batch, executeBatchArchive, busy, resolving, toggleSelect, toggleSelectAll, isAllSelected, haveMissingGroups, groupSelection,
     patching, patch, unread, pin, pinTargets, checkScope }
 }

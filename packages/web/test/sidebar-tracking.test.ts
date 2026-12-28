@@ -8,7 +8,7 @@ import { useConversationGrouping } from '../src/overview/use-conversation-groupi
 import { useConversationTracking } from '../src/overview/use-conversation-tracking.js'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
-import { cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
+import { archiveQueryFixture, cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
 import { makeTestStore } from './helpers/store.js'
 
 ensureHappyDom()
@@ -97,6 +97,10 @@ test('attention matches the scope owner and live membership, including reactivat
       .find(b => b.textContent?.startsWith(name))?.textContent?.match(/\d+$/)?.[0]
     assert.equal(count('Needs attention'), '4')
     assert.equal(count('Unread'), '1')
+    const native = archiveQueryFixture(store, { scope: params.scope, bucket: 'needs_attention', limit: 1 })
+    assert.equal(native.coverage.tracking, 'unavailable')
+    assert.equal(native.counts.needs_attention, 0)
+    assert.equal(native.page, null)
     const resume = (status: 'working' | 'done') => apply({ type: 'conversation.upsert', conversation: makeConversation(1, { status, unread: true }) })
     resume('working')
     assert.deepEqual(visible(), [6, 7, 8])
