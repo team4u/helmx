@@ -120,7 +120,6 @@ export class StoreWorkspaceTabsController {
   private tabs: TabSideTables
   private disposed = false
   private hydratedFromStorage = false
-  private conversationsLoaded = false
   private pluginsLoaded = false
   private pendingOpen: { target: ResolvedTarget; intent: Pick<PrimaryOpenIntent, 'mode' | 'replaceTarget'> } | null = null
   private readonly unsubscribes: Array<() => void>
@@ -442,15 +441,24 @@ export class StoreWorkspaceTabsController {
     this.store.uiState.evictScope(`conv:${id}`, { descendants: true })
   }
 
+  acceptConversationSnapshot = (ids: Set<number>): ReadonlySet<number> => this.tabs.catalog.acceptConversationSnapshot(ids)
+
+  observeConversationUpsert = (id: number): void => this.tabs.catalog.observeConversationUpsert(id)
+
   pruneDeletedConversation = (conversationId: number): void => {
     this.store.runInBatch(() => {
       this.evictConversationState(conversationId)
-      this.tabs.catalog.forgetConversation(conversationId)
+      this.tabs.catalog.observeConversationDeletion(conversationId)
       this.pruneConversationFromRightStages(conversationId)
       const cur = this.workspace
       const recentlyClosed = cur.recentlyClosed.filter(entry => entry.key !== `c/${conversationId}`)
         .map(entry => pruneClosedEntryRight(entry, frame => rightStageFrameConversationId(frame) === conversationId))
-      if (!sameList(cur.recentlyClosed, recentlyClosed)) this.setWorkspaceTabs({ ...cur, recentlyClosed })
+      let next = sameList(cur.recentlyClosed, recentlyClosed) ? cur : { ...cur, recentlyClosed }
+      if (Object.hasOwn(cur.targetByKey, `c/${conversationId}`)) {
+        const catalog = { ...this.buildCatalog(), missingConversations: { has: (id: number) => id === conversationId } }
+        next = reconcileWorkspaceTabsCatalog(next, catalog, this.tabs.dynamicMeta)
+      }
+      this.setWorkspaceTabs(next)
     })
   }
 
@@ -476,10 +484,9 @@ export class StoreWorkspaceTabsController {
     const { live, profilesSlice, auth, prefs, nav, groupedUi, loadErrors, conversationBackground } = this.state
     const conversations = Array.isArray(live.conversations) ? live.conversations : []
     const plugins = Array.isArray(live.plugins) ? live.plugins : []
-    this.conversationsLoaded ||= conversations.length > 0 || auth.kernelBootId !== null
     this.pluginsLoaded ||= plugins.length > 0 || auth.kernelBootId !== null
     return {
-      conversations, conversationsLoaded: this.conversationsLoaded,
+      conversations, missingConversations: this.tabs.catalog.missingConversations,
       plugins, pluginsLoaded: this.pluginsLoaded,
       profiles: Array.isArray(profilesSlice.profiles) ? profilesSlice.profiles : [],
       profilesReady: profilesSlice.profilesLoaded && !Object.hasOwn(loadErrors, 'assets:profiles'),
@@ -617,7 +624,7 @@ export class StoreWorkspaceTabsController {
       prev.prefs.locale !== current.prefs.locale || prev.prefs.localePreference !== current.prefs.localePreference ||
       rightStageChanged || prev.nav.rightMaximized !== current.nav.rightMaximized || rightLockedChanged
 
-    if (!domainChanged) return
+    if (!domainChanged && !this.tabs.catalog.hasNewConversationSnapshot) return
     if (!this.store.getAuthenticated()) { this.pendingOpen = null; return }
 
     this.reconciling = true
@@ -677,8 +684,7 @@ export class StoreWorkspaceTabsController {
 
       const prePrunePrimaryTab = next.strip.tabs.find((t) => t.key === primaryKey)
       const dirty = this.dirtyStandbys(next, landing ? undefined : primaryTarget)
-      const { soft, stages, deleted, firstConversations } = this.tabs.catalog.update(catalog, pluginsChanged, dirty.includingTarget)
-      for (const id of deleted) this.evictConversationState(id)
+      const { soft, stages, firstConversationSnapshot } = this.tabs.catalog.update(catalog, pluginsChanged, dirty.includingTarget)
       if (stages) this.mapStages(stage => pruneRightStageFrames(stage, stages.pruneFrame), stages.pruneOwner)
       next = reconcileWorkspaceTabsCatalog(next, catalog, this.tabs.dynamicMeta, soft)
       next = this.applyAutoPinDirty(next, dirty.open)
@@ -695,7 +701,7 @@ export class StoreWorkspaceTabsController {
       // only when its directory reports the item missing.
       if (!prePrunePrimaryTab || next.strip.tabs.some(tab => tab.key === primaryKey)) return
       if (primaryPruned && (!isSameResolvedTarget(prev.nav.primaryTarget, current.nav.primaryTarget) ||
-          (firstConversations && primaryTarget.kind === 'conversation'))) return
+          (firstConversationSnapshot && primaryTarget.kind === 'conversation'))) return
       if (!primaryPruned) autoClosedNoticeTitle = catalog.t('shell.tabs.autoClosedMissing', { label: prePrunePrimaryTab.label || primaryKey })
       const fallback = next.strip.activeKey
         ? resolveWorkspaceTabTarget(next, next.strip.activeKey)
@@ -989,7 +995,7 @@ export class StoreWorkspaceTabsController {
   resetOnLogoutStorage(): void {
     this.bootSceneSnapshot = undefined
     this.hydratedFromStorage = false
-    this.conversationsLoaded = this.pluginsLoaded = this.rightMemoryChanged = false
+    this.pluginsLoaded = this.rightMemoryChanged = false
     this.clearCatalogTracking()
   }
 

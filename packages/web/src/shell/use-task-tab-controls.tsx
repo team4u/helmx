@@ -44,7 +44,7 @@ export function useTaskTabControls(onClose: () => void) {
   const hasClosableAll = closable.size >= 2
 
   const subtitleCatalog = useMemo<WorkspaceTabsCatalog>(
-    () => ({ conversations, conversationsLoaded: true, plugins, pluginsLoaded: true, groupedUi, profiles, locale, t }),
+    () => ({ conversations, plugins, pluginsLoaded: true, groupedUi, profiles, locale, t }),
     [conversations, plugins, groupedUi, profiles, locale, t],
   )
 

@@ -69,7 +69,7 @@ describe('mobile-workspace-tabs', () => {
     }), ['c/2', 'c/3', 'c/1'])
 
     const catalog: WorkspaceTabsCatalog = {
-      conversations: [makeConv(1, { profileId: 'coder' })], conversationsLoaded: true,
+      conversations: [makeConv(1, { profileId: 'coder' })],
       plugins: [{ id: 'builtin:notes', enabled: true, status: 'active' }], pluginsLoaded: true,
       groupedUi: groupUiContributions(NOTES_MULTI_DOC_UI), profiles: DEFAULT_PROFILES,
       locale: 'en', t: createWebTranslator('en'),

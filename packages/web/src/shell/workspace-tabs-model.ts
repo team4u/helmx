@@ -92,7 +92,8 @@ export interface ConversationActivityBaseline {
 
 export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
-  conversationsLoaded: boolean
+  /** Absence confirmed by the server, independent of the summary cache. */
+  missingConversations?: Pick<ReadonlySet<number>, 'has'>
   trackedAttention?: ReadonlySet<number>
   background?: ConversationBackgroundIndex
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
@@ -635,7 +636,7 @@ function isPluginContributionPruned(
 }
 
 const isConversationPruned = (id: number, catalog: WorkspaceTabsCatalog): boolean =>
-  catalog.conversationsLoaded && !conversationIndex(catalog.conversations).has(id)
+  catalog.missingConversations?.has(id) === true
 
 export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatalog): boolean {
   if (key.startsWith('c/')) {
@@ -810,7 +811,8 @@ function settleTabs(
     const editing = key === change.edited
     const id = key.startsWith('c/') ? parseCanonicalId(key.slice(2)) : undefined
     const conv = id !== undefined ? conversationIndex(catalog.conversations).get(id) : undefined
-    const label = (editing && dynamic?.title?.trim()) || prev.persistedLabels[key]
+    const cachedConversationLabel = id !== undefined && !conv && tab.label !== key ? tab.label : undefined
+    const label = (editing && dynamic?.title?.trim()) || prev.persistedLabels[key] || cachedConversationLabel
     if (label !== undefined && !(change.reconcile && (conv || parseBaseScreenEntry(key, catalog.groupedUi.screens)))) labels[key] = label
     let preview = tab.preview
     if (id !== undefined) {

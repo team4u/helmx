@@ -29,7 +29,6 @@ const STATUS_ALIASES: Partial<Record<StatusLightTone, readonly string[]>> = {
 
 const buildCatalog = (ctx: OmniboxDomainBuildContext): WorkspaceTabsCatalog => ({
   conversations: ctx.conversations,
-  conversationsLoaded: true,
   background: ctx.background,
   plugins: ctx.plugins,
   pluginsLoaded: true,

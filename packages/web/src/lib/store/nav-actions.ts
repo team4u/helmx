@@ -2,6 +2,7 @@
  * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  */
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
@@ -16,6 +17,7 @@ import {
   annotateRightStageFrame,
   activeRightStageFrame,
   activeRightWorkbenchTab,
+  collectRightStageConversationIds,
   closeRightStageTab,
   findRightWorkbenchFrame,
   isDuplicateOfPrimaryTarget,
@@ -33,8 +35,8 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../right-stage-model.js'
-import { applyRouteParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch } from '../space-navigation.js'
-import { conversationEntryHighlight, isInlineRightStageViewport, isNarrowViewportForSplit, isSameResolvedTarget, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
+import { applyRouteParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, standbyFallbackTarget } from '../space-navigation.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isNarrowViewportForSplit, isSameResolvedTarget, modalConversationId, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
 import type { NavigationChange, NavSlice, StoreUpdater } from './types.js'
@@ -88,6 +90,9 @@ export interface StoreNavActions extends PublicStoreNavActions {
   editorChanged: (panel: FocusedPanel, key: string) => void
   clearEscTimer: () => void
   reconcileEscAbort: () => void
+  acceptConversationSnapshot: (ids: Set<number>) => ReadonlySet<number>
+  observeConversationUpsert: (id: number) => void
+  applyConversationDeletion: (id: number, summary: ConversationSummary | undefined) => void
   applyPrimaryTarget: (target: ResolvedTarget) => void
   pruneConversationFromRightStage: (conversationId: number) => void
   applyExternalLocation: (parsed: WorkspaceLocationState) => void
@@ -394,6 +399,17 @@ export function createStoreNavActions(
       navActions.clearEscAbortPrompt()
     },
 
+    acceptConversationSnapshot: tabs.acceptConversationSnapshot,
+    observeConversationUpsert: tabs.observeConversationUpsert,
+    applyConversationDeletion: (id, summary) => {
+      const { primaryTarget, rightStage, activeModal } = store.getNavSlice()
+      const primaryHit = primaryTarget.kind === 'conversation' && primaryTarget.conversationId === id
+      const modalHit = modalConversationId(activeModal) === id
+      if (primaryHit || modalHit || collectRightStageConversationIds(rightStage).includes(id)) store.pendingHistoryMode = 'replace'
+      if (primaryHit) navActions.applyPrimaryTarget(standbyFallbackTarget(summary))
+      tabs.pruneDeletedConversation(id)
+      if (modalHit) publicNavActions.setActiveModal(null)
+    },
     applyPrimaryTarget: (target) => tabs.openPrimary(target, { focus: false, fallback: true }),
     pruneConversationFromRightStage: (conversationId) => tabs.pruneConversationFromRightStages(conversationId),
 

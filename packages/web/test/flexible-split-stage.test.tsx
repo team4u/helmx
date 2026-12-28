@@ -52,7 +52,7 @@ const makeUiState = () => new UiStateStore({ sessionStorage: createMemoryUiState
 const resolveHomeFrom = (snapshot: NonNullable<ReturnType<typeof loadWorkspaceScene>>, store: HelmxExternalStore) =>
   resolveHomeLandingFromScene(
     snapshot,
-    { conversations: SAMPLE_CONVERSATIONS, conversationsLoaded: true, background: new Map(), plugins: [], pluginsLoaded: false, groupedUi: store.getGroupedUi(), profiles: [], profilesReady: true, locale: 'en', t: (k) => k },
+    { conversations: SAMPLE_CONVERSATIONS, background: new Map(), plugins: [], pluginsLoaded: false, groupedUi: store.getGroupedUi(), profiles: [], profilesReady: true, locale: 'en', t: (k) => k },
     { conversations: SAMPLE_CONVERSATIONS, profiles: [], plugins: [], assetsLoaded: true, grouped: store.getGroupedUi() },
     { inlineDesktop: true },
   )

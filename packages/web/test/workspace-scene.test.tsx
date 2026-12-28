@@ -19,7 +19,7 @@ import {
   parseLocationHash, parseResolvedTargetToken, parseRightFrameToken, shouldPushLocationHistory,
 } from '../src/lib/url-hash-model.js'
 import {
-  loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
+  hydrateWorkspaceTabsFromScene, loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
   saveWorkspaceScene, serializeWorkspaceSceneSnapshot, WORKSPACE_SCENE_ADDRESS, WORKSPACE_SCENE_MAX_BYTES,
 } from '../src/lib/workspace-scene-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsCatalog } from '../src/shell/workspace-tabs-model.js'
@@ -56,7 +56,7 @@ const makeUiState = (
 ): UiStateStore => new UiStateStore({ localStorage, sessionStorage, autoBindUnload: false })
 const makeCatalog = (overrides?: Partial<WorkspaceTabsCatalog>): WorkspaceTabsCatalog => ({
   conversations: [makeConv(1, 'Alpha'), makeConv(2, 'Beta')],
-  conversationsLoaded: true, plugins: PLUGINS, pluginsLoaded: true,
+  plugins: PLUGINS, pluginsLoaded: true,
   groupedUi: GROUPED_UI, profiles: PROFILES, locale: 'en', t: createWebTranslator('en'), ...overrides,
 })
 
@@ -79,9 +79,11 @@ function seedAuthenticatedStore(
   store.runInBatch(() => {
     internal.patchAuth({ authReady: true, authConfigured: true, authenticated: true, sseConnected: true, kernelBootId: 'boot-1' })
     internal.patchCatalog({ profiles: PROFILES, profilesLoaded: true, assetsLoaded: true })
+    const conversations = options.conversations ?? [makeConv(1, 'Alpha'), makeConv(2, 'Beta')]
+    store.navActions.acceptConversationSnapshot(new Set(conversations.map(c => c.id)))
     store.updateLive(() => ({
       ...emptyLiveState(),
-      conversations: options.conversations ?? [makeConv(1, 'Alpha'), makeConv(2, 'Beta')],
+      conversations,
       plugins: options.plugins ?? PLUGINS,
       uiContributions: options.uiContributions ?? UI_CONTRIBUTIONS,
       nodesLoaded: true,
@@ -236,6 +238,13 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.ok(desktopLanding.tabKey === 'c/1' && desktopLanding.rightStage.tabs.length === 2 && !desktopLanding.rightCollapsed && desktopLanding.rightMaximized)
     const narrowLanding = resolveHomeLandingFromScene(snapshot, catalog, spaceInput, { inlineDesktop: false })!
     assert.ok(narrowLanding.rightStage.tabs.length === 2 && narrowLanding.rightCollapsed && !narrowLanding.rightMaximized)
+
+    const partialCatalog = makeCatalog({ conversations: [] })
+    assert.deepEqual(hydrateWorkspaceTabsFromScene(snapshot, partialCatalog).strip.tabs.map(t => t.label), ['Alpha'])
+    assert.deepEqual(hydrateWorkspaceTabsFromScene(snapshot, {
+      ...partialCatalog, missingConversations: new Set([1]),
+    }).strip.tabs, [])
+    assert.equal(resolveHomeLandingFromScene(snapshot, partialCatalog, { ...spaceInput, conversations: [] }, { inlineDesktop: true }), null)
 
     const archivedCatalog = makeCatalog({ conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')] })
     assert.equal(resolveHomeLandingFromScene(snapshot, archivedCatalog,
@@ -428,7 +437,12 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       case 'unlock': store.actions.setRightLocked(false); break
       case 'close source': store.actions.closeWorkspaceTab('c/1'); break
       case 'close last right tab': store.actions.closeRightStage(); break
-      case 'delete source': store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 1) })); break
+      case 'delete source':
+        store.runInBatch(() => {
+          store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 1) }))
+          store.navActions.applyConversationDeletion(1, undefined)
+        })
+        break
     }
     assert.equal(store.getNavSlice().rightLocked, false)
     expectStage(store, 1, false, 'wb:2:files')

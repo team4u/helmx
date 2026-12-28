@@ -233,7 +233,7 @@ describe('screen-status-model & quiet-notify-model ScreenSpec.activity alignment
     const tabItem = buildWorkspaceTabItem(
       'screen:builtin:workflow/library',
       {
-        conversations: [], conversationsLoaded: true, plugins: ALL_PLUGINS, pluginsLoaded: true,
+        conversations: [], plugins: ALL_PLUGINS, pluginsLoaded: true,
         groupedUi: { screens, sidebarItems: [] },
         pluginDocs: { 'builtin:workflow/runs-signal': { activityItems: [{ id: 'r1', statusTone: 'blocked', statusLabel: 'Awaiting approval' }] } },
         profiles: PROFILES, locale: 'en', t: enT,

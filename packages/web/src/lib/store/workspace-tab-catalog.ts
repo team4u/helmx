@@ -5,11 +5,9 @@ import {
   isRightStageFrameSoftPruned,
   isWorkspaceTabKeyPruned,
   isWorkspaceTabKeySoftPruned,
-  rightStageFrameConversationId,
   type AuthoritativeScreenItems,
   type WorkspaceTabsCatalog,
 } from '../../shell/workspace-tabs-model.js'
-import { conversationIndex, summaryChange } from '../conversation-index.js'
 import type { RightStageFrame } from '../right-stage-model.js'
 
 function screenCoord(key: string): string | undefined {
@@ -27,8 +25,12 @@ function removedIds<T>(previous: ReadonlySet<T>, current: ReadonlySet<T>): Set<T
 /** A restored tab can be stale on first load. A fresh navigation can precede
  * its directory entry, so subsequent passes act only on observed deletions. */
 export class WorkspaceTabCatalogTracker {
-  private conversations?: WorkspaceTabsCatalog['conversations']
-  private readonly evicted = new Set<number>()
+  private snapshotConversationIds?: Set<number>
+  private checkedConversationSnapshot?: ReadonlySet<number>
+  readonly missingConversations = {
+    has: (id: number): boolean => this.snapshotConversationIds?.has(id) === false,
+  }
+
   private checkedPlugins = false
   private profiles?: WorkspaceTabsCatalog['profiles']
   private profileIds?: Set<string>
@@ -36,6 +38,10 @@ export class WorkspaceTabCatalogTracker {
   private docs?: WorkspaceTabsCatalog['pluginDocs']
   private items = new Map<string, AuthoritativeScreenItems>()
   private readonly navigated = new Set<string>()
+
+  get hasNewConversationSnapshot(): boolean {
+    return this.snapshotConversationIds !== this.checkedConversationSnapshot
+  }
 
   protectNavigation(key: string): void {
     const coord = screenCoord(key)
@@ -46,30 +52,21 @@ export class WorkspaceTabCatalogTracker {
     if (this.navigated.delete(oldKey)) this.navigated.add(newKey)
   }
 
-  forgetConversation(id: number): void {
-    // A deletion event can arrive before the updated catalog in the same batch.
-    if (this.conversations && conversationIndex(this.conversations).has(id)) this.evicted.add(id)
+  acceptConversationSnapshot(ids: Set<number>): ReadonlySet<number> {
+    const removed = new Set<number>()
+    if (this.snapshotConversationIds) {
+      for (const id of this.snapshotConversationIds) if (!ids.has(id)) removed.add(id)
+    }
+    this.snapshotConversationIds = ids
+    return removed
   }
 
-  private deletedConversations({ conversations, conversationsLoaded }: WorkspaceTabsCatalog): Set<number> {
-    const deleted = new Set<number>()
-    const previous = this.conversations
-    if (!conversationsLoaded || conversations === previous) return deleted
-    this.conversations = conversations
-    if (!previous) return deleted
+  observeConversationUpsert(id: number): void {
+    this.snapshotConversationIds?.add(id)
+  }
 
-    // A batch or snapshot may skip intermediate arrays. Only consume a delta
-    // from the exact previous catalog, otherwise compare against the live index.
-    const change = summaryChange(conversations)
-    if (change?.from.deref() === previous) {
-      if (change.before && !change.after) deleted.add(change.before.id)
-    } else {
-      const current = conversationIndex(conversations)
-      for (const { id } of previous) if (!current.has(id)) deleted.add(id)
-    }
-    for (const id of this.evicted) deleted.delete(id)
-    this.evicted.clear()
-    return deleted
+  observeConversationDeletion(id: number): void {
+    this.snapshotConversationIds?.delete(id)
   }
 
   private updateDirectories(catalog: WorkspaceTabsCatalog, dirtyKeys: ReadonlySet<string>) {
@@ -114,24 +111,23 @@ export class WorkspaceTabCatalogTracker {
   }
 
   update(catalog: WorkspaceTabsCatalog, pluginsChanged: boolean, dirtyKeys: ReadonlySet<string>) {
-    const firstConversations = catalog.conversationsLoaded && !this.conversations
-    const deleted = this.deletedConversations(catalog)
+    const firstConversationSnapshot = this.hasNewConversationSnapshot && this.checkedConversationSnapshot === undefined
+    this.checkedConversationSnapshot = this.snapshotConversationIds
     const checkPlugins = catalog.pluginsLoaded && (!this.checkedPlugins || pluginsChanged)
     this.checkedPlugins ||= checkPlugins
     const soft = this.updateDirectories(catalog, dirtyKeys)
     const checkSoft = soft.hydratedProfiles || soft.deletedProfileIds.size > 0 || soft.hydratedScreenCoords.size > 0 || soft.removedScreenItemIds.size > 0
     const pruneFrame = (frame: RightStageFrame): boolean => {
       if (checkSoft && isRightStageFrameSoftPruned(frame, catalog, soft)) return true
-      if (firstConversations) return isRightStageFramePruned(frame, catalog)
-      if (checkPlugins && isPluginRightStageFramePruned(frame, catalog)) return true
-      const id = rightStageFrameConversationId(frame)
-      return id !== undefined && deleted.has(id)
+      // The first snapshot can invalidate saved frames. Later deletions are applied by ID.
+      if (firstConversationSnapshot) return isRightStageFramePruned(frame, catalog)
+      return checkPlugins && isPluginRightStageFramePruned(frame, catalog)
     }
     const pruneOwner = (key: string): boolean => {
-      if (key.startsWith('c/')) return firstConversations ? isWorkspaceTabKeyPruned(key, catalog) : deleted.has(Number(key.slice(2)))
+      if (key.startsWith('c/')) return firstConversationSnapshot && isWorkspaceTabKeyPruned(key, catalog)
       return (checkPlugins && isWorkspaceTabKeyPruned(key, catalog)) || (checkSoft && isWorkspaceTabKeySoftPruned(key, catalog, soft))
     }
-    const stages = firstConversations || deleted.size || checkPlugins || checkSoft ? { pruneFrame, pruneOwner } : undefined
-    return { soft, deleted, stages, firstConversations }
+    const stages = firstConversationSnapshot || checkPlugins || checkSoft ? { pruneFrame, pruneOwner } : undefined
+    return { soft, stages, firstConversationSnapshot }
   }
 }

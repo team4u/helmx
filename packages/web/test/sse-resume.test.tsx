@@ -30,6 +30,8 @@ import {
   subscribeSessionDoc,
 } from '../src/lib/session-docs.js'
 import { artifactsApi, conversationsApi, coreRpc, setStoredToken } from '../src/lib/api.js'
+import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import { useHelmxExternalStore } from '../src/lib/store-context.js'
 import { eventStreamResponse, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { withLiveStore, type mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
@@ -822,6 +824,35 @@ describe('sse-resume', () => {
     }
   })
 
+  test('an explicit delete clears tabs and scoped state after the summary was evicted', async () => {
+    let store: HelmxExternalStore | null = null
+    function StoreProbe() { store = useHelmxExternalStore(); return null }
+    const selection = { owner: 'host', key: 'selection', scopeKey: 'conv:2' }
+    await withSseHarness({ hash: '#/c/1', children: e(StoreProbe) }, async (h) => {
+      const first = await h.openSnapshot({ conversations: [conv(1, 'Primary')] })
+      first.send(eventFrame(2, { type: 'conversation.upsert', conversation: conv(2, 'New') }))
+      await h.waitFor(o => o.conversations.some(c => c.id === 2))
+      assert.ok(store)
+      const external = store
+      await actDo(() => {
+        external.uiState.set(selection, 'keep', { tier: 'session' })
+        external.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+        external.actions.activateWorkspaceTab('c/1')
+        external.actions.openRightWorkbench({ conversationId: 2, tab: 'artifacts' })
+        external.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 2) }))
+      })
+      assert.ok(external.getWorkspaceTabs().targetByKey['c/2'])
+      assert.equal(external.getRightStage().activeKey, 'wb:2:artifacts')
+      assert.equal(external.uiState.get(selection, '', { tier: 'session' }), 'keep')
+
+      first.send(eventFrame(3, { type: 'conversation.deleted', conversationId: 2 }))
+      await h.waitFor(o => o.rightStage.tabs.length === 0)
+      assert.equal(external.getWorkspaceTabs().targetByKey['c/2'], undefined)
+      assert.equal(external.uiState.get(selection, '', { tier: 'session' }), '')
+      assert.deepEqual(h.store().primaryTarget, { kind: 'conversation', conversationId: 1 })
+    })
+  })
+
   test('plugin re-enable restores sessionDoc subscriptions without resurrecting deleted convs; snapshot delete syncs nav/rightStack/modal', async () => {
     // 1. sessionDoc re-enable across plugin.changed, syncPlugins, snapshot
     resetSessionDocSubscriptions()
@@ -883,6 +914,9 @@ describe('sse-resume', () => {
     // 2. Reconnect snapshot deleting visible conversations syncs primary fallback, rightStack, modal, replace-only history, suppresses 404s
     const detailReq: number[] = []
     const artReq: number[] = []
+    let external: HelmxExternalStore | null = null
+    function StoreProbe() { external = useHelmxExternalStore(); return null }
+    const selection = { owner: 'host', key: 'selection', scopeKey: 'conv:2' }
     const histLog: Array<'push' | 'replace'> = []
     const [origPush, origReplace] = [history.pushState.bind(history), history.replaceState.bind(history)]
     history.pushState = ((...args: Parameters<typeof history.pushState>) => { histLog.push('push'); return origPush(...args) }) as typeof history.pushState
@@ -895,7 +929,7 @@ describe('sse-resume', () => {
     ]
     try {
       await withSseHarness({
-        token: null, hash: '#/c/1?right=c/2&modal=file&conv=2&path=README.md',
+        token: null, hash: '#/c/1?right=c/2&modal=file&conv=2&path=README.md', children: e(StoreProbe),
         onFetch: (path) => {
           const am = /^\/api\/conversations\/(\d+)\/artifacts/.exec(path)
           if (am) { artReq.push(Number(am[1])); return jsonOk([]) }
@@ -911,6 +945,14 @@ describe('sse-resume', () => {
           h.store().openRightWorkbench({ conversationId: 3, tab: 'artifacts' }); h.store().openRightConversation(2)
         })
         await h.waitFor(() => h.store().conversationDetails[1] !== undefined && h.store().conversationDetails[2] !== undefined)
+        assert.ok(external)
+        const store = external
+        await actDo(() => {
+          store.uiState.set(selection, 'keep', { tier: 'session' })
+          store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 2 && c.id !== 3) }))
+        })
+        assert.equal(store.uiState.get(selection, '', { tier: 'session' }), 'keep')
+        assert.equal(h.store().rightStage.tabs.length, 4)
         detailReq.length = 0; artReq.length = 0; histLog.length = 0
 
         const s2 = await h.reconnect(first.end)
@@ -921,6 +963,7 @@ describe('sse-resume', () => {
         assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
         assert.deepEqual(h.store().rightStage.tabs, [{ kind: 'conversation', conversationId: 4 }])
         assert.equal(h.store().activeModal, null)
+        assert.equal(store.uiState.get(selection, '', { tier: 'session' }), '')
         assert.ok(histLog.length > 0 && histLog.every((m) => m === 'replace'))
         for (const id of [1, 2, 3]) assert.deepEqual([detailReq.includes(id), artReq.includes(id)], [false, false])
         assert.ok(detailReq.includes(4))

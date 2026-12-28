@@ -149,7 +149,6 @@ const makeCatalog = (overrides: Partial<WorkspaceTabsCatalog> = {}): WorkspaceTa
   const locale = overrides.locale ?? 'en'
   return {
     conversations: [makeConv(1), makeConv(2), makeConv(3)],
-    conversationsLoaded: true,
     plugins: [mkPlugin('builtin:notes')],
     pluginsLoaded: true,
     groupedUi: groupUiContributions(NOTES_UI),
@@ -218,7 +217,7 @@ afterEach(() => {
 })
 
 describe('workspace-tabs-model (pure controller)', () => {
-  const bootCatalog = makeCatalog({ conversations: [], conversationsLoaded: false, plugins: [], pluginsLoaded: false, groupedUi: groupUiContributions([]) })
+  const bootCatalog = makeCatalog({ conversations: [], plugins: [], pluginsLoaded: false, groupedUi: groupUiContributions([]) })
   const visible = (state: WorkspaceTabsControllerState, isMobileViewport = false, homeLandingPending = false, rightMaximized = false) =>
     shouldShowWorkspaceTabBar(state, { isMobileViewport, homeLandingPending, rightMaximized })
 
@@ -459,12 +458,12 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(reconcileWorkspaceTabsCatalog(state, bootCatalog).strip.tabs.length, 4)
 
     state = reconcileWorkspaceTabsCatalog(state, makeCatalog({
-      conversations: [makeConv(1)], conversationsLoaded: true, plugins: [mkPlugin('builtin:notes', { enabled: true, status: 'active' })], pluginsLoaded: true,
+      conversations: [makeConv(1)], missingConversations: new Set([2]),
     }))
     assert.deepEqual(tabKeys(state), ['c/1', 'screen:builtin:notes/library', 'overview'])
 
     const afterDisable = makeCatalog({
-      conversations: [makeConv(1)], conversationsLoaded: true, plugins: [mkPlugin('builtin:notes', { enabled: false, status: 'disabled' })], pluginsLoaded: true, groupedUi: groupUiContributions([]),
+      conversations: [makeConv(1)], plugins: [mkPlugin('builtin:notes', { enabled: false, status: 'disabled' })], groupedUi: groupUiContributions([]),
     })
     state = pinWorkspaceTab(syncWorkspacePrimaryTarget(reconcileWorkspaceTabsCatalog(state, afterDisable), { kind: 'profiles' }, afterDisable), 'settings:profiles')
     assert.deepEqual(tabKeys(state), ['c/1', 'overview', 'settings:profiles'])
@@ -1117,7 +1116,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const older = reopenClosedWorkspaceTab(state, catalog, 'c/10')
     assert.deepEqual([older.reopened?.key, older.state.strip.activeKey, older.state.recentlyClosed.some((x) => x.key === 'c/12'), older.state.recentlyClosed.some((x) => x.key === 'c/10')], ['c/10', 'c/10', true, false])
 
-    const prunedCatalog = makeCatalog({ conversations: convs.filter((c) => c.id !== 12), plugins: [mkPlugin('builtin:notes', { enabled: false, status: 'disabled' })], groupedUi: groupUiContributions([]) })
+    const prunedCatalog = makeCatalog({ conversations: convs.filter((c) => c.id !== 12), missingConversations: new Set([12]), plugins: [mkPlugin('builtin:notes', { enabled: false, status: 'disabled' })], groupedUi: groupUiContributions([]) })
     state = reconcileWorkspaceTabsCatalog(state, prunedCatalog)
     assert.equal(state.recentlyClosed.some((x) => x.key === 'c/12'), false)
     assert.equal(reopenClosedWorkspaceTab(state, prunedCatalog).reopened?.key, 'c/11')
@@ -1373,13 +1372,17 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
   test('replaces the requested tab after the conversation directory catches up', () => {
     const store = chatStore([1, 2])
+    store.navActions.acceptConversationSnapshot(new Set([1, 2]))
     store.actions.openTarget(convT(2), { tabMode: 'pinned' })
     store.actions.openTarget(convT(3), { history: 'replace', tabMode: 'pinned', replaceTarget: convT(2) })
     store.setLocale('zh-CN')
     assert.deepEqual(tabKeys(store), ['c/1', 'c/2'])
     assert.deepEqual(store.getPrimaryTarget(), convT(3))
 
-    store.updateLive((live) => ({ ...live, conversations: [...live.conversations, makeConv(3)] }))
+    store.runInBatch(() => {
+      store.navActions.observeConversationUpsert(3)
+      store.updateLive((live) => ({ ...live, conversations: [...live.conversations, makeConv(3)] }))
+    })
     assert.deepEqual(tabKeys(store), ['c/1', 'c/3'])
     assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
     assert.equal(getTab(store, 'c/3')?.preview, false)
@@ -1388,11 +1391,15 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
   test('leaving a pending replacement cancels it even if the conversation arrives later', () => {
     const store = chatStore([1, 2])
+    store.navActions.acceptConversationSnapshot(new Set([1, 2]))
     try {
       store.actions.openTarget(convT(2))
       store.actions.openTarget(convT(3), { tabMode: 'pinned', replaceTarget: convT(2) })
       store.actions.openTarget(convT(1))
-      store.updateLive(live => ({ ...live, conversations: changeSummary(live.conversations, 3, makeConv(3)) }))
+      store.runInBatch(() => {
+        store.navActions.observeConversationUpsert(3)
+        store.updateLive(live => ({ ...live, conversations: changeSummary(live.conversations, 3, makeConv(3)) }))
+      })
       assert.deepEqual(tabKeys(store), ['c/1', 'c/2'])
       assert.deepEqual(store.getPrimaryTarget(), convT(1))
       store.actions.openTarget(convT(3))
@@ -1400,29 +1407,30 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     } finally { store.dispose() }
   })
 
-  test('single and batched catalog changes prune only deleted companions, including remembered stages', () => {
-    const store = chatStore([1, 2, 3])
+  test('retains tabs, workbench frames and closed history when summaries are evicted', () => {
+    const store = chatStore([1, 2, 3, 4])
     try {
-      const change = (id: number, after?: ConversationSummary) => store.updateLive(live => ({
-        ...live, conversations: changeSummary(live.conversations, id, after),
-      }))
-      store.actions.openRightConversation(2)
-      change(4, makeConv(4))
-      store.actions.openRightConversation(4)
-      store.actions.openTarget(convT(3))
-      store.actions.openRightConversation(2)
-      const stage = store.getRightStage()
-      change(2, makeConv(2, { title: 'Renamed' }))
-      assert.equal(store.getRightStage(), stage)
-      change(4)
-      assert.deepEqual(store.getRightTarget(), convT(2))
-      store.runInBatch(() => {
-        change(2)
-        change(5, makeConv(5))
-      })
-      assert.deepEqual(store.getRightStage().tabs, [])
+      store.navActions.acceptConversationSnapshot(new Set([1, 2, 3, 4]))
+      const selection = { owner: 'host', key: 'selection', scopeKey: 'conv:2' }
+      store.uiState.set(selection, 'keep', { tier: 'session' })
+      store.actions.openRightWorkbench({ conversationId: 2, tab: 'artifacts' })
+      store.actions.openTarget(convT(2))
+      store.actions.openRightConversation(3)
+      store.actions.openTarget(convT(4))
+      store.actions.closeWorkspaceTab('c/4')
+      const currentStage = store.getRightStage()
+
+      store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id === 1) }))
+      assert.deepEqual(tabKeys(store), ['c/1', 'c/2'])
+      assert.equal(getTab(store, 'c/2')?.label, 'Topic 2')
+      assert.equal(store.getRightStage(), currentStage)
+      assert.equal(store.uiState.get(selection, '', { tier: 'session' }), 'keep')
+      store.actions.reopenLastClosedWorkspaceTab()
+      assert.deepEqual(store.getPrimaryTarget(), convT(4))
       store.actions.activateWorkspaceTab('c/1')
-      assert.deepEqual(store.getRightStage().tabs, [])
+      assert.equal(store.getRightStage().activeKey, 'wb:2:artifacts')
+      store.actions.activateWorkspaceTab('c/2')
+      assert.deepEqual(store.getRightTarget(), convT(3))
     } finally { store.dispose() }
   })
 

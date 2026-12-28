@@ -21,6 +21,7 @@ import {
   detachAnchoredStandbyDraft, isAnchoredConversationProgressed, reconcileAnchoredStandbyDrafts,
 } from '../conversation/agent-standby/standby-drafts.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from './browser-notification.js'
+import { conversationIndex } from './conversation-index.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import {
@@ -40,7 +41,7 @@ import {
 } from './live-state.js'
 import { planNotificationEventDelivery } from './notice-delivery-model.js'
 import { evictPluginClientCache, reconcilePluginClientCache } from './plugin-client.js'
-import { activeRightStageFrame, collectRightStageConversationIds } from './right-stage-model.js'
+import { activeRightStageFrame } from './right-stage-model.js'
 import { observeServerEpoch } from './server-clock.js'
 import {
   evictSessionDocsOfConversation,
@@ -51,7 +52,6 @@ import {
 import { standbyFallbackTarget } from './space-navigation.js'
 import { readResilientSseStream } from './sse-stream.js'
 import { artifactWatermark, ensureConversationArtifacts, isCurrentAtRest, isConversationStatusActive } from './sync-watermarks.js'
-import { modalConversationId } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
 export interface UseSseEventsOptions {
@@ -95,23 +95,6 @@ function observeOptionalEpoch(serverTime: unknown): void {
   if (typeof serverTime === 'number' && Number.isFinite(serverTime) && serverTime > 0) observeServerEpoch(serverTime)
 }
 
-function syncDeletedConversationNav(
-  store: HelmxExternalStore,
-  deletedId: number,
-  deletedSummary: ConversationSummary | undefined,
-): void {
-  const fallback = standbyFallbackTarget(deletedSummary)
-  const primary = store.getPrimaryTarget()
-  const primaryHit = primary.kind === 'conversation' && primary.conversationId === deletedId
-  const rightHit = collectRightStageConversationIds(store.getRightStage()).includes(deletedId)
-  const modalHit = modalConversationId(store.getActiveModal()) === deletedId
-  if (primaryHit || rightHit || modalHit) store.pendingHistoryMode = 'replace'
-  if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
-  store.pruneDeletedConversation(deletedId)
-  detachAnchoredStandbyDraft(deletedId)
-  if (modalHit) store.actions.setActiveModal(null)
-}
-
 function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   if (ctx.streamState.mode !== null) throw new Error('Live connection received a duplicate snapshot control frame')
   const snap = payload as HelmxSnapshot
@@ -124,9 +107,10 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const nextLive = applySnapshot(prevLive, snap)
   const prevDetails = prevLive.conversationDetails
   const prevPlugins = store.getState().pluginById
+  // The wire snapshot is a complete directory. The local summary cache is not an existence check.
   const nextConvIds = new Set(snap.conversations.map((c) => c.id))
-  const deletedConvs = new Map<number, ConversationSummary>()
-  for (const c of prevLive.conversations) if (!nextConvIds.has(c.id)) deletedConvs.set(c.id, c)
+  const missingFromSnapshot = (id: number): boolean => !nextConvIds.has(id)
+  const deletedIds = store.navActions.acceptConversationSnapshot(nextConvIds)
 
   ctx.streamState.mode = 'fresh'
   store.requests.resetOnSnapshot()
@@ -136,8 +120,8 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   reconcileAnchoredStandbyDrafts(snap.conversations)
 
   const changes = pluginChanges(prevPlugins, snap.plugins, 'snapshot')
-  reconcileSessionDocs(changes, deletedConvs)
-  for (const id of deletedConvs.keys()) store.requests.forgetConversation(id)
+  reconcileSessionDocs(changes, deletedIds)
+  for (const id of deletedIds) store.requests.forgetConversation(id)
 
   store.setLoadErrors((prev) =>
     withoutKeys(prev, Object.keys(prev).filter(key => {
@@ -145,7 +129,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
       if (docPluginId !== undefined) return prevPlugins.has(docPluginId) ? changes.invalidatedDocPluginIds.has(docPluginId) : changes.inactivePluginIds.has(docPluginId)
       if (key.startsWith('conversation:') || key.startsWith('history:') || key.startsWith('artifacts:')) {
         const id = Number(key.slice(key.indexOf(':') + 1))
-        return Number.isInteger(id) && !nextConvIds.has(id)
+        return Number.isInteger(id) && missingFromSnapshot(id)
       }
       return false
     })),
@@ -161,9 +145,12 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   store.sseCursor = { bootId: snap.bootId, seq: snap.seq }
   store.setKernelBootId(snap.bootId)
 
-  store.setConversationArtifacts(prev => withoutKeys(prev, Object.keys(prev).map(Number).filter(id => !nextConvIds.has(id))))
+  store.setConversationArtifacts(prev => withoutKeys(prev, Object.keys(prev).map(Number).filter(missingFromSnapshot)))
 
-  for (const [id, summary] of deletedConvs) syncDeletedConversationNav(store, id, summary)
+  if (deletedIds.size) {
+    const previousSummaries = conversationIndex(prevLive.conversations)
+    for (const id of deletedIds) store.navActions.applyConversationDeletion(id, previousSummaries.get(id) ?? prevDetails[id])
+  }
   ctx.resetRetry()
   ctx.announceLive()
 
@@ -288,6 +275,7 @@ function dispatchFrameSideEffects(
   }
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation
+    store.navActions.observeConversationUpsert(conv.id)
     if (isAnchoredConversationProgressed(conv)) detachAnchoredStandbyDraft(conv.id)
     const clearedSeq = unreadSync.unreadClearedSeq.current.get(conv.id)
     if (!conv.unread && clearedSeq !== undefined && conv.stateChangeSeq > clearedSeq) {
@@ -319,7 +307,8 @@ function dispatchFrameSideEffects(
     unreadSync.unreadClearedSeq.current.delete(deletedId)
     const dropKeys = store.requests.abortConversation(deletedId)
     store.requests.forgetConversation(deletedId)
-    syncDeletedConversationNav(store, deletedId, deletedSummary)
+    store.navActions.applyConversationDeletion(deletedId, deletedSummary)
+    detachAnchoredStandbyDraft(deletedId)
     store.setLoadErrors(prev => withoutKeys(prev, dropKeys))
     store.setConversationArtifacts(prev => withoutKeys(prev, [deletedId]))
     evictSessionDocsOfConversation(deletedId)
@@ -337,7 +326,7 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const oldSeq = prevLive.seq
   const { event } = frame
   const deletedId = event.type === 'conversation.deleted' && 'conversationId' in event ? event.conversationId : undefined
-  const deletedSummary = deletedId === undefined ? undefined : store.getConversationSummary(deletedId)
+  const deletedSummary = deletedId === undefined ? undefined : store.getConversationSummary(deletedId) ?? prevLive.conversationDetails[deletedId]
   const changed = event.type === 'conversation.upsert' && 'conversation' in event ? event.conversation : undefined
   const before = changed && store.getConversationSummary(changed.id)
   const archivedSummary = changed && before && !isConversationArchived(before) && isConversationArchived(changed) ? changed : undefined
