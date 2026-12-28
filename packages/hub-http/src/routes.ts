@@ -271,16 +271,16 @@ export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedacto
   const sse = { ...rest, maxPendingBytes: resolveMaxPendingBytes(maxPendingBytes), keepaliveMs }
   return async (
     request: Request, url: URL, segments: string[],
-    { authKind = 'user', processScope }: Pick<HandleApiOptions, 'authKind' | 'processScope'> = {},
+    { authKind, processScope }: Pick<HandleApiOptions, 'authKind' | 'processScope'> = {},
     productRoutes?: ProductRouteHandler,
   ): Promise<Response> => {
     const auth = {
-      authKind,
+      ...(authKind !== undefined ? { authKind } : {}),
       ...(processScope !== undefined ? { processScope } : {}),
       assertProcessAuth: (policy, action) => assertProcessAuth({ authKind, processScope }, kernel, policy, action),
     } satisfies Pick<RouteContext, 'authKind' | 'processScope' | 'assertProcessAuth'>
-    if (productRoutes) {
-      const response = await productRoutes(request, { ...auth, redactor })
+    if (productRoutes && authKind !== undefined) {
+      const response = await productRoutes(request, { ...auth, authKind, redactor })
       if (response !== undefined) return response
     }
     const ctx: RouteContext = { ...auth, request, method: request.method, segments, url, sse }

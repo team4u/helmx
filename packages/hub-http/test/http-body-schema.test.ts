@@ -112,7 +112,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
   assert.deepEqual(ports.conversations.withdrawQueuedInput.mock.calls, [[1, { submissionId: 9, requireDirectHuman: true }, {}]])
   assert.deepEqual(ports.conversations.promoteQueuedInput.mock.calls, [[1, { submissionId: 10, requireDirectHuman: false }, {}]])
   assert.deepEqual(ports.conversations.resetConversation.mock.calls, [[1, { handoff: '' }, {}]])
-  assert.deepEqual(ports.asks.answerAsk.mock.calls, [['ask-1', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }]])
+  assert.deepEqual(ports.asks.answerAsk.mock.calls, [['ask-1', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }, 'automation']])
 
   // Asks list query filters
   for (const [i, [qs, expected]] of ([

@@ -22,7 +22,6 @@ import { PluginUiView } from '../ui/PluginUiView.js'
 import { isToolFailed } from './tool-placement.js'
 import { buildToolViewProps } from './timeline-plugins.js'
 import type { ToolTrace } from './timeline-model.js'
-import { redactDisplayText } from './credential-patterns.js'
 import {
   asRecord,
   bashBodyData,
@@ -480,7 +479,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const input = asRecord(tool.input)
   const fields = useMemo(() => input ? inputKvEntries(input) : [], [input])
-  const inputText = typeof tool.input === 'string' ? redactDisplayText(tool.input).text : undefined
+  const inputText = typeof tool.input === 'string' ? tool.input : undefined
   const inputJson = useMemo(() => inputText === undefined ? undefined : formatToolJson(inputText), [inputText])
   return (
     <>

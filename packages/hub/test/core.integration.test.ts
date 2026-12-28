@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { sqliteTablesContaining } from './helpers/hub-test-env.js'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { runCli } from '../../cli/src/index.js'
@@ -112,14 +112,6 @@ function writeSkill(dataDir: string, id: string, skillMd: string, refs: Record<s
   mkdirSync(join(dir, 'references'), { recursive: true })
   writeFileSync(join(dir, 'SKILL.md'), skillMd)
   for (const [name, content] of Object.entries(refs)) writeFileSync(join(dir, 'references', name), content)
-}
-
-function sqliteTablesContaining(dbPath: string, needle: string): string[] {
-  const db = new DatabaseSync(dbPath, { readOnly: true })
-  try {
-    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>
-    return tables.filter(({ name }) => (db.prepare(`SELECT * FROM "${name}"`).all() as unknown[]).map((r) => JSON.stringify(r)).join('\n').includes(needle)).map((t) => t.name)
-  } finally { db.close() }
 }
 
 let mainEnv: HubHttpTestEnv

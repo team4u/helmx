@@ -300,7 +300,9 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const all = kernel.plugins.listManifests()
-    assert.ok(all.length === 26 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
+    assert.equal(all.length, 27)
+    assert.deepEqual(all.filter(m => m.status !== 'active').map(m => [m.id, m.status]), [['builtin:privacy', 'disabled']])
+    assert.ok(all.every(m => m.id.startsWith('builtin:')))
     const get = (id: string) => kernel.plugins.getManifest(id)
     const docFlags = (id: string, name: string) => { const d = get(id).docs.find((x) => x.name === name); return d ? [d.durable, d.public] : undefined }
     const act = (id: string, aid: string) => get(id).actions.find((a) => a.id === aid)

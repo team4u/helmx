@@ -29,7 +29,7 @@ flowchart LR
 
 ## 当前状态
 
-`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **25 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
+`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **27 个官方内置插件**（隐私掩码默认关闭，其他插件默认启用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
 
 按生态分工分组总览如下：
 
@@ -47,6 +47,7 @@ flowchart LR
 | 助手与模型治理 | `builtin:notes` | 笔记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与会话菜单静默对话沉淀、`@` 行片引用解析、阅读/编辑统一划词问 AI、及手动初始化 Git、查看历史与恢复版本 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断与供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`，网关状态的唯一入口） | [magpie](magpie.md) |
+| 助手与模型治理 | `builtin:privacy` | 隐私掩码 | 默认关闭。按类型处理敏感值，预览规则、控制供应商例外、按用途授权还原并在上下文回执核对命中 | [privacy](privacy.md) |
 | 助手与模型治理 | `builtin:follow-up` | 回复预测 | 在最新回答下显示最多两条用户可能发送的消息，点选后填入草稿 | [follow-up](follow-up.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，可从会话菜单或用 `/title` 按当前内容重整 | [title](title.md) |
 | 助手与模型治理 | `builtin:btw` | 临时问 (/btw) | `/btw` 临时分叉与跨角色（`@<profileId>`）临时问（右舞台原生 `ConversationPane` 多轮追问、注意力门控 `<DockTrayRow>`、同角色继承历史并独立装配工具与动作目录、按回合带回 `turns` / `join`、Plan Mode 只读与 `agent_spawn` 守卫、一键转正 `keep` / 销毁 / 闲置回收） | [btw](btw.md) |
@@ -222,7 +223,7 @@ helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":null}}'
 
 ## 相关文档
 
-- 各内置插件深度文档：[mentions](mentions.md) · [projects](projects.md) · [collaboration](collaboration.md) · [workflow](workflow.md) · [worktree](worktree.md) · [changes](changes.md) · [swarm](swarm.md) · [memory](memory.md) · [notes](notes.md) · [triggers](triggers.md) · [magpie](magpie.md) · [visual](visual.md) · [openui](openui.md) · [mermaid](mermaid.md) · [token-speed](token-speed.md) · [context-receipt](context-receipt.md) · [tiers](tiers.md) · [follow-up](follow-up.md) · [title](title.md) · [plan](plan.md) · [steps](steps.md) · [port-forward](port-forward.md)
+- 各内置插件深度文档：[mentions](mentions.md) · [projects](projects.md) · [collaboration](collaboration.md) · [workflow](workflow.md) · [worktree](worktree.md) · [changes](changes.md) · [swarm](swarm.md) · [memory](memory.md) · [notes](notes.md) · [triggers](triggers.md) · [magpie](magpie.md) · [privacy](privacy.md) · [visual](visual.md) · [openui](openui.md) · [mermaid](mermaid.md) · [token-speed](token-speed.md) · [context-receipt](context-receipt.md) · [tiers](tiers.md) · [follow-up](follow-up.md) · [title](title.md) · [plan](plan.md) · [steps](steps.md) · [port-forward](port-forward.md)
 - [插件与微应用开发实战](plugin-development.md)：脚手架、后端、`client.tsx`、8 大宿主插槽、`ctx.humanChannel` 与 DX 闭环
 - [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个 Hook 与 10 个 UI surface 逐项契约
 - [微内核架构总览](../architecture/overview.md)：微内核四块机制与单向依赖图

@@ -2,11 +2,11 @@
  * AskService: AskDoc lifecycle + atomic CAS check against persisted watermark and live conversation stateChangeSeq.
  */
 import type { AskCreateSpec, AskResponse, AskListFilter, AskResult, AskSpec } from '@helmx/protocol'
-import { HelmxError, isPlainObject } from '@helmx/protocol'
+import { HelmxError, isPlainObject, type ContentProtection } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { createKeyedMutex } from '@helmx/env-io'
 
-import { AskSecretError, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from './ask-validation.js'
+import { AskSecretError, captureAskAnswer, normalizeAskResponse, normalizeAskSpec, validateAskAnswer, validateAskSubmission } from './ask-validation.js'
 import { parseAskSpecRow, type AskRow } from './store/ask-repo.js'
 import type { HelmxStore } from './store.js'
 
@@ -23,6 +23,8 @@ export class AskService {
     store: HelmxStore
     onEvent: (type: string, payload: unknown) => void
     onConvPendingChanged: (conversationId: number) => void
+    contentProtection?: () => ContentProtection | undefined
+    isContentProtectionProvider?: (pluginId: string) => boolean
     validateConversation?: (conversationId: number) => boolean | Promise<boolean>
     assertWritable?: () => void
     redact?: (text: string) => string
@@ -94,7 +96,12 @@ export class AskService {
         { askId: safeId, existingStatus },
       )
     }
-    const full = this.checkCurrentSecrets({ ...redactedSpec, id, status: 'pending', createdAt: Date.now() })
+    const { kind, ownerPluginId: owner } = redactedSpec
+    const humanDecisionRequired = kind === 'approval' && owner !== undefined && this.options.isContentProtectionProvider?.(owner)
+    const full = this.checkCurrentSecrets({
+      ...redactedSpec, id, status: 'pending', createdAt: Date.now(),
+      ...(humanDecisionRequired === true ? { humanDecisionRequired: true } : {}),
+    })
     const { conversationId, ownerPluginId, expectedStateSeq, createdAt } = full
 
     // Waiters register before any visible side effects so synchronous cancel/answer in event callbacks still settles.
@@ -140,12 +147,17 @@ export class AskService {
     return settled
   }
 
-  async answerAsk(id: string, input: AskResponse): Promise<AskSpec> {
+  /** The in-process human channel calls directly. Core commands supply the verified caller's authority. */
+  async answerAsk(id: string, input: AskResponse, source: 'human' | 'automation' = 'human'): Promise<AskSpec> {
     this.assertWritable()
-    const response = normalizeAskResponse(input, this.redact)
+    const protection = this.options.contentProtection?.()
+    const response = validateAskSubmission(() => normalizeAskResponse(input, this.redact), protection !== undefined)
     const { expectedStateSeq: clientSeq } = response
     const row = this.requirePendingRow(id)
     const spec = parseAskSpecRow(row)
+    if (spec.humanDecisionRequired === true && source !== 'human') {
+      throw new HelmxError('ask_human_decision_required', 'This content protection approval must be answered by a signed-in user or through a human channel.', 403)
+    }
     const storedSeq = spec.expectedStateSeq
     // The client saw the original spec. Sibling asks can advance the row without changing that spec.
     const currentSeq = storedSeq === undefined ? this.store.getConv(row.conversationId)?.stateChangeSeq : undefined
@@ -168,7 +180,11 @@ export class AskService {
     }
 
     const safeSpec = this.checkCurrentSecrets(spec)
-    await this.settle(id, 'answered', validateAskAnswer(safeSpec, response, this.redact))
+    const result = validateAskSubmission(() => validateAskAnswer(safeSpec, response, this.redact), protection !== undefined)
+    const protectedResult = protection
+      ? captureAskAnswer(safeSpec, result, (text, field) => protection.capture(row.conversationId, text, field), this.redact)
+      : result
+    await this.settle(id, 'answered', protectedResult)
     return this.checkCurrentSecrets({ ...safeSpec, status: 'answered' })
   }
 

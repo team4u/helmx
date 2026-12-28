@@ -82,6 +82,9 @@ export function assembleRuntimeServices(
   const isClosed = () => runtime.isClosing
   const pluginHost = () => runtime.plugins
   const redact = (t: string) => stashService.redact(t)
+  const contentProtection = () => runtime.plugins.contentProtection()
+  init.setContentProtection(contentProtection)
+  const capture = (id: number, text: string, field?: string) => contentProtection()?.capture(id, text, field) ?? text
 
   const nodeCredentials = init.platform.nodeCredentials
   if (typeof nodeCredentials?.digestOf !== 'function') {
@@ -105,7 +108,7 @@ export function assembleRuntimeServices(
       deleteByConversation: (cId) => { store.deleteArtifactsByConversation(cId) },
     },
     stashService,
-    { assertWritable },
+    { assertWritable, capture },
   )
   store.ftsRedact = redact
   const sessionDocStreams = new SessionDocEventHub()
@@ -205,6 +208,7 @@ export function assembleRuntimeServices(
     defaultCwd: init.cwd,
     get hubUrl(): string { return runtime.hubUrl },
     redact,
+    contentProtection,
     createStreamingRedactor: () => stashService.createStreamingRedactor(),
     processToken: (scope) => (scope !== undefined ? runtime.processTokenForScope(scope) : runtime.processToken),
     artifacts: artifactsSvc,
@@ -320,6 +324,8 @@ export function assembleRuntimeServices(
     new AskService({
       store,
       validateConversation: (id) => store.getConv(id) !== undefined,
+      contentProtection,
+      isContentProtectionProvider: (id) => pluginHost().get(id)?.protectsContent === true,
       assertWritable,
       redact,
       onEvent: (type, payload) => events.publish(type, payload),
@@ -330,7 +336,8 @@ export function assembleRuntimeServices(
   const hookBridge = new HookBridge({
     registry,
     pluginHost,
-    prepareToolResult: (id, result, guardOptions) => prepareToolResultWith(artifactsSvc, redact, id, result, guardOptions),
+    prepareToolResult: (id, result, guardOptions) =>
+      prepareToolResultWith(artifactsSvc, redact, id, result, guardOptions, contentProtection()),
     safeSummary: options.safeSummary,
     isAgentTurn: (model): boolean => models.resolveModelRef(model).executionMode === 'agent_turn',
     currentRunInputs: (id) => tracker.currentRunInputs(id),
@@ -379,6 +386,7 @@ export function assembleRuntimeServices(
       profiles: profilesSvc,
       artifactsSvc,
       stash: stashService,
+      contentProtection,
       toolDeps: { defaultCwd: init.cwd, loadSkillForConversation: toolDeps.loadSkillForConversation },
       evictConversationBase: (id) => envFabric.evictConversation(id),
       onConversationDeleted: (id) => {

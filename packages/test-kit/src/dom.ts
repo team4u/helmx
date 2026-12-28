@@ -49,6 +49,7 @@ function captureBaseline() {
   }
   // Preserve inherited properties and accessors, including globals that did not exist yet.
   snapshot(() => globalThis, 'IntersectionObserver', 'Notification')
+  snapshot(() => window, 'innerWidth', 'innerHeight')
   snapshot(() => document, 'hidden', 'visibilityState')
   snapshot(() => navigator, 'language', 'languages', 'clipboard')
   const { fetch, Blob } = globalThis

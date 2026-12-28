@@ -424,6 +424,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (!context) return
     }
 
+    const recordInputHistory = direct ? undefined : session.captureInputHistory()
     const cleared = direct ? null : session.beginDraftSend(before)
     if (direct) update({ sending: 'explicit' })
     onSendingChange?.(true)
@@ -438,7 +439,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       }
       if (editor.stale()) return
       revealSubmittedInput(conversationId)
-      if (cleared) session.recordInputHistory(message.text, references)
+      recordInputHistory?.(message.text, references)
     } catch (err) {
       if (editor.stale()) {
         if (strict) throw err

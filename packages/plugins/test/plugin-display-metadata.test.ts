@@ -19,8 +19,8 @@ import { recordPlugin } from './helpers/plugin-registration.js'
 
 const definitions = BUILTIN_PLUGIN_FACTORIES.map(factory => factory())
 
-test('组合根注册 26 个不同的内置插件', () => {
-  assert.equal(definitions.length, 26)
+test('组合根注册 27 个不同的内置插件', () => {
+  assert.equal(definitions.length, 27)
   assert.equal(new Set(definitions.map(d => d.id)).size, definitions.length)
 })
 

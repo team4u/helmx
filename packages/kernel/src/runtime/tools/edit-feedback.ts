@@ -1,6 +1,6 @@
 import type { ToolExecutionResult } from '@earendil-works/pi-durable'
 import { pickDefinedFields, EDIT_TOOL_RESULT_SCHEMA, s, SCHEMA_PRIMITIVES } from '@helmx/protocol'
-import { checkEditSnapshot, formatRevisionLine, type NormalizedTextEditOperation, type TextEditError } from '@helmx/env-io'
+import { checkEditSnapshot, formatRevisionLine, type EditableProjection, type NormalizedTextEditOperation, type TextEditError } from '@helmx/env-io'
 
 const position = s.optional(SCHEMA_PRIMITIVES.safePositiveInt)
 const index = s.optional(SCHEMA_PRIMITIVES.safeNonNegativeInt)
@@ -38,9 +38,9 @@ export function editFailure(detail: Failure, redact: (text: string) => string, r
 
 export function checkEditRevision(
   raw: string, nodeId: string, path: string, expected: string | undefined,
-  ops: readonly NormalizedTextEditOperation[], redact: (text: string) => string,
+  ops: readonly NormalizedTextEditOperation[], redact: (text: string) => string, projection?: EditableProjection,
 ): ToolExecutionResult | undefined {
-  const failure = checkEditSnapshot(raw, nodeId, path, expected, ops, redact)
+  const failure = checkEditSnapshot(raw, nodeId, path, expected, ops, redact, projection)
   if (!failure) return undefined
   if (failure.code === 'unsafe_snapshot') return editFailure(failure, redact)
   const message = `${failure.message} Recheck line numbers with read(editable:true) before retrying.\n${formatRevisionLine(failure.revision)}\n${failure.numberedContent}`

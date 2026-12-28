@@ -3,7 +3,6 @@ import { isRecord, type ToolEditDiff, type ToolResultTruncation } from '@helmx/p
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
-import { REDACTED, redactDisplayText, redactInputField } from './credential-patterns.js'
 import { toolRowView } from './tool-placement.js'
 import type { ToolTrace } from './timeline-model.js'
 
@@ -66,14 +65,13 @@ export function formatToolJson(text: string): string | undefined {
 
 export function prettyToolInput(value: unknown): string {
   try {
-    return JSON.stringify(value, redactInputField, 2) ?? String(value)
-  } catch { return REDACTED }
+    return JSON.stringify(value, null, 2) ?? String(value)
+  } catch { return '[Unserializable input]' }
 }
 
 export interface KvEntry { key: string; value: string; format: 'text' | 'json' }
 export function inputKvEntries(input: Record<string, unknown>): KvEntry[] {
-  return Object.entries(input).map(([key, raw]) => {
-    const value = redactInputField(key, raw)
+  return Object.entries(input).map(([key, value]) => {
     if (value !== null && typeof value === 'object') return { key, value: prettyToolInput(value), format: 'json' }
     const formatted = typeof value === 'string' ? formatToolJson(value) : undefined
     return { key, value: formatted ?? String(value), format: formatted === undefined ? 'text' : 'json' }
@@ -144,7 +142,7 @@ export function bashBodyData(tool: ToolTrace): BashBodyData {
   const exit = meta?.exitCode
   const exitCode = typeof exit === 'number' && Number.isSafeInteger(exit) ? exit : exit === null ? null : undefined
   return {
-    command: command === undefined ? undefined : redactDisplayText(command).text,
+    command,
     output: isSyntheticBashEmptyExitText(tool.resultText, exitCode) ? undefined : tool.resultText,
     exitCode,
     timedOut: meta?.timedOut === true,
@@ -192,12 +190,12 @@ export function parseAskUserToolMeta(meta: unknown): AskUserToolMeta | undefined
         const r = asRecord(raw)
         const id = strField(r, 'id'), question = strField(r, 'question'), answer = strField(r, 'answer')
         if (id !== undefined && question !== undefined && answer !== undefined) acc.push({
-          id, question: redactDisplayText(question).text, answer: redactDisplayText(answer).text,
+          id, question, answer,
         })
         return acc
       }, [])
     : []
-  return { title: redactDisplayText(title).text, questionCount, outcome: outcome as AskUserToolOutcome, ...(items.length > 0 ? { items } : {}) }
+  return { title, questionCount, outcome: outcome as AskUserToolOutcome, ...(items.length > 0 ? { items } : {}) }
 }
 
 export function formatAskUserInlineSummary(meta: AskUserToolMeta | undefined, fallback: string): string {

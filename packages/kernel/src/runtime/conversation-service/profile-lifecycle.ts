@@ -232,7 +232,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   )
   const id = Number(conv.id)
   const convMeta = buildFreshConvMeta({
-    id, title: init.title ?? '', profileId, tags: init.tags ?? [], parentConversationId,
+    id, title: ctx.capture(id, init.title ?? ''), profileId, tags: init.tags ?? [], parentConversationId,
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
@@ -300,7 +300,8 @@ export function updateConversationConfiguration(
     const latest = requireConv(ctx.store, id)
     ctx.store.upsertConv({
       ...latest,
-      ...pickDefinedFields(patch, 'title', 'profileId', 'tags', 'nodeId'),
+      ...pickDefinedFields(patch, 'profileId', 'tags', 'nodeId'),
+      ...(patch.title !== undefined ? { title: ctx.capture(id, patch.title) } : {}),
       ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}),
       model: effectiveModel ?? '', thinkingLevel: nextThinking ?? '', thinkingLevelOverride: clampedOverride, modelOverride: nextOverride,
       ...flags,
@@ -601,7 +602,9 @@ export async function resetConversation(
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
   ctx.checkGuards(id, guard, assertBeforeCommit)
-  await conversation.reset(safeText, BACKGROUND_CONTEXT)
+  const reset = ctx.contentProtection?.()?.prepareReset?.(id, safeText)
+  await conversation.reset(reset ? reset.handoff : safeText && ctx.capture(id, safeText), BACKGROUND_CONTEXT)
+  reset?.commit()
   ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
     ctx.runtimeModelOverrides.delete(id)
@@ -614,7 +617,8 @@ export async function compactConversation(
   ctx: ConversationCtx, id: number, opts?: { instructions?: string },
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-  const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'instructions')
+  const { conversation, safeText: instructions } = await prepareContextOp(ctx, id, opts, 'instructions')
+  const safeText = instructions && ctx.capture(id, instructions)
   ctx.checkGuards(id, guard, assertBeforeCommit)
   // A manual summary is an SDK write and drains the inbox when idle, bypassing retry.
   await conversation.commit(async tx => {
@@ -681,7 +685,7 @@ export async function forkConversation(
   await ctx.commitChildRegistration(explicitParentId, newId, () => {
     ctx.recordForkSource(newId, id, entryId)
     ctx.store.upsertConv(buildFreshConvMeta({
-      id: newId, title, profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
+      id: newId, title: ctx.capture(newId, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
     }))

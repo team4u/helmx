@@ -13,15 +13,20 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   assertSchemaCompilable,
+  CONTENT_PROTECTION_CAPABILITY_ID,
   CORE_CLI_COMMAND_PATHS,
   HelmxError,
   validateOrThrow,
   type ActionManifest,
+  type AskResult,
+  type ContentProtection,
   type ConversationSummary,
+  type HelmxHostApi,
+  type HumanChannelHandle,
   type JsonSchema,
 } from '@helmx/protocol'
 import { createPluginManagement } from '@helmx/plugin-build'
-import { handleApi } from '@helmx/hub-http'
+import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-config-helpers.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
@@ -73,6 +78,110 @@ async function assertSearchResolvesEntry(
 }
 
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('requires verified user commands for content protection activation and human decisions for its approvals', async (t) => {
+    const k = await useCoreRuntime(t)
+    const protector = 'ext:content-protection-fixture'
+    const ordinary = 'ext:ordinary-fixture'
+    let protectionHost!: HelmxHostApi
+    let ordinaryHost!: HelmxHostApi
+    let channel!: HumanChannelHandle
+    await k.plugins.register(makeTestPlugin(protector, (ctx) => {
+      protectionHost = ctx.host
+      ctx.provide<ContentProtection>(CONTENT_PROTECTION_CAPABILITY_ID, {
+        capture: (_id, text) => text,
+        request: () => { throw new Error('Unexpected model request') },
+        authorize: async () => { throw new Error('Unexpected content authorization') },
+      })
+    }, { protectsContent: true, enabledByDefault: false }), { enabled: false })
+    await k.plugins.register(makeTestPlugin(ordinary, (ctx) => {
+      ordinaryHost = ctx.host
+      channel = ctx.humanChannel({ label: 'Human decisions' })
+    }))
+    const { id: callerId } = await k.conversations.createConversation()
+    const { token: userToken } = await k.auth.setup('content-protection-user')
+    const processHandle = k.processTokens.createProcessToken()
+    t.onTestFinished(() => processHandle.dispose())
+    const handler = createHubHandler(k)
+    const processToken = processHandle.tokenForScope({ nodeId: 'local', conversationId: callerId })
+    const request = (path: string, token?: string, body?: unknown) => new Request(`http://hub${path}`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    })
+    async function expectPost(path: string, token: string, body: unknown, status: number, code?: string) {
+      const response = await handler(request(path, token, body))
+      assert.equal(response.status, status, path)
+      if (code !== undefined) assert.equal((await response.json() as { error: { code: string } }).error.code, code, path)
+    }
+    const pluginDenied = 'content_protection_user_required'
+    for (const op of ['enable', 'disable'] as const) {
+      const input = { id: protector, ...(op === 'disable' ? { force: true } : {}) }
+      const path = `/api/plugins/${encodeURIComponent(protector)}/${op}${op === 'disable' ? '?force=1' : ''}`
+      const action = actionPath('plugins', op)
+      const direct = op === 'disable' ? { force: true } : undefined
+      const tool = await runActionTool(k, { actionId: `core:plugins.${op}`, input }, callerId)
+      assert.equal(tool.isError, true)
+      assert.match(tool.text, /requires user authentication/i)
+      await assert.rejects(ordinaryHost.invokeAction('core:plugins', op, input, { authKind: 'user' }), isHelmxError(pluginDenied, 403))
+      await assert.rejects(handleApi(request(path, undefined, direct), k), isHelmxError(pluginDenied, 403))
+      await expectPost(path, processHandle.token, direct, 403, pluginDenied)
+      await expectPost(action, processToken, { input }, 403, pluginDenied)
+      assert.equal(k.plugins.get(protector)?.enabled, op === 'disable')
+      // Use both authenticated HTTP entry points.
+      const userPath = op === 'enable' ? path : action
+      await expectPost(userPath, userToken, op === 'enable' ? direct : { input }, 200)
+      assert.equal(k.plugins.get(protector)?.enabled, op === 'enable')
+    }
+    await expectPost(actionPath('plugins', 'enable'), userToken, { input: { id: protector } }, 200)
+
+    async function createApproval(host: HelmxHostApi, ownerPluginId: string, id: string) {
+      const result = host.createAsk({
+        id, ownerPluginId, conversationId: 1, kind: 'approval', title: 'Authorize operation?',
+        inputSchema: { type: 'object', additionalProperties: false },
+        decisions: [{ value: 'allow', label: 'Allow', validateAnswers: true }],
+      })
+      void result.catch(() => {})
+      await waitFor(() => k.asks.getAsk(id)?.status === 'pending')
+      return { result }
+    }
+    const reply = { decision: 'allow', answers: {} }
+    const answered = (id: string): AskResult => ({ id, status: 'answered', ...reply })
+    const answerPath = actionPath('asks', 'answer')
+    const askDenied = 'ask_human_decision_required'
+    const id = 'protected-approval'
+    const { result } = await createApproval(protectionHost, protector, id)
+    assert.equal(k.asks.getAsk(id)?.humanDecisionRequired, true)
+    const answer = await runActionTool(k, { actionId: 'core:asks.answer', input: { id, ...reply } }, callerId)
+    assert.equal(answer.isError, true)
+    assert.match(answer.text, /signed-in user or through a human channel/i)
+    await assert.rejects(ordinaryHost.invokeAction('core:asks', 'answer', { id, ...reply }, { authKind: 'user' }), isHelmxError(askDenied, 403))
+    const protectedPath = `/api/asks/${id}/answer`
+    await assert.rejects(handleApi(request(protectedPath, undefined, reply), k), isHelmxError(askDenied, 403))
+    await expectPost(protectedPath, processHandle.token, reply, 403, askDenied)
+    await expectPost(answerPath, processToken, { input: { id, ...reply } }, 403, askDenied)
+    assert.equal(k.asks.getAsk(id)?.status, 'pending')
+    await expectPost(answerPath, userToken, { input: { id, ...reply }, conversationId: 1 }, 200)
+    assert.deepEqual(await result, answered(id))
+
+    for (const [askId, decide] of [
+      ['protected-http', (askId: string) => expectPost(`/api/asks/${askId}/answer`, userToken, reply, 200)],
+      ['protected-channel', (askId: string) => channel.answerAsk(1, askId, reply)],
+    ] as const) {
+      const { result } = await createApproval(protectionHost, protector, askId)
+      await decide(askId)
+      assert.deepEqual(await result, answered(askId))
+    }
+    const byTool = await createApproval(ordinaryHost, ordinary, 'ordinary-tool')
+    assert.equal((await runActionTool(k, { actionId: 'core:asks.answer', input: { id: 'ordinary-tool', ...reply } }, callerId)).isError, undefined)
+    assert.deepEqual(await byTool.result, answered('ordinary-tool'))
+    const byProcess = await createApproval(ordinaryHost, ordinary, 'ordinary-process')
+    await expectPost(`/api/asks/ordinary-process/answer`, processToken, reply, 200)
+    assert.deepEqual(await byProcess.result, answered('ordinary-process'))
+  })
+
   it('registers all 9 core domains, excludes core:* from /api/plugins, enforces discovery/CLI/prompt hiding', async (t) => {
     const k = await useCoreRuntime(t)
     const pluginsBody = (await expectApi(k, 'GET', '/api/plugins')) as Array<{ id: string }>

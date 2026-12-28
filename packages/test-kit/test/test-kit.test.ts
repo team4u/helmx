@@ -697,6 +697,7 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
 
   const baselineFetch = getBaselineFetch()
   const baselineMatchMedia = window.matchMedia
+  const viewport = [window.innerWidth, window.innerHeight]
   const baselineBlob = globalThis.Blob
   const baselineCreateObjectURL = URL.createObjectURL
   const baselineRevokeObjectURL = URL.revokeObjectURL
@@ -724,6 +725,8 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   URL.createObjectURL = () => 'blob:mock'
   URL.revokeObjectURL = () => {}
   globalThis.Blob = class MockBlob {} as unknown as typeof globalThis.Blob
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
   window.matchMedia = (() => ({ matches: true })) as unknown as typeof window.matchMedia
   g.IntersectionObserver = class FakeIO {}
   g.Notification = class FakeNotification {}
@@ -752,6 +755,7 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   assert.ok(URL.revokeObjectURL === baselineRevokeObjectURL)
   assert.ok(globalThis.Blob === baselineBlob)
   assert.ok(window.matchMedia === baselineMatchMedia)
+  assert.deepEqual([window.innerWidth, window.innerHeight], viewport)
   assert.equal(g.IntersectionObserver, undefined)
   assert.equal(g.Notification, undefined)
   assert.ok(g.ResizeObserver === NoopResizeObserver)

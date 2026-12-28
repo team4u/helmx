@@ -87,3 +87,67 @@ export function redactJsonValue(
   }
   return visit(value)
 }
+
+/** Match literal values left to right, longest first. Never compile secrets into a RegExp:
+ * an engine size error can include the entire expression in a diagnostic. */
+export function compileLiteralRedactor(values: Iterable<string>, marker: RegExp) {
+  interface Branch { edge: string; value?: string; children?: Map<number, Branch> }
+  // Keep each shared prefix as one edge. A large key with no siblings costs one node.
+  function indexValues(fromIndex: number, limit: number, start: number): Map<number, Branch> {
+    const index = new Map<number, Branch>()
+    for (let i = fromIndex; i < limit;) {
+      const first = sorted[i]!
+      const code = first.charCodeAt(start)
+      let end = i + 1
+      while (end < limit && sorted[end]!.charCodeAt(start) === code) end++
+      const last = sorted[end - 1]!
+      let split = start + 1
+      while (split < first.length && first[split] === last[split]) split++
+      const branch: Branch = { edge: first.slice(start, split) }
+      if (first.length === split) branch.value = first
+      const from = branch.value ? i + 1 : i
+      if (from < end) branch.children = indexValues(from, end, split)
+      index.set(code, branch)
+      i = end
+    }
+    return index
+  }
+  const sorted = Array.from(new Set(values)).sort()
+  if (sorted[0] === '') throw new Error('A redaction value must be non-empty')
+  const root = indexValues(0, sorted.length, 0)
+  // Only the initial code units are used to skip irrelevant text. The expression is bounded by the alphabet.
+  const starts = [...root.keys()].map(code => `\\u${code.toString(16).padStart(4, '0')}`).join('')
+  const pattern = `(${marker.source})|[${starts}]`
+  function* matches(text: string) {
+    const candidates = new RegExp(pattern, 'g')
+    for (let match = candidates.exec(text); match; match = candidates.exec(text)) {
+      const index = match.index
+      if (!match[0]) throw new Error('Redaction markers must not match empty text')
+      if (match[1]) {
+        yield { index, value: match[1], reserved: true }
+        continue
+      }
+      let pos = index
+      let value: string | undefined
+      let node = root.get(text.charCodeAt(pos))
+      while (node && text.startsWith(node.edge, pos)) {
+        pos += node.edge.length
+        if (node.value) value = node.value
+        node = node.children?.get(text.charCodeAt(pos))
+      }
+      if (!value) continue
+      candidates.lastIndex = index + value.length
+      yield { index, value, reserved: false }
+    }
+  }
+  function replace(text: string, substitute: (value: string) => string): string {
+    let result = '', offset = 0
+    for (const match of matches(text)) {
+      if (match.reserved) continue
+      result += text.slice(offset, match.index) + substitute(match.value)
+      offset = match.index + match.value.length
+    }
+    return offset ? result + text.slice(offset) : text
+  }
+  return { matches, replace }
+}

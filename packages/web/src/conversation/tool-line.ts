@@ -1,7 +1,6 @@
 import { isJsonObject, resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { isActionTool } from './timeline-plugins.js'
 import type { ToolTrace } from './timeline-model.js'
-import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 import { isToolFailed, toolLineFields } from './tool-placement.js'
 
@@ -18,7 +17,7 @@ export function clipLine(line: string) {
 
 export function publicLine(value: unknown): string {
   if (typeof value !== 'string') return ''
-  return clipLine(redactDisplayText(value.trimStart().split(/[\r\n]/, 1)[0]!.trimEnd()).text)
+  return clipLine(value.trimStart().split(/[\r\n]/, 1)[0]!.trimEnd())
 }
 
 export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { command: string } } {

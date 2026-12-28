@@ -26,6 +26,7 @@ async function openService(
     validateConversation?: (id: number) => boolean
     onEvent?: (type: string, payload: unknown) => void
     redact?: (text: string) => string
+    contentProtection?: ConstructorParameters<typeof AskService>[0]['contentProtection']
     onError?: (error: unknown) => void
   } = {},
 ) {
@@ -41,6 +42,7 @@ async function openService(
     onConvPendingChanged: (id) => pendingChanged.push(id),
     validateConversation: options.validateConversation,
     redact: options.redact,
+    contentProtection: options.contentProtection,
   })
   // Wait for the post-flush event before injecting a settlement failure or changing the watermark.
   async function pending(spec: Parameters<AskService['createAsk']>[0] = BASE_SPEC) {
@@ -317,6 +319,52 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
 })
 
 describe('AskDoc schema and decision boundaries', () => {
+  it('keeps incompatible protected answers pending and persists only schema-valid masks', async (t) => {
+    const sensitive = 'private-answer'
+    const reference = '{{HX_TOKEN_test-reference}}'
+    const lateMatch = 'classified-by-field'
+    const lateRef = '{{HX_TOKEN_late-reference}}'
+    let matched = false
+    const protection = {
+      capture(_id: number | undefined, text: string, field?: string) {
+        if (field === 'token' && text === lateMatch) matched = true
+        const masked = text.replaceAll(sensitive, reference)
+        return matched ? masked.replaceAll(lateMatch, lateRef) : masked
+      },
+      request: () => { throw new Error('Unexpected model request') },
+      authorize: async () => { throw new Error('Unexpected content authorization') },
+    }
+    const { service, store, database, events, pending } = await openService(t, { contentProtection: () => protection })
+    const form = await pending({
+      ...BASE_SPEC,
+      inputSchema: { ...BASE_SPEC.inputSchema, properties: { x: { type: 'string', maxLength: sensitive.length } } },
+    })
+    await assert.rejects(service.answerAsk(form.id, { answers: { x: sensitive } }),
+      isHelmxError('ask_answer_protected', 400, /replace sensitive content/i))
+    assert.equal(service.getAsk(form.id)?.status, 'pending')
+    assert.equal(store.getAsk(form.id)?.resultJson, undefined)
+    assert.ok(!events.some(event => event.type === 'ask.resolved'))
+    await service.answerAsk(form.id, { answers: { x: 'safe retry' } })
+    assert.deepEqual((await form.result).answers, { x: 'safe retry' })
+
+    const freeform = await pending({ ...BASE_SPEC, inputSchema: { type: 'object' } })
+    await assert.rejects(service.answerAsk(freeform.id, { answers: { [sensitive]: undefined } } as never),
+      isHelmxError('validation_error', 400, /^AskDoc answer is invalid\./))
+    await assert.rejects(service.answerAsk(freeform.id, { answers: { [sensitive]: 'value' } }),
+      isHelmxError('ask_answer_protected', 400))
+    assert.equal(service.getAsk(freeform.id)?.status, 'pending')
+    await service.answerAsk(freeform.id, { answers: { x: [sensitive, lateMatch], token: lateMatch } })
+    const answers = { x: [reference, lateRef], token: lateRef }
+    assert.deepEqual((await freeform.result).answers, answers)
+    const saved = await database.db.get<{ result: string }>('SELECT result FROM helmx_asks WHERE id = ?', freeform.id)
+    assert.deepEqual(JSON.parse(saved!.result), { answers })
+    assert.deepEqual(events.filter(event => event.type === 'ask.resolved').at(-1)?.payload, { askId: freeform.id, status: 'answered', answers })
+    assert.ok(!JSON.stringify(events).includes(sensitive))
+    assert.ok(!JSON.stringify(events).includes(lateMatch))
+    assert.throws(() => store.putAsk({ ...store.getAsk(form.id)!, resultJson: JSON.stringify({ answers: { x: reference } }) }),
+      isHelmxError('store_data_corrupted', 500))
+  })
+
   it('completes nested defaults for a partial seed and returns the same typed answers to storage, SSE and the waiter', async (t) => {
     const { service, store, events } = await openService(t)
     const done = service.createAsk({

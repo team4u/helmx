@@ -1,4 +1,6 @@
 /** Unit tests for PluginHostGate read/write barrier and plugin-host-deps dependency topology. */
+import { CONTENT_PROTECTION_CAPABILITY_ID, type ContentProtection } from '@helmx/protocol'
+import { openTestPluginHost } from './helpers/plugin-fixture.js'
 import { throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
@@ -185,4 +187,26 @@ test('plugin-host-deps: cycle detection, satisfaction checks, transitive depende
   assert.ok(ordered.indexOf('base') < ordered.indexOf('mid'))
   assert.ok(ordered.indexOf('mid') < ordered.indexOf('top'))
   assert.ok(ordered.indexOf('peer-1') < ordered.indexOf('peer-2'))
+})
+
+test('内容保护开启后提供方缺失或冲突即拒绝操作，关闭时清除能力', async t => {
+  const { host } = await openTestPluginHost(t)
+  const guard: ContentProtection = {
+    capture: (_, text) => text,
+    request: () => ({ project: text => text, finish() {} }),
+    authorize: async () => new Map(),
+  }
+  await host.register({ id: 'test:missing', protectsContent: true, enabledByDefault: false, definePlugin() {} })
+  assert.equal(host.contentProtection(), undefined)
+  await host.enable('test:missing')
+  throwsCode(() => host.contentProtection(), 'content_protection_unavailable')
+  await host.disable('test:missing')
+  for (const id of ['test:first', 'test:second']) {
+    await host.register({ id, protectsContent: true, definePlugin: ctx => { ctx.provide(CONTENT_PROTECTION_CAPABILITY_ID, guard) } })
+  }
+  throwsCode(() => host.contentProtection(), 'content_protection_unavailable')
+  await host.disable('test:second')
+  assert.ok(host.contentProtection() === guard)
+  await host.disable('test:first')
+  assert.equal(host.contentProtection(), undefined)
 })

@@ -116,6 +116,8 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## CLI / API / Web parity and trust boundaries
 
+Enable [Privacy masking](docs/plugins/privacy.md) in Plugin Center to protect sensitive text, preview rules, and authorize specific file writes and commands. The plugin is off by default.
+
 Every domain action defined via `ctx.action` exposes unified HTTP endpoints, `helmx` CLI subcommands (`--json`, `--current`, `helmx conversations get --view compact`), agent `run_action` calls (`discover: true` / `describe: true`), and Web UI controls (inspectable in **Plugin Center** under Core Capabilities).
 
 Helmx uses a single administrator account. Installed plugins and shell tools run with the privileges of the executing process. `SecretStash` keeps registered credentials and managed tokens out of SQLite, model context, and SSE streams, while kernel ownership guards block automation from modifying human-owned sessions. Interfaces and storage formats may change between pre-1.0 releases.

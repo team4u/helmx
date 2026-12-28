@@ -9,14 +9,16 @@
  * code, and this module does not promise zero leakage.
  */
 
+import { compileLiteralRedactor } from '@helmx/protocol'
+
 export const REDACTED_MARKER = '[REDACTED]'
 
 export class SecretStash {
   /** Global value-based redactions: value -> reference count (multiple registrations stack until all are disposed). */
   private readonly globalRedactions = new Map<string, number>()
   private redactionEpoch = 0
-  /** Lazily compiled global redaction regex; invalidated whenever the distinct key set changes. */
-  private compiledPattern: RegExp | undefined
+  /** Lazily built literal matcher; invalidated whenever the distinct key set changes. */
+  private matcher?: ReturnType<typeof compileLiteralRedactor>
 
   /**
    * Register a global value-based redaction: `redact()` replaces this value with `[REDACTED]`.
@@ -27,7 +29,7 @@ export class SecretStash {
     if (typeof value !== 'string' || value === '') throw new Error('addRedaction requires a non-empty string')
     const prev = this.globalRedactions.get(value) ?? 0
     this.globalRedactions.set(value, prev + 1)
-    if (prev === 0) this.compiledPattern = undefined
+    if (prev === 0) this.matcher = undefined
     const epoch = this.redactionEpoch
     let removed = false
     return () => {
@@ -36,31 +38,21 @@ export class SecretStash {
       const count = this.globalRedactions.get(value) ?? 0
       if (count <= 1) {
         this.globalRedactions.delete(value)
-        this.compiledPattern = undefined
+        this.matcher = undefined
       } else {
         this.globalRedactions.set(value, count - 1)
       }
     }
   }
 
-  private getCompiledPattern(): RegExp | undefined {
-    if (this.globalRedactions.size === 0) return undefined
-    if (this.compiledPattern === undefined) {
-      const escaped = [...this.globalRedactions.keys()]
-        .sort((a, b) => b.length - a.length)
-        .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      this.compiledPattern = new RegExp(`\\[REDACTED\\]|${escaped.join('|')}`, 'g')
-    }
-    this.compiledPattern.lastIndex = 0
-    return this.compiledPattern
+  private getMatcher() {
+    return this.matcher ??= compileLiteralRedactor(this.globalRedactions.keys(), /\[REDACTED\]/)
   }
 
   /** Replace all registered secret values with `[REDACTED]`; existing `[REDACTED]` markers stay intact. */
   redact(text: string): string {
     if (text === '' || this.globalRedactions.size === 0) return text
-    const pattern = this.getCompiledPattern()
-    if (pattern === undefined) return text
-    return text.replace(pattern, (match) => (match === REDACTED_MARKER ? match : REDACTED_MARKER))
+    return this.getMatcher().replace(text, () => REDACTED_MARKER)
   }
 
   /**
@@ -107,11 +99,10 @@ export class SecretStash {
         const last = pending.charCodeAt(pending.length - 1)
         if (last >= 0xd800 && last <= 0xdbff) keep = Math.max(keep, 1)
         let cut = pending.length - keep
-        const pattern = this.getCompiledPattern()
-        if (pattern !== undefined) {
-          for (const match of pending.matchAll(pattern)) {
-            if (match.index < cut && match.index + match[0].length > cut) { cut = match.index; break }
+        if (keep > 0 && cut > 0) {
+          for (const match of this.getMatcher().matches(pending)) {
             if (match.index >= cut) break
+            if (match.index + match.value.length > cut) { cut = match.index; break }
           }
         }
         const safe = this.redact(pending.slice(0, cut))
@@ -129,7 +120,7 @@ export class SecretStash {
   /** Clear all global redaction registrations and invalidate existing disposers. */
   clear(): void {
     this.globalRedactions.clear()
-    this.compiledPattern = undefined
+    this.matcher = undefined
     this.redactionEpoch += 1
   }
 }

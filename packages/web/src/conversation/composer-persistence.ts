@@ -4,6 +4,8 @@ import {
   type DraftScope,
 } from '@helmx/protocol/browser'
 import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
+import { allowsLocalComposerInput } from '../lib/content-protection.js'
+import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { isDraftScope } from '../lib/target-path-model.js'
 import { normalizeDroppedArtifact } from './composer-drag-drop.js'
 import { normalizeNextTurnOverride, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
@@ -48,7 +50,7 @@ function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null 
   if (containsSensitiveCredentialPattern(rawText)) return null
   const text = rawText.slice(0, MAX_PERSISTED_DRAFT_CHARS)
   const references = mergeContextReferences([], Array.isArray(raw.references) ? raw.references : []).references
-  if (references.some(ref => ref.quote && containsSensitiveCredentialPattern(ref.quote.text))) return null
+  if (hasSensitiveQuote(references)) return null
   const fields = raw.modelOverride
   let modelOverride: NextTurnModelOverride | undefined
   if (isRecord(fields)) {
@@ -69,11 +71,15 @@ function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null 
   return { text, references, updatedAt, ...(attachments.length > 0 && { attachments }), ...(modelOverride === undefined ? {} : { modelOverride }) }
 }
 
-// Validate the entire input before truncation. Compare exactly what the user can recall after reload.
+// Compare the same bounded text the user can recall after reload.
 function historyText(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || containsSensitiveCredentialPattern(raw)) return
+  if (typeof raw !== 'string') return
   const text = raw.slice(0, MAX_HISTORY_TEXT_CHARS)
   return text.trim() ? text : undefined
+}
+
+function hasSensitiveQuote(references: ReadonlyArray<ContextReference> | undefined): boolean {
+  return references?.some(ref => ref.quote && containsSensitiveCredentialPattern(ref.quote.text)) ?? false
 }
 
 function historyItem(source: InputHistoryItem['source'], id: string, text: string, rawRefs: unknown, createdAt: unknown): InputHistoryItem {
@@ -96,10 +102,12 @@ export function parsePersistedInputHistory(raw: unknown): InputHistoryItem[] {
   for (const entry of raw) {
     if (out.length >= MAX_INPUT_HISTORY_ITEMS) break
     if (!isRecord(entry)) continue
+    if (typeof entry.text !== 'string' || containsSensitiveCredentialPattern(entry.text)) continue
     const text = historyText(entry.text)
     if (!text) continue
     const id = typeof entry.id === 'string' && entry.id ? entry.id : `s:${out.length}`
     const item = historyItem('session', id, text, entry.references, entry.createdAt)
+    if (hasSensitiveQuote(item.references)) continue
     const key = historyKey(item)
     if (seen.has(key)) continue
     seen.add(key)
@@ -114,9 +122,11 @@ export function pushSessionInputHistory(
   references?: ReadonlyArray<ContextReference>,
   now: number = Date.now(),
 ): InputHistoryItem[] {
+  if (containsSensitiveCredentialPattern(rawText)) return existing
   const text = historyText(rawText)
-  if (!text || references?.some(ref => ref.quote && containsSensitiveCredentialPattern(ref.quote.text))) return existing
+  if (!text) return existing
   const next = historyItem('session', `s:${now}`, text, references, now)
+  if (hasSensitiveQuote(next.references)) return existing
   const key = historyKey(next)
   return [next, ...existing.filter(item => historyKey(item) !== key)].slice(0, MAX_INPUT_HISTORY_ITEMS)
 }
@@ -185,20 +195,21 @@ const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT
 export const readSavedComposerDraft = (store: UiStateStore | null, scopeKey: string): PersistedSessionDraft | null =>
   scopeKey ? store?.get(draftAddress(scopeKey), null, draftOptions(scopeKey)) ?? null : null
 
-export function moveSavedStandbyDraft(store: UiStateStore, from: string, to: string): boolean {
+// A storage-blocked move hands the saved content back to the in-memory editor.
+export function moveSavedStandbyDraft(store: UiStateStore, from: string, to: string, canPersist: boolean): PersistedSessionDraft | null | false {
   const source = standbyDraftScopeKey(from)
   const destination = standbyDraftScopeKey(to)
   if (readSavedComposerDraft(store, destination)) return false
   const saved = readSavedComposerDraft(store, source)
-  if (saved) {
-    store.set(draftAddress(destination), saved, SESSION_DRAFT_OPTIONS)
-    store.clear(draftAddress(source), SESSION_DRAFT_OPTIONS)
-  }
-  return true
+  if (!saved) return null
+  if (canPersist) store.set(draftAddress(destination), saved, SESSION_DRAFT_OPTIONS)
+  store.clear(draftAddress(source), SESSION_DRAFT_OPTIONS)
+  return canPersist ? null : saved
 }
 
 export function useComposerDraftPersistence() {
   const store = useUiStateStore()
+  const host = useHelmxExternalStore()
   return useMemo(() => {
     const clearSavedDraft = (scopeKey: string): void => {
       if (scopeKey) store?.clear(draftAddress(scopeKey), draftOptions(scopeKey))
@@ -207,24 +218,30 @@ export function useComposerDraftPersistence() {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
       writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; attachments?: ReadonlyArray<PendingAttachment>; modelOverride?: NextTurnModelOverride }): PersistedSessionDraft | undefined {
-        if (!store || !scopeKey) return
+        if (!store || !scopeKey || host?.getComposerPersistenceEpoch() === undefined) return
         const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
         if (saved === undefined) clearSavedDraft(scopeKey)
-        else store.set(draftAddress(scopeKey), saved, { tier: 'session', debounceMs: 250 })
+        // A delayed browser write could run after content protection has been enabled.
+        else store.set(draftAddress(scopeKey), saved, { tier: 'session' })
         return saved
       },
-      recordInputHistory(scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void {
-        if (!store || !scopeKey) return
-        const address = { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }
-        const existing = store.get(address, EMPTY_HISTORY, SESSION_HISTORY_OPTIONS)
-        const next = pushSessionInputHistory(existing, text, references)
-        if (next !== existing) store.set(address, next, SESSION_HISTORY_OPTIONS)
+      captureInputHistory() {
+        // Acknowledgement can arrive after protection was enabled and then disabled again.
+        const epoch = host?.getComposerPersistenceEpoch()
+        return (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void => {
+          if (!store || !scopeKey || epoch === undefined || host?.getComposerPersistenceEpoch() !== epoch) return
+          const address = { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }
+          const existing = store.get(address, EMPTY_HISTORY, SESSION_HISTORY_OPTIONS)
+          const next = pushSessionInputHistory(existing, text, references)
+          if (next !== existing) store.set(address, next, SESSION_HISTORY_OPTIONS)
+        }
       },
     }
-  }, [store])
+  }, [host, store])
 }
 
 export function useComposerInputHistory(scopeKey: string): InputHistoryItem[] {
   const [history] = usePersistedState(COMPOSER_INPUT_HISTORY_KEY, EMPTY_HISTORY, { ...SESSION_HISTORY_OPTIONS, scopeKey, owner: 'host' })
-  return history
+  const allowed = useHelmxSelector(allowsLocalComposerInput, () => false)
+  return allowed ? history : EMPTY_HISTORY
 }

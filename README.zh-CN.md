@@ -116,6 +116,8 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 
 ## 五端契约一致与安全边界
 
+在扩展插件中心启用[隐私掩码](docs/plugins/privacy.md)，可预览脱敏规则、按供应商控制发送内容，并授权指定的文件写入和命令使用原值。插件默认关闭。
+
 通过 `ctx.action` 声明的能力会自动映射到 HTTP 接口、`helmx` CLI 子命令（`--json`、`--current`、`helmx conversations get --view compact`）、智能体 `run_action`（支持 `discover: true` 与 `describe: true`）、工作流与 Web 界面（可在「扩展插件中心」查看内核能力目录）。
 
 Helmx 采用单管理员账户。插件与 shell 命令均以执行进程的系统权限运行；`SecretStash` 确保已登记凭据与受管令牌不落库、不进模型上下文与 SSE 流，内核归属权守卫禁止自动化与未授权插件篡改人类会话。项目处于快速演进期，接口与数据格式可能随版本调整。

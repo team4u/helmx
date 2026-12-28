@@ -34,6 +34,7 @@ import { resolveAuthorizedAttachments, type ResolvedAttachment } from './attachm
 import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
 export interface ConversationServiceOptions {
+  readonly contentProtection?: () => import('@helmx/protocol').ContentProtection | undefined
   readonly harness: Harness
   readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks' | 'submissionByRequest' | 'submission'>
   readonly replySource: (inputs: QuietReplyInputs) => string
@@ -97,6 +98,10 @@ export function createConversationCtx(o: ConversationServiceOptions) {
 
   const ctx = {
     ...o,
+    capture(id: number, text: string) {
+      const safe = o.stash.redact(text)
+      return o.contentProtection?.()?.capture(id, safe) ?? safe
+    },
     deletingConversations,
     quietPending: new Set<number>(),
     runtimeModelOverrides,

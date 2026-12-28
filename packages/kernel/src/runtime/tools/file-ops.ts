@@ -3,18 +3,21 @@
  * mutation locking, `Profile.restrictToCwd`, multi-hunk diffing, and optional artifact registration.
  */
 import type { Context } from '@earendil-works/chord/context'
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
+import type { ExecutionEnv, FileError, Result } from '@earendil-works/pi-durable/env'
 import { envWithFileMutationQueue } from '@helmx/envfabric'
+import { createHash } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, int, obj, opt, str, type Static } from '@earendil-works/pi-schema'
-import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, TOOL_PRESENTATION_META_MAX_BYTES, type EditToolResult } from '@helmx/protocol'
-import type { HelmxToolDeps } from '../tool-deps.js'
-import { applyTextEdits, editableRevision, extractEditOperations, formatRevisionLine, prepareEditArguments } from '@helmx/env-io'
+import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, contentReferences, s, targetPathShape, TOOL_PRESENTATION_META_MAX_BYTES, type ContentProtection, type EditToolResult, type FileCasResult } from '@helmx/protocol'
+import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
+import { applyTextEdits, editableRevision, extractEditOperations, fileRevision, formatRevisionLine, prepareEditArguments, projectEditableText, type TextEditRange } from '@helmx/env-io'
+import { assertCurrentProtection, authorizeReferences, captureFileText, captureToolText, ContentBoundaryError, redactAuthorizedValues, rejectTargetReferences, requireReferenceProtection } from './content-boundary.js'
 import { computeTextEditDiff, editFidelityHints, formatCompactEditDiff } from '@helmx/env-io/text-edit-diff'
 import { checkEditRevision, editFailure, editStructuredOutput } from './edit-feedback.js'
 import { basenameForShape, changedSinceSnapshot, dirnameForShape, fileValue, readStrictFileSnapshot } from './file-env.js'
 import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
+import { nodePathForShape } from './target-path.js'
 
 export const FILE_TOOL_PROMPT_GUIDELINES = [
   {
@@ -42,28 +45,110 @@ const WRITE_STRUCTURED_OUTPUT_SCHEMA = s.object({
   artifactId: s.optional(s.string()),
 })
 
+/** Resolve a new file through its nearest existing directory, without following an ambiguous dangling link. */
+async function referenceFilePath(env: ExecutionEnv, path: string, context: Context): Promise<string> {
+  const initial = path
+  for (;;) {
+    const canonical = await env.canonicalPath(path, context)
+    if (canonical.ok) return path === initial ? canonical.value : nodePathForShape(targetPathShape(initial)).join(canonical.value, initial.slice(path.length))
+    if (canonical.error.code !== 'not_found') break
+    const info = await env.fileInfo(path, context)
+    if (info.ok || info.error.code !== 'not_found') break
+    const parent = dirnameForShape(path)
+    if (parent === path) break
+    path = parent
+  }
+  throwIfToolAborted(context.abortSignal)
+  throw new ContentBoundaryError('content_target_unavailable: cannot resolve the destination of a protected write')
+}
+
+async function authorizeFileReferences(
+  deps: HelmxToolDeps, protection: ContentProtection | undefined, conversationId: number, nodeId: string,
+  path: string, context: Context, references: readonly string[],
+) {
+  return authorizeReferences(deps, requireReferenceProtection(protection), {
+    conversationId, nodeId, signal: context.abortSignal, target: { kind: 'file', path },
+  }, references)
+}
+
+function materializeFileReferences(text: string, values: ReadonlyMap<string, string>, insertions?: readonly TextEditRange[]): string {
+  const pattern = new RegExp([...values.keys()].map((key) => key.replace(/[{}]/g, '\\$&')).join('|'), 'g')
+  const resolve = (inserted: string) => inserted.replace(pattern, (reference) => values.get(reference)!)
+  if (!insertions) return resolve(text)
+  const parts: string[] = []
+  let offset = 0
+  for (const { start, end } of insertions) {
+    parts.push(text.slice(offset, start), resolve(text.slice(start, end)))
+    offset = end
+  }
+  return parts.join('') + text.slice(offset)
+}
+
 async function mutateFile(
   deps: HelmxToolDeps,
   api: ToolExecutionApi,
   context: Context,
   action: 'write' | 'edit',
   path: string,
-  run: (env: ExecutionEnv, path: string, nodeId: string) => Promise<ToolExecutionResult>,
+  protection: ContentProtection | undefined,
+  hasReferences: boolean,
+  run: (env: ExecutionEnv, path: string, nodeId: string, confirmTarget: () => Promise<void>) => Promise<ToolExecutionResult>,
 ): Promise<ToolExecutionResult> {
-  const resolved = await resolveToolTarget(deps, api, context)
-  if (resolved.error !== undefined) return toolTextError(`${action}_failed: ${resolved.error}`)
-  const { nodeId } = resolved
-  const access = await fileAccess(deps, api, resolved, path, action)
-  if (access.error !== undefined) return toolTextError(access.error)
-  const { env, path: initial } = access
+  const redact = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, deps.redact, text) : deps.redact
+  const revision = protection?.revision
   try {
+    rejectTargetReferences(path)
+    if (hasReferences) requireReferenceProtection(protection)
+    const resolved = await resolveToolTarget(deps, api, context)
+    if (resolved.error !== undefined) return toolTextError(`${action}_failed: ${protection ? redact(resolved.error) : resolved.error}`)
+    const { nodeId } = resolved
+    const access = await fileAccess(deps, api, resolved, path, action, context.abortSignal)
+    if (access.error !== undefined) return toolTextError(protection ? redact(access.error) : access.error)
+    const { env, path: initial } = access
     return await envWithFileMutationQueue(env, initial.abs, async () => {
-      // A symlink can be retargeted while queued. Missing and dangling targets retain the lexical path.
-      const canonical = await env.canonicalPath(initial.abs, context)
-      return run(env, canonical.ok ? canonical.value : initial.abs, nodeId)
+      // A symlink can be retargeted while queued or while an approval is pending.
+      const canonical = hasReferences ? undefined : await env.canonicalPath(initial.abs, context)
+      const target = canonical === undefined ? await referenceFilePath(env, initial.abs, context) : canonical.ok ? canonical.value : initial.abs
+      return run(env, target, nodeId, async () => {
+        if (hasReferences && await referenceFilePath(env, initial.abs, context) !== target) {
+          throw new ContentBoundaryError('content_target_changed: the protected write destination changed')
+        }
+        assertCurrentProtection(deps, protection)
+        if (protection?.revision !== revision) throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
+        throwIfToolAborted(context.abortSignal)
+      })
     }, context)
   } catch (error) {
-    return toolTextError(`${action}_failed: ${deps.redact(String(error))}`)
+    throwIfToolAborted(context.abortSignal)
+    if (error instanceof ContentBoundaryError) return toolTextError(`${action}_failed: ${error.message}`)
+    try {
+      return toolTextError(`${action}_failed: ${redact(String(error))}`)
+    } catch (captureError) {
+      if (!(captureError instanceof ContentBoundaryError)) throw captureError
+      return toolTextError(`${action}_failed: ${captureError.message}`)
+    }
+  }
+}
+
+interface ConditionalFileEnv extends ExecutionEnv {
+  writeFileCas?(path: string, content: string, sha256: string, context: Context): Promise<Result<FileCasResult, FileError>>
+}
+
+async function persistFileContent(
+  env: ExecutionEnv, path: string, content: string, context: Context, protectedContent: boolean,
+  expected?: Uint8Array | string,
+): Promise<boolean> {
+  try {
+    const cas = expected === undefined ? undefined : (env as ConditionalFileEnv).writeFileCas
+    if (expected !== undefined && cas) {
+      const sha256 = createHash('sha256').update(expected).digest('hex')
+      return fileValue(await cas.call(env, path, content, sha256, context)).written
+    }
+    fileValue(await env.writeFile(path, content, context))
+    return true
+  } catch (error) {
+    if (protectedContent) throw new ContentBoundaryError('content_write_failed: the environment could not persist the protected file content')
+    throw error
   }
 }
 
@@ -99,16 +184,28 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
     parameters: writeParameters,
     structuredOutputSchema: WRITE_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {
-      return mutateFile(deps, api, context, 'write', args.path, async (env, path, nodeId) => {
-        const result = { path, nodeId, bytesWritten: Buffer.byteLength(args.content, 'utf8') }
+      const protection = deps.contentProtection?.()
+      const references = contentReferences(args.content)
+      return mutateFile(deps, api, context, 'write', args.path, protection, references.length > 0, async (env, path, nodeId, confirmTarget) => {
+        const values = references.length ? await authorizeFileReferences(deps, protection, api.conversationId, nodeId, path, context, references) : undefined
+        const redact = redactAuthorizedValues(values, deps.redact)
+        const capture = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, redact, text) : deps.redact
+        const content = values ? materializeFileReferences(args.content, values) : args.content
+        const result = { path: protection ? capture(path) : path, nodeId, bytesWritten: Buffer.byteLength(content, 'utf8') }
+        const artifact = args.artifact === true ? (protection ? captureFileText(capture, redact, args.content) : args.content) : undefined
         assertBoundedPresentationMeta(
           { ...result, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
-          { label: 'write', redact: deps.redact, schema: WRITE_TOOL_META_SCHEMA },
+          { label: 'write', redact: capture, schema: WRITE_TOOL_META_SCHEMA },
         )
+        await confirmTarget()
         fileValue(await env.createDir(dirnameForShape(path), { recursive: true }, context))
-        fileValue(await env.writeFile(path, args.content, context))
-        const text = `write_ok: ${path} (node ${nodeId}, ${result.bytesWritten} bytes)`
-        return fileResult(deps, api.conversationId, result, text, args.artifact === true ? args.content : undefined)
+        await confirmTarget()
+        await persistFileContent(env, path, content, context, protection !== undefined)
+        if (deps.contentProtection?.() !== protection) {
+          return toolTextError('write_failed: file was written, but content protection changed before the result could be published')
+        }
+        const text = `write_ok: ${result.path} (node ${nodeId}, ${result.bytesWritten} bytes)`
+        return fileResult(deps, api.conversationId, result, text, artifact)
       })
     },
   })
@@ -149,40 +246,72 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
       if (args.artifact === true && !deps.artifacts.writeUploaded) {
         return toolTextError('edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
       }
-      return mutateFile(deps, api, context, 'edit', args.path, async (env, path, nodeId) => {
+      const protection = deps.contentProtection?.()
+      if (opsR.operations.some((op) => 'oldText' in op && contentReferences(op.oldText).length > 0)) {
+        return toolTextError('edit_failed: invalid_content_reference: use a revision and a complete line range to replace projected text')
+      }
+      const references = [...new Set(opsR.operations.flatMap((op) => contentReferences('text' in op ? op.text : op.newText)))]
+      return mutateFile(deps, api, context, 'edit', args.path, protection, references.length > 0, async (env, path, nodeId, confirmTarget) => {
+        const capture = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, deps.redact, text) : deps.redact
+        const project = (raw: string) => protection ? projectEditableText(raw, captureFileText(capture, deps.redact, raw)) : undefined
+        const displayPath = protection ? capture(path) : path
         const snapshot = await readStrictFileSnapshot(env, path, context)
+        assertCurrentProtection(deps, protection)
+        const projection = project(snapshot.text)
+        if (protection && snapshot.text.includes('\0')) {
+          return editFailure({ code: 'unsafe_snapshot', message: 'Protected editing requires UTF-8 text without NUL bytes.' }, capture)
+        }
         if (opsR.revision !== undefined) {
-          const failure = checkEditRevision(snapshot.text, nodeId, path, opsR.revision, opsR.operations, deps.redact)
+          const failure = checkEditRevision(snapshot.text, nodeId, path, opsR.revision, opsR.operations, capture, projection)
           if (failure) return failure
         }
         const applied = applyTextEdits(snapshot.text, opsR.operations, {
-          displayPath: path, redact: deps.redact, allowLineOperations: opsR.revision !== undefined,
+          displayPath, redact: capture, allowLineOperations: opsR.revision !== undefined,
+          protectedRanges: projection?.protectedRanges, diagnosticText: projection?.text.replace(/\r\n?/g, '\n'),
         })
-        if (!applied.ok) return editFailure(applied.error, deps.redact)
-        const revision = editableRevision(nodeId, path, applied.updatedContent, deps.redact)
+        if (!applied.ok) return editFailure(applied.error, capture)
+        const values = references.length ? await authorizeFileReferences(deps, protection, api.conversationId, nodeId, path, context, references) : undefined
+        const content = values ? materializeFileReferences(applied.updatedContent, values, applied.insertedRanges) : applied.updatedContent
+        const redact = redactAuthorizedValues(values, deps.redact)
+        const present = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, redact, text) : deps.redact
+        const safeFile = protection ? (text: string) => captureFileText(present, redact, text) : deps.redact
+        const revision = protection && !content.includes('\0') ? fileRevision(nodeId, path, content) : editableRevision(nodeId, path, content, deps.redact)
+        const artifact = args.artifact === true ? (protection ? safeFile(applied.updatedContent) : applied.updatedContent) : undefined
         const version = revision === undefined ? {} : { revision }
-        const diff = computeTextEditDiff(snapshot.text, applied.updatedContent, deps.redact, {
+        const diff = computeTextEditDiff(snapshot.text, content, safeFile, {
           maxDetailsBytes: TOOL_PRESENTATION_META_MAX_BYTES - Buffer.byteLength(JSON.stringify(version)),
-          detailsEnvelope: { path, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
-        }, applied.appliedSpans)
-        const replaced = applied.changed
-        const result: EditToolResult = { path, nodeId, replaced, diff, ...version }
+          detailsEnvelope: { path: displayPath, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
+        }, values ? undefined : applied.appliedSpans)
+        const replaced = content !== snapshot.text
+        const result: EditToolResult = { path: displayPath, nodeId, replaced, diff, ...version }
         assertBoundedPresentationMeta(
           { ...result, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
-          { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
+          { label: 'edit', redact: present, schema: EDIT_TOOL_RESULT_SCHEMA },
         )
+        const conflict = (raw: string) => checkEditRevision(raw, nodeId, path, undefined, opsR.operations, present,
+          protection ? projectEditableText(raw, safeFile(raw)) : undefined)!
         if (replaced) {
+          await confirmTarget()
           const changed = await changedSinceSnapshot(env, path, snapshot, context)
-          if (changed !== undefined) {
-            return checkEditRevision(changed, nodeId, path, undefined, opsR.operations, deps.redact)!
+          assertCurrentProtection(deps, protection)
+          if (changed !== undefined) return conflict(changed)
+          const written = await persistFileContent(env, path, content, context, protection !== undefined,
+            protection ? snapshot.bytes ?? snapshot.text : undefined)
+          if (!written) {
+            const latest = await readStrictFileSnapshot(env, path, context)
+            assertCurrentProtection(deps, protection)
+            return conflict(latest.text)
           }
-          fileValue(await env.writeFile(path, applied.updatedContent, context))
+        }
+        if (deps.contentProtection?.() !== protection) {
+          const status = replaced ? 'file was updated, but ' : ''
+          return toolTextError(`edit_failed: ${status}content protection changed before the result could be published`)
         }
         const head = replaced
-          ? `edit_ok: ${path} (node ${nodeId}, +${diff.addedLines} -${diff.removedLines} lines)`
-          : `edit_noop: ${path} (node ${nodeId}, identical content, file untouched)`
+          ? `edit_ok: ${displayPath} (node ${nodeId}, +${diff.addedLines} -${diff.removedLines} lines)`
+          : `edit_noop: ${displayPath} (node ${nodeId}, identical content, file untouched)`
         const text = [head, version.revision && formatRevisionLine(version.revision), formatCompactEditDiff(diff), ...editFidelityHints(diff)].filter(Boolean).join('\n')
-        return fileResult(deps, api.conversationId, result, text, args.artifact === true ? applied.updatedContent : undefined)
+        return fileResult(deps, api.conversationId, result, text, artifact)
       })
     },
   })

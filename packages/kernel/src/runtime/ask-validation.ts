@@ -1,6 +1,6 @@
 import {
   HelmxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, formatValidationIssues,
-  isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, resolveLocalSchemaReference, readOwnEnumerableDataProperty,
+  isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText, sameJsonValue, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, resolveLocalSchemaReference, readOwnEnumerableDataProperty,
   type AskAnswers, type AskResponse, type AskSpec, type AssertJsonSafeOptions, type JsonSchema,
 } from '@helmx/protocol'
 import { REDACTED_MARKER } from '../services/secret-stash.js'
@@ -8,7 +8,7 @@ import { REDACTED_MARKER } from '../services/secret-stash.js'
 type Redact = (value: string) => string
 const identity: Redact = (value) => value
 const MAX_NODES = 8192
-const specKeys = new Set(['id', 'conversationId', 'ownerPluginId', 'kind', 'title', 'description', 'hint', 'context', 'inputSchema', 'initialValues', 'decisions', 'cancelOnRestart', 'expectedStateSeq', 'status', 'createdAt'])
+const specKeys = new Set(['id', 'conversationId', 'ownerPluginId', 'kind', 'title', 'description', 'hint', 'context', 'inputSchema', 'initialValues', 'decisions', 'cancelOnRestart', 'expectedStateSeq', 'status', 'createdAt', 'humanDecisionRequired'])
 const decisionKeys = new Set(['value', 'label', 'description', 'recommended', 'validateAnswers'])
 const answerKeys = new Set(['answers', 'decision', 'expectedStateSeq'])
 
@@ -109,7 +109,7 @@ export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, 
     redactText: redact, makeError: (reason) => new HelmxError('validation_error', `AskDoc ${reason}`),
   }))
   const spec = Object.fromEntries(entries.filter(({ value }) => value !== undefined).map(({ rawKey, value }) => [rawKey, value]))
-  if (Object.keys(raw).some((key) => !specKeys.has(key)) || create && (raw.status !== undefined || raw.createdAt !== undefined)) fail('AskDoc contains unsupported fields')
+  if (Object.keys(raw).some((key) => !specKeys.has(key)) || create && (raw.status !== undefined || raw.createdAt !== undefined || raw.humanDecisionRequired !== undefined)) fail('AskDoc contains unsupported fields')
   if (raw.id !== undefined) {
     if (typeof raw.id !== 'string' || raw.id.trim() === '') fail('AskDoc id must be a non-empty string')
     rejectSecrets(raw.id, redact)
@@ -121,6 +121,9 @@ export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, 
   if (spec.ownerPluginId !== undefined) {
     if (typeof raw.ownerPluginId !== 'string' || raw.ownerPluginId.trim() === '') fail('AskDoc ownerPluginId must be a non-empty string')
     rejectSecrets(raw.ownerPluginId, redact)
+  }
+  if (raw.humanDecisionRequired !== undefined && (raw.humanDecisionRequired !== true || raw.kind !== 'approval' || raw.ownerPluginId === undefined)) {
+    fail('AskDoc humanDecisionRequired requires a plugin-owned approval')
   }
   if (parseNonEmptyLocalizedText(spec.title) === undefined) fail('AskDoc requires a non-empty LocalizedText title')
   for (const key of ['description', 'hint']) {
@@ -189,4 +192,43 @@ export function validateAskAnswer(spec: AskSpec, response: AskResponse, redact: 
   }
   if (issues.length > 0) throw new HelmxError('validation_error', `AskDoc answers are invalid: ${formatValidationIssues(issues)}`, 400, { errors: issues })
   return decision === undefined ? { answers: effective } : { answers: effective, decision }
+}
+
+export function captureAskAnswer(
+  spec: AskSpec,
+  result: Pick<AskResponse, 'answers' | 'decision'>,
+  capture: (text: string, field?: string) => string,
+  redact: Redact,
+): Pick<AskResponse, 'answers' | 'decision'> {
+  const protectedAnswerError = () => new HelmxError(
+    'ask_answer_protected',
+    'Content protection prevents saving this answer in the form. Replace sensitive content and submit again.',
+    400,
+  )
+  try {
+    // A later field can identify a private value that appeared earlier under a different field name.
+    const values = jsonObject(result.answers, 'answers', identity, undefined, (text, _, key) => capture(text, key))
+    const answers = jsonObject(values, 'answers', (key) => {
+      if (capture(key) !== key) throw protectedAnswerError()
+      return key
+    }, undefined, (text, _, key) => capture(text, key))
+    const response = normalizeAskResponse({ ...result, answers }, redact)
+    const checked = validateAskAnswer(spec, response, redact)
+    // A masked selector can activate defaults the first pass never captured.
+    if (!sameJsonValue(checked.answers, answers)) throw protectedAnswerError()
+    return checked
+  } catch (error) {
+    if (!(error instanceof HelmxError) || error.code !== 'validation_error') throw error
+    throw protectedAnswerError()
+  }
+}
+
+export function validateAskSubmission<T>(validate: () => T, protectsContent: boolean): T {
+  try {
+    return validate()
+  } catch (error) {
+    if (!protectsContent || error instanceof AskSecretError || !(error instanceof HelmxError) || error.code !== 'validation_error') throw error
+    // Validation paths can contain arbitrary keys from the unprotected submission.
+    throw new HelmxError('validation_error', 'AskDoc answer is invalid. Check the fields and decision, then submit again.', 400)
+  }
 }

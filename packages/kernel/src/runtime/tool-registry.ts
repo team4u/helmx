@@ -166,7 +166,8 @@ export class RuntimeToolRegistry {
               // Keep incomplete credentials private to this attempt. The explicit final output is redacted separately.
               const stream = toolDeps.createStreamingRedactor()
               call.onUpdate = (partial) => {
-                if (context.abortSignal?.aborted) return
+                // Arbitrary patterns can span updates. Only publish the protected final output in this mode.
+                if (context.abortSignal?.aborted || toolDeps.contentProtection?.()) return
                 const text = typeof partial.output === 'string' ? partial.output : partial.output.map((b) => b.text).join('')
                 const safe = stream.push(text)
                 if (!safe) return

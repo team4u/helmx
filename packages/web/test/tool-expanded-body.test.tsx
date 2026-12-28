@@ -60,10 +60,10 @@ test('未打开会话时，单行动态仍实时显示思考、工具参数、�
     await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, { callId: 'c2', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }] })
     assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'bash')
     assert.equal(body(), 'pnpm typecheck')
-    for (const [command, expected] of [["rg 'cookie|TOKEN|authToken' src", "rg 'cookie|TOKEN|authToken' src"], ['run --token demo', 'run --token [REDACTED]']] as const) {
+    for (const command of ["rg 'cookie|TOKEN|authToken' src", 'run --token demo', 'run --token {{HX_API_KEY_1234abcd}}', 'run --token [REDACTED]']) {
       await publish({ ...baseLive, tools: [{ callId: 'c2', toolName: 'bash', input: { command }, status: 'running' }] })
-      assert.equal(body(), expected)
-      assert.ok(line().getAttribute('title')?.includes(expected))
+      assert.equal(body(), command)
+      assert.ok(line().getAttribute('title')?.includes(command))
     }
     await withStoreRoot(activityStore, e(ConversationActivityLine, { conversationId: 45, status: 'working', maxLines: 3 }), async ({ host }) => {
       await publish({ ...baseLive, thinking: 'First pass', tools: [read] })
@@ -302,12 +302,33 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       await actClick(host.querySelector('.trace-cmd-head button'))
       assert.equal(clip.lastText(), 'pnpm test --filter @helmx/web')
 
-      await rerender(bodyUi({ toolName: 'bash', input: { command: 'run --token private-value' }, presentationMeta: { nested: { authToken: 'private-value' } } }))
-      await actClick(host.querySelector('.trace-cmd-head button'))
-      assert.equal(clip.lastText(), 'run --token [REDACTED]')
+      const command = 'run --token ' + 'example-value'
+      const metadataValue = 'fixture-value'
+      await rerender(bodyUi({ toolName: 'bash', input: { command }, presentationMeta: { nested: { authToken: metadataValue } } }))
+      assert.equal(host.querySelector('.trace-cmd-head code')?.textContent, command)
+      const copyCommand = host.querySelector<HTMLButtonElement>('.trace-cmd-head button')!
+      assert.equal(copyCommand.disabled, false)
+      await actClick(copyCommand)
+      assert.equal(clip.lastText(), command)
       await actClick(host.querySelector('.trace-raw .btn-inline'))
-      assert.doesNotMatch(host.textContent ?? '', /private-value/)
+      expectText(host, /example-value/, /fixture-value/)
+      assert.equal(buttonByText(host, 'Copy input JSON').disabled, false)
+      assert.equal(buttonByText(host, 'Copy presentation metadata').disabled, false)
       await actClick(host.querySelector('.trace-raw .btn-inline'))
+
+      for (const value of ['{{HX_API_KEY_1234abcd}}', '[REDACTED]']) {
+        const maskedCommand = `run --token ${value}`
+        await rerender(bodyUi({ toolName: 'bash', input: { command: maskedCommand, apiKey: value }, resultText: `Loaded ${value}` }))
+        assert.equal(host.querySelector('.trace-cmd-head code')?.textContent, maskedCommand)
+        assert.ok(host.textContent?.includes(`Loaded ${value}`))
+        await actClick(host.querySelector('.trace-cmd-head button'))
+        assert.equal(clip.lastText(), maskedCommand)
+        await actClick(host.querySelector('.trace-raw .btn-inline'))
+        assert.ok(host.textContent?.includes(`"apiKey": "${value}"`))
+        await actClick(buttonByText(host, 'Copy input JSON'))
+        assert.equal(clip.lastText(), JSON.stringify({ command: maskedCommand, apiKey: value }, null, 2))
+        await actClick(host.querySelector('.trace-raw .btn-inline'))
+      }
 
       await rerender(bodyUi({ toolName: 'bash', status: 'running', input: { command: 'sleep 1' } }))
       assert.match(host.textContent ?? '', /Executing; no output yet/)
@@ -924,7 +945,7 @@ test('工具详情按需加载插件正文，连续切换、原始诊断和加�
       assert.match(panel.textContent ?? '', /1\/2.*Open target.*dispatch diagnostic.*Load more preview.*Raw data.*Open full artifact/s)
       assert.doesNotMatch(panel.textContent ?? '', /private-text|"nested"/)
       await actClick(buttonByText(panel, 'Raw data'))
-      assert.match(panel.textContent ?? '', /"nested".*"password": "\[REDACTED\]"/s)
+      assert.match(panel.textContent ?? '', /"nested".*"password": "private-text"/s)
       await actClick(panel.querySelector('.helmx-timeline-detail-navigation button:last-child'))
       await waitForCondition(() => (panel.textContent ?? '').includes('Missing'))
       assert.ok(findDetail() === panel)
@@ -1043,7 +1064,7 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
   }
 })
 
-test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与防误路由、敏感入参脱敏回归', async () => {
+test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与防误路由、保留服务端入参', async () => {
   resetPluginClientCache()
   seedPluginClientModule('demo:subtasks', 'index.tsx', {
     Detail: ({ input }: { input: { name: string } }) => e('span', null, input.name),
@@ -1112,25 +1133,26 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
       segments: [
         { kind: 'tool', key: 'tool:gen-err', tool: trace({ key: 'tool:gen-err', toolName: 'webhook_call', status: 'error', isError: true,
           toolView: { pluginId: 'demo', spec: { id: 'hook', toolNames: ['webhook_call'], line: [{ source: 'input', summary: 'endpoint' }] } },
-          input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' } }) },
+          input: { token: '{{HX_TOKEN_1234abcd}}', apiKey: '[REDACTED]', endpoint: '/hooks/build' } }) },
       ],
     }
     await withStoreRoot(subStore, e(AssistantTurnView, { turn: regTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
       await actClick(host.querySelector('[data-process-toggle="shell"]'))
-      assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
+      assert.ok(!host.textContent?.includes('{{HX_TOKEN_1234abcd}}'))
       const errChildBtn = host.querySelector<HTMLButtonElement>('.msg-ai-process-body .trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
       assert.match(errChildBtn.textContent ?? '', /\/hooks\/build/)
       await actClick(errChildBtn)
       const rawToggles = [...findDetail()!.querySelectorAll<HTMLButtonElement>('button.btn-inline')].filter((b) => b.textContent?.includes('Raw data'))
       assert.ok(rawToggles.length >= 1 && rawToggles.every((t) => t.getAttribute('aria-expanded') === 'false'))
-      assert.doesNotMatch(findDetail()?.textContent ?? '', /super-secret-token|sk-abc/)
+      assert.ok(findDetail()?.textContent?.includes('{{HX_TOKEN_1234abcd}}'))
+      assert.ok(findDetail()?.textContent?.includes('[REDACTED]'))
     })
 
-    // Default TurnTouchedFilesContext + inputKvEntries redaction
+    // Default TurnTouchedFilesContext and generic parameter formatting.
     function Probe() { return e('span', { 'data-probe': useTurnTouchedFiles().map((f) => f.path).join(',') }) }
     await withMountedRoot(e(Probe), async ({ host }) => { assert.equal(host.querySelector('[data-probe]')?.getAttribute('data-probe'), '') })
-    assert.deepEqual(inputKvEntries({ token: 'secret-tok', password: 'pw', maxTokens: 500, endpoint: '/ok' }), [
-      { key: 'token', value: '[REDACTED]', format: 'text' },
+    assert.deepEqual(inputKvEntries({ token: '{{HX_API_KEY_1234abcd}}', password: '[REDACTED]', maxTokens: 500, endpoint: '/ok' }), [
+      { key: 'token', value: '{{HX_API_KEY_1234abcd}}', format: 'text' },
       { key: 'password', value: '[REDACTED]', format: 'text' },
       { key: 'maxTokens', value: '500', format: 'text' },
       { key: 'endpoint', value: '/ok', format: 'text' },

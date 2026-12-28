@@ -4,12 +4,13 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CONTEXT_RECEIPT_DOC } from '../receipt-values.js'
+import { CONTEXT_RECEIPT_DETAIL_SLOT, type ContextReceiptDetailSlotProps } from '../detail-slot.js'
 import type { ComposerStatusSlotProps, LocalizedText } from '@helmx/protocol/browser'
 import {
   Badge, Button, EmptyState, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent,
   PopoverHeader, PopoverTrigger, StatusLight, ToggleChip, useModelDisplay,
 } from '@helmx/ui'
-import { useHostModels, usePluginContext, usePluginSessionDoc, usePluginTranslator } from '@helmx/plugin-client'
+import { PluginSlot, useHostModels, usePluginContext, usePluginSessionDoc, usePluginTranslator } from '@helmx/plugin-client'
 import type { ContextReceiptRecord, ContextReceiptSection, ContextReceiptSessionDoc } from '../contracts.js'
 import {
   CHANGE_REASON_COPY, CONTEXT_RECEIPT_COPY as C, OUTCOME_COPY, RESET_REASON_COPY, SECTION_DIFF_COPY,
@@ -242,6 +243,14 @@ function Receipt(props: ComposerStatusSlotProps): ReactNode {
                 <div key={label.en} className="context-receipt-note text-xs mono break-word">{t(label)} {items.join(', ')}</div>
               ))}
             </div>
+
+            {open && <PluginSlot
+              key={active.seq}
+              name={CONTEXT_RECEIPT_DETAIL_SLOT}
+              quiet
+              conversationId={conversationId}
+              slotProps={{ conversationId, taskId: active.taskId, attempt: active.attempt, outcome: active.outcome } satisfies ContextReceiptDetailSlotProps}
+            />}
 
             {buckets.length > 0 ? (
               <div className="flex-col gap-1">

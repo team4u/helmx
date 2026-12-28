@@ -7,6 +7,8 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, ConversationSummary, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
+import { CONTEXT_RECEIPT_DETAIL_SLOT } from '../../plugins/src/context-receipt/detail-slot.js'
+import type { RecordItem } from '../../plugins/src/privacy/client/types.js'
 import {
   CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_PLUGIN_ID,
   type ContextReceiptHistoryResult, type ContextReceiptRecord, type ContextReceiptSessionDoc,
@@ -15,7 +17,9 @@ import { parseReceiptHistoryResult, parseReceiptRecord } from '../../plugins/src
 import { createSessionDocHost } from './helpers/plugin-session-doc.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
-import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
+import { makeConversation, makePlugin, makeSpyHost } from './helpers/fixtures.js'
+import { getByRole, queryByRole } from './helpers/dom-interactions.js'
+import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 
 ensureHappyDom()
 
@@ -216,6 +220,60 @@ describe('context-receipt-client-interactions', () => {
       await rerenderConv(makeConv(11, { tokens: 5_000, contextWindow: 100_000 }))
       assert.ok(document.body.querySelector('.context-receipt-popover') === null)
       assert.deepEqual(ctx.actionCalls, Array(2).fill({ actionId: 'history', input: { conversationId: 10, limit: 10 } }))
+    })
+  })
+
+  test('renders privacy matches through the generic detail slot for the selected task attempt', async () => {
+    const pluginId = 'builtin:privacy'
+    const moduleRef = 'index.tsx'
+    seedPluginClientModule(pluginId, moduleRef, await importBuiltinClientModule(pluginId, moduleRef))
+    const r1 = makeReceipt({ seq: 1, taskId: 100, attempt: 1 })
+    const r2 = makeReceipt({ seq: 2, taskId: 100, attempt: 2, outcome: 'pending' })
+    const r3 = makeReceipt({ seq: 3, taskId: 101, attempt: 1 })
+    const harness = createSessionDocHost(CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC, {}, {
+      plugins: [makePlugin({ id: pluginId, clientHashes: { [moduleRef]: 'seeded' } })],
+      uiContributions: [{
+        pluginId, surface: 'plugin.slot', spec: {
+          id: 'privacy-receipt', target: CONTEXT_RECEIPT_DETAIL_SLOT, client: { module: moduleRef, export: 'PrivacyReceipt' },
+        },
+      }],
+    })
+    harness.setDocValue(10, { latest: r2, historyCount: 3 })
+    const calls: unknown[] = []
+    let records: RecordItem[] = [
+      { taskId: 100, attempt: 1, at: r1.at, provider: 'first-provider', hits: [{ kind: 'TOKEN', action: 'warn', count: 1 }] },
+      { taskId: 101, attempt: 1, at: r3.at, provider: 'other-provider', hits: [] },
+    ]
+    let fail = false
+    harness.hostPort.invokePluginAction = async (id, action, input, conversationId) => {
+      calls.push({ id, action, input, conversationId })
+      if (fail) throw new Error('private diagnostic')
+      return { records }
+    }
+    const ctx = makeCtx({ onHistory: async () => ({ conversationId: 10, receipts: [r2, r1], totalStored: 2 }) })
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 5000, contextWindow: 200_000 }) }, async ({ pill }) => {
+      assert.deepEqual(calls, [])
+      await actClick(pill()!)
+      const popover = mustQuery(document.body, '.context-receipt-popover')
+      const findPrivacy = () => queryByRole(popover, 'group', { name: 'Privacy receipt', exact: true })
+      assert.deepEqual(calls, [{ id: pluginId, action: 'history', input: { conversationId: 10 }, conversationId: 10 }])
+      assert.equal(findPrivacy(), null)
+
+      records = [...records, { taskId: 100, attempt: 2, at: r2.at, provider: 'retry-provider', hits: [{ kind: 'API_KEY', action: 'mask', count: 2 }] }]
+      await act(async () => harness.setDocValue(10, { latest: { ...r2, outcome: 'ok' }, historyCount: 3 }))
+      assert.match(findPrivacy()?.textContent ?? '', /retry-provider.*API key · Mask\s*×2/)
+      assert.doesNotMatch(findPrivacy()?.textContent ?? '', /first-provider/)
+
+      fail = true
+      await actClick(getByRole(popover, 'button', { name: '#1', exact: true }))
+      assert.equal(findPrivacy(), null)
+      assert.match(getByRole(popover, 'alert').textContent ?? '', /Could not load the privacy receipt/)
+      assert.doesNotMatch(popover.textContent ?? '', /private diagnostic/)
+      fail = false
+      await actClick(getByRole(popover, 'button', { name: 'Retry', exact: true }))
+      assert.match(findPrivacy()?.textContent ?? '', /first-provider.*Token · Warn\s*×1/)
+      await act(async () => harness.store.updateLive(live => ({ ...live, uiContributions: [] })))
+      assert.equal(findPrivacy(), null)
     })
   })
 

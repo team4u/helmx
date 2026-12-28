@@ -111,6 +111,7 @@ const specialPayloads = {
     status: field.choice(['pending', 'answered', 'cancelled', 'superseded'] as const),
     createdAt: field.num,
     ownerPluginId: field.optStr,
+    humanDecisionRequired: s.optional(s.literal(true)),
     description: s.optional(LOC_STR),
     hint: s.optional(LOC_STR),
     context: s.optional(s.object({ terminalSnapshot: field.str })),

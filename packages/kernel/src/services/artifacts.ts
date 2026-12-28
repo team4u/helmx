@@ -108,7 +108,7 @@ export class ArtifactService {
     private readonly dataDir: string,
     private readonly repository: ArtifactRepository,
     private readonly stash?: { redact(text: string): string },
-    private readonly options?: { assertWritable?: () => void },
+    private readonly options?: { assertWritable?: () => void; capture?: (conversationId: number, text: string) => string },
   ) {}
 
   private assertConversationId(conversationId: number): void {
@@ -117,7 +117,10 @@ export class ArtifactService {
     }
   }
 
-  private redactText(text: string): string { return this.stash ? this.stash.redact(text) : text }
+  private redactText(text: string, conversationId?: number): string {
+    const safe = this.stash?.redact(text) ?? text
+    return conversationId === undefined ? safe : this.options?.capture?.(conversationId, safe) ?? safe
+  }
 
   private async checkSubdir(parentReal: string, segment: string, roleLabel: string, opts: { create: boolean; actionLabel?: string }): Promise<string | undefined> {
     const candidate = join(parentReal, segment)
@@ -165,7 +168,7 @@ export class ArtifactService {
     if (typeof sourcePath !== 'string' || !sourcePath) throw new Error('sourcePath cannot be empty')
     const rawName = opts.name ?? sourcePath.split(/[\\/]/).pop() ?? 'artifact'
     const detectedMime = detectMimeByExtension(rawName.trim()) ?? BINARY_MIME
-    const name = this.redactText(rawName)
+    const name = this.redactText(rawName, conversationId)
     if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) throw new Error(`invalid artifact name: ${name}`)
     const rawMime = opts.mimeType?.trim() ? opts.mimeType.trim().toLowerCase() : detectedMime
     const mimeType = this.redactText(rawMime)
@@ -177,14 +180,14 @@ export class ArtifactService {
       const dest = join(convDir, storedName)
       let size: number
       if (declaredText) {
-        const safe = this.redactText(await readTextFile(sourcePath))
+        const safe = this.redactText(await readTextFile(sourcePath), conversationId)
         await atomicWriteFile(dest, safe)
         size = Buffer.byteLength(safe, 'utf8')
       } else if (this.stash) {
         const srcBuf = await readFile(sourcePath)
         const srcBytes = new Uint8Array(srcBuf.buffer, srcBuf.byteOffset, srcBuf.byteLength)
         const utf8 = tryDecodeUtf8WithoutNul(srcBytes)
-        const safe = utf8 !== undefined ? this.stash.redact(utf8) : undefined
+        const safe = utf8 !== undefined ? this.redactText(utf8, conversationId) : undefined
         if (utf8 !== undefined && safe !== undefined && (safe !== utf8 || detectWorkspaceFileMime(rawName, srcBytes).isText)) {
           await atomicWriteFile(dest, safe)
           size = Buffer.byteLength(safe, 'utf8')
@@ -214,7 +217,7 @@ export class ArtifactService {
     if (!(input.bytes instanceof Uint8Array)) throw new HelmxError('validation_error', 'artifact bytes must be a Uint8Array', 400)
     if (input.mimeType !== undefined && typeof input.mimeType !== 'string') throw new HelmxError('validation_error', 'artifact mimeType must be a string', 400)
     const detectedMime = detectMimeByExtension(input.name.trim()) ?? BINARY_MIME
-    const safeName = sanitizeUploadFilename(input.name, this.stash ? (t) => this.stash!.redact(t) : undefined)
+    const safeName = sanitizeUploadFilename(input.name, (t) => this.redactText(t, conversationId))
     if (input.bytes.byteLength > MAX_ARTIFACT_BYTES) {
       throw new HelmxError('artifact_too_large', `artifact size exceeds 15 MiB limit (${input.bytes.byteLength} > ${MAX_ARTIFACT_BYTES})`, 413, { maxBytes: MAX_ARTIFACT_BYTES, actualBytes: input.bytes.byteLength })
     }
@@ -231,12 +234,12 @@ export class ArtifactService {
       const dest = join(convDir, storedName)
       let size: number
       if (declaredText) {
-        const safe = this.redactText(Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength).toString('utf8'))
+        const safe = this.redactText(Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength).toString('utf8'), conversationId)
         await atomicWriteFile(dest, safe)
         size = Buffer.byteLength(safe, 'utf8')
       } else {
         const utf8 = this.stash ? tryDecodeUtf8WithoutNul(input.bytes) : undefined
-        const safe = utf8 !== undefined ? this.stash!.redact(utf8) : undefined
+        const safe = utf8 !== undefined ? this.redactText(utf8, conversationId) : undefined
         if (utf8 !== undefined && safe !== undefined && safe !== utf8) {
           await atomicWriteFile(dest, safe)
           size = Buffer.byteLength(safe, 'utf8')
@@ -342,7 +345,7 @@ export class ArtifactService {
     if (typeof text !== 'string') throw new Error('spill text must be a string')
     if (typeof callId !== 'string' || !callId) throw new Error('callId cannot be empty')
     if (!CALL_ID_PATTERN.test(callId) || callId.includes('..')) throw new Error(`invalid callId: ${callId}`)
-    const safeText = this.redactText(text)
+    const safeText = this.redactText(text, conversationId)
     return { safeText, totalBytes: Buffer.byteLength(safeText, 'utf8') }
   }
 

@@ -9,6 +9,7 @@ import { act } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type ConversationSummary, type PluginSummary, type Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
+import { COMPOSER_DRAFT_KEY, readSavedComposerDraft, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
 import {
   getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/agent-standby/standby-drafts.js'
@@ -1215,6 +1216,24 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.equal(getStandbyDraft(primary).text, 'first draft')
     assert.equal(getStandbyDraft(primary).model, 'example/model')
     assert.equal(getStandbyDraft(right).text, '')
+    store.dispose()
+    resetStandbyDrafts()
+  })
+
+  test('moving a previously saved standby draft under content protection keeps it in memory', () => {
+    const protector = { ...makePlugin({ id: 'demo:protector', status: 'active' }), protectsContent: true as const }
+    const store = makeTestStore({ profiles: DEFAULT_PROFILES, plugins: [protector] })
+    const target = { kind: 'agent', profileId: 'assistant' } as const
+    const primary = standbyDraftScopeKey(standbyDraftKey({ ...target, panel: 'primary' }))
+    const rightKey = standbyDraftKey({ ...target, panel: 'split' })
+    const right = standbyDraftScopeKey(rightKey)
+    const draft = { text: 'draft saved before content protection', references: [], updatedAt: 1 }
+    store.actions.openTarget(target, { tabMode: 'pinned' })
+    store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: primary }, draft, { tier: 'session' })
+    store.actions.moveWorkspaceTabToRightStage()
+    assert.equal(getStandbyDraft(rightKey).text, draft.text)
+    assert.equal(readSavedComposerDraft(store.uiState, primary), null)
+    assert.equal(readSavedComposerDraft(store.uiState, right), null)
     store.dispose()
     resetStandbyDrafts()
   })

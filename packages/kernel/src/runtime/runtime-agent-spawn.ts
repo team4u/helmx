@@ -386,7 +386,11 @@ export class RuntimeAgentSpawn {
     const inheritedOverride =
       rawInherited !== undefined && parseModelTierRef(rawInherited) !== undefined ? (modelMirror || undefined) : rawInherited
     const now = Date.now()
-    const normalizedTitle = normalizeSpawnTitle(title ?? finalRequest.title, childId, (t) => stashService.redact(t))
+    const protection = this.deps.toolDeps.contentProtection?.()
+    const normalizedTitle = normalizeSpawnTitle(title ?? finalRequest.title, childId, (t) => {
+      const safe = stashService.redact(t)
+      return protection?.capture(childId, safe) ?? safe
+    })
     await conversations.commitChildRegistration(parentId, childId, () => {
       if (forkedFrom) conversations.recordForkSource(childId, forkedFrom.conversationId, forkedFrom.entryId)
       store.upsertConv({

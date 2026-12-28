@@ -19,7 +19,7 @@ test('redactJsonValue handles keys/values/quotes/newlines and rejects cycles, no
   assert.throws(() => redactJsonValue({ first: 1, second: 2 }, () => 'same'), /Redacted output fields collide/)
 })
 
-test('SecretStash streaming redaction (chunk boundaries, longest-match prefix, immediate flush) and regex cache invalidation', () => {
+test('SecretStash streaming redaction (chunk boundaries, longest-match prefix, immediate flush) and matcher cache invalidation', () => {
   for (const secret of ['ababa', '{{SECRET_mvch3tgr}}', '😀private😀', 'A'.repeat(5_000) + 'Z']) {
     const stash = new SecretStash()
     stash.addRedaction(secret)
@@ -49,7 +49,7 @@ test('SecretStash streaming redaction (chunk boundaries, longest-match prefix, i
   assert.equal(st2.push('credential'), '[REDACTED]')
   assert.equal(st2.flush(), '')
 
-  // Ref-counted regex cache invalidation
+  // Ref-counted matcher cache invalidation
   const s3 = new SecretStash()
   assert.equal(s3.redact('hello world'), 'hello world')
   const d1 = s3.addRedaction('alpha-secret')
