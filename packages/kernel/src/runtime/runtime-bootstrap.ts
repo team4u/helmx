@@ -17,6 +17,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
 import { DEFAULT_PROFILE_ID, HelmxError, type ContentProtection, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
+import { ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, resetHandoffDigest } from '../plugins/encrypted-session-doc.js'
 import { ensureDataDir, resolveDataDir } from '../services/index.js'
 import type { ConversationTracker } from './conversations.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticSink } from './diagnostics.js'
@@ -95,13 +96,22 @@ export interface BootstrappedKernelContext {
 
 async function reconcileEncryptedSessionContexts(store: HelmxStore, storage: Pick<Storage, 'scanEntries'>): Promise<void> {
   // A process can exit between a stored reset and the mirror's cleanup. Only the SDK history decides whether the row survived.
-  for (const { pluginId, storageName, conversationId, through } of store.encryptedSessionContexts()) {
+  for (const doc of store.encryptedSessionContexts().sort((a, b) => Number(a.staged) - Number(b.staged))) {
+    const { pluginId, storageName, conversationId, data } = doc
     const id = asConversationId(conversationId)
     let cursor: Parameters<Storage['scanEntries']>[2]
     do {
-      const page = await storage.scanEntries({ conversationId: id, minEntryId: asEntryId(through + 1), order: 'descending' }, 128, cursor, BACKGROUND_CONTEXT)
-      if (page.items.some(entry => entry.conversationId === id && entry.kind === 'pi.reset')) {
-        store.deletePluginSessionDoc(pluginId, storageName, conversationId)
+      const page = await storage.scanEntries({ conversationId: id, minEntryId: asEntryId(data.through + 1), order: 'descending' }, 128, cursor, BACKGROUND_CONTEXT)
+      const reset = page.items.find(entry => entry.conversationId === id && entry.kind === 'pi.reset')
+      if (reset) {
+        const matchesHandoff = data.handoff !== undefined && data.handoff === resetHandoffDigest(reset.model)
+        if (doc.staged && matchesHandoff) {
+          const active = store.getPluginSessionDoc(pluginId, ENCRYPTED_SESSION_DOC_PREFIX + doc.name, conversationId)
+          if (active === undefined) store.activateEncryptedSessionContext(doc, Number(reset.id))
+          else store.deletePluginSessionDoc(pluginId, storageName, conversationId)
+        } else if (!doc.staged && (!matchesHandoff || data.applied !== Number(reset.id))) {
+          store.deletePluginSessionDoc(pluginId, storageName, conversationId)
+        }
         break
       }
       cursor = page.next
@@ -154,7 +164,6 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       redact: (t) => redactSlot.current(t),
     })
     await store.load()
-    await reconcileEncryptedSessionContexts(store, database.storage)
 
     const publishSlot: { current?: PlatformPublish } = {}
     const assertWritableSlot: { current: () => void } = {
@@ -178,6 +187,13 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       },
     })
 
+    const [encrypted] = store.encryptedSessionContexts()
+    if (encrypted) {
+      const { pluginId, name, conversationId, data } = encrypted
+      // Prove the original key is available before a restored database can create any new encrypted rows.
+      platform.encryption.open(data.ciphertext, encryptedSessionDocBinding(pluginId, name, conversationId, data.through, data.handoff))
+    }
+    await reconcileEncryptedSessionContexts(store, database.storage)
     const providerConfigs = await platform.modelSource.listProviderConfigs()
     const apiKeyCache = await platform.modelSource.listApiKeys()
     const modelsStore = createFileModelsStore(dataDir)
@@ -235,6 +251,17 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       },
       BACKGROUND_CONTEXT,
     )
+
+    const staged = store.encryptedSessionContexts().filter(doc => doc.staged)
+    if (staged.length) {
+      // The paused harness identifies which handoffs can still be applied after recovery.
+      const { tasks, submissions } = await harness.inspect(BACKGROUND_CONTEXT)
+      const pending = new Set([...tasks.map(task => Number(task.record.conversationId)), ...submissions.map(submission => Number(submission.conversationId))])
+      for (const doc of staged) {
+        if (!pending.has(doc.conversationId)) store.deletePluginSessionDoc(doc.pluginId, doc.storageName, doc.conversationId)
+      }
+      await store.flushPublic()
+    }
 
     void harness.closed.then(
       (end: SessionEnd) => { if (end.kind !== 'closed' && !isClosingSlot.current()) dispatchFatalStorage('harness', end.error) },

@@ -265,6 +265,7 @@ export class KernelRuntime {
       docs: this.documentStore,
       sessionDocs: this.sessionDocStore,
       encryption: this.init.platform.encryption,
+      sessionContextId: (id) => this.store.lastSessionReset(id) ?? 0,
       kv: this.kvStore,
       config: this.svc.pluginConfig,
       buildProvider: this.init.buildProvider,

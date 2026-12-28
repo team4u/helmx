@@ -442,7 +442,9 @@ export async function prepareToolResultWith(
       ...(safe.details !== undefined ? { details: project(safe.details) } : {}),
       ...(safe.output ? { output: output() } : {}),
       ...(safe.diagnostics ? { diagnostics: safe.diagnostics.map(d => ({ ...d, message: capture(d.message) })) } : {}),
-      ...(safe.control?.handoff ? { control: { ...safe.control, handoff: capture(safe.control.handoff) } } : {}),
+      ...(safe.control?.handoff ? { control: {
+        ...safe.control, handoff: protection.prepareReset?.(conversationId, safe.control.handoff) ?? capture(safe.control.handoff),
+      } } : {}),
     }
   }
   if (options?.toolName !== undefined && SELF_BOUNDED_OUTPUT_TOOLS.has(options.toolName)) return safe

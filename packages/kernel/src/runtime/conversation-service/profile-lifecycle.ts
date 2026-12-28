@@ -4,7 +4,7 @@
  */
 import type { ConversationRuntimeModelTarget } from '../../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { LiveDoc, ResetEntry, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
+import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
   errorMessageOf,
@@ -603,23 +603,8 @@ export async function resetConversation(
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
   ctx.checkGuards(id, guard, assertBeforeCommit)
   const protection = ctx.contentProtection?.()
-  const reset = safeText ? protection?.prepareReset?.(id, safeText) : undefined
-  if (reset?.handoff) {
-    const submission = await conversation.submit({ type: 'write', entry: {
-      kind: ResetEntry.kind, head: 'self', model: [{ role: 'user', content: reset.handoff, timestamp: Date.now() }],
-    } }, BACKGROUND_CONTEXT)
-    const result = await submission.wait(BACKGROUND_CONTEXT)
-    if (result.type !== 'write' || result.status !== 'done') {
-      throw new HelmxError('conversation_reset_unapplied', 'The conversation could not apply its context reset.', 409)
-    }
-    if (ctx.store.lastSessionReset(id) !== Number(result.entry)) {
-      throw new HelmxError('conversation_reset_superseded', 'The handoff no longer belongs to the current conversation context.', 409)
-    }
-    reset.commit()
-  } else {
-    await conversation.reset(reset ? reset.handoff : safeText && ctx.capture(id, safeText), BACKGROUND_CONTEXT)
-  }
-  await ctx.store.pendingEncryptedDocWrites
+  const handoff = safeText && (protection?.prepareReset?.(id, safeText) ?? ctx.capture(id, safeText))
+  await conversation.reset(handoff, BACKGROUND_CONTEXT)
   ctx.onConversationContextCleared?.(id)
   if (ctx.runtimeModelOverrides.has(id)) {
     ctx.runtimeModelOverrides.delete(id)

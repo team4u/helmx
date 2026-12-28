@@ -25,7 +25,7 @@ class Dictionary {
   private known?: ReturnType<typeof compileLiteralRedactor>
   changed = false
 
-  constructor(entries: readonly Entry[] = []) {
+  constructor(entries: readonly Entry[] = [], readonly contextId = 0) {
     for (const entry of entries) {
       if (this.values.has(entry.value) || this.refs.has(entry.reference) || !entry.reference.startsWith(`{{HX_${entry.kind}_`)) {
         throw new ContentProtectionRejection('privacy_storage_invalid', 'Stored protected values are inconsistent.', 500)
@@ -59,10 +59,10 @@ class Dictionary {
     return reference
   }
 
-  hideKnown(text: string): string {
+  hideKnown(text: string, hide: (entry: Entry) => string = entry => entry.reference): string {
     if (!text || this.values.size === 0) return text
     this.known ??= compileLiteralRedactor(this.values.keys(), /\{\{HX_[A-Z0-9_]+_[a-zA-Z0-9-]+\}\}|\[REDACTED\]/)
-    return this.known.replace(text, value => this.values.get(value)!.reference)
+    return this.known.replace(text, value => hide(this.values.get(value)!))
   }
 }
 
@@ -127,6 +127,9 @@ interface Services {
   record(id: number, record: PrivacyRecord): void
   load?(id: number): StoredPrivacyValues | null
   save?(id: number, values: StoredPrivacyValues): void
+  contextId?(id: number): number
+  stageReset?(id: number, handoff: string, values: StoredPrivacyValues): void
+  isArchived?(id: number): boolean
 }
 
 function applyActions(dict: Dictionary, policy: Policy): void {
@@ -163,6 +166,7 @@ export function preview(policy: Policy, input: string, redact: Services['redact'
 
 export class PrivacyProtection implements ContentProtection {
   private readonly sessions = new Map<number, Dictionary>()
+  private readonly grantGenerations = new Map<number, number>()
   private policy?: Policy
   revision = randomUUID()
   readonly pending = new Set<string>()
@@ -184,42 +188,69 @@ export class PrivacyProtection implements ContentProtection {
   }
 
   conversationIds() { return this.sessions.keys() }
-  revokeGrants(id: number) { this.sessions.get(id)?.grants.clear() }
-  forget(id: number) { this.sessions.delete(id) }
-  prepareReset(id: number, handoff?: string) {
-    const next = new Dictionary()
-    const policy = this.current
-    return {
-      handoff: handoff && policy.capture(next, this.services.redact(handoff)),
-      commit: () => {
-        if (this.policy !== policy) throw new ContentProtectionRejection('privacy_policy_changed', 'Privacy policy changed during reset.', 409)
-        this.persist(id, next)
-        this.sessions.set(id, next)
-      },
-    }
+  revokeGrants(id: number) {
+    const dict = this.sessions.get(id)
+    if (!dict) return
+    dict.grants.clear()
+    this.grantGenerations.set(id, (this.grantGenerations.get(id) ?? 0) + 1)
   }
-  stop() { this.sessions.clear(); this.policy = undefined }
+  clearPreviousContext(id: number) {
+    const dict = this.sessions.get(id)
+    if (dict && !this.activeDictionary(id, dict)) this.forget(id)
+  }
+  forget(id: number) { this.sessions.delete(id); this.grantGenerations.delete(id) }
+  useGeneration(id: number): string {
+    return `${this.services.contextId?.(id) ?? 0}:${this.grantGenerations.get(id) ?? 0}:${this.services.isArchived?.(id) === true}`
+  }
+  prepareReset(id: number, handoff: string): string {
+    const policy = this.current
+    const current = this.dictionary(id)
+    const next = new Dictionary()
+    const carry = (entry: Entry) => this.services.redact(entry.value) === entry.value
+      ? next.remember(entry.value, entry.kind, entry.action) : '[REDACTED]'
+    const masked = current.hideKnown(this.services.redact(handoff), carry).replace(referencePattern, ref => {
+      const entry = current.refs.get(ref)
+      return entry ? carry(entry) : ref
+    })
+    const prepared = policy.capture(next, masked)
+    if (next.changed) {
+      if (!this.services.stageReset) throw new ContentProtectionRejection('privacy_storage_unavailable', 'Protected handoff storage is unavailable.', 503)
+      this.services.stageReset(id, prepared, this.storedValues(next))
+    }
+    return prepared
+  }
+  stop() { this.sessions.clear(); this.grantGenerations.clear(); this.policy = undefined }
 
   private dictionary(id: number | undefined) {
     if (id === undefined) return new Dictionary()
+    const contextId = this.services.contextId?.(id) ?? 0
     const previous = this.sessions.get(id)
-    if (previous) return previous
+    if (previous?.contextId === contextId) return previous
     const policy = this.current
     const saved = this.services.load?.(id)
     if (saved != null && !checkSchema(storedValuesSchema, saved)) {
       throw new ContentProtectionRejection('privacy_storage_invalid', 'Stored protected values are malformed.', 500)
     }
-    const dict = new Dictionary(saved?.entries)
+    const dict = new Dictionary(saved?.entries, contextId)
     if (saved && saved.actions !== policy.actions) applyActions(dict, policy)
     this.sessions.set(id, dict)
     return dict
   }
 
+  private storedValues(dict: Dictionary): StoredPrivacyValues {
+    const entries = [...dict.values.values()].filter(entry => this.services.redact(entry.value) === entry.value)
+    return { actions: this.current.actions, entries }
+  }
+
+  private activeDictionary(id: number, dict: Dictionary): boolean {
+    return this.sessions.get(id) === dict && (this.services.contextId?.(id) ?? 0) === dict.contextId
+  }
+
   private persist(id: number | undefined, dict: Dictionary): void {
     if (id === undefined || !dict.changed) return
     try {
-      const entries = [...dict.values.values()].filter(entry => this.services.redact(entry.value) === entry.value)
-      this.services.save?.(id, { actions: this.current.actions, entries })
+      if (!this.activeDictionary(id, dict)) throw expired()
+      this.services.save?.(id, this.storedValues(dict))
       dict.changed = false
     } catch (error) {
       this.forget(id)
@@ -247,7 +278,7 @@ export class PrivacyProtection implements ContentProtection {
     return {
       project: projection.project,
       finish: () => {
-        if (conversationId !== undefined && this.sessions.get(conversationId) !== dict) throw expired()
+        if (conversationId !== undefined && !this.activeDictionary(conversationId, dict)) throw expired()
         if (this.current !== policy) throw new ContentProtectionRejection('privacy_policy_changed', 'Policy changed during request preparation.', 409)
         this.persist(conversationId, dict)
         const hits = projection.hits()
@@ -266,10 +297,11 @@ export class PrivacyProtection implements ContentProtection {
     const dict = this.dictionary(conversationId)
     const refs = [...new Set(references)].sort()
     const grant = JSON.stringify([nodeId, target, refs])
+    const generation = this.useGeneration(conversationId)
     const values = () => {
       signal?.throwIfAborted()
       const result = new Map<string, string>()
-      if (this.sessions.get(conversationId) !== dict || this.current !== policy) throw expired()
+      if (!this.activeDictionary(conversationId, dict) || this.current !== policy || this.useGeneration(conversationId) !== generation) throw expired()
       for (const ref of refs) {
         const entry = dict.refs.get(ref)
         if (!entry || entry.value.includes('[REDACTED]') || this.services.redact(entry.value) !== entry.value || contentReferences(entry.value).length) throw expired()

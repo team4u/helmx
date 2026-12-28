@@ -1,6 +1,6 @@
 import type { ConversationOwnership, ConversationSearchResponse } from '@helmx/protocol'
 import type { NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
-import { ENCRYPTED_SESSION_DOC_PREFIX } from '../plugins/encrypted-session-doc.js'
+import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX } from '../plugins/encrypted-session-doc.js'
 import type { KernelDiagnosticSink } from './diagnostics.js'
 import type { SearchOptions } from './fts-search.js'
 import type { HelmxDatabase } from './sqlite.js'
@@ -142,7 +142,9 @@ export class HelmxStore {
   getPluginSessionDoc(pluginId: string, name: string, conversationId: number): string | undefined { return this.sessionDocRepo.get(pluginId, name, conversationId) }
   putPluginSessionDoc(pluginId: string, name: string, conversationId: number, valueJson: string, options?: { prevalidated?: boolean }): void {
     this.sessionDocRepo.put(pluginId, name, conversationId, valueJson, options)
-    if (!name.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) return
+    if (name.startsWith(ENCRYPTED_SESSION_DOC_PREFIX) || name.startsWith(ENCRYPTED_RESET_DOC_PREFIX)) this.trackEncryptedDocWrites()
+  }
+  private trackEncryptedDocWrites(): void {
     const write = this.queue.flushPublic()
     this.encryptedDocWrite = write
     void write.then(() => {
@@ -153,9 +155,12 @@ export class HelmxStore {
   deletePluginSessionDocs(pluginId: string): void { this.sessionDocRepo.deleteByPlugin(pluginId) }
   listPluginSessionDocConversations(pluginId: string, name: string): number[] { return this.sessionDocRepo.listConversations(pluginId, name) }
   encryptedSessionContexts() { return this.sessionDocRepo.encryptedContexts() }
-  clearEncryptedSessionContext(conversationId: number, resetEntryId: number): void {
+  applyEncryptedSessionReset(conversationId: number, resetEntryId: number, model: readonly unknown[] | undefined): void {
     this.sessionResets.set(conversationId, resetEntryId)
-    this.sessionDocRepo.clearEncryptedContext(conversationId)
+    if (this.sessionDocRepo.applyEncryptedReset(conversationId, resetEntryId, model)) this.trackEncryptedDocWrites()
+  }
+  activateEncryptedSessionContext(doc: ReturnType<HelmxStore['encryptedSessionContexts']>[number], entryId: number): void {
+    this.sessionDocRepo.activate(doc, entryId)
   }
   lastSessionReset(conversationId: number): number | undefined { return this.sessionResets.get(conversationId) }
 

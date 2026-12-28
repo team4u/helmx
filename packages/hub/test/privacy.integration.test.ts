@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { access, copyFile, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
@@ -7,7 +7,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { fauxToolMsg, makeFauxProvider } from '@helmx/kernel/testing'
 import { createPrivacyPlugin, PRIVACY_PLUGIN_ID as plugin } from '@helmx/plugins/privacy'
 import { ARCHIVED_TAG, contentReferences } from '@helmx/protocol'
-import { captureTurn, openHubTestEnv, runTurn, sqliteTablesContaining, useTempDir, waitFor, type HubTestEnv } from './helpers/hub-test-env.js'
+import { captureTurn, heldResponse, openHubTestEnv, runTurn, sqliteTablesContaining, useTempDir, waitFor, type HubTestEnv } from './helpers/hub-test-env.js'
 
 const sample = 'violet-river-412709'
 const line = `password=${sample}`
@@ -178,7 +178,8 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
     const protection = kernel.plugins.contentProtection()!
     await assert.rejects(protection.authorize({ conversationId: 1, nodeId: 'local', target: { kind: 'file', path: join(dataDir, 'target') } }, [ref]), { code: 'privacy_reference_expired' })
     const conv = await kernel.conversations.createConversation()
-    await kernel.conversations.resetConversation(conv.id, { handoff: `password=${handoffValue}` })
+    await captureTurn(first, conv.id, `password=${handoffValue}`)
+    await kernel.conversations.resetConversation(conv.id, { handoff: `Continue with ${handoffValue}` })
     const next = await captureTurn(first, conv.id, 'continue the handoff')
     const [keep] = contentReferences(next.userTexts.join('\n'))
     assert.ok(keep && !next.userTexts.join('\n').includes(handoffValue))
@@ -186,11 +187,20 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
     await kernel.plugins.disable(plugin)
   } finally { await first.close() }
 
-  // Model a process dying after the SDK stored the reset and before the session-doc mirror removed its old row.
+  // Restore the mirror state from before the SDK's committed resets were observed.
   const saved = new DatabaseSync(dbPath)
   try {
-    saved.prepare('INSERT INTO helmx_plugin_session_docs VALUES (?, ?, ?, ?, ?)').run(plugin, storedDocName, 1, stale.value, stale.updated_at)
+    const insert = saved.prepare('INSERT INTO helmx_plugin_session_docs VALUES (?, ?, ?, ?, ?)')
+    insert.run(plugin, storedDocName, 1, stale.value, stale.updated_at)
+    const active = readStoredValues(saved, handoff.id)
+    assert.ok(active)
+    const { applied, ...staged } = JSON.parse(active.value)
+    assert.equal(typeof applied, 'number')
+    assert.equal(typeof staged.handoff, 'string')
+    saved.prepare('DELETE FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ? AND conversation_id = ?').run(plugin, storedDocName, handoff.id)
+    insert.run(plugin, `$reset:${staged.handoff}:values`, handoff.id, JSON.stringify(staged), active.updated_at)
   } finally { saved.close() }
+  assert.deepEqual(sqliteTablesContaining(dbPath, handoffValue), [])
   const restarted = await open(dataDir)
   try {
     await restarted.kernel.plugins.enable(plugin)
@@ -210,6 +220,80 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
       assert.equal(readStoredValues(db, handoff.id), undefined)
     } finally { db.close() }
   } finally { await restarted.close() }
+})
+
+test('只恢复含密文的会话数据库时要求原密钥', async t => {
+  const original = await open(useTempDir(t, 'helmx-privacy-original-'))
+  try {
+    await original.kernel.plugins.enable(plugin)
+    await captureTurn(original, 1, line)
+  } finally { await original.close() }
+  const dataDir = useTempDir(t, 'helmx-privacy-restored-')
+  await copyFile(join(original.dataDir, 'state.sqlite'), join(dataDir, 'state.sqlite'))
+  await assert.rejects(open(dataDir), { code: 'encryption_key_missing' })
+  await assert.rejects(access(join(dataDir, 'keys', 'master.key')), { code: 'ENOENT' })
+})
+
+test('忙时排队的重置在下一轮开始前启用交接映射', async () => {
+  const env = await open()
+  const { kernel, dataDir, faux } = env
+  let entered = false
+  const held = heldResponse(() => { entered = true })
+  try {
+    await kernel.plugins.enable(plugin)
+    const previous = await captureTurn(env, 1, line)
+    const [oldRef] = contentReferences(previous.userTexts.join('\n'))
+    assert.ok(oldRef)
+    const path = join(dataDir, 'handoff.txt')
+    faux.setResponses([held.step, ({ messages }) => {
+      const userText = messages.filter(m => m.role === 'user').map(m => m.content).join('\n')
+      const [newRef] = contentReferences(userText)
+      assert.ok(newRef && newRef !== oldRef && !userText.includes(sample))
+      return fauxToolMsg('write', { path, content: newRef })
+    }, fauxAssistantMessage('done')])
+    await kernel.conversations.submitInput(1, 'Hold this turn')
+    await waitFor(() => entered)
+    await kernel.conversations.resetConversation(1, { handoff: `Continue with ${sample}` })
+    await kernel.conversations.submitInput(1, 'Use the handoff', { whenBusy: 'followUp' })
+    const approval = decide(env, 1, 'once')
+    held.release(fauxAssistantMessage('settled before handoff'))
+    await approval
+    await kernel.conversations.waitForIdle(1)
+    assert.equal(await readFile(path, 'utf8'), sample)
+    assert.deepEqual(sqliteTablesContaining(join(dataDir, 'state.sqlite'), sample), [])
+  } finally {
+    held.release(fauxAssistantMessage('release on cleanup'))
+    await env.close()
+  }
+})
+
+test('工具交接只让新上下文中的引用生效', async () => {
+  const env = await open()
+  const { kernel, dataDir } = env
+  try {
+    await kernel.plugins.enable(plugin)
+    await kernel.plugins.register({
+      id: 'test:privacy-handoff', name: 'Privacy handoff fixture', version: '1.0.0',
+      definePlugin(ctx) {
+        ctx.tool({
+          name: 'privacy_handoff', description: 'Hand off the current conversation', inputSchema: { type: 'object' },
+          execute: () => ({ output: 'continuing', control: { handoff: `Continue with ${sample}` } }),
+        })
+      },
+    })
+    kernel.refreshPluginTools()
+    const previous = await captureTurn(env, 1, line)
+    const [oldRef] = contentReferences(previous.userTexts.join('\n'))
+    const next = await captureTurn(env, 1, 'Start the handoff', [fauxToolMsg('privacy_handoff', {})])
+    const [newRef] = contentReferences(next.userTexts.join('\n'))
+    assert.ok(oldRef && newRef && newRef !== oldRef)
+    assert.deepEqual(sqliteTablesContaining(join(dataDir, 'state.sqlite'), sample), [])
+    const use = { conversationId: 1, nodeId: 'local', target: { kind: 'file', path: join(dataDir, 'target') } } as const
+    const protection = kernel.plugins.contentProtection()!
+    await assert.rejects(protection.authorize(use, [oldRef]), { code: 'privacy_reference_expired' })
+    const [allowed] = await Promise.all([protection.authorize(use, [newRef]), decide(env, 1, 'once')])
+    assert.equal(allowed.get(newRef), sample)
+  } finally { await env.close() }
 })
 
 test('授权绑定会话、节点和具体目标，文件与命令只在执行时使用原值', async () => {

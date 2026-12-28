@@ -4,16 +4,16 @@ import {
   compareCodeUnit,
   isPlainObject,
   redactJsonValue,
+  type EncryptedPluginSessionDocHandle,
   type PluginDocHandle,
   type PluginDocOptions,
   type PluginManifestDoc,
-  type PluginSessionDocHandle,
   type PluginSessionDocOptions,
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
 } from '@helmx/protocol'
 import type { StorageEncryptionPort } from '../platform-ports.js'
-import { ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, encryptedSessionDocRecord } from './encrypted-session-doc.js'
+import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, encryptedSessionDocRecord, handoffDigest } from './encrypted-session-doc.js'
 import { assertValidId, jsonClone } from './shared.js'
 
 export interface PluginDocStore {
@@ -38,6 +38,7 @@ export interface PluginDocRegistryOptions {
   sessionStore?: PluginSessionDocStore
   assertConversationExists?: (conversationId: number) => { lastEntryId?: number } | void
   encryption?: StorageEncryptionPort
+  contextId?: (conversationId: number) => number
   emitSessionDocUpdated?: (doc: PublicPluginSessionDoc) => void
   maxDocJsonBytes?: number
   redactText?: (text: string) => string
@@ -158,7 +159,7 @@ export class PluginDocRegistry {
     }
   }
 
-  registerSessionDoc<T>(pluginId: string, name: string, initial: T, opts: PluginSessionDocOptions | undefined, assertUsable: () => void): PluginSessionDocHandle<T> {
+  registerSessionDoc<T>(pluginId: string, name: string, initial: T, opts: PluginSessionDocOptions | undefined, assertUsable: () => void): EncryptedPluginSessionDocHandle<T> {
     const { docs, isPublic, durable, fallback, encode, sessionStore: store, emitSessionDocUpdated: emit } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
     const transient = durable ? undefined : new Map<number, T>()
     const encrypted = opts?.encrypted === true
@@ -170,8 +171,8 @@ export class PluginDocRegistry {
     }
     const decode = (id: number, raw: string): T => {
       if (!encrypted) return JSON.parse(raw)
-      const { through, ciphertext } = encryptedSessionDocRecord(raw)
-      const json = encryption().open(ciphertext, encryptedSessionDocBinding(pluginId, name, id, through))
+      const { through, ciphertext, handoff } = encryptedSessionDocRecord(raw)
+      const json = encryption().open(ciphertext, encryptedSessionDocBinding(pluginId, name, id, through, handoff))
       try { return JSON.parse(json) } catch {
         throw new HelmxError('encrypted_session_doc_invalid', 'Decrypted session document is not valid JSON.', 500)
       }
@@ -195,14 +196,18 @@ export class PluginDocRegistry {
       if (!emit) throw new HelmxError('session_doc_port_unavailable', `Plugin ${pluginId} public sessionDoc ${name} is missing its event emitter port`, 501, { pluginId, name, conversationId })
       emit({ pluginId, name, conversationId, value: transient || deleted ? structuredClone(value) : value, ...(deleted ? { deleted } : {}) })
     }
+    const writeEncrypted = (id: number, json: string, handoff?: string) => {
+      const through = Math.max(this.options.assertConversationExists!(id)?.lastEntryId ?? 0, this.options.contextId?.(id) ?? 0)
+      const ciphertext = encryption().seal(json, encryptedSessionDocBinding(pluginId, name, id, through, handoff))
+      const row = JSON.stringify({ through, ciphertext, handoff })
+      const address = handoff === undefined ? storageName : `${ENCRYPTED_RESET_DOC_PREFIX}${handoff}:${name}`
+      store!.put(pluginId, address, id, row)
+    }
     const write = (conversationId: number, next: T) => {
       const { value, json } = encode(next, conversationId)
       if (transient) transient.set(conversationId, value)
-      else if (encrypted) {
-        const through = this.options.assertConversationExists!(conversationId)?.lastEntryId ?? 0
-        const ciphertext = encryption().seal(json, encryptedSessionDocBinding(pluginId, name, conversationId, through))
-        store!.put(pluginId, storageName, conversationId, JSON.stringify({ through, ciphertext }))
-      } else store!.put(pluginId, storageName, conversationId, json)
+      else if (encrypted) writeEncrypted(conversationId, json)
+      else store!.put(pluginId, storageName, conversationId, json)
       publish(conversationId, value)
     }
     const get = (id: number) => { guard(id); return read(id) }
@@ -211,6 +216,16 @@ export class PluginDocRegistry {
       get,
       set: (id, next) => { guard(id); write(id, next) },
       update: (id, fn) => write(id, fn(get(id))),
+      contextId: (id) => {
+        guard(id)
+        if (!encrypted || !this.options.contextId) throw new HelmxError('session_context_unavailable', 'Encrypted session context is unavailable.', 501)
+        return this.options.contextId(id)
+      },
+      stageReset: (id, handoff, value) => {
+        guard(id)
+        if (!encrypted) throw new HelmxError('invalid_doc_spec', 'Staging a reset requires an encrypted session document.', 400)
+        writeEncrypted(id, encode(value, id).json, handoffDigest(handoff))
+      },
       delete: (id) => {
         guard(id)
         if (transient) transient.delete(id)

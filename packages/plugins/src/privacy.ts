@@ -37,6 +37,9 @@ export function createPrivacyPlugin(): PluginDefinition {
         redact,
         load: values.get,
         save: values.set,
+        contextId: values.contextId,
+        stageReset: values.stageReset,
+        isArchived: id => isConversationArchived(ctx.host.getConversation(id)),
         approve: (use, refs) => confirmUse(ctx, use, refs),
         record(id, record) {
           history.update(id, rows => [record, ...rows.filter(r => r.taskId !== record.taskId || r.attempt !== record.attempt)].slice(0, 10))
@@ -54,7 +57,7 @@ export function createPrivacyPlugin(): PluginDefinition {
       ctx.host.onEvent('conversation.entry', raw => {
         const entry = asConversationEntryEvent(raw)
         if (entry?.kind !== 'pi.reset') return
-        protection.forget(entry.conversationId)
+        protection.clearPreviousContext(entry.conversationId)
         history.delete(entry.conversationId)
       })
       ctx.service({

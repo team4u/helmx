@@ -20,8 +20,10 @@ export interface ContentUse {
 }
 export interface ContentProtection {
   readonly revision?: string
-  /** Prepare references for the handoff. Commit after the reset is durably placed. */
-  prepareReset?(conversationId: number, handoff?: string): { handoff?: string; commit(): void }
+  /** Prepare and stage private references for the handoff before the reset can be stored. */
+  prepareReset?(conversationId: number, handoff: string): string
+  /** Returns the generation of permissions bound to this conversation, if supported. */
+  useGeneration?(conversationId: number): string
   /** Capture before persistence. An absent conversation creates no reusable authority. */
   capture(conversationId: number | undefined, text: string, field?: string): string
   /** Project a private copy for just this provider. Call finish before sending, even on a blocked request. */
