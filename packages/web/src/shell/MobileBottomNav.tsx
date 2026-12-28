@@ -22,6 +22,7 @@ import {
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
+import { overviewTabKey } from '../lib/target-path-model.js'
 import { CENTER_META, CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
@@ -31,7 +32,7 @@ import { resolveSidebarBadgeStatusTone } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention, useScreenCatalog } from './use-attention-indicator.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
-import { resolveBackgroundTabsStatusLight } from './workspace-tabs-model.js'
+import { resolveBackgroundTabsStatusLight, resolveWorkspaceTabTarget } from './workspace-tabs-model.js'
 
 export interface MobileBottomNavProps {
   tabSwitcherOpen?: boolean
@@ -72,6 +73,7 @@ export function MobileBottomNav({
   useEffect(() => { if (!hasCreateMenu) setMenu((current) => current === 'new' ? null : current) }, [hasCreateMenu])
 
   const activeTab = activeMobileBottomNavTab(primaryTarget)
+  const onGlobalOverview = primaryTarget.kind === 'overview' && overviewTabKey(primaryTarget) === 'overview'
   const tabCount = workspaceTabs.strip.tabs.length
   const tabCountMeta = formatMobileNavTabCount(tabCount)
   const tabBgStatus = useMemo(
@@ -81,14 +83,16 @@ export function MobileBottomNav({
   const appEntries = useScreenCatalog()
   const appBadges = useSidebarBadges(appEntries)
 
+  const openConversationsDrawer = () => onOpenConversationsDrawer?.(chatsRef.current)
   const handleChatsClick = () => {
     setMenu(null)
-    onOpenConversationsDrawer?.(chatsRef.current)
+    if (onGlobalOverview) openConversationsDrawer()
+    else openTarget(resolveWorkspaceTabTarget(workspaceTabs, 'overview') ?? { kind: 'overview' })
   }
 
   const handleNewClick = () => {
-    if (!externalStore || !defaultTopicProfile(externalStore)) return handleChatsClick()
     setMenu(null)
+    if (!externalStore || !defaultTopicProfile(externalStore)) return openConversationsDrawer()
     void startNewTopic(externalStore)
   }
 
@@ -101,7 +105,7 @@ export function MobileBottomNav({
 
   return (
     <nav className="mobile-bottom-nav" aria-label={t('shell.mobileNav.ariaLabel')} data-swipe-ignore="true" data-testid="mobile-bottom-nav">
-      <button type="button" className={`mobile-bottom-nav-btn${activeTab === 'conversations' ? ' active' : ''}`} aria-label={t('shell.mobileNav.conversationsAria')} title={t('shell.mobileNav.conversations')} aria-current={activeTab === 'conversations' ? 'page' : undefined} ref={chatsRef} aria-haspopup="dialog" data-testid="mobile-nav-chats" onClick={handleChatsClick}>
+      <button type="button" className={`mobile-bottom-nav-btn${activeTab === 'conversations' ? ' active' : ''}`} aria-label={t(onGlobalOverview ? 'shell.mobileNav.conversationsAria' : 'modals.palette.cmd.openOverview')} title={t('shell.mobileNav.conversations')} aria-current={activeTab === 'conversations' ? 'page' : undefined} ref={chatsRef} aria-haspopup={onGlobalOverview ? 'dialog' : undefined} data-testid="mobile-nav-chats" onClick={handleChatsClick}>
         <span className="mobile-bottom-nav-icon">
           <HelmxIcon name="message-square" size={20} />
           {attention.tone !== null && <StatusLight tone={attention.tone} size="sm" decorative className="mobile-bottom-nav-dot" />}

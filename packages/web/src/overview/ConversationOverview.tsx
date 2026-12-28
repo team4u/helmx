@@ -1,5 +1,6 @@
 import { ConversationList } from './ConversationList.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useConversationPreview } from '@helmx/plugin-client'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
   EmptyState, HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar,
@@ -57,7 +58,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const { t } = useWebLocale()
   const { primaryTarget, rightTarget } = useLocationTargets()
   const { openTarget, setScreenParams } = useStoreActions()
-  const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
   const target = isSplit ? rightTarget : primaryTarget
   const params = target?.kind === 'overview' ? target.params : undefined
   const fixed = params?.fixed === '1'
@@ -89,12 +89,11 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     </Screen>
   ) : (
     <OverviewContent key={fixedScope} isSplit={isSplit} title={title} fixedScope={fixedScope} params={params}
-      filters={filters} grouping={grouping} openConversation={openConversation} />
+      filters={filters} grouping={grouping} />
   )
 }
 
-function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, filters: routeFilters, grouping, openConversation }: {
-  openConversation: (id: number) => void
+function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, filters: routeFilters, grouping }: {
   isSplit: boolean
   title: string
   fixedScope?: string
@@ -104,6 +103,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 }): ReactNode {
   const { locale, t } = useWebLocale()
   const { openTarget, openRightConversation, setScreenParams } = useStoreActions()
+  const previewConversation = useConversationPreview()
   const { background } = useActivityBackground()
   const viewedConversationIds = useViewedConversations(useReadingTargets(true))
   const conversations = useConversations()
@@ -248,8 +248,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const batch = useOverviewBatch(batchRoots, readTargets, isArchivedView, overviewParams?.scope)
 
   const openTargetRequest = useCallback(
-    (req: ConversationOpenRequest) => openTarget({ kind: 'conversation', conversationId: req.conversationId }, { ...(isSplit ? { split: true } : {}), ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}) }),
-    [openTarget, isSplit],
+    (req: ConversationOpenRequest, origin?: HTMLElement) => previewConversation(req.conversationId, req.highlightEntryId, origin, { askId: req.askId }),
+    [previewConversation],
   )
   const handleSelectProject = useCallback((key: string) => {
     focusToolbarEntry('filters')
@@ -409,8 +409,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
                   if (e.key !== 'Enter' || batch.batchMode || !anyFilterActive || visibleCards.length !== 1) return
                   if (isArchivedView && (searchPending || archivePage.loading || archivePage.error || archivePage.matching.length !== 1)) return
                   e.preventDefault()
-                  clearSearchTimer()
-                  openConversation(overviewRowId(visibleCards[0]!))
+                  previewConversation(overviewRowId(visibleCards[0]!), undefined, e.currentTarget)
                 }}
               />
             </div>
@@ -501,7 +500,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
         </TriageCardGrid>
       ) : (
         <ConversationList sections={sections} toggleGroup={toggleGroupCollapsed} anchorKey={JSON.stringify([overviewParams, searchDraft])}
-          viewed={viewedConversationIds} isSplit={isSplit} onOpen={openConversation} onTarget={openTargetRequest} onSplit={openRightConversation}
+          viewed={viewedConversationIds} isSplit={isSplit} onTarget={openTargetRequest} onSplit={openRightConversation}
           scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? directories : [], onSelectProject: handleSelectProject,
             showAutomated: () => applyFilterParam({ source: 'automated' }),
             searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv }} />

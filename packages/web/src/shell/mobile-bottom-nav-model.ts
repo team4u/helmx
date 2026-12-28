@@ -16,9 +16,8 @@ export function formatMobileNavTabCount(count: number): MobileNavTabCountMeta {
   return n > 99 ? { text: '99+', overflow: true, empty: false } : { text: String(n), overflow: false, empty: false }
 }
 
-export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNavTab | null {
-  if (target.kind === 'conversation' || target.kind === 'assistant') return 'conversations'
-  if (target.kind === 'overview') return null
+export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNavTab {
+  if (target.kind === 'conversation' || target.kind === 'assistant' || target.kind === 'overview') return 'conversations'
   if (target.kind === 'screen') return 'apps'
   if (target.kind === 'agent') return 'new'
   return 'settings'

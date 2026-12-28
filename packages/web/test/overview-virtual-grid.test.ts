@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import { actClick, actEvent, actKey, buttonByText, makeRect, stubResizeObserver, waitForCondition } from './helpers/dom-harness.js'
-import { makeAsk } from './helpers/fixtures.js'
+import { makeAsk, makeConversationDetail } from './helpers/fixtures.js'
 import { clickMenuItem, getByRole } from './helpers/dom-interactions.js'
 import { conv, disposeOverviewTestEnv, installConversationMutationStub, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 
@@ -157,8 +157,9 @@ test('总览以整排实际高度定位下一排，卡片增高和收起后重�
 
 test('虚拟总览变列和请求结算后仍定位到剩下的请求', async () => {
   const asks = [makeAsk({ id: 'first', createdAt: 1 }), makeAsk({ id: 'next', createdAt: 2 })]
-  const store = overviewStore({ conversations: [conv({ id: 1, status: 'blocked', pendingAskCount: 2 }),
-    ...Array.from({ length: 300 }, (_, i) => conv({ id: i + 2 }))], pendingAsks: asks, primaryTarget: { kind: 'overview' } })
+  const blocked = conv({ id: 1, status: 'blocked', pendingAskCount: 2 })
+  const store = overviewStore({ conversations: [blocked, ...Array.from({ length: 300 }, (_, i) => conv({ id: i + 2 }))],
+    conversationDetails: { 1: makeConversationDetail(blocked) }, pendingAsks: asks, primaryTarget: { kind: 'overview' } })
   await withGrid(store, async (container, resize) => {
     await resize(400)
     assert.ok(buttonByText(container, /Ask first/))
@@ -166,7 +167,9 @@ test('虚拟总览变列和请求结算后仍定位到剩下的请求', async ()
     await resize(900)
     assert.doesNotMatch(container.textContent!, /Ask first/)
     await actClick(buttonByText(container, /Ask next/))
-    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 1, id: 'next' })
+    assert.ok(document.querySelector('.conversation-preview .ask-dock-panel:not([hidden])')?.textContent?.includes('Ask next'))
+    assert.equal(store.getNavSlice().requestedAsk, undefined)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   })
 })
 

@@ -8,8 +8,6 @@ import * as React from 'react'
 import { act } from 'react'
 import { groupDirectoryFixture } from './helpers/overview-harness.js'
 import { screenNavPair } from './helpers/shell-catalog.js'
-import { GroupComposer } from '@helmx/plugin-client'
-import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { UiStateStore } from '@helmx/ui'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import {
@@ -49,6 +47,11 @@ async function mountChat(options: FetchHarnessOptions, ready = '[data-testid="mo
   return harness.getHost()!
 }
 
+async function openGlobalOverview(host: HTMLElement, hash = '#/overview') {
+  await clickAndWait(host.querySelector('[data-testid="mobile-nav-chats"]'), () => window.location.hash === hash)
+  assert.ok(!host.querySelector('.sidebar-open'))
+}
+
 async function openChats(host: HTMLElement) {
   const hash = window.location.hash
   const count = host.querySelector('[data-testid="mobile-nav-tabs"]')!.getAttribute('data-tab-count')
@@ -59,6 +62,7 @@ async function openChats(host: HTMLElement) {
 }
 
 async function returnToChat(host: HTMLElement) {
+  if (window.location.hash !== '#/overview') await openGlobalOverview(host)
   const drawer = await openChats(host)
   await clickAndWait(drawer.querySelector('[data-conversation-id="1"] .sidebar-overview-open'),
     () => window.location.hash === '#/c/1' && !host.querySelector('.sidebar-open'))
@@ -108,7 +112,7 @@ describe('mobile-bottom-nav', () => {
   test('pure helpers map every ResolvedTarget, format tab counts, and detect soft keyboard', () => {
     for (const [target, expected] of [
       [{ kind: 'conversation', conversationId: 1 }, 'conversations'],
-      [{ kind: 'overview' }, null],
+      [{ kind: 'overview' }, 'conversations'],
       [{ kind: 'agent', profileId: 'assistant' }, 'new'],
       [{ kind: 'screen', pluginId: 'notes', screenId: 'index' }, 'apps'],
       [{ kind: 'profiles' }, 'settings'],
@@ -148,6 +152,8 @@ describe('mobile-bottom-nav', () => {
 
     const chatsBtn = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-chats"]')!
     assert.ok(isSwipeExcludedTarget(chatsBtn, host) && chatsBtn.getAttribute('aria-current') === 'page')
+    assert.ok(chatsBtn.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]'))
+    assert.ok(host.querySelector('.mobile-nav-toggle .mobile-nav-dot[data-tone="blocked"]'))
 
     const tabsBtn = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
     assert.ok(tabsBtn.getAttribute('data-tab-count') === '1' && tabsBtn.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
@@ -173,10 +179,8 @@ describe('mobile-bottom-nav', () => {
     assert.equal(tabsBtn.getAttribute('aria-pressed'), 'false')
     await navigateHash('#/c/1', () => window.location.hash === '#/c/1')
 
-    const drawer = await openChats(host)
-    const overview = getByRole(drawer, 'button', { name: 'All conversations', exact: true, selector: '.sidebar-view-all-btn' })
-    await clickAndWait(overview, () => window.location.hash === '#/overview' && !host.querySelector('.sidebar-open'))
-
+    await openGlobalOverview(host)
+    assert.equal(chatsBtn.getAttribute('aria-current'), 'page')
     await returnToChat(host)
 
     await clickAndWait(host.querySelector<HTMLElement>('[data-testid="mobile-nav-new"]'), () => window.location.hash.startsWith('#/a/assistant'))
@@ -194,25 +198,30 @@ describe('mobile-bottom-nav', () => {
     assert.ok(host.querySelector('.mobile-workspace-tab-btn') === null)
   })
 
-  test('Chats opens the list over settings and standby without changing the page, draft or focus return anchor', async () => {
+  test('Chats navigates to the overview, then opens the drawer with focus return and keeps the prior standby draft', async () => {
     setMobileViewport()
     const host = await mountChat({})
     await navigateHash('#/settings/models', () => !!host.querySelector('.settings-nav'))
     const chats = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-chats"]')!
+    assert.equal(chats.getAttribute('aria-label'), 'Open conversation overview')
+    assert.equal(chats.hasAttribute('aria-haspopup'), false)
+    await openGlobalOverview(host)
+    assert.equal(chats.getAttribute('aria-haspopup'), 'dialog')
     const drawer = await openChats(host)
-    assert.ok(!drawer.querySelector('.settings-nav') && document.activeElement === drawer)
-    await dismissWithEscape(drawer, () => document.activeElement === chats && !!host.querySelector('.settings-nav'))
-    assert.equal(window.location.hash, '#/settings/models')
+    assert.ok(document.activeElement === drawer)
+    await dismissWithEscape(drawer, () => document.activeElement === chats)
+    assert.equal(window.location.hash, '#/overview')
+    await act(async () => window.history.back())
+    await waitForCondition(() => window.location.hash === '#/settings/models' && !!host.querySelector('.settings-nav'))
 
     const hash = '#/a/assistant?node=gpu&cwd=%2Fwork'
+    const selector = '.agent-standby-pane textarea.composer-textarea'
     await navigateHash(hash, () => !!host.querySelector('.agent-standby-pane'))
-    const editor = await waitForComposerEditor(host, '.agent-standby-pane textarea.composer-textarea')
-    await typeComposerText(editor, 'keep this draft')
-    const list = await openChats(host)
-    await clickAndWait(list.querySelector('.mobile-sidebar-close'), () => document.activeElement === chats)
-    assert.ok(editor.isConnected && editor.value === 'keep this draft')
-    assert.equal(window.location.hash, hash)
-    await returnToChat(host)
+    await typeComposerText(await waitForComposerEditor(host, selector), 'keep this draft')
+    await openGlobalOverview(host)
+    await act(async () => window.history.back())
+    await waitForCondition(() => window.location.hash === hash)
+    assert.equal((await waitForComposerEditor(host, selector)).value, 'keep this draft')
   })
 
   test.each([390, 1280])('定位命令在 %ipx 展开侧栏并聚焦当前会话', async width => {
@@ -234,7 +243,7 @@ describe('mobile-bottom-nav', () => {
     assert.equal(window.location.hash, '#/c/1')
   })
 
-  test('Chats keeps its explicit project filter across project screens and pinned apps', async () => {
+  test('Chats restores the global overview filter from a fixed project overview and keeps the drawer filter across apps', async () => {
     setMobileViewport()
     const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()
     const host = await mountChat({
@@ -248,12 +257,22 @@ describe('mobile-bottom-nav', () => {
     await act(async () => sendPluginDocEvent(2, 'demo:teams', 'roster', pluginDocs['demo:teams/roster']))
     await actHashChange('#/views/demo:teams/list?sp.teamId=a')
     assert.ok(host.querySelector('[data-testid="mobile-nav-apps"].active'))
+    await openGlobalOverview(host)
+    const globalHash = '#/overview?sp.bucket=running'
+    const projectHash = '#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa&sp.fixed=1'
+    await actHashChange(globalHash)
+    await actHashChange(projectHash)
+    const tabs = host.querySelector('[data-testid="mobile-nav-tabs"]')!
+    const count = tabs.getAttribute('data-tab-count')
+    await openGlobalOverview(host, globalHash)
+    assert.equal(tabs.getAttribute('data-tab-count'), count)
     const group = await openChats(host)
     assert.ok(group.querySelector('[data-conversation-id="1"]') && group.querySelector('[data-conversation-id="3"]'))
     await actClick(group.querySelector('[data-conversation-id="1"] .sidebar-project-tag'))
     assert.ok(group.querySelector('[data-conversation-id="1"]') && !group.querySelector('[data-conversation-id="3"]'))
     await actClick(group.querySelector('.mobile-sidebar-close'))
     await actHashChange('#/views/notes/index?sp.folder=work')
+    await openGlobalOverview(host, globalHash)
     const filtered = await openChats(host)
     assert.ok(filtered.querySelector('[data-conversation-id="1"]') && !filtered.querySelector('[data-conversation-id="3"]'))
     await clickAndWait(filtered.querySelector('.rail-quick-btn[aria-label="Notes"]'), () => !host.querySelector('.sidebar-open'))
@@ -265,8 +284,12 @@ describe('mobile-bottom-nav', () => {
     setMobileViewport()
     const host = await mountChat({ plugins: [makePlugin({ id: 'docs' })], ui: screenNavPair('docs', 'library', 'docs',
       { en: 'Library', 'zh-CN': '文档库' }, { workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'] } }, { quickEntry: true }) })
+    await openGlobalOverview(host)
     for (const hash of ['#/views/docs/library', '#/views/docs/library?sp.path=notes']) {
-      if (hash.includes('?')) await actHashChange(hash)
+      if (hash.includes('?')) {
+        await actHashChange(hash)
+        await openGlobalOverview(host)
+      }
       const drawer = await openChats(host)
       await clickAndWait(drawer.querySelector('.rail-quick-btn[aria-label="Library"]'), () => window.location.hash === hash && !drawer.querySelector('.sidebar-topic-actions'))
       assert.ok(drawer.isConnected && host.querySelector('.sidebar-open .sidebar-group'))
@@ -274,23 +297,22 @@ describe('mobile-bottom-nav', () => {
     }
   })
 
-  test('New from a drawer, its role picker and the create sheet returns focus to the same project editor', async t => {
+  test('New from a drawer, its role picker and the create sheet returns focus to the same project editor', async () => {
     setMobileViewport()
     const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()
     const pluginId = 'demo:teams'
-    seedPluginClientModule(pluginId, 'index.tsx', { Home: () => <GroupComposer groupId="a" /> })
-    t.onTestFinished(() => resetPluginClientCache())
     const host = await mountChat({
-      plugins: [{ ...plugins[0]!, clientHashes: { 'index.tsx': 'seeded' } }],
+      conversations: [makeShortcutConversation(3)],
+      plugins,
       profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
       ui: [
         ...uiContributions,
-        { pluginId, surface: 'screen', spec: { id: 'list', label: 'Teams', client: { module: 'index.tsx', export: 'Home' } } },
+        { pluginId, surface: 'screen', spec: { id: 'list', label: 'Teams' } },
         { pluginId, surface: 'commandPalette', spec: { id: 'create', title: 'Create team', create: true, target: 'screen:demo:teams/list?create=1' } },
       ],
     })
-    await act(async () => sendPluginDocEvent(2, pluginId, 'roster', pluginDocs['demo:teams/roster']))
-    await actHashChange('#/views/demo:teams/list?sp.teamId=a')
+    await act(async () => sendPluginDocEvent(2, pluginId, 'roster', { ...pluginDocs['demo:teams/roster'], byConversation: {} }))
+    await actHashChange('#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa&sp.fixed=1')
     const editor = await waitForComposerEditor(host, '.agent-standby-embedded textarea.composer-textarea')
     const hash = window.location.hash
     await typeComposerText(editor, 'review this change')
@@ -300,17 +322,17 @@ describe('mobile-bottom-nav', () => {
       assert.equal(window.location.hash, hash)
       assert.equal(editor.value, 'review this change')
     }
-    const drawer = await openChats(host)
+    const drawer = await openDrawer(host)
     await actClick(drawer.querySelector('.sidebar-filter-toggle'))
     await openListboxAndClick(drawer.querySelector('[aria-label="Filter by project"]'), 'Alpha')
     await actClick(drawer.querySelector('.sidebar-new-topic-btn'))
     await checkFocus()
-    await openListboxAndClick((await openChats(host)).querySelector('.new-topic-profile-trigger'), 'Coder')
+    await openListboxAndClick((await openDrawer(host)).querySelector('.new-topic-profile-trigger'), 'Coder')
     await checkFocus()
     await actClick(host.querySelector('[data-testid="mobile-nav-new"]'))
     await actClick(host.querySelector('.helmx-mobile-action-sheet-item'))
     await checkFocus()
-    await openListboxAndClick((await openChats(host)).querySelector('.new-topic-profile-trigger'), 'Assistant')
+    await openListboxAndClick((await openDrawer(host)).querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitForCondition(() => !!host.querySelector('.agent-standby-pane[data-agent="assistant"]'))
     assert.equal(window.location.hash, '#/a/assistant/scope/demo:teams/a?node=remote&cwd=%2Fwork%2Ftools')
   })
@@ -527,7 +549,7 @@ describe('mobile-bottom-nav', () => {
     assert.equal(host.querySelectorAll('[data-testid="mobile-bottom-nav"] .mobile-bottom-nav-label').length, 0)
     assert.deepEqual(
       [...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((el) => el.getAttribute('aria-label')),
-      ['会话列表', host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('aria-label'), '新建话题', '应用与视图', '设置与工具'],
+      ['打开会话总览', host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('aria-label'), '新建话题', '应用与视图', '设置与工具'],
     )
 
     await actPointerDown(settingsTrigger)

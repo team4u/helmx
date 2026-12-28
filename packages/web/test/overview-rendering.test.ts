@@ -13,8 +13,10 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
+import { makeAsk, makeAssistantEntry, makeConversationDetail } from './helpers/fixtures.js'
+import { withFetchJson } from './helpers/fetch-stub.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -32,6 +34,7 @@ const segTab = (scope: ParentNode, match: string, startsWith = false) =>
 const sectionGroupKeys = (scope: ParentNode) => [...scope.querySelectorAll<HTMLElement>('.overview-section')].map((el) => el.getAttribute('data-group-key'))
 const applyHash = async (store: ReturnType<typeof overviewStore>, hash: string) => { await runAct(() => store.navActions.applyExternalLocation(parseLocationHash(hash))); await overviewSettle() }
 const cardsCount = (root: ParentNode) => root.querySelectorAll('.overview-card').length
+const expectPreview = (id: number) => assert.equal(previewDialog()?.querySelector('.text-muted.mono')?.textContent, `#${id}`)
 
 test('contributed overview groups, URL scope and bucket totals track directory changes independently of cwd', async () => {
   const fixture = groupDirectoryFixture()
@@ -112,13 +115,16 @@ test('总览角色筛选直达根会话，错误入口和归档编号搜索仍�
   ] })
   await withArchiveOverview(store, async ({ container }) => {
     await actClick(cardById(container, 1))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    await applyHash(store, '#/overview?sp.profile=assistant')
+    expectPreview(1)
+    await closePreview()
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { profile: 'assistant' } })
     await actClick(container.querySelector('.overview-error-jump-btn'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
+    expectPreview(2)
+    await closePreview()
     await applyHash(store, '#/overview?sp.bucket=archived&sp.profile=assistant&sp.q=%235')
     await actClick(cardById(container, 5))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 5 })
+    expectPreview(5)
+    assert.equal(store.getPrimaryTarget().kind, 'overview')
   })
 })
 
@@ -318,36 +324,31 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
     primaryTarget: { kind: 'overview' },
     uiContributions: [{ pluginId: 'builtin:workflow', surface: 'workbench.panel' as const, spec: { id: 'runs', label: { en: 'Runs' }, badge: { doc: 'run-badges', byConversationField: 'byConversation' } } }],
     pluginDocs: { 'builtin:workflow/run-badges': { byConversation: { '5': { count: 1, tone: 'accent', footerText: '1 Running' } } } },
-  }), async ({ container }) => {
+  }), ({ container }) => {
     const card = container.querySelector<HTMLElement>('.overview-card')!
     assert.ok(card.querySelector('.overview-card-head-meta .overview-card-status-slot .status-dot-background') !== null)
     assert.ok(card.querySelector('.overview-card-open .status-dot') === null && card.querySelector('.overview-card-head .status-dot-working') === null)
-    assert.equal(card.querySelector('.overview-running-source')?.textContent, 'Sub-conversation · 后台子代理')
-    const children = buttonByText(card, '1 sub-conversation · 1 active')!
-    assert.equal(children.getAttribute('aria-expanded'), 'false')
-    await actClick(children)
-    assert.equal(card.querySelector('.helmx-list-row-title')?.textContent, '后台子代理')
-    assert.ok(card.querySelector('.helmx-list-row-status .status-dot-working'))
+    assert.match(card.textContent!, /Running in background/)
+    assert.doesNotMatch(card.textContent!, /后台子代理|sub-conversations?/)
+    assert.ok(!card.querySelector('.overview-chip, .helmx-list-row'))
   })
 
   const store = overviewScenarioStore()
   await withOverview(store, async ({ container }) => {
     const cards = container.querySelectorAll('.overview-card')
     assert.equal(cards.length, 3)
-    assert.ok(cards[0]!.textContent?.includes('出错的重构') && cards[0]!.textContent?.includes('待审批子任务'))
-    assert.ok(cards[0]!.querySelector('.overview-card-head .status-dot') === null && cards[0]!.querySelector('.overview-chip .status-dot-blocked') !== null)
+    assert.ok(cards[0]!.textContent?.includes('出错的重构'))
+    assert.ok(cards[0]!.querySelector('.overview-card-head .status-dot-blocked'))
     const reason = cards[0]!.querySelector('.overview-card-attention')!
     assert.equal(reason.textContent, 'Waiting for you')
     assert.equal(cards[0]!.querySelector('.overview-card-open')?.getAttribute('aria-describedby'), reason.id)
     assert.ok(cards[1]!.querySelector('.overview-card-head .status-dot-working') !== null && cards[1]!.querySelector('.conv-activity-line')?.textContent === 'Generating' && container.textContent?.includes('3 conversation groups'))
 
     await actClick(cards[0] as HTMLElement)
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 11 })
+    expectPreview(11)
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'overview' })
     assert.equal(store.getNavSlice().activeModal, null)
-    await actClick(container.querySelector<HTMLButtonElement>('.overview-chip')!)
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 11 })
-
-    await runAct(() => store.actions.openTarget({ kind: 'overview' }))
+    await closePreview()
     const menuTrigger = cards[0]!.querySelector<HTMLButtonElement>('.overview-card-actions button[aria-haspopup="menu"]')!
     const findOpenRight = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in workbench'))!
     await openDropdownTrigger(menuTrigger)
@@ -361,10 +362,20 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
     assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
   })
 
-  const unreadStore = overviewStore({ conversations: [conv({ id: 8, status: 'done', unread: true }), conv({ id: 9, status: 'done', unread: false })], primaryTarget: { kind: 'overview' } })
+  const done = conv({ id: 8, status: 'done', unread: true, lastEntryId: 45, runDurationMs: 3000 })
+  const unreadStore = overviewStore({ conversations: [done, conv({ id: 9, status: 'done', unread: false })], primaryTarget: { kind: 'overview' },
+    conversationDetails: { 8: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Build completed successfully.', { id: 45 })] }) } })
   await withOverview(unreadStore, async ({ container }) => {
-    assert.ok(cardById(container, 8)?.querySelector('.status-dot-done') !== null && cardById(container, 9)?.querySelector('.status-dot-done') === null && segTab(container, 'Unread')?.textContent?.includes('1'))
-    await runAct(() => unreadStore.actions.openTarget({ kind: 'conversation', conversationId: 8 }, { split: true }))
+    const card = cardById(container, 8)!
+    assert.ok(card.querySelector('.status-dot-done') && !cardById(container, 9)?.querySelector('.status-dot-done'))
+    assert.equal(card.querySelector('.overview-card-result')?.textContent, 'Build completed successfully.')
+    await actClick(buttonByText(card, 'View result'))
+    expectPreview(8)
+    assert.ok(previewDialog()?.querySelector('textarea'))
+    assert.ok(segTab(container, 'Unread')?.textContent?.includes('1'))
+    assert.equal(unreadStore.getPrimaryTarget().kind, 'overview')
+    await actClick(previewDialog()?.querySelector('button[aria-label="Open in workbench"]'))
+    assert.deepEqual(unreadStore.getRightTarget(), { kind: 'conversation', conversationId: 8, entryId: 45 })
     assert.ok(cardById(container, 8)?.querySelector('.status-dot-done') === null && segTab(container, 'Unread')?.textContent?.includes('0'))
   })
 })
@@ -456,7 +467,7 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
   })
 })
 
-test('running overview shows the current tool independently of a progress contribution', async () => {
+test('running overview prioritizes active calls in a two-row preview independently of plugin progress', async () => {
   const pluginId = 'demo-progress'
   const module = 'progress.tsx'
   seedPluginClientModule(pluginId, module, {
@@ -466,8 +477,11 @@ test('running overview shows the current tool independently of a progress contri
   const store = overviewStore({
     primaryTarget: { kind: 'overview' },
     conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 })],
-    conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now,
-      tools: [{ callId: 'verify', toolName: 'bash', input: { command: 'cd /work/helm && pnpm verify' }, status: 'running', startedAt: now - 6000 }] } },
+    conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now, tools: [
+      { callId: 'verify', toolName: 'bash', input: { command: 'cd /work/helm && pnpm verify' }, status: 'running', startedAt: now - 6000, result: 'Running 15/30 tests' },
+      { callId: 'read', toolName: 'read', input: { path: '/work/helm/AGENTS.md' }, status: 'done' },
+      { callId: 'edit', toolName: 'edit', input: { path: '/work/helm/packages/web/results.ts' }, status: 'done' },
+    ] } },
     plugins: [{ id: pluginId, name: 'Demo', version: '1.0.0', enabled: true, hooks: [], actions: [], tools: [], clientHashes: { [module]: 'seeded' } }],
     uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'progress', target: OVERVIEW_CARD_PROGRESS_SLOT, client: { module, export: 'Progress' } } }],
   })
@@ -475,13 +489,49 @@ test('running overview shows the current tool independently of a progress contri
     const card = cardById(container, 1)!
     const activity = card.querySelector('.overview-running-activity')!
     assert.equal(card.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #1')
-    assert.equal(activity.querySelector('.conv-activity-label')?.textContent, 'Run')
-    assert.equal(activity.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')
-    assert.match(activity.querySelector('.conv-activity-elapsed')?.textContent ?? '', /\d+s/)
+    const activityRows = Array.from(activity.querySelectorAll('.conv-activity-line'))
+    assert.deepEqual(activityRows.map(row => row.querySelector('.conv-activity-label')?.textContent), ['Run', 'Edit'])
+    assert.equal(activityRows[0]!.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')
+    assert.match(activityRows[0]!.querySelector('.conv-activity-elapsed')?.textContent ?? '', /\d+s/)
+    assert.doesNotMatch(activity.textContent!, /15\/30|AGENTS\.md/)
     await runAct(() => store.updateLive(s => ({ ...s, uiContributions: [], plugins: s.plugins.map(plugin => ({ ...plugin, enabled: false })) })))
     assert.ok(!card.querySelector('.overview-card-progress-slot'))
     assert.ok(card.querySelector('.overview-running-activity') === activity)
   })
+})
+
+test('总览在手机弹层内选中指定子会话审批并保留原页', async () => {
+  const media = mockMatchMedia(query => query.includes('max-width'))
+  const child = conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 2 })
+  const target = { kind: 'overview' as const, params: { bucket: 'needs_attention' } }
+  const detail = makeConversationDetail(child)
+  const store = overviewStore({ primaryTarget: target, conversations: [conv({ id: 1 }), child],
+    conversationDetails: { 11: detail },
+    pendingAsks: [makeAsk({ id: 'first', conversationId: 11 }), makeAsk({ id: 'second', conversationId: 11, createdAt: 2 })],
+  })
+  try {
+    await withFetchJson({ 'GET /api/conversations/11': () => detail }, () => withOverview(store, async ({ container }) => {
+      await actClick(buttonByText(container, /1 more pending/i))
+      await actClick(buttonByText(container, /Ask second/))
+      expectPreview(11)
+      assert.ok(previewDialog()?.classList.contains('helmx-mobile-sheet'))
+      assert.match(previewDialog()?.querySelector('.ask-dock-panel:not([hidden])')?.textContent ?? '', /Ask second/)
+      assert.deepEqual(store.getPrimaryTarget(), target)
+      assert.equal(store.getNavSlice().requestedAsk, undefined)
+      await closePreview()
+      const request = buttonByText(container, /Ask second/)
+      await actClick(request)
+      const openInWorkbench = () => previewDialog()?.querySelector('button[aria-label="Open in workbench"]')
+      await waitForCondition(() => !!openInWorkbench())
+      const firstAsk = [...previewDialog()!.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.includes('Ask first'))
+      await actClick(firstAsk)
+      assert.match(previewDialog()?.querySelector('.ask-dock-panel:not([hidden])')?.textContent ?? '', /Ask first/)
+      await actClick(openInWorkbench())
+      assert.deepEqual(store.getPrimaryTarget(), target)
+      assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 11 })
+      assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 11, id: 'first' })
+    }))
+  } finally { media.restore() }
 })
 
 test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入口/rail 状态点契约', async () => {
@@ -549,7 +599,7 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
   for (const token of ['rail-overview-btn', 'sidebar-overview-open-btn', 'rail-space-dot']) assert.ok(!quietHtml.includes(token))
 })
 
-test('ConversationOverview：归档分组无状态灯、数据就绪门控、空态清除、后代展开收起与分屏实例', async () => {
+test('ConversationOverview：归档分组无状态灯、数据就绪门控、空态清除、紧凑卡片与分屏预览', async () => {
   const archStore = overviewStore({ conversations: [conv({ id: 1, status: 'working', createdAt: 9000 }), conv({ id: 60, tags: [ARCHIVED_TAG], createdAt: 6000 })], primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   await withArchiveOverview(archStore, async ({ container }) => {
     assert.ok(cardsCount(container) === 1 && container.querySelectorAll('.overview-section').length === 0 && container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length === 0)
@@ -587,35 +637,34 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
     primaryTarget: { kind: 'overview' },
   })
   await withOverview(descStore, async ({ container }) => {
-    const activeCard = cardById(container, 1)!
-    const childRows = () => [...activeCard.querySelectorAll('.helmx-list-row-trigger')]
-    const more = () => buttonByText(activeCard, '7 sub-conversations')!
-    assert.equal(childRows().length, 0)
-    assert.equal(more().getAttribute('aria-expanded'), 'false')
-    await actClick(more())
-    assert.equal(childRows().length, 7)
-    assert.equal(more().getAttribute('aria-expanded'), 'true')
-    const navT = descStore.getNavSlice().primaryTarget
-    assert.ok(navT.kind === 'overview' && navT.params === undefined)
-    await actClick(more())
-    assert.equal(childRows().length, 0)
-
-    const quietMulti = cardById(container, 2)!
-    const qToggle = () => quietMulti.querySelector<HTMLButtonElement>('.overview-chip-more')!
-    assert.deepEqual([quietMulti.querySelectorAll('.overview-chip').length, qToggle().getAttribute('aria-expanded'), qToggle().textContent, cardById(container, 3)!.querySelector('.overview-chip-more')?.textContent], [0, 'false', '7 sub-conversations', '1 sub-conversation'])
-    await actClick(qToggle())
-    assert.deepEqual([quietMulti.querySelectorAll('.overview-chip').length, qToggle().textContent], [7, 'Show less'])
-    await actClick(qToggle())
-    assert.deepEqual([quietMulti.querySelectorAll('.overview-chip').length, qToggle().textContent], [0, '7 sub-conversations'])
+    assert.equal(cardsCount(container), 3)
+    for (const card of container.querySelectorAll('.overview-card')) {
+      assert.ok(!card.querySelector('.overview-chip, .overview-running-descendants, .helmx-list-row-trigger'))
+      assert.doesNotMatch(card.textContent!, /sub-conversation|子任务/)
+    }
   })
 
   const splitStore = overviewStore({ profiles: [{ id: 'assistant', name: '个人助理' }], conversations: [conv({ id: 1, title: '出错的重构', createdAt: 9000 })], primaryTarget: { kind: 'conversation', conversationId: 99 }, rightTarget: { kind: 'overview' } })
   await withOverview(splitStore, async ({ container }) => {
     await actClick(container.querySelector<HTMLElement>('.overview-card')!)
-    assert.deepEqual([splitStore.getNavSlice().rightTarget, splitStore.getNavSlice().primaryTarget], [{ kind: 'conversation', conversationId: 1 }, { kind: 'conversation', conversationId: 99 }])
+    expectPreview(1)
+    assert.deepEqual([splitStore.getNavSlice().rightTarget, splitStore.getNavSlice().primaryTarget], [{ kind: 'overview' }, { kind: 'conversation', conversationId: 99 }])
+    await closePreview()
     await actClick(container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!)
     assert.deepEqual(splitStore.getNavSlice().rightTarget, { kind: 'agent', profileId: 'assistant' })
   }, true)
+})
+
+test('总览复用打开的工作台会话并保留定位和临时标签', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [conv({ id: 42 })] })
+  const target = { kind: 'conversation' as const, conversationId: 42, entryId: 77 }
+  store.actions.openTarget(target, { split: true, tabMode: 'preview' })
+  await withOverview(store, async ({ container }) => {
+    await actClick(cardById(container, 42)?.querySelector('.overview-card-open'))
+    assert.ok(!previewDialog())
+    assert.deepEqual(store.getRightTarget(), target)
+    assert.equal(store.getRightStage().previewKey, 'c:42')
+  })
 })
 
 test('ConversationOverview：窄容器搜索按需展开（点开聚焦、空检索词 Esc 收起、外部带入检索词直接展开且深链不抢焦点）', async () => {
@@ -663,7 +712,9 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     assert.equal(open.getAttribute('aria-pressed'), null)
     await runAct(() => open.focus()); assert.ok(document.activeElement === open)
     await actClick(open)
-    assert.deepEqual(scenStore.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 2 })
+    expectPreview(2)
+    assert.deepEqual(scenStore.getNavSlice().primaryTarget, { kind: 'overview' })
+    await closePreview()
 
     await setOverviewBatchMode(container, true)
     assert.ok(cardById(container, 2)?.querySelector('.overview-card-actions') === null && cardById(container, 2)?.querySelector('.overview-card-head-meta .overview-card-status-slot .status-dot-working') !== null && cardById(container, 3)?.querySelector('.overview-card-head-meta') === null)
@@ -749,17 +800,12 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
         conv({ id: 1, title: '等审批根', createdAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '待批子代理', status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 18_400, createdAt: 9100 }),
         conv({ id: 2, title: '运行根', status: 'working', runStartedAt: now - 65_400, createdAt: 8000 }), conv({ id: 21, parentConversationId: 2, title: '在跑子代理', status: 'working', runStartedAt: now - 12_400, createdAt: 8100 }), conv({ id: 22, parentConversationId: 2, title: '已完成子代理', status: 'done', runDurationMs: 9000, createdAt: 8050 }),
       ],
-    }), async ({ container }) => {
+    }), ({ container }) => {
       assert.equal(intervalCount, 1)
       assert.match(cardById(container, 1)!.querySelector('.overview-card-sub-time-warn')?.textContent ?? '', /已等待 18s/)
-      assert.match(cardById(container, 1)!.querySelector('.overview-chip .overview-chip-elapsed-warn')?.textContent ?? '', /18s/)
       const rCard = cardById(container, 2)!
       assert.match(rCard.querySelector('.overview-card-sub-time')?.textContent ?? '', /1m05s/)
-      await actClick(buttonByText(rCard, '2 个子会话 · 1 个活跃')!)
-      const rows = [...rCard.querySelectorAll<HTMLElement>('.helmx-list-row')]
-      assert.equal(rows[0]?.querySelector('.helmx-list-row-title')?.textContent, '在跑子代理')
-      assert.match(rows[0]?.querySelector('.helmx-list-row-trailing')?.textContent ?? '', /运行中.*12s/)
-      assert.equal(rows[1]?.querySelector('.helmx-list-row-trailing')?.textContent, '已完成')
+      assert.doesNotMatch(rCard.textContent!, /在跑子代理|已完成子代理/)
       assert.equal(intervalCount, 1)
     })
   } finally { globalThis.setInterval = origSetInterval; resetServerClock() }
@@ -783,8 +829,9 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
     const autoSec = container.querySelector<HTMLElement>('.overview-automation-partition')!
     assert.ok(autoSec.textContent?.includes('后台自动化') && autoSec.textContent?.includes('Cron · nightly'))
     await actClick(autoSec.querySelector<HTMLButtonElement>('.overview-error-jump-btn')!)
-    // The jump's highlightEntryId also lands on the live target as the shareable `#/c/3?entry=77` anchor.
-    assert.deepEqual([partStore.getNavSlice().primaryTarget, partStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 3, entryId: 77 }, { conversationId: 3, entryId: 77 }])
+    expectPreview(3)
+    assert.equal(partStore.getPrimaryTarget().kind, 'overview')
+    await closePreview()
 
     await runAct(() => partStore.actions.openTarget({ kind: 'overview', params: { source: 'automated' } }))
     assert.ok(container.querySelector('.overview-automation-partition') === null && cardById(container, 3) !== undefined)
@@ -857,8 +904,12 @@ test('总览同树命中可独立打开，标题路径、工作台、菜单和�
     assert.ok(!items.some(el => /Archive|Pin conversation/.test(el.textContent ?? '')))
     await clickMenuItem(items.find(el => el.textContent?.includes('Open in workbench'))!)
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 4 })
+    await runAct(() => (document.activeElement as HTMLElement | null)?.blur())
     await actClick(hit.querySelector('.conversation-ancestor-path'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    expectPreview(3)
+    assert.equal(store.getPrimaryTarget().kind, 'overview')
+    await closePreview()
+    await waitForCondition(() => document.activeElement === hit.querySelector('.overview-card-open'))
     await applyHash(store, '#/overview?sp.q=期')
     assert.equal(cardsCount(container), 2)
     await setOverviewBatchMode(container, true)
@@ -883,7 +934,8 @@ test('总览搜索框 Enter 打开唯一命中，保留修饰键和输入法组�
     await actKey(input, 'Enter', { shiftKey: true })
     assert.equal(store.getPrimaryTarget().kind, 'overview')
     await actKey(input, 'Enter')
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    expectPreview(3)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a', q: '#3' } })
   })
 })
 

@@ -13,7 +13,7 @@ import { PreviewHistoryContext } from './preview-model.js'
 import { collectRightStageConversationIds } from './right-stage-model.js'
 import {
   HelmxExternalStoreContext, useActiveModal, useAuthenticated, useConversationDetail, useHighlightedEntry,
-  useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
+  useHomeLandingPending, useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
   useThemePreferencesState,
 } from './store-context.js'
 import { applyDocumentLocale } from './theme-preferences.js'
@@ -48,7 +48,7 @@ function readPreviewHistory() {
   }
 }
 
-function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
+function HomeLandingWatcher({ store, bareRoot }: { store: HelmxExternalStore; bareRoot: boolean }) {
   const pendingRef = useRef(true)
   const authenticated = useAuthenticated()
   const { profilesLoaded } = useProfilesSlice()
@@ -56,8 +56,8 @@ function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
   useEffect(() => {
     if (!pendingRef.current || !authenticated || !profilesLoaded || !sseConnected) return
     pendingRef.current = false
-    store.settleHomeLanding()
-  }, [authenticated, profilesLoaded, sseConnected, store])
+    store.settleHomeLanding(bareRoot)
+  }, [authenticated, profilesLoaded, sseConnected, store, bareRoot])
   return null
 }
 
@@ -76,6 +76,7 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const locationState = useLocationState()
+  const homeLandingPending = useHomeLandingPending()
   const { locale, localePreference } = useThemePreferencesState()
 
   useEffect(() => { applyDocumentLocale(locale) }, [locale])
@@ -213,7 +214,7 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
 
   useEffect(() => {
     // A newer navigation may have committed between render and this passive effect.
-    if (!authenticated || locationState !== store.getLocationState()) return
+    if (!authenticated || locationState !== store.getLocationState() || (boot.bareRoot && homeLandingPending)) return
     const nextHash = formatLocationHash(locationState)
     if (pendingBackRef.current) { pendingBackRef.current.superseded = true; return }
     if (nextHash === window.location.hash) { store.lastSyncedLocation = locationState; store.pendingHistoryMode = null; return }
@@ -240,14 +241,14 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
       }, SYMMETRIC_BACK_FALLBACK_MS)
       window.history.go(-(steps || 1))
     }
-  }, [authenticated, flushLatestLocation, locationState, store, writeLocationToHistory, onHistory])
+  }, [authenticated, boot.bareRoot, homeLandingPending, flushLatestLocation, locationState, store, writeLocationToHistory, onHistory])
 
   useGlobalShortcuts(store)
   useSseEvents({ store, authenticated, logout, unreadSync })
 
   return (
     <>
-      {boot.needsHomeLanding ? <HomeLandingWatcher store={store} /> : null}
+      {boot.needsHomeLanding ? <HomeLandingWatcher store={store} bareRoot={boot.bareRoot} /> : null}
       <HighlightedEntryWatcher store={store} />
     </>
   )

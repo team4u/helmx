@@ -36,9 +36,9 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   const turn = timelineItems.findLast((item) => item.kind === 'assistant' && item.live)
   const { t } = useWebLocale()
   const diagnostic = loadError ? t('conv.pane.loadFailed', { id: conversationId, error: loadError }) : undefined
-  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines), [turn, live, maxLines])
+  const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines, compact && maxLines > 1), [turn, live, maxLines, compact])
   if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} compact={compact} />
-  return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
+  return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} compact={compact} />
 }
 
 // When a focused row leaves the window, return focus to its stable disclosure before React removes it.
@@ -62,8 +62,8 @@ export function ActivityItem({ row, index, children, interactive = false }: {
   </Box>
 }
 
-export function ConversationActivityFeed({ rows, className, diagnostic, renderRow }: {
-  rows: readonly ActivityRow[]; className?: string; diagnostic?: string
+export function ConversationActivityFeed({ rows, className, diagnostic, compact, renderRow }: {
+  rows: readonly ActivityRow[]; className?: string; diagnostic?: string; compact?: boolean
   renderRow?: (row: ActivityRow) => ReactNode
 }) {
   if (!rows.length) return null
@@ -73,7 +73,7 @@ export function ConversationActivityFeed({ rows, className, diagnostic, renderRo
     <Box className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${rows.length}lh` }} title={diagnostic}>
       {rows.map((row, i) => (
         <ActivityItem key={row.key} index={i} row={row} interactive={!!renderRow}>
-          {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed />}
+          {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed compact={compact} />}
         </ActivityItem>
       ))}
     </Box>

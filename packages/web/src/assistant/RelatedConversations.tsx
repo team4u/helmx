@@ -4,6 +4,7 @@ import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { useProfilesSlice } from '../lib/store-context.js'
+import { useExpandedCards } from '../shell/use-collapsible-groups.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ConversationSection } from '../overview/ConversationCard.js'
 import { ConversationList, ConversationRequests } from '../overview/ConversationList.js'
@@ -76,6 +77,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     [items, relations, t, sources, names, include, currentId])
   const { local, details } = model
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
+  const expandedCards = useExpandedCards('related-expanded-cards')
   const sections = useMemo(() => {
     const sections = conversationSections(model.cards, t, { ...model, collapsed: collapsed ?? new Set() })
     if (!collapsed && sections.length > 1) for (const section of sections) section.collapsed = section.key === 'bucket:resolved'
@@ -91,9 +93,9 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   if (showEmpty && !sections.length && !local) return <EmptyState compact title={copy.quiet} />
   return <ConversationRowMenuHost roots={model.cards.filter(card => details.get(card.root.id)?.visible).map(card => card.root)}>
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
-      viewed={sources.viewed} scopeKey={scopeKey} onOpen={open} onTarget={req => open(req.conversationId, req.highlightEntryId)}
+      viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ viewerId: sources.scope?.id, receipt: id => {
+      embedded={{ ...expandedCards, viewerId: sources.scope?.id, receipt: id => {
         const card = details.get(id)
         return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
       }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,

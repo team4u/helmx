@@ -11,8 +11,8 @@ import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '..
 import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeAsk } from './helpers/fixtures.js'
-import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { makeAsk, makeConversationDetail } from './helpers/fixtures.js'
+import { batchScenarioStore, cardById, closeOverviewPreview, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewPreview, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -60,7 +60,8 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
     await actClick(batchBarBtn(container, 'Exit')!)
     assert.ok(container.querySelector('.overview-batch-bar') === null && container.querySelector('.overview-card-batch-check') === null)
     await actClick(cardById(container, 1)!)
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 1 })
+    assert.equal(overviewPreview()?.querySelector('.text-muted.mono')?.textContent, '#1')
+    assert.equal(store.getPrimaryTarget().kind, 'overview')
   })
 
   await withBatchScenario(async (container, store, stub) => {
@@ -387,20 +388,25 @@ test('搜索命中的子会话可单独处理错误与审批，批选不能作�
       await overviewSettle()
       assert.deepEqual(stub.calls.map(c => [c.pathname, c.json]), [['/api/conversations/2', { clearError: true, expectedStateSeq: 9 }]])
       await actClick(container.querySelector('.overview-error-jump-btn'))
-      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2, entryId: 57 })
+      assert.equal(overviewPreview()?.querySelector('.text-muted.mono')?.textContent, '#2')
+      assert.equal(store.getPrimaryTarget().kind, 'overview')
+      await closeOverviewPreview()
       await runAct(() => store.actions.openTarget({ kind: 'overview', params: { q: 'Review' } }))
       assert.equal(container.querySelectorAll('.ask-reminder').length, 1)
       assert.ok(!container.querySelector('.overview-error-clear-btn'))
       await actClick(buttonByText(cardById(container, 3)!, /Approve deployment/))
-      assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 3, id: 'deploy' })
+      assert.equal(overviewPreview()?.querySelector('.text-muted.mono')?.textContent, '#3')
+      assert.equal(store.getPrimaryTarget().kind, 'overview')
       assert.ok(!stub.calls.some(c => c.method === 'POST'))
     })
   }, { fallback: [] })
 })
 
 test('总览只展示请求摘要，展开后的第二项定位到对应子会话的具体请求', async () => {
+  const child = conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 2 })
   const store = overviewStore({
-    conversations: [conv({ id: 1, title: '主任务' }), conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 2 })],
+    conversations: [conv({ id: 1, title: '主任务' }), child],
+    conversationDetails: { 11: makeConversationDetail(child) },
     pendingAsks: [makeAsk({ id: 'first', conversationId: 11, title: 'Approve deployment?', createdAt: 100 }),
       makeAsk({ id: 'second', conversationId: 11, kind: 'question', title: 'Which site?', inputSchema: { type: 'object', properties: { site: { type: 'string' } } }, createdAt: 200 })],
     primaryTarget: { kind: 'overview' },
@@ -412,8 +418,8 @@ test('总览只展示请求摘要，展开后的第二项定位到对应子会�
     assert.ok(!card.querySelector('form, input, textarea'))
     await actClick(buttonByText(card, /more pending/))
     await actClick(buttonByText(card, /Which site/))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 11 })
-    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 11, id: 'second' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
+    assert.match(overviewPreview()?.querySelector('.ask-dock-panel:not([hidden])')?.textContent ?? '', /Which site\?/)
     assert.equal(store.getState().live.pendingAsks.length, 2)
   })
 })
@@ -436,8 +442,8 @@ test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护�
       const jump = card.querySelector<HTMLButtonElement>('.overview-error-jump-btn')!
       assert.ok(jump.textContent?.includes('#12'))
       await actClick(jump)
-      // The jump's highlightEntryId also lands on the live target as the shareable `#/c/12?entry=55` anchor.
-      assert.deepEqual([errStore.getNavSlice().primaryTarget, errStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 12, entryId: 55 }, { conversationId: 12, entryId: 55 }])
+      assert.equal(overviewPreview()?.querySelector('.text-muted.mono')?.textContent, '#12')
+      assert.deepEqual(errStore.getPrimaryTarget(), { kind: 'overview' })
     })
 
     patches.length = 0
@@ -449,7 +455,8 @@ test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护�
       assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 10, body: { unread: false, expectedStateSeq: 4 } }, { id: 11, body: { unread: false, expectedStateSeq: 7 } }])
       assert.ok(unreadStore.getNotices().some((n) => n.level === 'success' && n.title === 'Marked 2 conversations as read'))
       await actClick(cardById(container, 10)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!)
-      assert.deepEqual([unreadStore.getNavSlice().primaryTarget, unreadStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 10, entryId: 108 }, { conversationId: 10, entryId: 108 }])
+      assert.equal(overviewPreview()?.querySelector('.text-muted.mono')?.textContent, '#10')
+      assert.deepEqual(unreadStore.getPrimaryTarget(), { kind: 'overview' })
     })
 
     patches.length = 0

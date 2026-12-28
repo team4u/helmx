@@ -138,6 +138,15 @@ export const dropdownMenuItems = (): HTMLElement[] =>
 
 export const overviewSettle = flushMicrotasks
 
+export const overviewPreview = () => document.querySelector<HTMLElement>('[role="dialog"].conversation-preview')
+
+export async function closeOverviewPreview() {
+  await actClick(overviewPreview()?.querySelector('button[aria-label="Close"], button[aria-label="关闭"]'))
+  await waitForCondition(() => !overviewPreview())
+  // Radix restores focus in a deferred callback before the next overlay can open.
+  await flushMacrotask()
+}
+
 export const cardById = (container: HTMLElement, id: number): HTMLElement | undefined =>
   [...container.querySelectorAll<HTMLElement>('.overview-card')].find((card) => card.textContent?.includes(`#${id}`))
 

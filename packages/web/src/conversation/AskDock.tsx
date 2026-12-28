@@ -9,16 +9,16 @@ import { resolveActiveAskId, selectAskDockPendingAsks } from './ask-dock-model.j
 
 export interface AskDockProps {
   conversationId: number
+  initialAskId?: string
+  onAskSelect?: (ask?: Pick<AskSpec, 'conversationId' | 'id'>) => void
   shortcutPanel?: 'primary' | 'split'
   shortcutActive?: boolean
   onFocusReturn?: () => void
 }
 
 function AskDockActive({
-  conversationId, pendingAsks, shortcutPanel, shortcutActive, onFocusReturn,
-}: {
-  conversationId: number; pendingAsks: ReadonlyArray<AskSpec>; shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; onFocusReturn?: () => void
-}) {
+  conversationId, initialAskId, onAskSelect, pendingAsks, shortcutPanel, shortcutActive, onFocusReturn,
+}: AskDockProps & { pendingAsks: ReadonlyArray<AskSpec>; shortcutPanel: 'primary' | 'split'; shortcutActive: boolean }) {
   const { locale, t } = useWebLocale()
   const baseId = useId()
   const conversations = useConversations()
@@ -26,15 +26,17 @@ function AskDockActive({
   const pendingKey = useMemo(() => pending.map((a) => a.id).join('\n'), [pending])
   const store = useHelmxExternalStore()
   const requested = useHelmxSelector(s => shortcutActive && s.nav.requestedAsk?.conversationId === conversationId ? s.nav.requestedAsk : undefined)
-  const [selected, setActiveId] = useState<string | null>(null)
-  const activeId = requested?.id ?? selected
+  const [selected, setSelected] = useState({ initialAskId, id: initialAskId ?? null })
+  if (selected.initialAskId !== initialAskId) setSelected({ initialAskId, id: initialAskId ?? null })
+  const setActiveId = (id: string) => setSelected({ initialAskId, id })
+  const activeId = requested?.id ?? selected.id
   // A changed request set (new arrival, answer or cancel) always re-opens the folded card: fresh input needs attention.
   const [collapsed, setCollapsed] = useState(false)
   useEffect(() => { setCollapsed(false) }, [pendingKey])
   // A parent also displays descendant requests. An explicit jump must win over the default tab and a previous selection.
   useLayoutEffect(() => {
     if (!requested || store?.getNavSlice().requestedAsk !== requested) return
-    if (pending.some(a => a.id === requested.id && a.conversationId === conversationId)) {
+    if (pending.some(a => a.id === requested.id)) {
       setActiveId(requested.id)
       setCollapsed(false)
     }
@@ -46,6 +48,8 @@ function AskDockActive({
   const [focusRequest, setFocusRequest] = useState<{ askId: string; seq: number } | null>(null)
   const multiple = pending.length > 1
   const activeAskId = resolveActiveAskId(activeId, pending)
+  const activeAsk = pending.find(ask => ask.id === activeAskId)
+  useLayoutEffect(() => { onAskSelect?.(activeAsk) }, [onAskSelect, activeAsk])
   useEffect(() => {
     if (multiple || !stripFocusedRef.current) return
     stripFocusedRef.current = false
@@ -114,8 +118,8 @@ function AskDockActive({
   )
 }
 
-export function AskDock({ conversationId, shortcutPanel = 'primary', shortcutActive = true, onFocusReturn }: AskDockProps) {
+export function AskDock({ conversationId, initialAskId, onAskSelect, shortcutPanel = 'primary', shortcutActive = true, onFocusReturn }: AskDockProps) {
   const pendingAsks = usePendingAsks()
   if (!pendingAsks.some((a) => a.status === 'pending')) return null
-  return <AskDockActive conversationId={conversationId} pendingAsks={pendingAsks} shortcutPanel={shortcutPanel} shortcutActive={shortcutActive} onFocusReturn={onFocusReturn} />
+  return <AskDockActive conversationId={conversationId} initialAskId={initialAskId} onAskSelect={onAskSelect} pendingAsks={pendingAsks} shortcutPanel={shortcutPanel} shortcutActive={shortcutActive} onFocusReturn={onFocusReturn} />
 }

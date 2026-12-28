@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react'
+import type { ComponentProps, MouseEventHandler } from 'react'
 import { Button, ScreenSection, StatusLight, TriageCard, type StatusLightTone } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { OverviewCardBucket } from './overview-model.js'
@@ -43,7 +43,7 @@ export function MarkAllReadButton({ count, pending, disabled, onMark }: ReadActi
 }
 
 export function ConversationReadActions({ onJump, hasResult, pending, disabled, onMark }: ReadAction & {
-  onJump?: () => void
+  onJump?: MouseEventHandler<HTMLButtonElement>
   hasResult?: boolean
 }) {
   const { t } = useWebLocale()
