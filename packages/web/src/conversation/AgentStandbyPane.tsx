@@ -13,7 +13,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import {
-  useConversations,
+  useConversationSummaryState,
   useGroupedUi,
   useHelmxExternalStore,
   useHelmxSelector,
@@ -24,12 +24,13 @@ import {
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { agentSlot, type AgentTarget } from '../lib/target-path-model.js'
 import { shouldOpenCenterInRightSplit, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
-import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
+import { buildNewTopicCandidates, partitionSidebarUi } from '../shell/sidebar-model.js'
 import {
   buildStandbyProfileOptions, inheritedEnvOf, resolveStandbyDefaultEnv, resolveStandbyDraft,
   resolveStandbyEffectiveModel, resolveStandbyModelDefaultEnv, resolveStandbyModelReadiness,
@@ -85,8 +86,9 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const profilesLoadError = useLoadError('assets:profiles')
   const { profiles, assetsLoaded } = useProfilesSlice()
   const plugins = usePlugins()
-  const conversations = useConversations()
   const groupedUi = useGroupedUi()
+  const pinnedIds = useMemo(() => new Set([...partitionSidebarUi(groupedUi.sidebarItems).pinnedConversationIds].filter(Number.isSafeInteger)), [groupedUi.sidebarItems])
+  const { summaries: conversations } = useRetainedConversationSummaries(pinnedIds)
   const { invokePluginAction, openTarget, pushNotice, refreshAssets, collapseRightStage, setFocusedPanel } = useStoreActions()
   const { locale, t } = useWebLocale()
   const isMobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -154,10 +156,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   })
 
   const commands = useStandbyPluginCommands({ draftKey, textareaRef, invokePluginAction, pushNotice, locale, t })
-  const anchoredConversation = useMemo(
-    () => (draft.conversationId !== undefined ? conversations.find((c) => c.id === draft.conversationId) : undefined),
-    [draft.conversationId, conversations],
-  )
+  const anchoredConversation = useConversationSummaryState(draft.conversationId)?.summary
   const draftEffectiveModel = resolveStandbyEffectiveModel(draft.model, profile?.model, modelDefaults.defaultModel)
   const effectiveModel = anchoredConversation?.model || draftEffectiveModel
   const standbyScopeTarget = useMemo<ConversationScopeTarget | undefined>(

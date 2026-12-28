@@ -53,6 +53,8 @@ export interface AgentStanding {
 
 export type { SidebarViewItem }
 
+export type NewTopicCandidate = Pick<AgentStanding, 'profileId' | 'label' | 'order'>
+
 export interface AgentStandingsInput {
   profiles: ReadonlyArray<Profile>
   conversations: ReadonlyArray<ConversationSummary>
@@ -251,14 +253,7 @@ export const isConversationDeletable = (
   c: Pick<ConversationSummary, 'id' | 'ownedBy'> & { status?: ConversationSummary['status'] },
 ): boolean => (c.ownedBy ?? 'human') === 'human' || (c.status !== undefined && c.status !== 'working' && c.status !== 'blocked')
 
-export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[] {
-  const { profiles, conversations, plugins, sidebarItems = [], locale } = input
-  const enabled = collectEnabledPluginIds(plugins)
-  const partition = partitionSidebarUi(sidebarItems)
-  const visibleProfiles = profiles.filter((p) => isProfileVisible(p, enabled))
-  const visibleIds = new Set(visibleProfiles.map((p) => p.id))
-  const knownIds = new Set(profiles.map((p) => p.id))
-
+function agentProfilePinMeta(sidebarItems: NonNullable<AgentStandingsInput['sidebarItems']>, conversations: AgentStandingsInput['conversations']) {
   const pinMeta = new Map<string, { label?: LocalizedText; order?: number }>()
   for (const item of sidebarItems) {
     const t = item.spec.target
@@ -273,6 +268,23 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
     }
     if (pid && !pinMeta.has(pid)) pinMeta.set(pid, { label: item.spec.label, order: item.spec.order })
   }
+  return pinMeta
+}
+
+function describeAgentProfile(profile: Profile, pin: { label?: LocalizedText; order?: number } | undefined, locale: HelmxLocale): NewTopicCandidate {
+  const isAssistant = profile.id === 'assistant' && !pin
+  const label = pin?.label ?? (isAssistant && (!profile.name || profile.name === 'Personal Assistant') ? DEFAULT_ASSISTANT_SIDEBAR_LABEL : undefined)
+  return { profileId: profile.id, label: (label && resolveLocalizedText(label, locale)) || profile.name || profile.id, order: pin?.order ?? (isAssistant ? 0 : 100) }
+}
+
+export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[] {
+  const { profiles, conversations, plugins, sidebarItems = [], locale } = input
+  const enabled = collectEnabledPluginIds(plugins)
+  const partition = partitionSidebarUi(sidebarItems)
+  const visibleProfiles = profiles.filter(p => isProfileVisible(p, enabled))
+  const visibleIds = new Set(visibleProfiles.map(p => p.id))
+  const knownIds = new Set(profiles.map(p => p.id))
+  const pinMeta = agentProfilePinMeta(sidebarItems, conversations)
 
   const byProfile = new Map<string, ConversationSummary[]>()
   const orphanIds = new Set<string>()
@@ -288,36 +300,26 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
 
   const tier = (c: ConversationSummary) => (c.ownedBy === 'helmx' ? 1 : partition.pinnedConversationIds.has(c.id) ? 2 : 3)
   const standings: AgentStanding[] = []
-  const emit = (profileId: string, profile: Profile | undefined, meta: { label?: LocalizedText; order?: number } | undefined, order: number, canCreate: boolean) => {
-    const sorted = [...(byProfile.get(profileId) ?? [])].sort((a, b) => tier(a) - tier(b) || b.createdAt - a.createdAt || b.id - a.id)
-    standings.push({
-      profileId,
-      label: (meta?.label !== undefined ? resolveLocalizedText(meta.label, locale) : '') || profile?.name || profileId,
-      order,
-      canCreateConversation: canCreate,
-      conversations: sorted,
-      primaryConversation: sorted[0] ?? null,
-    })
+  const emit = (entry: NewTopicCandidate, canCreateConversation: boolean) => {
+    const sorted = [...(byProfile.get(entry.profileId) ?? [])].sort((a, b) => tier(a) - tier(b) || b.createdAt - a.createdAt || b.id - a.id)
+    standings.push({ ...entry, canCreateConversation, conversations: sorted, primaryConversation: sorted[0] ?? null })
   }
-  for (const p of visibleProfiles) {
-    const meta =
-      pinMeta.get(p.id) ??
-      (p.id === 'assistant' ? { ...(!p.name || p.name === 'Personal Assistant' ? { label: DEFAULT_ASSISTANT_SIDEBAR_LABEL } : {}), order: 0 } : undefined)
-    emit(p.id, p, meta, meta?.order ?? 100, isHumanSelectableProfile(p, enabled))
-  }
-  for (const pid of orphanIds) {
-    const meta = pinMeta.get(pid)
-    emit(pid, undefined, meta, meta?.order ?? 200, false)
+  for (const p of visibleProfiles) emit(describeAgentProfile(p, pinMeta.get(p.id), locale), isHumanSelectableProfile(p, enabled))
+  for (const profileId of orphanIds) {
+    const meta = pinMeta.get(profileId)
+    const label = (meta?.label && resolveLocalizedText(meta.label, locale)) || profileId
+    emit({ profileId, label, order: meta?.order ?? 200 }, false)
   }
   return standings.sort((a, b) => a.order - b.order || a.profileId.localeCompare(b.profileId))
 }
 
-export function buildNewTopicCandidates(input: AgentStandingsInput, lastCreatedProfileId?: string): AgentStanding[] {
-  return orderNewTopicCandidates(buildAgentStandings(input), lastCreatedProfileId)
-}
-
-export function orderNewTopicCandidates(standings: readonly AgentStanding[], lastCreatedProfileId?: string): AgentStanding[] {
-  const candidates = standings.filter((standing) => standing.canCreateConversation)
+export function buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems = [], locale }: AgentStandingsInput,
+  lastCreatedProfileId?: string): NewTopicCandidate[] {
+  const enabled = collectEnabledPluginIds(plugins)
+  const pinMeta = agentProfilePinMeta(sidebarItems, conversations)
+  const candidates = profiles.filter(profile => isHumanSelectableProfile(profile, enabled))
+    .map(profile => describeAgentProfile(profile, pinMeta.get(profile.id), locale))
+    .sort((a, b) => a.order - b.order || a.profileId.localeCompare(b.profileId))
   const preferredIndex = candidates.findIndex((standing) => standing.profileId === lastCreatedProfileId)
   if (preferredIndex > 0) candidates.unshift(...candidates.splice(preferredIndex, 1))
   return candidates

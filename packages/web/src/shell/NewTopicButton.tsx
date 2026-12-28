@@ -11,10 +11,10 @@ import type { ConversationScope } from '../overview/conversation-groups.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
 import { contextualTopicTarget, matchesWorkspaceNewTopic, startNewTopic } from './contextual-new-topic.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
-import type { AgentStanding } from './sidebar-model.js'
+import type { NewTopicCandidate } from './sidebar-model.js'
 
 export interface NewTopicButtonProps {
-  candidates: ReadonlyArray<AgentStanding>
+  candidates: readonly NewTopicCandidate[]
   profiles: ReadonlyArray<Profile>
   variant: 'toolbar' | 'sidebar'
   className?: string

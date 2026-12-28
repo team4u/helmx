@@ -15,7 +15,7 @@ import { commandsForConversation, executePluginSlashAction, type QualifiedComman
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
-  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummary, useConversationSummaryState,
+  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummaryState,
   useCredentials, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useLocationTargets, useModels,
   useNodes, usePluginConfigCatalog, usePlugins, useProfilesSlice, useProviders,
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
@@ -51,7 +51,7 @@ type OmniboxFeedback = Parameters<HelmxStoreActions['pushNotice']>[0]
 export function useOmniboxContext() {
   const { target: activeTarget, panel: activePanel } = useCommandFocus()
   const activeConversationId = activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined
-  const activeConversation = useConversationSummary(activeConversationId)
+  const activeConversation = useConversationSummaryState(activeConversationId)?.summary
   const activeSurface = useMemo(() => resolveOmniboxSurfaceContext(activeTarget, activeConversation), [activeTarget, activeConversation])
   return { activeTarget, activePanel, activeConversationId, activeConversation, activeSurface }
 }
