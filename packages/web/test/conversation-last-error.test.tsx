@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import { TURN_FAILURE_ENTRY_KIND, type ConversationEntry, type ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationStatusTooltip } from '../src/shell/conversation-status-model.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
@@ -62,6 +62,27 @@ test('timeline SSR：最新已完成助手回复展示重新生成；运行中�
   const entries = [makeUserEntry('帮我总结', { id: 1 }), makeAssistantEntry('这是回复。', { id: 2 })]
   assert.match(renderTimelineHtml(conv({ status: 'done' }), entries), /aria-label="Regenerate response"/)
   assert.doesNotMatch(renderTimelineHtml(conv({ status: 'working' }), entries), /aria-label="Regenerate response"/)
+  assert.doesNotMatch(renderTimelineHtml(conv({ status: 'done', lastEntryId: 4 }), entries), /aria-label="Regenerate response"/)
+})
+
+test('reply and failure actions stay within the current input and preserve channel messages', () => {
+  const previous = [makeUserEntry('Earlier human input', { id: 1 }), makeAssistantEntry('Earlier answer', { id: 2 })]
+  for (const origin of ['agent', 'trigger', 'human'] as const) {
+    const current = {
+      id: 3, kind: 'helmx.input', readingTurnId: 3,
+      data: { text: 'New input', origin, ...(origin === 'human' ? { channel: { pluginId: 'ext:chat', senderName: 'Reader' } } : {}) },
+    }
+    const answer = { ...makeAssistantEntry('New answer', { id: 4 }), readingTurnId: 3 }
+    const completed = renderTimelineHtml(conv({ status: 'done' }), [...previous, current, answer])
+    assert.doesNotMatch(completed, /aria-label="Regenerate response"/)
+    assert.equal((completed.match(/aria-label="Edit and resend"/g) ?? []).length, 1)
+    if (origin === 'human') assert.match(completed, /Via ext:chat · Reader/)
+
+    const failure = { id: 4, kind: TURN_FAILURE_ENTRY_KIND, readingTurnId: 3, data: { taskId: 42, reason: 'model_error' } }
+    const failed = renderTimelineHtml(conv({ status: 'error', failureTaskId: 42 }), [...previous, current, failure])
+    assert.match(failed, /Continue retrying from the current progress/)
+    assert.doesNotMatch(failed, /Edit and resend the latest message|Regenerate response/)
+  }
 })
 
 test('conversationStatusTooltip：error 附带 lastError 诊断摘要，非 error 与空白不拼接', () => {

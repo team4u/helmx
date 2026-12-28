@@ -65,7 +65,8 @@ import { focusComposerInput, useFocusComposerShortcut } from './composer-focus.j
 import { resolveStandbyModelDefaultEnv } from './agent-standby/standby-model.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
-import { isConversationTailTrimmed } from './entry-window-model.js'
+import { entryEnd, isConversationTailTrimmed } from './entry-window-model.js'
+import { resolveForkAnchorEntryId } from './fork-context-model.js'
 import { lastEditableHumanInput } from './timeline-input.js'
 import { useLocalFilePreviewUrls } from './preview-blob-hooks.js'
 
@@ -280,9 +281,15 @@ export const Composer = memo(function Composer({
         return
       }
       if (isPlainArrowUpEvent(e) && !isImeComposing(e) && sendState.editingEntryId === null && canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)) {
-        const queued = latestRecallableQueuedInput(externalStore?.getConversationLive(conversation.id)?.queuedInputs)
+        const queue = externalStore?.getConversationLive(conversation.id)?.queuedInputs
+        const queued = latestRecallableQueuedInput(queue)
         if (queued !== undefined) { e.preventDefault(); void sendState.withdrawQueuedInput(queued); return }
-        const target = lastEditableHumanInput(tailTrimmed ? [] : detail?.entries ?? [])
+        if (tailTrimmed || isQuiet(conversation) || queue?.some(item => !isQuiet(item))) return
+        const tailEntry = detail?.entries.at(-1)
+        if (conversation.lastEntryId && (!tailEntry || entryEnd(tailEntry) < conversation.lastEntryId)) return
+        const forkAnchor = resolveForkAnchorEntryId(conversation.forkedFrom ?? detail?.forkedFrom)
+        const afterEntryId = Math.max(forkAnchor ?? 0, detail?.latestResetEntryId ?? 0)
+        const target = lastEditableHumanInput(detail?.entries ?? [], { afterEntryId })
         if (target !== undefined) { e.preventDefault(); sendState.applyHistoryEdit(target) }
       }
     },

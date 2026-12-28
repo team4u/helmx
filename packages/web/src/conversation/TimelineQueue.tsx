@@ -1,17 +1,16 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, HelmxIcon, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isQuiet } from '../lib/quiet-turn.js'
 import type { EditRequestTarget } from './timeline-input.js'
 
-export function TimelineQueuedHead({ mode, submissionId, conversation, onPromoteQueued, compact, children }: {
+export function TimelineQueuedHead({ mode, submissionId, conversation, onPromoteQueued, compact }: {
   mode: 'steer' | 'followUp'
   submissionId: number
   conversation: ConversationSummary
   onPromoteQueued?: (subId: number) => Promise<void>
   compact?: boolean
-  children?: ReactNode
 }) {
   const { t } = useWebLocale()
   const [promoting, setPromoting] = useState(false)
@@ -31,14 +30,8 @@ export function TimelineQueuedHead({ mode, submissionId, conversation, onPromote
         <HelmxIcon name={!paused && mode === 'steer' ? 'corner-down-right' : 'clock'} size={11} />
         {label}
       </span>}
-      {canPromote && (compact ? (
-        <IconButton size="xs" icon="corner-down-right" className="msg-queued-promote-btn" pending={promoting}
-          label={t('conv.queued.flushNow')} title={t('conv.queued.flushNowHint')} onClick={promote} />
-      ) : (
-        <Button variant="ghost" size="xs" icon="corner-down-right" className="msg-queued-promote-btn" pending={promoting}
-          title={t('conv.queued.flushNowHint')} onClick={promote}>{t('conv.queued.flushNow')}</Button>
-      ))}
-      {children}
+      {canPromote && <Button variant="ghost" size="xs" icon="corner-down-right" className="msg-queued-promote-btn" pending={promoting}
+        title={t('conv.queued.flushNowHint')} onClick={promote}>{t('conv.queued.flushNow')}</Button>}
     </div>
   )
 }

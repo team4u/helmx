@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import {
-  isPlainObject, isRecord, MODEL_THINKING_LEVELS, MODEL_REF_PATTERN, type ContextReference, type ConversationEntry,
+  isDirectHumanInput, isPlainObject, isRecord, MODEL_THINKING_LEVELS, MODEL_REF_PATTERN, type ContextReference, type ConversationEntry,
   type DraftScope,
 } from '@helmx/protocol/browser'
 import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
@@ -142,9 +142,9 @@ export function buildMergedInputHistory(
     const active = filterRewoundEntries(entries)
     for (let i = active.length - 1; i >= 0 && merged.length < MAX_INPUT_HISTORY_ITEMS; i--) {
       const entry = active[i]!
-      if (entry.kind !== 'helmx.input') continue
+      if (entry.kind !== 'helmx.input' || !isDirectHumanInput(entry.data)) continue
       const parsed = parseHelmxInputData(entry.data)
-      if (parsed?.origin !== 'human') continue
+      if (!parsed) continue
       const text = historyText(parsed.text)
       if (text) append(historyItem('timeline', `t:${entry.id}`, text, parsed.references, parsed.createdAt ?? entry.createdAt))
     }

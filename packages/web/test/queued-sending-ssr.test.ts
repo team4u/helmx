@@ -125,8 +125,8 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   }
   const idleHtml = renderTimeline('idle', { live: pausedLive })
   assert.ok(/Queued · paused until next send/.test(idleHtml) && /Paused with 2 queued message\(s\)\./.test(idleHtml) && /Send queued/.test(idleHtml))
-  assert.equal((idleHtml.match(/aria-label="Discard queued message"/g) ?? []).length, 2)
-  assert.equal((idleHtml.match(/aria-label="Withdraw queue and edit"/g) ?? []).length, 2)
+  assert.equal((idleHtml.match(/aria-label="Discard queued message"/g) ?? []).length, 1)
+  assert.equal((idleHtml.match(/aria-label="Withdraw queue and edit"/g) ?? []).length, 1)
   assert.equal((idleHtml.match(/class="timeline-incoming(?=[ "])/g) ?? []).length, 1)
   for (const s of ['working', 'blocked', 'error'] as const) assert.doesNotMatch(renderTimeline(s, { live: pausedLive }), /Send queued/, s)
 })

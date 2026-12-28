@@ -8,14 +8,14 @@ import { formatFullTimestamp, summarizeSingleLine } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips, ReferenceChips } from './TimelineAttachmentChips.js'
-import { TimelineQueueActions, TimelineQueuedHead } from './TimelineQueue.js'
+import { TimelineQueuedHead } from './TimelineQueue.js'
 import type { TimelineEntryActions } from './timeline-actions.js'
 import { parseHelmxInputData, triggerInputContent, type HelmxInputData } from './timeline-input.js'
 import type { HumanInputItem, PluginCardItem } from './timeline-model.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
 
 type IncomingOrigin = Exclude<InputOrigin, 'human'>
-type IncomingActions = Pick<TimelineEntryActions, 'forkFromHere' | 'promoteQueued' | 'discardQueued' | 'withdrawQueuedForEdit'>
+type IncomingActions = Pick<TimelineEntryActions, 'forkFromHere'>
 
 export function TimelineIncomingMessage({ item, origin, conversation, actions }: {
   item: HumanInputItem | PluginCardItem
@@ -52,10 +52,7 @@ export function TimelineIncomingMessage({ item, origin, conversation, actions }:
   return (
     <div className="timeline-incoming-row">
       <div className="timeline-incoming-content">{content}</div>
-      {queued && <TimelineQueuedHead compact mode={mode} submissionId={submissionId} conversation={conversation} onPromoteQueued={actions.promoteQueued}>
-        <TimelineQueueActions submissionId={submissionId} input={input} previewOnly={previewOnly}
-          onWithdrawQueuedEdit={actions.withdrawQueuedForEdit} onDiscardQueued={actions.discardQueued} />
-      </TimelineQueuedHead>}
+      {queued && <TimelineQueuedHead compact mode={mode} submissionId={submissionId} conversation={conversation} />}
     </div>
   )
 }

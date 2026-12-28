@@ -345,12 +345,16 @@ test('filterRewoundEntries、buildTimelineItems rewind 过滤与 lastEditableHum
   const withAtt = lastEditableHumanInput(editEntries.slice(0, 3))!
   assert.deepEqual([withAtt.entryId, withAtt.attachments?.map((a) => a.name)], [2, ['图.png']])
 
-  const agentLast = lastEditableHumanInput([
-    humanEntry(1, '人类提问'), assistantEntry(2, [{ type: 'text', text: '回答' }]),
-    entry(3, 'helmx.input', { data: { text: 'Worker 已完成', origin: 'agent' } }),
-    entry(4, 'helmx.input', { data: { text: 'cron 触发', origin: 'trigger' } }),
-  ])!
-  assert.deepEqual([agentLast.text, agentLast.entryId], ['人类提问', 1])
+  for (const origin of ['agent', 'trigger', 'human'] as const) {
+    const input = humanEntry(3, '来自其他来源', { origin, ...(origin === 'human' ? { channel: { pluginId: 'ext:channel' } } : {}) })
+    const history = [humanEntry(1, '人类提问'), assistantEntry(2, [{ type: 'text', text: '回答' }]), input]
+    assert.equal(lastEditableHumanInput(history), undefined)
+  }
+  const currentQuestion = { ...humanEntry(4, '本轮问题'), readingTurnId: 4 }
+  const response = { ...assistantEntry(5, [{ type: 'text', text: '本轮回复' }]), readingTurnId: 4 }
+  assert.equal(lastEditableHumanInput([currentQuestion, response], { responseEntryId: 5 })?.entryId, 4)
+  assert.equal(lastEditableHumanInput([currentQuestion, { ...response, readingTurnId: 1 }], { responseEntryId: 5 }), undefined)
+  assert.equal(lastEditableHumanInput([currentQuestion, response, humanEntry(6, '随后发出的消息')], { responseEntryId: 5 }), undefined)
   assert.equal(lastEditableHumanInput([entry(3, 'helmx.input', { data: { text: '汇报', origin: 'agent' } })]), undefined)
   assert.equal(lastEditableHumanInput([humanEntry(1, '旧输入'), entry(2, 'pi.reset', {})]), undefined)
   assert.deepEqual(lastEditableHumanInput([entry(3, 'pi.user', { model: [{ role: 'user', content: '裸消息' }] })]), { text: '裸消息', entryId: 3 })
@@ -385,9 +389,9 @@ test('fork / withdraw / promote / submitInput / coreRpc / refreshModels 契约�
   await conversationsApi.withdraw(7, 12)
   await conversationsApi.promote(7, 15)
   assert.deepEqual(takeRequests(), [
-    ['/api/conversations/7/withdraw', { submissionId: 3 }],
-    ['/api/conversations/7/withdraw', { submissionId: 12 }],
-    ['/api/conversations/7/promote', { submissionId: 15 }],
+    ['/api/conversations/7/withdraw', { submissionId: 3, requireDirectHuman: true }],
+    ['/api/conversations/7/withdraw', { submissionId: 12, requireDirectHuman: true }],
+    ['/api/conversations/7/promote', { submissionId: 15, requireDirectHuman: true }],
   ])
 
   const badIds = ['abc', '0', '-3', '', Number.NaN, '3oops', '1.5', '1e2', ' 3', '3 ', String(Number.MAX_SAFE_INTEGER + 1), Number.MAX_SAFE_INTEGER + 1]

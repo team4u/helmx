@@ -139,13 +139,13 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
       live: makeLive([{ id: 'q-human', submissionId: 31, text: '人类排队消息', mode: 'steer', origin: 'human', createdAt: 5 }, { id: 'q-agent', submissionId: 32, text: '子代理汇报', mode: 'steer', origin: 'agent', createdAt: 6 }], 9),
     }, async ({ host }) => {
       const discardBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Discard queued message"]')
-      assert.equal(discardBtns.length, 2)
-      await actClick(discardBtns[0]!); await actClick(discardBtns[1]!)
-      assert.deepEqual(withdraws, [{ id: 1, submissionId: 31 }, { id: 1, submissionId: 32 }])
+      assert.equal(discardBtns.length, 1)
+      await actClick(discardBtns[0]!)
+      assert.deepEqual(withdraws, [{ id: 1, submissionId: 31 }])
       assert.equal(editCalls.length, 0)
       const editBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Withdraw queue and edit"]')
-      assert.equal(editBtns.length, 2); await actClick(editBtns[1]!)
-      assert.deepEqual(withdraws[2], { id: 1, submissionId: 32 }); assert.deepEqual(editCalls, [{ text: '子代理汇报', withdrawn: { groups: [], independent: true } }])
+      assert.equal(editBtns.length, 1); await actClick(editBtns[0]!)
+      assert.deepEqual(withdraws[1], { id: 1, submissionId: 31 }); assert.deepEqual(editCalls, [{ text: '人类排队消息', withdrawn: { groups: [], independent: true } }])
       await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-label="Send the queued messages now"]'))
       assert.deepEqual(continues, [1])
     })
@@ -157,12 +157,14 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
         { id: 'q-fu-agent', submissionId: 51, text: 'agent 排队汇报', mode: 'followUp', origin: 'agent', createdAt: 5 },
         { id: 'q-st-agent', submissionId: 52, text: 'agent 已 steer', mode: 'steer', origin: 'agent', createdAt: 6 },
         { id: 'q-fu-human', submissionId: 53, text: 'human 排队消息', mode: 'followUp', origin: 'human', createdAt: 7 },
+        { id: 'q-fu-trigger', submissionId: 54, text: '定时触发', mode: 'followUp', origin: 'trigger', createdAt: 8 },
+        { id: 'q-fu-channel', submissionId: 55, text: '外部渠道', mode: 'followUp', origin: 'human', createdAt: 9, channel: { pluginId: 'ext:channel' } },
       ]),
     }, async ({ host, renderConv }) => {
       const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
-      assert.ok(flushBtns.length === 2 && host.querySelectorAll('button[aria-label="Discard queued message"]').length === 3 && host.querySelectorAll('button[aria-label="Withdraw queue and edit"]').length === 3)
-      await actClick(flushBtns[0]!); await actClick(flushBtns[1]!)
-      assert.deepEqual(promotes, [{ id: 1, submissionId: 51 }, { id: 1, submissionId: 53 }])
+      assert.ok(flushBtns.length === 1 && host.querySelectorAll('button[aria-label="Discard queued message"]').length === 1 && host.querySelectorAll('button[aria-label="Withdraw queue and edit"]').length === 1)
+      await actClick(flushBtns[0]!)
+      assert.deepEqual(promotes, [{ id: 1, submissionId: 53 }])
       await renderConv({ ...baseConv, status: 'idle' })
       assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0)
     })
@@ -264,8 +266,9 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
         assert.ok(host.querySelectorAll('.timeline-incoming .timeline-queue-inline').length === 2 && host.querySelectorAll('[data-testid="queued-report-card"]').length === 2 && host.querySelectorAll('.msg-human-pill').length === 0)
         assert.equal(host.querySelector('[role="status"][aria-label^="Steer ·"]')?.textContent, 'Steer pending')
         assert.equal(host.querySelector('[role="status"][aria-label^="Queued ·"]')?.textContent, 'Queued')
-        const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
-        assert.equal(flushBtns.length, 1); await actClick(flushBtns[0]!); assert.deepEqual(promotes, [{ id: 1, submissionId: 92 }])
+        const queueControls = host.querySelectorAll('.timeline-queue-inline button')
+        assert.equal(queueControls.length, 0)
+        assert.deepEqual(promotes, [])
 
         await renderConv({ ...baseConv, status: 'idle' })
         assert.match(host.textContent ?? '', /Paused with 2 queued message\(s\)\./)

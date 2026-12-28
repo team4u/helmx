@@ -11,7 +11,7 @@ import { lastEditableHumanInput } from '../src/conversation/timeline-input.js'
 import type { TimelineItem } from '../src/conversation/timeline-model.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
-import { actClick, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation as makeBaseConv } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -48,7 +48,9 @@ describe('fork-context-fold', () => {
     assert.ok(defaultForkContextCollapsed({ ownedBy: 'helmx' }) && !defaultForkContextCollapsed({ ownedBy: 'human' }) && !defaultForkContextCollapsed(undefined))
 
     const btwEntries: ConversationEntry[] = [makeHuman(10, 'Parent prompt'), makeAi(11, 'Parent reply'), makeHuman(14, 'Side question', 'agent'), makeAi(15, 'Side answer')]
-    assert.ok(lastEditableHumanInput(btwEntries, { afterEntryId: 11 }) === undefined && lastEditableHumanInput(btwEntries)?.entryId === 10)
+    assert.equal(lastEditableHumanInput(btwEntries, { afterEntryId: 11 }), undefined)
+    assert.equal(lastEditableHumanInput(btwEntries.slice(0, 2), { afterEntryId: 11 }), undefined)
+    assert.equal(lastEditableHumanInput(btwEntries.slice(0, 2))?.entryId, 10)
     assert.deepEqual(lastEditableHumanInput([...btwEntries, makeHuman(16, 'Follow-up'), makeAi(17, 'Reply')], { afterEntryId: 11 }), { text: 'Follow-up', entryId: 16 })
   })
 
@@ -115,6 +117,10 @@ describe('fork-context-fold', () => {
     await withMountedRoot(e(HostStoreProviders, { value: s40 }, e(ConversationPane, { conversationId: 40 })), async ({ host }) => {
       const b = () => host.querySelector<HTMLElement>('.fork-context-boundary')!
       assert.ok(b().getAttribute('data-fork-context-state') === 'static' && !b().querySelector('button.helmx-timeline-row-body') && host.querySelector('[data-entry-id="1"]'))
+      const composer = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+      await actKey(composer, 'ArrowUp')
+      assert.equal(composer.value, '')
+      assert.ok(!host.querySelector('[data-entry-id="1"] button[aria-label="Edit and resend"]'))
 
       await act(async () => s40.updateLive((st) => ({
         ...st, conversationDetails: { ...st.conversationDetails, 40: { ...st.conversationDetails[40]!, entries: [...inheritedOnly, makeHuman(3, 'Branch'), makeAi(4, 'Reply')] } },

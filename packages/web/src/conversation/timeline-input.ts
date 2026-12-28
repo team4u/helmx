@@ -1,7 +1,8 @@
 import {
-  isJsonObject, omitUndefined, type ContextReference, type ConversationAttachmentRef, type ConversationEntry,
+  isDirectHumanInput, isJsonObject, omitUndefined, parseInputOrigin, type ContextReference, type ConversationAttachmentRef, type ConversationEntry,
   type ConversationInputChannel, type DraftScope, type InputOrigin, type QueuedConversationInput, type TimelineRendererProps, type WhenBusy,
 } from '@helmx/protocol/browser'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { normalizeContextReference } from './context-references.js'
 import { contentTextOf, filterRewoundEntries, isSafePositiveInt, nonEmptyString, readPositiveTs } from './timeline-entries.js'
 import type { HumanInputItem, PluginCardItem, TimelineItem } from './timeline-model.js'
@@ -48,12 +49,14 @@ export function parseContextReferences(raw: unknown): ContextReference[] {
 
 export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
   if (!isJsonObject(data) || typeof data.text !== 'string') return undefined
-  const origin: InputOrigin = data.origin === 'agent' || data.origin === 'trigger' ? data.origin : 'human'
+  const origin = parseInputOrigin(data.origin)
+  if (origin === undefined) return undefined
   const attachments = Array.isArray(data.attachments)
     ? data.attachments.filter((a): a is ConversationAttachmentRef => isJsonObject(a) && typeof a.id === 'string')
     : []
   const references = parseContextReferences(data.references)
   const channel = parseInputChannel(data.channel)
+  if (data.channel !== undefined && channel === undefined) return undefined
   return {
     ...(typeof data.id === 'string' && data.id !== '' ? { id: data.id } : {}),
     text: data.text,
@@ -76,11 +79,12 @@ export function extractUserMessageText(entry: { model?: unknown }): string {
 
 export function editableInputTarget(entry: ConversationEntry): EditRequestTarget | undefined {
   const entryId = entry.id
-  if (!isSafePositiveInt(entryId)) return undefined
+  if (!isSafePositiveInt(entryId) || isQuiet(entry)) return undefined
   const truncated = isJsonObject(entry.data) && entry.data.truncated === true ? { truncated: true as const } : {}
   if (entry.kind === 'helmx.input') {
+    if (!isDirectHumanInput(entry.data)) return undefined
     const data = parseHelmxInputData(entry.data)
-    if (!data || data.origin !== 'human') return undefined
+    if (!data) return undefined
     if (data.text.trim() === '' && !data.attachments?.length && !data.references?.length && !truncated.truncated) return undefined
     return {
       text: data.text, entryId, ...truncated,
@@ -93,19 +97,21 @@ export function editableInputTarget(entry: ConversationEntry): EditRequestTarget
   return text.trim() !== '' ? { text, entryId, ...truncated } : undefined
 }
 
+/** Automatic edits stop at the newest input. A reply action also needs that input to own the reply. */
 export function lastEditableHumanInput(
   entries: ReadonlyArray<ConversationEntry>,
-  options?: { readonly afterEntryId?: number },
+  { afterEntryId = 0, responseEntryId }: { afterEntryId?: number; responseEntryId?: number } = {},
 ): EditRequestTarget | undefined {
   const active = filterRewoundEntries(entries)
-  const afterId = options?.afterEntryId !== undefined && isSafePositiveInt(options.afterEntryId) ? options.afterEntryId : undefined
+  const response = responseEntryId === undefined ? undefined : active.find(entry => entry.id === responseEntryId)
+  if (responseEntryId !== undefined && (!response || response.replySource || isQuiet(response))) return undefined
   for (let i = active.length - 1; i >= 0; i--) {
     const entry = active[i]!
-    if (entry.replySource || entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
-    const numericId = entry.id
-    if (afterId !== undefined && isSafePositiveInt(numericId) && numericId <= afterId) return undefined
-    const target = editableInputTarget(entry)
-    if (target !== undefined) return target
+    if (entry.id <= afterEntryId || isQuiet(entry) || entry.replySource || entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
+    if (entry.kind !== 'helmx.input' && entry.kind !== 'pi.user') continue
+    if (response !== undefined && (entry.id >= response.id || (response.readingTurnId !== undefined && response.readingTurnId !== entry.id))) return undefined
+    if (response !== undefined && entry.readingTurnId !== undefined && entry.readingTurnId !== entry.id) return undefined
+    return editableInputTarget(entry)
   }
   return undefined
 }
@@ -138,7 +144,7 @@ export const humanItemEntryKind = (item: HumanInputItem): string => (item.fallba
 export function lastHumanTextOf(items: ReadonlyArray<TimelineItem>): string | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
-    if (item.kind === 'human' && item.text.trim() !== '') return item.text
+    if (item.kind === 'human' && item.origin === 'human' && item.text.trim() !== '') return item.text
   }
   return undefined
 }

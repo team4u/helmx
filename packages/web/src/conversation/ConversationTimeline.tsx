@@ -19,6 +19,8 @@ import { StarterPromptList } from './StarterPromptList.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
+import { entryEnd } from './entry-window-model.js'
+import { isEntryInInheritedForkContext } from './fork-context-model.js'
 import { containsProcessEntry, timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
 import { resolveContainmentClass, supportsTimelineContainment, type ContainmentExclusions } from './timeline-containment-model.js'
 import { collectToolCallsByName } from './timeline-plugins.js'
@@ -163,14 +165,6 @@ export function ConversationTimeline({
     releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine: scroll.charsPerLine, presentationFor: view.presentationFor,
   }
 
-  // A failed internal run has no public failure segment. Retrying it must never rewrite the prior question.
-  const unanchoredFailure = conversation.status === 'error' && conversation.failureTaskId !== undefined && !activeFailureSegment
-  const latestRetryTarget = useMemo(
-    () => (tailTrimmed || unanchoredFailure ? undefined : lastEditableHumanInput(detailEntries, forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined)),
-    [tailTrimmed, unanchoredFailure, detailEntries, forkPartition.anchorEntryId],
-  )
-  const regenerateLatestTurn = useCallback(() => (latestRetryTarget ? entryActions.regenerateTurn(latestRetryTarget) : Promise.resolve()), [entryActions.regenerateTurn, latestRetryTarget])
-
   const loading = !detailsReady
   const restoring = scroll.restoringEntryId !== undefined && detailsReady
   const hasOlderCursor = Boolean(conversationDetail?.nextCursor)
@@ -179,24 +173,41 @@ export function ConversationTimeline({
   const startersVisible = visibleStarters.length > 0 && onRequestStarter !== undefined && showEmptyState && conversationDetail?.nextCursor === undefined && conversation.status !== 'blocked' && (live?.queuedInputs?.length ?? 0) === 0
   const showQueuedIdleNotice = !isWorking && conversation.status !== 'blocked' && conversation.status !== 'error' && !isCompacting && !sendingPending && queuedCount > 0
 
-  const showActiveError = conversation.status === 'error' && !tailTrimmed
-  const errorNotice = showActiveError ? (
-    <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
-      <TurnErrorNotice key={conversation.failureTaskId} failure={activeFailureSegment} conversation={conversation} editTarget={latestRetryTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
-    </div>
-  ) : undefined
-
   const latestDialogueItem = !tailTrimmed && view.visibleItems.findLast(item => item.kind !== 'plugin-card')
   const latestTurn = latestDialogueItem && latestDialogueItem.kind === 'assistant' && !latestDialogueItem.live &&
     !latestDialogueItem.endedWithFailure && !latestDialogueItem.replySource ? latestDialogueItem : undefined
   const latestAnswer = latestTurn && view.presentationFor(latestTurn)
   const footerEntryId = latestAnswer?.answerState === 'complete' ? latestAnswer.lastText?.entryId : undefined
-  const { id: conversationId, completionSeq, lastEntryId } = conversation
+  const queued = queuedCount > 0 || (live?.queuedInputs?.length ?? 0) > 0
+  const lastEntryId = conversation.lastEntryId
+  const tailEntry = detailEntries.at(-1)
+  const hasLatestEntries = !lastEntryId || (tailEntry !== undefined && entryEnd(tailEntry) >= lastEntryId)
+  const afterEntryId = Math.max(forkPartition.anchorEntryId ?? 0, conversationDetail?.latestResetEntryId ?? 0)
+  const showActiveError = conversation.status === 'error' && !tailTrimmed
+  const failureEntryId = activeFailureSegment?.attempts.at(-1)?.entryId
+  const canEditFailedInput = showActiveError && hasLatestEntries && !queued && !isQuiet(conversation) &&
+    (conversation.failureTaskId === undefined || failureEntryId !== undefined)
+  const failedEditTarget = useMemo(() => canEditFailedInput
+    ? lastEditableHumanInput(detailEntries, { afterEntryId, responseEntryId: failureEntryId }) : undefined,
+  [canEditFailedInput, detailEntries, afterEntryId, failureEntryId])
+  const errorNotice = showActiveError ? (
+    <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
+      <TurnErrorNotice key={conversation.failureTaskId} failure={activeFailureSegment} conversation={conversation} editTarget={failedEditTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
+    </div>
+  ) : undefined
+
+  const responseEntryId = latestAnswer?.answerState === 'complete' ? footerEntryId ?? latestTurn?.entryIds.at(-1) : undefined
+  const idleWithNoPendingInput = !queued && !isCompacting && !sendingPending && !pendingAsks && conversation.pendingAskCount === 0 &&
+    (conversation.status === 'done' || conversation.status === 'idle')
+  const canRegenerate = hasLatestEntries && idleWithNoPendingInput && !isQuiet(conversation)
+  const regenerateTarget = useMemo(() => canRegenerate && responseEntryId !== undefined
+    ? lastEditableHumanInput(detailEntries, { afterEntryId, responseEntryId }) : undefined,
+  [canRegenerate, detailEntries, afterEntryId, responseEntryId])
+  const regenerateLatestTurn = useCallback(() => regenerateTarget ? entryActions.regenerateTurn(regenerateTarget) : Promise.resolve(), [entryActions.regenerateTurn, regenerateTarget])
+  const { id: conversationId, completionSeq } = conversation
   const answerKey = useMemo(() => ({ conversationId, completionSeq }), [conversationId, completionSeq])
   const visible = usePaneInteractionVisibility(rootRef, readingActive && footerEntryId !== undefined)
-  const queued = queuedCount > 0 || (live?.queuedInputs?.length ?? 0) > 0
-  const footerActive = visible && !isWorking && !isCompacting && !sendingPending && !queued && !pendingAsks &&
-    (conversation.status === 'done' || conversation.status === 'idle') && conversation.pendingAskCount === 0
+  const footerActive = visible && idleWithNoPendingInput
   const insertDraft = useStableCallback((source: object, entryId: number, text: string): boolean => {
     if (!footerActive || source !== answerKey || entryId !== footerEntryId || !isVisibleForInteraction(rootRef.current)) return false
     const current = externalStore?.getConversationSummary(conversationId) ?? externalStore?.getConversationDetail(conversationId)
@@ -230,7 +241,7 @@ export function ConversationTimeline({
       const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === editingEntryId
       return (
         <div key={item.key} {...wrapper} data-origin={item.origin}>
-          <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={highlighted} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
+          <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={highlighted} inherited={isEntryInInheritedForkContext(item.entryId, forkPartition.anchorEntryId)} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
           {renderRelated?.(item)}
         </div>
       )
@@ -238,7 +249,7 @@ export function ConversationTimeline({
     if (item.kind === 'divider') return <div key={item.key} {...wrapper}><ContextDivider item={item} conversationId={conversation.id} /></div>
     if (item.kind === 'plugin-card') return (
       <div key={item.key} {...wrapper}>
-        <PluginCard item={item} conversationId={conversation.id} conversation={conversation} onPromoteQueued={entryActions.promoteQueued} />
+        <PluginCard item={item} conversationId={conversation.id} conversation={conversation} actions={entryActions} />
           {renderRelated?.(item)}
       </div>
     )
@@ -270,7 +281,7 @@ export function ConversationTimeline({
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           onInspectTool={scroll.pauseFollowingForInspection}
           onForkFromHere={entryActions.forkFromHere}
-          onRegenerate={item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget ? regenerateLatestTurn : undefined}
+          onRegenerate={item === latestTurn && regenerateTarget ? regenerateLatestTurn : undefined}
         />
         {renderRelated?.(item)}
         {entryId !== undefined && draftTarget && (

@@ -46,7 +46,8 @@ describe('composer-keybindings', () => {
       latestRecallableQueuedInput([qi('h1', 10, 'human', 100), qi('h2', 11, 'human', 200), qi('a1', 12, 'agent', 300), qi('t1', 13, 'trigger', 400)])?.id,
       latestRecallableQueuedInput([qi('a1', 12, 'agent', 150), qi('h2', 11, 'human', 200)])?.id,
       latestRecallableQueuedInput([qi('h1', 10, 'human', 50), qi('a2', 11, 'agent', 50)])?.id,
-    ], [undefined, undefined, undefined, 'a1', 'a1', 'h2', 'a2'])
+      latestRecallableQueuedInput([{ ...qi('channel', 14, 'human', 400), channel: { pluginId: 'ext:channel' } }])?.id,
+    ], [undefined, undefined, undefined, undefined, 'h2', 'h2', 'h1', undefined])
 
     assert.deepEqual([resolveEffectiveThinkingLevel(['minimal', 'high'], 'max'), resolveEffectiveThinkingLevel(['off', 'low'], 'xhigh'), resolveEffectiveThinkingLevel(['minimal', 'high'], '')], ['high', 'low', ''])
     const items = [{ id: 'a/1' }, { id: 'b/2' }, { id: 'c/3' }]
@@ -177,7 +178,7 @@ describe('composer-keybindings', () => {
       assert.equal(submitted.at(-1)?.whenBusy, 'followUp')
     }
 
-    // ↑ recall: ignores Alt+Up & non-empty draft; recalls newest human then agent
+    // ↑ only recalls the newest direct human submission from a mixed queue.
     await actKey(ta, 'ArrowUp', { altKey: true })
     await typeComposerText(ta, '新草稿'); await actKey(ta, 'ArrowUp'); assert.equal(withdrawCalls.length, 0)
     await typeComposerText(ta, ''); await actKey(ta, 'ArrowUp'); await flushAct(1)
@@ -188,20 +189,23 @@ describe('composer-keybindings', () => {
     act(() => {
       store.updateLive((prev) => ({
         ...prev,
-        conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '正在输出', tools: [], updatedAt: 101, queuedInputs: [{ id: 'q-2', submissionId: 22, text: '最新人类插话', mode: 'steer', origin: 'human', createdAt: 20 }, { id: 'q-3', submissionId: 23, text: 'agent 后台指令', mode: 'followUp', origin: 'agent', createdAt: 35 }] } },
+        conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '正在输出', tools: [], updatedAt: 101, queuedInputs: [{ id: 'q-3', submissionId: 23, text: 'agent 后台指令', mode: 'followUp', origin: 'agent', createdAt: 35 }] } },
       }))
     })
     await typeComposerText(ta, ''); await actKey(ta, 'ArrowUp'); await flushAct(1)
-    assert.deepEqual(withdrawCalls, [{ id: 7, subId: 22 }, { id: 7, subId: 23 }])
-    assert.equal(readComposerText(ta), 'agent 后台指令')
+    assert.deepEqual(withdrawCalls, [{ id: 7, subId: 22 }])
+    assert.equal(readComposerText(ta), '')
 
-    // No recallable queued input -> history edit fallback + Esc layering
+    // A trigger in the queue cannot send the editor back to older history.
     act(() => {
       store.updateLive((prev) => ({
         ...prev,
         conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '', tools: [], updatedAt: 102, queuedInputs: [{ id: 'q-t', submissionId: 31, text: '仅触发', mode: 'followUp', origin: 'trigger', createdAt: 40 }] } },
       }))
     })
+    await actKey(ta, 'ArrowUp')
+    assert.ok(readComposerText(ta) === '' && q('.composer-edit-banner', host) === null)
+    await act(async () => store.updateLive(prev => ({ ...prev, conversationLives: {} })))
     let winEsc = 0
     const spy = (ev: KeyboardEvent) => { if (ev.key === 'Escape') winEsc++ }
     window.addEventListener('keydown', spy)

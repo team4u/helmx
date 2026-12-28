@@ -3,7 +3,7 @@
  * TimelineQueuedHead, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
 import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { isJsonObject, type ConversationSummary } from '@helmx/protocol/browser'
+import { isDirectHumanInput, isJsonObject, type ConversationSummary } from '@helmx/protocol/browser'
 import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow, ToolDetailSection, useModelDisplay } from '@helmx/ui'
 import { resolveElementShortcutScope } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -16,11 +16,12 @@ import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TimedTurnIndicator } from './TurnLiveIndicator.js'
-import { TimelineQueuedHead } from './TimelineQueue.js'
+import { TimelineQueueActions, TimelineQueuedHead } from './TimelineQueue.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
 import { assistantModelFullLabel } from './timeline-model-identity.js'
 import type { DividerItem, PluginCardItem, TurnFailureSegment } from './timeline-model.js'
-import type { EditRequestTarget } from './timeline-input.js'
+import type { TimelineEntryActions } from './timeline-actions.js'
+import { parseHelmxInputData, type EditRequestTarget } from './timeline-input.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
@@ -83,12 +84,12 @@ export function ForkContextBoundary({
 }
 
 export function PluginCard({
-  item, conversationId, conversation, onPromoteQueued,
+  item, conversationId, conversation, actions,
 }: {
   item: PluginCardItem
   conversationId: number
   conversation?: ConversationSummary
-  onPromoteQueued?: (subId: number) => Promise<void>
+  actions?: Pick<TimelineEntryActions, 'discardQueued' | 'promoteQueued' | 'withdrawQueuedForEdit'>
 }) {
   const { t } = useWebLocale()
   const isQueued = item.queuedMode !== undefined
@@ -99,10 +100,12 @@ export function PluginCard({
     ? { ...item.entry, data: { ...(isJsonObject(item.entry.data) ? item.entry.data : {}), text: queuedFull.full.text, ...(queuedFull.full.meta !== undefined ? { meta: queuedFull.full.meta } : {}) } }
     : item.entry
   const previewPending = isQueued && item.queuedTruncated === true && queuedFull.full === undefined
+  const input = queuedFull.full ?? parseHelmxInputData(item.entry.data)
+  const queueActions = isDirectHumanInput(queuedFull.full ?? item.entry.data) ? actions : undefined
   return (
     <div className={`plugin-card timeline-plugin-card${isQueued ? ' timeline-plugin-card-queued' : ''}`}>
       {item.queuedMode !== undefined && subId !== undefined && conversation !== undefined ? (
-        <TimelineQueuedHead mode={item.queuedMode} submissionId={subId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
+        <TimelineQueuedHead mode={item.queuedMode} submissionId={subId} conversation={conversation} onPromoteQueued={queueActions?.promoteQueued} />
       ) : null}
       {previewPending ? (
         <div className="msg-queued-head" role="status">
@@ -121,6 +124,11 @@ export function PluginCard({
           slotProps={{ entry, ...(item.entries !== undefined ? { entries: item.entries } : {}), conversationId }}
         />
       )}
+      {subId !== undefined && queueActions && <div className="msg-queued-head">
+        {input?.text && !previewPending ? <CopyButton text={input.text} /> : null}
+        <TimelineQueueActions submissionId={subId} input={input} previewOnly={previewPending}
+          onWithdrawQueuedEdit={queueActions.withdrawQueuedForEdit} onDiscardQueued={queueActions.discardQueued} />
+      </div>}
     </div>
   )
 }

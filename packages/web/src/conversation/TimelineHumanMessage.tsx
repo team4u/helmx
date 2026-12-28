@@ -1,6 +1,6 @@
 /** Human input pill row for ConversationTimeline. */
 import { memo, useEffect, useId, useState, type ReactNode } from 'react'
-import { parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
+import { isDirectHumanInput, parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
 import { Button, CopyButton, HelmxIcon } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -50,6 +50,7 @@ export interface TimelineHumanMessageProps {
   conversation: ConversationSummary
   isEditing?: boolean
   isHighlighted?: boolean
+  inherited?: boolean
   onRequestEdit: (target: EditRequestTarget) => void
   onForkFromHere: (entryId: number) => Promise<void>
   onWithdrawQueuedEdit: (subId: number, target: EditRequestTarget) => Promise<void>
@@ -62,6 +63,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   conversation,
   isEditing = false,
   isHighlighted = false,
+  inherited = false,
   onRequestEdit,
   onForkFromHere,
   onWithdrawQueuedEdit,
@@ -128,11 +130,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
 
   const isQueued = item.queuedMode !== undefined
   const queuedSubmissionId = item.queuedSubmissionId
+  const canEdit = !inherited && isDirectHumanInput(item)
   const editRequest = () => {
-    if (item.entryId === undefined) {
-      pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: t('conv.human.cannotEditBody', { entryId: '' }), target: { kind: 'conversation', conversationId: conversation.id } })
-      return
-    }
+    if (!canEdit || item.entryId === undefined) return
     onRequestEdit({ text: item.text, entryId: item.entryId, ...(item.truncated ? { truncated: true } : {}), ...(hasAttachments ? { attachments: item.attachments } : {}), ...(references.length ? { references } : {}) })
   }
 
@@ -157,7 +157,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         </span>
       ) : null}
       {item.queuedMode !== undefined && queuedSubmissionId !== undefined ? (
-        <TimelineQueuedHead mode={item.queuedMode} submissionId={queuedSubmissionId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
+        <TimelineQueuedHead mode={item.queuedMode} submissionId={queuedSubmissionId} conversation={conversation} onPromoteQueued={canEdit ? onPromoteQueued : undefined} />
       ) : null}
       {showPill ? (
         <div className={`msg-human-pill selectable${isQueued ? ' msg-human-pill-queued' : ''}${isEditing ? ' msg-human-pill-editing' : ''}`}>
@@ -191,12 +191,12 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
               </span>
             ) : null}
             {hasText && !queuedPreviewPending ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
-            {queuedSubmissionId !== undefined ? <TimelineQueueActions submissionId={queuedSubmissionId} input={item}
+            {canEdit && queuedSubmissionId !== undefined ? <TimelineQueueActions submissionId={queuedSubmissionId} input={item}
               previewOnly={queuedPreviewPending} onWithdrawQueuedEdit={onWithdrawQueuedEdit} onDiscardQueued={onDiscardQueued} /> : null}
           </span>
         ) : (
           <TimelineMessageActions kind="input" menu={menu} copyText={hasText ? item.text : ''} sentAt={sentAt}
-            trailing={{ icon: 'edit', label: t('conv.human.editAndResend'), run: editRequest }}
+            trailing={canEdit && item.entryId !== undefined ? { icon: 'edit', label: t('conv.human.editAndResend'), run: editRequest } : undefined}
           />
         )}
         {sentAt && humanTime ? <span className="msg-time-meta" title={sentAt}>{humanTime}</span> : null}

@@ -159,9 +159,9 @@ export const conversationsApi = {
       ...(entryId !== undefined ? { entryId: requireEntryId(entryId) } : {}),
     }),
   withdraw: (id: number, submissionId: number) =>
-    coreRpc.call('conversations.withdraw', { conversationId: id, submissionId }),
+    coreRpc.call('conversations.withdraw', { conversationId: id, submissionId, requireDirectHuman: true }),
   promote: (id: number, submissionId: number) =>
-    coreRpc.call('conversations.promote', { conversationId: id, submissionId }),
+    coreRpc.call('conversations.promote', { conversationId: id, submissionId, requireDirectHuman: true }),
   /** 读取仍在队列中的完整输入；已出队返回 null（改读落地条目）。 */
   getQueuedInput: (id: number, submissionId: number, opts?: { signal?: AbortSignal }): Promise<ConversationQueuedInput | null> =>
     coreRpc.call('conversations.queued_input', { conversationId: id, submissionId }, sigOpt(opts?.signal)),

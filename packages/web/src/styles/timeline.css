@@ -144,7 +144,6 @@
 .timeline-incoming-row { display: flex; align-items: center; min-width: 0; }
 .timeline-incoming-content { flex: 1; min-width: 0; }
 .timeline-queue-inline { display: flex; flex: none; align-items: center; gap: 2px; }
-@media (pointer: coarse) { .timeline-queue-inline button { min-width: var(--control-h-md); min-height: var(--control-h-md); } }
 .timeline-incoming-detail .msg-attachments-wrap { justify-content: flex-start; }
 .msg-ai-process {
   --activity-row-height: 26px;

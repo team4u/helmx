@@ -1,6 +1,5 @@
 /** Pure Composer/standby keyboard-flow helpers (one function per shortcut). */
-import type { QueuedConversationInput } from '@helmx/protocol/browser'
-import { isQuiet } from '../lib/quiet-turn.js'
+import { isDirectHumanInput, type QueuedConversationInput } from '@helmx/protocol/browser'
 
 export const COMPOSER_SHORTCUTS = {
   toggleModelPicker: 'Ctrl+L',
@@ -40,7 +39,7 @@ export function latestRecallableQueuedInput(
   let latest: QueuedConversationInput | undefined
   let latestTs = 0
   for (const item of queuedInputs) {
-    if (!item || isQuiet(item) || (item.origin !== 'human' && item.origin !== 'agent') || (!Number.isSafeInteger(item.submissionId) || item.submissionId <= 0) || typeof item.text !== 'string') continue
+    if (!item || !isDirectHumanInput(item) || !Number.isSafeInteger(item.submissionId) || item.submissionId <= 0 || typeof item.text !== 'string') continue
     const ts = typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0
     if (latest === undefined || ts >= latestTs) { latest = item; latestTs = ts }
   }

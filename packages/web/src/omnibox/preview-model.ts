@@ -1,9 +1,16 @@
 import { isQuiet } from '../lib/quiet-turn.js'
-import type { ConversationEntry } from '@helmx/protocol/browser'
+import { isJsonObject, parseInputOrigin, type ConversationEntry, type ConversationInputChannel, type InputOrigin } from '@helmx/protocol/browser'
 import { shouldDecodeText } from '../conversation/artifact-preview-text.js'
+import { extractUserMessageText, parseInputChannel, triggerInputContent } from '../conversation/timeline-input.js'
 import { coreRpc } from '../lib/api.js'
 
-export interface OmniboxPreviewTurn { readonly id: number; readonly role: 'user' | 'assistant'; readonly text: string }
+export interface OmniboxPreviewTurn {
+  readonly id: number
+  readonly role: InputOrigin | 'assistant' | 'input'
+  readonly text: string
+  readonly channel?: ConversationInputChannel
+  readonly sourceLabel?: string
+}
 export const OMNIBOX_PREVIEW_MAX_FILE_BYTES = 64 * 1024
 export const OMNIBOX_PREVIEW_MAX_FILE_LINES = 120
 
@@ -95,16 +102,22 @@ export function extractOmniboxPreviewTurns(entries: ReadonlyArray<ConversationEn
     if (isQuiet(entry)) continue
     const isLatest = out.length === 0
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
-      const data = entry.data !== null && typeof entry.data === 'object' ? (entry.data as Record<string, unknown>) : null
-      const clean = (typeof data?.['text'] === 'string' ? data['text'] : '').trim()
-      if (clean !== '') out.unshift({ id: entry.id, role: 'user', text: clean.slice(0, isLatest ? 1600 : 400) })
+      const data = isJsonObject(entry.data) ? entry.data : undefined
+      if (data?.quiet === true) continue
+      const role = entry.kind === 'pi.user' ? 'human' : parseInputOrigin(data?.origin) ?? 'input'
+      const raw = typeof data?.text === 'string' ? data.text : extractUserMessageText(entry)
+      const trigger = role === 'trigger' ? triggerInputContent(raw) : undefined
+      const clean = (trigger?.text ?? raw).trim()
+      const channel = role === 'human' ? parseInputChannel(data?.channel) : undefined
+      if (clean !== '') out.unshift({ id: entry.id, role, text: clean.slice(0, isLatest ? 1600 : 400), channel, sourceLabel: trigger?.source })
     } else if (entry.kind === 'pi.assistant' && Array.isArray(entry.model)) {
       const joined = entry.model
-        .map((m) => (m !== null && typeof m === 'object' ? extractTextFromModelContent((m as Record<string, unknown>)['content']).trim() : ''))
+        .map((m) => isJsonObject(m) && m.role === 'assistant' && (m.helmxQuiet !== true || entry.replySource)
+          ? extractTextFromModelContent(m.content).trim() : '')
         .filter(Boolean)
         .join('\n')
         .trim()
-      if (joined !== '') out.unshift({ id: entry.id, role: 'assistant', text: joined.slice(0, isLatest ? 4000 : 600) })
+      if (joined !== '') out.unshift({ id: entry.id, role: 'assistant', text: joined.slice(0, isLatest ? 4000 : 600), sourceLabel: entry.replySource?.label })
     }
   }
   return out

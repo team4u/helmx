@@ -9,7 +9,7 @@ import { useResourceRead } from '../ui/use-resource-read.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { canSplitOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveSnippetHighlightSegments } from './matcher.js'
-import { extractOmniboxPreviewTurns, fetchWorkspaceFilePreviewHead, formatPreviewByteSize } from './preview-model.js'
+import { extractOmniboxPreviewTurns, fetchWorkspaceFilePreviewHead, formatPreviewByteSize, type OmniboxPreviewTurn } from './preview-model.js'
 import type { OmniboxItem } from './types.js'
 
 export interface OmniboxItemPreviewProps extends Pick<OmniboxRowProps,
@@ -28,6 +28,28 @@ function resolvePreviewConvId(item: OmniboxItem): number | undefined {
   if (item.intent.type === 'navigate' && item.intent.target.kind === 'conversation') return item.intent.target.conversationId
   if (item.intent.type === 'activate-tab' && item.intent.splitTarget?.kind === 'conversation') return item.intent.splitTarget.conversationId
   return undefined
+}
+
+const previewSources = {
+  assistant: { icon: 'bot', label: 'conv.origin.assistant' },
+  human: { icon: 'user', label: 'conv.origin.human' },
+  agent: { icon: 'bot', label: 'conv.origin.agentMessage' },
+  trigger: { icon: 'webhook', label: 'conv.origin.trigger' },
+  input: { icon: 'message-circle', label: 'conv.origin.input' },
+} as const satisfies Record<OmniboxPreviewTurn['role'], { icon: string; label: string }>
+
+function PreviewTurn({ turn, latest, t }: { turn: OmniboxPreviewTurn; latest: boolean; t: OmniboxItemPreviewProps['t'] }) {
+  const source = previewSources[turn.role]
+  const channel = turn.channel
+  const channelLabel = channel?.senderName && channel.senderName !== channel.pluginId
+    ? `${channel.pluginId} · ${channel.senderName}` : channel?.pluginId
+  const label = channelLabel ? t('conv.origin.channel', { channel: channelLabel }) : turn.sourceLabel ?? t(source.label)
+  return <div className={`omnibox-preview-turn${latest ? ' is-latest' : ''}`}>
+    <span className="omnibox-preview-turn-role" role="img" aria-label={label} title={label}>
+      <HelmxIcon name={turn.channel ? 'message-circle' : source.icon} size={12} />
+    </span>
+    <span className="omnibox-preview-turn-text">{turn.text}</span>
+  </div>
 }
 
 export function OmniboxItemPreview({
@@ -139,12 +161,7 @@ export function OmniboxItemPreview({
             {pending}
             {result?.status === 'conversation' && result.turns.length > 0 && (
               <div className="omnibox-preview-turns">
-                {result.turns.map((turn, idx) => (
-                  <div key={turn.id} className={`omnibox-preview-turn is-${turn.role}${idx === result.turns.length - 1 ? ' is-latest' : ''}`}>
-                    <span className="omnibox-preview-turn-role" aria-hidden="true"><HelmxIcon name={turn.role === 'user' ? 'user' : 'bot'} size={12} /></span>
-                    <span className="omnibox-preview-turn-text">{turn.text}</span>
-                  </div>
-                ))}
+                {result.turns.map((turn, idx) => <PreviewTurn key={turn.id} turn={turn} latest={idx === result.turns.length - 1} t={t} />)}
               </div>
             )}
             {result?.status === 'conversation' && result.turns.length === 0 && snippetSegments.length === 0 && (
