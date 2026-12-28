@@ -122,7 +122,7 @@ test('payload layout: nine tgz-only archives mirror the repo dist trees, assets 
       assert.ok(pluginsMembers.has(`package/dist/${rel}/${file}`), `plugins.tgz missing asset: ${rel}/${file}`);
     }
   }
-  const clientPlugins = H.expectedPluginSubdirs(['client']);
+  const clientPlugins = [...H.expectedPluginSubdirs(['client']), 'follow-up'];
   assert.ok(clientPlugins.length >= 9, `unexpected client plugin count: ${clientPlugins.length}`);
   for (const pluginName of clientPlugins) {
     assert.ok(pluginsMembers.has(`package/dist/${pluginName}/dist-client/manifest.json`), `missing dist-client manifest for ${pluginName}`);

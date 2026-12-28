@@ -193,3 +193,22 @@ test('CodeBlockRenderer 加载/失败保留源码外壳/重试成功 & P1-3 旧 
     resetPluginClientCache()
   }
 })
+
+
+test('an optional client load failure emits diagnostics without adding a timeline callout', async () => {
+  const original = console.warn
+  const diagnostics: unknown[] = []
+  console.warn = (...args) => diagnostics.push(args[0])
+  try {
+    await withHarness(async h => {
+      await h.render(e(PluginUiView, { pluginId: PLUGIN_ID, spec: SPEC, quiet: true }))
+      assert.equal(h.host.textContent, '')
+      h.respond(404)
+      await waitForCondition(() => diagnostics.some(line => String(line).includes('404 not found')))
+      assert.equal(h.host.textContent, '')
+      assert.ok(h.host.querySelector('[role="alert"]') === null)
+    })
+  } finally {
+    console.warn = original
+  }
+})

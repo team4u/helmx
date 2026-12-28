@@ -295,12 +295,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   for (const bad of [{ token: null }, { nope: 'x' }, { token: 42 }]) await rejectsCode(store.set('ext:req', bad, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
+test('createHelmx 全部内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const all = kernel.plugins.listManifests()
-    assert.ok(all.length === 25 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
+    assert.ok(all.length === 26 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
     const get = (id: string) => kernel.plugins.getManifest(id)
     const docFlags = (id: string, name: string) => { const d = get(id).docs.find((x) => x.name === name); return d ? [d.durable, d.public] : undefined }
     const act = (id: string, aid: string) => get(id).actions.find((a) => a.id === aid)
@@ -317,6 +317,9 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
 
     assert.deepEqual([act('builtin:tiers', 'replace')?.visibility, get('builtin:tiers').tools.length], ['ui', 0])
     assert.deepEqual([act('builtin:title', 'generate')?.exposeToPrompt, uiSpec('builtin:title', 'commandPalette')?.slash], [false, 'title'])
+    const followUp = act('builtin:follow-up', 'generate')
+    assert.deepEqual([followUp?.visibility, followUp?.exposeToPrompt, followUp?.readOnly, get('builtin:follow-up').tools.length], ['ui', false, true, 0])
+    assert.deepEqual(uiSpec('builtin:follow-up', 'plugin.slot')?.client, { module: 'client.tsx', export: 'FollowUpSuggestions' })
 
     assert.ok(['plan_save', 'plan_propose'].every((n) => get('builtin:plan').tools.some((x) => x.name === n && x.presentationMetaSchema !== undefined)))
     for (const aid of ['toggle', 'set_mode', 'get']) assert.equal(act('builtin:plan', aid)?.exposeToPrompt, false)

@@ -20,7 +20,7 @@ import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { conversationDraftProviders } from './agent-standby/conversation-draft-scope.js'
 import { isConversationArchived } from './archive-model.js'
-import { Composer } from './Composer.js'
+import { Composer, type ComposerDraftTarget } from './Composer.js'
 import type { ComposerPrefill } from './composer-send.js'
 import { setRecoverableDraft } from './composer-recovery.js'
 import { withdrawnDraft } from './composer-editor.js'
@@ -81,6 +81,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
       slotProps={{ conversation, isSplit: !!isSplit, mobile, menuOpen: moreOpen, registerMenuItems } satisfies ConversationHeaderSlotProps} />
   ) : null, [conversation, staged, renaming, isSplit, mobile, moreOpen, registerMenuItems])
   const [prefill, setPrefill] = useState<ComposerPrefill | null>(null)
+  const [draftTarget, setDraftTarget] = useState<ComposerDraftTarget | null>(null)
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sendingInFlight, setSendingInFlight] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConversationConfirmAction | null>(null)
@@ -230,13 +231,15 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
             return anchors && threadSlot({ mode: 'inline', ...anchors })
           } : undefined}
           conversation={conversation} detailEntries={detailEntries} view={view} readingActive={staged}
+          draftTarget={draftTarget?.conversationId === conversationId ? draftTarget : null}
           editingEntryId={editingEntryId} sendingPending={visibleSendingPending} outlineOpen={outline.open}
           outlineScrollRequest={outline.scrollRequest} onActiveOutlineChange={outline.onActiveAnchorChange}
           {...(live !== undefined ? { live } : {})} starters={pinnedStarters.length > 0 ? pinnedStarters : undefined}
           onRequestEdit={requestEdit} onRequestStarter={requestStarter}
         />
         <Composer key={`composer-${conversation.id}`} conversation={conversation} independent={assistant} prefill={prefill}
-          onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onNewThread={startNewThread}
+          onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onDraftTargetChange={setDraftTarget}
+          onNewThread={startNewThread}
           isSplit={isSplit} staged={staged} />
       </ConversationVisibilityContext.Provider>
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />

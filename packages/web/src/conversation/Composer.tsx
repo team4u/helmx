@@ -12,7 +12,7 @@ import {
   type ConversationSummary,
   type WhenBusy,
 } from '@helmx/protocol/browser'
-import { isElementVisibleInDocument, DropdownMenuItem, resolveLocalizedText, Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
+import { isElementVisibleInDocument, isVisibleForInteraction, DropdownMenuItem, resolveLocalizedText, Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -69,11 +69,18 @@ import { isConversationTailTrimmed } from './entry-window-model.js'
 import { lastEditableHumanInput } from './timeline-input.js'
 import { useLocalFilePreviewUrls } from './preview-blob-hooks.js'
 
+export interface ComposerDraftTarget {
+  conversationId: number
+  available: boolean
+  insert(text: string): boolean
+}
+
 export interface ComposerProps {
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
+  onDraftTargetChange?: (target: ComposerDraftTarget) => void
   independent?: boolean
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
@@ -95,6 +102,7 @@ export const Composer = memo(function Composer({
   prefill,
   onEditingEntryIdChange,
   onSendingChange,
+  onDraftTargetChange,
   independent,
   onNewThread,
   isSplit = false,
@@ -182,6 +190,18 @@ export const Composer = memo(function Composer({
     },
     t,
   )
+
+  const composingRef = useRef(false)
+  const [composing, setComposing] = useState(false)
+  const insertDraft = useStableCallback((text: string): boolean => {
+    const input = textareaRef.current
+    if (!staged || composingRef.current || !input || input.value !== '' || input.readOnly || input.disabled || !isVisibleForInteraction(input)) return false
+    return sendState.insertEmptyDraft(text)
+  })
+  const draftAvailable = sendState.draftAvailable && !composing
+  useLayoutEffect(() => {
+    onDraftTargetChange?.({ conversationId: conversation.id, available: draftAvailable, insert: insertDraft })
+  }, [onDraftTargetChange, conversation.id, draftAvailable, insertDraft])
 
   const highlightingEdit = canHighlightEdit && sendState.editingEntryId !== null
   useLayoutEffect(() => {
@@ -356,8 +376,24 @@ export const Composer = memo(function Composer({
         ref={collapseRef}
         className="composer-collapse"
         data-collapsed={composerCollapsed ? 'true' : undefined}
+        onCompositionStart={onDraftTargetChange && (event => {
+          if (event.target !== textareaRef.current) return
+          composingRef.current = true
+          setComposing(true)
+        })}
+        onCompositionEnd={onDraftTargetChange && (event => {
+          if (event.target !== textareaRef.current) return
+          composingRef.current = false
+          setComposing(false)
+        })}
         onFocus={() => { if (collapseRelevant) bumpFocusTick((n) => n + 1) }}
-        onBlur={() => { if (collapseRelevant) bumpFocusTick((n) => n + 1) }}
+        onBlur={event => {
+          if (event.target instanceof HTMLTextAreaElement && event.target === textareaRef.current && composingRef.current) {
+            composingRef.current = false
+            setComposing(false)
+          }
+          if (collapseRelevant) bumpFocusTick((n) => n + 1)
+        }}
         onPointerDown={(e) => {
           // Tapping the folded input row (the textarea line only) opens the full composer, suppressing the default focus change
           // so the caret lands in the textarea. Everything else keeps its native pointer behaviour: the `+` and send controls,

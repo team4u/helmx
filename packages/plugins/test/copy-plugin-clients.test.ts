@@ -134,6 +134,40 @@ const copyOpts = (
 })
 
 describe('copy-plugin-clients incremental fingerprint caching', () => {
+  test('flat client entry and adjacent CSS are staged, compiled, cached, and pruned', async t => {
+    const { copyAndPrebuildPluginClients } = await copyClientsModPromise
+    const fixture = createPluginsFixture(useTempDir(t, 'helmx-copy-clients-flat-'))
+    const { pluginsRoot, distDir, pluginsModule } = fixture
+    const sourceDir = 'src/flat'
+    writeFixtureFile(pluginsRoot, `${sourceDir}/client.tsx`, 'export { FlatView } from "./FlatView.tsx";\n')
+    writeFixtureFile(pluginsRoot, `${sourceDir}/FlatView.tsx`, 'import "./styles.css"; export function FlatView() { return "flat"; }\n')
+    const style = '.fixture { color: red; }\n'
+    const stylePath = writeFixtureFile(pluginsRoot, `${sourceDir}/styles.css`, style)
+    writeFixtureFile(pluginsRoot, `${sourceDir}/server.ts`, 'export const backendOnly = true;\n')
+    pluginsModule.createFlatPlugin = () => ({
+      id: 'builtin:flat', clientRoot: path.join(distDir, 'flat/client'),
+      definePlugin(ctx: { ui: { slot: (spec: unknown) => void } }) {
+        ctx.ui.slot({ id: 'flat-slot', client: { module: 'client.tsx', export: 'FlatView' } })
+      },
+    })
+    const run = () => copyAndPrebuildPluginClients(copyOpts(fixture, buildPluginClientBundleDir))
+    assert.deepEqual((await run()).rebuilt, ['alpha', 'beta', 'flat'])
+    const manifest = path.join(distDir, 'flat/dist-client')
+    const entry = readManifest(manifest).modules['client.tsx']!
+    assert.ok(entry.exports.includes('FlatView'))
+    assert.match(readFileSync(path.join(manifest, entry.entryFile), 'utf8'), /\.fixture/)
+    assert.equal(readFileSync(path.join(distDir, 'flat/client/styles.css'), 'utf8'), style)
+    assert.equal(existsSync(path.join(distDir, 'flat/client/server.ts')), false)
+    pruneDist({ pkgRoot: pluginsRoot, preserveClients: true, env: {} })
+    assert.deepEqual((await run()).cached, ['alpha', 'beta', 'flat'])
+    writeFileSync(stylePath, '.fixture { color: blue; }\n')
+    assert.deepEqual((await run()).rebuilt, ['flat'])
+    assert.notEqual(readManifest(manifest).modules['client.tsx']?.contentHash, entry.contentHash)
+    rmSync(path.join(pluginsRoot, sourceDir, 'client.tsx'))
+    pruneDist({ pkgRoot: pluginsRoot, preserveClients: true, env: {} })
+    assert.equal(existsSync(manifest), false)
+  })
+
   test('cache hit skips esbuild; per-plugin & shared input invalidation; missing/tampered/stray output recovery', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const root = useTempDir(t, 'helmx-copy-clients-hit-')

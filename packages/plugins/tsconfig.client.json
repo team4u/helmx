@@ -11,6 +11,7 @@
   },
   "include": [
     "src/client-css.d.ts",
+    "src/*/*.tsx",
     "src/*/client/**/*.ts",
     "src/*/client/**/*.tsx"
   ]
