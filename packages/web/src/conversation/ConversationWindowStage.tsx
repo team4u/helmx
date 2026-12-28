@@ -1,6 +1,7 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useState } from 'react'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
-import { useConversations } from '../lib/store-context.js'
+import { useAuthenticated, useHelmxExternalStore } from '../lib/store-context.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
 import { getComposerDirtySummary } from './composer-dirty.js'
 import { ConversationEditor } from './ConversationEditor.js'
@@ -18,29 +19,30 @@ const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversa
 })
 
 export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
-  const conversations = useConversations()
+  const authenticated = useAuthenticated()
+  const cache = useHelmxExternalStore()?.requestActions.conversationSummaries
   const [windows, setWindows] = useState<ReadonlyArray<ConversationWindowEntry>>([])
-  const catalogLoadedRef = useRef(false)
-  const busyIds = useMemo(() => busyConversationIds(conversations), [conversations])
-  const busyIdsRef = useRef(busyIds)
-  busyIdsRef.current = busyIds
+  const retained = useMemo(() => new Set(windows.map(window => window.conversationId)), [windows])
+  const { missing } = useRetainedConversationSummaries(retained)
 
   useLayoutEffect(() => {
-    if (activeConversationId === null) return
-    setWindows((cur) => touchConversationWindows(cur, activeConversationId, limit, busyIdsRef.current, getComposerDirtySummary().conversationIds))
-  }, [activeConversationId, limit])
+    if (activeConversationId === null || !authenticated) return
+    setWindows((cur) => {
+      const busy = busyConversationIds(cur, id => cache?.getConversationSummaryState(id)?.summary)
+      return touchConversationWindows(cur, activeConversationId, limit, busy, getComposerDirtySummary().conversationIds)
+    })
+  }, [activeConversationId, authenticated, cache, limit])
 
   useRetainedConversationWindows(windows, 'primary')
 
   useLayoutEffect(() => {
-    if (conversations.length > 0) {
-      catalogLoadedRef.current = true
-      setWindows((cur) => pruneConversationWindows(cur, new Set(conversations.map((c) => c.id))))
-    } else if (catalogLoadedRef.current) {
-      catalogLoadedRef.current = false
-      setWindows((cur) => (cur.length === 0 ? cur : []))
+    if (!authenticated) {
+      setWindows((cur) => cur.length ? [] : cur)
+      return
     }
-  }, [conversations])
+    if (missing.size) setWindows((cur) => pruneConversationWindows(cur,
+      new Set(cur.map(window => window.conversationId).filter(id => !missing.has(id)))))
+  }, [authenticated, missing])
 
   return (
     <div className={activeConversationId === null ? 'conversation-window-stage is-idle' : 'conversation-window-stage'} data-conversation-windows={windows.length}>

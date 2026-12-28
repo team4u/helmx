@@ -11,7 +11,7 @@ import {
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
 } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
-import type { ScreenParamsScope } from '@helmx/protocol/browser'
+import type { ConversationSummary, ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   activeRightStageFrame, bindRightWorkbenchFrames, canPromoteRightFrame, collectRightStageConversationFrameIds,
@@ -26,6 +26,7 @@ import {
 } from '../lib/store-context.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
 import { isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
@@ -85,10 +86,10 @@ function RightStageFrameWrapper({ active, visible, children }: { active: boolean
 }
 
 function RightStageTabBar({
-  rightStage, tabItems, inline, visible, rightMaximized, rightLocked, closeShortcut,
+  rightStage, tabItems, conversations, inline, visible, rightMaximized, rightLocked, closeShortcut,
   workbenchScopeConvId, availableWorkbenchTabs, openWorkbenchTabIds, unopenedWorkbenchTabs,
 }: {
-  rightStage: RightStageState; tabItems: ReadonlyArray<TabStripItem>; inline: boolean; visible: boolean
+  rightStage: RightStageState; tabItems: ReadonlyArray<TabStripItem>; conversations: readonly ConversationSummary[]; inline: boolean; visible: boolean
   rightMaximized: boolean; rightLocked: boolean; closeShortcut?: string
   workbenchScopeConvId: number | undefined
   availableWorkbenchTabs: ReturnType<typeof useWorkbenchTabs>
@@ -97,7 +98,6 @@ function RightStageTabBar({
 }) {
   const { t } = useWebLocale()
   const actions = useStoreActions()
-  const conversations = useConversations()
   // Count only unopened panels so the add button does not repeat visible tab indicators.
   const unopenedBadgeTone = useMemo<'warn' | 'accent' | undefined>(
     () => (unopenedWorkbenchTabs.some((p) => p.count > 0 && p.tone === 'warn') ? 'warn' : unopenedWorkbenchTabs.some((p) => p.count > 0) ? 'accent' : undefined),
@@ -363,7 +363,8 @@ export function RightStageShell({
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
   const rightLocked = useRightLocked()
-  const conversations = useConversations()
+  const liveConversations = useConversations()
+  const liveById = useHelmxSelector(s => s.summaryById)
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
   const rightStageWindows = useHelmxSelector(s => s.rightStageWindows)
@@ -379,27 +380,40 @@ export function RightStageShell({
   const hasLiveRightTabs = rightStage.tabs.length > 0 && activeFrame !== undefined
   const isVisibleStage = rightOpen && hasLiveRightTabs
   const activeConvId = isVisibleStage && activeFrame.kind === 'conversation' ? activeFrame.conversationId : null
-
+  const workbenchScopeConvId = resolveRightWorkbenchConversationId(activeFrame, activeConversationId)
   const [convWindows, setConvWindows] = useState<ReadonlyArray<ConversationWindowEntry>>(() =>
     activeConvId !== null ? [{ conversationId: activeConvId, lastUsedAt: 1 }] : [],
   )
-  const busyIdsRef = useRef(busyConversationIds(conversations))
-  busyIdsRef.current = busyConversationIds(conversations)
-  const eligibleConvIds = useMemo(() => new Set<number>([...rememberedRightConversationIds, ...collectRightStageConversationFrameIds(rightStage)]), [rightStage, rememberedRightConversationIds])
+  const frameIds = useMemo(() => collectRightStageConversationFrameIds(rightStage), [rightStage])
+  const eligibleConvIds = useMemo(() => new Set([...rememberedRightConversationIds, ...frameIds]), [rememberedRightConversationIds, frameIds])
+  const retainedIds = useMemo(() => {
+    const ids = new Set([...frameIds, ...convWindows.map(window => window.conversationId)])
+    if (workbenchScopeConvId !== undefined) ids.add(workbenchScopeConvId)
+    return ids
+  }, [frameIds, convWindows, workbenchScopeConvId])
+  const { summaries: retained, missing } = useRetainedConversationSummaries(retainedIds, true)
+  const conversations = useMemo(() => {
+    const newer = retained.filter(summary => liveById.get(summary.id) !== summary)
+    if (!newer.length && !missing.size) return liveConversations
+    const replaced = new Set(newer.map(summary => summary.id))
+    return [...liveConversations.filter(summary => !replaced.has(summary.id) && !missing.has(summary.id)), ...newer]
+  }, [liveConversations, liveById, retained, missing])
+
+  const summaryCache = externalStore?.requestActions.conversationSummaries
 
   useIsomorphicLayoutEffect(() => {
     setConvWindows((current) => {
       const pruned = pruneConversationWindows(current, eligibleConvIds)
-      return activeConvId !== null && eligibleConvIds.has(activeConvId)
-        ? touchConversationWindows(pruned, activeConvId, conversationWindowLimit, busyIdsRef.current, getComposerDirtySummary().conversationIds)
-        : pruned
+      if (activeConvId === null || !eligibleConvIds.has(activeConvId)) return pruned
+      const busy = busyConversationIds(pruned, id => summaryCache?.getConversationSummaryState(id)?.summary)
+      return touchConversationWindows(pruned, activeConvId, conversationWindowLimit, busy, getComposerDirtySummary().conversationIds)
     })
-  }, [eligibleConvIds, activeConvId, conversationWindowLimit])
+  }, [eligibleConvIds, activeConvId, conversationWindowLimit, summaryCache])
   useRetainedConversationWindows(convWindows, 'right')
 
   const activeConvDetail = useConversationDetail(activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined)
-  const workbenchScopeConvId = resolveRightWorkbenchConversationId(activeFrame, activeConversationId)
-  const workbenchScopedSummary = useConversationSummary(workbenchScopeConvId)
+  const liveWorkbenchSummary = useConversationSummary(workbenchScopeConvId)
+  const workbenchScopedSummary = retained.find(summary => summary.id === workbenchScopeConvId) ?? liveWorkbenchSummary
   const workbenchScopedDetail = useConversationDetail(workbenchScopeConvId)
   const workbenchScopedConv = workbenchScopedSummary ?? workbenchScopedDetail
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, workbenchScopedConv)
@@ -542,7 +556,7 @@ export function RightStageShell({
     <>
       {!mergedNavigation && hasLiveRightTabs ? (
         <RightStageTabBar
-          rightStage={rightStage} tabItems={tabItems} inline={inline} visible={isVisibleStage}
+          rightStage={rightStage} tabItems={tabItems} conversations={conversations} inline={inline} visible={isVisibleStage}
           rightMaximized={rightMaximized} rightLocked={rightLocked}
           closeShortcut={!inline || focusedPanel === 'split' ? formatShortcutDisplay('Alt+W') : undefined}
           workbenchScopeConvId={workbenchScopeConvId} availableWorkbenchTabs={availableWorkbenchTabs}

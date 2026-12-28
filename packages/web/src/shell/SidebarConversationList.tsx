@@ -103,7 +103,8 @@ import {
 } from './sidebar-model.js'
 import { mergeSidebarSearchCards } from './sidebar-search-model.js'
 import { useCollapsibleGroups } from './use-collapsible-groups.js'
-import { useSidebarConversationSearch, useSidebarRetainedConversations } from './use-sidebar-conversation-search.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
+import { useSidebarConversationSearch } from './use-sidebar-conversation-search.js'
 
 export interface SidebarLocateRequest {
   conversationId: number
@@ -615,7 +616,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     if (renamingId !== null) ids.add(renamingId)
     return ids
   }, [primary, store.rightTarget, requestedId, renamingId])
-  const retainedSummaries = useSidebarRetainedConversations(retainedIds)
+  const retainedSummaries = useRetainedConversationSummaries(retainedIds, true)
   const coldRetained = useMemo(() => retainedSummaries.summaries.filter(c => !liveById.has(c.id)), [retainedSummaries.summaries, liveById])
   const sidebarConversations = useMemo(() => coldRetained.length
     ? [...store.conversations, ...coldRetained].sort(compareSummaries) : store.conversations, [store.conversations, coldRetained])

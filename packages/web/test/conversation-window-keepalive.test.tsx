@@ -237,6 +237,12 @@ describe('conversation-window-keepalive', () => {
     await openConv(1); assert.equal(readComposerText(paneTextarea(paneA)), 'instant switch')
 
     await openConv(2)
+    const visible = [conversations[1]!]
+    await act(() => storeRef!.runInBatch(() => {
+      storeRef!.observeConversationSnapshot({ bootId: 'test-boot', seq: 1, conversationCoverage: 'sparse' }, visible)
+      storeRef!.updateLive(state => ({ ...state, seq: 1, conversations: visible }))
+    }))
+    assert.ok(paneA.isConnected && getComposerDirtySummary().anyDirty && windowCount() === 2)
     await pushEvent(2, { type: 'conversation.deleted', conversationId: 1 })
     assert.ok(!paneA.isConnected && !getComposerDirtySummary().anyDirty && windowCount() === 1)
 

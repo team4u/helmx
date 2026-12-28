@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  CONVERSATION_TREE_MAX_ANCESTORS, CONVERSATION_TREE_MAX_LIMIT, CoreRpcError,
+  CONVERSATION_TREE_MAX_LIMIT, CoreRpcError,
   type ConversationSummary, type ConversationTreeQuery, type ConversationTreeQueryResult, type Profile,
 } from '@helmx/protocol/browser'
 import { coreRpc } from '../lib/api.js'
@@ -112,42 +112,4 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
     result: current?.page?.result, error: loading ? undefined : current?.error, loading, hasMore, loadMore,
     retry: () => { if (hasMore) loadMore(); else setAttempt(n => n + 1) },
   }
-}
-
-const EMPTY_RETAINED: { summaries: ConversationSummary[]; pending: ReadonlySet<number> } = { summaries: [], pending: new Set() }
-
-/** Retain only the open panes, inline edit and requested location (including their ancestry). */
-export function useSidebarRetainedConversations(ids: ReadonlySet<number>) {
-  const cache = useHelmxExternalStore()?.requestActions.conversationSummaries
-  const key = [...ids].sort((a, b) => a - b).join(',')
-  const [state, setState] = useState<{ key: string; data: typeof EMPTY_RETAINED }>()
-  useEffect(() => {
-    if (!cache || !key) { setState(undefined); return }
-    const targets = key.split(',').map(Number)
-    const subscriptions = new Map<number, () => void>()
-    const update = () => {
-      const summaries = new Map<number, ConversationSummary>()
-      const pending = new Set<number>()
-      const needed = new Set<number>()
-      for (const target of targets) {
-        let id: number | undefined = target
-        const seen = new Set<number>()
-        for (let depth = 0; id !== undefined && depth <= CONVERSATION_TREE_MAX_ANCESTORS && !seen.has(id); depth++) {
-          seen.add(id)
-          needed.add(id)
-          const state = cache.getConversationSummaryState(id)
-          if (!state) pending.add(target)
-          if (!state?.summary) break
-          summaries.set(id, state.summary)
-          id = state.summary.parentConversationId
-        }
-      }
-      for (const id of needed) if (!subscriptions.has(id)) subscriptions.set(id, cache.subscribeConversationSummaryState(id, update))
-      for (const [id, stop] of subscriptions) if (!needed.has(id)) { stop(); subscriptions.delete(id) }
-      setState({ key, data: { summaries: [...summaries.values()], pending } })
-    }
-    update()
-    return () => { for (const stop of subscriptions.values()) stop() }
-  }, [cache, key])
-  return state?.key === key ? state.data : { ...EMPTY_RETAINED, pending: ids }
 }

@@ -11,8 +11,16 @@ export interface ConversationWindowEntry {
 
 export const DEFAULT_CONVERSATION_WINDOW_LIMIT = 16
 
-export function busyConversationIds(conversations: readonly ConversationSummary[]): ReadonlySet<number> {
-  return new Set(conversations.filter((c) => c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0).map((c) => c.id))
+export function busyConversationIds(
+  windows: readonly ConversationWindowEntry[],
+  readSummary: (id: number) => ConversationSummary | undefined,
+): ReadonlySet<number> {
+  const busy = new Set<number>()
+  for (const { conversationId } of windows) {
+    const summary = readSummary(conversationId)
+    if (summary && (summary.status === 'working' || summary.status === 'blocked' || summary.pendingAskCount > 0)) busy.add(conversationId)
+  }
+  return busy
 }
 
 export function touchConversationWindows(
