@@ -255,6 +255,7 @@ export const COMPOSER_TOOLBAR_SLOT = 'builtin:composer/toolbar' as const
 export const COMPOSER_MENU_SLOT = 'builtin:composer/menu' as const
 export const COMPOSER_ENV_SLOT = 'builtin:composer/environment' as const
 export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
+export const ASSISTANT_TURN_FOOTER_SLOT = 'builtin:conversation/answer-footer' as const
 export const CONVERSATION_HEADER_SLOT = 'builtin:conversation/header' as const
 export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
 export const CONVERSATION_SELECTION_SLOT = 'builtin:conversation/selection' as const
@@ -289,7 +290,7 @@ export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, PROFILE_RESOURCE_PICKER_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
-  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
+  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
 
@@ -322,6 +323,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(COMPOSER_ENV_SLOT, 'builtin:composer', 'environment', 'ComposerEnvSlotProps', 'required', 'Read-only badges beside the locked working directory above the composer'),
   hostSlot(COMPOSER_DOCK_SLOT, 'builtin:composer', 'dock', 'ComposerScopeProps', 'required', 'In-flight activity tray directly above AskDock in the composer'),
   hostSlot(CONVERSATION_HEADER_SLOT, 'builtin:conversation', 'header', 'ConversationHeaderSlotProps', 'required', 'Inline title prefix and actions in the conversation More menu'),
+  hostSlot(ASSISTANT_TURN_FOOTER_SLOT, 'builtin:conversation', 'answer-footer', 'AssistantTurnFooterSlotProps', 'required', 'Transient contributions below the latest completed answer'),
   hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and changes dialog'),
   hostSlot(CONVERSATION_SELECTION_SLOT, 'builtin:conversation', 'selection', 'ConversationSelectionSlotProps', 'required', 'Actions for selected conversation text or the current draft'),
   hostSlot(OVERVIEW_CARD_META_SLOT, 'builtin:overview', 'card-meta', 'OverviewCardMetaSlotProps', 'required', 'Read-only metadata pill area on conversation overview cards'),
@@ -684,6 +686,18 @@ export interface ComposerController {
   submit(text?: string, options?: { whenBusy?: WhenBusy }): Promise<void>
 }
 
+export interface AssistantTurnFooterSlotProps {
+  /** Window-local identity that survives paging the answer out of view. */
+  answerKey: object
+  conversation: ConversationSummary
+  entryId: number
+  active: boolean
+  hasAnswerActions: boolean
+  draftAvailable: boolean
+  /** Insert plain text only into the originating pane's still-empty draft. */
+  insertDraft(text: string): boolean
+}
+
 export interface ComposerScopeProps {
   conversation: ConversationSummary
   composer: ComposerController
@@ -742,6 +756,7 @@ export interface WorkbenchPanelProps {
 export type CallActionIntent = 'query'
 
 export interface CallActionOptions {
+  signal?: AbortSignal
   files?: readonly File[]
   pluginId?: string
   conversationId?: number

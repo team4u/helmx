@@ -1290,6 +1290,7 @@
     "builtin:changes",
     "builtin:collaboration",
     "builtin:context-receipt",
+    "builtin:follow-up",
     "builtin:magpie",
     "builtin:memory",
     "builtin:mentions",
@@ -1764,6 +1765,15 @@
       "inputFields": [
         "conversationId",
         "limit"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:follow-up:generate",
+      "visibility": "ui",
+      "inputFields": [
+        "completionSeq",
+        "conversationId",
+        "entryId"
       ]
     },
     {
@@ -4057,6 +4067,7 @@
     "builtin:collaboration:tool.view:work_update",
     "builtin:collaboration:tool.view:work_wait",
     "builtin:context-receipt:plugin.slot:context-receipt-pill",
+    "builtin:follow-up:plugin.slot:follow-up-suggestions",
     "builtin:magpie:commandPalette:magpie-refresh",
     "builtin:magpie:plugin.slot:magpie-composer-quota",
     "builtin:magpie:plugin.slot:magpie-provider-detail",

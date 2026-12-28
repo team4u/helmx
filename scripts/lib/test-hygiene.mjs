@@ -30,6 +30,7 @@
  */
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
+import { hasFlatPluginClient } from './prune-dist.mjs';
 
 const ENV_VAR = 'HELMX_TEST_SUITE_TIMEOUT_MS';
 const TEST_SUFFIXES = ['.test.ts', '.test.tsx'];
@@ -714,6 +715,7 @@ export function collectSourceCssFiles(repoRoot) {
  * Collect business UI TSX files across the repo:
  * - `packages/web/src/**\/*.tsx`
  * - `packages/plugins/src/*\/client/**\/*.tsx`
+ * - Flat client entry and adjacent TSX sources under `packages/plugins/src/<plugin>`
  * Returns sorted POSIX repo-relative paths.
  */
 export function collectSourceUiFiles(repoRoot) {
@@ -729,7 +731,14 @@ export function collectSourceUiFiles(repoRoot) {
   }
   for (const entry of pluginEntries) {
     if (entry.isDirectory()) {
-      walkFiles(path.join(pluginsSrcDir, entry.name, 'client'), `packages/plugins/src/${entry.name}/client`, isTsx, files);
+      const source = path.join(pluginsSrcDir, entry.name);
+      const relative = `packages/plugins/src/${entry.name}`;
+      walkFiles(path.join(source, 'client'), `${relative}/client`, isTsx, files);
+      if (hasFlatPluginClient(source)) {
+        for (const file of readdirSync(source, { withFileTypes: true })) {
+          if (file.isFile() && isTsx(file.name)) files.push(`${relative}/${file.name}`);
+        }
+      }
     }
   }
   return files.sort();

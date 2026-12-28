@@ -1,0 +1,36 @@
+.follow-up-suggestions {
+  display: grid;
+  gap: 2px;
+  margin-block-start: 6px;
+}
+
+.follow-up-suggestions .follow-up-choice {
+  justify-content: flex-start;
+  height: auto;
+  min-height: var(--control-h-sm);
+  padding-block: 4px;
+  color: var(--fg-muted);
+  font-size: 14px;
+  font-weight: normal;
+  line-height: 1.4;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) {
+  .follow-up-suggestions .follow-up-choice:hover { color: var(--fg); }
+}
+
+@media (pointer: coarse) {
+  .follow-up-suggestions .follow-up-choice { min-height: var(--control-h-md); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .follow-up-suggestions { animation: follow-up-enter 120ms ease-out; }
+}
+
+@keyframes follow-up-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

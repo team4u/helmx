@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Build asset completion & incremental frontend precompilation:
- * 1. Syncs each src/<name>/client directory to dist/<name>/client;
+ * 1. Syncs src/<name>/client or a flat client.tsx and adjacent styles to dist/<name>/client;
  * 2. Precompiles every built-in UI plugin's declared client modules into dist/<name>/dist-client/
  *    (manifest.json + hashed entry/chunks + pre-gzipped .gz files) via @helmx/plugin-build so
  *    runtime hosts and @helmx/payload require zero esbuild or mermaid runtime dependencies.
@@ -16,7 +16,7 @@
  *   - Shared build inputs: dependency fields of `packages/plugins/package.json` (ignoring version/meta),
  *     `copy-plugin-clients.mjs`, `packages/plugin-build/dist/**.{js,mjs,cjs}`,
  *     `packages/protocol/dist/{plugin-build,plugin-config-schema,ui}.js`, and `pnpm-lock.yaml`.
- *   - Per-plugin build inputs: `src/<name>/client/**`, live `refs`, and `dist/<name>.js` ONLY for
+ *   - Per-plugin build inputs: client source files, live `refs`, and `dist/<name>.js` ONLY for
  *     plugins using source-mode `npmDependencies` (e.g. `builtin:mermaid`).
  *   - Unchanged plugins stay cached even if unrelated backend files or protocol DTOs changed; changed
  *     plugins wipe dist-client BEFORE re-calling factory() and compile in parallel via esbuild.
@@ -54,6 +54,7 @@ import {
   isRealDirectory,
   isRegularFile,
 } from '../../../scripts/lib/fs-hash.mjs';
+import { hasFlatPluginClient, isFlatPluginClientFile } from '../../../scripts/lib/prune-dist.mjs';
 import {
   resolveSharedCasRoot,
   restoreDirectoryFromCas,
@@ -93,15 +94,20 @@ function hashDependencyPackageJsonInto(hash, label, absPath) {
   }
 }
 
+const flatClientFile = (entry) => entry.isFile() && isFlatPluginClientFile(entry.name);
+
 /**
  * Mirrors `srcDir` into `destDir` incrementally: copies only new or byte-changed files and removes
  * stale files/directories that no longer exist in `srcDir`.
+ * @param {string} srcDir
+ * @param {string} destDir
+ * @param {(entry: import('node:fs').Dirent) => boolean} [include]
  */
-function syncClientDir(srcDir, destDir) {
+function syncClientDir(srcDir, destDir, include = () => true) {
   mkdirSync(destDir, { recursive: true });
   const srcEntries = new Map(
     readdirSync(srcDir, { withFileTypes: true })
-      .filter((e) => !IGNORED_FILE_NAMES.has(e.name))
+      .filter((e) => !IGNORED_FILE_NAMES.has(e.name) && include(e))
       .map((e) => [e.name, e]),
   );
 
@@ -255,7 +261,15 @@ export function computePluginClientFingerprint({
     .sort();
   hash.update(`refs:${sortedRefs.length}\0${sortedRefs.join('\0')}\0`);
 
-  hashDirectoryInto(hash, `src/${pluginDirName}/client`, join(srcPlugins, pluginDirName, 'client'));
+  const sourceDir = join(srcPlugins, pluginDirName);
+  const clientDir = join(sourceDir, 'client');
+  if (isRealDirectory(clientDir)) {
+    hashDirectoryInto(hash, `src/${pluginDirName}/client`, clientDir);
+  } else {
+    for (const entry of readdirSync(sourceDir, { withFileTypes: true }).filter(flatClientFile).sort((a, b) => compareAscii(a.name, b.name))) {
+      hashFileInto(hash, `src/${pluginDirName}/${entry.name}`, join(sourceDir, entry.name));
+    }
+  }
   // Plugin-level shared contracts (`src/<plugin>/<file>.ts` direct children imported by client modules via
   // the shared-contract containment rule, e.g. openui/{data,spec}-contract.ts) live outside `client/`,
   // so they must join the per-plugin fingerprint or a contract-only edit would reuse a stale dist-client bundle.
@@ -393,16 +407,19 @@ export async function copyAndPrebuildPluginClients(options = {}) {
     throw new Error(`[plugins] ${distPlugins} is missing; run the tsc build first`);
   }
 
-  // Step 1: Mirror each src/<name>/client dir into dist/<name>/client without wiping valid
+  // Step 1: Mirror each plugin's client files into dist/<name>/client without wiping valid
   // dist-client/ bundles (wiping happens selectively on cache miss or force), and prune stale
   // dist/<deleted>/client, dist/<deleted>/dist-client, or orphaned dist/<deleted> directories.
   const clientPluginDirs = [];
   let copied = 0;
   for (const entry of readdirSync(srcPlugins, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name))) {
     if (!entry.isDirectory()) continue;
-    const clientSrc = join(srcPlugins, entry.name, 'client');
-    if (!existsSync(clientSrc)) continue;
-    syncClientDir(clientSrc, join(distPlugins, entry.name, 'client'));
+    const sourceDir = join(srcPlugins, entry.name);
+    const clientSrc = join(sourceDir, 'client');
+    const clientDist = join(distPlugins, entry.name, 'client');
+    if (isRealDirectory(clientSrc)) syncClientDir(clientSrc, clientDist);
+    else if (hasFlatPluginClient(sourceDir)) syncClientDir(sourceDir, clientDist, flatClientFile);
+    else continue;
     clientPluginDirs.push(entry.name);
     copied += 1;
   }
@@ -521,7 +538,8 @@ export async function copyAndPrebuildPluginClients(options = {}) {
       throw new Error(`[plugins] built-in plugin ${initialDef.id} (${exportName}) declared client refs without clientRoot`);
     }
 
-    const pluginDirName = basename(dirname(initialDef.clientRoot));
+    const clientDirName = basename(initialDef.clientRoot);
+    const pluginDirName = clientDirName === 'client' ? basename(dirname(initialDef.clientRoot)) : clientDirName;
     const outDir = join(distPlugins, pluginDirName, PREBUILT_CLIENT_DIR_NAME);
     const cachedEntry = priorCache.plugins?.[pluginDirName];
     const hasNpmDeps =

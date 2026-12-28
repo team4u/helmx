@@ -20,6 +20,7 @@ export interface PluginSlotProps {
   fallback?: ReactNode
   className?: string
   inline?: boolean
+  quiet?: boolean
   ownerPluginId?: string
   conversationId?: number
   scopeTarget?: ConversationScopeTarget
@@ -43,10 +44,10 @@ function SlotWarnCallout({ text, slot, cycle }: { text: string; slot?: string; c
 }
 
 function SlotContributionItem({
-  item, qualified, ancestry, slotProps, conversationId, composer,
+  item, qualified, ancestry, slotProps, conversationId, composer, quiet,
 }: {
   item: PluginSlotPortItem; qualified: string; ancestry: SlotAncestry
-  slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController
+  slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController; quiet?: boolean
 }): ReactNode {
   const host = usePluginClientHost()
   const nextAncestry = useMemo<SlotAncestry>(
@@ -55,13 +56,13 @@ function SlotContributionItem({
   )
   return (
     <SlotAncestryContext.Provider value={nextAncestry}>
-      {host.slots.renderItem(item, { slotProps, conversationId, composer, label: `Slot ${qualified}/${item.contributionId}` })}
+      {host.slots.renderItem(item, { slotProps, conversationId, composer, quiet, label: `Slot ${qualified}/${item.contributionId}` })}
     </SlotAncestryContext.Provider>
   )
 }
 
 export function PluginSlot({
-  name, slotProps, mode = 'list', fallback, className, inline = false,
+  name, slotProps, mode = 'list', fallback, className, inline = false, quiet,
   ownerPluginId, conversationId: explicitConversationId, scopeTarget, composer: explicitComposer,
 }: PluginSlotProps): ReactNode {
   const t = usePluginTranslator()
@@ -150,7 +151,7 @@ export function PluginSlot({
         return (
           <SlotContributionItem
             key={key} item={item} qualified={qualified} ancestry={ancestry}
-            slotProps={slotProps} conversationId={conversationId} composer={composer}
+            slotProps={slotProps} conversationId={conversationId} composer={composer} quiet={quiet}
           />
         )
       })}

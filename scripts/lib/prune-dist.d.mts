@@ -12,6 +12,8 @@ export interface PruneDistResult {
   removedDirs: string[]
 }
 
+export declare function hasFlatPluginClient(srcDir: string): boolean
+export declare function isFlatPluginClientFile(name: string): boolean
 export declare function resolveTsBuildInfoFile(pkgRoot: string): string | null
 export declare function pruneDist(options: PruneDistOptions): PruneDistResult
 export declare function runCleanDistCli(

@@ -1,13 +1,14 @@
 import { isQuiet } from '../lib/quiet-turn.js'
-import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ConversationEntry, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useSelectionAsk } from '@helmx/ui'
-import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
+import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ASSISTANT_TURN_FOOTER_SLOT, type AssistantTurnFooterSlotProps, type ConversationEntry, type ConversationLive, type ConversationSummary, type ProfileStarterPrompt } from '@helmx/protocol/browser'
+import { Button, HelmxIcon, isVisibleForInteraction, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useSelectionAsk } from '@helmx/ui'
+import { createTimelineToolCallsStore, PluginSlot, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
-import { useConversationDetail, useHighlightedEntryForConversation, useLoadError } from '../lib/store-context.js'
+import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
+import type { ComposerDraftTarget } from './Composer.js'
 import type { TimelineView } from './use-timeline-view.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
 import { ConversationSelectionBar } from './ConversationSelection.js'
@@ -23,6 +24,8 @@ import { resolveContainmentClass, supportsTimelineContainment, type ContainmentE
 import { collectToolCallsByName } from './timeline-plugins.js'
 import { lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
 import type { TimelineItem } from './timeline-model.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
+import { askDockPendingKey, useAskDockPendingKey } from './ask-dock-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {
@@ -41,6 +44,23 @@ class TimelineBeforeCommitSnapshot extends Component<BeforeCommitProps> {
   override render(): ReactNode { return null }
 }
 
+function usePaneInteractionVisibility(ref: RefObject<HTMLDivElement | null>, enabled: boolean): boolean {
+  const [visible, setVisible] = useState(false)
+  useIsomorphicLayoutEffect(() => {
+    const element = ref.current
+    if (!enabled || !element) { setVisible(false); return }
+    const refresh = () => setVisible(isVisibleForInteraction(element))
+    const observer = new MutationObserver(refresh)
+    // The shell can make an otherwise staged pane inert when another surface takes over.
+    for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+      observer.observe(current, { attributes: true, attributeFilter: ['inert', 'aria-hidden', 'hidden'] })
+    }
+    refresh()
+    return () => observer.disconnect()
+  }, [ref, enabled])
+  return enabled && visible
+}
+
 export type OutlineScrollRequest = TimelineOutlineScrollRequest
 
 export interface ConversationTimelineProps {
@@ -48,6 +68,7 @@ export interface ConversationTimelineProps {
   detailEntries: ReadonlyArray<ConversationEntry>
   live?: ConversationLive
   view: TimelineView
+  draftTarget?: ComposerDraftTarget | null
   editingEntryId?: number | null
   sendingPending?: boolean
   readingActive?: boolean
@@ -65,6 +86,7 @@ export function ConversationTimeline({
   detailEntries,
   live,
   view,
+  draftTarget,
   editingEntryId = null,
   sendingPending = false,
   readingActive = false,
@@ -76,6 +98,8 @@ export function ConversationTimeline({
   onRequestStarter,
   starters,
 }: ConversationTimelineProps) {
+  const externalStore = useHelmxExternalStore()
+  const pendingAsks = useAskDockPendingKey(conversation.id)
   const highlightedEntry = useHighlightedEntryForConversation(conversation.id)
   const conversationDetail = useConversationDetail(conversation.id)
   const historyError = useLoadError(`history:${conversation.id}`)
@@ -162,6 +186,28 @@ export function ConversationTimeline({
     </div>
   ) : undefined
 
+  const latestDialogueItem = !tailTrimmed && view.visibleItems.findLast(item => item.kind !== 'plugin-card')
+  const latestTurn = latestDialogueItem && latestDialogueItem.kind === 'assistant' && !latestDialogueItem.live &&
+    !latestDialogueItem.endedWithFailure && !latestDialogueItem.replySource ? latestDialogueItem : undefined
+  const latestAnswer = latestTurn && view.presentationFor(latestTurn)
+  const footerEntryId = latestAnswer?.answerState === 'complete' ? latestAnswer.lastText?.entryId : undefined
+  const { id: conversationId, completionSeq, lastEntryId } = conversation
+  const answerKey = useMemo(() => ({ conversationId, completionSeq }), [conversationId, completionSeq])
+  const visible = usePaneInteractionVisibility(rootRef, readingActive && footerEntryId !== undefined)
+  const queued = queuedCount > 0 || (live?.queuedInputs?.length ?? 0) > 0
+  const footerActive = visible && !isWorking && !isCompacting && !sendingPending && !queued && !pendingAsks &&
+    (conversation.status === 'done' || conversation.status === 'idle') && conversation.pendingAskCount === 0
+  const insertDraft = useStableCallback((source: object, entryId: number, text: string): boolean => {
+    if (!footerActive || source !== answerKey || entryId !== footerEntryId || !isVisibleForInteraction(rootRef.current)) return false
+    const current = externalStore?.getConversationSummary(conversationId) ?? externalStore?.getConversationDetail(conversationId)
+    const state = externalStore?.getLiveState()
+    if (!state || !current || current.completionSeq !== completionSeq || current.lastEntryId !== lastEntryId ||
+      (current.status !== 'done' && current.status !== 'idle') || current.pendingAskCount > 0 || current.contextUsage?.compacting ||
+      askDockPendingKey(state.pendingAsks, state.conversations, conversationId) ||
+      (state.conversationLives[conversationId]?.queuedInputs?.length ?? 0) > 0) return false
+    return draftTarget?.insert(text) === true
+  })
+
   const renderItem = (item: TimelineItem): ReactNode => {
     const anchorId = timelineAnchorId(item)
     const ids = timelineEntryIds(item)
@@ -198,6 +244,7 @@ export function ConversationTimeline({
     )
     const modelBoundary = view.modelLabels.boundaries.get(item.key)
     const presentation = view.presentationFor(item)
+    const entryId = item === latestTurn ? footerEntryId : undefined
     const target = highlighted ? scroll.processEntryId : undefined
     // A single SDK record can carry both the final answer and a hidden thought.
     const processEntryId = target && containsProcessEntry(item, target) && !presentation.answer.some(block =>
@@ -226,6 +273,15 @@ export function ConversationTimeline({
           onRegenerate={item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget ? regenerateLatestTurn : undefined}
         />
         {renderRelated?.(item)}
+        {entryId !== undefined && draftTarget && (
+          <PluginSlot key={`${entryId}:${conversation.completionSeq}`} ownerPluginId="builtin:conversation" name={ASSISTANT_TURN_FOOTER_SLOT}
+            conversationId={conversation.id} quiet slotProps={{
+              answerKey, conversation, entryId, active: footerActive, draftAvailable: draftTarget.available,
+              hasAnswerActions: presentation.answer.some(block => block.kind === 'tool' &&
+                (block.placement === 'decision' || block.placement === 'after-answer' || block.placement === 'answer')),
+              insertDraft: (text: string) => insertDraft(answerKey, entryId, text),
+            } satisfies AssistantTurnFooterSlotProps} />
+        )}
       </div>
     )
   }
