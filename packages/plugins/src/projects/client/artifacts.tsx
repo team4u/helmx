@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { OpenScreenOptions } from '@helmx/protocol/browser'
-import { PluginQueryState, useConversationLink, useConversations, usePluginContext, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationLink, usePluginContext, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, SearchBox, formatBytes, formatTime } from '@helmx/ui'
 import type { ProjectArtifactPage } from '../artifacts.ts'
 import type { ProjectDirectory } from '../contracts.ts'
 import { ProjectReadError } from './detail-state.tsx'
 import { ProjectPager } from './shared.tsx'
-import { projectAncestor, projectResourcesTarget, useProjectLink, useText } from './project-model.ts'
+import { projectResourcesTarget, useProjectLink, useProjectQueryRevision, useText } from './project-model.ts'
 
 interface ArtifactProps {
   projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: (navigate: () => void) => void
@@ -27,16 +27,8 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate, navigati
   const limit = compact ? 3 : 30
   const q = search.trim()
   const directory = usePluginDoc<ProjectDirectory>('directory')
-  const conversations = useConversations()
-  // A completed execution can deliver a file without changing the project directory.
-  const revision = useMemo(() => {
-    const byId = new Map(conversations.map(c => [c.id, c]))
-    const changes = conversations.filter(c => {
-      const { current, missing } = projectAncestor(byId, c)
-      return missing === undefined && directory?.byConversation[current.id] === projectId
-    }).sort((a, b) => a.id - b.id).map(c => [c.id, c.completionSeq, c.title])
-    return JSON.stringify([directory?.revision, changes])
-  }, [conversations, directory, projectId])
+  const changes = useProjectQueryRevision(projectId)
+  const revision = `${directory?.revision}/${changes.revision}`
   const query = usePluginQuery<ProjectArtifactPage>('artifacts', { projectId, offset, limit, ...(q && { q }) }, {
     delay: q ? 200 : 0, revision,
   })
@@ -55,6 +47,7 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate, navigati
     {!compact && <SearchBox size="sm" value={search} ariaLabel={t('Search artifacts', '搜索成果')}
       placeholder={t('File, type, ID or conversation', '文件名、类型、编号或会话标题')}
       onChange={value => { setSearch(value); setOffset(0) }} />}
+    {changes.error && <PluginQueryState query={changes} />}
     {query.error ? <ProjectReadError message={t('Could not load project artifacts.', '无法加载项目成果。')} detail={query.error} retry={query.retry} />
       : <PluginQueryState query={{ ...query, data }} />}
     {data && (data.total === 0 ? <EmptyState compact title={q ? t('No matching artifacts', '没有匹配的成果') : t('No artifacts yet', '还没有成果')} />

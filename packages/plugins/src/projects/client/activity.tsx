@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
-  GroupActivity, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversations, useConversationSummaries, usePluginAction,
+  GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationSummaries, usePluginAction,
   usePluginDoc, usePluginDocState, usePluginLocale, usePluginQuery, usePlugins, usePluginTranslator,
   type GroupAttentionItem, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
@@ -9,12 +9,13 @@ import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, KvGrid, List, ListRow, ModalDialog,
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
+import type { ProjectAttachCandidates, ProjectAttachCursor } from '../conversation-catalog.js'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
 import { ProjectAssignment } from './assignment.tsx'
 import { ProjectReadError } from './detail-state.tsx'
 import { ConversationChoices, ProjectPager } from './shared.tsx'
-import { projectAncestor, projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
+import { projectConversationsTarget, useProjectLink, useProjectQueryRevision, useText, type Text } from './project-model.ts'
 
 export function ProjectResults({ projectId, dialog, jump }: {
   projectId: string; dialog?: UseScreenDialogResult; jump: (target: string) => void
@@ -60,26 +61,46 @@ export function AttachConversation({ project, close, saved }: {
   project: Project; close: () => void; saved: () => void
 }) {
   const t = useText()
-  const conversations = useConversations()
   const [query, setQuery] = useState('')
   const label = t('Link conversation', '关联已有会话')
-  return <ProjectAssignment saved={saved}>{({ directory, selected, pending, notice, choose }) => {
+  return <ProjectAssignment saved={saved}>{({ directory, selected, pending, stale, notice, choose }) => {
     const target = directory?.groups.find(g => g.id === project.id && !g.archived)
-    const rows = conversations.filter(c => c.parentConversationId === undefined && !isConsultation(c) && directory?.byConversation[c.id] !== project.id
-      && `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(query.trim().toLowerCase()))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+    const term = query.trim().slice(0, 1000)
     return <ModalDialog open closeWatcher={false} title={label} initialFocus="first-field" onClose={close} closeDisabled={pending}>
       <Stack gap="md">
         <SearchBox value={query} onChange={setQuery} ariaLabel={label} placeholder={t('Title, ID, profile or directory', '标题、编号、角色或目录')} />
         {notice}
-        {directory && (target ? <ConversationChoices rows={rows} label={label} empty={t('No conversations to link', '没有可关联的会话')}
-          disabled={pending} selectedId={selected?.conversation.id} select={c => choose(c, target)} describe={c => {
-            const from = directory.byConversation[c.id]
-            return from ? directory.groups.find(g => g.id === from)?.label ?? from : c.cwd
-          }} /> : <Callout tone="warn">{t('Project unavailable', '项目不可用')}</Callout>)}
+        {directory && (target ? <AttachCandidates key={term} projectId={project.id} q={term} directory={directory} label={label}
+          pending={pending} stale={stale} selectedId={selected?.conversation.id} select={c => choose(c, target)} />
+          : <Callout tone="warn">{t('Project unavailable', '项目不可用')}</Callout>)}
       </Stack>
     </ModalDialog>
   }}</ProjectAssignment>
+}
+
+function AttachCandidates({ projectId, q, directory, label, pending, stale, selectedId, select }: {
+  projectId: string; q: string; directory: ProjectDirectory; label: string; pending: boolean; stale: boolean; selectedId?: number
+  select: (conversation: ProjectAttachCandidates['items'][number]) => void
+}) {
+  const t = useText()
+  const [cursors, setCursors] = useState<Array<ProjectAttachCursor | undefined>>([undefined])
+  const after = cursors.at(-1)
+  const query = usePluginQuery<ProjectAttachCandidates>('attach_candidates', { projectId, ...(q && { q }), ...(after && { after }) }, {
+    revision: `${directory.revision}/${stale}`, delay: q ? 200 : 0,
+  })
+  const { data } = query
+  return <>
+    <PluginQueryState query={query} />
+    {data && <ConversationChoices rows={data.items} label={label} empty={t('No conversations to link', '没有可关联的会话')}
+      disabled={pending || !query.ready} selectedId={selectedId} select={select} describe={c => {
+        const from = directory.byConversation[c.id]
+        return from ? directory.groups.find(g => g.id === from)?.label ?? from : c.cwd
+      }} />}
+    <ProjectPager offset={cursors.length - 1} size={1} more={!!data?.next} change={page => {
+      if (page < cursors.length - 1) setCursors(cursors.slice(0, -1))
+      else if (data?.next) setCursors([...cursors, data.next])
+    }} />
+  </>
 }
 
 function ConversationDialog({ project, item, close, saved, revision }: {
@@ -127,46 +148,6 @@ function ConversationDialog({ project, item, close, saved, revision }: {
       description={t(`Remove #${c.id} from “${project.name}”? The conversation will be kept.`, `将 #${c.id} 移出「${project.name}」？会话会保留。`)}
       onConfirm={() => { setDetach(false); void action.run('detach', ids) }} />
   </ModalDialog>
-}
-
-function activityVersion(c: ConversationSummary | undefined) {
-  // Tool-by-tool progress updates come straight from the live summary.
-  return c && [c.id, c.status, c.quiet, c.contextUsage?.compacting, c.pendingAskCount, c.completionSeq, c.status === 'working' ? '' : c.updatedAt].join(':')
-}
-
-type ActivityQuery = ReturnType<typeof usePluginQuery<ProjectActivity>>
-
-function ActivityRefresh({ projectId, directory, query: { data, retry }, scoped, rootId }: {
-  projectId: string; directory?: ProjectDirectory; query: ActivityQuery
-  scoped: ReturnType<typeof useConversationSummaries>['byId']; rootId?: number
-}) {
-  // An approval in a descendant outside the result can change the selected target or bring another root into the preview.
-  const conversations = useConversations()
-  const version = useMemo(() => {
-    const byId = new Map(conversations.map(c => [c.id, c]))
-    const visible = new Set(data?.items.flatMap(i => [i.conversation.id, i.targetConversationId]))
-    const belongs = (id: number) => visible.has(id) || (rootId === undefined ? directory?.byConversation[id] === projectId : id === rootId)
-    return conversations.filter(c => {
-      const { current, missing } = projectAncestor(byId, c, belongs)
-      return belongs(missing ?? current.id)
-    }).map(activityVersion).sort().join(',')
-  }, [conversations, projectId, directory, data, rootId])
-  const seen = useRef({ conversations, version, scoped })
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => {
-    const previous = seen.current
-    seen.current = { conversations, version, scoped }
-    const changed = previous.conversations !== conversations && previous.version !== version
-    const scopedChanged = previous.scoped !== scoped && [...scoped].some(([id, state]) => {
-      const before = previous.scoped.get(id)
-      return before?.summary && activityVersion(before.summary) !== activityVersion(state.summary)
-    })
-    if (!changed && !scopedChanged) return
-    clearTimeout(timer.current)
-    timer.current = setTimeout(retry, 200)
-  }, [conversations, version, scoped, retry])
-  useEffect(() => () => clearTimeout(timer.current), [projectId, rootId])
-  return null
 }
 
 function visibleRequest({ root, target, askId }: GroupAttentionItem) {
@@ -253,71 +234,66 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & Activit
   }}</GroupActivity>
 }
 
-type ActivityProps = { project: Project; directory?: ProjectDirectory; revision: string }
+type ActivityProps = { project: Project; revision: string }
 type DetailsProps = ActivityProps & { selectedId: number; close: () => void; saved: () => void }
 
-function useLatestActivity(data: ProjectActivity | undefined) {
-  const ids = data?.items.flatMap(i => [i.conversation.id, i.targetConversationId]) ?? []
-  const { byId } = useConversationSummaries(ids)
+function useLatestActivity(data: ProjectActivity | undefined, rootId?: number) {
+  const ids = data?.items.map(i => i.conversation.id) ?? []
+  if (isPosInt(rootId)) ids.push(rootId)
+  const { byId, reload } = useConversationSummaries(ids)
   const latest = (item: ProjectActivityItem) => {
     const current = item.conversation
     const live = byId.get(current.id)?.summary
     return live && (live.updatedAt > current.updatedAt || (live.updatedAt === current.updatedAt && live.stateChangeSeq > current.stateChangeSeq))
       ? { ...item, conversation: live } : item
   }
-  return { byId, latest }
+  return { byId, latest, reload }
 }
 
-export function ProjectConversationDetails({ project, directory, revision, selectedId, close, saved }: DetailsProps) {
+export function ProjectConversationDetails({ project, revision, selectedId, close, saved }: DetailsProps) {
   const t = useText()
   const changes = usePluginDoc<{ revision: number }>('revision', 'builtin:collaboration')
-  const detailRevision = `${revision}/${changes?.revision}`
-  const detail = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, rootId: selectedId }, { revision: detailRevision })
-  const { byId, latest } = useLatestActivity(detail.data)
-  const selected = detail.data?.items.find(i => i.conversation.id === selectedId)
+  const projectChanges = useProjectQueryRevision(project.id)
+  const detailRevision = `${revision}/${changes?.revision}/${projectChanges.revision}`
+  const detail = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, rootId: selectedId }, {
+    revision: detailRevision, enabled: isPosInt(selectedId),
+  })
+  const { byId, latest, reload } = useLatestActivity(detail.data, selectedId)
+  const state = byId.get(selectedId)
+  const selected = !state?.missing && detail.data?.items.find(i => i.conversation.id === selectedId)
   return <>
-    <ActivityRefresh projectId={project.id} directory={directory} query={detail} scoped={byId} rootId={selectedId} />
-    {selected ? <ConversationDialog project={project} item={latest(selected)} revision={detailRevision} close={close} saved={saved} /> : <>
-      <PluginQueryState query={detail} />
-      {detail.ready && <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={close}>{t('Close', '关闭')}</Button></Callout>}
-    </>}
+    {projectChanges.error && <PluginQueryState query={projectChanges} />}
+    {state?.loadError && <PluginQueryState query={{ error: state.loadError, retry: reload }} />}
+    {selected ? <ConversationDialog project={project} item={latest(selected)} revision={detailRevision} close={close} saved={saved} />
+      : state?.missing || detail.ready || !isPosInt(selectedId)
+        ? <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={close}>{t('Close', '关闭')}</Button></Callout>
+        : <PluginQueryState query={detail} />}
   </>
 }
 
-function ProjectConversationCount({ projectId, directory }: { projectId: string; directory: ProjectDirectory }) {
-  const t = useText()
-  const conversations = useConversations()
-  const count = useMemo(() => {
-    const roots = new Map(conversations.map(c => [c.id, c]))
-    return Object.entries(directory.byConversation).filter(([id, group]) => {
-      const root = roots.get(Number(id))
-      return group === projectId && (!root || !isConsultation(root))
-    }).length
-  }, [directory, conversations, projectId])
-  return <span className="text-muted tabular-nums">{t(count === 1 ? '1 conversation' : `${count} conversations`, `${count} 个会话`)}</span>
-}
-
-export function ProjectReferenceActivity({ project, directory, revision, navigation }: ActivityProps & { navigation: ActivityNavigation }) {
+export function ProjectReferenceActivity({ project, revision, navigation }: ActivityProps & { navigation: ActivityNavigation }) {
   const t = useText()
   const projectId = project.id
   const { open, jump } = navigation
   const changes = usePluginDoc<{ revision: number }>('revision', 'builtin:collaboration')
-  const activity = usePluginQuery<ProjectActivity>('activity', { projectId, previewLimit }, { revision: `${revision}/${changes?.revision}` })
+  const projectChanges = useProjectQueryRevision(projectId)
+  const activity = usePluginQuery<ProjectActivity>('activity', { projectId, previewLimit }, { revision: `${revision}/${changes?.revision}/${projectChanges.revision}` })
   const { data, retry } = activity
   const { byId, latest } = useLatestActivity(data)
+  const count = data?.conversationCount
   const labels = bucketLabels(t)
   const attention = labels.attention
   const recentTitle = t('Recent topics', '最近话题')
-  const recent = data?.items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').map(latest) ?? []
+  const recent = data?.items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved' && !byId.get(i.conversation.id)?.missing).map(latest) ?? []
   return <GroupActivity groupId={projectId} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
     const rows = counts?.attention.filter(visibleRequest) ?? []
     const topics = recent.filter(({ conversation: c }) => !isConsultation(c) && !rows.some(r => r.root.id === c.id))
     const multipleProfiles = rows.some(i => i.root.profileId !== rows[0]?.root.profileId)
     return <>
-      <ActivityRefresh projectId={projectId} directory={directory} query={activity} scoped={byId} />
-      {(counts || directory) && <Stack direction="horizontal" gap="xs" align="center" wrap>
+      {projectChanges.error && <PluginQueryState query={projectChanges} />}
+      {(counts || count !== undefined) && <Stack direction="horizontal" gap="xs" align="center" wrap>
         {counts && <ActivityCounts projectId={projectId} counts={counts} open={open} />}
-        {directory && <ProjectConversationCount projectId={projectId} directory={directory} />}
+        {count !== undefined && <span className="text-muted tabular-nums">{t(count === 1 ? '1 conversation' : `${count} conversations`, `${count} 个会话`)}</span>}
       </Stack>}
       {activity.error ? <ProjectReadError message={t('Could not load recent activity.', '无法加载近期动态。')} detail={activity.error} retry={retry} />
         : <PluginQueryState query={activity} />}

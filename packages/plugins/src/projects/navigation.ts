@@ -1,6 +1,7 @@
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
 export const PROJECTS_SCREEN_ID = 'projects' as const
 export const PROJECT_DIRECTORY_DOC = 'directory' as const
+export const PROJECT_QUERY_REVISION_DOC = 'query-revision' as const
 
 export const projectsTarget = `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`
 

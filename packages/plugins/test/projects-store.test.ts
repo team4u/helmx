@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { COMPOSER_TOOLBAR_SLOT, parseNavigationTarget, suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import {
   PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC,
-  PROJECTS_PLUGIN_ID as pluginId, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
+  PROJECTS_PLUGIN_ID as pluginId, PROJECT_QUERY_REVISION_DOC,
+  type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership, type ProjectQueryRevision,
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
+import type { ProjectListResult } from '../src/projects/actions.js'
+import type { ProjectAttachCandidates } from '../src/projects/conversation-catalog.js'
 import {
   MemoryKvStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,
   type OpenPluginHostHarnessOptions,
@@ -100,6 +103,73 @@ test('projects actions are public, query safe and expose only the three context 
   assert.ok(!h.host.listActions().some(action => action.pluginId === pluginId))
   await h.host.enable(pluginId)
   assert.deepEqual(await h.act('get', { projectId: project.id }), project)
+})
+
+test('project list aggregates full member trees and attachment search returns bounded ordered pages', async t => {
+  const h = await openPluginHostHarness(t, { plugins: [createProjectsPlugin()], seedConversations: [
+    makeConversationSummary({ id: 1, updatedAt: 50, title: 'Recent topic' }),
+    makeConversationSummary({ id: 2, updatedAt: 80, tags: ['helmx:archived'] }),
+    makeConversationSummary({ id: 3, updatedAt: 90, ownedBy: 'helmx', tags: ['consult'] }),
+    makeConversationSummary({ id: 4, parentConversationId: 3, updatedAt: 100, title: 'Review consultation' }),
+    makeConversationSummary({ id: 5, parentConversationId: 1, updatedAt: 200 }),
+    ...Array.from({ length: 51 }, (_, i) => makeConversationSummary({ id: 10 + i, cwd: '/workspace/release', updatedAt: 60 })),
+  ] })
+  const invoke = <T>(action: string, input: object) => h.host.invokeAction(pluginId, action, input) as Promise<T>
+  const project = await invoke<Project>('create', { name: 'Release' })
+  const scope = { projectId: project.id }
+  for (const conversationId of [1, 2, 3]) await invoke('attach', { ...scope, conversationId })
+  h.conversations.get(4)!.pendingAskCount = 1
+  h.conversations.get(5)!.status = 'working'
+  const { summaries } = await invoke<ProjectListResult>('list', { includeActivity: true })
+  assert.deepEqual(summaries, [{ projectId: project.id, count: 2, running: 1,
+    recent: { id: 1, updatedAt: 50, title: 'Recent topic' }, waiting: { id: 4, title: 'Review consultation' },
+  }])
+  const first = await invoke<ProjectAttachCandidates>('attach_candidates', { ...scope, q: 'workspace/release' })
+  assert.equal(first.items.length, 50)
+  assert.deepEqual(first.items.map(c => c.id), Array.from({ length: 50 }, (_, i) => i + 10))
+  assert.deepEqual(first.next, { id: 59, updatedAt: 60 })
+  const last = await invoke<ProjectAttachCandidates>('attach_candidates', { ...scope, q: 'workspace/release', after: first.next })
+  assert.deepEqual(last.items.map(c => c.id), [60])
+  assert.equal(last.next, undefined)
+  assert.deepEqual((await invoke<ProjectAttachCandidates>('attach_candidates', { ...scope, q: '#1 Recent' })).items, [])
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const revision = () => h.host.getPublicDoc(pluginId, PROJECT_QUERY_REVISION_DOC).value as ProjectQueryRevision
+    await h.dispatchEvent('conversation.upsert', { conversation: h.conversations.get(10)! })
+    await vi.advanceTimersByTimeAsync(200)
+    assert.equal(revision().revision, 0)
+    await h.dispatchEvent('conversation.upsert', { conversation: h.conversations.get(5)! })
+    await h.dispatchEvent('conversation.upsert', { conversation: h.conversations.get(4)! })
+    await vi.advanceTimersByTimeAsync(200)
+    assert.deepEqual(revision().byProject, { [project.id]: 1 })
+    await h.dispatchEvent('conversation.deleted', { conversationId: 5 })
+    await vi.advanceTimersByTimeAsync(200)
+    assert.equal(revision().base, 2)
+    assert.deepEqual(revision().byProject, {})
+  } finally { vi.useRealTimers() }
+})
+
+test('a queued project revision tolerates host disposal before the Projects service stops', async t => {
+  const stopping = deferred<void>()
+  const finish = deferred<void>()
+  const h = await openPluginHostHarness(t, { plugins: [createProjectsPlugin(), {
+    id: 'test:slow-stop', dependencies: [pluginId], definePlugin(ctx) {
+      ctx.service({ id: 'stop', start() {}, async stop() { stopping.resolve(); await finish.promise } })
+    },
+  }] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let closing: Promise<void> | undefined
+  try {
+    await h.dispatchEvent('conversation.deleted', { conversationId: 1 })
+    closing = h.host.dispose()
+    await stopping.promise
+    await vi.advanceTimersByTimeAsync(200)
+  } finally {
+    finish.resolve()
+    await closing
+    vi.useRealTimers()
+  }
 })
 
 test('invalid project records fail validation and are left intact', async t => {

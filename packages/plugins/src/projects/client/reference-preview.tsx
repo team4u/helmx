@@ -51,7 +51,7 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
     ]} />
     {directory.error && <ProjectReadError message={t('Could not load project conversation counts.', '无法加载项目会话统计。')}
       detail={directory.error} retry={directory.retry} />}
-    <ProjectReferenceActivity key={project.id} project={project} directory={directory.data} revision={`${revision}`}
+    <ProjectReferenceActivity key={project.id} project={project} revision={`${revision}`}
       navigation={{ open, jump }} />
     <ProjectResourceLinks preview count={project.resources.length} open={() => open(projectResourcesTarget(project.id))} />
     <ProjectArtifacts compact projectId={project.id} onNavigate={onClose} navigationOptions={pinned} />

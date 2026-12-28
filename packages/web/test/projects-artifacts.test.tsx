@@ -1,12 +1,13 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import type { ComponentType } from 'react'
+import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test, vi } from 'vitest'
 import type { Project } from '../../plugins/src/projects/contracts.js'
 import type { ProjectArtifactPage } from '../../plugins/src/projects/artifacts.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
+import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
@@ -38,7 +39,7 @@ function setup() {
   const directory = { revision: 1, groups: [], byConversation: { 1: 'alpha' } }
   const state = { path: '/notes', fail: false }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 8, conversations: [makeConversation(8), makeConversation(1), makeConversation(9, { parentConversationId: 1 })],
-    plugins: [makePlugin({ id: note.provider })], docs: { directory },
+    plugins: [makePlugin({ id: note.provider })], docs: { directory, 'query-revision': { generation: 'test', revision: 0, base: 0, byProject: {} } },
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }],
     uiContributions: [{ pluginId: 'builtin:memory', surface: 'plugin.slot', spec: { id: 'p', target: `${pluginId}/memory`, client: { module: 'test', export: 'Memory' } } }],
     onAction: (_, action, input) => {
@@ -48,6 +49,7 @@ function setup() {
       if (input.q) return { total: 0, items: [] }
       return { total: 31, items: input.offset ? items.slice(1) : items }
     } })
+  h.port.subscribeConversations = () => assert.fail('Artifacts and resources must not subscribe to all summaries')
   const previews: unknown[] = []
   h.ctx.openArtifact = (id, options) => { previews.push({ id, options }) }
   return { ...h, previews, state }
@@ -100,14 +102,32 @@ test('artifact pagination and filtering are server-owned and failed refresh clea
     await actType(mustQuery<HTMLInputElement>(container, 'input'), '')
     h.state.fail = true
     await h.updateConversation(makeConversation(9, { parentConversationId: 1, completionSeq: 27 }))
+    await act(async () => h.publishDoc('query-revision', { generation: 'test', revision: 1, base: 0, byProject: { alpha: 1 } }))
     assert.match(container.textContent!, /Could not load project artifacts/)
-  assert.doesNotMatch(container.textContent!, /project_membership_changed/)
-  await click('Error details')
-  assert.match(container.textContent!, /project_membership_changed/)
+    assert.doesNotMatch(container.textContent!, /project_membership_changed/)
+    await click('Error details')
+    assert.match(container.textContent!, /project_membership_changed/)
     assert.doesNotMatch(container.textContent!, /report\.md/)
     h.state.fail = false
     await click('Retry')
     assert.match(container.textContent!, /report\.md/)
+  })
+})
+
+test('opening an absolute file waits for cold member summaries and uses a pinned source', async () => {
+  const h = setup()
+  h.publishDoc('directory', { revision: 2, groups: [], byConversation: { 1: 'alpha', 10: 'alpha', 11: 'alpha', 12: 'other' } })
+  const reply = deferred<Response>()
+  await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+    await h.withMount(<Quick project={project} />, async () => {
+      assert.equal(calls.length, 0)
+      await click(/Manual/)
+      assert.deepEqual(h.logs.workspaceFileOpens, [])
+      assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[10,11]'])
+      await act(async () => reply.resolve(jsonOk({ conversations: [makeConversation(10, { pinned: true, updatedAt: 1 })],
+        watermark: { bootId: 'boot', seq: 0 } })))
+      assert.deepEqual(h.logs.workspaceFileOpens, [{ path: '/code/manual.txt', conversationId: 10 }])
+    })
   })
 })
 

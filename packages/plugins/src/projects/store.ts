@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, parseOrThrow, s,
-  type ForkInitializerCapability, type HelmxPluginContext,
+  type ConversationSummary, type ForkInitializerCapability, type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
   asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries, reportPluginError,
@@ -76,20 +76,20 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     return project
   }
 
-  function resolve(conversationId: number): Project | undefined {
+  function resolveMembership(conversation: ConversationSummary | undefined): ProjectMembership | undefined {
     const seen = new Set<number>()
-    let id = conversationId
-    while (!seen.has(id)) {
-      seen.add(id)
-      const conversation = getConversationOrUndefined(ctx.host, id)
-      if (!conversation) return undefined
-      if (conversation.parentConversationId === undefined) {
-        const record = membership(id)
-        return record && get(record.projectId)
-      }
-      id = conversation.parentConversationId
+    let current = conversation
+    while (current) {
+      if (seen.has(current.id)) throw new HelmxError('conversation_parent_cycle', `Parent cycle at conversation #${current.id}`, 409)
+      if (current.parentConversationId === undefined) return membership(current.id)
+      seen.add(current.id)
+      current = getConversationOrUndefined(ctx.host, current.parentConversationId)
     }
-    throw new HelmxError('conversation_parent_cycle', `Parent cycle at conversation #${id}`, 409)
+  }
+
+  function resolve(conversationId: number): Project | undefined {
+    const record = resolveMembership(getConversationOrUndefined(ctx.host, conversationId))
+    return record && get(record.projectId)
   }
 
   function readForDirectory(id: string, value: unknown, report = false): Project | undefined {
@@ -239,7 +239,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   const capability: ProjectContextCapability = { get, list, resolve }
-  const store = { ...capability, require: requireProject, membership, members, exclusive }
+  const store = { ...capability, require: requireProject, membership, resolveMembership, members, exclusive }
   function scope(project: Project | undefined): CollaborationScope | undefined {
     if (!project) return
     const { id, defaultProfileId, defaultWorkspaceId, archivedAt, resources } = project

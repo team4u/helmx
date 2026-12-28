@@ -3,7 +3,7 @@ import type { ConversationActivityItem } from '../collaboration/activity.js'
 import { NOTES_VAULT_ID_RE } from '../notes/navigation.js'
 import { RESOURCE_MAX_ITEMS, resourceCoordinate, resourceFields, resourceVariants, s, type Infer } from '@helmx/protocol'
 
-export { PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, PROJECT_DIRECTORY_DOC } from './navigation.js'
+export { PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, PROJECT_DIRECTORY_DOC, PROJECT_QUERY_REVISION_DOC } from './navigation.js'
 export const PROJECTS_PANEL_ID = 'projects' as const
 export const PROJECT_MEMBERSHIP_DOC = 'membership' as const
 export const PROJECT_CONTEXT_CAPABILITY_ID = 'helmx.project-context' as const
@@ -50,4 +50,12 @@ export interface ProjectActivity {
   items: ProjectActivityItem[]
   unavailable: string[]
   total: number
+  conversationCount?: number
+}
+
+export interface ProjectQueryRevision {
+  generation: string
+  revision: number
+  base: number
+  byProject: Record<string, number>
 }

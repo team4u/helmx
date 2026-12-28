@@ -24,7 +24,7 @@ managedByPlugin: builtin:projects
 
 Use `run_action({ actionId: "builtin:projects.current", input: {} })` to resolve the current conversation. A child inherits its root's project and has no direct membership. A shared working directory alone establishes no membership.
 
-- Use `builtin:projects.list` to find a project by name. Pass `includeArchived: true` to include archives. Use `builtin:projects.get` with `projectId` to inspect instructions, defaults and resource IDs.
+- Use `builtin:projects.list` to find a project by name. Pass `includeArchived: true` to include archives and `includeActivity: true` for counts and the latest conversation and approval targets. Use `builtin:projects.get` with `projectId` to inspect instructions, defaults and resource IDs.
 - Review `builtin:projects.activity` or `builtin:projects.conversations` with `projectId`. Use `rootId` for one member or `previewLimit` to bound each of the attention and recent unresolved lists. Check approvals, running work, follow-ups and recent reports. Idle work may still need a result. Temporary consultations stay out of history search and routine activity. Check pending questions and approvals even during a consultation.
 - Search with `builtin:projects.search` and `{ projectId, q }`. Verify decisions in the original entries, including later corrections. For files and notes call `builtin:projects.read_resource` with `{ projectId, resourceId }` and pass `nextOffset` as `offset` to continue. To resolve a reference outside a conversation, supply an explicit `conversationId`. A directory reference does not change the execution environment.
 - Use `builtin:projects.artifacts` with `{ projectId, q?, limit?, offset? }` to find registered artifacts from project conversations and their execution descendants. Follow the source conversation and entry when available. Use `read_artifact` with the artifact ID to inspect text.
@@ -35,6 +35,7 @@ Use `run_action({ actionId: "builtin:projects.current", input: {} })` to resolve
 Use `run_action({ actionId, describe: true })` to inspect schemas before editing resources or settings.
 
 - `builtin:projects.create` only requires a unique `name`. For `builtin:projects.update`, send the latest `expectedUpdatedAt`. Supply the entire `resources` list when replacing it. Use `null` to clear optional defaults.
+- Use `builtin:projects.attach_candidates` with `projectId` and optional `q` to find top-level conversations by title, ID, profile or directory. Pass `next` as `after` with the same search to continue.
 - `builtin:projects.attach` takes `projectId` and `conversationId` for a top-level conversation. Moving requires `fromProjectId` and makes the history searchable in the new project. `builtin:projects.detach` removes membership. Let active work settle before moving a conversation.
 - All project conversations are peers. For a new topic, check the project’s default profile and workspace. To resume a topic, verify the existing conversation and its project membership before opening it. Keep the source reference to bring back a conclusion.
 - `builtin:projects.archive` hides a project and `builtin:projects.restore` reopens it. `builtin:projects.delete` erases project data including project memory, preserving conversations, follow-ups and external resources.

@@ -103,6 +103,7 @@ test('项目引用预览在状态分页前分别选择最新待处理和最近�
   f.conversations.get(119)!.tags = ['helmx:archived']
   const active = await f.invoke('activity', { previewLimit: 3 }) as ProjectActivity
   assert.deepEqual(active.items.map(i => i.conversation.id), [118, 117, 116, 3, 2])
+  assert.equal(active.conversationCount, f.memberIds.length)
   assert.equal((await f.invoke('activity', { rootId: 119 }) as ProjectActivity).total, 1)
   const selected = await f.invoke('activity', { rootId: 3 }) as ProjectActivity
   assert.deepEqual(selected.items.map(i => i.conversation.id), [3])

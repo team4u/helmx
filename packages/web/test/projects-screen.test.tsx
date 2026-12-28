@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
 import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { ContextReference, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ProjectAttachCandidates, ProjectSummary } from '../../plugins/src/projects/conversation-catalog.js'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
@@ -124,13 +125,18 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   }
   const errors: Partial<Record<string, Error>> = {}
   const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[] }
+  const seed = [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })]
+  const candidates = new Map(seed.map(c => [c.id, c]))
+  let readDirectory = () => directory
+  let summaries: ProjectSummary[] = [{ projectId: 'alpha', count: 2, running: 0, recent: conversation, waiting: review }]
+  let revision = 0
   let libraryVaults = vaults
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
-  const h = createBuiltinHostHarness({ pluginId, locale, conversationId, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
+  const h = createBuiltinHostHarness({ pluginId, locale, conversationId, conversations: seed,
     ...registry(true),
     nodes: [...nodes], profiles: [...profiles], pendingAsks: [makeAsk({ conversationId: 9, title: 'Approval required' })],
-    docs: { directory }, pluginDocs: { 'builtin:notes/sources': { vaults: vaults.slice(1) }, [`${collaborationId}/revision`]: { revision: 1 } },
+    docs: { directory, 'query-revision': { generation: 'test', revision: 0, base: 0, byProject: {} } }, pluginDocs: { 'builtin:notes/sources': { vaults: vaults.slice(1) }, [`${collaborationId}/revision`]: { revision: 1 } },
     onAction: (_id, action, args) => {
       if (_id === memoryId) {
         if (action === 'get') return { ...detail, enabled: true, content: 'Saved', topics: [] }
@@ -151,7 +157,14 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
       if (['dispatches', 'close_dispatch', 'track'].includes(action)) assert.equal(_id, collaborationId)
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
-        case 'list': return { projects: [archive, state.project] }
+        case 'list': return { projects: [archive, state.project], summaries }
+        case 'attach_candidates': {
+          const needle = String(args.q ?? '').toLowerCase()
+          const rows = [...candidates.values()].filter(c => readDirectory().byConversation[c.id] !== args.projectId &&
+            `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(needle))
+          const result: ProjectAttachCandidates = { items: rows }
+          return result
+        }
         case 'create': return { ...project, name: args.name }
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
@@ -168,7 +181,8 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
             ...items.filter(i => i.bucket === 'attention').slice(0, preview),
             ...items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').slice(0, preview),
           ] : items
-          return { items: rows, total: rows.length, unavailable: state.unavailable }
+          return { items: rows, total: rows.length, unavailable: state.unavailable,
+            ...(preview && { conversationCount: Object.values(readDirectory().byConversation).filter(id => id === args.projectId).length }) }
         }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
@@ -176,6 +190,12 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
+  readDirectory = () => h.store.getPluginDoc(`${pluginId}/directory`) as ProjectDirectory
+  h.port.subscribeConversations = () => assert.fail('Projects must not subscribe to all conversation summaries')
+  const invalidateProject = (projectId = 'alpha') => act(async () => {
+    revision++
+    h.publishDoc('query-revision', { generation: 'test', revision, base: 0, byProject: { [projectId]: revision } })
+  })
   h.port.groupActivity = ({ children, attentionLimit }) => {
     const pending = state.items.filter(i => i.bucket === 'attention')
     return children({ needsAttention: pending.length, running: 0, attention: pending.slice(0, attentionLimit).map(i => ({
@@ -208,7 +228,10 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     assert.equal(update.expectedUpdatedAt, project.updatedAt)
     return update.resources as Project['resources']
   }
-  return { ...h, standby, revise, state, errors, last, setVaults, setOnline, enableNotes, saveResources }
+  return { ...h, standby, revise, state, errors, last, setVaults, setOnline, enableNotes, saveResources, candidates, invalidateProject,
+    setSummaries: (rows: ProjectSummary[]) => { summaries = rows },
+    updateConversation: (next: typeof conversation) => { candidates.set(next.id, next); return h.updateConversation(next) },
+  }
 }
 async function projectAction(label: string, menu = 'Project actions') {
   await openDropdownTrigger(labeled(menu))
@@ -296,13 +319,14 @@ test('closing project dialogs and clearing history search stay in resources', as
 
 test('project cards skip temporary consultations in recent topics and running counts while keeping their requests visible', async () => {
   const h = setup()
-  const consultation = { ...review, updatedAt: 100, tags: ['consult'], ownedBy: 'helmx' as const, status: 'working' as const, pendingAskCount: 0 }
+  h.store.updateLive(live => ({ ...live, conversations: [] }))
+  h.setSummaries([{ projectId: 'alpha', count: 1, running: 0, recent: conversation }])
   const { container } = await mountPage({}, h)
-  await h.updateConversation(consultation)
   assert.match(container.textContent!, /1 conversation/)
   assert.doesNotMatch(container.textContent!, /running|Check tests/)
   assert.ok(labeled('Continue Design'))
-  await h.updateConversation({ ...consultation, pendingAskCount: 1 })
+  h.setSummaries([{ projectId: 'alpha', count: 1, running: 0, recent: conversation, waiting: review }])
+  await h.invalidateProject()
   await actClick(labeled('Review Check tests'))
   assert.deepEqual(h.logs.screens, ['conversation:2'])
 })
@@ -310,7 +334,7 @@ test('project cards skip temporary consultations in recent topics and running co
 test('desktop project list filters and opens the selected project conversation overview', async () => {
   const h = setup()
   const { container } = await mountPage({}, h)
-  assert.deepEqual(h.last('list'), { includeArchived: true })
+  assert.deepEqual(h.last('list'), { includeArchived: true, includeActivity: true })
   assert.doesNotMatch(container.textContent!, /Old project/)
   await click(/Archived/)
   assert.equal(h.logs.paramUpdates.at(-1)?.patch.archived, '1')
@@ -431,7 +455,7 @@ test('link picker excludes members and requires explicit confirmation before mov
   assert.deepEqual(h.last('attach'), { ...detail, conversationId: 7, fromProjectId: 'other' })
   await projectAction('Link conversation')
   const input = mustQuery<HTMLInputElement>(dialog(), 'input')
-  await actType(input, '#8')
+  await typePluginSearch(input, '#8')
   await click(/Unassigned/, dialog())
   assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#8 Unassigned.*Alpha/)
   await click('Cancel', confirm())
@@ -502,6 +526,24 @@ test('confirm rechecks the live directory in the click batch and submits a move 
   assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'attach').map(a => a.input), [{ ...detail, conversationId: 8, fromProjectId: 'other' }])
   await act(async () => gate.resolve())
   assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
+})
+
+test('link review waits for cold candidate verification and distinguishes a deleted candidate', async () => {
+  const h = setup()
+  const cold = makeConversation(40, { title: 'Cold candidate' })
+  h.candidates.set(cold.id, cold)
+  const reply = deferred<Response>()
+  await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+    await mountPage({ ...detail, dialog: 'attach' }, h)
+    assert.equal(calls.length, 0)
+    await click(/Cold candidate/, dialog())
+    assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[40]'])
+    assert.ok(!document.querySelector('[role="alertdialog"]'))
+    assert.doesNotMatch(dialog().textContent!, /Select again/)
+    await act(async () => reply.resolve(jsonOk({ conversations: [], watermark: { bootId: 'boot', seq: 0 } })))
+    assert.match(dialog().textContent!, /Select again/)
+    assert.ok(!h.last('attach'))
+  })
 })
 
 test('resource links use the right node, preserve note targets, expose memory, and page non-member files from line one', async () => {
@@ -1068,7 +1110,9 @@ test('pending preview shows the actual question, progress and report of attentio
   assert.equal(h.logs.screens.at(-1), 'conversation:9')
   const activityCount = () => h.logs.actions.filter(a => a.actionId === 'activity').length
   await h.updateConversation(makeConversation(7, { status: 'working', updatedAt: 80 }))
-  await h.updateConversation(makeConversation(11, { parentConversationId: 3, status: 'blocked', pendingAskCount: 1 }))
+  await h.invalidateProject('other')
+  assert.equal(activityCount(), 1)
+  await h.invalidateProject()
   await waitForCondition(() => activityCount() > 1)
   assert.equal(activityCount(), 2)
 })
@@ -1089,6 +1133,7 @@ test('project activity hides quiet progress and refreshes the bucket on a quiet-
   h.state.items = [item(wake, 'recent'), attention]
   await h.updateConversation(wake)
   assert.doesNotMatch(recent(), /Internal review|Checking types/)
+  await h.invalidateProject()
   await waitForCondition(() => !recent().includes('Running'))
   assert.match(recent(), /Design/)
   assert.doesNotMatch(recent(), /Internal review/)
