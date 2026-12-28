@@ -47,6 +47,17 @@ const sql = mirrorSql('helmx_conversations', [
   'completion_seq', 'run_duration_ms', 'run_started_at', 'failure_ack_task_id', 'created_at', 'updated_at',
 ], ['created_at'])
 
+type ConversationRow = {
+  id: number; title: string; profile_id: string; tags: string; parent_conversation_id: number | null; parent_tool_call_id: string | null
+  owned_by: string | null; node_id: string | null; cwd: string; model: string; model_override: string | null; thinking_level: string | null
+  thinking_level_override: string | null; unread: number; pinned: number; state_change_seq: number; completion_seq: number
+  run_duration_ms: number; run_started_at: number | null; failure_ack_task_id: number | null; created_at: number; updated_at: number
+}
+
+const LOAD_PAGE_SIZE = 2048
+const FIRST_LOAD_PAGE = `${sql.select} ORDER BY id LIMIT ${LOAD_PAGE_SIZE}`
+const NEXT_LOAD_PAGE = `${sql.select} WHERE id > ? ORDER BY id LIMIT ${LOAD_PAGE_SIZE}`
+
 const normalizeOwner = (o: unknown): ConversationOwnership => (o === 'helmx' ? 'helmx' : 'human')
 const cloneConv = (meta: ReadonlyConvMeta): ConvMeta => ({ ...meta, ownedBy: normalizeOwner(meta.ownedBy), tags: [...meta.tags], runDurationMs: meta.runDurationMs ?? 0 })
 const comparePosition = (meta: ReadonlyConvMeta, sort: ConversationListSort, value: number, id: number) => meta[sort] - value || meta.id - id
@@ -60,34 +71,37 @@ export class ConversationRepo {
   constructor(private readonly queue: SqliteMirrorQueue) {}
 
   async load(): Promise<void> {
-    const rows = await this.queue.db.all<{
-      id: number; title: string; profile_id: string; tags: string; parent_conversation_id: number | null; parent_tool_call_id: string | null
-      owned_by: string | null; node_id: string | null; cwd: string; model: string; model_override: string | null; thinking_level: string | null
-      thinking_level_override: string | null; unread: number; pinned: number; state_change_seq: number; completion_seq: number
-      run_duration_ms: number; run_started_at: number | null; failure_ack_task_id: number | null; created_at: number; updated_at: number
-    }>(sql.select)
-    for (const r of rows) {
-      if (r.owned_by !== null && r.owned_by !== 'human' && r.owned_by !== 'helmx') {
-        throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${r.id}.owned_by): invalid ownership '${String(r.owned_by)}'`, 500, { id: r.id, ownedBy: r.owned_by })
+    // Populate the synchronous mirror from one SQLite snapshot without materializing every raw row at once.
+    await this.queue.db.transaction(async tx => {
+      let rows = await tx.all<ConversationRow>(FIRST_LOAD_PAGE)
+      for (;;) {
+        for (const row of rows) this.loadRow(row)
+        if (rows.length < LOAD_PAGE_SIZE) break
+        rows = await tx.all<ConversationRow>(NEXT_LOAD_PAGE, rows.at(-1)!.id)
       }
-      this.convs.set(r.id, {
-        id: r.id, title: r.title, profileId: r.profile_id, tags: parseStoredStringArray(`helmx_conversations#${r.id}.tags`, r.tags),
-        parentConversationId: r.parent_conversation_id ?? undefined, parentToolCallId: r.parent_tool_call_id || undefined,
-        ownedBy: normalizeOwner(r.owned_by), nodeId: r.node_id || 'local', cwd: r.cwd, model: r.model,
-        modelOverride: r.model_override ?? undefined, thinkingLevel: r.thinking_level ?? '',
-        thinkingLevelOverride: r.thinking_level_override ?? undefined, unread: r.unread === 1, pinned: r.pinned === 1,
-        stateChangeSeq: r.state_change_seq, completionSeq: r.completion_seq, runDurationMs: r.run_duration_ms,
-        ...(r.run_started_at !== null ? { runStartedAt: r.run_started_at } : {}),
-        ...(r.failure_ack_task_id !== null ? { failureAckTaskId: r.failure_ack_task_id } : {}),
-        createdAt: r.created_at, updatedAt: r.updated_at,
-      })
-    }
+    })
     this.queryVersion++
     for (const sort of CONVERSATION_LIST_SORTS) {
       this.orderedIds[sort] = [...this.convs.keys()].sort((a, b) => comparePosition(this.convs.get(a)!, sort, this.convs.get(b)![sort], b))
     }
   }
 
+  private loadRow(r: ConversationRow): void {
+    if (r.owned_by !== null && r.owned_by !== 'human' && r.owned_by !== 'helmx') {
+      throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${r.id}.owned_by): invalid ownership '${String(r.owned_by)}'`, 500, { id: r.id, ownedBy: r.owned_by })
+    }
+    this.convs.set(r.id, {
+      id: r.id, title: r.title, profileId: r.profile_id, tags: parseStoredStringArray(`helmx_conversations#${r.id}.tags`, r.tags),
+      parentConversationId: r.parent_conversation_id ?? undefined, parentToolCallId: r.parent_tool_call_id || undefined,
+      ownedBy: normalizeOwner(r.owned_by), nodeId: r.node_id || 'local', cwd: r.cwd, model: r.model,
+      modelOverride: r.model_override ?? undefined, thinkingLevel: r.thinking_level ?? '',
+      thinkingLevelOverride: r.thinking_level_override ?? undefined, unread: r.unread === 1, pinned: r.pinned === 1,
+      stateChangeSeq: r.state_change_seq, completionSeq: r.completion_seq, runDurationMs: r.run_duration_ms,
+      ...(r.run_started_at !== null ? { runStartedAt: r.run_started_at } : {}),
+      ...(r.failure_ack_task_id !== null ? { failureAckTaskId: r.failure_ack_task_id } : {}),
+      createdAt: r.created_at, updatedAt: r.updated_at,
+    })
+  }
   private lowerBound(sort: ConversationListSort, value: number, id: number): number {
     const ids = this.orderedIds[sort]
     let start = 0
