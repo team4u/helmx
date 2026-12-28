@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { test } from 'vitest'
-import { fauxToolMsg } from './helpers.js'
+import { createBarrier, fauxToolMsg } from './helpers.js'
 import { collectSettled, holdNextTurn, pauseInput, pauseLookup } from './helpers/conv-fixture.js'
 import { rejectsCode, throwsCode } from './helpers/errors.js'
 import { captureHostApi, makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -119,8 +119,17 @@ test('a lock acquired during input hooks or SDK lookup wins before mutation', as
   await submitAndWait(conversations, id, 'seed')
   const before = await host.getConversationDetail(id)
   const entry = before.entries.find(e => e.kind === 'helmx.input')!
+  const mutation = createBarrier(t)
+  const held = conversations.withMutationGate(id, () => mutation.wait())
+  await mutation.entered
+  const tags = conversations.updateConversation(id, { tags: ['changed'] })
+  const releaseTags = host.manageConversation(id, exclusive)
+  mutation.release()
+  try { await rejectsCode(tags, managed, 409) }
+  finally { releaseTags(); await held }
+
   for (const change of [
-    () => conversations.updateConversation(id, { tags: ['changed'] }),
+    () => conversations.updateConversation(id, { title: 'changed' }),
     () => conversations.resetConversation(id, { handoff: 'must not land' }),
     () => host.compactConversationGuarded(id),
     () => conversations.submitInput(id, 'edit', { replaceFromEntryId: entry.id }),
@@ -142,7 +151,7 @@ test('a lock acquired during input hooks or SDK lookup wins before mutation', as
   await rejectsCode(pending, managed, 409)
   assert.equal(await host.getConversationSubmission(id, report.requestId), undefined)
   const after = await host.getConversationDetail(id)
-  assert.deepEqual([after.stateChangeSeq, after.tags, after.entries], [before.stateChangeSeq, before.tags, before.entries])
+  assert.deepEqual([after.stateChangeSeq, after.title, after.tags, after.entries], [before.stateChangeSeq, before.title, before.tags, before.entries])
   release()
 })
 

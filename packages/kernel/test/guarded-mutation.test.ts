@@ -11,7 +11,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { ARCHIVED_TAG } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { pauseLookup } from './helpers/conv-fixture.js'
-import { withResource, fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
+import { withResource, fauxToolMsg, assertRejectsCode, createBarrier, deferred, useTempDir, waitFor } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
@@ -259,12 +259,13 @@ test('批量删除在变更锁内核验归档状态，先提交的恢复保留�
   const child = await service.createConversation({ parentConversationId: restored.id })
   const archived = await service.createConversation({ tags: [ARCHIVED_TAG] })
   const cascade = await service.createConversation({ parentConversationId: archived.id })
-  const gate = pauseLookup(t, k, 'conversation')
-  const restore = service.updateConversation(restored.id, { tags: ['keep'] })
+  const gate = createBarrier(t)
+  const held = service.withMutationGate(restored.id, () => gate.wait())
   await gate.entered
+  const restore = service.updateConversation(restored.id, { tags: ['keep'] })
   const deletion = service.deleteConversations([restored.id, archived.id], undefined, true)
-  await new Promise<void>((resolve) => setImmediate(resolve))
   gate.release()
+  await held
   await restore
   const result = await deletion
   assert.deepEqual(result.deleted, [archived.id])
