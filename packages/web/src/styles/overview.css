@@ -38,7 +38,16 @@
   .overview-card-head:has(.overview-card-project) .overview-card-head-meta-actions-only { display: flex; min-width: var(--control-h-xs); }
 }
 .overview-card-meta-slot { min-width: 0; max-width: 100%; }
-.overview-card-meta-slot:empty, .overview-card-meta-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
+:is(.overview-card-meta-slot, .overview-card-progress-slot):empty,
+:is(.overview-card-meta-slot, .overview-card-progress-slot):has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
+.overview-card-running > .overview-card-sub { flex-direction: column; align-items: stretch; line-height: 1.5; }
+.overview-running-source { color: var(--fg); font-size: var(--control-font-sm); font-weight: 500; }
+.overview-running-activity { color: var(--fg-secondary); min-height: var(--control-h-xs); line-height: 1.5; }
+.overview-running-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; }
+.overview-running-metadata { display: flex; flex: 1 1 9rem; align-items: center; min-width: 0; gap: 5px; }
+.overview-running-descendants { margin-inline-start: auto; }
+.overview-running-descendants > span { white-space: nowrap; }
+.overview-card-running .helmx-list-row-trailing { color: var(--fg-muted); font-size: var(--control-font-xs); }
 .overview-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg-secondary); font-size: 11px; line-height: 1.5; cursor: pointer; }
 .overview-chip-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .overview-chip-elapsed { flex-shrink: 0; font-size: 10.5px; color: var(--fg-muted); }

@@ -2,7 +2,7 @@ import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
 import type { TrackedWork } from './tracked-work.js'
 import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
-import { ConversationCard, ConversationLiveSummary, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
+import { ConversationCard, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
 import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary, type ConversationTracking } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
@@ -13,7 +13,7 @@ import {
 } from '@helmx/ui'
 import { AskReminder } from '../conversation/ask-dock/AskReminder.js'
 import { ConversationAncestorPath } from './ConversationAncestorPath.js'
-import { isVisibleRun } from '../shell/conversation-status-model.js'
+import { OverviewRunningActivity, OverviewRunningDescendants } from './OverviewRunningCard.js'
 import type { useOverviewBatch } from './use-overview-batch.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
@@ -25,7 +25,7 @@ import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewAct
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchToggleLabel,
-  buildConversationDescendantModel, buildConversationTreeItemModel, clearErrorBatchNotice, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
+  buildConversationDescendantModel, buildConversationTreeItemModel, clearErrorBatchNotice, isOverviewLongRunning, isOverviewLongWaiting, isRunningOverviewDescendant, markConversationsRead,
   markReadBatchNotice, overviewRowId,
   resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget, unreadResultTarget, unreadResultTargets,
@@ -40,7 +40,7 @@ const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const batchDisabled = (card: OverviewCard) => !!card.childMatch || !isConversationBulkSelectable(card.root)
 const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewCard, ConversationListSection>) => {
   const heading = first && section.key !== 'flat' ? 42 : 0
-  return heading + items.reduce((height, card) => Math.max(height, card.childMatch ? 90 : card.bucket === 'needs_attention' ? 170 : card.bucket === 'unread_done' ? 120 : 90), 0)
+  return heading + items.reduce((height, card) => Math.max(height, card.childMatch ? 90 : card.bucket === 'needs_attention' ? 170 : card.bucket === 'unread_done' || card.bucket === 'running' ? 120 : 90), 0)
 }
 
 type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
@@ -251,6 +251,7 @@ const OverviewCardView = memo(function OverviewCardView({
   const { batchMode, viewedConversationIds, getDetail } = ctx
 
   const needsAttention = card.bucket === 'needs_attention'
+  const running = card.bucket === 'running'
   const result = unreadResultTarget(card)
   const tail = useTaskPreviewTail(extra?.previewResult ? result?.id : undefined)
   const summary = useMemo(() => {
@@ -265,7 +266,7 @@ const OverviewCardView = memo(function OverviewCardView({
   const requests = extra?.requests ?? cardPendingAsks.map(ask => ({ ask }))
   const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !requests.length && !status.hasLight && t('shell.overview.waitingForYou')))
-  const staticTiming = !extra?.restricted && waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
+  const staticTiming = !running && !extra?.restricted && waitingSince === undefined ? resolveOverviewCardTiming(card) : undefined
 
   const leadingParts: ReactNode[] = []
   if (card.profileLabel) leadingParts.push(<span key="profile" className="overview-card-sub-profile">{card.profileLabel}</span>)
@@ -279,9 +280,8 @@ const OverviewCardView = memo(function OverviewCardView({
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
   const text = summary || card.summaryText
-  const trailingSummary = needsAttention ? null : workLabel && !summary && card.bucket !== 'running' ? workLabel
-    : card.activeSource && isVisibleRun(card.activeSource) ? <ConversationLiveSummary conversationId={card.activeSource.id} />
-      : text ? <span className="overview-card-sub-summary" title={text}>{text}</span> : null
+  const trailingSummary = needsAttention || running ? null : workLabel && !summary ? workLabel
+    : text ? <span className="overview-card-sub-summary" title={text}>{text}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
     <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
   ) : null
@@ -298,9 +298,11 @@ const OverviewCardView = memo(function OverviewCardView({
     ctx.onOpenConversation(card.targetConversationId)
   }
   const buttonLabel = batchMode ? batchToggleLabel(titleText, t) : t('shell.attention.openConversation', { id: card.targetConversationId })
+  const runningDescendants = running ? card.descendants : undefined
+  const activeCount = runningDescendants?.filter(isRunningOverviewDescendant).length ?? 0
   const descendants = card.directDescendants
   const collapseByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
-  const shownDescendants = expanded ? descendants : collapseByDefault ? [] : descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT)
+  const shownDescendants = running ? [] : expanded ? descendants : collapseByDefault ? [] : descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT)
   const hiddenCount = Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT)
   const showDescToggle = collapseByDefault ? descendants.length > 0 : hiddenCount > 0
   const descToggleLabel = expanded
@@ -308,8 +310,11 @@ const OverviewCardView = memo(function OverviewCardView({
     : collapseByDefault
       ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
       : t('shell.overview.moreDescendants', { count: hiddenCount })
-
-  const descToggle = showDescToggle && (
+  const runningDescCount = runningDescendants?.length ?? 0
+  const runningDescLabel = activeCount === 1 && runningDescCount === 1 ? t('shell.overview.activeDescendantOne')
+    : activeCount > 0 ? t('shell.overview.runningDescendants', { count: runningDescCount, active: activeCount })
+      : runningDescCount > 0 ? t(runningDescCount === 1 ? 'shell.overview.quietDescendantOne' : 'shell.overview.quietDescendants', { count: runningDescCount }) : undefined
+  const descToggle = !running && showDescToggle && (
     <button type="button" className={`overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`}
       aria-expanded={expanded} title={descToggleLabel} onClick={e => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}>
       {descToggleLabel}
@@ -317,7 +322,21 @@ const OverviewCardView = memo(function OverviewCardView({
   )
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || extra?.restricted })
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
+  const metadata = <>
+    {leadingParts.flatMap((part, idx) => (idx === 0 ? [part] : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part]))}
+    {liveTimerNode}
+  </>
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
+  const runningSubtitle = running && <>
+    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} showProgress={!extra?.restricted} />
+      : text && <span className="overview-running-activity truncate" title={text}>{text}</span>}
+    {(hasSubtitle || runningDescLabel) && <div className="overview-running-footer">
+      {hasSubtitle && <div className="overview-running-metadata">{metadata}</div>}
+      {runningDescLabel && <Button variant="inline" size="xs" icon={expanded ? 'chevron-up' : 'chevron-down'}
+        className="overview-running-descendants tabular-nums" aria-expanded={expanded} title={runningDescLabel}
+        onClick={event => { event.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}>{runningDescLabel}</Button>}
+    </div>}
+  </>
 
   return (
     <ConversationCard conversationId={card.root.id} data-conversation-id={card.root.id} bucket={card.bucket}
@@ -336,17 +355,12 @@ const OverviewCardView = memo(function OverviewCardView({
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
       attention={reason || undefined}
-      subtitle={
-        hasSubtitle ? (
-          <>
-            {leadingParts.flatMap((part, idx) => (idx === 0 ? [part] : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part]))}
-            {liveTimerNode}
-            {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
-            {trailingSummary}
-            {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
-          </>
-        ) : undefined
-      }
+      subtitle={running ? runningSubtitle : hasSubtitle ? <>
+        {metadata}
+        {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
+        {trailingSummary}
+        {!needsAttention && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
+      </> : undefined}
       context={<>
         {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id}
           slotProps={{ rootConversation: card.root, memberIds: card.memberIds, trackingGroup }} className="overview-card-meta-slot" />}
@@ -362,6 +376,9 @@ const OverviewCardView = memo(function OverviewCardView({
         <ConversationRequests asks={requests} split={ctx.embedded ? undefined : ctx.isSplit} leave={ctx.embedded?.leave} focus={ctx.embedded?.focusedRequest} />
       )}
       {extra?.content}
+      {expanded && runningDescendants && runningDescLabel && <OverviewRunningDescendants descendants={runningDescendants}
+        viewed={viewedConversationIds} label={runningDescLabel}
+        onSelect={(event, id) => batchMode ? toggleCardSelect(event.shiftKey) : ctx.onOpenConversation(id)} />}
       {shownDescendants.length > 0 && (
         <div className="overview-chips">
           {shownDescendants.map((descendant) => {

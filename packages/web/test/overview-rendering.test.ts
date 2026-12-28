@@ -10,7 +10,7 @@ import { renderToString } from 'react-dom/server'
 import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import { OVERVIEW_DESCENDANT_LIMIT, patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
+import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
@@ -21,7 +21,7 @@ const e = React.createElement
 const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
-const { OVERVIEW_CARD_META_SLOT } = await import('@helmx/protocol/browser')
+const { OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT } = await import('@helmx/protocol/browser')
 import type { SidebarProps } from '../src/shell/Sidebar.js'
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 
@@ -318,12 +318,16 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
     primaryTarget: { kind: 'overview' },
     uiContributions: [{ pluginId: 'builtin:workflow', surface: 'workbench.panel' as const, spec: { id: 'runs', label: { en: 'Runs' }, badge: { doc: 'run-badges', byConversationField: 'byConversation' } } }],
     pluginDocs: { 'builtin:workflow/run-badges': { byConversation: { '5': { count: 1, tone: 'accent', footerText: '1 Running' } } } },
-  }), ({ container }) => {
+  }), async ({ container }) => {
     const card = container.querySelector<HTMLElement>('.overview-card')!
     assert.ok(card.querySelector('.overview-card-head-meta .overview-card-status-slot .status-dot-background') !== null)
     assert.ok(card.querySelector('.overview-card-open .status-dot') === null && card.querySelector('.overview-card-head .status-dot-working') === null)
-    const chip = card.querySelector('.overview-chip')!
-    assert.ok(chip.querySelector('.status-dot-working') !== null && chip.children[0]?.classList.contains('overview-chip-label') && chip.children[chip.children.length - 1]?.classList.contains('helmx-status-light'))
+    assert.equal(card.querySelector('.overview-running-source')?.textContent, 'Sub-conversation · 后台子代理')
+    const children = buttonByText(card, '1 sub-conversation · 1 active')!
+    assert.equal(children.getAttribute('aria-expanded'), 'false')
+    await actClick(children)
+    assert.equal(card.querySelector('.helmx-list-row-title')?.textContent, '后台子代理')
+    assert.ok(card.querySelector('.helmx-list-row-status .status-dot-working'))
   })
 
   const store = overviewScenarioStore()
@@ -452,6 +456,34 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
   })
 })
 
+test('running overview shows the current tool independently of a progress contribution', async () => {
+  const pluginId = 'demo-progress'
+  const module = 'progress.tsx'
+  seedPluginClientModule(pluginId, module, {
+    Progress: ({ conversation }: { conversation: { id: number } }) => e('span', null, `Checklist #${conversation.id}`),
+  })
+  const now = Date.now()
+  const store = overviewStore({
+    primaryTarget: { kind: 'overview' },
+    conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 })],
+    conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now,
+      tools: [{ callId: 'verify', toolName: 'bash', input: { command: 'cd /work/helm && pnpm verify' }, status: 'running', startedAt: now - 6000 }] } },
+    plugins: [{ id: pluginId, name: 'Demo', version: '1.0.0', enabled: true, hooks: [], actions: [], tools: [], clientHashes: { [module]: 'seeded' } }],
+    uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'progress', target: OVERVIEW_CARD_PROGRESS_SLOT, client: { module, export: 'Progress' } } }],
+  })
+  await withOverview(store, async ({ container }) => {
+    const card = cardById(container, 1)!
+    const activity = card.querySelector('.overview-running-activity')!
+    assert.equal(card.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #1')
+    assert.equal(activity.querySelector('.conv-activity-label')?.textContent, 'Run')
+    assert.equal(activity.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')
+    assert.match(activity.querySelector('.conv-activity-elapsed')?.textContent ?? '', /\d+s/)
+    await runAct(() => store.updateLive(s => ({ ...s, uiContributions: [], plugins: s.plugins.map(plugin => ({ ...plugin, enabled: false })) })))
+    assert.ok(!card.querySelector('.overview-card-progress-slot'))
+    assert.ok(card.querySelector('.overview-running-activity') === activity)
+  })
+})
+
 test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入口/rail 状态点契约', async () => {
   const received: Array<Record<string, unknown>> = []
   seedPluginClientModule('demo-desk', 'overview-meta.tsx', {
@@ -556,17 +588,17 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
   })
   await withOverview(descStore, async ({ container }) => {
     const activeCard = cardById(container, 1)!
-    const chipLabels = () => [...activeCard.querySelectorAll('.overview-chip')].map((c) => c.querySelector('.overview-chip-label')?.textContent ?? '')
-    const collapsed = chipLabels()
-    assert.equal(collapsed.length, OVERVIEW_DESCENDANT_LIMIT)
-    const more = () => activeCard.querySelector<HTMLButtonElement>('.overview-chip-more')!
-    assert.deepEqual([more().getAttribute('aria-expanded'), more().textContent], ['false', '+2 more'])
+    const childRows = () => [...activeCard.querySelectorAll('.helmx-list-row-trigger')]
+    const more = () => buttonByText(activeCard, '7 sub-conversations')!
+    assert.equal(childRows().length, 0)
+    assert.equal(more().getAttribute('aria-expanded'), 'false')
     await actClick(more())
-    assert.deepEqual([chipLabels().length, chipLabels().slice(0, OVERVIEW_DESCENDANT_LIMIT), more().getAttribute('aria-expanded'), more().textContent], [7, collapsed, 'true', 'Show less'])
+    assert.equal(childRows().length, 7)
+    assert.equal(more().getAttribute('aria-expanded'), 'true')
     const navT = descStore.getNavSlice().primaryTarget
     assert.ok(navT.kind === 'overview' && navT.params === undefined)
     await actClick(more())
-    assert.equal(activeCard.querySelectorAll('.overview-chip').length, OVERVIEW_DESCENDANT_LIMIT)
+    assert.equal(childRows().length, 0)
 
     const quietMulti = cardById(container, 2)!
     const qToggle = () => quietMulti.querySelector<HTMLButtonElement>('.overview-chip-more')!
@@ -648,8 +680,9 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     primaryTarget: { kind: 'overview' },
   }), ({ container }) => {
     const sub = container.querySelector<HTMLElement>('.overview-card .overview-card-sub')!
-    for (const piece of ['编码专员', '@remote-1', 'researching docs']) assert.ok(sub.textContent?.includes(piece))
-    assert.ok(container.querySelector('.overview-card-node') === null && sub.querySelectorAll('.overview-card-sub > *').length === 5)
+    assert.match(sub.querySelector('.overview-running-metadata')?.textContent ?? '', /编码专员.*@remote-1/)
+    assert.equal(sub.querySelector('.overview-running-activity')?.textContent, 'Thinking')
+    assert.ok(!sub.textContent?.includes('researching docs'))
   })
 
   const grpStore = overviewStore({
@@ -716,15 +749,18 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
         conv({ id: 1, title: '等审批根', createdAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '待批子代理', status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 18_400, createdAt: 9100 }),
         conv({ id: 2, title: '运行根', status: 'working', runStartedAt: now - 65_400, createdAt: 8000 }), conv({ id: 21, parentConversationId: 2, title: '在跑子代理', status: 'working', runStartedAt: now - 12_400, createdAt: 8100 }), conv({ id: 22, parentConversationId: 2, title: '已完成子代理', status: 'done', runDurationMs: 9000, createdAt: 8050 }),
       ],
-    }), ({ container }) => {
+    }), async ({ container }) => {
       assert.equal(intervalCount, 1)
       assert.match(cardById(container, 1)!.querySelector('.overview-card-sub-time-warn')?.textContent ?? '', /已等待 18s/)
       assert.match(cardById(container, 1)!.querySelector('.overview-chip .overview-chip-elapsed-warn')?.textContent ?? '', /18s/)
       const rCard = cardById(container, 2)!
       assert.match(rCard.querySelector('.overview-card-sub-time')?.textContent ?? '', /1m05s/)
-      const chips = [...rCard.querySelectorAll<HTMLElement>('.overview-chip')]
-      assert.match(chips.find((el) => el.textContent?.includes('在跑子代理'))?.querySelector('.overview-chip-elapsed')?.textContent ?? '', /12s/)
-      assert.ok(chips.find((el) => el.textContent?.includes('已完成子代理'))?.querySelector('.overview-chip-elapsed') === null)
+      await actClick(buttonByText(rCard, '2 个子会话 · 1 个活跃')!)
+      const rows = [...rCard.querySelectorAll<HTMLElement>('.helmx-list-row')]
+      assert.equal(rows[0]?.querySelector('.helmx-list-row-title')?.textContent, '在跑子代理')
+      assert.match(rows[0]?.querySelector('.helmx-list-row-trailing')?.textContent ?? '', /运行中.*12s/)
+      assert.equal(rows[1]?.querySelector('.helmx-list-row-trailing')?.textContent, '已完成')
+      assert.equal(intervalCount, 1)
     })
   } finally { globalThis.setInterval = origSetInterval; resetServerClock() }
 

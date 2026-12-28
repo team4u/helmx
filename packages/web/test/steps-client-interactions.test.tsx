@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ComposerScopeProps, ConversationSummary, PluginClientContext as PluginClientContextType, ToolDetailProps } from '@helmx/protocol'
+import type { ComposerScopeProps, ConversationSummary, OverviewCardProgressSlotProps, PluginClientContext as PluginClientContextType, ToolDetailProps } from '@helmx/protocol'
 import { STEPS_COPY, stepSnapshotStatusLabel, stepsDetailStatsLabel } from '../../plugins/src/steps/client/copy.ts'
 import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionView, parseStepsToolPresentationMeta, resolveStepSnapshotTone, resolveStepsProgressBadgeTone } from '../../plugins/src/steps/client/models.ts'
 import { STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE, type StepsSessionView } from '../../plugins/src/steps/client/types.ts'
@@ -24,6 +24,7 @@ const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 let rawModule: Record<string, unknown>
 let StepsActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
+let StepsOverviewProgress: (p: OverviewCardProgressSlotProps) => React.ReactElement | null
 let StepsToolDetail: (p: ToolDetailProps) => React.ReactElement
 
 const makeSpyCtx = (overrides: SpyHostOverrides = {}) =>
@@ -63,13 +64,14 @@ describe('steps-client-interactions', () => {
     mountPluginNamespaceGlobals({ ...HelmxPluginClient })
     rawModule = await importBuiltinClientModule(STEPS_PLUGIN_ID)
     StepsActiveTray = rawModule['StepsActiveTray'] as typeof StepsActiveTray
+    StepsOverviewProgress = rawModule['StepsOverviewProgress'] as typeof StepsOverviewProgress
     StepsToolDetail = rawModule['StepsToolDetail'] as typeof StepsToolDetail
   })
 
   test('locked shared contracts, Fast Refresh exports, CSS, parsers, and zero-Emoji copy', () => {
     assert.deepEqual([STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE], ['builtin:steps', 'steps', 'update_steps'])
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsToolDetail'])
+    assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsOverviewProgress', 'StepsToolDetail'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
     assert.match(rawModule['__helmxClientCss'] as string, /\.steps-tray-row/)
 
@@ -87,6 +89,24 @@ describe('steps-client-interactions', () => {
     for (const [key, entry] of Object.entries(STEPS_COPY)) {
       assert.ok(entry.en.trim() && entry['zh-CN'].trim() && !EMOJI_RE.test(entry.en) && !EMOJI_RE.test(entry['zh-CN']), key)
     }
+  })
+
+  test('overview progress follows the live checklist and hides dismissed or settled revisions', async () => {
+    const harness = createStepsHarness()
+    const steps: StepsSessionView['steps'] = [
+      { title: '读取实现', status: 'done' }, { title: '修改卡片', status: 'in_progress' },
+      { title: '验证界面', status: 'in_progress' }, { title: '旧检查', status: 'skipped' },
+    ]
+    harness.setDocValue(10, makeStepsView(steps))
+    await withStepsHost(makeSpyCtx({ locale: 'zh-CN' }), e(StepsOverviewProgress, { conversation: makeConv(10) }), async ({ host }) => {
+      assert.equal(host.querySelector('.steps-overview-current')?.textContent, '修改卡片')
+      assert.equal(host.querySelector('.steps-overview-count')?.textContent, '已完成 1/4 步 · 1 跳过')
+      assert.equal(host.querySelector('.steps-overview-parallel')?.textContent, '另 1 步并行')
+      await act(async () => harness.setDocValue(10, makeStepsView(steps, 2, { settledOutcome: 'aborted' })))
+      assert.equal(host.textContent, '')
+      await act(async () => harness.setDocValue(10, makeStepsView(steps, 3, { dismissed: true })))
+      assert.equal(host.textContent, '')
+    }, harness)
   })
 
   test('StepsActiveTray: hidden on standby/ineligible/empty, desktop auto-expand & auto-collapse, mobile collapsed', async () => {

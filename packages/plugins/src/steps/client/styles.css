@@ -4,6 +4,10 @@
 .steps-tray-row:has(.helmx-status-light-failed) .steps-tray-row-title { color: var(--err); }
 .steps-tray-row-tag { height: 18px; line-height: 16px; padding: 0 5px; font-size: 10.5px; flex-shrink: 0; }
 .steps-tray-dismiss-btn { color: var(--fg-muted); }
+.steps-overview-progress { display: flex; gap: 4px 8px; align-items: baseline; min-width: 0; line-height: 1.5; font-size: var(--control-font-sm); }
+.steps-overview-current { flex: 1; min-width: 0; color: var(--fg); font-weight: 500; }
+.steps-overview-count { color: var(--accent); font-variant-numeric: tabular-nums; }
+.steps-overview-parallel { color: var(--fg-muted); flex: none; }
 /* Tool detail: the saved checklist snapshot reuses the tray rows inside a hairline container. */
 .steps-detail-list { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); overflow: hidden; }
 .steps-detail-list .steps-tray-row-main { height: auto; min-height: var(--control-h-md); padding-block: 4px; }

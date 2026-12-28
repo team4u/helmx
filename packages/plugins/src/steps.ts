@@ -1,5 +1,5 @@
 /** builtin:steps: live task step checklist driven by `update_steps`. */
-import { COMPOSER_DOCK_SLOT, INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_DOCK_SLOT, INTERACTION_TOOLS_CAPABILITY_ID, OVERVIEW_CARD_PROGRESS_SLOT, type ToolNamesCapability, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { sessionAction } from './context-receipt/session.js'
 import { CONVERSATION_INPUT } from './context-receipt/session-contracts.js'
@@ -97,6 +97,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
 
       if (hasClientAssets) {
         ctx.ui.slot({ id: 'steps-active-tray', target: COMPOSER_DOCK_SLOT, order: 15, scope: STEPS_ELIGIBLE_SCOPE, client: { module: 'index.tsx', export: 'StepsActiveTray' } })
+        ctx.ui.slot({ id: 'steps-overview-progress', target: OVERVIEW_CARD_PROGRESS_SLOT, scope: STEPS_ELIGIBLE_SCOPE, client: { module: 'index.tsx', export: 'StepsOverviewProgress' } })
         ctx.ui.toolView({
           id: 'steps-tool-row', toolNames: [STEPS_TOOL_UPDATE], title: { en: 'Update steps', 'zh-CN': '更新步骤' },
           placement: 'log', line: [{ source: 'meta', summary: 'summary' }],

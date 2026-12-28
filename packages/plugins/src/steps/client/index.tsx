@@ -4,4 +4,5 @@
 import './styles.css'
 
 export { StepsActiveTray } from './StepsActiveTray.tsx'
+export { StepsOverviewProgress } from './StepsOverviewProgress.tsx'
 export { StepsToolDetail } from './StepsToolDetail.tsx'

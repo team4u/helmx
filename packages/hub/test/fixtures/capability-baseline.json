@@ -4129,6 +4129,7 @@
     "builtin:skill-kits:plugin.slot:details",
     "builtin:skill-kits:plugin.slot:status",
     "builtin:steps:plugin.slot:steps-active-tray",
+    "builtin:steps:plugin.slot:steps-overview-progress",
     "builtin:steps:tool.view:steps-tool-row",
     "builtin:swarm:composer.completer:swarm-board-members",
     "builtin:swarm:plugin.slot:swarm-active-tray",

@@ -77,6 +77,18 @@ export function stepsTrayHeaderCount(summary: StepsTraySummary, locale: HelmxLoc
 export const stepsTrayFrontline = (summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string | undefined =>
   summary.phase === 'completed' ? undefined : summary.activeTitle ?? (isZh(locale) ? `共 ${summary.total} 步` : `${summary.total} steps`)
 
+export function stepsOverviewCount(counts: Pick<StepsTraySummary, 'done' | 'failed' | 'skipped'>, total: number, locale: HelmxLocale): string {
+  const zh = isZh(locale)
+  return [
+    zh ? `已完成 ${counts.done}/${total} 步` : `${counts.done}/${total} steps done`,
+    counts.failed > 0 && (zh ? `${counts.failed} 失败` : `${counts.failed} failed`),
+    counts.skipped > 0 && (zh ? `${counts.skipped} 跳过` : `${counts.skipped} skipped`),
+  ].filter(Boolean).join(' · ')
+}
+
+export const stepsOverviewParallel = (count: number, locale: HelmxLocale): string =>
+  isZh(locale) ? `另 ${count} 步并行` : `+${count} in parallel`
+
 export function stepsDismissFailedNotice(message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   const action = resolveLocalizedText(STEPS_COPY.actionDismiss, locale)
   return isZh(locale) ? `${action}失败：${message}` : `${action} failed: ${message}`

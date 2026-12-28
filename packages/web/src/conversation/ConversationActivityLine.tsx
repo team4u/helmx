@@ -9,8 +9,15 @@ import { isConversationTailTrimmed } from './entry-window-model.js'
 import { activityExcerpt, selectConversationActivity, thinkingLinePresentation, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { hasToolTiming, toolLinePresentation } from './tool-line.js'
 import { ToolElapsed } from './ToolElapsed.js'
+import { isActionTool } from './timeline-plugins.js'
 
-export function ConversationActivityLine({ conversationId, status, className, maxLines }: ConversationActivityLineProps) {
+type ActivityLineProps = ConversationActivityLineProps & { compact?: boolean }
+
+const nativeActivityLabels = {
+  bash: 'conv.activity.execute', read: 'conv.activity.read', write: 'conv.activity.write', edit: 'conv.activity.edit',
+} as const
+
+export function ConversationActivityLine({ conversationId, status, className, maxLines, compact }: ActivityLineProps) {
   const summary = useConversationSummary(conversationId)
   const ask = useHelmxSelector((state) => state.pendingAsksByConv.get(conversationId)?.[0])
   const awaitingApproval = summary?.status === 'blocked' || ask !== undefined || (summary?.pendingAskCount ?? 0) > 0 || status === 'blocked'
@@ -18,10 +25,10 @@ export function ConversationActivityLine({ conversationId, status, className, ma
   if (awaitingApproval) {
     return <ConversationActivityLineView activity={{ kind: 'blocked', text: ask ? resolveLocalizedText(ask.title, locale) : undefined }} className={className} />
   }
-  return <WorkingConversationActivityLine key={conversationId} conversationId={conversationId} className={className} maxLines={maxLines} />
+  return <WorkingConversationActivityLine key={conversationId} conversationId={conversationId} className={className} maxLines={maxLines} compact={compact} />
 }
 
-function WorkingConversationActivityLine({ conversationId, className, maxLines = 1 }: Omit<ConversationActivityLineProps, 'status'>) {
+function WorkingConversationActivityLine({ conversationId, className, maxLines = 1, compact }: Omit<ActivityLineProps, 'status'>) {
   // The line projects live activity and can reuse entries cached by the full conversation view.
   const detail = useHelmxSelector((state) => state.live.conversationDetails[conversationId])
   const loadError = useLoadError(`conversation:${conversationId}`)
@@ -30,7 +37,7 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   const { t } = useWebLocale()
   const diagnostic = loadError ? t('conv.pane.loadFailed', { id: conversationId, error: loadError }) : undefined
   const activity = useMemo(() => selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live, maxLines), [turn, live, maxLines])
-  if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} />
+  if (maxLines === 1) return <ConversationActivityLineView activity={activity.current} className={className} diagnostic={diagnostic} compact={compact} />
   return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
 }
 
@@ -73,8 +80,8 @@ export function ConversationActivityFeed({ rows, className, diagnostic, renderRo
   )
 }
 
-export function ConversationActivityLineView({ activity, className, diagnostic, detailed }: {
-  activity: ConversationActivity; className?: string; diagnostic?: string; detailed?: boolean
+export function ConversationActivityLineView({ activity, className, diagnostic, detailed, compact }: {
+  activity: ConversationActivity; className?: string; diagnostic?: string; detailed?: boolean; compact?: boolean
 }) {
   const { t, locale } = useWebLocale()
   let label: ReactNode
@@ -83,8 +90,10 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
   let elapsed: ReactNode
   if (activity.kind === 'tool') {
     const { tool } = activity
-    const line = toolLinePresentation(tool, locale, detailed ? 'compact' : 'preview')
-    title = line.title
+    const line = toolLinePresentation(tool, locale, detailed || compact ? 'compact' : 'preview')
+    const nativeLabel = isActionTool(tool.toolName) ? 'conv.activity.action'
+      : Object.hasOwn(nativeActivityLabels, tool.toolName) ? nativeActivityLabels[tool.toolName as keyof typeof nativeActivityLabels] : undefined
+    title = compact && line.title === tool.toolName && nativeLabel ? t(nativeLabel) : line.title
     label = <>
       <span className={line.error ? 'helmx-timeline-row-icon conv-activity-error' : 'helmx-timeline-row-icon'} aria-hidden="true">
         <HelmxIcon name={line.icon} size={12} className={line.spinning ? 'spin-slow' : undefined} />
@@ -93,7 +102,7 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
       <span className="conv-activity-label helmx-timeline-row-title">{title}</span>
     </>
     text = line.summary
-    if (detailed && hasToolTiming(tool)) {
+    if ((detailed || compact) && hasToolTiming(tool)) {
       elapsed = <span className="conv-activity-elapsed mono tabular-nums"><ToolElapsed tool={tool} /></span>
     }
   } else if (activity.kind === 'note' || activity.kind === 'output') {
@@ -107,7 +116,7 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
       <span className="helmx-timeline-row-icon" aria-hidden="true"><HelmxIcon name={line.icon} size={12} className={line.spinning ? 'spin-slow' : undefined} /></span>
       <span className="conv-activity-label helmx-timeline-row-title">{title}</span>
     </>
-    if (activity.active) text = activityExcerpt(activity.text)
+    if (activity.active && !compact) text = activityExcerpt(activity.text)
     else if (detailed && line.trailing) elapsed = <span className="conv-activity-elapsed mono tabular-nums">{line.trailing}</span>
   } else {
     title = t(activity.kind === 'blocked' ? 'status.awaitingApproval' : 'status.generating')

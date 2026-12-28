@@ -158,8 +158,13 @@ export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): Date
   return 'earlier'
 }
 
-export const isOverviewDescendantActive = ({ conv, backgroundActive }: OverviewDescendant): boolean =>
-  isVisibleRun(conv) || conv.status === 'blocked' || conv.status === 'error' || backgroundActive || conv.pendingAskCount > 0
+export const isRunningOverviewDescendant = ({ conv, backgroundActive }: OverviewDescendant): boolean =>
+  isVisibleRun(conv) || backgroundActive
+
+export const isOverviewDescendantActive = (descendant: OverviewDescendant): boolean => {
+  const { conv } = descendant
+  return isRunningOverviewDescendant(descendant) || conv.status === 'blocked' || conv.status === 'error' || conv.pendingAskCount > 0
+}
 
 export const overviewNodeKey = (conv: Pick<ConversationSummary, 'nodeId'>): string => conv.nodeId || 'local'
 

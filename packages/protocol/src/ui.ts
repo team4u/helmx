@@ -260,6 +260,7 @@ export const CONVERSATION_HEADER_SLOT = 'builtin:conversation/header' as const
 export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
 export const CONVERSATION_SELECTION_SLOT = 'builtin:conversation/selection' as const
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
+export const OVERVIEW_CARD_PROGRESS_SLOT = 'builtin:overview/card-progress' as const
 export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 export const PROFILE_RESOURCE_PICKER_SLOT = 'builtin:profile/resource-picker' as const
 export const REFERENCE_PREVIEW_SLOT = 'builtin:preview/reference' as const
@@ -290,7 +291,8 @@ export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, PROFILE_RESOURCE_PICKER_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
-  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
+  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT,
+  OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
 
@@ -327,6 +329,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and changes dialog'),
   hostSlot(CONVERSATION_SELECTION_SLOT, 'builtin:conversation', 'selection', 'ConversationSelectionSlotProps', 'required', 'Actions for selected conversation text or the current draft'),
   hostSlot(OVERVIEW_CARD_META_SLOT, 'builtin:overview', 'card-meta', 'OverviewCardMetaSlotProps', 'required', 'Read-only metadata pill area on conversation overview cards'),
+  hostSlot(OVERVIEW_CARD_PROGRESS_SLOT, 'builtin:overview', 'card-progress', 'OverviewCardProgressSlotProps', 'required', 'Read-only progress line for the conversation shown as running on an overview card', 'single'),
   hostSlot(PREVIEW_TOOLBAR_SLOT, 'builtin:preview', 'toolbar', 'PreviewToolbarSlotProps', 'optional', 'Compact toolbar actions inside artifact and workspace-file previews (modal and right-stage surface)'),
   hostSlot(REFERENCE_PREVIEW_SLOT, 'builtin:preview', 'reference', 'ReferencePreviewSlotProps', 'optional', 'Preview content supplied by the active context reference provider', 'single'),
 ] as const satisfies readonly HostSlotCatalogEntry[])
@@ -485,6 +488,10 @@ export interface OverviewCardMetaSlotProps {
   trackingGroup?: ConversationTracking
   rootConversation: ConversationSummary
   memberIds: ReadonlyArray<number>
+}
+
+export interface OverviewCardProgressSlotProps {
+  conversation: ConversationSummary
 }
 
 export type PreviewToolbarSlotSource =
