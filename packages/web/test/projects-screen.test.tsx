@@ -4,7 +4,7 @@ import { act, type ComponentType } from 'react'
 import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
 import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
-import type { ContextReference, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationHeaderSlotProps, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { ProjectAttachCandidates, ProjectSummary } from '../../plugins/src/projects/conversation-catalog.js'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
@@ -12,6 +12,7 @@ import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/b
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
+import { GroupActivityHost } from '../src/overview/GroupActivityHost.js'
 import { ProfileResourcesCard } from '../src/profiles/profile-detail/ProfileResourcesCard.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
@@ -1304,43 +1305,109 @@ test('an unrelated directory revision keeps the active workbench report mounted 
   })
 })
 
-test('project preview ranks actual descendant requests before recent errors and pins the exact pending request', async () => {
-  const { GroupActivityHost } = await import('../src/overview/GroupActivityHost.js')
-  const h = setup()
+function enableGroupActivity(h: ReturnType<typeof setup>) {
   h.port.groupActivity = GroupActivityHost
-  const first = makeAsk({ conversationId: 9, id: 'old', createdAt: 1, title: 'Earlier approval' })
-  const latest = makeAsk({ conversationId: 9, id: 'new', createdAt: 20, kind: 'question', title: 'Which platform?', inputSchema: { type: 'object', properties: { platform: { type: 'string', title: 'Which platform?' } } } })
-  const errors = [10, 11, 12].map(id => makeConversation(id, { status: 'error', lastError: 'Issue', updatedAt: 100 + id }))
-  const child = makeConversation(9, { parentConversationId: 2, ownedBy: 'helmx', pendingAskCount: 0 })
-  const jumps: unknown[] = []
-  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
   h.store.updateLive(live => ({ ...live,
     plugins: [...live.plugins, makePlugin({ id: pluginId })],
     uiContributions: [...live.uiContributions, { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
       conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } }],
-    conversations: [conversation, { ...review, status: 'working', pendingAskCount: 0 }, child, ...errors], pendingAsks: [first, latest],
   }))
-  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 10: 'alpha', 11: 'alpha', 12: 'alpha' } })
-  h.state.items = errors.map(c => item(c, 'attention'))
-  await h.withMount(<ReferencePreview reference={projectReference} onClose={navigate => navigate?.()} />, async ({ container }) => {
-    assert.deepEqual(Array.from(container.querySelectorAll('[data-conversation-id]'), el => el.getAttribute('data-conversation-id')), ['2', '12', '11'])
-    await click('Answer')
-    assert.deepEqual(jumps.pop(), ['conversation:9', 'new'])
+}
+
+function activityRows(container: ParentNode) {
+  return Array.from(container.querySelectorAll('[data-conversation-id]'), el => el.getAttribute('data-conversation-id'))
+}
+
+test('a child approval with a missing project root appears in the header, workbench and reference preview', async () => {
+  const { ProjectHeader } = await importBuiltinClientModule(pluginId, 'composer.tsx')
+  const Header = ProjectHeader as ComponentType<ConversationHeaderSlotProps>
+  const h = setup()
+  enableGroupActivity(h)
+  const child = makeConversation(9, { parentConversationId: 2, ownedBy: 'helmx' })
+  const ask = makeAsk({ conversationId: 9, title: 'Approve the build' })
+  const root = { ...review, status: 'working' as const, pendingAskCount: 0 }
+  h.store.sseCursor = { bootId: 'boot', seq: 0 }
+  h.store.observeConversationSnapshot({ ...h.store.sseCursor, conversationCoverage: 'sparse' }, [child])
+  h.store.updateLive(live => ({ ...live, conversations: [child], pendingAsks: [ask] }))
+  h.state.items = []
+  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 40: 'alpha' } })
+  const jumps: unknown[] = []
+  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  const reply = deferred<Response>()
+  await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+    await h.withMount(<>
+      <Header conversation={conversation} mobile={false} isSplit={false} menuOpen={false} registerMenuItems={() => () => {}} />
+      <section aria-label="Workbench"><Panel conversation={conversation} /></section>
+      <section aria-label="Reference"><ReferencePreview reference={projectReference} onClose={navigate => navigate?.()} /></section>
+    </>, async ({ container }) => {
+      const workbench = mustQuery(container, '[aria-label="Workbench"]')
+      const reference = mustQuery(container, '[aria-label="Reference"]')
+      const requestedIds = () => calls.map(call => new URLSearchParams(call.search).get('conversationIds'))
+      assert.deepEqual(activityRows(container), [])
+      assert.deepEqual(requestedIds(), ['[2]'])
+      await act(async () => reply.resolve(jsonOk({ conversations: [root], watermark: { bootId: 'boot', seq: 0 } })))
+      assert.ok(labeled('Alpha · Project overview · 1 need attention'))
+      assert.equal(h.store.getConversationSummary(2), undefined)
+      for (const surface of [workbench, reference]) {
+        assert.deepEqual(activityRows(surface), ['2'])
+        assert.ok(buttonByText(surface, 'Needs attention 1') && buttonByText(surface, 'Running 0'))
+        assert.match(surface.textContent!, /Approve the build/)
+        await click('Review approval', surface)
+      }
+      assert.deepEqual(jumps, [['conversation:9', ask.id], ['conversation:9', ask.id]])
+      await h.updateConversation(root)
+      assert.deepEqual(activityRows(container), ['2', '2'])
+      await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [] })))
+      assert.ok(labeled('Alpha · Project overview'))
+      assert.deepEqual(activityRows(container), [])
+      for (const surface of [workbench, reference]) {
+        assert.ok(buttonByText(surface, 'Needs attention 0') && buttonByText(surface, 'Running 1'))
+      }
+      assert.deepEqual(requestedIds(), ['[2]'])
+    })
   })
-  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
-    const rows = () => Array.from(container.querySelectorAll('[data-conversation-id]'), el => el.getAttribute('data-conversation-id'))
-    assert.deepEqual(rows(), ['2', '12', '11'])
-    assert.match(container.textContent!, /Needs attention\s*4/)
-    assert.match(container.textContent!, /Which platform/)
-    await click('Answer')
-    assert.deepEqual(jumps, [['conversation:9', 'new']])
-    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [first] })))
-    assert.doesNotMatch(container.textContent!, /Which platform/)
-    await click('Review approval')
-    assert.deepEqual(jumps.at(-1), ['conversation:9', 'old'])
-    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [] })))
-    assert.deepEqual(rows(), ['12', '11', '10'])
-    assert.match(container.textContent!, /Needs attention\s*3/)
+})
+
+test('project activity ranks pending requests across roots before newer errors and uses their exact IDs', async () => {
+  const h = setup()
+  enableGroupActivity(h)
+  const first = makeAsk({ conversationId: 9, id: 'old', createdAt: 1, title: 'Earlier approval' })
+  const latest = makeAsk({ conversationId: 9, id: 'new', createdAt: 20, kind: 'question', title: 'Which platform?', inputSchema: { type: 'object', properties: { platform: { type: 'string', title: 'Which platform?' } } } })
+  const other = makeAsk({ conversationId: 13, id: 'other', createdAt: 10, title: 'Approve deployment' })
+  const errors = [10, 11, 12].map(id => makeConversation(id, { status: 'error', lastError: 'Issue', updatedAt: 100 + id }))
+  const child = makeConversation(9, { parentConversationId: 2, ownedBy: 'helmx' })
+  const lateChild = makeConversation(13, { parentConversationId: 14, ownedBy: 'helmx' })
+  const jumps: unknown[] = []
+  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  h.store.updateLive(live => ({ ...live,
+    uiContributions: [...live.uiContributions, { pluginId, surface: 'workbench.panel', spec: { id: 'background', title: 'Background',
+      badge: { doc: 'background', byConversationField: 'byConversation' }, client: { module: 'index.tsx', export: 'ProjectsPanel' } } }],
+    pluginDocs: { ...live.pluginDocs, [`${pluginId}/background`]: { byConversation: { 15: { count: 1, tone: 'accent' } } } },
+    conversations: [conversation, { ...review, status: 'working', pendingAskCount: 0 }, child, ...errors,
+      makeConversation(14, { status: 'working' }), makeConversation(15), makeConversation(16, { status: 'done', unread: true }),
+      makeConversation(7, { status: 'working' })], pendingAsks: [first, latest, other],
+  }))
+  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other', 10: 'alpha', 11: 'alpha', 12: 'alpha', 14: 'alpha', 15: 'alpha', 16: 'alpha' } })
+  const reply = deferred<Response>()
+  await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
+    await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+      assert.deepEqual(activityRows(container), ['2', '12', '11'])
+      assert.ok(buttonByText(container, 'Needs attention 4') && buttonByText(container, 'Running 2'))
+      assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[13]'])
+      await act(async () => reply.resolve(jsonOk({ conversations: [lateChild], watermark: { bootId: 'boot', seq: 0 } })))
+      assert.deepEqual(activityRows(container), ['2', '14', '12'])
+      assert.ok(buttonByText(container, 'Needs attention 5') && buttonByText(container, 'Running 1'))
+      await click('Answer', container)
+      assert.deepEqual(jumps.pop(), ['conversation:9', 'new'])
+      await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [first, other] })))
+      assert.deepEqual(activityRows(container), ['14', '2', '12'])
+      await click('Review approval', mustQuery(container, '[data-conversation-id="14"]'))
+      await click('Review approval', mustQuery(container, '[data-conversation-id="2"]'))
+      assert.deepEqual(jumps, [['conversation:13', 'other'], ['conversation:9', 'old']])
+      await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [] })))
+      assert.deepEqual(activityRows(container), ['12', '11', '10'])
+      assert.ok(buttonByText(container, 'Needs attention 3') && buttonByText(container, 'Running 3'))
+    })
   })
 })
 
