@@ -10,7 +10,7 @@ import { publishedReplyEntries } from './helpers/timeline-entries.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { serverNow } from '../src/lib/server-clock.js'
 import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
-import { actPointerDown, clickMenuItem, findByRole, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
+import { actHover, actPointerDown, clickMenuItem, findByRole, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
 import { deferred, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -144,6 +144,11 @@ test('AI 各轮共用复制和分叉，仅最新轮追加重新生成，模型�
       assert.equal(metas[0]!.getAttribute('title'), 'Completed at 2026-11-10 14:29:33 · took 1.5s')
       assert.deepEqual(actionLabels(firstFooter), ['Copy', 'Fork a new conversation from here'])
       assert.deepEqual(actionLabels(latestFooter), ['Copy', 'Fork a new conversation from here', 'Regenerate response'])
+      const regenerate = getByRole(latestFooter, 'button', { name: 'Regenerate response' })
+      await actHover(regenerate)
+      const tooltip = await findByRole(document.body, 'tooltip', { name: 'Regenerate response' })
+      assert.equal(regenerate.getAttribute('aria-describedby'), tooltip.id)
+
       await actClick(getByRole(firstFooter, 'button', { name: 'Copy' }))
       assert.deepEqual(copied, ['第一答'])
       await openContextMenu(latestFooter)
