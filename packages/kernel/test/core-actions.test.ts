@@ -142,7 +142,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
   it('queries one group in both directions and anchors to exact root or child rows', async (t) => {
     const k = await useCoreRuntime(t)
-    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId })
+    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: '/fixture' })
     const root = await create('query-fixture root')
     const child = await create('query-fixture child', root.id)
     const leaf = await create('query-fixture leaf', child.id)
@@ -275,6 +275,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const second = await query(continuation)
     assert.ok(second.seq > first.seq)
     assert.equal(second.metadataRevision, first.metadataRevision)
+    assert.equal(second.rowsRevision, first.rowsRevision)
     assert.ok(!first.groups.some(group => second.groups.some(other => other.key === group.key)))
     assert.equal(list.mock.calls.length, 1)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, metadataOffset: 1 })
@@ -286,6 +287,29 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const next = await query(filters)
     assert.equal(next.counts.archived, first.counts.archived)
     assert.notEqual(next.metadataRevision, first.metadataRevision)
+  })
+
+  it('rejects stale row revisions even when group metadata is unchanged', () => {
+    const input = { bucket: 'archived', groupBy: 'project', includeOptions: false } as const
+    const bootId = 'fixture'
+    const redact = (text: string) => text
+    const prepared = prepareConversationTreeQuery(input, bootId, Date.now())
+    const conversations = ['/a', '/b', '/a', '/b'].map((cwd, i) => makeConversationSummary({
+      id: i + 1, cwd, createdAt: i + 1, tags: [ARCHIVED_TAG],
+    }))
+    const snapshot = { conversations, profiles: [], activePlugins: new Set<string>(),
+      directories: { directories: new Map(), unavailableDirectories: new Set<string>() }, redact }
+    const context = { bootId, seq: 1, redact, read: (id: number) => conversations[id - 1] }
+    const first = readConversationTreeQuery({ ...input, groupsOnly: true }, prepared, indexConversationTreeQuery(prepared, snapshot), context)
+    conversations[0] = { ...conversations[0]!, cwd: '/b' }
+    conversations[1] = { ...conversations[1]!, cwd: '/a' }
+    const moved = indexConversationTreeQuery(prepared, snapshot)
+    const latest = readConversationTreeQuery({ ...input, groupsOnly: true }, prepared, moved, { ...context, seq: 2 })
+    assert.deepEqual(first.groups, latest.groups)
+    assert.equal(first.metadataRevision, latest.metadataRevision)
+    assert.notEqual(first.rowsRevision, latest.rowsRevision)
+    assert.throws(() => readConversationTreeQuery({ ...input, groupKey: 'project:/a', rowsRevision: first.rowsRevision }, prepared, moved, context),
+      isHelmxError('conversation_query_rows_changed', 409))
   })
 
   it('refreshes cached profile labels after a file watcher invalidates the profile catalog', async (t) => {
@@ -353,6 +377,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(archived.page?.rows[0]?.root.id, archive.id)
     const hit = await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })
     assert.equal(hit.page?.rows[0]?.childMatch?.id, archiveChild.id)
+    assert.equal((await query({ bucket: 'archived', q: `#${archiveChild.id}`, rootsOnly: true })).counts.archived, 0)
+    assert.equal((await query({ bucket: 'archived', q: `#${archive.id}`, rootsOnly: true })).page?.rows[0]?.root.id, archive.id)
     assert.deepEqual(hit.coverage, { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] })
     moveArchiveToLinkedGroup()
     assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })).counts.archived, 0)

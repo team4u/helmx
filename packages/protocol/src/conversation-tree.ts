@@ -3,6 +3,7 @@ import type { ConversationSummary } from './conversation.js'
 export const CONVERSATION_TREE_BUCKETS = ['needs_attention', 'unread_done', 'running', 'quiet', 'archived'] as const
 export const CONVERSATION_TREE_DEFAULT_LIMIT = 50
 export const CONVERSATION_TREE_MAX_LIMIT = 100
+export const CONVERSATION_TREE_MAX_QUERY_LENGTH = 512
 export const CONVERSATION_TREE_MAX_ANCESTORS = 32
 
 /** The host stamp excludes internal runs from the overview's foreground activity. */

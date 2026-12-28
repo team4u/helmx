@@ -1,5 +1,5 @@
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
-import { CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_ANCESTORS, CONVERSATION_TREE_MAX_LIMIT } from './conversation-tree.js'
+import { CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_ANCESTORS, CONVERSATION_TREE_MAX_LIMIT, CONVERSATION_TREE_MAX_QUERY_LENGTH } from './conversation-tree.js'
 import { HELMX_LOCALES } from './locale.js'
 import { s, type Infer } from './schema-builder.js'
 import { field } from './wire.js'
@@ -12,7 +12,7 @@ const groupKey = s.string({ minLength: 1, maxLength: 8192 })
 const cursor = s.string({ minLength: 1, maxLength: 256 })
 
 export const conversationTreeQuerySchema = s.object({
-  q: s.optional(s.string({ maxLength: 512 })),
+  q: s.optional(s.string({ maxLength: CONVERSATION_TREE_MAX_QUERY_LENGTH })),
   source: s.optional(s.enum(['human', 'automated', 'all'] as const)),
   bucket: s.optional(s.enum(['all', ...CONVERSATION_TREE_BUCKETS] as const)),
   profileId: s.optional(field.nonWhitespace),
@@ -27,6 +27,8 @@ export const conversationTreeQuerySchema = s.object({
   includeOptions: s.optional(s.boolean({ description: 'Include filter option catalog pages.' })),
   metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
   metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
+  rootsOnly: s.optional(s.boolean({ description: 'Return only direct root matches, excluding matching descendants.' })),
+  rowsRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Require the rows and sort keys to match a previous response.' })),
   groupKey: s.optional(groupKey),
   after: s.optional(cursor),
   before: s.optional(cursor),
@@ -77,7 +79,7 @@ const group = s.object({
   label: field.optStr, count: COUNT,
 })
 export const conversationTreeQueryResultSchema = s.object({
-  bootId: field.nonEmpty, seq: COUNT,
+  bootId: field.nonEmpty, seq: COUNT, rowsRevision: field.nonEmpty,
   coverage: s.object({
     activity: s.literal('native'), tracking: s.literal('unavailable'),
     unavailableDirectories: s.array(field.nonEmpty),

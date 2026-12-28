@@ -133,6 +133,7 @@ type Section = { group: Group; candidates: Candidate[] }
 interface ConversationTreeIndex {
   sections: ReadonlyMap<string, Section>
   rowCount: number
+  rowsRevision: string
   metadata: Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'counts'> & { options: Options }
   catalogs: Map<boolean, MetadataCatalog>
 }
@@ -240,16 +241,16 @@ function seek(rows: readonly Candidate[], position: Position, inclusive: boolean
 }
 
 export function prepareConversationTreeQuery(input: ConversationTreeQuery, bootId: string, now: number) {
-  const { bucket = 'all', source = 'human', groupBy = 'status', scope, profileId, nodeId, project,
+  const { bucket = 'all', source = 'human', groupBy = 'status', scope, profileId, nodeId, project, rootsOnly = false,
     timeZone = 'UTC', locale = 'en' } = input
   const viewed = new Set(input.viewedConversationIds)
   const needle = input.q?.trim().toLowerCase() ?? ''
   const date = groupBy === 'date' || input.timeZone !== undefined ? dateGrouping(timeZone, now) : undefined
   const digest = createHash('sha256').update(JSON.stringify([
-    bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale,
+    bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale, rootsOnly,
     groupBy === 'date' ? [timeZone, date!.today] : null, [...viewed].sort((a, b) => a - b),
   ])).digest('base64url')
-  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest }
+  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, rootsOnly }
 }
 
 interface QuerySnapshot {
@@ -332,7 +333,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       return group && !group.archived && [group.label, group.nodeId, group.cwd].some(includes)
     })
     if (matches(root) || (!exactId && (includes(profileLabel) || includes(rootNode) || includes(rootProject) || directoryMatch))) count()
-    for (const child of members) if (child !== root && matches(child)) count(child)
+    if (!query.rootsOnly) for (const child of members) if (child !== root && matches(child)) count(child)
   }
 
   const projectLabels = projectPathLabels(projects)
@@ -349,9 +350,16 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const automated = sections.get('partition:automated')
   if (automated) groups.push(automated.group)
 
+  // Membership and cursor order can change while counts and group labels stay identical.
+  const rowHash = createHash('sha256').update(query.digest)
+  for (const { key } of groups) {
+    rowHash.update(`\n${JSON.stringify(key)}`)
+    for (const { position } of sections.get(key)!.candidates) rowHash.update(`\n${position.join(',')}`)
+  }
+  const rowsRevision = rowHash.digest('base64url')
   const duplicateLabels = new Map<string, number>()
   for (const label of profileLabels.values()) duplicateLabels.set(label, (duplicateLabels.get(label) ?? 0) + 1)
-  return { sections, rowCount, catalogs: new Map(), metadata: {
+  return { sections, rowCount, rowsRevision, catalogs: new Map(), metadata: {
     counts, groups,
     coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [...unavailableDirectories] },
     options: {
@@ -428,10 +436,13 @@ export function readConversationTreeQuery(
   { bootId, seq, read, redact }: { bootId: string; seq: number; read: ReadConversation; redact: Redact },
 ): ConversationTreeQueryResult {
   const { groupsOnly, groupKey, limit = CONVERSATION_TREE_DEFAULT_LIMIT, anchorRowId, after, before } = input
-  const { sections, metadata } = index
+  const { sections, metadata, rowsRevision } = index
+  if (input.rowsRevision !== undefined && input.rowsRevision !== rowsRevision) {
+    throw new HelmxError('conversation_query_rows_changed', 'The conversation rows changed while reading the view', 409)
+  }
   const { groups } = metadata
   const { digest, needle, profileId } = prepared
-  if (groupsOnly) return { ...metadataPage(index, input, digest), counts: metadata.counts, bootId, seq, page: null }
+  if (groupsOnly) return { ...metadataPage(index, input, digest), counts: metadata.counts, bootId, seq, rowsRevision, page: null }
   const cursorScope = (key: string) => createHash('sha256').update(JSON.stringify([digest, key])).digest('base64url')
   const requestedGroup = groupKey === undefined ? undefined : redact(groupKey)
   const position = after || before ? cursorPosition((after ?? before)!, cursorScope(requestedGroup!)) : undefined
@@ -470,7 +481,7 @@ export function readConversationTreeQuery(
     groups: sections.has(requestedGroup!) ? [sections.get(requestedGroup!)!.group] : [],
     coverage: { ...metadata.coverage, unavailableDirectories: [] },
   }
-  return { ...extra, counts: metadata.counts, bootId, seq, page }
+  return { ...extra, counts: metadata.counts, bootId, seq, rowsRevision, page }
 }
 
 const MAX_ARCHIVE_VIEWS = 3
