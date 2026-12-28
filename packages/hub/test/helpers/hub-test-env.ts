@@ -18,6 +18,7 @@ import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { KernelRuntime } from '@helmx/kernel'
 import { JsonConfigFile } from '@helmx/env-io'
 import { createHubHandler, startHub } from '@helmx/hub-http'
@@ -312,4 +313,12 @@ export async function runTurn(
   await env.kernel.conversations.submitInput(conversationId, text)
   await env.kernel.conversations.waitForIdle(conversationId)
   return env.kernel.conversations.getLastAssistantText(conversationId)
+}
+
+export function sqliteTablesContaining(dbPath: string, needle: string): string[] {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>
+    return tables.filter(({ name }) => (db.prepare(`SELECT * FROM "${name}"`).all() as unknown[]).map((r) => JSON.stringify(r)).join('\n').includes(needle)).map((t) => t.name)
+  } finally { db.close() }
 }

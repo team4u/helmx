@@ -31,6 +31,7 @@ export { createTriggersPlugin, TRIGGERS_PLUGIN_ID, TRIGGERS_SKILL_ID } from './t
 export { createOpenUiPlugin } from './openui.js'
 export { createVisualPlugin } from './visual.js'
 export { createMermaidPlugin } from './mermaid.js'
+export { createPrivacyPlugin, PRIVACY_PLUGIN_ID } from './privacy.js';
 export { createMagpiePlugin, MAGPIE_PLUGIN_ID } from './magpie.js';
 export { MAGPIE_PROVIDER_ID, type MagpiePluginConfig, type MagpieStatusDoc } from './magpie/contracts.js';
 export { createTokenSpeedPlugin, TOKEN_SPEED_PLUGIN_ID } from './token-speed.js';
