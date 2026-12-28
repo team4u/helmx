@@ -243,7 +243,11 @@ test('new topic restores the last created project across reloads and clears it w
   try { assert.deepEqual(getLastCreatedDraftScope(reloaded), draft.draftScope) }
   finally { reloaded.dispose() }
   const source = { kind: 'overview' } as const
-  await act(async () => startNewTopic(store, { source }))
+  await root.rerender(<HostStoreProviders value={store}><div /></HostStoreProviders>)
+  await act(async () => {
+    store.actions.openTarget(source)
+    await startNewTopic(store)
+  })
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: draft.draftScope })
 
   await act(async () => startNewTopic(store, { source, scope: null }))
