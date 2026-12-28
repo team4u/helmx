@@ -1,6 +1,7 @@
 /** builtin:workflow 三区零重复与无损信息客户端全链路验收测试。 */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import type { ConversationLive } from '@helmx/protocol'
 import { indexWorkflowTasks, workflowTaskPage } from '../src/workflow/run-pages.js'
 import type { WorkflowRunSummary } from '../src/contracts.js'
@@ -8,7 +9,7 @@ import { React, act, createWorkflowHostHarness, findButtonByText, loadWorkflowCo
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
-const { WorkflowActiveTray, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
+const { WorkflowActiveTray, WorkflowWorkbenchPanel, WorkflowToolDetail } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
 
 const run = (p: Partial<WorkflowRunSummary>): WorkflowRunSummary => makeWorkflowRunSummary({ createdAt: 1_700_000_000_000, updatedAt: 1_700_000_002_000, ...p })
 const subRun = (id: string, convId: number, childId: number, extra: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary =>
@@ -210,7 +211,7 @@ test('跨页任务变为在途时重新读取一致窗口，折叠父卡显示�
         moved = true
         runs = [parentRun, childRun, { ...moving, status: 'running' }, ...history.slice(1)]
       }
-      return { ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: 1, conversations, runs }), 20, before), resumableCount: 0 }
+      return { ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: 1, conversations, runs }), 20, before), resumableCount: 0, scope: { epoch: 'test-epoch', tasks: 0, links: 0 } }
     },
   })
   await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async ({ container }) => {
@@ -220,5 +221,76 @@ test('跨页任务变为在途时重新读取一致窗口，折叠父卡显示�
     assert.equal(container.querySelectorAll('.wf-workbench-item').length, 22)
     assert.equal(container.querySelectorAll('[data-run-id="wf_history_0"]').length, 1)
     assert.deepEqual(h.log.actions.map(entry => 'before' in (entry.input as object) && (entry.input as { before?: string }).before !== undefined), [false, true, false])
+  })
+})
+
+test('工具详情和托盘通过树内精确关联跟进未绑定子任务和后代审批', async () => {
+  const parent = makeConvSummary(11, { parentConversationId: 1, status: 'working' })
+  const pending = makeConvSummary(12, { parentConversationId: 11, parentToolCallId: 'spawn', status: 'blocked', pendingAskCount: 1 })
+  const graph = run({ id: 'wf_graph', kind: 'workflow', parentToolCallId: 'graph', nodes: [{ id: 'top', kind: 'agent', status: 'running', conversationId: 11 }] })
+  const nested = run({ id: 'wf_native', kind: 'subagent', conversationId: 11, parentToolCallId: 'spawn', nodes: [{ id: 'native', kind: 'agent', status: 'running' }] })
+  const h = createWorkflowHostHarness({
+    conversationId: 1, conversations: [rootConv], coldSummaries: [parent], forbidCatalog: true,
+    runsByConversation: { 1: [graph, nested] }, locale: 'en',
+  })
+  const tool = e(WorkflowToolDetail, { callId: 'graph', toolName: 'SubagentWorkflow', status: 'running', conversationId: 1, onClose() {} })
+  await h.withMounted(e(React.Fragment, null, e(WorkflowActiveTray, { conversation: rootConv }), tool), async ({ container }) => {
+    assert.match(container.textContent!, /Execution statusRunning/)
+    const update = async (children: typeof pending[]) => await act(async () => {
+      h.setColdSummaries([parent, ...children])
+      const scope = h.getTaskScope(1)
+      h.setTaskScope(1, { ...scope, links: scope.links + 1 })
+    })
+    await update([pending])
+    assert.match(container.textContent!, /Execution statusAwaiting approval/)
+    assert.ok(container.querySelector('.dock-tray-frontline[data-activity-conversation-id="12"][data-activity-status="blocked"]'))
+    await update([pending, { ...pending, id: 13 }])
+    assert.match(container.textContent!, /Execution statusRunning/)
+    assert.ok(container.querySelector('.dock-tray-frontline[data-activity-conversation-id="11"]'))
+    assert.deepEqual(h.log.actions[0]?.input, { conversationId: 1, pairs: [{ parentConversationId: 11, parentToolCallId: 'spawn' }] })
+    assert.deepEqual(h.log.loadDetailCalls, [])
+  })
+})
+
+test('任务页只响应当前根的投影，丢弃后代变化前和根删除前的迟到页', async () => {
+  const parent = makeConvSummary(11, { parentConversationId: 1, status: 'working' })
+  const pending = makeConvSummary(12, { parentConversationId: 11, status: 'blocked', pendingAskCount: 1 })
+  const foreign = makeConvSummary(2)
+  const parentRun = subRun('wf_parent', 1, 11), childRun = subRun('wf_child', 11, 12)
+  const runs = [parentRun, childRun]
+  const initialPage = deferred<unknown>(), deletedPage = deferred<unknown>()
+  let attempts = 0, holdNext = false
+  const h = createWorkflowHostHarness({
+    conversationId: 1, conversations: [rootConv, foreign], coldSummaries: [parent], forbidCatalog: true,
+    locale: 'en', runsByConversation: { 1: runs },
+    onAction(_plugin, action) {
+      if (action !== 'task_page') return undefined
+      attempts++
+      return attempts === 1 ? initialPage.promise : holdNext ? deletedPage.promise : undefined
+    },
+  })
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async ({ container }) => {
+    const scope = h.getTaskScope(1)
+    const old = { ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: 1, conversations: [rootConv, parent], runs }), 20), resumableCount: 0 }
+    await act(async () => {
+      h.setConversations([rootConv, { ...foreign, status: 'working' }])
+      h.setRuns(2, [run({ id: 'wf_foreign', conversationId: 2 })])
+    })
+    assert.equal(attempts, 1)
+    await act(async () => {
+      h.setColdSummaries([parent, pending])
+      h.setTaskScope(1, { ...scope, tasks: 1 })
+      initialPage.resolve({ ...old, scope })
+    })
+    assert.match(container.querySelector('[data-run-id="wf_parent"]')?.textContent ?? '', /Awaiting approval/)
+    assert.ok(attempts >= 2)
+    const beforeDelete = attempts
+    holdNext = true
+    await act(async () => h.setTaskScope(1, { ...scope, tasks: 2 }))
+    assert.ok(attempts > beforeDelete)
+    await act(async () => h.setTaskScope(1, { ...scope, tasks: 2 }, { deleted: true }))
+    await act(async () => deletedPage.resolve({ ...old, scope: { ...scope, tasks: 2 } }))
+    assert.match(container.textContent!, /This conversation was deleted/)
+    assert.ok(container.querySelector('[data-run-id="wf_parent"]') === null)
   })
 })

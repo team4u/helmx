@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
 import { usePluginContext } from '@helmx/plugin-client'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { parseTaskScope, useWorkflowTaskScope } from './task-scope.js'
 import type { WorkflowRunStatus } from '../../contracts-types.js'
 import { type ExecutionNode, type WorkflowTaskNode } from '../execution-status.js'
-import { useConversationsForDiscovery, useLatestRef, useT, useWorkflowRunsSignal } from './hooks.js'
+import type { WorkflowTaskScope } from '../task-scope.js'
+import { useLatestRef, useT, useWorkflowRunsSignal } from './hooks.js'
 import { COPY } from './copy.js'
 import { asPlainRecord, parseWorkflowRunList } from './parsers.js'
 
 interface PageInfo { total: number; version: string; nextCursor?: string }
+interface TaskPage extends PageInfo {
+  scope: WorkflowTaskScope
+  tasks: ExecutionNode[]
+  focusedTask?: ExecutionNode
+  focusKey?: string
+  focusRunId?: string
+  resumableCount: number
+}
 
 type RequestKind = 'refresh' | 'head' | 'more'
 interface PageQuery<T> {
@@ -21,10 +30,12 @@ interface PageQuery<T> {
 
 function useWorkflowPages<T extends PageInfo>(options: {
   key: string; refreshKey: string | number; enabled: boolean; staleError: string
-  fetchPage: (before?: string) => Promise<T>
+  fetchPage: (before?: string, signal?: AbortSignal) => Promise<T>
+  isFresh?: (page: T) => boolean
 }) {
   const { enabled, key, refreshKey, staleError } = options
   const fetchRef = useLatestRef(options.fetchPage)
+  const isFreshRef = useLatestRef(options.isFresh)
   const [state, setState] = useState<PageQuery<T>>({ key, refreshKey, pages: [], request: 'refresh' })
 
   useEffect(() => {
@@ -39,39 +50,48 @@ function useWorkflowPages<T extends PageInfo>(options: {
   useEffect(() => {
     const { pages, request } = state
     if (!enabled || state.key !== key || request === undefined) return
-    let cancelled = false
-    const fetchPage = fetchRef.current
+    const controller = new AbortController()
+    const fetch = fetchRef.current
+    const fetchPage = (before?: string) => fetch(before, controller.signal)
     const fetchPages = async () => {
       const previousHead = pages[0]
       if (request === 'more') {
         const page = await fetchPage(pages.at(-1)?.nextCursor)
-        if (page.version === previousHead?.version) return [...pages, page]
+        if (page.version === previousHead?.version && isFreshRef.current?.(previousHead) !== false) return [...pages, page]
       }
       const pageCount = Math.max(1, pages.length + (request === 'more' ? 1 : 0))
-      for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+      for (let attempt = 0; attempt < 3 && !controller.signal.aborted; attempt++) {
         const head = await fetchPage()
+        if (isFreshRef.current?.(head) === false) continue
         if (request === 'head' && head.version === previousHead?.version && head.nextCursor === previousHead.nextCursor) {
           return [head, ...pages.slice(1)]
         }
         const result = [head]
         let coherent = true
-        for (let cursor = head.nextCursor; !cancelled && cursor !== undefined && result.length < pageCount;) {
+        for (let cursor = head.nextCursor; !controller.signal.aborted && cursor !== undefined && result.length < pageCount;) {
           const page = await fetchPage(cursor)
           if (page.version !== head.version) { coherent = false; break }
           result.push(page)
           cursor = page.nextCursor
         }
-        if (coherent) return result
+        if (coherent && isFreshRef.current?.(head) !== false) return result
       }
       throw new Error(staleError)
     }
     void fetchPages().then(pages => {
-      if (!cancelled) setState({ ...state, pages, request: undefined })
+      if (controller.signal.aborted) return
+      if (pages[0] && isFreshRef.current?.(pages[0]) === false) {
+        // A descendant changed during the read. Retain the current window and read again.
+        setState(current => current === state ? { ...state } : current)
+        return
+      }
+      setState(current => current === state ? { ...state, pages, request: undefined } : current)
     }, error => {
-      if (!cancelled) setState({ ...state, request: undefined, failedRequest: request, error: error instanceof Error ? error.message : String(error) })
+      if (!controller.signal.aborted) setState(current => current === state
+        ? { ...state, request: undefined, failedRequest: request, error: error instanceof Error ? error.message : String(error) } : current)
     })
-    return () => { cancelled = true }
-  }, [enabled, key, staleError, state, fetchRef])
+    return () => controller.abort()
+  }, [enabled, key, staleError, state, fetchRef, isFreshRef])
 
   const current = key === state.key ? state : undefined
   const cursor = current?.pages.at(-1)?.nextCursor
@@ -118,40 +138,27 @@ export function useWorkflowHistoryQuery({ q, savedName, presetId, standalone, st
   return { ...query, runs, total: query.pages?.[0]?.total }
 }
 
-function taskConversationKey(root: number | undefined, conversations: readonly ConversationSummary[]): string {
-  if (root === undefined) return ''
-  const byParent = new Map<number, ConversationSummary[]>()
-  for (const conversation of conversations) {
-    if (conversation.parentConversationId === undefined) continue
-    const list = byParent.get(conversation.parentConversationId)
-    if (list) list.push(conversation)
-    else byParent.set(conversation.parentConversationId, [conversation])
-  }
-  const seen = new Set([root]), items: ConversationSummary[] = []
-  for (const id of seen) {
-    for (const child of byParent.get(id) ?? []) {
-      if (seen.has(child.id)) continue
-      seen.add(child.id)
-      items.push(child)
-    }
-  }
-  items.sort((a, b) => a.id - b.id)
-  return JSON.stringify(items.map(item => [item.id, item.parentConversationId, item.parentToolCallId, item.status, item.pendingAskCount > 0]))
-}
-
 export function useWorkflowTaskQuery(conversationId: number | undefined, focusRunId: string | undefined) {
-  const ctx = usePluginContext(), { t } = useT(), signal = useWorkflowRunsSignal()
-  // Newly attached descendants can change task membership before appearing on a loaded page.
-  const conversations = useConversationsForDiscovery(conversationId !== undefined)
-  const conversationKey = useMemo(() => taskConversationKey(conversationId, conversations), [conversationId, conversations])
-  return useWorkflowPages({
-    key: String(conversationId), enabled: conversationId !== undefined,
-    refreshKey: JSON.stringify([signal?.rev, focusRunId, conversationKey]), staleError: t(COPY.runPageChanged),
-    async fetchPage(before) {
-      const raw = await ctx.callAction('task_page', { conversationId, before, focusRunId: before === undefined ? focusRunId : undefined })
+  const ctx = usePluginContext(), { t } = useT()
+  const { scope, ready, error, retry, readCurrent } = useWorkflowTaskScope(conversationId)
+  const query = useWorkflowPages<TaskPage>({
+    key: JSON.stringify([conversationId, scope?.epoch]), enabled: ready,
+    refreshKey: JSON.stringify([scope?.tasks, focusRunId]), staleError: t(COPY.runPageChanged),
+    isFresh(page) {
+      const current = readCurrent()
+      return current !== undefined && page.scope.epoch === current.epoch && page.scope.tasks >= current.tasks
+    },
+    async fetchPage(before, signal) {
+      const initial = readCurrent()
+      if (!initial) throw new Error(t(COPY.workbenchLoadError))
+      const raw = await ctx.callAction('task_page', { conversationId, before, focusRunId: before === undefined ? focusRunId : undefined }, {
+        conversationId, intent: 'query', signal,
+      })
       const value = asPlainRecord(raw), info = parsePageInfo(value), runs = parseWorkflowRunList(raw)
-      const resumableCount = value?.resumableCount
-      if (!info || !runs || !Array.isArray(value?.tasks) || typeof resumableCount !== 'number') throw new Error(t(COPY.workbenchLoadError))
+      const pageScope = parseTaskScope(value?.scope), resumableCount = value?.resumableCount
+      if (!info || !runs || !Array.isArray(value?.tasks) || typeof resumableCount !== 'number' || pageScope?.epoch !== initial.epoch || pageScope.tasks < initial.tasks) {
+        throw new Error(t(COPY.workbenchLoadError))
+      }
       const runsById = new Map(runs.map(run => [run.id, run]))
       const decode = (task: WorkflowTaskNode): ExecutionNode => {
         const { runId, nodeIndex, children, runNode, ...node } = task
@@ -163,7 +170,10 @@ export function useWorkflowTaskQuery(conversationId: number | undefined, focusRu
       const tasks = (value.tasks as WorkflowTaskNode[]).map(decode)
       const focusedTask = value.focusedTask === undefined ? undefined : decode(value.focusedTask as WorkflowTaskNode)
       const focusKey = typeof value.focusKey === 'string' ? value.focusKey : undefined
-      return { ...info, tasks, focusedTask, focusKey, focusRunId, resumableCount }
+      return { ...info, tasks, focusedTask, focusKey, focusRunId, resumableCount, scope: pageScope }
     },
   })
+  return ready ? query : {
+    ...query, pages: undefined, hasMore: false, loading: conversationId !== undefined && error === undefined, error, reload: retry,
+  }
 }

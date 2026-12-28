@@ -57,6 +57,14 @@ const RUNS_OUTPUT_SCHEMA = s.object({
   nextCursor: BEFORE_SCHEMA,
   hasMore: s.boolean({ description: 'Whether additional matching runs exist' }),
 })
+const TASK_SCOPE_SCHEMA = s.object({
+  epoch: s.string({ minLength: 1 }), tasks: s.integer({ minimum: 0 }), links: s.integer({ minimum: 0 }),
+})
+const CONVERSATION_ID_SCHEMA = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
+const CHILD_LINK_SCHEMA = s.union([
+  s.object({ match: s.enum(['none', 'multiple'] as const) }),
+  s.object({ match: s.literal('unique'), conversationId: CONVERSATION_ID_SCHEMA }),
+] as const)
 const MARK_READ_OUTPUT_SCHEMA = s.object({
   cleared: s.integer({ minimum: 0, description: 'Number of unread standalone runs cleared' }),
 })
@@ -168,7 +176,7 @@ function runViewById(workflows: WorkflowService, runId: string): { run: Workflow
 }
 
 export interface WorkflowActionDeps extends WorkflowDispatchDeps {
-  projection?: Pick<RunsProjection, 'taskPage' | 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
+  projection?: Pick<RunsProjection, 'taskPage' | 'childLinks' | 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
 }
 
 function assertConversationIdConsistent(inputConvId: number | undefined, contextConvId: number | undefined): void {
@@ -302,7 +310,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     focusRunId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Include the task containing this run on the first page' })),
   }), s.object({
     tasks: s.array(summaryObject), focusedTask: s.optional(summaryObject), focusKey: s.optional(s.string()), runs: s.array(summaryObject),
-    total: s.integer({ minimum: 0 }), resumableCount: s.integer({ minimum: 0 }), nextCursor: BEFORE_SCHEMA, version: s.string(),
+    total: s.integer({ minimum: 0 }), resumableCount: s.integer({ minimum: 0 }), nextCursor: BEFORE_SCHEMA, version: s.string(), scope: TASK_SCOPE_SCHEMA,
   }), {
     description: 'List top-level workflow and subagent tasks for a conversation, including their child tasks. The first page includes active tasks and the latest history.',
     idempotent: true, readOnly: true,
@@ -311,6 +319,20 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       ctx.host.getConversation(id)
       if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流任务索引不可用', 503)
       return compactObj(deps.projection.taskPage(id, 20, input.before, input.focusRunId))
+    },
+  })
+
+  action('child_links', s.object({
+    ...CONVERSATION_TARGET_FIELD,
+    pairs: s.array(s.object({ parentConversationId: CONVERSATION_ID_SCHEMA, parentToolCallId: s.string({ minLength: 1 }) }), { minItems: 1, maxItems: 100 }),
+  }), s.object({ links: s.array(CHILD_LINK_SCHEMA), scope: TASK_SCOPE_SCHEMA }), {
+    description: 'Resolve child conversation candidates for exact parent conversation and tool call pairs within a task subtree',
+    idempotent: true, readOnly: true,
+    handler(input, context) {
+      const id = requireTargetConversationId(input.conversationId, context.conversationId)
+      ctx.host.getConversation(id)
+      if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流子会话关联索引不可用', 503)
+      return deps.projection.childLinks(id, input.pairs)
     },
   })
 

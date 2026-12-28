@@ -4,13 +4,12 @@
  * - `useWorkflowRunsDoc`, `useWorkflowRunsSignal`, `useInspectedRun`, `useWorkflowLibrary`, `useWorkflowPresets`;
  * - `useWorkflowArgsState`, `useWorkflowTargetOptions`, `usePersistedIdList`, `useResumeFailedRuns`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { resolveLocalizedText, useIsomorphicLayoutEffect, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
-  isPosInt, useConversationSummaries, useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc,
+  isPosInt, useConversationSummaries, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
   schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
 } from '@helmx/plugin-client'
-import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowNotifyPolicy, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, type WorkflowDateRuleDraft } from './date-rule-model.js'
 import { COPY, dateRuleIssueMessage, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeInvalidResult, workbenchResumeOutcome } from './copy.js'
@@ -86,17 +85,6 @@ export function resolveLaunchPayload(
 export function useWorkflowConversationSummaries(ids: readonly number[]) {
   const { byId } = useConversationSummaries(ids.filter(isPosInt))
   return useMemo(() => new Map([...byId].flatMap(([id, state]) => state.summary ? [[id, state.summary] as const] : [])), [byId])
-}
-
-const noConversationSubscription = () => () => {}
-const emptyConversations: ConversationSummary[] = []
-const getEmptyConversations = () => emptyConversations
-
-/** A native tool call without a recorded child ID can only be matched by discovering its children. */
-export function useConversationsForDiscovery(enabled: boolean) {
-  const host = usePluginClientHost()
-  const read = enabled ? host.getConversations : getEmptyConversations
-  return useSyncExternalStore(enabled ? host.subscribeConversations : noConversationSubscription, read, read)
 }
 
 function sanitizePersistedIds(ids: readonly string[], max: number): string[] {

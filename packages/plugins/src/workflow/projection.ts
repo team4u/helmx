@@ -13,6 +13,7 @@ import {
 } from '@helmx/protocol'
 import { isResumableFailedRun } from './execution-status.js'
 import { indexWorkflowTasks, workflowTaskPage } from './run-pages.js'
+import { matchWorkflowChildLink, type WorkflowChildLink, type WorkflowChildLinkQuery, type WorkflowTaskScope } from './task-scope.js'
 import { firstNonEmptyLine, resolveDisplayName, shouldNotifyStandaloneSettlement } from './standalone-notify.js'
 import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../contracts.js'
 import {
@@ -38,6 +39,8 @@ const isLifecycleTeardownError = (err: unknown): boolean =>
   err instanceof HelmxError &&
   (err.code === 'plugin_disabled' || err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed')
 
+const isDeletedConversationError = (err: unknown): boolean => err instanceof HelmxError && err.code === 'not_found'
+
 const WORKFLOW_ACTIVITY_LABELS = {
   blocked: { en: 'Awaiting approval', 'zh-CN': '等待审批' },
   working: { en: 'Running', 'zh-CN': '运行中' },
@@ -57,15 +60,16 @@ export interface WorkflowLocalizedBadgesDocState {
 
 export interface RunsProjection {
   sync(): void
-  taskPage(conversationId: number, limit: number, before?: string, focusRunId?: string): ReturnType<typeof workflowTaskPage> & { resumableCount: number }
+  taskPage(conversationId: number, limit: number, before?: string, focusRunId?: string): ReturnType<typeof workflowTaskPage> & { resumableCount: number; scope: WorkflowTaskScope }
+  childLinks(conversationId: number, pairs: readonly WorkflowChildLinkQuery[]): { links: WorkflowChildLink[]; scope: WorkflowTaskScope }
   upsertRun(run: WorkflowRunSummary, event?: 'settled'): void
   beginStopping(): void
   isStopping(): boolean
   refreshRunsSignal(): void
   markStandaloneRunRead(runId: string): number
   markAllStandaloneRunsRead(): number
-  reprojectOnConversationTreeChange(): void
-  reprojectOnConversationDeleted(deletedConversationId?: number, purgedRunIds?: readonly string[]): void
+  upsertConversation(conversation: ConversationSummary): void
+  reprojectOnConversationDeleted(deletedConversationId: number, purgedRunIds?: readonly string[]): void
 }
 
 export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
@@ -179,20 +183,21 @@ export function createRunsProjection(deps: {
   runsDoc: PluginSessionDocHandle<WorkflowRunSessionDocState>
   badgesDoc: PluginDocHandle<WorkflowLocalizedBadgesDocState>
   runsSignalDoc?: PluginDocHandle<WorkflowRunsSignalDocState>
+  taskScopeDoc: PluginSessionDocHandle<WorkflowTaskScope>
   listRuns: () => WorkflowRunSummary[]
   taskNodes: (run: WorkflowRunSummary) => WorkflowRunSummary['nodes']
   listConversations: () => ConversationSummary[]
 }): RunsProjection {
-  const { runsDoc, badgesDoc, runsSignalDoc } = deps
+  const { runsDoc, badgesDoc, runsSignalDoc, taskScopeDoc } = deps
 
   let stopping = false
   let hydrated = false
   const standaloneChildren = new Map<string, number[]>()
   const runsById = new Map<string, WorkflowRunSummary>()
   const restoredTaskRuns = new WeakMap<WorkflowRunSummary, WorkflowRunSummary>()
-  const taskIndexes = new Map<number, { runs: WorkflowRunSummary[]; conversationKey: string; index: ReturnType<typeof indexWorkflowTasks> }>()
+  const taskIndexes = new Map<number, ReturnType<typeof indexWorkflowTasks>>()
   const directRunsByConv = new Map<number, Set<string>>()
-  const parentByConv = new Map<number, number | undefined>()
+  const conversationsById = new Map<number, ConversationSummary>()
   const childrenByConv = new Map<number, Set<number>>()
   let indexedTree = false
 
@@ -366,19 +371,76 @@ export function createRunsProjection(deps: {
     hydrated = true
   }
 
-  function refreshConversationTree(convs = deps.listConversations()): void {
-    parentByConv.clear()
+  function addChild(parent: number | undefined, child: number): void {
+    if (parent === undefined || parent === child) return
+    let children = childrenByConv.get(parent)
+    if (children === undefined) childrenByConv.set(parent, children = new Set())
+    children.add(child)
+  }
+
+  function removeChild(parent: number | undefined, child: number): void {
+    if (parent === undefined) return
+    const children = childrenByConv.get(parent)
+    if (children?.delete(child) && children.size === 0) childrenByConv.delete(parent)
+  }
+
+  function refreshConversationTree(): void {
+    const previous = indexedTree ? new Map(conversationsById) : undefined
+    const conversations = deps.listConversations()
+    conversationsById.clear()
     childrenByConv.clear()
-    for (const c of convs) parentByConv.set(c.id, c.parentConversationId)
-    for (const c of convs) {
-      const p = c.parentConversationId
-      if (p !== undefined && p !== c.id && parentByConv.has(p)) {
-        let children = childrenByConv.get(p)
-        if (children === undefined) childrenByConv.set(p, (children = new Set()))
-        children.add(c.id)
-      }
+    for (const conversation of conversations) {
+      conversationsById.set(conversation.id, conversation)
+      addChild(conversation.parentConversationId, conversation.id)
     }
     indexedTree = true
+    if (!previous) return
+    const tasks = new Set<number | undefined>(), links = new Set<number | undefined>()
+    for (const id of new Set([...previous.keys(), ...conversationsById.keys()])) {
+      const before = previous.get(id), after = conversationsById.get(id)
+      const parents = [before?.parentConversationId, after?.parentConversationId]
+      if (taskFactsChanged(before, after)) for (const parent of parents) tasks.add(parent)
+      if (linkFactsChanged(before, after)) for (const parent of parents) links.add(parent)
+    }
+    invalidateTasks(tasks, links)
+  }
+
+  function linkFactsChanged(before: ConversationSummary | undefined, after: ConversationSummary | undefined): boolean {
+    return (before?.parentToolCallId !== undefined || after?.parentToolCallId !== undefined) &&
+      (before?.parentConversationId !== after?.parentConversationId || before?.parentToolCallId !== after?.parentToolCallId)
+  }
+
+  function taskFactsChanged(before: ConversationSummary | undefined, after: ConversationSummary | undefined): boolean {
+    return before?.parentConversationId !== after?.parentConversationId || before?.parentToolCallId !== after?.parentToolCallId ||
+      before?.createdAt !== after?.createdAt || before?.status !== after?.status ||
+      ((before?.pendingAskCount ?? 0) > 0) !== ((after?.pendingAskCount ?? 0) > 0)
+  }
+
+  function collectAncestors(ids: Iterable<number | undefined>): Set<number> {
+    const targets = new Set<number>()
+    for (const id of ids) {
+      let current = id
+      while (current !== undefined && !targets.has(current)) {
+        const conversation = conversationsById.get(current)
+        if (!conversation) break
+        targets.add(current)
+        current = conversation.parentConversationId
+      }
+    }
+    return targets
+  }
+
+  function invalidateTasks(taskOrigins: Iterable<number | undefined>, linkOrigins: Iterable<number | undefined> = []): void {
+    const tasks = collectAncestors(taskOrigins), links = collectAncestors(linkOrigins)
+    for (const id of new Set([...tasks, ...links])) {
+      if (tasks.has(id)) taskIndexes.delete(id)
+      try {
+        taskScopeDoc.update(id, state => ({ ...state, tasks: state.tasks + Number(tasks.has(id)), links: state.links + Number(links.has(id)) }))
+      } catch (error) {
+        // The durable conversation can disappear before the deletion event reaches this projection.
+        if (!isDeletedConversationError(error)) throw error
+      }
+    }
   }
 
   function directRuns(id: number) {
@@ -399,14 +461,18 @@ export function createRunsProjection(deps: {
     const { runs: projectedRuns, json } = enforceRunsShardByteBudget(slimmed)
     const digest = `${json.length}:${createHash('sha256').update(json, 'utf8').digest('hex')}`
     if (writtenRunsDigestByConv.get(convId) === digest) return
-    runsDoc.set(convId, { runs: projectedRuns })
-    writtenRunsDigestByConv.set(convId, digest)
+    try {
+      runsDoc.set(convId, { runs: projectedRuns })
+      writtenRunsDigestByConv.set(convId, digest)
+    } catch (error) {
+      if (!isDeletedConversationError(error)) throw error
+    }
   }
 
   function updateBadges(ids: Iterable<number>): void {
     let dirty = !badgesInitialized
     for (const id of ids) {
-      const runs = parentByConv.has(id) ? directRuns(id) : []
+      const runs = conversationsById.has(id) ? directRuns(id) : []
       const entry = computeBadge(runs)
       if (!entry) {
         if (badges.delete(id)) dirty = true
@@ -436,24 +502,22 @@ export function createRunsProjection(deps: {
   }
 
   // Shards include descendants. Badges count only direct runs on the affected conversations.
-  function project(changed?: number[], conversations?: ConversationSummary[]): void {
-    if (!changed) refreshConversationTree(conversations)
-    const targets = new Set<number>()
-    for (const id of changed ?? directRunsByConv.keys()) {
-      let current: number | undefined = id
-      while (current !== undefined && parentByConv.has(current) && !targets.has(current)) {
-        targets.add(current)
-        current = parentByConv.get(current)
-      }
-    }
+  function project(changed?: number[]): void {
+    const targets = collectAncestors(changed ?? directRunsByConv.keys())
     if (!changed) {
       for (const id of writtenRunsDigestByConv.keys()) {
-        if (parentByConv.has(id)) targets.add(id)
+        if (conversationsById.has(id)) targets.add(id)
         else deleteShard(id)
       }
     }
     for (const id of targets) writeRunsShard(id)
     updateBadges(changed ?? new Set([...directRunsByConv.keys(), ...badges.keys()]))
+  }
+
+  function* matchingChildren({ parentConversationId, parentToolCallId }: WorkflowChildLinkQuery): Iterable<number> {
+    for (const id of childrenByConv.get(parentConversationId) ?? []) {
+      if (conversationsById.get(id)?.parentToolCallId === parentToolCallId) yield id
+    }
   }
 
   function completeTaskRun(run: WorkflowRunSummary): WorkflowRunSummary {
@@ -467,23 +531,36 @@ export function createRunsProjection(deps: {
 
   return {
     taskPage(conversationId, limit, before, focusRunId) {
-      const subtree = collectSubtree(conversationId)
-      const runs = [...subtree].flatMap(directRuns)
-      const conversations = deps.listConversations().filter(conversation => subtree.has(conversation.id))
-      const conversationKey = JSON.stringify(conversations.map(c => [c.id, c.parentConversationId, c.parentToolCallId, c.createdAt, c.status, c.pendingAskCount > 0]))
-      const cached = taskIndexes.get(conversationId)
-      const index = cached?.conversationKey === conversationKey && runs.length === cached.runs.length && runs.every((run, i) => run === cached.runs[i])
-        ? cached.index : indexWorkflowTasks({ rootConversationId: conversationId, conversations, runs: runs.map(completeTaskRun) })
+      let index = taskIndexes.get(conversationId)
+      if (index === undefined) {
+        const subtree = [...collectSubtree(conversationId)]
+        const conversations = subtree.flatMap(id => conversationsById.get(id) ?? [])
+        const runs = subtree.flatMap(directRuns).map(completeTaskRun)
+        index = indexWorkflowTasks({ rootConversationId: conversationId, conversations, runs })
+      }
       taskIndexes.delete(conversationId)
-      taskIndexes.set(conversationId, { runs, conversationKey, index })
+      taskIndexes.set(conversationId, index)
       if (taskIndexes.size > MAX_TASK_INDEXES) taskIndexes.delete(taskIndexes.keys().next().value!)
       const page = workflowTaskPage(index, limit, before, focusRunId)
       const resumableCount = directRuns(conversationId).filter(isResumableFailedRun).length
-      return { ...page, resumableCount }
+      return { ...page, resumableCount, scope: taskScopeDoc.get(conversationId) }
+    },
+    childLinks(conversationId, pairs) {
+      const scope = taskScopeDoc.get(conversationId)
+      const links = pairs.map(pair => {
+        if (!collectAncestors([pair.parentConversationId]).has(conversationId)) {
+          throw new HelmxError('validation_error', '工具调用的父会话不在查询子树内', 400, pair)
+        }
+        return matchWorkflowChildLink(matchingChildren(pair))
+      })
+      return { scope, links }
     },
     sync() {
       if (stopping) return
+      const previousOwners = [...directRunsByConv.keys()]
       hydrateFromListRuns()
+      refreshConversationTree()
+      invalidateTasks([...previousOwners, ...directRunsByConv.keys()])
       project()
       historyRev++
       publishRunsSignal(true)
@@ -495,12 +572,11 @@ export function createRunsProjection(deps: {
       const prev = runsById.get(run.id)
       const prevConvId = indexRun(run)
       const unreadChanged = updateUnreadStandaloneRun(run, event === 'settled')
+      if (!indexedTree) refreshConversationTree()
+      const changed = [run.conversationId, prevConvId].filter((id): id is number => id !== undefined)
+      invalidateTasks(initial ? directRunsByConv.keys() : changed)
       if (initial) project()
-      else {
-        if (run.conversationId !== undefined && !parentByConv.has(run.conversationId)) refreshConversationTree()
-        const changed = [run.conversationId, prevConvId].filter((id): id is number => id !== undefined)
-        if (changed.length) project(changed)
-      }
+      else if (changed.length) project(changed)
       if (!prev || run.status !== 'running' || prev.status !== run.status || prevConvId !== undefined) historyRev++
       publishRunsSignal(initial || !prev || prev.status !== run.status || prev.carrierConversationId !== run.carrierConversationId || prevConvId !== undefined || unreadChanged)
     },
@@ -522,33 +598,46 @@ export function createRunsProjection(deps: {
       refreshRunsSignal()
       return cleared
     },
-    reprojectOnConversationTreeChange() {
+    upsertConversation(conversation) {
       if (stopping) return
       try {
-        const conversations = deps.listConversations()
-        if (indexedTree && conversations.length === parentByConv.size && conversations.every(c =>
-          parentByConv.has(c.id) && parentByConv.get(c.id) === c.parentConversationId)) return
-        if (!hydrated) hydrateFromListRuns()
-        project(undefined, conversations)
-        historyRev++
-        refreshRunsSignal()
+        if (!indexedTree) refreshConversationTree()
+        const { id, parentConversationId: parent } = conversation
+        const previous = conversationsById.get(id)
+        const oldParent = previous?.parentConversationId
+        const moved = previous === undefined || oldParent !== parent
+        conversationsById.set(id, conversation)
+        if (moved) {
+          removeChild(oldParent, id)
+          addChild(parent, id)
+        }
+        if (taskFactsChanged(previous, conversation)) {
+          invalidateTasks([oldParent, parent], linkFactsChanged(previous, conversation) ? [oldParent, parent] : [])
+        }
+        if (moved) {
+          if (directRunsByConv.has(id) || childrenByConv.has(id)) project(oldParent === undefined ? [id] : [id, oldParent])
+          historyRev++
+          refreshRunsSignal()
+        }
       } catch (error) {
-        process.stderr.write(`builtin:workflow: 会话树变化后的 runs 投影失败: ${errorMessageOf(error)}\n`)
+        process.stderr.write(`builtin:workflow: 会话变化后的任务投影失败: ${errorMessageOf(error)}\n`)
       }
     },
-    reprojectOnConversationDeleted(deletedConversationId, purgedRunIds) {
+    reprojectOnConversationDeleted(id, purgedRunIds) {
       if (stopping) return
       try {
         if (!hydrated) hydrateFromListRuns()
         for (const runId of purgedRunIds ?? []) evictRunFromIndex(runId)
-        if (deletedConversationId !== undefined) {
-          for (const runId of [...(directRunsByConv.get(deletedConversationId) ?? [])]) {
-            const run = runsById.get(runId)
-            if (run === undefined || run.status !== 'running') evictRunFromIndex(runId)
-          }
-          deleteShard(deletedConversationId)
+        const previous = conversationsById.get(id)
+        const parent = previous?.parentConversationId
+        conversationsById.delete(id)
+        removeChild(parent, id)
+        for (const runId of [...(directRunsByConv.get(id) ?? [])]) {
+          if (runsById.get(runId)?.status !== 'running') evictRunFromIndex(runId)
         }
-        project()
+        deleteShard(id)
+        invalidateTasks([parent], previous?.parentToolCallId !== undefined ? [parent] : [])
+        project(parent === undefined ? [id] : [id, parent])
         historyRev++
         publishRunsSignal(true)
       } catch (error) {

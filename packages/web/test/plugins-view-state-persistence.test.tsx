@@ -417,8 +417,9 @@ describe('plugins-view-state-persistence', () => {
     const withWb = <T,>(session: UiStateStorageLike, fn: (ctx: { host: HTMLElement; store: UiStateStoreType }) => T | Promise<T>) =>
       withPluginUiState({
         pluginId: 'builtin:workflow', localStorage: createMemoryStorage(), sessionStorage: session, conversations: [conv80],
+        sessionDocs: { 'builtin:workflow/task-scope/80': { hasValue: true, deleted: false, connected: true, value: { epoch: 'test-epoch', tasks: 0, links: 0 } } },
         onAction: (_plugin, action) => action === 'task_page' ? {
-          runs: runs80, version: 'current', total: runs80.length, resumableCount: 0,
+          runs: runs80, version: 'current', total: runs80.length, resumableCount: 0, scope: { epoch: 'test-epoch', tasks: 0, links: 0 },
           tasks: runs80.map(run => ({ key: `run:${run.id}`, runId: run.id, kind: 'workflow', status: 'done', settledAt: run.settledAt,
             updatedAt: run.updatedAt, children: [], aggregated: { status: 'done', total: 1, done: 1, running: 0, blocked: 0, error: 0, aborted: 0 },
           })),

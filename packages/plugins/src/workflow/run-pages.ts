@@ -76,13 +76,16 @@ function findFocusedTask(tree: ExecutionNode[], runs: readonly WorkflowRunSummar
 
 const MAX_TASK_HISTORY_PAGE_BYTES = 1_536 * 1024
 
+function historyTaskVersion(task: ExecutionNode): unknown {
+  return [task.key, task.status, task.run?.id, task.settledAt, task.updatedAt, task.children.map(historyTaskVersion)]
+}
+
 export function indexWorkflowTasks(input: BuildExecutionTreeInput) {
   const tree = buildExecutionTree(input)
   const history = tree.filter(node => !isActiveExecutionStatus(node.aggregated.status))
   // Active progress does not change the page boundary.
-  const version = runPageFingerprint(tree.map(task => [task.key, task.aggregated.status, task.run?.id,
-    isActiveExecutionStatus(task.aggregated.status) ? undefined : [task.settledAt, task.updatedAt],
-  ]))
+  const version = runPageFingerprint(tree.map(task => isActiveExecutionStatus(task.aggregated.status)
+    ? [task.key, task.aggregated.status, task.run?.id] : historyTaskVersion(task)))
   return { rootConversationId: input.rootConversationId, tree, history, version, runs: input.runs ?? [] }
 }
 

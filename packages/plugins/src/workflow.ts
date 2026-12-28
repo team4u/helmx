@@ -1,6 +1,7 @@
 /**
  * builtin:workflow — Deterministic multi-agent orchestration & subagent plugin.
  */
+import { randomUUID } from 'node:crypto'
 import { defaultWorkflowConcurrency } from './workflow/dsl/index.js'
 import {
   errorMessageOf,
@@ -48,6 +49,7 @@ import {
   type ManagedSubagentEntry,
 } from './workflow/hooks.js'
 import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
+import { WORKFLOW_TASK_SCOPE_DOC, type WorkflowTaskScope } from './workflow/task-scope.js'
 import { childIdsOfHeader, createWorkflowEngineHost, isAutoRecoverEnvDisabled, WorkflowService, type RunHeader } from './workflow/runs/index.js'
 import { WORKFLOW_LIBRARY_TARGET } from './workflow/reference-model.js'
 import { confirmWorkflowLaunch, registerWorkflowReferences } from './workflow/references.js'
@@ -187,6 +189,9 @@ export function createWorkflowPlugin(): PluginDefinition {
         { rev: 0, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', activityItems: [], updatedAt: 0 },
         { public: true, durable: false },
       )
+      const taskScopeDoc = ctx.sessionDoc<WorkflowTaskScope>(
+        WORKFLOW_TASK_SCOPE_DOC, { epoch: randomUUID(), tasks: 0, links: 0 }, { public: true, durable: false },
+      )
       const runsKv = ctx.kv<RunHeader>('runs')
       const presetsKv = ctx.kv<WorkflowPreset>('presets')
       const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, { public: false, durable: true })
@@ -269,6 +274,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         runsDoc,
         badgesDoc,
         runsSignalDoc,
+        taskScopeDoc,
         listRuns: () => workflows.listRuns(),
         taskNodes: (run) => workflows.taskNodes(run),
         listConversations: () => ctx.host.listConversations(),

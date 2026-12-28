@@ -16,6 +16,7 @@ import type {
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../src/contracts.js'
 import { indexWorkflowTasks, workflowTaskPage } from '../../src/workflow/run-pages.js'
+import { matchWorkflowChildLink, WORKFLOW_TASK_SCOPE_DOC, type WorkflowChildLinkQuery, type WorkflowTaskScope } from '../../src/workflow/task-scope.js'
 import { compileAndImportPluginClient, loadSharedPluginClientDeps, syncSharedPluginClientGlobals } from './plugin-client-runtime.js'
 
 ensureHappyDom()
@@ -247,6 +248,7 @@ export function createWorkflowHostHarness(init: {
   conversationId: number
   conversations?: ConversationSummary[]
   coldSummaries?: ConversationSummary[]
+  forbidCatalog?: boolean
   models?: SDKTypes.HostModelsSlice
   nodes?: NodeInfo[]
   profiles?: Profile[]
@@ -270,12 +272,18 @@ export function createWorkflowHostHarness(init: {
     screens: [], splitScreens: [], notices: [], loadDetailCalls: [], liveSubscriptions: [], standbyOpens: [],
   }
   let currentConversations = init.conversations ?? [makeConvSummary(init.conversationId, { ownedBy: 'human' })]
+  let coldSummaries = init.coldSummaries ?? []
+  const missingSummaries = new Set<number>()
   const emptyRuns: WorkflowRunSummary[] = []
   const emptyAsks: AskSpec[] = []
   const sessionRuns = new Map<number, WorkflowRunSummary[]>(
     Object.entries(init.runsByConversation ?? {}).map(([k, v]) => [Number(k), v]),
   )
-  const sessionStates = new Map<string, { hasValue: boolean; deleted: boolean; connected: boolean; value: unknown }>()
+  const sessionStates = new Map<string, SDKTypes.PluginSessionDocState>()
+  const initialScope = { epoch: 'test-epoch', tasks: 0, links: 0 }
+  const scopeKey = (id: number) => `builtin:workflow/${WORKFLOW_TASK_SCOPE_DOC}/${id}`
+  const getTaskScope = (id: number): WorkflowTaskScope => (sessionStates.get(scopeKey(id))?.value as WorkflowTaskScope | undefined) ?? initialScope
+  const readyScope = (value: WorkflowTaskScope): SDKTypes.PluginSessionDocState => ({ hasValue: true, deleted: false, connected: true, value })
   const listeners = new Set<() => void>()
   const hostListeners = new Set<() => void>()
   const pluginDocValues = new Map<string, unknown>(Object.entries(init.pluginDocs ?? {}))
@@ -306,7 +314,7 @@ export function createWorkflowHostHarness(init: {
       return cur
     }
     if (cur === undefined) {
-      cur = { hasValue: true, deleted: false, connected: true, value: undefined }
+      cur = key.docName === WORKFLOW_TASK_SCOPE_DOC ? readyScope(initialScope) : { hasValue: true, deleted: false, connected: true, value: undefined }
       sessionStates.set(cacheKey, cur)
     }
     return cur
@@ -314,6 +322,9 @@ export function createWorkflowHostHarness(init: {
 
   const summaryStates = new WeakMap<ConversationSummary, SDKTypes.ConversationSummaryState>()
   const getConversationSummary = (id: number) => currentConversations.find(c => c.id === id)
+  const getServerConversations = () => [...new Map([...coldSummaries, ...currentConversations].map(summary => [summary.id, summary])).values()]
+  const missingState = { missing: true } as const
+  const assertCatalogAllowed = () => { if (init.forbidCatalog) throw new Error('Workflow accessed the browser conversation catalog') }
   const details = init.conversationDetails ?? {}
   const lives = init.conversationLives ?? {}
   const loadErrors = init.loadErrors ?? {}
@@ -330,8 +341,8 @@ export function createWorkflowHostHarness(init: {
     getTheme: () => 'dark',
     ...(init.locale !== undefined ? { getLocale: () => init.locale! } : {}),
     ...(init.serverNowMs !== undefined ? { getServerNow: () => init.serverNowMs! } : {}),
-    getConversations: () => currentConversations,
-    subscribeConversations: subscribeHost,
+    getConversations: () => { assertCatalogAllowed(); return currentConversations },
+    subscribeConversations: (listener: () => void) => { assertCatalogAllowed(); return subscribeHost(listener) },
     ...(init.models !== undefined ? { getModels: () => init.models!, subscribeModels: subscribeHost } : {}),
     ...(init.nodes !== undefined ? { getNodes: () => init.nodes!, subscribeNodes: subscribeHost } : {}),
     ...(init.listNodeDirs !== undefined ? { listNodeDirs: init.listNodeDirs } : {}),
@@ -339,8 +350,8 @@ export function createWorkflowHostHarness(init: {
     getConversationSummary,
     subscribeConversationSummary: (_id: number, listener: () => void) => subscribeHost(listener),
     getConversationSummaryState: (id: number) => {
-      const summary = getConversationSummary(id) ?? init.coldSummaries?.find(c => c.id === id)
-      if (!summary) return undefined
+      const summary = getConversationSummary(id) ?? coldSummaries.find(c => c.id === id)
+      if (!summary) return missingSummaries.has(id) ? missingState : undefined
       let state = summaryStates.get(summary)
       if (!state) summaryStates.set(summary, state = { summary })
       return state
@@ -369,11 +380,18 @@ export function createWorkflowHostHarness(init: {
       log.actions.push({ pluginId, actionId, input })
       const result = await init.onAction?.(pluginId, actionId, input)
       if (result !== undefined) return result
+      if (actionId === 'child_links') {
+        const { conversationId = init.conversationId, pairs } = input as { conversationId?: number; pairs: WorkflowChildLinkQuery[] }
+        const conversations = getServerConversations()
+        return { scope: getTaskScope(conversationId), links: pairs.map(pair => matchWorkflowChildLink(conversations
+          .filter(c => c.parentConversationId === pair.parentConversationId && c.parentToolCallId === pair.parentToolCallId).map(c => c.id))) }
+      }
       if (actionId === 'task_page') {
         const { conversationId = init.conversationId, before, focusRunId } = input as { conversationId?: number; before?: string; focusRunId?: string }
         const runs = sessionRuns.get(conversationId) ?? []
         return {
-          ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: conversationId, conversations: currentConversations, runs }), 20, before, focusRunId),
+          ...workflowTaskPage(indexWorkflowTasks({ rootConversationId: conversationId, conversations: getServerConversations(), runs }), 20, before, focusRunId),
+          scope: getTaskScope(conversationId),
           resumableCount: runs.filter(run => run.conversationId === conversationId && run.status === 'failed' && run.resumable && run.resumedByRunId === undefined).length,
         }
       }
@@ -460,10 +478,22 @@ export function createWorkflowHostHarness(init: {
   }
 
   return {
-    log, port: basePort, ctx, mountNode, withMounted,
+    log, port: basePort, ctx, mountNode, withMounted, getTaskScope,
+    setTaskScope: (conversationId: number, scope: WorkflowTaskScope, options?: { deleted?: boolean; connected?: boolean; error?: string }) => {
+      sessionStates.set(scopeKey(conversationId), { ...readyScope(scope), ...options })
+      emitSet(listeners)
+    },
+    setColdSummaries: (summaries: ConversationSummary[]) => {
+      const ids = new Set(summaries.map(c => c.id))
+      for (const c of coldSummaries) if (!ids.has(c.id)) missingSummaries.add(c.id)
+      coldSummaries = summaries
+      emitSet(hostListeners)
+    },
     renderSsr: (node: ReactTypes.ReactNode): string => renderToString(wrap(node)),
     setRuns: (conversationId: number, runs: WorkflowRunSummary[]) => {
       sessionRuns.set(conversationId, runs)
+      const scope = getTaskScope(conversationId)
+      sessionStates.set(scopeKey(conversationId), readyScope({ ...scope, tasks: scope.tasks + 1 }))
       const signalKey = 'builtin:workflow/runs-signal'
       const signal = pluginDocValues.get(signalKey) as { rev?: number } | undefined
       pluginDocValues.set(signalKey, { ...signal, rev: (signal?.rev ?? 0) + 1 })

@@ -18,6 +18,7 @@ import {
   type ExecutionNode,
   type ExecutionStatus,
 } from './execution-status.js'
+import { matchWorkflowChildLink, workflowChildLinkKey, type WorkflowChildLink } from './task-scope.js'
 
 const pairKey = (a: number | string, b: number | string): string => `${a}\0${b}`
 const pushMap = <K, V>(map: Map<K, V[]>, k: K, v: V): void => {
@@ -84,11 +85,12 @@ export interface BuildExecutionTreeInput {
   rootConversationId: number
   conversations: ReadonlyArray<ConversationSummary>
   runs?: ReadonlyArray<WorkflowRunSummary>
+  /** With scoped summaries, only an authoritative lookup can establish uniqueness. */
+  resolveChildLink?: (parentConversationId: number, parentToolCallId: string) => WorkflowChildLink | undefined
 }
 
 interface TreeIndex {
   convById: Map<number, ConversationSummary>
-  convByParentCall: Map<string, ConversationSummary>
   runsByParent: Map<number, WorkflowRunSummary[]>
   dslConvOwner: Map<number, WorkflowRunSummary>
   dslClaimedByParent: Map<number, Set<number>>
@@ -98,16 +100,21 @@ interface TreeIndex {
   foldedAttemptNodes: Map<string, WorkflowNodeState>
 }
 
-function indexExecutionTree(conversations: ReadonlyArray<ConversationSummary>, runs: ReadonlyArray<WorkflowRunSummary>): TreeIndex {
+function indexExecutionTree({ conversations, runs = [], resolveChildLink }: BuildExecutionTreeInput): TreeIndex {
   const idx: TreeIndex = {
-    convById: new Map(), convByParentCall: new Map(), runsByParent: new Map(),
+    convById: new Map(), runsByParent: new Map(),
     dslConvOwner: new Map(), dslClaimedByParent: new Map(), subagentClaimsByParent: new Map(),
     subagentClaimedRunIds: new Set(), subagentClaimsByRunId: new Map(), foldedAttemptNodes: new Map(),
   }
+  const childrenByCall = new Map<string, number[]>()
   for (const c of conversations) {
+    if (idx.convById.has(c.id)) continue
     idx.convById.set(c.id, c)
-    if (c.parentConversationId !== undefined && c.parentToolCallId) idx.convByParentCall.set(pairKey(c.parentConversationId, c.parentToolCallId), c)
+    if (!resolveChildLink && c.parentConversationId !== undefined && c.parentToolCallId) {
+      pushMap(childrenByCall, workflowChildLinkKey(c.parentConversationId, c.parentToolCallId), c.id)
+    }
   }
+  const lookup = resolveChildLink ?? ((parent: number, call: string) => matchWorkflowChildLink(childrenByCall.get(workflowChildLinkKey(parent, call)) ?? []))
   const seenRunIds = new Set<string>(), subagentRuns: WorkflowRunSummary[] = []
   for (const run of runs) {
     if (seenRunIds.has(run.id)) continue
@@ -120,8 +127,8 @@ function indexExecutionTree(conversations: ReadonlyArray<ConversationSummary>, r
       const nodes = run.nodes ?? []
       const claimedIds = nodes.map((n) => n.conversationId).filter((id): id is number => id !== undefined)
       if (claimedIds.length === 0 && nodes.every((n) => n.executionId === undefined) && run.parentToolCallId) {
-        const byCall = idx.convByParentCall.get(pairKey(ownerConvId, run.parentToolCallId))
-        if (byCall) claimedIds.push(byCall.id)
+        const byCall = lookup(ownerConvId, run.parentToolCallId)
+        if (byCall?.match === 'unique') claimedIds.push(byCall.conversationId)
       }
       if (claimedIds.length > 0) {
         idx.subagentClaimedRunIds.add(run.id)
@@ -159,8 +166,9 @@ function indexExecutionTree(conversations: ReadonlyArray<ConversationSummary>, r
   return idx
 }
 
-export function buildExecutionTree({ rootConversationId, conversations, runs = [] }: BuildExecutionTreeInput): ExecutionNode[] {
-  return runs.length === 0 ? [] : childrenOf(indexExecutionTree(conversations, runs), rootConversationId, new Set([rootConversationId]))
+export function buildExecutionTree(input: BuildExecutionTreeInput): ExecutionNode[] {
+  const { rootConversationId, runs } = input
+  return !runs?.length ? [] : childrenOf(indexExecutionTree(input), rootConversationId, new Set([rootConversationId]))
 }
 
 const creationAnchorOf = (n: ExecutionNode): number => firstPositiveTimestamp(n.summary?.createdAt, n.run?.createdAt, n.runNode?.startedAt) ?? 0

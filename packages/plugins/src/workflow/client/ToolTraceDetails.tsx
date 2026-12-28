@@ -4,7 +4,7 @@ import type { ToolDetailProps } from '@helmx/protocol/browser'
 import { Button, Callout, KvGrid, List, ListRow, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, toolNodeProgressLabel, traceOpenChildLabel } from './copy.js'
 import { ElapsedClock, WorkflowTimingClock } from './ElapsedClock.js'
-import { ExternalExecutionSlot, WorktreeSlots } from './ExecutionPrimitives.js'
+import { ExternalExecutionSlot, RetryableErrorCallout, WorktreeSlots } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
 import { firstPositiveTimestamp, resolveNodeElapsedMs, statusFromRun, statusFromRunNode } from './models.js'
 import { inspectString } from './parsers.js'
@@ -97,7 +97,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
       >
         <KvGrid items={[
           ...items,
-          { key: t(COPY.toolExecutionStatus), value: executionStatus ? statusLabel(executionStatus, locale) : unavailable },
+          { key: t(COPY.toolExecutionStatus), value: executionStatus ? statusLabel(executionStatus, locale) : trace.linkLoading ? t(COPY.loading) : unavailable },
           { key: t(COPY.toolExecutionDuration), value: <ElapsedClock active={executionStart !== undefined} startedAt={executionStart} settledMs={executionDuration} fallback={unavailable} /> },
           { key: t(!recordedModel && !dispatchModel && requestedModel?.model ? COPY.toolRequestedModel : COPY.nodeKvModel), value: model?.model ? <ModelBadge model={model.model} thinkingLevel={model.thinkingLevel} /> : unavailable },
           ...(execMeta.nodeId ? [{ key: t(COPY.nodeKvNode), value: <span className="mono">{execMeta.nodeId}</span> }] : []),
@@ -111,6 +111,8 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
           ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
         ]} />
         {error ? <Callout tone={executionStatus === 'aborted' ? 'warn' : 'err'}>{error}</Callout> : null}
+        {trace.linkMatch === 'multiple' ? <Callout tone="warn">{t(COPY.childLinksAmbiguous)}</Callout> : null}
+        {trace.linkError !== undefined ? <RetryableErrorCallout error={trace.linkError} onRetry={trace.retryLink} /> : null}
       </ToolDetailSection>
       <ToolDetailSection title={t(COPY.nodeSectionPrompt)}>
         {trace.prompt !== undefined ? <ToolDetailText text={trace.prompt} /> : <span className="text-muted">{t(COPY.toolPromptUnavailable)}</span>}
@@ -131,7 +133,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
 
 export function WorkflowToolDetail(props: ToolDetailProps): ReactNode {
   const { locale, t } = useT()
-  const { run, runId, status, title, background, recordedStatus, done, total } = useWorkflowToolTrace(props)
+  const { run, runId, status, title, background, recordedStatus, done, total, linkError, retryLink } = useWorkflowToolTrace(props)
   const { items } = useToolCallItems(props, background)
   const unavailable = t(COPY.toolDataUnavailable)
   const executionStatus = status ? statusLabel(status, locale)
@@ -149,6 +151,7 @@ export function WorkflowToolDetail(props: ToolDetailProps): ReactNode {
           ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
         ]} />
         {run?.error ? <Callout tone={run.status === 'aborted' ? 'warn' : 'err'}>{run.error}</Callout> : null}
+        {linkError !== undefined ? <RetryableErrorCallout error={linkError} onRetry={retryLink} /> : null}
       </ToolDetailSection>
       {nodes.length > 0 ? (
         <List density="compact" label={t(COPY.toolNodeList)}>
