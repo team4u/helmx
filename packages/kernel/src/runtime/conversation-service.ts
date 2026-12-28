@@ -8,6 +8,9 @@ import {
   ARCHIVED_TAG,
   DEFAULT_CONVERSATION_LIST_LIMIT,
   HelmxError,
+  matchChinesePinyin,
+  matchFuzzySubsequence,
+  matchWordInitialAcronym,
   isConversationArchived,
   selectConversationWorkingSet,
   splitSearchTerms,
@@ -40,6 +43,7 @@ import type { SearchOptions } from './fts-search.js'
 import { assertConversationExpectedStateSeq, normalizeConversationSearchInput } from './guards/conversation-guards.js'
 import type { ResolvedModelRef } from './models.js'
 import { requireSdkConversation } from './sdk-ids.js'
+import type { ReadonlyConvMeta } from './store/conversation-repo.js'
 import type { ConversationListPosition } from './store.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
 
@@ -49,6 +53,22 @@ type CommitCheck = { assertBeforeCommit?: () => void }
 type ContextOp<F extends typeof lifecycle.resetConversation | typeof lifecycle.compactConversation, C> =
   (id: number, options?: Parameters<F>[2], check?: C) => ReturnType<F>
 type Mutation<T, R> = (ctx: ConversationCtx, id: number, input: T, guard?: GuardedMutationExpectation, check?: () => void) => Promise<R>
+
+function matchesConversationListQuery(
+  { id, title, cwd, profileId, tags }: Pick<ReadonlyConvMeta, 'id' | 'title' | 'cwd' | 'profileId' | 'tags'>,
+  terms: readonly string[], fuzzy: boolean,
+): boolean {
+  const haystack = `${title}\n${cwd}\n${profileId}\n${tags.join('\n')}`.toLowerCase()
+  if (!fuzzy) return terms.every(term => haystack.includes(term))
+  const fields = [title, profileId, ...tags]
+  const idText = String(id)
+  return terms.every(term => {
+    if (haystack.includes(term) || term === idText || term === `#${idText}`) return true
+    if (term.length < 2 || /^#?\d+$/.test(term)) return false
+    return fields.some(field => matchWordInitialAcronym(field, term) !== null || matchChinesePinyin(field, term) !== null) ||
+      (terms.length === 1 && matchFuzzySubsequence(title.trim(), term) !== null)
+  })
+}
 
 export class ConversationService {
   private readonly ctx: ConversationCtx
@@ -200,10 +220,7 @@ export class ConversationService {
         const convCwd = s.cwd.replace(/[\\/]+$/, '') || s.cwd
         if (convCwd !== cwdPrefix && !convCwd.startsWith(`${cwdPrefix}/`) && !convCwd.startsWith(`${cwdPrefix}\\`)) continue
       }
-      if (queryTerms?.length) {
-        const haystack = `${s.title}\n${s.cwd}\n${s.profileId}\n${s.tags.join('\n')}`.toLowerCase()
-        if (!queryTerms.every((term) => haystack.includes(term))) continue
-      }
+      if (queryTerms?.length && !matchesConversationListQuery(s, queryTerms, filter.fuzzy === true)) continue
       if (filter.status && this.ctx.tracker.summaryOf(s.id).status !== filter.status) continue
       yield s
     }

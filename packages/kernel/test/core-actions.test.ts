@@ -17,6 +17,7 @@ import {
   CONTENT_PROTECTION_CAPABILITY_ID,
   CORE_CLI_COMMAND_PATHS,
   HelmxError,
+  MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
   OVERVIEW_CARD_META_SLOT,
   validateOrThrow,
   type ActionManifest,
@@ -95,6 +96,42 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const page = await expectApi(k, 'GET', `/api/conversations?tag=${tag}&pinned=${filter}`) as ConversationListPage
       assert.deepEqual(page.conversations.map(c => c.id), [id])
     }
+  })
+
+  it('opts into archive and child title search by Pinyin, initials and compact subsequence on list pages', async (t) => {
+    const k = await useCoreRuntime(t)
+    const tag = 'fuzzy-list'
+    const archived = await k.conversations.createConversation({ title: '重构归档报告', tags: [tag, ARCHIVED_TAG, 'release audit'] })
+    const child = await k.conversations.createConversation({ title: '重构工作记录', parentConversationId: archived.id, tags: [tag] })
+    const english = await k.conversations.createConversation({ title: 'API Design Review', tags: [tag] })
+    const params = (q: string) => `/api/conversations?tag=${tag}&q=${encodeURIComponent(q)}`
+    const list = async (input: ConversationListQuery): Promise<ConversationListPage> => postOk(k, 'conversations', 'list', { tag, ...input })
+    const ids = (page: ConversationListPage) => page.conversations.map(c => c.id)
+
+    assert.deepEqual(ids(await expectApi(k, 'GET', params('chonggou')) as ConversationListPage), [])
+    assert.deepEqual(ids(await list({ q: 'cggd', fuzzy: false })), [])
+    assert.deepEqual(ids(await list({ q: '"release audit"' })), [archived.id])
+    assert.deepEqual(ids(await list({ q: 'chonggou ra', fuzzy: true })), [archived.id])
+    for (const [q, id] of [['cggd', archived.id], ['adr', english.id], ['dsgn', english.id]] as const) {
+      assert.deepEqual(ids(await expectApi(k, 'GET', `${params(q)}&fuzzy=true`) as ConversationListPage), [id])
+    }
+    assert.deepEqual(ids(await list({ q: 'dsgn review', fuzzy: true })), [])
+    assert.deepEqual(ids(await list({ q: 'chonggou', fuzzy: true, level: 'top' })), [archived.id])
+    assert.deepEqual(ids(await list({ q: 'chonggou', fuzzy: true, conversationIds: [child.id] })), [child.id])
+
+    const filter = { q: 'chonggou', fuzzy: true, sort: 'id', limit: 1, withRevision: true } as const
+    const first = await list(filter)
+    assert.deepEqual(ids(first), [child.id])
+    assert.ok(first.nextCursor)
+    const second = await list({ ...filter, cursor: first.nextCursor })
+    assert.deepEqual(ids(second), [archived.id])
+    assert.equal(second.revision, first.revision)
+    assert.equal(second.nextCursor, undefined)
+    await postErr(k, 'conversations', 'list', { ...filter, tag, cursor: first.nextCursor, fuzzy: false }, 400, 'validation_error')
+    await apiErr(k, 'GET', '/api/conversations?fuzzy=true', 400, 'validation_error')
+    const long = 'a'.repeat(MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH + 1)
+    assert.deepEqual(ids(await list({ q: long })), [])
+    await postErr(k, 'conversations', 'list', { q: long, fuzzy: true }, 400, 'validation_error')
   })
 
   it('returns the hub event watermark for opt-in ID reads on HTTP and the shared action', async (t) => {

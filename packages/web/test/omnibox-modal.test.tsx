@@ -149,6 +149,42 @@ describe('omnibox-modal', () => {
     assert.deepEqual(store.getConversations(), [local])
   })
 
+  test('Pinyin, initials and compact title search bring cold history into the ranked rows', async () => {
+    const archived = makeConv(42, { title: '重构归档报告', tags: [ARCHIVED_TAG] })
+    const silent = makeConv(43, { title: 'API Design Review' })
+    const examples = [
+      ['chonggou', archived, '重构'], ['cggd', archived, '重构归档'],
+      ['adr', silent, 'ADR'], ['dsgn', silent, 'Dsgn'],
+    ] as const
+    const matches = new Map<string, ReturnType<typeof makeConv>>(examples.map(([q, summary]) => [q, summary]))
+    const queries: string[] = []
+    setFetch(async input => {
+      const url = new URL(urlStrOf(input), 'http://localhost')
+      const q = url.searchParams.get('q') ?? ''
+      if (url.pathname !== '/api/conversations') return emptySearch(q)
+      if (url.searchParams.has('conversationIds')) {
+        assert.equal(url.searchParams.get('conversationIds'), '[43]')
+        return jsonOk({ conversations: [silent], watermark: { bootId: 'test', seq: 1 } })
+      }
+      queries.push(q)
+      const summary = url.searchParams.get('fuzzy') === 'true' ? matches.get(q) : undefined
+      return jsonOk({ conversations: summary ? [summary] : [], revision: 'test:1' })
+    })
+    const store = makeTestStore({ conversations: [makeConv(1)], primaryTarget: { kind: 'overview' } })
+    await mountModal(store, { initialScope: 'conversations' })
+    const input = getInput()
+    for (const [query, summary, expected] of examples) {
+      await actType(input, query)
+      const highlights = () => [...(rowById(`conv:${summary.id}`)?.querySelectorAll('.nav-item-label mark') ?? [])]
+        .map(mark => mark.textContent).join('')
+      await waitForCondition(() => highlights() === expected)
+    }
+    await actKey(input, 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: silent.id })
+    assert.deepEqual(queries, examples.map(([q]) => q))
+    assert.deepEqual(store.getConversations().map(summary => summary.id), [1])
+  })
+
   test('cold message and plugin hits preserve entry anchors and symbolic conversation targets', async () => {
     const cold = makeConv(77, { title: 'Cold message title', profileId: 'past' })
     const requests: URLSearchParams[] = []

@@ -1,5 +1,8 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import type { ConversationListPage, HelmxLocale, OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import {
+  MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
+  type ConversationListPage, type HelmxLocale, type OmniboxPluginHit, type OmniboxSurfaceContext,
+} from '@helmx/protocol/browser'
 import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { coreRpc, omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
@@ -327,7 +330,7 @@ function useConversationHistoryPage(request: HistoryRequest | undefined, debounc
 
 async function readConversationHistoryPage({ q, profileId, expanded }: HistoryRequest, previous: ConversationListPage | undefined, signal: AbortSignal) {
   const limit = expanded ? OMNIBOX_EXPANDED_REMOTE_LIMIT : CONVERSATION_PAGE_LIMIT
-  const input = { q, profileId, withRevision: true }
+  const input = { q, profileId, withRevision: true, ...(q.length <= MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH ? { fuzzy: true } : {}) }
   if (expanded && previous) {
     if (!previous.nextCursor || previous.conversations.length >= limit) return previous
     if (previous.revision) {

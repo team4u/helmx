@@ -8,6 +8,7 @@ import {
   CONVERSATION_STATUSES,
   CORE_WORKSPACE_REF_PROVIDER,
   MAX_CONTEXT_REFERENCES_PER_INPUT,
+  MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
   REQUEST_SCHEMAS,
   assertSchemaCompilable,
   isConversationStatus,
@@ -52,6 +53,10 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     const queryCheck = checker(querySchema)
     accepts(queryCheck, { conversationIds: [1], withWatermark: true }, 'watermark for an ID-scoped page')
     accepts(queryCheck, { withWatermark: false }, 'watermark disabled')
+    accepts(queryCheck, { q: 'a'.repeat(MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH), fuzzy: true }, 'fuzzy query at the limit')
+    accepts(queryCheck, { q: 'a'.repeat(MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH + 1) }, 'literal query retains its length contract')
+    rejects(queryCheck, { q: 'a'.repeat(MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH + 1), fuzzy: true }, 'fuzzy query beyond the limit')
+    rejects(queryCheck, { fuzzy: true }, 'fuzzy search requires q')
     rejects(queryCheck, { withWatermark: true }, 'watermark requires explicit IDs')
     rejects(queryCheck, { conversationIds: [1], withWatermark: 'true' }, 'watermark opt-in must be boolean')
     accepts(queryCheck, { level: 'all', ownedBy: 'all', parentConversationId: 1 }, 'independent filters')

@@ -117,7 +117,7 @@ const routes = {
     queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'],
   }),
   'conversations.list': rpc<ConversationListQuery, ConversationListPage>()('GET', '/api/conversations', {
-    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor', 'withWatermark', 'pinned', 'withRevision'],
+    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'fuzzy', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor', 'withWatermark', 'pinned', 'withRevision'],
   }),
   'conversations.query': rpc<ConversationTreeQuery, ConversationTreeQueryResult>()('POST', '/api/conversations/query', REQUIRED),
   'conversations.get': rpc<DetailInput, ConversationSummary | ConversationDetail>()(
