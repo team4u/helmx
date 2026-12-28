@@ -32,7 +32,7 @@ import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
 import {
-  ArchiveConversationTreeCache, conversationTreeDirectories, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery,
+  ConversationTreeQueryCache, conversationTreeDirectories, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery,
 } from './conversation-tree-query.js'
 import { ConversationTracker } from './conversations.js'
 import { projectPublicEntry } from './entry-projection.js'
@@ -150,7 +150,8 @@ export function assembleRuntimeServices(
 
   let pluginPrefixEpoch = 0
   let conversationActivityRevision = 0
-  const archiveQueries = new ArchiveConversationTreeCache()
+  const archiveQueries = new ConversationTreeQueryCache()
+  const rootQueries = new ConversationTreeQueryCache()
   const sessionDocLifecycleRelease = events.subscribe(({ event }) => {
     if (event.type === 'plugin.changed') {
       pluginPrefixEpoch += 1
@@ -158,7 +159,7 @@ export function assembleRuntimeServices(
     } else if (event.type === 'profile.changed') {
       pluginPrefixEpoch += 1
     } else if (event.type === 'conversation.upsert') {
-      // Archive queries also return counts for the active tabs. Token/live frames do not change these counts.
+      // Token/live frames do not change query membership or activity buckets.
       conversationActivityRevision++
     } else if (event.type === 'conversation.deleted' && 'conversationId' in event) {
       sessionDocStreams.closeForConversation(event.conversationId)
@@ -519,7 +520,7 @@ export function assembleRuntimeServices(
 
   const queryTrees = async (input: ConversationTreeQuery) => {
     const prepared = prepareConversationTreeQuery(input, events.bootId, Date.now())
-    const archive = prepared.bucket === 'archived'
+    const cache = prepared.bucket === 'archived' ? archiveQueries : prepared.rootsOnly ? rootQueries : undefined
     const plugins = pluginHost()
     const revision = () => JSON.stringify([
       store.conversationQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
@@ -540,7 +541,7 @@ export function assembleRuntimeServices(
       }
       return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
     }
-    const cached = archive ? archiveQueries.get(prepared.digest, revision()) : undefined
+    const cached = cache?.get(prepared.digest, revision())
     if (cached) return project(cached)
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -548,12 +549,12 @@ export function assembleRuntimeServices(
       const profiles = await profilesSvc.list()
       // File watchers also invalidate profile reads without a profile.changed event.
       if (epoch !== profilesSvc.mutationEpoch) continue
-      const current = archive ? archiveQueries.get(prepared.digest, revision()) : undefined
+      const current = cache?.get(prepared.digest, revision())
       if (current) return project(current)
       const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
       const index = indexConversationTreeQuery(prepared, { conversations: conversations.listConversations(), profiles, activePlugins, directories, redact })
-      if (archive) archiveQueries.set(prepared.digest, index)
+      cache?.set(prepared.digest, index)
       return project(index)
     }
     throw new HelmxError('conversation_query_catalog_changed', 'The profile or plugin catalog changed during the query', 409)

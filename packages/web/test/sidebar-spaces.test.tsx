@@ -1,14 +1,17 @@
 import './helpers/register-happy-dom.js'
 import { shellConversation as conv, zhShellProfiles } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, beforeEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { PluginUiContribution } from '@helmx/protocol'
+import type { ConversationTreeQuery, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { archiveQueryFixture } from './helpers/overview-harness.js'
+import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 const { createShellRoot } = await import('./helpers/shell-root.js')
@@ -33,12 +36,27 @@ const makeStore = (): HelmxExternalStore => makeTestStore({
   profiles: DEFAULT_PROFILES, uiContributions: [HERDR_VIEW], primaryTarget: { kind: 'conversation', conversationId: 1 },
 })
 
-const { render, dispose } = createShellRoot()
+const shellRoot = createShellRoot()
+let queryStore: HelmxExternalStore
+const render: typeof shellRoot.render = (store, element, tooltip) => {
+  queryStore = store
+  return shellRoot.render(store, element, tooltip)
+}
+let stub: ReturnType<typeof stubFetchJson>
+beforeEach(() => {
+  patchOverviewSearchDebounceMs(0)
+  const fetchBefore = globalThis.fetch
+  stub = stubFetchJson({
+    'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(queryStore, json as ConversationTreeQuery),
+  }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
+})
 const NavBubbleWrap = ({ onBubble, children }: { onBubble: () => void; children?: React.ReactNode }) =>
   e('div', { onClick: (ev: React.MouseEvent<HTMLDivElement>) => { if ((ev.target as HTMLElement).closest('.nav-item')) onBubble() } }, children)
 
 afterEach(() => {
-  dispose()
+  shellRoot.dispose()
+  stub.restore()
+  resetOverviewSearchDebounceMs()
   document.body.innerHTML = ''
 })
 

@@ -1,10 +1,10 @@
 import './helpers/register-happy-dom.js'
 import { shellConversation, zhShellProfiles } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
-import { afterEach, test, vi } from 'vitest'
+import { afterEach, beforeEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary, Profile } from '@helmx/protocol'
+import { OVERVIEW_CARD_META_SLOT, type ConversationSummary, type ConversationTreeQuery, type Profile } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { ROW_LONG_PRESS_DELAY_MS, ROW_TOUCH_CLICK_SUPPRESS_MS } from '../src/shell/sidebar-gesture-model.js'
 import {
@@ -16,9 +16,11 @@ import {
 } from './helpers/dom-interactions.js'
 import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
-import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { deferred, makeTestStore } from './helpers/fixtures.js'
-import { cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
+import { jsonOk, stubFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { deferred, makePlugin, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
+import { archiveQueryFixture, cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
+import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
+import { patchOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { withMobileApp } from './helpers/mobile-app.js'
 import { sendEvent } from './helpers/shell-api.js'
 import type { SidebarLocateRequest } from '../src/shell/SidebarConversationList.js'
@@ -42,9 +44,13 @@ function ConnectedList({ onNavigate, locateRequest }: { onNavigate?: () => void;
   return <SidebarConversationList store={store} background={background} viewedConversationIds={viewedConversationIds} onNavigate={onNavigate} locateRequest={locateRequest} />
 }
 
-const { mount, dispose } = createShellRoot()
+const { mount, unmount, dispose } = createShellRoot()
 let requestLocate: (id: number) => Promise<void>
+let queryStore: HelmxExternalStore
+let queryReply: FetchJsonRouteHandler | undefined
+let stub: ReturnType<typeof stubFetchJson>
 const renderList = async (store: HelmxExternalStore, onNavigate?: () => void) => {
+  queryStore = store
   const root = await mount(<ConnectedList onNavigate={onNavigate} />, store, true)
   const { rerender } = root
   requestLocate = async conversationId => {
@@ -54,8 +60,19 @@ const renderList = async (store: HelmxExternalStore, onNavigate?: () => void) =>
   return root.host
 }
 
+beforeEach(() => {
+  patchOverviewSearchDebounceMs(0)
+  queryReply = undefined
+  const fetchBefore = globalThis.fetch
+  stub = stubFetchJson({
+    'POST /api/conversations/query': (call: RecordedFetchCall) => queryReply
+      ? queryReply(call) : archiveQueryFixture(queryStore, call.json as ConversationTreeQuery),
+  }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
+})
+
 afterEach(() => {
   dispose()
+  stub.restore()
   resetStandbyDrafts()
   resetHappyDom()
 })
@@ -158,6 +175,142 @@ test('侧栏按项目、角色和关键词叠加筛选根会话', async () => {
   })
 })
 
+test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工作台和定位', async () => {
+  const cold = conv({ id: 42, title: 'Cold release', profileId: 'coder', createdAt: 10, updatedAt: 10 })
+  const warm = conv({ id: 1, title: 'Warm release mentions #42' })
+  const other = conv({ id: 2, profileId: 'coder', title: 'Other project' })
+  const plugin = makePlugin({ id: 'ext:tracking-fixture' })
+  const project = groupDirectoryFixture()
+  const roster = project.pluginDocs['demo:teams/roster']
+  const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 }, kernelBootId: 'sidebar-boot' })
+  const snapshot = makeSnapshot({ bootId: 'sidebar-boot', conversations: [warm, other], plugins: [...project.plugins, plugin],
+    ui: [...project.uiContributions, { pluginId: plugin.id, surface: 'plugin.slot', spec: {
+      id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'index', client: { module: 'index.tsx', export: 'Badge' },
+    } }], pluginDocs: [
+      { pluginId: project.plugins[0]!.id, name: 'roster', value: { ...roster, byConversation: { ...roster.byConversation, 42: 'a' } } },
+      { pluginId: plugin.id, name: 'index', value: { byConversation: { 42: 'open' }, work: [
+        { workId: 'release', sourceConversationId: 1, targetConversationId: 42, title: 'Release', phase: 'review', updatedAt: 1,
+          requiresUser: true, scope: { id: 'a', pluginId: project.plugins[0]!.id } },
+      ] } },
+    ],
+  })
+  store.observeConversationSnapshot(snapshot, snapshot.conversations)
+  store.updateLive(prev => applySnapshot(prev, snapshot))
+  let server = [warm, other, cold, conv({ id: 43, parentConversationId: 42, title: 'child only' }),
+    conv({ id: 44, title: 'Cold release archived', tags: [ARCHIVED_TAG] }), conv({ id: 45, title: 'Cold release automated', ownedBy: 'helmx' }),
+    conv({ id: 46, title: 'Maintenance', contextUsage: { tokens: null, compacting: true } })]
+  const oldReply = deferred<void>()
+  let changeRows = true
+  queryReply = async ({ json }) => {
+    const input = json as ConversationTreeQuery
+    if (changeRows && input.q === 'release' && input.after) {
+      changeRows = false
+      return jsonOk({ error: { message: 'Rows changed', code: 'conversation_query_rows_changed' } }, 409)
+    }
+    const reply = { ...archiveQueryFixture(store, { ...input, limit: 1 }, server), seq: store.getLiveState().seq }
+    if (input.q === 'warm') await oldReply.promise
+    return reply
+  }
+  const fetchBefore = globalThis.fetch
+  const retained = stubFetchJson({
+    'GET /api/conversations?*': ({ search }: RecordedFetchCall) => {
+      const ids: number[] = JSON.parse(new URLSearchParams(search).get('conversationIds') ?? '[]')
+      return { conversations: server.filter(c => ids.includes(c.id)), watermark: { bootId: snapshot.bootId, seq: store.getLiveState().seq } }
+    },
+  }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
+  try {
+    const container = await renderList(store)
+    assert.deepEqual(rootIds(container), [2, 1])
+    await openFilters(container)
+    const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+    await actType(input, 'warm')
+    const superseded = stub.calls.find(call => (call.json as ConversationTreeQuery | undefined)?.q === 'warm')
+    assert.ok(superseded?.signal && !superseded.signal.aborted)
+    await actKey(input, 'Enter')
+    assert.equal(store.getPrimaryTarget().kind, 'conversation')
+    await actType(input, '#42')
+    await waitForCondition(() => rootIds(container)[0] === 42)
+    assert.ok(superseded.signal.aborted)
+    oldReply.resolve()
+    await flushMicrotasks()
+    assert.deepEqual(store.getSidebarWorkingSet(), [42])
+    assert.ok(container.querySelector('[data-conversation-id="42"] .status-dot-blocked'))
+    assert.ok(container.querySelector('[data-conversation-id="42"] .sidebar-tracking'))
+    assert.deepEqual(store.getConversations().map(c => c.id).sort(), [1, 2])
+    const request = stub.calls.find(call => (call.json as ConversationTreeQuery | undefined)?.q === '#42')?.json as ConversationTreeQuery
+    assert.deepEqual([request.rootsOnly, request.source, request.bucket, request.includeDirectoryMatches], [true, 'human', 'all', false])
+
+    await actType(input, 'release')
+    await waitForCondition(() => rootIds(container).length === 2)
+    assert.deepEqual(store.getSidebarWorkingSet(), [42, 1])
+    const releaseCalls = stub.calls.map(call => call.json as ConversationTreeQuery | undefined).filter(call => call?.q === 'release')
+    assert.equal(releaseCalls.filter(call => !call?.groupKey).length, 2)
+    assert.ok(releaseCalls.some(call => call?.groupKey === 'bucket:quiet' && call.after))
+    await filterByProject(container, 'Alpha')
+    await filterByProfile(container, '编码专员')
+    await waitForCondition(() => rootIds(container).join() === '42')
+    assert.ok(stub.calls.some(call => (call.json as ConversationTreeQuery | undefined)?.scope === 'groups:demo:teams/roster/a' &&
+      (call.json as ConversationTreeQuery).profileId === 'coder'))
+    await actKey(input, 'ArrowDown')
+    const coldTrigger = container.querySelector('[data-conversation-id="42"] .nav-open')
+    assert.ok(document.activeElement === coldTrigger)
+    await actKey(coldTrigger, 'Enter', { ctrlKey: true })
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 42 })
+    await actKey(input, 'Escape')
+    await requestLocate(42)
+    await waitForCondition(() => !!container.querySelector('[data-conversation-id="42"][data-located="true"]'))
+    assert.equal(store.getConversationSummary(42), undefined)
+
+    await actType(input, '#42')
+    await waitForCondition(() => rootIds(container).join() === '42')
+    server = server.filter(c => c.id !== cold.id && c.parentConversationId !== cold.id)
+    await act(() => store.runInBatch(() => {
+      store.updateLive(prev => applyEventFrame(prev, { seq: 2, event: { type: 'conversation.deleted', conversationId: cold.id } }))
+      store.observeConversationDeletion(cold.id, 2)
+      store.requestActions.conversationSummaries.observeFrame(cold.id, 2, true)
+    }))
+    await waitForCondition(() => store.getSidebarWorkingSet().length === 0)
+    await actType(input, '#46')
+    await waitForCondition(() => !!container.querySelector('[data-conversation-id="46"] .status-dot-background'))
+    await actKey(input, 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 46 })
+    assert.equal(store.getConversationSummary(46), undefined)
+  } finally {
+    oldReply.resolve()
+    retained.restore()
+  }
+})
+
+test('侧栏查询失败时显示重试，结果齐全前不会用 Enter 打开唯一命中', async () => {
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, profiles: DEFAULT_PROFILES,
+    conversations: [conv({ id: 1, title: 'Release' })],
+  })
+  const gate = deferred<void>()
+  let first = true
+  queryReply = async ({ json }) => {
+    if (first) {
+      first = false
+      await gate.promise
+      return jsonOk({ error: { message: 'Search temporarily unavailable', code: 'test_unavailable' } }, 503)
+    }
+    return archiveQueryFixture(store, json as ConversationTreeQuery)
+  }
+  const container = await renderList(store)
+  await openFilters(container)
+  const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+  await actType(input, 'Release')
+  await actKey(input, 'Enter')
+  assert.equal(store.getPrimaryTarget().kind, 'overview')
+  gate.resolve()
+  await waitForCondition(() => !!queryByRole(container, 'button', { name: 'Retry' }))
+  assert.ok(container.textContent?.includes('Search temporarily unavailable'))
+  await actKey(input, 'Enter')
+  assert.equal(store.getPrimaryTarget().kind, 'overview')
+  await actClick(getByRole(container, 'button', { name: 'Retry' }))
+  await actKey(input, 'Enter')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+})
+
 test('收起筛选保留条件，新话题使用选中的角色和项目', async () => {
   const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
     conversations: [conv({ id: 3 }), conv({ id: 5, profileId: 'coder', title: 'Release plan' }), conv({ id: 6, profileId: 'coder', title: 'Release notes' }),
@@ -234,18 +387,19 @@ test('侧栏按编号只打开根会话，总览仍可预览深层子会话', as
   assert.deepEqual(current(), { kind: 'conversation', conversationId: 1 })
   assert.deepEqual(store.getSidebarWorkingSet(), [1])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
-  await withOverview(store, async ({ container: overview }) => {
-    await actType(overview.querySelector<HTMLInputElement>('.overview-search-box input')!, '#3')
-    await actClick(cardById(overview, 3))
-    assert.equal(document.querySelector('.conversation-preview .text-muted.mono')?.textContent, '#3')
-    assert.equal(current().kind, 'overview')
-  })
   for (const query of ['#2', '#3']) {
     await actType(input, query)
     assert.deepEqual(store.getSidebarWorkingSet(), [])
     await actKey(input, 'Enter')
     assert.deepEqual(current(), { kind: 'overview' })
   }
+  unmount()
+  await act(() => store.actions.setScreenParams({ q: '#3' }))
+  await withOverview(store, async ({ container: overview }) => {
+    await actClick(cardById(overview, 3))
+    assert.equal(document.querySelector('.conversation-preview .text-muted.mono')?.textContent, '#3')
+    assert.equal(current().kind, 'overview')
+  })
 })
 
 test('项目筛选保留会话上限、编号搜索和全局总览', async () => {

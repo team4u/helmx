@@ -25,7 +25,7 @@ function isWork(row: unknown): row is Work {
 export const needsWorkAttention = (work: Pick<Work, 'requiresUser'>) => work.requiresUser === true
 
 // The tracking document and project directory arrive independently over SSE.
-export function* openWork(doc: Record<string, unknown>, directories: readonly ConversationDirectory[], byId: ReadonlyMap<number, ConversationSummary>) {
+export function* openWork(doc: Record<string, unknown>, directories: readonly ConversationDirectory[], byId: Pick<ReadonlyMap<number, ConversationSummary>, 'get'>) {
   if (!Array.isArray(doc.work)) return
   function matches(c: ConversationSummary, scope?: DraftScope) {
     if (!scope) return !c.hasGroupMembership && isIndependent(directories, c.id)

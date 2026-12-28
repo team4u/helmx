@@ -1,4 +1,4 @@
-import { isPlainObject, OVERVIEW_CARD_META_SLOT, type ConversationTracking } from '@helmx/protocol/browser'
+import { isPlainObject, OVERVIEW_CARD_META_SLOT, type ConversationSummary, type ConversationTracking } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useAuthenticated, useGroupedUi, useHelmxSelector, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { useActivityCopy } from '../assistant/activity-copy.js'
@@ -8,6 +8,8 @@ import type { HelmxZustandState } from '../lib/helmx-store.js'
 import { collectAttentionTrees, hasTrackedAttention } from '../shell/attention-model.js'
 import { directorySources } from './use-conversation-grouping.js'
 import { readConversationDirectory, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
+
+type SummaryLookup = Pick<ReadonlyMap<number, ConversationSummary>, 'get' | 'has'>
 
 export function trackingSources(pluginSlots: ReturnType<typeof useGroupedUi>['pluginSlots'], plugins: ReturnType<typeof usePlugins>) {
   const active = collectEnabledPluginIds(plugins)
@@ -19,7 +21,7 @@ export function trackingSources(pluginSlots: ReturnType<typeof useGroupedUi>['pl
   return refs
 }
 
-export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope) {
+export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope, queryRoots?: ReadonlyMap<number, ConversationSummary>) {
   const { phases, attention: attentionLabel } = useActivityCopy()
   const { pluginSlots } = useGroupedUi()
   const plugins = usePlugins()
@@ -39,13 +41,17 @@ export function useConversationTracking(directories: readonly ConversationDirect
   return useMemo(() => {
     const failures = new Set<number>()
     const workLabels = new Map<number, string>()
-    const attention = workAttention(followUps.attention, docs, directories, byId, scope, (id, work) => {
+    const lookup: SummaryLookup | undefined = byId && queryRoots?.size ? {
+      get: id => byId.get(id) ?? queryRoots.get(id),
+      has: id => byId.has(id) || queryRoots.has(id),
+    } : byId
+    const attention = workAttention(followUps.attention, docs, directories, lookup, scope, (id, work) => {
       if (work.executionFailed) failures.add(id)
       else if (failures.has(id)) return
       workLabels.set(id, work.requiresUser || work.executionFailed ? work.summary || attentionLabel : phases.review!)
     })
     return { tracking: followUps.tracking, attention, failures, workLabels, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
-  }, [docs, directories, scope, followUps, byId, phases, attentionLabel, sources])
+  }, [docs, directories, scope, followUps, byId, phases, attentionLabel, sources, queryRoots])
 }
 
 type Docs = Readonly<Record<string, unknown>>
@@ -74,7 +80,7 @@ function readFollowUps(docs: Docs, directories: readonly ConversationDirectory[]
 }
 
 function workAttention(initial: Set<number>, docs: Docs, directories: readonly ConversationDirectory[],
-  byId: HelmxZustandState['summaryById'] | undefined, scope?: ConversationScope, label?: (id: number, work: Work) => void) {
+  byId: SummaryLookup | undefined, scope?: ConversationScope, label?: (id: number, work: Work) => void) {
   const attention = new Set(initial)
   if (byId) for (const doc of Object.values(docs)) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue

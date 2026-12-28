@@ -178,7 +178,7 @@ function cardConversation(c: ConversationSummary, redact: Redact): ConversationT
   return {
     id: c.id, title: redact(c.title), profileId: redact(c.profileId), nodeId: redact(c.nodeId || 'local'), cwd: redact(c.cwd),
     tags: c.tags.map(redact), model: redact(c.model), thinkingLevel: redact(c.thinkingLevel),
-    parentConversationId: c.parentConversationId, ownedBy: c.ownedBy ?? 'human', status: c.status, quiet: c.quiet,
+    parentConversationId: c.parentConversationId, ownedBy: c.ownedBy ?? 'human', hasGroupMembership: c.hasGroupMembership, status: c.status, quiet: c.quiet,
     unread: c.unread, pinned: c.pinned, pendingAskCount: c.pendingAskCount, pendingAskSince: c.pendingAskSince,
     stateChangeSeq: c.stateChangeSeq, completionSeq: c.completionSeq, failureTaskId: c.failureTaskId, lastEntryId: c.lastEntryId,
     runStartedAt: c.runStartedAt, runDurationMs: c.runDurationMs, createdAt: c.createdAt, updatedAt: c.updatedAt,
@@ -188,7 +188,7 @@ function cardConversation(c: ConversationSummary, redact: Redact): ConversationT
   }
 }
 
-function projectRow(candidate: Candidate, read: ReadConversation, search: boolean, directProfile: boolean, redact: Redact): ConversationTreeRow {
+function projectRow(candidate: Candidate, read: ReadConversation, query: ReturnType<typeof prepareConversationTreeQuery>, redact: Redact): ConversationTreeRow {
   const { rootId, rowId, bucket, profileLabel, hasError, hasWaiting, activeDescendantCount, descendantCount } = candidate
   const requireRow = (id: number) => {
     const summary = read(id)
@@ -197,8 +197,8 @@ function projectRow(candidate: Candidate, read: ReadConversation, search: boolea
   }
   const root = requireRow(rootId)
   const child = rowId === rootId ? undefined : requireRow(rowId)
-  const targetId = search || (directProfile && (hasError || hasWaiting)) ? rowId : candidate.targetConversationId
-  const rootHit = search && !child
+  const targetId = query.needle || (query.profileId && (hasError || hasWaiting)) ? rowId : candidate.targetConversationId
+  const rootHit = !!query.needle && !child && !query.rootsOnly
   const target = targetId === rootId ? root : targetId === child?.id ? child : requireRow(targetId)
   const ancestorPath: ConversationTreeRow['ancestorPath'] = []
   let parentId = target.id === root.id ? undefined : target.parentConversationId
@@ -242,15 +242,15 @@ function seek(rows: readonly Candidate[], position: Position, inclusive: boolean
 
 export function prepareConversationTreeQuery(input: ConversationTreeQuery, bootId: string, now: number) {
   const { bucket = 'all', source = 'human', groupBy = 'status', scope, profileId, nodeId, project, rootsOnly = false,
-    timeZone = 'UTC', locale = 'en' } = input
+    includeDirectoryMatches = true, timeZone = 'UTC', locale = 'en' } = input
   const viewed = new Set(input.viewedConversationIds)
   const needle = input.q?.trim().toLowerCase() ?? ''
   const date = groupBy === 'date' || input.timeZone !== undefined ? dateGrouping(timeZone, now) : undefined
   const digest = createHash('sha256').update(JSON.stringify([
-    bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale, rootsOnly,
+    bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale, rootsOnly, includeDirectoryMatches,
     groupBy === 'date' ? [timeZone, date!.today] : null, [...viewed].sort((a, b) => a - b),
   ])).digest('base64url')
-  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, rootsOnly }
+  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, rootsOnly, includeDirectoryMatches }
 }
 
 interface QuerySnapshot {
@@ -264,7 +264,7 @@ interface QuerySnapshot {
 export function indexConversationTreeQuery(query: ReturnType<typeof prepareConversationTreeQuery>, snapshot: QuerySnapshot): ConversationTreeIndex {
   const { conversations, profiles, activePlugins, redact } = snapshot
   const { directories, unavailableDirectories } = snapshot.directories
-  const { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date } = query
+  const { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, rootsOnly, includeDirectoryMatches } = query
   const numeric = /^#?\d+$/.test(needle)
   const searchId = numeric ? Number(needle.replace(/^#/, '')) : undefined
   const exactId = numeric && needle.startsWith('#')
@@ -284,14 +284,14 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const sections = new Map<string, Section>()
   const counts = { all: 0, needs_attention: 0, running: 0, unread_done: 0, quiet: 0, archived: 0 }
   const sources = { human: 0, automated: 0, archived: 0 }
-  const searchDirectories = [...directories.values()]
+  const searchDirectories = includeDirectoryMatches ? [...directories.values()] : []
   const profileCatalog = new Map(profiles.map(p => [p.id, p]))
   const profileLabels = new Map<string, string>(), nodes = new Set<string>(), projects = new Set<string>()
   const byId = new Map(conversations.map(c => [c.id, c]))
   let rowCount = 0
   for (const [root, members] of collectTrees(byId)) {
     const profile = profileCatalog.get(root.profileId)
-    if (!acceptsRoot(root.id) || !isProfileOwnerActive(profile?.managedByPlugin, activePlugins)) continue
+    if (rootsOnly && root.parentConversationId !== undefined || !acceptsRoot(root.id) || !isProfileOwnerActive(profile?.managedByPlugin, activePlugins)) continue
     const archived = isConversationArchived(root), automated = root.ownedBy === 'helmx'
     if (archived && (automated || root.parentConversationId !== undefined)) continue
     const rootProfile = redact(root.profileId), profileLabel = redact(profile?.name || root.profileId)
@@ -302,6 +302,13 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     sources[archived ? 'archived' : automated ? 'automated' : 'human']++
     if (profileId && profileId !== rootProfile || nodeId && nodeId !== rootNode || project && project !== rootProject) continue
     if (!archived && source !== 'all' && (source === 'automated') !== automated) continue
+    const rootMatches = !needle || matches(root) || (!exactId && (
+      includes(profileLabel) || includes(rootNode) || includes(rootProject) || searchDirectories.some(directory => {
+        const group = directory.byConversation.get(root.id)
+        return group && !group.archived && [group.label, group.nodeId, group.cwd].some(includes)
+      })
+    ))
+    if (rootsOnly && !rootMatches) continue
     const activity = treeActivity(root, members, viewed, archived)
     const tree: Tree = { ...activity, root, profileLabel, project: rootProject, nodeId: rootNode, descendantCount: members.length - Number(members.includes(root)) }
     function count(child?: ConversationSummary) {
@@ -327,13 +334,8 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       section.candidates.push(candidateOf(tree, child))
       rowCount++
     }
-    if (!needle) { count(); continue }
-    const directoryMatch = !exactId && searchDirectories.some(directory => {
-      const group = directory.byConversation.get(root.id)
-      return group && !group.archived && [group.label, group.nodeId, group.cwd].some(includes)
-    })
-    if (matches(root) || (!exactId && (includes(profileLabel) || includes(rootNode) || includes(rootProject) || directoryMatch))) count()
-    if (!query.rootsOnly) for (const child of members) if (child !== root && matches(child)) count(child)
+    if (rootMatches) count()
+    if (needle && !rootsOnly) for (const child of members) if (child !== root && matches(child)) count(child)
   }
 
   const projectLabels = projectPathLabels(projects)
@@ -441,7 +443,7 @@ export function readConversationTreeQuery(
     throw new HelmxError('conversation_query_rows_changed', 'The conversation rows changed while reading the view', 409)
   }
   const { groups } = metadata
-  const { digest, needle, profileId } = prepared
+  const { digest } = prepared
   if (groupsOnly) return { ...metadataPage(index, input, digest), counts: metadata.counts, bootId, seq, rowsRevision, page: null }
   const cursorScope = (key: string) => createHash('sha256').update(JSON.stringify([digest, key])).digest('base64url')
   const requestedGroup = groupKey === undefined ? undefined : redact(groupKey)
@@ -470,7 +472,7 @@ export function readConversationTreeQuery(
     const selected = candidates.slice(start, end)
     page = {
       groupKey: key, startIndex: start,
-      rows: selected.map(c => projectRow(c, read, !!needle, !!profileId, redact)),
+      rows: selected.map(c => projectRow(c, read, prepared, redact)),
       // An empty end page can navigate back into the entire surviving range.
       previousCursor: start > 0 ? boundary(selected[0]?.position ?? [CONVERSATION_TREE_BUCKETS.length, 0, 0, 0, 0, 0, 0]) : undefined,
       nextCursor: end < candidates.length ? boundary(selected.at(-1)?.position ?? [-1, 0, 0, 0, 0, 0, 0]) : undefined,
@@ -484,12 +486,12 @@ export function readConversationTreeQuery(
   return { ...extra, counts: metadata.counts, bootId, seq, rowsRevision, page }
 }
 
-const MAX_ARCHIVE_VIEWS = 3
-const MAX_ARCHIVE_INDEX_ROWS = 100_000
-const MAX_ARCHIVE_METADATA_BYTES = 16 * 1024 * 1024
+const MAX_QUERY_VIEWS = 3
+const MAX_QUERY_INDEX_ROWS = 100_000
+const MAX_QUERY_METADATA_BYTES = 16 * 1024 * 1024
 
 /** A view keeps ordered IDs and counts. Summaries are projected only for the requested page. */
-export class ArchiveConversationTreeCache {
+export class ConversationTreeQueryCache {
   private readonly views = new Map<string, { index: ConversationTreeIndex; bytes: number }>()
   private revision?: string
   private rows = 0
@@ -509,9 +511,9 @@ export class ArchiveConversationTreeCache {
 
   set(key: string, index: ConversationTreeIndex): void {
     const bytes = Buffer.byteLength(JSON.stringify(index.metadata))
-    if (index.rowCount > MAX_ARCHIVE_INDEX_ROWS || bytes > MAX_ARCHIVE_METADATA_BYTES) return
+    if (index.rowCount > MAX_QUERY_INDEX_ROWS || bytes > MAX_QUERY_METADATA_BYTES) return
     this.delete(key)
-    while (this.views.size >= MAX_ARCHIVE_VIEWS || this.rows + index.rowCount > MAX_ARCHIVE_INDEX_ROWS || this.bytes + bytes > MAX_ARCHIVE_METADATA_BYTES) {
+    while (this.views.size >= MAX_QUERY_VIEWS || this.rows + index.rowCount > MAX_QUERY_INDEX_ROWS || this.bytes + bytes > MAX_QUERY_METADATA_BYTES) {
       this.delete(this.views.keys().next().value!)
     }
     this.views.set(key, { index, bytes })
