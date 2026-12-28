@@ -467,7 +467,7 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
   })
 })
 
-test('running overview prioritizes active calls in a two-row preview independently of plugin progress', async () => {
+test('running overview shows one active call with its original name independently of plugin progress', async () => {
   const pluginId = 'demo-progress'
   const module = 'progress.tsx'
   seedPluginClientModule(pluginId, module, {
@@ -475,6 +475,7 @@ test('running overview prioritizes active calls in a two-row preview independent
   })
   const now = Date.now()
   const store = overviewStore({
+    locale: 'zh-CN',
     primaryTarget: { kind: 'overview' },
     conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 })],
     conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now, tools: [
@@ -489,14 +490,22 @@ test('running overview prioritizes active calls in a two-row preview independent
     const card = cardById(container, 1)!
     const activity = card.querySelector('.overview-running-activity')!
     assert.equal(card.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #1')
-    const activityRows = Array.from(activity.querySelectorAll('.conv-activity-line'))
-    assert.deepEqual(activityRows.map(row => row.querySelector('.conv-activity-label')?.textContent), ['Run', 'Edit'])
-    assert.equal(activityRows[0]!.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')
-    assert.match(activityRows[0]!.querySelector('.conv-activity-elapsed')?.textContent ?? '', /\d+s/)
-    assert.doesNotMatch(activity.textContent!, /15\/30|AGENTS\.md/)
-    await runAct(() => store.updateLive(s => ({ ...s, uiContributions: [], plugins: s.plugins.map(plugin => ({ ...plugin, enabled: false })) })))
+    const toolNames = () => Array.from(activity.querySelectorAll('.conv-activity-label'), label => label.textContent)
+    assert.deepEqual(toolNames(), ['bash'])
+    assert.equal(activity.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')
+    assert.match(activity.querySelector('.conv-activity-elapsed')?.textContent ?? '', /\d+s/)
+    assert.doesNotMatch(activity.textContent!, /15\/30|AGENTS\.md|results\.ts/)
+    await runAct(() => store.updateLive(s => {
+      const live = s.conversationLives[1]!
+      return { ...s, uiContributions: [], plugins: s.plugins.map(plugin => ({ ...plugin, enabled: false })),
+        conversationLives: { ...s.conversationLives, 1: { ...live, tools: live.tools.map(tool => tool.callId === 'edit'
+          ? { ...tool, status: 'running', startedAt: now } : { ...tool, status: 'done' }) } },
+      }
+    }))
     assert.ok(!card.querySelector('.overview-card-progress-slot'))
     assert.ok(card.querySelector('.overview-running-activity') === activity)
+    assert.deepEqual(toolNames(), ['edit'])
+    assert.equal(activity.querySelector('.conv-activity-text')?.textContent, '…/web/results.ts')
   })
 })
 
