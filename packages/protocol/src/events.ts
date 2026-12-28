@@ -14,9 +14,13 @@ import type { UiPreferences } from './ui-preferences.js'
 export type HelmxEventSeq = number
 export type HelmxBootId = string
 
+export type SnapshotConversationCoverage = 'complete' | 'sparse'
+
 export interface HelmxSnapshot {
   bootId: HelmxBootId
   seq: HelmxEventSeq
+  /** Defaults to complete. Sparse snapshots provide no evidence about omitted conversation IDs. */
+  conversationCoverage?: SnapshotConversationCoverage
   conversations: ConversationSummary[]
   pendingAsks: AskSpec[]
   plugins: PluginSummary[]
@@ -37,7 +41,7 @@ export function createEventSnapshotAssembler(): (event: string, payload: unknown
   let pending: { event: string; payload: Record<string, unknown> } | undefined
   return (event, payload) => {
     if (event === 'snapshot.part' || event === 'snapshot.end') {
-      if (!pending || !isPlainObject(payload) || payload['seq'] !== pending.payload['seq']) {
+      if (!pending || !isPlainObject(payload) || payload['seq'] !== pending.payload['seq'] || Object.hasOwn(payload, 'conversationCoverage')) {
         throw new Error('Unexpected SSE snapshot continuation')
       }
       if (event === 'snapshot.end') {
@@ -60,6 +64,10 @@ export function createEventSnapshotAssembler(): (event: string, payload: unknown
       return undefined
     }
     if (pending) throw new Error('SSE snapshot ended before its final frame')
+    if (event === 'snapshot' && isPlainObject(payload) && Object.hasOwn(payload, 'conversationCoverage') &&
+        payload['conversationCoverage'] !== 'complete' && payload['conversationCoverage'] !== 'sparse') {
+      throw new Error('Invalid SSE snapshot conversation coverage')
+    }
     if ((event === 'snapshot' || event === 'resumed') && isPlainObject(payload) && payload['more'] === true) {
       const { more: _, ...header } = payload
       pending = { event, payload: header }

@@ -1,3 +1,4 @@
+import type { SnapshotConversationCoverage } from '@helmx/protocol/browser'
 import {
   collectAuthoritativeScreenItemIds,
   isPluginRightStageFramePruned,
@@ -25,10 +26,10 @@ function removedIds<T>(previous: ReadonlySet<T>, current: ReadonlySet<T>): Set<T
 /** A restored tab can be stale on first load. A fresh navigation can precede
  * its directory entry, so subsequent passes act only on observed deletions. */
 export class WorkspaceTabCatalogTracker {
-  private snapshotConversationIds?: Set<number>
-  private checkedConversationSnapshot?: ReadonlySet<number>
+  private conversationSnapshot?: { ids: Set<number>; coverage: SnapshotConversationCoverage }
+  private checkedConversationSnapshot?: typeof this.conversationSnapshot
   readonly missingConversations = {
-    has: (id: number): boolean => this.snapshotConversationIds?.has(id) === false,
+    has: (id: number): boolean => this.conversationSnapshot?.coverage === 'complete' && !this.conversationSnapshot.ids.has(id),
   }
 
   private checkedPlugins = false
@@ -40,7 +41,7 @@ export class WorkspaceTabCatalogTracker {
   private readonly navigated = new Set<string>()
 
   get hasNewConversationSnapshot(): boolean {
-    return this.snapshotConversationIds !== this.checkedConversationSnapshot
+    return this.conversationSnapshot !== this.checkedConversationSnapshot
   }
 
   protectNavigation(key: string): void {
@@ -52,21 +53,18 @@ export class WorkspaceTabCatalogTracker {
     if (this.navigated.delete(oldKey)) this.navigated.add(newKey)
   }
 
-  acceptConversationSnapshot(ids: Set<number>): ReadonlySet<number> {
-    const removed = new Set<number>()
-    if (this.snapshotConversationIds) {
-      for (const id of this.snapshotConversationIds) if (!ids.has(id)) removed.add(id)
-    }
-    this.snapshotConversationIds = ids
-    return removed
+  acceptConversationSnapshot(ids: Set<number>, coverage: SnapshotConversationCoverage): ReadonlySet<number> {
+    const previous = this.conversationSnapshot
+    this.conversationSnapshot = { ids, coverage }
+    return coverage === 'complete' && previous ? removedIds(previous.ids, ids) : new Set()
   }
 
   observeConversationUpsert(id: number): void {
-    this.snapshotConversationIds?.add(id)
+    this.conversationSnapshot?.ids.add(id)
   }
 
   observeConversationDeletion(id: number): void {
-    this.snapshotConversationIds?.delete(id)
+    this.conversationSnapshot?.ids.delete(id)
   }
 
   private updateDirectories(catalog: WorkspaceTabsCatalog, dirtyKeys: ReadonlySet<string>) {
@@ -111,8 +109,8 @@ export class WorkspaceTabCatalogTracker {
   }
 
   update(catalog: WorkspaceTabsCatalog, pluginsChanged: boolean, dirtyKeys: ReadonlySet<string>) {
-    const firstConversationSnapshot = this.hasNewConversationSnapshot && this.checkedConversationSnapshot === undefined
-    this.checkedConversationSnapshot = this.snapshotConversationIds
+    const firstConversationSnapshot = this.conversationSnapshot?.coverage === 'complete' && this.checkedConversationSnapshot?.coverage !== 'complete'
+    this.checkedConversationSnapshot = this.conversationSnapshot
     const checkPlugins = catalog.pluginsLoaded && (!this.checkedPlugins || pluginsChanged)
     this.checkedPlugins ||= checkPlugins
     const soft = this.updateDirectories(catalog, dirtyKeys)

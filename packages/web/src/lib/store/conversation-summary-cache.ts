@@ -3,10 +3,24 @@ import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
 import { coreRpc } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import type { SseCursor } from '../live-state.js'
+import { sseClientTimings, type SseCursor } from '../live-state.js'
 
 const BATCH_SIZE = 32
 const MISSING: ConversationSummaryState = { missing: true }
+
+async function readScopedSummaries(ids: number[], signal: AbortSignal) {
+  const page = await coreRpc.call('conversations.list', { conversationIds: ids, limit: ids.length, withWatermark: true }, { signal })
+  const watermark = page?.watermark
+  if (!watermark || typeof watermark.bootId !== 'string' || !watermark.bootId ||
+      !Number.isSafeInteger(watermark.seq) || watermark.seq < 0 || !Array.isArray(page.conversations)) {
+    throw new CoreRpcError('invalid_response', 'Invalid event watermark or page for a scoped conversation summary read', 502)
+  }
+  const byId = new Map(page.conversations.map(summary => [summary.id, summary]))
+  if (page.nextCursor !== undefined || byId.size !== page.conversations.length || [...byId.keys()].some(id => !ids.includes(id))) {
+    throw new CoreRpcError('invalid_response', 'Unexpected result for a scoped conversation summary read', 502)
+  }
+  return { byId, watermark }
+}
 
 type Listener = () => void
 interface Subscription {
@@ -27,6 +41,7 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
   const subscriptions = new Map<number, Subscription>()
   const liveStates = new WeakMap<ConversationSummary, ConversationSummaryState>()
   let nextBatch = 0
+  let verifyingIds: Set<number> | undefined
   let scheduled = false
   let hasPendingObservation = false
   let loggedOut = false
@@ -34,8 +49,8 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
   const getConversationSummaryState = (id: number): ConversationSummaryState | undefined => {
     if (loggedOut || !store.getAuthenticated()) return
     const entry = subscriptions.get(id)
+    if (entry && (entry.frame?.deleted || store.isConversationKnownDeleted(id))) return MISSING
     if (entry?.cold) return entry.cold.state
-    if (entry?.frame?.deleted) return MISSING
     const summary = store.getConversationSummary(id)
     if (!summary) return entry?.loadError
     let state = liveStates.get(summary)
@@ -83,18 +98,11 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     void requests.runControlled({
       key: batch.key,
       exec: async ({ signal, isStale }) => {
-        const page = await coreRpc.call('conversations.list', { conversationIds: ids, limit: ids.length, withWatermark: true }, { signal })
+        const { byId, watermark } = await readScopedSummaries(ids, signal)
         if (isStale()) return
-        const watermark = page?.watermark
         const bootId = store.sseCursor?.bootId
-        if (!watermark || typeof watermark.bootId !== 'string' || !watermark.bootId ||
-            !Number.isSafeInteger(watermark.seq) || watermark.seq < 0 || !Array.isArray(page.conversations) ||
-            (bootId !== undefined && bootId !== watermark.bootId)) {
+        if (bootId !== undefined && bootId !== watermark.bootId) {
           throw new CoreRpcError('invalid_response', 'Invalid event watermark or page for a scoped conversation summary read', 502)
-        }
-        const byId = new Map(page.conversations.map(summary => [summary.id, summary]))
-        if (page.nextCursor !== undefined || byId.size !== page.conversations.length || [...byId.keys()].some(id => !ids.includes(id))) {
-          throw new CoreRpcError('invalid_response', 'Unexpected result for a scoped conversation summary read', 502)
         }
         finish((id, entry) => {
           if (entry.frame && entry.frame.seq > watermark.seq) return
@@ -107,6 +115,38 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     })
   }
 
+  async function verifySnapshot(
+    ids: number[], snapshot: SseCursor, streamSignal: AbortSignal,
+    apply: (id: number, summary: ConversationSummary | undefined, seq: number) => void,
+  ): Promise<void> {
+    const pending = verifyingIds = new Set(ids)
+    const deadline = AbortSignal.timeout(sseClientTimings.idleTimeoutMs)
+    const reads: Array<Promise<unknown>> = []
+    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
+      const batchIds = ids.slice(offset, offset + BATCH_SIZE)
+      reads.push(requests.runControlled({
+        key: `summaries:${++nextBatch}`,
+        exec: async ({ signal, isStale }) => {
+          const combined = AbortSignal.any([signal, streamSignal, deadline])
+          const { byId, watermark } = await readScopedSummaries(batchIds, combined)
+          if (combined.aborted || isStale() || !store.getAuthenticated() ||
+              store.sseCursor?.bootId !== snapshot.bootId || watermark.bootId !== snapshot.bootId || watermark.seq < snapshot.seq) return
+          store.runInBatch(() => {
+            const retained = store.collectConversationSnapshotTargets()
+            for (const id of batchIds) {
+              if (pending.delete(id) && retained.has(id)) apply(id, byId.get(id), watermark.seq)
+            }
+          })
+        },
+      }))
+    }
+    await Promise.all(reads)
+    if (verifyingIds === pending) {
+      verifyingIds = undefined
+      if (!streamSignal.aborted) scheduleRead()
+    }
+  }
+
   function scheduleRead(): void {
     if (scheduled) return
     scheduled = true
@@ -115,25 +155,29 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
       const { authenticated, ssePhase } = store.getAuthSlice()
       if (loggedOut || !authenticated || ssePhase === 'reconnecting') return
       const ids = [...subscriptions]
-        .filter(([id, entry]) => entry.listeners.size > 0 && !entry.batch && !getConversationSummaryState(id))
+        .filter(([id, entry]) => entry.listeners.size > 0 && !entry.batch && !verifyingIds?.has(id) && !getConversationSummaryState(id))
         .map(([id]) => id)
       for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) readBatch(ids.slice(offset, offset + BATCH_SIZE))
     })
   }
 
+  const cancelSnapshotVerification = (id: number): void => { verifyingIds?.delete(id) }
+
   // Called for accepted frames inside the SSE batch. Even an identical upsert carries a new sequence.
   function observeFrame(id: number, seq: number, deleted: boolean): void {
+    cancelSnapshotVerification(id)
     const entry = subscriptions.get(id)
     if (!entry) return
     hasPendingObservation = true
     entry.frame = { seq, deleted }
-    if (entry.cold && entry.cold.watermark.seq < seq) entry.cold = undefined
+    if (entry.cold && (deleted || entry.cold.watermark.seq < seq)) entry.cold = undefined
     entry.loadError = undefined
   }
 
   requests.onSessionReset = (scope, snapshot) => {
     hasPendingObservation = true
     loggedOut = scope === 'logout'
+    verifyingIds = undefined
     for (const [id, entry] of subscriptions) {
       cancelRead(id, entry)
       const watermark = entry.cold?.watermark
@@ -192,5 +236,5 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     publish(id, entry)
   }
 
-  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary, observeFrame }
+  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary, observeFrame, verifySnapshot, cancelSnapshotVerification }
 }

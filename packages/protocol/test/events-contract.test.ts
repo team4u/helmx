@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'vitest'
 import {
-  EVENT_PAYLOAD_SCHEMAS, applyConversationLiveDelta, applyTextPrefix, checkSchema, diffConversationLive,
+  EVENT_PAYLOAD_SCHEMAS, applyConversationLiveDelta, applyTextPrefix, checkSchema, createEventSnapshotAssembler, diffConversationLive,
   diffTextPrefix, encodeSessionDocSubParam, parseSessionDocSubParam, sameConversationLiveContent, sameQueuedInputs,
   type ConversationDetail, type ConversationLive, type ConversationLiveDelta, type ConversationLiveEvent,
   type ConversationLiveModelIdentity, type ConversationStreamEvent, type ConversationSummary, type ConversationTurnContextEvent,
@@ -18,6 +18,22 @@ import type {
   HostEventMap as BrowserHostEventMap, HostNodesSlice as BrowserHostNodesSlice, HostProfilesSlice as BrowserHostProfilesSlice,
 } from '../src/browser.js'
 import { assertHelmxError, makeSummary } from './helpers/assert.js'
+
+test('snapshot coverage belongs to the header of a logical SSE snapshot', () => {
+  const assemble = createEventSnapshotAssembler()
+  assert.deepEqual(assemble('snapshot', { seq: 1, conversations: [] }), {
+    event: 'snapshot', payload: { seq: 1, conversations: [] },
+  })
+  assert.throws(() => assemble('snapshot', { seq: 1, conversationCoverage: null }), /conversation coverage/)
+  assert.throws(() => assemble('snapshot', { seq: 1, conversationCoverage: 'partial', more: true }), /conversation coverage/)
+  assert.equal(assemble('snapshot', { seq: 2, conversationCoverage: 'sparse', more: true }), undefined)
+  assert.equal(assemble('snapshot.part', { seq: 2, conversations: [] }), undefined)
+  assert.deepEqual(assemble('snapshot.end', { seq: 2 }), {
+    event: 'snapshot', payload: { seq: 2, conversationCoverage: 'sparse', conversations: [] },
+  })
+  assert.equal(assemble('snapshot', { seq: 3, more: true }), undefined)
+  assert.throws(() => assemble('snapshot.part', { seq: 3, conversationCoverage: 'sparse' }), /continuation/)
+})
 
 test('encodeSessionDocSubParam / parseSessionDocSubParam: round-trip, strip stray fields, and reject invalid inputs without secret echo', () => {
   const validCases: SessionDocSubscription[] = [

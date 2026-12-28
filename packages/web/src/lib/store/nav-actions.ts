@@ -2,7 +2,7 @@
  * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  */
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationSummary, SnapshotConversationCoverage } from '@helmx/protocol/browser'
 import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
@@ -90,7 +90,7 @@ export interface StoreNavActions extends PublicStoreNavActions {
   editorChanged: (panel: FocusedPanel, key: string) => void
   clearEscTimer: () => void
   reconcileEscAbort: () => void
-  acceptConversationSnapshot: (ids: Set<number>) => ReadonlySet<number>
+  acceptConversationSnapshot: (ids: Set<number>, coverage?: SnapshotConversationCoverage) => ReadonlySet<number>
   observeConversationUpsert: (id: number) => void
   applyConversationDeletion: (id: number, summary: ConversationSummary | undefined) => void
   applyPrimaryTarget: (target: ResolvedTarget) => void
@@ -311,6 +311,10 @@ export function createStoreNavActions(
       if (anchored.kind !== 'agent') clearStandbyFocusRequest()
       const nav = store.getNavSlice()
       const resolvedReplace = opts?.replaceTarget === undefined ? undefined : typeof opts.replaceTarget === 'string' ? (resolveTargetString(opts.replaceTarget, convs) ?? undefined) : opts.replaceTarget
+      if (resolvedReplace?.kind === 'agent' && anchored.kind === 'conversation') {
+        // First-send HTTP success can reach navigation before the corresponding SSE upsert.
+        store.requestActions.conversationSummaries.cancelSnapshotVerification(anchored.conversationId)
+      }
       const highlightedEntry = conversationEntryHighlight(anchored)
 
       if (!opts?.split) {

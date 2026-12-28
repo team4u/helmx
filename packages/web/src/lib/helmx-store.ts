@@ -13,6 +13,7 @@ import type {
   ConversationSummary,
   HelmxLocale,
   HostModelsSlice,
+  HelmxSnapshot,
   LocalizedText,
   PluginSummary,
   SidebarViewsPreference,
@@ -24,7 +25,8 @@ import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts } from '../conversation/composer-inserts.js'
 import { resetRecoverableDrafts } from '../conversation/composer-recovery.js'
-import { resetStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDirtyDraftKeys } from '../conversation/agent-standby/standby-drafts.js'
+import { getComposerDirtySummary } from '../conversation/composer-dirty.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
@@ -147,28 +149,47 @@ export class HelmxExternalStore {
   private composerPersistenceEpoch = 0
 
   sseCursor: SseCursor | null = null
-  private conversationSnapshot?: { cursor: SseCursor; byId: ReadonlyMap<number, ConversationSummary> }
+  private conversationSnapshot?: { cursor: SseCursor; completeDirectory?: ReadonlyMap<number, ConversationSummary> }
   private readonly conversationDeletions = new Map<number, number>()
   private conversationQueryEvidenceVersion = 0
 
   getConversationQueryEvidenceVersion = (): number => this.conversationQueryEvidenceVersion
 
-  observeConversationSnapshot({ bootId, seq }: SseCursor, summaries: readonly ConversationSummary[]): void {
-    this.conversationSnapshot = { cursor: { bootId, seq }, byId: conversationIndex(summaries) }
-    this.conversationDeletions.clear()
+  observeConversationSnapshot(
+    { bootId, seq, conversationCoverage }: SseCursor & Pick<HelmxSnapshot, 'conversationCoverage'>,
+    summaries: readonly ConversationSummary[],
+  ): void {
+    const complete = conversationCoverage !== 'sparse'
+    if (complete || this.conversationSnapshot?.cursor.bootId !== bootId) this.conversationDeletions.clear()
+    this.conversationSnapshot = {
+      cursor: { bootId, seq },
+      ...(complete && { completeDirectory: conversationIndex(summaries) }),
+    }
     this.conversationQueryEvidenceVersion++
   }
 
   observeConversationDeletion(id: number, seq: number): void {
-    this.conversationDeletions.set(id, seq)
+    this.conversationDeletions.set(id, Math.max(seq, this.conversationDeletions.get(id) ?? -1))
     this.conversationQueryEvidenceVersion++
+  }
+
+  observeConversationUpsert(id: number, seq: number): void {
+    const deletedAt = this.conversationDeletions.get(id)
+    if (deletedAt !== undefined && seq > deletedAt) {
+      this.conversationDeletions.delete(id)
+      this.conversationQueryEvidenceVersion++
+    }
+  }
+
+  isConversationKnownDeleted(id: number): boolean {
+    return this.conversationDeletions.has(id)
   }
 
   isConversationQueryRowObsolete(id: number, { bootId, seq }: SseCursor): boolean {
     const snapshot = this.conversationSnapshot
     return snapshot?.cursor.bootId === bootId && (
       (this.conversationDeletions.get(id) ?? -1) >= seq ||
-      (snapshot.cursor.seq >= seq && !snapshot.byId.has(id))
+      (snapshot.cursor.seq >= seq && snapshot.completeDirectory?.has(id) === false)
     )
   }
   lastSyncedLocation: WorkspaceLocationState
@@ -252,6 +273,27 @@ export class HelmxExternalStore {
   }
 
   /** @internal */ isDisposed = (): boolean => this.disposed
+  collectConversationSnapshotTargets(): Set<number> {
+    const ids = this.workspaceTabs.collectRetainedConversationIds()
+    for (const id of this.detailListenerCounts.keys()) ids.add(id)
+    for (const id of this.artifactListenerCounts.keys()) ids.add(id)
+    for (const id of getComposerDirtySummary().conversationIds) ids.add(id)
+    for (const key of standbyDirtyDraftKeys()) {
+      const draft = getStandbyDraft(key)
+      if (!draft.sending && draft.conversationId !== undefined) ids.add(draft.conversationId)
+    }
+    const { live, conversationArtifacts, loadErrors } = this.getStateInternal()
+    for (const ask of live.pendingAsks) ids.add(ask.conversationId)
+    for (const id of Object.keys(live.conversationLives)) ids.add(Number(id))
+    for (const id of Object.keys(live.conversationDetails)) ids.add(Number(id))
+    for (const id of Object.keys(conversationArtifacts)) ids.add(Number(id))
+    for (const key of Object.keys(loadErrors)) {
+      const match = /^(?:conversation|history|artifacts):(\d+)$/.exec(key)
+      if (match) ids.add(Number(match[1]))
+    }
+    return ids
+  }
+
   /** @internal */ hasDetailListeners = (id: number): boolean => (this.detailListenerCounts.get(id) ?? 0) > 0
   /** @internal */ hasArtifactListeners = (id: number): boolean => (this.artifactListenerCounts.get(id) ?? 0) > 0
   /** @internal */ getStateInternal = (): HelmxZustandState => this.pendingBatchState ?? this.zustand.getState()

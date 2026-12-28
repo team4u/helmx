@@ -2,6 +2,7 @@
  * Store-owned unified workspace scene & multi-tab controller for HelmxExternalStore.
  * Single owner of `WorkspaceTabsControllerState` and per-tab companion right-stage memory.
  */
+import type { SnapshotConversationCoverage } from '@helmx/protocol/browser'
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
 import { assistantTarget } from '../../assistant/personal.js'
 import { resetRecoverableDrafts } from '../../conversation/composer-recovery.js'
@@ -65,7 +66,7 @@ import {
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
 import { normalizeTabMru } from '../tab-mru.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type FocusedPanel, type ResolvedTarget } from '../types.js'
+import { isInlineRightStageViewport, isSameResolvedTarget, modalConversationId, resolveTargetString, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import {
   hydrateTabRightMemoryFromScene,
   hydrateWorkspaceTabsFromScene,
@@ -441,7 +442,26 @@ export class StoreWorkspaceTabsController {
     this.store.uiState.evictScope(`conv:${id}`, { descendants: true })
   }
 
-  acceptConversationSnapshot = (ids: Set<number>): ReadonlySet<number> => this.tabs.catalog.acceptConversationSnapshot(ids)
+  collectRetainedConversationIds(): Set<number> {
+    const ids = new Set<number>()
+    const addId = (id: number | undefined) => { if (id !== undefined) ids.add(id) }
+    const addTarget = (target: ResolvedTarget) => { if (target.kind === 'conversation') ids.add(target.conversationId) }
+    const addStage = (stage: RightStageState) => { for (const frame of stage.tabs) addId(rightStageFrameConversationId(frame)) }
+    const { primaryTarget, rightStage, activeModal } = this.state.nav
+    addTarget(primaryTarget)
+    addId(modalConversationId(activeModal))
+    addStage(rightStage)
+    for (const target of Object.values(this.workspace.targetByKey)) addTarget(target)
+    for (const { stage } of this.tabs.owner.memory.values()) addStage(stage)
+    for (const { target, right } of this.workspace.recentlyClosed) {
+      addTarget(target)
+      if (right) addStage(right.stage)
+    }
+    return ids
+  }
+
+  acceptConversationSnapshot = (ids: Set<number>, coverage: SnapshotConversationCoverage = 'complete'): ReadonlySet<number> =>
+    this.tabs.catalog.acceptConversationSnapshot(ids, coverage)
 
   observeConversationUpsert = (id: number): void => this.tabs.catalog.observeConversationUpsert(id)
 
@@ -486,7 +506,9 @@ export class StoreWorkspaceTabsController {
     const plugins = Array.isArray(live.plugins) ? live.plugins : []
     this.pluginsLoaded ||= plugins.length > 0 || auth.kernelBootId !== null
     return {
-      conversations, missingConversations: this.tabs.catalog.missingConversations,
+      conversations, missingConversations: {
+        has: id => this.tabs.catalog.missingConversations.has(id) || this.store.isConversationKnownDeleted(id),
+      },
       plugins, pluginsLoaded: this.pluginsLoaded,
       profiles: Array.isArray(profilesSlice.profiles) ? profilesSlice.profiles : [],
       profilesReady: profilesSlice.profilesLoaded && !Object.hasOwn(loadErrors, 'assets:profiles'),

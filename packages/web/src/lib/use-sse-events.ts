@@ -1,5 +1,5 @@
 /**
- * SSE 实时订阅、短断线续传（bootId + seq 水位与失败回退全量 snapshot）、
+ * SSE 实时订阅、短断线续传（bootId + seq 水位与快照回退）、
  * 空闲看门狗及指数退避重连状态机 hook。
  */
 import { useEffect } from 'react'
@@ -21,7 +21,7 @@ import {
   detachAnchoredStandbyDraft, isAnchoredConversationProgressed, reconcileAnchoredStandbyDrafts,
 } from '../conversation/agent-standby/standby-drafts.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from './browser-notification.js'
-import { conversationIndex } from './conversation-index.js'
+import { changeSummary, conversationIndex } from './conversation-index.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import {
@@ -31,6 +31,7 @@ import {
   applyTransientLiveDeltaFrame,
   applyTransientLiveFrame,
   extractDocErrorPluginId,
+  evictConversationDetails,
   withoutKeys,
   isPluginSummaryActive,
   omitPluginDocLoadErrors,
@@ -75,6 +76,7 @@ interface FrameHandlerContext {
   store: HelmxExternalStore
   unreadSync: UseSseEventsOptions['unreadSync']
   streamState: StreamSessionState
+  signal: AbortSignal
   announceLive: () => void
   resetRetry: () => void
 }
@@ -103,21 +105,26 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   }
   const { store, unreadSync } = ctx
   const prevLive = store.getLiveState()
-  // Validate and assemble the full replacement before invalidating any retained resource.
+  // Validate the replacement before invalidating any retained resource.
   const nextLive = applySnapshot(prevLive, snap)
   const prevDetails = prevLive.conversationDetails
   const prevPlugins = store.getState().pluginById
-  // The wire snapshot is a complete directory. The local summary cache is not an existence check.
+  const coverage = snap.conversationCoverage ?? 'complete'
+  const sparse = coverage === 'sparse'
   const nextConvIds = new Set(snap.conversations.map((c) => c.id))
-  const missingFromSnapshot = (id: number): boolean => !nextConvIds.has(id)
-  const deletedIds = store.navActions.acceptConversationSnapshot(nextConvIds)
+  const missingFromSnapshot = (id: number): boolean => !sparse && !nextConvIds.has(id)
+  const deletedIds = store.navActions.acceptConversationSnapshot(nextConvIds, coverage)
 
   ctx.streamState.mode = 'fresh'
   store.requests.resetOnSnapshot(snap)
   unreadSync.unreadClearInFlight.current.clear()
   unreadSync.unreadClearedSeq.current.clear()
   reconcilePluginClientCache(snap.plugins)
-  reconcileAnchoredStandbyDrafts(snap.conversations)
+  if (sparse) {
+    for (const summary of snap.conversations) {
+      if (isAnchoredConversationProgressed(summary)) detachAnchoredStandbyDraft(summary.id)
+    }
+  } else reconcileAnchoredStandbyDrafts(snap.conversations)
 
   const changes = pluginChanges(prevPlugins, snap.plugins, 'snapshot')
   reconcileSessionDocs(changes, deletedIds)
@@ -139,14 +146,14 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   )
 
   store.observeConversationSnapshot(snap, nextLive.conversations)
-  store.updateLive(() => nextLive)
+  store.updateLive(() => sparse ? { ...nextLive, conversationDetails: { ...prevDetails, ...nextLive.conversationDetails } } : nextLive)
   if (snap.uiPreferences !== undefined) {
     const parsed = parseUiPreferencesOrNull(snap.uiPreferences)
     if (parsed !== null) store.applyServerUiPreferences(parsed)
   }
   observeOptionalEpoch(snap.serverTime)
   observeLiveFrameClocks(snap.conversationLives)
-  store.sseCursor = { bootId: snap.bootId, seq: snap.seq }
+  const cursor = store.sseCursor = { bootId: snap.bootId, seq: snap.seq }
   store.setKernelBootId(snap.bootId)
 
   store.setConversationArtifacts(prev => withoutKeys(prev, Object.keys(prev).map(Number).filter(missingFromSnapshot)))
@@ -156,26 +163,67 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
     for (const id of deletedIds) store.navActions.applyConversationDeletion(id, previousSummaries.get(id) ?? prevDetails[id])
   }
   ctx.resetRetry()
-  ctx.announceLive()
-
   const readTargets = new Set(unreadSync.visibleConversationIds())
-  const openDetails = new Set(readTargets)
+  const detailTargets = new Set(sparse ? [] : readTargets)
   // Embedded readers retain detail without participating in read receipts.
-  for (const id of nextConvIds) if (store.hasDetailListeners(id)) openDetails.add(id)
-  for (const id of openDetails) {
-    const detail = prevDetails[id]
-    const summary = store.getConversationSummary(id)
-    if (!isCurrentAtRest(summary, detail)) {
-      void store.actions.loadConversationDetail(id, true, detail ? { silent: true } : undefined)
-    } else if (readTargets.has(id) && prevLive.seq < 0 && summary && store.getConversationArtifactsMap()[id] && !store.requests.artifactsWatermarks.has(id)) {
-      // Before the first snapshot, deep links can finish both reads without a summary to sample.
-      store.requests.artifactsWatermarks.set(id, artifactWatermark(summary))
-    }
-    if (readTargets.has(id)) {
-      ensureConversationArtifacts(store, id, detail !== undefined)
-      unreadSync.clearVisibleConversationUnread(id)
-    }
+  for (const id of nextConvIds) if (readTargets.has(id) || store.hasDetailListeners(id)) detailTargets.add(id)
+  for (const id of detailTargets) refreshSnapshotReader(id, readTargets.has(id), prevLive.seq < 0, ctx)
+
+  if (sparse && verifySparseSnapshot(cursor, nextConvIds, prevLive.conversations, ctx) && store.getHomeLandingPending()) return
+  ctx.announceLive()
+}
+
+function refreshSnapshotReader(id: number, visible: boolean, initial: boolean, { store, unreadSync }: FrameHandlerContext): void {
+  const detail = store.getConversationDetail(id)
+  const summary = store.getConversationSummary(id)
+  if (!isCurrentAtRest(summary, detail)) {
+    void store.actions.loadConversationDetail(id, true, detail ? { silent: true } : undefined)
+  } else if (visible && initial && summary && store.getConversationArtifactsMap()[id] && !store.requests.artifactsWatermarks.has(id)) {
+    // Before the first snapshot, deep links can finish both reads without a summary to sample.
+    store.requests.artifactsWatermarks.set(id, artifactWatermark(summary))
   }
+  if (visible) {
+    ensureConversationArtifacts(store, id, detail !== undefined)
+    unreadSync.clearVisibleConversationUnread(id)
+  }
+}
+
+function verifySparseSnapshot(cursor: SseCursor, nextIds: ReadonlySet<number>, previous: ConversationSummary[], ctx: FrameHandlerContext): boolean {
+  const { store, signal, unreadSync } = ctx
+  const ids = [...store.collectConversationSnapshotTargets()].filter(id =>
+    Number.isSafeInteger(id) && id > 0 && !nextIds.has(id) && !store.isConversationKnownDeleted(id))
+  if (ids.length === 0) return false
+  const previousById = conversationIndex(previous)
+  const fallbacks = new Map(ids.map(id => [id, previousById.get(id)]))
+  const epoch = store.requests.sessionEpoch
+  const invalidateResume = () => {
+    // Replaying events alone cannot finish a cancelled sparse directory check.
+    if (epoch === store.requests.sessionEpoch) store.sseCursor = null
+  }
+  signal.addEventListener('abort', invalidateResume, { once: true })
+  void store.requestActions.conversationSummaries.verifySnapshot(ids, cursor, signal, (id, summary, seq) => {
+    if (summary) {
+      store.navActions.observeConversationUpsert(id)
+      store.updateLive(live => ({ ...live, conversations: changeSummary(live.conversations, id, summary) }))
+      if (isAnchoredConversationProgressed(summary)) detachAnchoredStandbyDraft(id)
+      const visible = unreadSync.visibleConversationIds().includes(id)
+      if (visible || store.hasDetailListeners(id)) refreshSnapshotReader(id, visible, false, ctx)
+    } else {
+      const fallback = store.getConversationDetail(id) ?? fallbacks.get(id)
+      store.observeConversationDeletion(id, seq)
+      store.requestActions.conversationSummaries.observeFrame(id, seq, true)
+      store.updateLive(live => evictConversationDetails({
+        ...live,
+        conversationLives: withoutKeys(live.conversationLives, [id]),
+        pendingAsks: live.pendingAsks.filter(ask => ask.conversationId !== id),
+      }, [id]))
+      cleanUpDeletedConversation(id, fallback, ctx)
+    }
+  }).then(() => {
+    signal.removeEventListener('abort', invalidateResume)
+    if (!signal.aborted && epoch === store.requests.sessionEpoch && store.getAuthenticated()) ctx.announceLive()
+  })
+  return true
 }
 
 function handleResumedFrame(payload: unknown, ctx: FrameHandlerContext): void {
@@ -306,17 +354,19 @@ function dispatchFrameSideEffects(
       }
     }
   }
-  if (deletedId !== undefined) {
-    unreadSync.unreadClearInFlight.current.delete(deletedId)
-    unreadSync.unreadClearedSeq.current.delete(deletedId)
-    const dropKeys = store.requests.abortConversation(deletedId)
-    store.requests.forgetConversation(deletedId)
-    store.navActions.applyConversationDeletion(deletedId, deletedSummary)
-    detachAnchoredStandbyDraft(deletedId)
-    store.setLoadErrors(prev => withoutKeys(prev, dropKeys))
-    store.setConversationArtifacts(prev => withoutKeys(prev, [deletedId]))
-    evictSessionDocsOfConversation(deletedId)
-  }
+  if (deletedId !== undefined) cleanUpDeletedConversation(deletedId, deletedSummary, ctx)
+}
+
+function cleanUpDeletedConversation(id: number, summary: ConversationSummary | undefined, { store, unreadSync }: FrameHandlerContext): void {
+  unreadSync.unreadClearInFlight.current.delete(id)
+  unreadSync.unreadClearedSeq.current.delete(id)
+  const dropKeys = store.requests.abortConversation(id)
+  store.requests.forgetConversation(id)
+  store.navActions.applyConversationDeletion(id, summary)
+  detachAnchoredStandbyDraft(id)
+  store.setLoadErrors(prev => withoutKeys(prev, dropKeys))
+  store.setConversationArtifacts(prev => withoutKeys(prev, [id]))
+  evictSessionDocsOfConversation(id)
 }
 
 function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
@@ -348,7 +398,10 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
     ctx.announceLive()
   }
   if (frame.seq <= oldSeq) return
-  if (changed) store.requestActions.conversationSummaries.observeFrame(changed.id, frame.seq, false)
+  if (changed) {
+    store.observeConversationUpsert(changed.id, frame.seq)
+    store.requestActions.conversationSummaries.observeFrame(changed.id, frame.seq, false)
+  }
   if (deletedId !== undefined) {
     store.observeConversationDeletion(deletedId, frame.seq)
     store.requestActions.conversationSummaries.observeFrame(deletedId, frame.seq, true)
@@ -393,7 +446,7 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
           store.setSseConnectionMeta({ ssePhase: 'connected', sseReconnectAttempt: 0 })
         })
       }
-      const ctx: FrameHandlerContext = { store, unreadSync: syncFacade, streamState, announceLive, resetRetry: () => { retry = 0 } }
+      const ctx: FrameHandlerContext = { store, unreadSync: syncFacade, streamState, signal: myController.signal, announceLive, resetRetry: () => { retry = 0 } }
 
       const assembleSnapshot = createEventSnapshotAssembler()
       try {
@@ -443,8 +496,8 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
         })
       } catch (error) {
         if (active && !myController.signal.aborted) store.setConnectionError(errorText(error))
-        myController.abort()
       } finally {
+        myController.abort()
         connecting = false
         controller = undefined
         if (active && !loggedOut) {

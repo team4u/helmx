@@ -6,6 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { useConversationSummaries, usePluginClientHost, type ConversationSummariesResult, type PluginClientHostPort } from '@helmx/plugin-client'
 import { deferred } from '@helmx/test-kit'
+import { UiStateStore } from '@helmx/ui'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
 import { eventFrame } from './helpers/shell-api.js'
 import { afterAll, beforeAll, describe, test } from 'vitest'
@@ -34,6 +35,7 @@ import {
 import { artifactsApi, conversationsApi, coreRpc, setStoredToken } from '../src/lib/api.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { useHelmxExternalStore } from '../src/lib/store-context.js'
+import { WORKSPACE_SCENE_ADDRESS, type WorkspaceSceneSnapshot } from '../src/lib/workspace-scene-model.js'
 import { eventStreamResponse, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { withLiveStore, type mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
@@ -1041,6 +1043,157 @@ describe('sse-resume', () => {
       URL.createObjectURL = origCreate
       URL.revokeObjectURL = origRevoke
     }
+  })
+
+  test('a sparse cold start restores the saved active tab and looks up only retained conversation IDs', async () => {
+    const cold = [conv(11, 'Saved active'), conv(12, 'Saved tab'), conv(13, 'Saved workbench')]
+    const saved = new UiStateStore({ autoBindUnload: false })
+    const scene: WorkspaceSceneSnapshot = {
+      version: 2, activeKey: 'c/11', mru: ['c/11', 'c/12'], recentlyClosed: [],
+      tabs: [
+        { key: 'c/11', label: 'Saved active', targetToken: 'c/11' },
+        { key: 'c/12', label: 'Saved tab', targetToken: 'c/12', right: {
+          tabs: ['wb@13/artifacts'], activeKey: 'wb:13:artifacts', mru: ['wb:13:artifacts'], collapsed: true, maximized: false,
+        } },
+      ],
+    }
+    saved.set(WORKSPACE_SCENE_ADDRESS, scene, { tier: 'hybrid' })
+    const draft = { owner: 'composer', key: 'draft', scopeKey: 'conv:11' }
+    saved.set(draft, 'unsent', { tier: 'session' })
+    saved.dispose()
+    const started = deferred<void>()
+    const reply = deferred<Response>()
+    let store!: HelmxExternalStore
+    function StoreProbe() { store = useHelmxExternalStore()!; return null }
+    const reads: number[][] = []
+    await withSseHarness({ children: e(StoreProbe), onFetch: path => {
+      if (path.startsWith('/api/conversations?')) {
+        const query = new URL(path, 'http://localhost').searchParams
+        assert.equal(query.get('withWatermark'), 'true')
+        reads.push(JSON.parse(query.get('conversationIds')!))
+        started.resolve()
+        return reply.promise
+      }
+      if (path === '/api/profiles') return jsonOk([{ id: 'assistant', name: 'Assistant' }])
+      if (path.startsWith('/api/conversations/11?')) return jsonOk({ ...cold[0], entries: [] })
+      return undefined
+    } }, async h => {
+      const { stream } = await h.queueStream().connected()
+      await actDo(async () => {
+        stream.send(snapFrame({ seq: 10, conversationCoverage: 'sparse', conversations: [conv(90, 'Live')] }))
+        await started.promise
+      })
+      assert.equal(store.isConversationQueryRowObsolete(11, { bootId: 'b1', seq: 10 }), false)
+      assert.equal(store.isConversationQueryRowObsolete(99, { bootId: 'b1', seq: 10 }), false)
+      assert.deepEqual(reads.map(ids => ids.toSorted((a, b) => a - b)), [[11, 12, 13]])
+      await actDo(() => reply.resolve(jsonOk({ conversations: cold, watermark: { bootId: 'b1', seq: 10 } })))
+      await h.waitFor(o => o.primaryTarget.kind === 'conversation' && o.primaryTarget.conversationId === 11)
+      assert.equal(store.getConversationSummary(11)?.title, 'Saved active')
+      assert.ok(store.getWorkspaceTabs().targetByKey['c/12'])
+      assert.equal(store.uiState.get(draft, '', { tier: 'session' }), 'unsent')
+      await actDo(() => store.actions.activateWorkspaceTab('c/12'))
+      assert.equal(store.getRightStage().activeKey, 'wb:13:artifacts')
+    })
+  })
+
+  test('sparse snapshot cleanup requires current by-ID evidence and survives a cancelled read across boots', async () => {
+    let store!: HelmxExternalStore
+    function StoreProbe() { store = useHelmxExternalStore()!; return null }
+    const gone = conv(2, 'Gone', { cwd: '/workspace/gone' })
+    const draft = { owner: 'composer', key: 'draft', scopeKey: 'conv:2' }
+    const started = deferred<AbortSignal>()
+    const cancelledReply = deferred<Response>()
+    const reads: number[][] = []
+    await withSseHarness({ hash: '#/c/2?modal=file&conv=2&path=README.md', children: e(StoreProbe), onFetch: (path, init) => {
+      if (path.startsWith('/api/conversations?')) {
+        const query = new URL(path, 'http://localhost').searchParams
+        reads.push(JSON.parse(query.get('conversationIds')!))
+        if (reads.length === 1) return jsonOk({ error: { message: 'Unavailable' } }, 503)
+        if (reads.length === 2) return jsonOk({ conversations: [], watermark: { bootId: 'old-boot', seq: 99 } })
+        if (reads.length === 3) return jsonOk({ conversations: [], watermark: { bootId: 'b1', seq: 2 } })
+        if (reads.length === 4) {
+          started.resolve(init?.signal!)
+          return cancelledReply.promise
+        }
+        return jsonOk({ conversations: [], watermark: { bootId: 'b2', seq: 1 } })
+      }
+      if (path.startsWith('/api/conversations/2?')) return jsonOk({ ...gone, entries: [] })
+      return undefined
+    } }, async h => {
+      const first = await h.openSnapshot({ conversations: [gone, conv(60, 'Unretained')] })
+      await actDo(() => {
+        store.actions.openRightWorkbench({ conversationId: 2, tab: 'artifacts' })
+        store.actions.setActiveModal({ kind: 'workspace-file', conversationId: 2, path: 'README.md' })
+        store.uiState.set(draft, 'unsent', { tier: 'session' })
+        store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 2) }))
+      })
+      let current = first
+      for (const seq of [2, 3, 4]) {
+        current = await h.reconnect(current.end)
+        await actDo(() => current.send(snapFrame({ seq, conversationCoverage: 'sparse' })))
+        await h.waitFor(o => o.sseConnected && reads.length === seq - 1)
+        assert.equal(store.uiState.get(draft, '', { tier: 'session' }), 'unsent')
+        assert.equal(store.getRightStage().activeKey, 'wb:2:artifacts')
+        assert.equal(store.getActiveModal()?.kind, 'workspace-file')
+        assert.equal(store.isConversationQueryRowObsolete(2, { bootId: 'b1', seq }), false)
+      }
+
+      const interrupted = await h.reconnect(current.end)
+      await actDo(async () => {
+        interrupted.send(snapFrame({ seq: 5, conversationCoverage: 'sparse' }))
+        await started.promise
+      })
+      const signal = await started.promise
+      const restarted = await h.reconnect(interrupted.end, '/api/events')
+      assert.equal(signal.aborted, true)
+      restarted.send(snapFrame({ bootId: 'b2', seq: 1, conversationCoverage: 'sparse' }))
+      await h.waitFor(o => o.primaryTarget.kind === 'agent' && o.activeModal === null && o.rightStage.tabs.length === 0)
+      await actDo(() => cancelledReply.resolve(jsonOk({ conversations: [gone], watermark: { bootId: 'b1', seq: 99 } })))
+      assert.deepEqual(reads, [[2], [2], [2], [2], [2]])
+      assert.equal(store.uiState.get(draft, '', { tier: 'session' }), '')
+      assert.equal(store.getConversationSummary(2), undefined)
+      assert.equal(store.isConversationQueryRowObsolete(2, { bootId: 'b2', seq: 1 }), true)
+    })
+  })
+
+  test('a sparse lookup yields to explicit delete and upsert frames and leaves a first send in its new tab', async () => {
+    const reply = deferred<Response>()
+    const started = deferred<void>()
+    const deleted = conv(2, 'Will be deleted')
+    let requested: number[] = []
+    let store!: HelmxExternalStore
+    function StoreProbe() { store = useHelmxExternalStore()!; return null }
+    await withSseHarness({ hash: '#/c/1', children: e(StoreProbe), onFetch: path => {
+      if (!path.startsWith('/api/conversations?')) return undefined
+      requested = JSON.parse(new URL(path, 'http://localhost').searchParams.get('conversationIds')!)
+      started.resolve()
+      return reply.promise
+    } }, async h => {
+      const first = await h.openSnapshot({ conversations: [conv(1, 'Active'), deleted] })
+      await actDo(() => store.actions.openRightConversation(2))
+      const release = store.retainConversationDetail(3)
+      const sparse = await h.reconnect(first.end)
+      await actDo(async () => {
+        sparse.send(snapFrame({ seq: 2, conversationCoverage: 'sparse' }))
+        await started.promise
+      })
+      assert.deepEqual(requested.toSorted((a, b) => a - b), [1, 2, 3])
+      release()
+      const standby = { kind: 'agent', profileId: 'assistant' } as const
+      await actDo(() => {
+        store.actions.openTarget(standby)
+        store.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { replaceTarget: standby, tabMode: 'pinned', history: 'replace' })
+        sparse.send(eventFrame(3, { type: 'conversation.upsert', conversation: conv(1, 'Live update') }))
+        sparse.send(eventFrame(4, { type: 'conversation.deleted', conversationId: 2 }))
+      })
+      await h.waitFor(o => o.rightStage.tabs.length === 0 && store.getConversationSummary(1)?.title === 'Live update')
+      await actDo(() => reply.resolve(jsonOk({ conversations: [deleted], watermark: { bootId: 'b1', seq: 2 } })))
+      assert.ok(store.getWorkspaceTabs().targetByKey['c/1'])
+      assert.equal(store.getConversationSummary(2), undefined)
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+      assert.ok(store.getWorkspaceTabs().targetByKey['c/3'])
+      assert.equal(store.getWorkspaceTabs().targetByKey['agent:assistant'], undefined)
+    })
   })
 
   test('an explicit delete clears tabs and scoped state after the summary was evicted', async () => {
