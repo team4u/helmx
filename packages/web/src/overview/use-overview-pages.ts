@@ -23,6 +23,8 @@ type PageRequest = {
   invalidation: object
   metadata?: MetadataContinuation
   rowsRevision?: string
+  refreshAt?: number
+  limit?: number
 }
 type PageState = {
   query: OverviewPageQuery | undefined
@@ -31,6 +33,7 @@ type PageState = {
   result?: OverviewMetadata
   invalidation: object
   pages: ReadonlyMap<string, GroupPage>
+  refreshGroups?: readonly string[]
   pending?: PageRequest
   restarted?: boolean
   opening?: string
@@ -69,7 +72,7 @@ function rowsChanged(): CoreRpcError {
 
 function restartPages(state: PageState, invalidation: object, message = OVERVIEW_ROWS_CHANGED): PageState {
   const first = { invalidation }
-  const cleared = { ...state, result: undefined, pages: new Map(), failed: undefined }
+  const cleared = { ...state, result: undefined, pages: new Map(), refreshGroups: undefined, failed: undefined }
   return state.restarted ? failedRequest(cleared, first, message)
     : { ...cleared, restarted: true, pending: first }
 }
@@ -115,7 +118,11 @@ function receiveMetadata(state: PageState, request: PageRequest, reply: Conversa
   }
   const previous = state.result
   const keepPages = previous?.bootId === bootId && previous.rowsRevision === rowsRevision
-  return { ...state, invalidation: request.invalidation, pages: keepPages ? state.pages : new Map(), result, pending: undefined }
+  const previousGroups = new Map(previous?.groups.map(group => [group.key, group.projectionRevision]))
+  const refreshGroups = keepPages ? [...new Set([
+    ...(state.refreshGroups ?? []), ...groups.filter(group => state.pages.has(group.key) && previousGroups.get(group.key) !== group.projectionRevision).map(group => group.key),
+  ])] : undefined
+  return { ...state, invalidation: request.invalidation, pages: keepPages ? state.pages : new Map(), refreshGroups, result, pending: undefined }
 }
 
 function receivePage(state: PageState, request: PageRequest, reply: ConversationTreeQueryResult, obsolete: boolean): PageState {
@@ -124,14 +131,23 @@ function receivePage(state: PageState, request: PageRequest, reply: Conversation
   const previous = request.metadata?.loaded ?? state.result
   if (previous?.bootId === bootId && previous.seq > seq) return failedRequest(state, request, 'conversation_query_stale_page')
   const bucket = state.query?.bucket ?? 'all'
-  const { groupKey, after } = request
+  const { groupKey, after, refreshAt } = request
   if (groupKey === undefined) return receiveMetadata(state, request, reply, bucket)
-  const loaded = after ? state.pages.get(groupKey)?.rows ?? [] : []
-  if (!state.result || !pageMatches(reply, state.result, groupKey, loaded.length)) return restartPages(state, request.invalidation)
+  const group = state.pages.get(groupKey)
+  const loaded = refreshAt !== undefined || after ? group?.rows ?? [] : []
+  const start = refreshAt ?? loaded.length
+  if (!state.result || !pageMatches(reply, state.result, groupKey, start)) return restartPages(state, request.invalidation)
   const { rows, nextCursor } = reply.page!
+  const end = start + rows.length
+  const replacement = [...loaded.slice(0, start), ...rows.map(row => ({ row, seq })), ...loaded.slice(end)]
   const pages = new Map(state.pages)
-  pages.set(groupKey, { rows: [...loaded, ...rows.map(row => ({ row, seq }))], nextCursor })
-  return { ...state, pages, result: { ...state.result, seq, counts: reply.counts }, pending: undefined }
+  pages.set(groupKey, { rows: replacement, nextCursor: end < loaded.length ? group?.nextCursor : nextCursor })
+  const result = { ...state.result, seq, counts: reply.counts }
+  if (refreshAt === undefined) return { ...state, pages, result, pending: undefined }
+  if (end < loaded.length) {
+    return { ...state, pages, result, pending: { ...request, after: nextCursor, refreshAt: end, limit: Math.min(loaded.length - end, CONVERSATION_TREE_MAX_LIMIT) } }
+  }
+  return { ...state, pages, result, pending: undefined, refreshGroups: state.refreshGroups?.filter(key => key !== groupKey) }
 }
 
 // The server projection must establish membership and order for the whole view.
@@ -157,8 +173,8 @@ export function useOverviewPages(query: OverviewPageQuery | undefined, day: numb
     if (!query || !pending || state.query !== query) return
     const controller = new AbortController()
     const { signal } = controller
-    const { groupKey, after, metadata, rowsRevision } = pending
-    const input = groupKey ? { ...query, groupKey, after, rowsRevision }
+    const { groupKey, after, metadata, rowsRevision, limit } = pending
+    const input = groupKey ? { ...query, groupKey, after, rowsRevision, limit: limit ?? query.limit }
       : { ...query, groupsOnly: true, metadataOffset: metadata?.offset, metadataRevision: metadata?.revision, rowsRevision: metadata?.loaded.rowsRevision }
     void readPage(input, signal)
       .then(reply => {
@@ -212,8 +228,12 @@ export function useOverviewPages(query: OverviewPageQuery | undefined, day: numb
       setState(prev => prev.pending ? prev : { ...prev, restarted: false, failed: undefined, pending: { invalidation } })
     } else if (!error && initial) {
       load(initial.key)
+    } else if (!error && result && state.refreshGroups?.length) {
+      const groupKey = state.refreshGroups[0]!
+      const limit = Math.min(pages.get(groupKey)!.rows.length, CONVERSATION_TREE_MAX_LIMIT)
+      setState(prev => prev.pending ? prev : { ...prev, pending: { groupKey, invalidation, rowsRevision: result.rowsRevision, refreshAt: 0, limit } })
     }
-  }, [query, pending, error, state.invalidation, state.opening, invalidation, expanded, initial, pages, load, obsolete, result])
+  }, [query, pending, error, state.invalidation, state.opening, state.refreshGroups, invalidation, expanded, initial, pages, load, obsolete, result])
 
   const staleView = () => {
     if (!result || obsolete || (store && store.getAuthSlice().kernelBootId !== bootId)) return true
@@ -258,7 +278,7 @@ export function useOverviewPages(query: OverviewPageQuery | undefined, day: numb
     if (reply.seq < result.seq || !sameRows(reply, result) || staleView() ||
         selectedRoots.some(root => obsoleteRoot(root, result.bootId))) throw rowsChanged()
   }
-  const refresh = () => setState(prev => ({ ...prev, pages: new Map(), result: undefined, failed: undefined, restarted: false, pending: query && { invalidation } }))
+  const refresh = () => setState(prev => ({ ...prev, pages: new Map(), refreshGroups: undefined, result: undefined, failed: undefined, restarted: false, pending: query && { invalidation } }))
   return { result: obsolete ? undefined : result, pages, load, openGroup, loading: !!pending || obsolete,
     initialLoading: (!result || !!initial || obsolete) && !error,
     error: error?.message, hasMore: !!next || !!error, nextKey: next?.key, readRemaining, verifySelection, refresh }

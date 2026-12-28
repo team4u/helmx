@@ -48,7 +48,7 @@ test('归档读取分组目录和组内游标，跨页全选、整组取消与�
     { match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: (call: RecordedFetchCall) => {
       const id = Number(call.pathname.split('/').at(-1))
       restored.push(id)
-      assert.deepEqual(call.json, { tags: ['keep'] })
+      assert.deepEqual(call.json, { tags: ['keep'], expectedStateSeq: roots[id - 1]!.stateChangeSeq })
       return { ...roots[id - 1], tags: ['keep'] }
     } },
   ], () => withQueryOverview(store, async ({ container }) => {
@@ -85,6 +85,68 @@ test('归档读取分组目录和组内游标，跨页全选、整组取消与�
     assert.ok(!more(container))
     await actClick(buttonByText(container, 'Restore (101)')!)
     assert.deepEqual(restored.sort((a, b) => a - b), roots.map(c => c.id))
+  }))
+})
+
+test('切换普通总览筛选时，旧选择在新卡片页返回前不能提交删除', async () => {
+  const roots = [conv({ id: 1, profileId: 'assistant' }), conv({ id: 2, profileId: 'coder' })]
+  const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { profile: 'assistant' } } })
+  const pending = deferred<void>()
+  const started = deferred<void>()
+  const deleted: unknown[] = []
+  await withFetchJson({
+    'POST /api/conversations/query': async (call: RecordedFetchCall) => {
+      const input = query(call)
+      if (input.profileId === 'coder' && input.groupKey) {
+        started.resolve()
+        await pending.promise
+      }
+      return archiveQueryFixture(store, input, roots)
+    },
+    'POST /api/conversations/bulk-delete': (call: RecordedFetchCall) => { deleted.push(call.json); return {} },
+  }, () => withQueryOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    assert.ok(buttonByText(container, 'Delete (1)'))
+    await act(async () => store.navActions.applyExternalLocation(parseLocationHash('#/overview?sp.profile=coder')))
+    await started.promise
+    try {
+      const remove = [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.startsWith('Delete'))
+      assert.ok(!remove || remove.disabled)
+      await act(async () => { remove?.click() })
+      assert.equal(deleteDialog(), null)
+      assert.deepEqual(deleted, [])
+    } finally {
+      await act(async () => pending.resolve())
+    }
+    assert.deepEqual(cards(container), ['#2'])
+  }))
+})
+
+test('运行组的卡片更新保留安静组续页和跨页选择', async () => {
+  const quiet = Array.from({ length: 75 }, (_, index) => conv({ id: index + 1 }))
+  const root = conv({ id: 101, status: 'working' })
+  const child = conv({ id: 102, parentConversationId: root.id })
+  const store = overviewStore({ conversations: [...quiet, root, child], primaryTarget: { kind: 'overview' } })
+  const requests: ConversationTreeQuery[] = []
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    requests.push(query(call))
+    return archiveQueryFixture(store, query(call))
+  } }, () => withQueryOverview(store, async ({ container }) => {
+    const loadMore = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.startsWith('Load more conversations'))
+    assert.ok(loadMore())
+    await actClick(loadMore())
+    assert.equal(loadMore(), undefined)
+    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Select all'))
+    assert.ok(buttonByText(container, 'Delete (76)'))
+    requests.length = 0
+    await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
+      conversations: live.conversations.map(summary => summary.id === child.id ? { ...summary, status: 'working' } : summary),
+    })))
+    assert.deepEqual(requests.map(input => input.groupKey), [undefined, 'bucket:running'])
+    assert.equal(loadMore(), undefined)
+    assert.ok(buttonByText(container, 'Delete (76)'))
   }))
 })
 

@@ -76,6 +76,7 @@ const row = s.object({
   waitingSince: field.optNonNegInt,
   runningSince: field.optNonNegInt,
   hasError: field.bool, hasWaiting: field.bool, compacting: field.bool,
+  attentionIds: s.optional(s.array(POS)),
   backgroundActive: s.optional(s.literal(true)), childBackgroundActive: s.optional(s.literal(true)),
   tracking: s.optional(s.enum(['open', 'resolved'] as const)),
   trackedAttention: s.optional(s.literal(true)), trackedFailure: s.optional(s.literal(true)),
@@ -85,7 +86,7 @@ const option = s.object({ id: field.nonEmpty, label: field.str })
 const group = s.object({
   key: field.nonEmpty,
   kind: s.enum(['flat', 'source', 'bucket', 'profile', 'node', 'project', 'date', 'linked'] as const),
-  label: field.optStr, count: COUNT, unreadRootCount: field.optNonNegInt,
+  label: field.optStr, count: COUNT, unreadRootCount: field.optNonNegInt, projectionRevision: field.optStr,
 })
 export const conversationTreeQueryResultSchema = s.object({
   bootId: field.nonEmpty, seq: COUNT, rowsRevision: field.nonEmpty,

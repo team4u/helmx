@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import {
-  CONVERSATION_TREE_DEFAULT_LIMIT, isConversationArchived, resolveConversationTreeRootId,
+  CONVERSATION_TREE_DEFAULT_LIMIT, collectBackgroundBadgeDocs, isConversationArchived, resolveConversationTreeRootId,
   type ConversationSummary, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
 } from '@helmx/protocol/browser'
-import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { useHelmxExternalStore, useHelmxSelector, usePluginDocsSubset } from '../lib/store-context.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { composeHonestTreeSummary } from '../shell/attention-model.js'
 import { conversationSubtreeIds, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -38,7 +39,7 @@ interface OverviewInput {
 type ReadLatest = (wire: ConversationSummary, seq: number) => ConversationSummary
 
 function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, localMembers: readonly ConversationSummary[],
-  background: ConversationBackgroundIndex, searching: boolean, profileFiltered: boolean, t: WebMessageTranslator): OverviewCard {
+  background: ConversationBackgroundIndex, profileNames: ReadonlyMap<string, string>, searching: boolean, profileFiltered: boolean, t: WebMessageTranslator): OverviewCard {
   const root = read(row.root, seq)
   const representative = read(row.representative, seq)
   const child = row.childMatch && read(row.childMatch, seq)
@@ -55,13 +56,14 @@ function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, lo
     directOpen: direct ? true as const : undefined,
     childMatch: child && { conv: child, backgroundActive: row.childBackgroundActive === true, ancestorPath: row.ancestorPath },
   }
-  if (row.bucket === 'archived') return { ...archivedOverviewCard(root, row.profileLabel, tree), ...common }
+  const profileLabel = profileNames.get(root.profileId) || row.profileLabel
+  if (row.bucket === 'archived') return { ...archivedOverviewCard(root, profileLabel, tree), ...common }
   const displayedMembers = searching ? [child ?? root] : tree.members
   const backgroundSummary = (activeSource && background.get(activeSource.id)?.summary) || background.get(root.id)?.summary || ''
   const facts = { root, representative, backgroundActive: row.backgroundActive === true,
     backgroundSummary, activeDescendantCount: row.activeDescendantCount }
   return {
-    ...common, ...facts, tree, activeSource, profileLabel: row.profileLabel,
+    ...common, ...facts, tree, activeSource, profileLabel,
     bucket: row.bucket, hasWaiting: row.hasWaiting, hasError: row.hasError,
     trackedAttention: row.trackedAttention, trackedFailure: row.trackedFailure,
     waitingConversationId: row.waitingConversationId, waitingSince: row.waitingSince, runningSince: row.runningSince,
@@ -81,11 +83,15 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   const { bucket, profileId, nodeId, project, groupBy, source } = filters
   const text = filters.query.trim()
   const timeZone = groupBy === 'date' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined
-  const viewedKey = [...viewed].filter(id => {
-    const known = byId.get(id)
-    return !known || known.status === 'done' && known.unread && known.ownedBy !== 'helmx' &&
-      (known.parentConversationId === undefined || !byId.has(known.parentConversationId))
-  }).sort((a, b) => a - b).join(',')
+  const coldViewed = useMemo(() => new Set(enabled ? [...viewed].filter(id => !byId.has(id)) : []), [enabled, viewed, byId])
+  const retained = useRetainedConversationSummaries(coldViewed)
+  const profileNames = useMemo(() => new Map(profiles.map(profile => [profile.id, profile.name])), [profiles])
+  const viewedKey = [...retained.summaries, ...[...viewed].flatMap(id => byId.get(id) ?? [])]
+    .filter(root => root.parentConversationId === undefined && root.status === 'done' && root.unread && root.ownedBy !== 'helmx')
+    .map(root => root.id).sort((a, b) => a - b).slice(0, 100).join(',')
+  const badgePanels = useHelmxSelector(state => state.groupedUi.workbenchPanels)
+  const badgeKeys = useMemo(() => collectBackgroundBadgeDocs(badgePanels).map(({ pluginId, doc }) => `${pluginId}/${doc}`), [badgePanels])
+  const badgeValues = usePluginDocsSubset(badgeKeys)
   const query = useMemo<OverviewPageQuery | undefined>(() => enabled ? {
     bucket, source, q: text || undefined, profileId: profileId || undefined, nodeId: nodeId || undefined,
     project: project || undefined, scope, groupBy, locale, timeZone, limit: CONVERSATION_TREE_DEFAULT_LIMIT,
@@ -93,13 +99,25 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   } : undefined, [enabled, bucket, source, text, profileId, nodeId, project, scope, groupBy, locale, timeZone, viewedKey])
 
   // SSE invalidates the catalog. The query alone establishes group membership and order.
-  const invalidation = useMemo(() => ({}), [conversations, profiles, plugins, directories, background, trackingDocs, pendingAsks, sseConnected])
+  const invalidation = useMemo(() => ({}), [conversations, profiles, plugins, directories, badgeValues, background, trackingDocs, pendingAsks, sseConnected])
   const { result, pages, readRemaining, verifySelection, refresh, ...paging } = useOverviewPages(query, day, invalidation, collapsed)
   const selectionVersion = useMemo(() => ({}), [query, day, result?.rowsRevision, result?.bootId])
   // Options are scoped to the directory, independent of search, bucket and the other filters.
   const [lastOptions, setLastOptions] = useState<{ scope?: string; locale: string; options: typeof EMPTY_OPTIONS }>()
   if (result?.options && result.options !== lastOptions?.options) setLastOptions({ scope, locale, options: result.options })
   const options = result?.options ?? (lastOptions?.scope === scope && lastOptions?.locale === locale ? lastOptions.options : EMPTY_OPTIONS)
+
+  const attentionIds = useMemo(() => {
+    const ids = new Set<number>()
+    for (const page of pages.values()) for (const { row } of page.rows) {
+      for (const id of row.attentionIds ?? []) {
+        if (id !== row.representative.id && id !== row.activeSource?.id && !byId.has(id)) ids.add(id)
+      }
+    }
+    return ids
+  }, [pages, byId])
+  const coldAttention = useRetainedConversationSummaries(attentionIds)
+  const attentionById = useMemo(() => new Map(coldAttention.summaries.map(summary => [summary.id, summary])), [coldAttention.summaries])
 
   const boot = result?.bootId
   const currentSeq = store?.getLiveState().seq ?? 0
@@ -132,14 +150,17 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
       }
     }
     return result.groups.map(group => {
-      const items = (pages.get(group.key)?.rows ?? []).map(({ row, seq }) => projectCard(row, seq, latest,
-        membersByRoot.get(row.root.id) ?? [], background, !!text, !!profileId, t))
+      const items = (pages.get(group.key)?.rows ?? []).map(({ row, seq }) => {
+        const localMembers = membersByRoot.get(row.root.id) ?? []
+        const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
+        return projectCard(row, seq, latest, [...localMembers, ...sources], background, profileNames, !!text, !!profileId, t)
+      })
       return {
         key: group.key, items, count: group.count, unreadRootCount: group.unreadRootCount, rows: items.filter(item => !item.childMatch),
         collapsed: group.key !== 'flat' && collapsed.has(group.key), group: overviewGroupFromQuery(group, t),
       }
     })
-  }, [result, pages, conversations, byId, latest, canUseLive, background, text, profileId, collapsed, t])
+  }, [result, pages, conversations, byId, attentionById, latest, canUseLive, background, profileNames, text, profileId, collapsed, t])
   const cards = useMemo(() => sections.flatMap(section => section.items), [sections])
   const rootOf = ({ root: wire, seq }: OverviewSelectionRoot) => {
     if (!boot || store?.isConversationQueryRowObsolete(wire.id, { bootId: boot, seq })) return

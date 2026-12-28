@@ -489,7 +489,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       )}
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
-          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={batch.resolving || !!batch.patching}
+          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={batch.busy}
             canSelectMore={batch.haveMissingGroups} extraActions={
             <>
               {batch.pinTargets.length > 0 && (

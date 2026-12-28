@@ -58,7 +58,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
     }
   })
   const checkSelection = useStableCallback(async (): Promise<boolean> => {
-    if (preflight.current) return false
+    if (selection.settling || preflight.current || ![...selectedIds].every(id => selectable.has(id))) return false
     const controller = new AbortController()
     preflight.current = controller
     try {
@@ -72,11 +72,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
       if (preflight.current === controller) preflight.current = null
     }
   })
-  const settledPool = useRef<readonly ConversationSummary[]>([])
-  useIsomorphicLayoutEffect(() => {
-    if (!selection.settling) settledPool.current = pool
-  }, [selection.settling, pool])
-  const batch = useBulkArchive({ renderedRoots: !archived && selection.settling ? settledPool.current : pool,
+  const batch = useBulkArchive({ renderedRoots: pool, settling: selection.settling,
     targetArchived: !archived, pushNotice, t, checkScope, checkSelection, selectionVersion: version })
   const busy = selection.settling || resolving || !!readingGroup || !!patching || batch.deleting || batch.archiving
   const { selectable, selectedIds, archivable } = batch

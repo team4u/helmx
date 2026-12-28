@@ -14,6 +14,7 @@ import { useBatchConversationDelete } from './use-batch-conversation-delete.js'
 export interface UseBulkArchiveOptions {
   renderedRoots: ReadonlyArray<ConversationSummary>
   targetArchived: boolean
+  settling?: boolean
   checkScope?: (ids: readonly number[]) => string | undefined
   checkSelection?: () => Promise<boolean>
   selectionVersion?: object
@@ -26,6 +27,7 @@ export type UseBulkArchiveResult = ReturnType<typeof useBulkArchive>
 export function useBulkArchive({
   renderedRoots,
   targetArchived,
+  settling = false,
   checkScope,
   checkSelection,
   selectionVersion,
@@ -44,7 +46,7 @@ export function useBulkArchive({
   const deleteDisabled = useHelmxSelector(state => needsConnection && !state.auth.sseConnected, () => needsConnection)
   const canSend = useCallback(() => externalStore?.getAuthSlice().sseConnected === true, [externalStore])
   const batch = useBatchConversationDelete({
-    selectableIds, pushNotice, t, busy: archiving, expectedArchived: archivedView,
+    selectableIds, pushNotice, t, busy: settling || archiving, expectedArchived: archivedView,
     deleteDisabled, checkScope, checkSelection, selectionVersion, canSend: needsConnection ? canSend : undefined,
   })
   const selected = useMemo(() => batch.selectedIds.size ? renderedRoots.filter(root => batch.selectedIds.has(root.id)) : [],
@@ -52,14 +54,14 @@ export function useBulkArchive({
   const archivable = useMemo(() => selected.filter(isConversationArchivable), [selected])
   const effectiveArchivableSelectedIds = useMemo(() => archivable.map(c => c.id), [archivable])
   const executeBatchArchive = useCallback(async (): Promise<void> => {
-    if (effectiveArchivableSelectedIds.length === 0 || archiving || batch.deleting) return
+    if (effectiveArchivableSelectedIds.length === 0 || settling || archiving || batch.deleting) return
     const error = checkScope?.(effectiveArchivableSelectedIds)
     if (error) { pushNotice({ type: 'notification', level: 'error', title: error }); return }
     setArchiving(true)
     try {
       const undoHistory = externalStore?.archiveUndoHistory
       for (const conv of archivable) undoHistory?.track(conv)
-      const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived)
+      const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived, { useExpectedStateSeq: true })
       const undoAction = succeeded.length ? archiveUndo(succeeded, {
         targetArchived, undoHistory, getConversation: externalStore?.getConversationSummary, pushNotice, t,
       }) : undefined
@@ -68,7 +70,7 @@ export function useBulkArchive({
     } finally {
       setArchiving(false)
     }
-  }, [effectiveArchivableSelectedIds, archiving, batch, archivable, targetArchived, externalStore, pushNotice, t, checkScope])
+  }, [effectiveArchivableSelectedIds, settling, archiving, batch, archivable, targetArchived, externalStore, pushNotice, t, checkScope])
 
   return { ...batch, selected, archivable, selectableIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive }
 }

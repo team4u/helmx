@@ -673,12 +673,15 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
   const done = conv({ id: 100, status: 'done', unread: true, lastEntryId: 42 })
   const waiting = conv({ id: 201, parentConversationId: 200, status: 'blocked', pendingAskCount: 1 })
   const failed = conv({ id: 202, parentConversationId: 200, status: 'error', lastError: 'Cold failure', lastEntryId: 43 })
+  const secondWait = conv({ id: 203, parentConversationId: 200, status: 'blocked', pendingAskCount: 1 })
+  const secondFailure = conv({ id: 204, parentConversationId: 200, status: 'error', lastError: 'Second cold failure' })
   const automatic = conv({ id: 300, ownedBy: 'helmx', status: 'error', profileId: 'coder', nodeId: 'remote-node' })
-  const server = [...roots, done, conv({ id: 200 }), waiting, failed, automatic, conv({ id: 400, tags: [ARCHIVED_TAG] })]
+  const server = [...roots, done, conv({ id: 200 }), waiting, failed, secondWait, secondFailure, automatic, conv({ id: 400, tags: [ARCHIVED_TAG] })]
   const bootId = 'sparse-overview'
   const localOnly = conv({ id: 999 })
   const store = overviewStore({ primaryTarget: { kind: 'overview' }, kernelBootId: bootId, conversations: [localOnly],
-    pendingAsks: [makeAsk({ id: 'cold-request', conversationId: waiting.id, title: 'Approve cold task?' })] })
+    pendingAsks: [makeAsk({ id: 'cold-request', conversationId: waiting.id, title: 'Approve cold task?' }),
+      makeAsk({ id: 'second-cold-request', conversationId: secondWait.id, title: 'Approve second task?' })] })
   store.observeConversationSnapshot({ bootId, seq: 1, conversationCoverage: 'sparse' }, [localOnly])
   const requests: ConversationTreeQuery[] = []
   let intersect: (() => void) | undefined
@@ -694,6 +697,10 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
         requests.push(input)
         return { ...archiveQueryFixture(store, input, server), seq: 2 }
       },
+      'GET /api/conversations': ({ search }: RecordedFetchCall) => {
+        const ids = JSON.parse(new URLSearchParams(search).get('conversationIds') ?? '[]') as number[]
+        return { conversations: server.filter(summary => ids.includes(summary.id)), watermark: { bootId, seq: 2 } }
+      },
       'GET /api/conversations/100': makeConversationDetail({ ...done, entries: [makeAssistantEntry('Cold result.', { id: 42 })] }),
     }, () => withQueryOverview(store, async ({ container }) => {
       assert.deepEqual(requests.map(r => [r.groupsOnly, r.groupKey]), [
@@ -703,7 +710,13 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       assert.match(container.querySelector('[data-group-key="bucket:quiet"] .screen-section-head')?.textContent ?? '', /53/)
       assert.match(segTab(container, 'Archived')?.textContent ?? '', /1/)
       assert.ok(container.querySelector('.overview-automated-banner'))
-      assert.match(cardById(container, 200)?.textContent ?? '', /Cold failure.*Approve cold task/s)
+      const attentionCard = cardById(container, 200)!
+      assert.equal(attentionCard.querySelectorAll('.overview-error-jump-btn').length, 2)
+      assert.match(attentionCard.textContent ?? '', /1 more pending/i)
+      await actClick(buttonByText(attentionCard, /1 more pending/i))
+      assert.match(attentionCard.textContent ?? '', /Approve cold task/)
+      assert.match(attentionCard.textContent ?? '', /Approve second task/)
+      for (const source of [waiting, failed, secondWait, secondFailure]) assert.equal(store.getConversationSummary(source.id), undefined)
       assert.equal(cardById(container, 100)?.querySelector('.overview-card-result')?.textContent, 'Cold result.')
       assert.ok(!container.querySelector('[data-conversation-id="999"], [data-conversation-id="1"]'))
       const filterPopover = await openOverviewFilters(container)
