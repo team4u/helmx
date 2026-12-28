@@ -1,4 +1,4 @@
-import { isPlainObject, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
+import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, isPlainObject, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
 import { trackingSources, useConversationTracking } from '../overview/use-conversation-tracking.js'
@@ -34,7 +34,8 @@ import {
   type MobileNavScreenEntry,
   type ScreenEntriesAttentionIndicator,
 } from './attention-model.js'
-import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+import { summarizeConversationBackgroundActivity } from './background-activity-model.js'
+import { publishBackgroundIndex, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { collectViewedScreenTargets, type ScreenActivityDocRef } from './screen-status-model.js'
 import { extractRailQuickEntries, extractSidebarViews } from './sidebar-model.js'
@@ -62,39 +63,62 @@ export function mergeActivityConversations(live: readonly ConversationSummary[],
   return extra.length ? [...live, ...extra].sort(compareSummaries) : live
 }
 
-/** Ask and badge events can announce activity before a corresponding summary upsert. */
-export function useActivityConversations(background: ConversationBackgroundIndex, referencedIds?: ReadonlySet<number>, enabled = true) {
+/** Unscoped live summaries plus retained activity references, with badge state for the same set. */
+export function useActivityConversations(referencedIds?: ReadonlySet<number>, enabled = true) {
   const live = useConversations()
+  const liveById = conversationIndex(live)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
+  const { workbenchPanels } = useGroupedUi()
+  const { locale, t } = useWebLocale()
+  const { snapshot: { byConversation: liveBackground }, pendingBadgeDocs: livePending } = useConversationBackgroundSlice()
+  // A scope can match only cold IDs. Discover declared docs before we have their summaries.
+  const badgeDocs = useMemo(() => enabled ? collectBackgroundBadgeDocs(workbenchPanels) : [], [workbenchPanels, enabled])
+  const docs = useActivityDocs(badgeDocs, enabled)
+  const badgeIds = useMemo(() => collectBackgroundBadgeConversationIds(workbenchPanels, docs), [workbenchPanels, docs])
   const missingParents = useMemo(() => {
     if (!enabled) return NO_CONVERSATION_IDS
-    const byId = conversationIndex(live)
     const ids = new Set<number>()
     for (const c of live) {
       if (c.parentConversationId === undefined || c.status !== 'working' && c.status !== 'blocked' && c.status !== 'error' && !c.pendingAskCount) continue
-      const root = byId.get(resolveNotificationRootId(byId, c.id))
-      if (root?.parentConversationId !== undefined && !byId.has(root.parentConversationId)) ids.add(root.parentConversationId)
+      const root = liveById.get(resolveNotificationRootId(liveById, c.id))
+      if (root?.parentConversationId !== undefined && !liveById.has(root.parentConversationId)) ids.add(root.parentConversationId)
     }
     return ids
-  }, [enabled, live])
+  }, [enabled, live, liveById])
   const ids = useMemo(() => {
     if (!enabled) return NO_CONVERSATION_IDS
-    const byId = conversationIndex(live)
     const ids = new Set(missingParents)
     const include = (id: number) => {
-      if (!byId.has(id)) ids.add(id)
+      if (!liveById.has(id)) ids.add(id)
       else {
-        const parent = byId.get(resolveNotificationRootId(byId, id))?.parentConversationId
-        if (parent !== undefined && !byId.has(parent)) ids.add(parent)
+        const parent = liveById.get(resolveNotificationRootId(liveById, id))?.parentConversationId
+        if (parent !== undefined && !liveById.has(parent)) ids.add(parent)
       }
     }
     if (referencedIds) for (const id of referencedIds) include(id)
     for (const id of asks.keys()) include(id)
-    for (const [id, activity] of background) if (activity.active) include(id)
+    for (const id of badgeIds) include(id)
+    for (const [id, activity] of liveBackground) if (activity.active) include(id)
     return ids
-  }, [enabled, live, missingParents, referencedIds, asks, background])
-  const { summaries } = useRetainedConversationSummaries(ids, 'parents')
-  return useMemo(() => mergeActivityConversations(live, summaries), [live, summaries])
+  }, [enabled, liveById, missingParents, referencedIds, asks, badgeIds, liveBackground])
+  const { summaries, missing } = useRetainedConversationSummaries(ids, 'parents')
+  const conversations = useMemo(() => mergeActivityConversations(live, summaries), [live, summaries])
+  return useMemo(() => {
+    if (conversations === live) return { conversations, background: liveBackground, pendingBadgeDocs: livePending, missing }
+    const cold = summaries.filter(c => !liveById.has(c.id))
+    const activity = summarizeConversationBackgroundActivity({ panels: workbenchPanels, conversations: cold, pluginDocs: docs, locale, t })
+    const pendingBadgeDocs = new Set(livePending)
+    for (const { pluginId, doc } of collectBackgroundBadgeDocs(workbenchPanels, cold)) {
+      const key = `${pluginId}/${doc}`
+      if (!Object.hasOwn(docs, key)) pendingBadgeDocs.add(key)
+    }
+    return {
+      conversations,
+      background: activity.size ? publishBackgroundIndex(new Map([...liveBackground, ...activity])) : liveBackground,
+      pendingBadgeDocs: pendingBadgeDocs.size === livePending.size ? livePending : pendingBadgeDocs,
+      missing,
+    }
+  }, [conversations, live, liveById, liveBackground, livePending, summaries, missing, workbenchPanels, docs, locale, t])
 }
 
 function includeTrackingWorkReferences(docs: Readonly<Record<string, unknown>>, ids: Set<number>) {
@@ -111,7 +135,7 @@ function includeTrackingWorkReferences(docs: Readonly<Record<string, unknown>>, 
   }
 }
 
-export function useActivityTrees(background: ConversationBackgroundIndex) {
+export function useActivityTrees() {
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
   const { pluginSlots } = useGroupedUi()
@@ -126,7 +150,8 @@ export function useActivityTrees(background: ConversationBackgroundIndex) {
     includeTrackingWorkReferences(docs, attention)
     return attention
   }, [docs, all, directoriesReady])
-  const conversations = useActivityConversations(background, referencedIds)
+  const activity = useActivityConversations(referencedIds)
+  const { conversations, background } = activity
   const byId = conversationIndex(conversations)
   const { attention, failures, workLabels } = useConversationTracking(all, undefined, byId)
   const trees = useMemo(() => {
@@ -144,12 +169,11 @@ export function useActivityTrees(background: ConversationBackgroundIndex) {
       return workLabel && !tree.hasWaiting && !tree.hasMachineActive ? { ...tree, workLabel } : tree
     })
   }, [conversations, profiles, plugins, background, attention, failures, asks, workLabels, directoriesReady])
-  return { trees, conversations }
+  return { ...activity, trees }
 }
 
 export function useAttentionTrees() {
-  const background = useHelmxSelector(s => s.conversationBackground.snapshot.byConversation)
-  return useActivityTrees(background).trees
+  return useActivityTrees().trees
 }
 
 type Trees = ReturnType<typeof collectAttentionTrees>
@@ -204,8 +228,7 @@ export function useViewedConversations(targets: ReturnType<typeof useReadingTarg
 }
 
 export function useGlobalAttention() {
-  const { background } = useActivityBackground()
-  const { trees } = useActivityTrees(background)
+  const { trees, background } = useActivityTrees()
   const viewedConversationIds = useViewedConversations(useReadingTargets(true))
   const indicator = useMemo(
     () => globalIndicator(trees, background, viewedConversationIds),

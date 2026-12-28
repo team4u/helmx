@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { mergeActivityConversations, useActivityConversations, useActivityDocs, useActivityBackground } from './use-attention-indicator.js'
+import { useActivityConversations, useActivityDocs } from './use-attention-indicator.js'
 import { conversationIndex } from '../lib/conversation-index.js'
-import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from '../lib/browser-notification.js'
 import {
@@ -113,18 +112,11 @@ function deliverScreenNotification(
 
 export function useQuietNotifier(): void {
   const groupedUi = useGroupedUi()
-  const { background, pendingBadgeDocs } = useActivityBackground()
   const { authenticated, sseConnected } = useAuthConnection()
   const { locale, quietNotifyEnabled } = useThemePreferencesState()
   const { openTarget } = useStoreActions()
-  const liveActivity = useActivityConversations(background, undefined, authenticated && quietNotifyEnabled)
   const [completionIds, setCompletionIds] = useState<ReadonlySet<number>>(() => new Set())
-  const omittedIds = useMemo(() => {
-    const liveById = conversationIndex(liveActivity)
-    return new Set([...completionIds].filter(id => !liveById.has(id)))
-  }, [completionIds, liveActivity])
-  const { summaries, missing } = useRetainedConversationSummaries(omittedIds, 'parents')
-  const conversations = useMemo(() => mergeActivityConversations(liveActivity, summaries), [liveActivity, summaries])
+  const { conversations, background, pendingBadgeDocs, missing } = useActivityConversations(completionIds, authenticated && quietNotifyEnabled)
   const byId = conversationIndex(conversations)
 
   const localeRef = useRef(locale)

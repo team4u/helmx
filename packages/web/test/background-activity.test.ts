@@ -9,7 +9,7 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
-import { collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection, type ConversationSummary, type PluginUiContribution, type WorkbenchPanelSpec } from '@helmx/protocol'
+import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection, type ConversationSummary, type PluginUiContribution, type WorkbenchPanelSpec } from '@helmx/protocol'
 import { buildWorkbenchTabs } from '../src/conversation/workbench-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
@@ -135,8 +135,9 @@ test('summarizeConversationBackgroundActivity: accent/neutral/warn, count=0, glo
 
 test('workbench tabs, Web background and Kernel projection share badge fallback and parsing', () => {
   const pluginId = 'community:runner'
+  const badge = { doc: 'run-badges', byConversationField: 'byConversation', countField: 'total', toneField: 'tone' }
   const panel = panelContrib(pluginId, {
-    badge: { doc: 'run-badges', byConversationField: 'byConversation', countField: 'total', toneField: 'tone' },
+    badge,
     scope: { profileIds: ['code'] },
     visibleFor: { doc: 'visibility', byConversationField: 'rooms' },
   })
@@ -182,6 +183,12 @@ test('workbench tabs, Web background and Kernel projection share badge fallback 
   assert.equal(createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels([globalOnly, nonWorkbench]), pluginDocs }).has(conversations[0]!), false)
   assert.equal(createPluginBackgroundActivityProjection({ panels: [], pluginDocs }).has(conversations[0]!), false)
   assert.equal(createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels([panel]), pluginDocs: {} }).has(conversations[0]!), false)
+
+  assert.deepEqual(collectBackgroundBadgeConversationIds(panels, pluginDocs), new Set([1, 2, 4, 5, 6, 7, 9]))
+  const explicit = collectBackgroundBadgePanels([panelContrib(pluginId, {
+    badge, scope: { conversationIds: [1, 3, 8, 10, 11, 11] },
+  })])
+  assert.deepEqual(collectBackgroundBadgeConversationIds(explicit, pluginDocs), new Set([1, 8, 11]))
 })
 
 test('standing priority, tooltips, resolveConversationStatusLight, and subtree background aggregation', () => {

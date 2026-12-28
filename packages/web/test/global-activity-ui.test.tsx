@@ -12,9 +12,9 @@ import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type PluginUiContribution, type ScreenSpec } from '@helmx/protocol/browser'
+import { OVERVIEW_CARD_META_SLOT, type PluginUiContribution, type ScreenSpec, type WorkbenchPanelSpec } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition } from './helpers/dom-harness.js'
-import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { jsonOk, withFetchJson, withFetchStub, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -141,6 +141,88 @@ describe('global-activity-ui', () => {
       assert.deepEqual(patches.find(patch => patch.path.includes('mark_read'))?.body, { input: { runId: 'standalone' } })
       assert.equal(items.activityItems.some(item => item.activity?.bucket === 'unread_done'), false)
       assert.deepEqual(store.getConversations().map(c => c.id).sort((a, b) => a - b), [10, 11, 20])
+    })
+  })
+
+  test('sparse activity discovers cold scoped workbench badges from doc events alone', async () => {
+    const pluginId = 'builtin:workflow'
+    const plugin = makePlugin({ id: pluginId })
+    const panels: WorkbenchPanelSpec[] = [{
+      id: 'scoped', label: 'Tagged jobs', scope: { profileIds: ['coder'], tags: ['jobs'], ownedBy: 'human', topLevelOnly: true },
+      badge: { doc: 'scoped', byConversationField: 'jobs', countField: 'total', toneField: 'tone' },
+    }, {
+      id: 'explicit', label: 'Selected jobs', scope: { conversationIds: [14, 15] },
+      badge: { doc: 'explicit', byConversationField: 'jobs', countField: 'total', toneField: 'tone' },
+    }]
+    const quiet = { status: 'idle', quiet: true, profileId: 'coder' } as const
+    const members = [
+      makeConversation(10, { ...quiet, tags: ['jobs'], title: 'Cold job' }),
+      makeConversation(11, { ...quiet, title: 'Outside the scope' }),
+      makeConversation(14, { ...quiet, title: 'Fallback job' }),
+      makeConversation(16, { ...quiet, tags: ['jobs'], title: 'Unlisted scope member' }),
+    ]
+    const store = makeTestStore({ authenticated: true, locale: 'en', primaryTarget: { kind: 'overview' } })
+    const bootId = 'badge-sparse'
+    store.updateLive(live => applySnapshot(live, { bootId, seq: 1, conversationCoverage: 'sparse',
+      conversations: [makeConversation(1)], pendingAsks: [], plugins: [plugin],
+      ui: panels.map(spec => ({ pluginId, surface: 'workbench.panel', spec })),
+    }))
+    const docEvent = (name: string, value: unknown) => act(async () => store.updateLive(live => applyEventFrame(live, {
+      seq: live.seq + 1, event: { type: 'plugin.doc.updated', doc: { pluginId, name, value } },
+    })))
+    let activity!: ReturnType<typeof useGlobalActivity>
+    let attention!: ReturnType<typeof useGlobalAttention>
+    function Probe() {
+      activity = useGlobalActivity()
+      attention = useGlobalAttention()
+      return null
+    }
+    const reads: number[] = []
+    await withFetchJson([
+      { match: '/api/plugins/builtin%3Aworkflow/docs/scoped', respond: { name: 'scoped', value: { jobs: {} } } },
+      { match: '/api/plugins/builtin%3Aworkflow/docs/explicit', respond: { name: 'explicit', value: { jobs: {} } } },
+      { match: '/api/conversations', respond: (call: RecordedFetchCall) => {
+        const params = new URLSearchParams(call.search)
+        assert.equal(params.get('withWatermark'), 'true')
+        const ids: number[] = JSON.parse(params.get('conversationIds')!)
+        reads.push(...ids)
+        return { conversations: members.filter(c => ids.includes(c.id)), watermark: { bootId, seq: store.getLiveState().seq } }
+      } },
+    ], async (stub) => {
+      await mountWithStore(store, <Probe />)
+      await waitForCondition(() => panels.every(({ id }) => store.hasPluginDoc(`${pluginId}/${id}`)))
+      assert.equal(store.getState().conversationBackground.badgeDocs.length, 0)
+      assert.equal(stub.calls.length, 2)
+      assert.deepEqual(reads, [])
+
+      await docEvent('scoped', { total: 1, tone: 'accent', jobs: {
+        '013': { count: 1, tone: 'accent' },
+        10: { count: 0, tone: 'accent', footerText: { en: 'Planning', 'zh-CN': '规划中' } },
+        11: { count: 1, tone: 'accent' },
+        12: { count: 1, tone: 'neutral' },
+      } })
+      await waitForCondition(() => activity.items.some(item => item.id === 'conv:10'))
+      assert.deepEqual(activity.items.map(item => [item.id, item.statusTone, item.detail]), [['conv:10', 'background', 'Planning']])
+      assert.equal(attention.indicator.tone, 'background')
+      assert.equal(attention.background.has(11), false)
+      assert.deepEqual(reads, [10, 11])
+      await act(async () => store.setLocale('zh-CN'))
+      assert.equal(activity.items[0]?.detail, '规划中')
+
+      await docEvent('explicit', { total: 1, tone: 'accent', jobs: { 15: { count: 1, tone: 'neutral' } } })
+      await waitForCondition(() => activity.counts.running === 2)
+      assert.deepEqual(reads, [10, 11, 14])
+      assert.deepEqual(attention.background.get(14), { active: true, summary: '' })
+      assert.equal(attention.background.has(16), false)
+      assert.deepEqual(store.getConversations().map(c => c.id), [1])
+
+      await docEvent('scoped', { jobs: {} })
+      await waitForCondition(() => activity.items.length === 1 && activity.items[0]?.id === 'conv:14')
+      await act(async () => store.updateLive(live => applyEventFrame(live, { seq: live.seq + 1,
+        event: { type: 'plugin.changed', plugin: { ...plugin, enabled: false }, ui: [] },
+      })))
+      assert.equal(activity.counts.running, 0)
+      assert.equal(attention.indicator.tone, null)
     })
   })
 
