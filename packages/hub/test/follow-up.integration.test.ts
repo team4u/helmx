@@ -60,7 +60,7 @@ test('builtin follow-up uses the dialogue anchor and forwards HTTP cancellation 
     const disconnected = assert.rejects(pending, { name: 'AbortError' })
     caller.abort()
     await Promise.all([disconnected, providerCancelled.promise])
-    assert.notEqual(providerSignal.reason?.code, 'follow_up_timeout')
+    assert.equal(providerSignal.reason?.name, 'AbortError')
   } finally {
     held.resolve(fauxAssistantMessage('[]'))
     await env.close()

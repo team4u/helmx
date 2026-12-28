@@ -15,7 +15,6 @@ const MAX_IN_FLIGHT = 8
 const CACHE_SIZE = 128
 const CACHE_TTL_MS = 5 * 60_000
 const EMPTY: FollowUpResult = { suggestions: [] }
-const INVALIDATED = Symbol('follow-up invalidated')
 
 interface Attempt {
   conversationId: number
@@ -69,7 +68,7 @@ function unwrap(outcome: Outcome): FollowUpResult {
   return outcome ?? EMPTY
 }
 
-export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefinition {
+export function createFollowUpPlugin(): PluginDefinition {
   return {
     id: FOLLOW_UP_PLUGIN_ID,
     name: { en: 'Follow-up Suggestions', 'zh-CN': '追问建议' },
@@ -103,14 +102,14 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
       ctx.host.onEvent('conversation.deleted', ({ conversationId }) => {
         cache.delete(conversationId)
         for (const attempt of attempts.values()) {
-          if (attempt.conversationId === conversationId) attempt.controller.abort(INVALIDATED)
+          if (attempt.conversationId === conversationId) attempt.controller.abort()
         }
       })
       ctx.host.onEvent('plugin.changed', ({ plugin }) => {
         if (plugin.id !== FOLLOW_UP_PLUGIN_ID) return
         const model = configuredModel()
         for (const [id, item] of cache) if (item.model !== model) cache.delete(id)
-        for (const attempt of attempts.values()) if (attempt.model !== model) attempt.controller.abort(INVALIDATED)
+        for (const attempt of attempts.values()) if (attempt.model !== model) attempt.controller.abort()
       })
       ctx.service({
         id: 'follow-up-generator',
@@ -119,7 +118,7 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
         async stop() {
           stopping = true
           cache.clear()
-          for (const attempt of attempts.values()) attempt.controller.abort(INVALIDATED)
+          for (const attempt of attempts.values()) attempt.controller.abort()
           await Promise.all(Array.from(attempts.values(), attempt => attempt.done))
         },
       })
@@ -153,8 +152,6 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
             if (attempts.size >= MAX_IN_FLIGHT) throw new HelmxError('follow_up_busy', 'Follow-up generation is at capacity.', 429)
             const controller = new AbortController()
             const signal = controller.signal
-            const timeout = setTimeout(() => controller.abort(new HelmxError('follow_up_timeout', 'Follow-up generation timed out.', 504)), timeoutMs)
-            timeout.unref?.()
             const work = Promise.resolve().then(async (): Promise<Outcome> => {
               signal.throwIfAborted()
               const detail = await ignoreConversationNotFound(() => ctx.host.getConversationDetail(id, { view: 'dialogue', turns: 3 }))
@@ -165,23 +162,21 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
               const preferences = await readFollowUpMemory(ctx.host, id, signal)
               if (signal.aborted || !stillCurrent()) return undefined
               const text = JSON.stringify({ dialogue, ...(preferences.length > 0 && { preferences }) })
-              const raw = await ctx.host.completeText({ model, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, maxTokens: 256, signal })
+              const raw = await ctx.host.completeText({ model, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, signal })
               if (signal.aborted || !stillCurrent()) return undefined
               return { suggestions: parseFollowUpSuggestions(raw, redact) }
             })
             const result = untilAbort(work, signal, () => signal.reason).catch((error: unknown): Outcome => {
-              if (error === INVALIDATED) return undefined
-              if (signal.aborted && signal.reason instanceof HelmxError) return signal.reason
+              if (signal.aborted) return undefined
               return new HelmxError('follow_up_generation_failed', 'The configured model could not generate follow-up suggestions.', 502,
                 error instanceof HelmxError ? { cause: error.code } : undefined)
             }).then((outcome) => {
-              clearTimeout(timeout)
               current.settled = true
               if (outcome === undefined || !stillCurrent()) return undefined
               remember(id, key, model, outcome)
               return outcome
             })
-            // Retain the live task until the provider actually releases it, even after the HTTP deadline.
+            // Retain the live task until the provider actually releases it, even after the caller disconnects.
             const done = Promise.allSettled([work, result]).then(() => { attempts.delete(key) })
             const current: Attempt = { conversationId: id, model, controller, waiters: 0, settled: false, result, done }
             attempts.set(key, current)
@@ -194,7 +189,7 @@ export function createFollowUpPlugin({ timeoutMs = 2_000 } = {}): PluginDefiniti
             return stillCurrent() ? unwrap(result) : EMPTY
           } finally {
             attempt.waiters--
-            if (attempt.waiters === 0 && !attempt.settled) attempt.controller.abort(INVALIDATED)
+            if (attempt.waiters === 0 && !attempt.settled) attempt.controller.abort()
           }
         },
       })

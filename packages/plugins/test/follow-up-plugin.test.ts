@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import { pluginConfigProperties, type ConversationEntry, type HelmxHostCoreApi, type ConversationSummary, TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol'
 import { createFollowUpPlugin, FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_PLUGIN_ID, type FollowUpResult } from '../src/follow-up.js'
 import { assertRejectsCode, deferred, makeConversationSummary, openPluginHostHarness, waitFor } from './helpers/plugin-test-env.js'
@@ -15,7 +15,7 @@ const assistant = (id: number, text: string, stopReason = 'stop'): ConversationE
 })
 
 type Completion = Parameters<HelmxHostCoreApi['completeText']>[0]
-async function openFollowUp(t: TestContext, timeoutMs?: number) {
+async function openFollowUp(t: TestContext) {
   const pendingInput = new Set<number>()
   const requests: Completion[] = []
   let complete: (request: Completion) => Promise<string> | string = () => JSON.stringify([SUGGESTION])
@@ -26,7 +26,7 @@ async function openFollowUp(t: TestContext, timeoutMs?: number) {
       completeText: async (request) => { requests.push(request); return complete(request) },
     },
   })
-  await h.host.register(createFollowUpPlugin({ timeoutMs }))
+  await h.host.register(createFollowUpPlugin())
   const seed = (conversationId: number, changes: Partial<ConversationSummary> = {}, entries = [input(1, 'How does reconnection work?'), assistant(2, 'Use exponential backoff.')]) => {
     const conv = makeConversationSummary({ id: conversationId, status: 'idle', lastEntryId: entries.at(-1)?.id ?? 0, completionSeq: 1, stateChangeSeq: 7, ...changes })
     h.conversations.set(conversationId, conv)
@@ -71,6 +71,7 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   assert.equal(h.requests.length, 1)
   const request = h.requests[0]!
   assert.equal(request.model, MODEL)
+  assert.equal(request.maxTokens, undefined)
   assert.equal(request.conversationId, undefined)
   assert.deepEqual(JSON.parse(request.text), { dialogue: [
     { role: 'user', text: 'How should I tune [REDACTED] retry jitter?' },
@@ -147,18 +148,34 @@ test('deduplicates same-answer waiters, shields remaining callers from cancellat
   assert.deepEqual(await pending, EMPTY)
 })
 
-test('bounds attempts by deadline, caches failures, and discards work on deletion or opt-out', async t => {
-  const h = await openFollowUp(t, 80)
+test('accepts suggestions from a model that takes thirty seconds to answer', async t => {
+  const h = await openFollowUp(t)
   await h.configure()
   h.seed(1)
-  const late = deferred<string>()
-  t.onTestFinished(() => { late.resolve('[]') })
-  h.completeWith(() => late.promise)
-  await assertRejectsCode(() => h.generate(), 'follow_up_timeout')
-  assert.equal(h.requests[0]?.signal?.aborted, true)
-  await assertRejectsCode(() => h.host.disable(FOLLOW_UP_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks')
-  late.resolve(JSON.stringify([SUGGESTION]))
-  await assertRejectsCode(() => h.generate(), 'follow_up_timeout')
+  const started = deferred<void>()
+  const response = deferred<string>()
+  h.completeWith(() => { started.resolve(); return response.promise })
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const outcome = h.generate().then(result => ({ result }), (error: unknown) => ({ error }))
+    await started.promise
+    await vi.advanceTimersByTimeAsync(30_000)
+    response.resolve(JSON.stringify([SUGGESTION]))
+    assert.deepEqual(await outcome, { result: { suggestions: [SUGGESTION] } })
+  } finally {
+    response.resolve('[]')
+    vi.useRealTimers()
+  }
+})
+
+test('caches model failures and discards work on deletion or opt-out', async t => {
+  const h = await openFollowUp(t)
+  await h.configure()
+  h.seed(1)
+  h.completeWith(() => { throw new Error('provider unavailable') })
+  await assertRejectsCode(() => h.generate(), 'follow_up_generation_failed')
+  await assertRejectsCode(() => h.generate(), 'follow_up_generation_failed')
   assert.equal(h.requests.length, 1)
 
   const held = deferred<string>()
