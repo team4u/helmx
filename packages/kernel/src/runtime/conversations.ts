@@ -732,6 +732,7 @@ export class ConversationTracker {
     }
   }
 
+  activeRunFirstEntryId(conversationId: number): number | undefined { return this.mirrors.get(conversationId)?.live?.run?.first }
   listLiveViews(): ConversationLive[] { return listLiveViews(this.liveHost) }
   notifyGenerationModelStarted(conversationId: number): void { notifyGenerationModelStarted(this.liveHost, conversationId) }
   peekQueuedSteers(conversationId: number): readonly QueuedTurnSteer[] { return peekQueuedSteers(this.liveHost, conversationId) }

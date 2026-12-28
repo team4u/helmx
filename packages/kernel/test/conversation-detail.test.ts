@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { Conversation } from '@earendil-works/pi-durable'
-import { HelmxError, MAX_CONVERSATION_DETAIL_TURNS, type ConversationSummary, type PluginUiContribution } from '@helmx/protocol'
+import { HelmxError, MAX_CONVERSATION_DETAIL_TURNS, RECENT_PROCESS_ENTRIES, type ConversationSummary, type PluginUiContribution } from '@helmx/protocol'
 import { COMPACT_DETAIL_MAX_BYTES, FULL_DETAIL_MAX_BYTES, ConversationDetailService } from '../src/runtime/conversation-detail.js'
 import { classifyDescendingEntry, TURN_HARD_ENTRY_CAP, TURN_SOFT_ENTRY_BUDGET, TurnBoundaryTracker } from '../src/runtime/conversation-pagination.js'
 import { ReadingCache } from '../src/runtime/reading-index.js'
@@ -38,6 +38,7 @@ function makeService(state: HostState, opts: { useScheduleHost?: boolean; missin
     store: { rebuildFts: async () => assert.fail('unexpected rebuild') },
     stash: { redact: text => text },
     getConversation: () => state.summary,
+    activeRunFirstEntryId: () => undefined,
     ...(opts.useScheduleHost
       ? { scheduleContextUsage: () => { state.scheduleCalls += 1 } }
       : {
@@ -56,6 +57,7 @@ function makeTurnService(allAsc: FauxEntry[], id = 15, ui: PluginUiContribution[
   const redact = { text: (value: string) => value }
   const scanLog: Array<{ limit: number; after?: number }> = []
   const summary = summaryOf(id, true, { lastEntryId: allAsc.at(-1)?.id ?? 0 })
+  const run: { firstEntryId?: number } = {}
   let collectCalls = 0
   const fauxConv = {
     entries: async (query: { minEntryId?: number; maxEntryId?: number; order?: string }, limit: number, cursor?: { after?: number }) => {
@@ -83,8 +85,9 @@ function makeTurnService(allAsc: FauxEntry[], id = 15, ui: PluginUiContribution[
     store: { rebuildFts: async () => assert.fail('unexpected rebuild') },
     stash: { redact: text => redact.text(text) },
     getConversation: () => summary,
+    activeRunFirstEntryId: () => run.firstEntryId,
   })
-  return { service, scanLog, summary, reads, redact, get collectCalls() { return collectCalls } }
+  return { service, scanLog, summary, reads, redact, run, get collectCalls() { return collectCalls } }
 }
 
 test('async decoupling: suspended/failed/scheduled contextUsage and 404 missing conversation', async () => {
@@ -355,6 +358,63 @@ test('long tool runs neither displace prose nor transfer tool payloads, process 
   assert.equal(reads.indexed, history.length)
   await assertRejectsCode(() => service.getConversationDetail(15, { ...range, aroundEntryId: 1 }), 'validation_error', 400)
   await assertRejectsCode(() => service.getConversationDetail(15, { ...range, cursor: middle.nextCursor, fromEntryId: 900 }), 'validation_error', 400)
+})
+
+test('在途详情保留有界的过程尾部，摘要与明细分开，历史可继续翻页', async () => {
+  const parallel = toolRound(4)
+  const message = parallel[0]!.model![0] as { content: unknown[] }
+  message.content.push({ type: 'toolCall', name: 'bash', id: 'peer', arguments: { command: 'peer' } })
+  const receipt = parallel[1]!.model![0] as Record<string, unknown>
+  parallel.push({ id: 6, kind: 'pi.tool-result', model: [{ ...receipt, toolCallId: 'peer' }] })
+  const recentRounds = Array.from({ length: RECENT_PROCESS_ENTRIES / 2 - 1 }, (_, i) => toolRound(7 + 2 * i)).flat()
+  const history = [inputE(1, 'go'), ...toolRound(2), ...parallel, ...recentRounds]
+  const { service, reads, redact, run, summary } = makeTurnService(history)
+  const latest = () => service.getConversationDetail(summary.id, { view: 'dialogue', turns: 1 })
+  summary.status = 'working'
+  run.firstEntryId = 1
+  redact.text = value => value.replaceAll('large-private', '[redacted]')
+  const detail = await latest()
+  assert.deepEqual(detail.entries.slice(0, 2).map(entry => entry.kind), ['helmx.input', 'helmx.process'])
+  assert.deepEqual(detail.entries[1]!.data, { throughEntryId: 3, toolCount: 1, thinkingCount: 1, startedAt: 20, endedAt: 25 })
+  assert.deepEqual(detail.entries.slice(2).map(entry => entry.id), [4, 5, 6, ...recentRounds.map(entry => entry.id)])
+  assert.ok(detail.entries.slice(2).every(entry => entry.readingTurnId === 1 && !entry.process))
+  assert.doesNotMatch(JSON.stringify(detail), /large-private|thinkingSignature/)
+  assert.equal(reads.loaded, recentRounds.length + parallel.length + 1)
+  const process = await service.getConversationDetail(summary.id, { view: 'process', fromEntryId: 2, throughEntryId: 3 })
+  assert.deepEqual(process.entries.map(entry => entry.id), [2, 3])
+
+  summary.quiet = true
+  assert.deepEqual((await latest()).entries.map(entry => entry.kind), ['helmx.input', 'helmx.process'])
+  delete summary.quiet
+  // A new run whose first record has yet to reach the reading index must not unroll the last turn.
+  run.firstEntryId = history.at(-1)!.id + 1
+  assert.deepEqual((await latest()).entries.map(entry => entry.kind), ['helmx.input', 'helmx.process'])
+  run.firstEntryId = undefined
+  summary.status = 'done'
+  history.push(asstE(summary.lastEntryId! + 1, 'finished'))
+  summary.lastEntryId = history.at(-1)!.id
+  const settled = await latest()
+  assert.deepEqual(settled.entries.map(entry => entry.kind), ['helmx.input', 'helmx.process', 'pi.assistant'])
+  assert.equal((settled.entries[1]!.data as { toolCount: number }).toolCount, 8)
+})
+
+test('在途详情在字节预算耗尽时把整组调用和回执留在摘要里', async () => {
+  const rounds = Array.from({ length: 8 }, (_, i) => toolRound(2 + 2 * i))
+  for (const [, result] of rounds) {
+    const receipt = result!.model![0] as Record<string, unknown>
+    receipt.content = JSON.stringify({ value: 'x'.repeat(52_000) })
+  }
+  const { service, run, summary } = makeTurnService([inputE(1, 'go'), ...rounds.flat()])
+  summary.status = 'working'
+  run.firstEntryId = 1
+  const detail = await service.getConversationDetail(summary.id, { view: 'dialogue', turns: 1 })
+  const [, range, ...recent] = detail.entries
+  assert.equal(range?.kind, 'helmx.process')
+  assert.ok(recent.length > 0 && recent.length < RECENT_PROCESS_ENTRIES)
+  assert.equal(recent.length % 2, 0)
+  assert.ok(recent.every((entry, i) => entry.kind === (i % 2 === 0 ? 'pi.assistant' : 'pi.tool-result')))
+  assert.equal((range!.data as { throughEntryId: number }).throughEntryId + 1, recent[0]!.id)
+  assert.equal((range!.data as { toolCount: number }).toolCount + recent.length / 2, rounds.length)
 })
 
 test('outline searches redacted narration and full replies, skipping quiet and hidden records while retaining reset and failure', async () => {

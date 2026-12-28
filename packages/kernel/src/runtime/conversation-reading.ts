@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryRecord } from '@earendil-works/pi-durable'
 import {
-  HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, isPlainObject, omitUndefined, redactJsonValue,
+  HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, RECENT_PROCESS_ENTRIES, isPlainObject, omitUndefined, redactJsonValue,
   type QuietReplyInputs, type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
   type ConversationOutlineItem, type ConversationProcessData, type ConversationSummary,
 } from '@helmx/protocol'
@@ -89,10 +89,50 @@ function body(entry: ConversationEntry): ConversationEntry {
   return stripEntrySignatures({ ...entry, model })
 }
 
-async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, maxBytes: number, seek?: number) {
+async function recentProcessTail(rows: readonly ReadingRow[], turn: ReadingTurn, load: Load, activeFirst: number, budget: number) {
+  const entries = new Map<number, ConversationEntry>()
+  const readingTurnId = rows[turn.head]!.id
+  const target = Math.max(turn.start, turn.end - RECENT_PROCESS_ENTRIES)
+  // The oldest selected call can cross the target, within a fixed scan and wire budget.
+  const floor = Math.max(turn.start, turn.end - 2 * RECENT_PROCESS_ENTRIES)
+  let bytes = 0
+  let first: number | undefined
+  for (let end = turn.end; end > target;) {
+    let start = end - 1
+    const last = rows[start]!
+    if (last.id < activeFirst || last.hidden || last.publishedBy) break
+    if (last.kind !== 'pi.assistant' && last.kind !== 'pi.tool-result') { end = start; continue }
+    while (start > floor && rows[start]!.kind === 'pi.tool-result') start--
+    const call = rows[start]!
+    if (call.kind !== 'pi.assistant' || call.id < activeFirst || call.hidden || call.publishedBy) break
+    if (call.failure || (!call.thoughts && !call.toolRound)) { end = start; continue }
+    const batch: ConversationEntry[] = []
+    let size = 0
+    for (let i = start; i < end; i++) {
+      const row = rows[i]!
+      if (row.hidden) break
+      const entry = projectPublicEntry({ ...await load(row.id), readingTurnId })!
+      // The per-entry hard cap can omit blocks. Let the range count them in that case.
+      if (isPlainObject(entry.data) && entry.data.truncated === true) break
+      size += Buffer.byteLength(JSON.stringify(entry)) + 1
+      if (bytes + size > budget) break
+      batch.push(entry)
+    }
+    if (batch.length !== end - start) break
+    for (const entry of batch) entries.set(entry.id, entry)
+    first = call.id
+    bytes += size
+    end = start
+  }
+  return { entries, first, bytes }
+}
+
+async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, maxBytes: number, seek?: number, activeFirst?: number) {
   const entries: ConversationEntry[] = []
   const { rows } = index
   const readingTurnId = rows[turn.head]!.id
+  const recent = activeFirst === undefined ? undefined : await recentProcessTail(rows, turn, load, activeFirst,
+    Math.min(4 * MAX_PUBLIC_ENTRY_BYTES, Math.floor(maxBytes / 4)))
   let process: ConversationProcessData | undefined
   let kept = new Map<number, ConversationEntry>()
   let size = 0
@@ -103,8 +143,9 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
       process = undefined
       continue
     }
+    const detail = recent?.entries.get(row.id)
     let visibleTools = 0
-    if (row.candidate) {
+    if (row.candidate && !detail) {
       const results: ConversationEntry[] = []
       for (let j = i + 1; j < turn.end && rows[j]!.kind === 'pi.tool-result'; j++) results.push(await load(rows[j]!.id))
       const selected = retainTools(index.tools, await load(row.id), results)
@@ -114,20 +155,23 @@ async function dialogueTurn(index: ReadingIndex, turn: ReadingTurn, load: Load, 
     const receipt = kept.get(row.id)
     const assistant = row.kind === 'pi.assistant'
     const showBody = assistant ? row.reply || row.failure : row.kind !== 'pi.tool-result'
-    let entry = receipt ?? (showBody ? body(await load(row.id)) : undefined)
+    let entry = detail ?? receipt ?? (showBody ? body(await load(row.id)) : undefined)
     // Large steers keep their IDs and use the same expandable preview as the live feed.
-    if (seek !== undefined && entry && !receipt) entry = projectPublicEntry(entry, row.origin ? 'compact' : 'full')
+    if (seek !== undefined && entry && !receipt && !detail) entry = projectPublicEntry(entry, row.origin ? 'compact' : 'full')
     // A turn can have more *visible* records than a page can carry, even after previewing
     // large messages. Keep one slice at a time, without cutting ordinary process runs.
-    if (seek !== undefined && (entry || !process) && size > maxBytes - 2 * MAX_PUBLIC_ENTRY_BYTES - 1024) {
+    const fragmentFull = detail
+      ? row.id === recent?.first && size + recent.bytes > maxBytes
+      : (entry || !process) && size > maxBytes - 2 * MAX_PUBLIC_ENTRY_BYTES - 1024
+    if (seek !== undefined && fragmentFull) {
       if (seek < i) { end = i; break }
       start = i
       process = undefined
       entries.length = 0
       size = 0
     }
-    const hidden = !entry || (!row.publishedBy && row.thoughts) || (row.tools ?? 0) > visibleTools || (row.toolRound && row.text)
-    if (hidden || (receipt && process)) {
+    const omitted = !entry || (!row.publishedBy && row.thoughts) || (row.tools ?? 0) > visibleTools || (row.toolRound && row.text)
+    if (!detail && (omitted || (receipt && process))) {
       if (!process) {
         process = { throughEntryId: row.id, toolCount: 0, thinkingCount: 0 }
         // A mixed response needs one stable ID for both the retained blocks and the process anchor.
@@ -216,7 +260,7 @@ async function processPage(index: ReadingIndex, options: ConversationDetailOptio
 export async function readConversationPage(
   index: ReadingIndex, conversation: Conversation, summary: ConversationSummary, options: ConversationDetailOptions,
   cursor: DetailCursor | undefined, encode: (cursor: DetailCursor) => string, redact: (text: string) => string, maxBytes: number,
-  describeSource?: (inputs: QuietReplyInputs) => string,
+  { describeSource, activeRunFirstEntryId }: { describeSource?: (inputs: QuietReplyInputs) => string; activeRunFirstEntryId?: number },
 ): Promise<ConversationDetail> {
   // Search can visit every turn. Keep just one batch of candidate records and yield to live traffic.
   const batch = new Map<number, EntryRecord>()
@@ -268,9 +312,11 @@ export async function readConversationPage(
   let left = anchor ?? (cursor?.order === 'ascending' ? pivot! + 1 : pivot ?? turns.length)
   let right = left
   const count = () => outline?.length ?? chunks.length
+  const readTurn = (at: number, seek?: number) => dialogueTurn(index, turns[at]!, load, budget, seek,
+    at === turns.length - 1 ? activeRunFirstEntryId : undefined)
   const fragment = async (at: number, seek: number) => {
     const turn = turns[at]!
-    const slice = await dialogueTurn(index, turn, load, budget, seek)
+    const slice = await readTurn(at, seek)
     const part = page(slice.entries, at ? headId(at) : undefined, at + 1 < turns.length ? headId(at) : undefined)
     if (slice.start > turn.start) part.nextCursor = encode({ after: rows[slice.start - 1]!.id, order: 'descending', withinTurn: true })
     if (slice.end < turn.end) part.newerCursor = encode({ after: rows[slice.end]!.id, order: 'ascending', withinTurn: true })
@@ -297,7 +343,7 @@ export async function readConversationPage(
         }
       } else {
         if (count() >= target) break
-        const chunk = await dialogueTurn(index, turn, load, budget)
+        const chunk = await readTurn(at)
         if (chunk.size > budget) {
           if (!count()) oversized = await fragment(at, options.aroundEntryId !== undefined
             ? index.position(options.aroundEntryId) : forward ? turn.start : turn.end - 1)

@@ -26,6 +26,9 @@ export type TurnOutcome = 'completed' | 'failed' | 'aborted'
 
 export const TURN_FAILURE_ENTRY_KIND = 'helmx.turn_failure'
 
+/** Target size of the uncompressed process tail of an active dialogue turn, in entries. */
+export const RECENT_PROCESS_ENTRIES = 12
+
 export interface TurnFailureEntryData {
   taskId: number
   reason: string

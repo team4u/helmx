@@ -363,7 +363,7 @@ function withLiveWindow(detail: ConversationDetail, entries: readonly Conversati
  * a latest-page reload. Growth beyond the budget trims the head; an un-trimmable head flags
  * `overflow` so the store re-fetches the latest page.
  */
-export function applyConversationEntry(state: LiveState, conversationId: number, entry: ConversationEntry, opts?: { bufferIfMissing?: boolean; reading?: boolean }): LiveState {
+export function applyConversationEntry(state: LiveState, conversationId: number, entry: ConversationEntry, opts?: { detailPending?: boolean; reading?: boolean }): LiveState {
   const detail = state.conversationDetails[conversationId]
   if (detail) {
     const window = readEntryWindow(detail)
@@ -379,18 +379,20 @@ export function applyConversationEntry(state: LiveState, conversationId: number,
       if (entry.kind === 'pi.reset') return { ...state, conversationDetails: {
         ...state.conversationDetails, [conversationId]: { ...detail, latestResetEntryId: entry.id },
       } }
-      return opts?.bufferIfMissing ? bufferEntry(state, conversationId, entry) : state
+      return opts?.detailPending ? bufferEntry(state, conversationId, entry) : state
     }
     if (known && detail.entries[idx] === entry) return state
     const tail = detail.entries.at(-1)
     if (known && detail.entries[idx]!.kind === 'helmx.process') return state
     if (!known && tail && entry.id <= entryEnd(tail)) return state
     const appended = known ? detail.entries.toSpliced(idx, 1, entry) : [...detail.entries, entry]
-    const entries = entry.kind === 'pi.tool-result' && !known && !opts?.reading ? compactLiveProcess(appended, state.uiContributions) : appended
+    // Keep incoming records individually mergeable until the dialogue watermark is known.
+    const entries = entry.kind === 'pi.tool-result' && !known && !opts?.reading && !opts?.detailPending
+      ? compactLiveProcess(appended, state.uiContributions) : appended
     const next = withLiveWindow(detail, entries, window, opts?.reading)
     return { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: next } }
   }
-  return opts?.bufferIfMissing ? bufferEntry(state, conversationId, entry) : state
+  return opts?.detailPending ? bufferEntry(state, conversationId, entry) : state
 }
 
 function bufferEntry(state: LiveState, conversationId: number, entry: ConversationEntry) {
@@ -489,7 +491,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
       }
       break
     case 'conversation.entry':
-      if ('entry' in event) return applyConversationEntry(next, event.conversationId, event.entry, { bufferIfMissing: opts?.pendingDetailIds?.has(event.conversationId) === true, reading: opts?.reading })
+      if ('entry' in event) return applyConversationEntry(next, event.conversationId, event.entry, { detailPending: opts?.pendingDetailIds?.has(event.conversationId) === true, reading: opts?.reading })
       break
     case 'ask.upsert':
       if ('ask' in event) next.pendingAsks = event.ask.status === 'pending' ? upsert(state.pendingAsks, event.ask) : state.pendingAsks.filter((a) => a.id !== event.ask.id)
