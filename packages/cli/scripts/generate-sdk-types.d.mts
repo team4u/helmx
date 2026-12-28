@@ -41,7 +41,7 @@ export interface WriteEmbeddedSdkTypesSnapshotResult {
   payloadBytes: number
 }
 
-export declare function buildSdkTypesBundle(options?: { repoRoot?: string }): SdkTypesBundleLike
+export declare function buildSdkTypesBundle(options?: { repoRoot?: string; fromSource?: boolean }): SdkTypesBundleLike
 export declare function computeInputsFingerprint(locations: SnapshotLocationsOptions): string
 export declare function verifyBuiltSdkTypesSnapshot(
   options?: SnapshotLocationsOptions,

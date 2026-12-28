@@ -49,7 +49,11 @@ function currentRepoPlan(override: Partial<CliShimPlan> = {}): CliShimPlan {
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
   return {
     execPath: override.execPath ?? process.execPath,
-    entryArgs: override.entryArgs ?? [join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'), join(repoRoot, 'packages', 'cli', 'src', 'index.ts')],
+    entryArgs: override.entryArgs ?? [
+      join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+      '--tsconfig', join(repoRoot, 'tsconfig.dev.json'),
+      join(repoRoot, 'packages', 'cli', 'src', 'index.ts'),
+    ],
   }
 }
 
@@ -82,7 +86,7 @@ test('POSIX & simulated win32 hosts: shim byte parity, % escaping, stale overwri
   const posixDir = useTempDir(t, 'helmx-cli-posix-')
   const installed = await install(posixDir, { platform: 'linux' })
   const plan = currentRepoPlan()
-  for (const entry of plan.entryArgs) await access(entry)
+  for (const entry of plan.entryArgs.filter((arg) => arg !== '--tsconfig')) await access(entry)
   const content = await readFile(join(posixDir, 'bin', 'helmx'), 'utf8')
   assert.equal(content, `#!/bin/sh\nexec ${[plan.execPath, ...plan.entryArgs].map(shQuote).join(' ')} "$@"\n`)
   assert.equal(content, buildPosixHostShim(plan))
@@ -156,7 +160,7 @@ test('shQuote & win32 helmx shim live execution (wslpath, cygpath fallback, miss
   const rec1 = join(s1.dir, 'record.log')
   await runShScript(s1.helmx, ['--version', 'arg with space'], scriptEnv(tools1, rec1))
   const lines1 = (await readFile(rec1, 'utf8')).split('\n')
-  for (const line of ['tool wslpath', `recv-tool ${exec1}`, `exec ${fakeNode1}`, `recv-node ${s1.plan.entryArgs[0]}`, `recv-node ${s1.plan.entryArgs[1]}`, 'recv-node --version', 'recv-node arg with space']) {
+  for (const line of ['tool wslpath', `recv-tool ${exec1}`, `exec ${fakeNode1}`, ...s1.plan.entryArgs.map((arg) => `recv-node ${arg}`), 'recv-node --version', 'recv-node arg with space']) {
     assert.ok(lines1.includes(line), `missing ${line}`)
   }
   assert.ok(!lines1.includes('tool cygpath'))

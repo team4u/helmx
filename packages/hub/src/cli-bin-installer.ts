@@ -79,7 +79,7 @@ export async function installCliBinDir(options: InstallCliBinDirOptions): Promis
     const compiled = await access(compiledCli).then(() => true, () => false)
     entryArgs = basename(MODULE_DIR) !== 'src' && compiled
       ? [compiledCli]
-      : [join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'), sourceCli]
+      : [join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'), '--tsconfig', join(repoRoot, 'tsconfig.dev.json'), sourceCli]
   }
   const plan: CliShimPlan = { execPath, entryArgs }
   const script = platform === 'win32' ? buildWindowsPosixShim(plan) : buildPosixHostShim(plan)

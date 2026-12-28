@@ -2,13 +2,9 @@
 /**
  * Dev-time Hub launcher: runs the packages/hub/src/main.ts sources directly via tsx.
  *
- * Why it exists: hub sources import @helmx/kernel / @helmx/plugins by package name; at
- * tsx runtime the tsconfig.dev.json paths must resolve both to sources, matching the
- * repo's single-module-identity convention of running sources for dev/test (a dual
- * dist/source identity silently corrupts things like instanceof errors mapping to 500s).
- * Inline env vars in npm scripts are not cross-platform, so this script injects them
- * uniformly and spawns. Build artifacts (hub dist) are unaffected: tsc does not apply
- * dev paths, package-name imports still land in dist.
+ * Resolve workspace imports through tsconfig.dev.json so Hub and its dependencies use
+ * one copy of each backend module. Mixing source and compiled copies breaks runtime
+ * identity checks such as instanceof. Set the tsx config in Node for cross-platform use.
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

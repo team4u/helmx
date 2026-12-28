@@ -121,11 +121,10 @@ HELMX_PUBLIC_URL=http://<server-lan-ip>:3333 docker compose up -d --build
 git clone https://github.com/team4u/helmx.git
 cd helmx
 pnpm install
-pnpm build
 HELMX_PORT=3202 pnpm dev
 ```
 
-Web 开发服务器监听 <http://127.0.0.1:3201>，代理 `/api` 与 `/ws` 到 `3202` 端口的 Hub。分开调试可用 `HELMX_PORT=3202 pnpm dev:kernel` 与 `pnpm dev:web`。
+开发服务器直接运行源码。Web 监听 <http://127.0.0.1:3201>，代理 `/api` 与 `/ws` 到 `3202` 端口的 Hub。分开调试可用 `HELMX_PORT=3202 pnpm dev:kernel` 与 `pnpm dev:web`。需要生产构建产物时运行 `pnpm build`。
 
 源码仓根目录可直接使用 `pnpm helmx`、`pnpm helmx-node`、`pnpm helmx-hub`；在 Linux / macOS 上也可运行 `pnpm link:bins` 生成指向源码的包装命令（默认 `/usr/local/bin`，可用 `HELMX_BIN_DIR` 覆盖，`pnpm unlink:bins` 卸载；已有非 Helmx 同名命令受保护不会被覆盖）。开发规范见 [仓库开发约定](../../AGENTS.md)。
 
