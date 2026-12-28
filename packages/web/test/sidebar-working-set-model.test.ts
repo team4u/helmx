@@ -172,7 +172,7 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
   assert.equal(extractCachedConversationSnippet(detail, live), 'Streaming latest token...')
   const preview = buildConversationHoverPreview({ card: cards[0]!, statusText: 'Running', detail, live: undefined, t: enT })
   assert.ok(preview.idText === '#42' && preview.pinned && preview.nodeLabel === '@gpu-1' && preview.modelText === 'anthropic/claude-sonnet-4 (medium)' &&
-    preview.cwd === '/repo/auth' && preview.turnsText === '4 turns' && preview.subCountText === '1 sub-tasks' && preview.snippetText === 'Checked signature verification and expiry checks.')
+    preview.cwd === '/repo/auth' && preview.turnsText === '4 turns' && preview.snippetText === 'Checked signature verification and expiry checks.')
 
   const conversations = [
     conv({ id: 10, title: 'Root', status: 'idle', updatedAt: 5000 }),
@@ -181,12 +181,15 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
     conv({ id: 30, title: 'Cron', ownedBy: 'helmx', updatedAt: 3000 }),
   ]
   const allCards = buildOverviewCards({ conversations, background: new Map(), profiles: PROFILES, plugins: [], t: zhT })
-  const ws = buildSidebarGroupedWorkingSet({ cards: allCards, t: zhT })
-  const baseLoc = { allCards, groups: ws.groups, expandedCardIds: new Set<number>(), searchActive: false, conversations }
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, collapsedKeys: new Set(['bucket:quiet']) }),
-    { kind: 'locate', targetId: 11, rootId: 10, groupKey: 'bucket:quiet', needsClearSearch: false, needsUncollapseGroup: true, needsExpandTree: true })
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 20, collapsedKeys: new Set() }), { kind: 'archived', conversationId: 20 })
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 30, collapsedKeys: new Set() }), { kind: 'automated', conversationId: 30 })
+  const baseLoc = { allCards, hasRow: (id: number) => id === 10, searchActive: false, conversations }
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11 }),
+    { kind: 'locate', targetId: 10, needsClearSearch: false })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, searchActive: true, hasRow: id => id === 11 }),
+    { kind: 'locate', targetId: 11, needsClearSearch: false })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, searchActive: true, hasRow: () => false }),
+    { kind: 'locate', targetId: 10, needsClearSearch: true })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 20 }), { kind: 'archived', conversationId: 20 })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 30 }), { kind: 'automated', conversationId: 30 })
 
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 2, 4, new Set([1, 2, 4, 5])), [2, 4])
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 4, 1, new Set([1, 2, 3, 4, 5])), [1, 2, 3, 4])

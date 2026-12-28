@@ -45,17 +45,14 @@ import {
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
   conversationProfileOptions,
-  overviewDescendantRows,
   overviewRowId,
   projectViewedOverviewCards,
-  resolveSidebarOverviewDescendants,
-  resolveSidebarOverviewPrimaryTarget,
   type OverviewCard,
   type OverviewDescendant,
   type SidebarWorkingSetGroup,
 } from '../overview/overview-model.js'
 import { ConversationAncestorPath } from '../overview/ConversationAncestorPath.js'
-import { ConversationItemHeadMeta, ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
+import { ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
@@ -105,7 +102,7 @@ import {
   shouldSkipNavRowClick,
   type SidebarStoreView,
 } from './sidebar-model.js'
-import { useExpandedCards, useCollapsibleGroups } from './use-collapsible-groups.js'
+import { useCollapsibleGroups } from './use-collapsible-groups.js'
 
 export interface SidebarLocateRequest {
   conversationId: number
@@ -142,31 +139,27 @@ interface SidebarRowContext {
   onOpenPinnedNoClose: (conversationId: number) => void
   splitLabel: string
   onOpenSplit: (conversationId: number) => void
-  onToggleExpanded: (rootConversationId: number) => void
 }
 
-const EMPTY_DESCENDANTS: ReadonlyArray<OverviewDescendant> = []
 const EMPTY_VIEWED_IDS: ReadonlySet<number> = new Set()
 
 function useConversationRow(
   ctx: SidebarRowContext, conversation: ConversationSummary, renaming: boolean, pending: boolean,
-  { openConversationId = conversation.id, splitId = conversation.id, shouldSuppressClick = () => false }: {
-    openConversationId?: number; splitId?: number; shouldSuppressClick?: () => boolean
-  } = {},
+  shouldSuppressClick: () => boolean = () => false,
 ) {
   const { t } = useWebLocale()
   const renamable = isConversationRenamable(conversation)
   const onStartRename = () => ctx.onStartRename(conversation)
   const prependItems: RowMenuPrependItem[] = [{
     key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
-    shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(splitId),
+    shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(conversation.id),
   }]
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: renaming })
   const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
     disabled: renaming,
     shouldIgnoreRowEvent: shouldSkipNavRowClick,
-    onOpenSplit: () => ctx.onOpenSplit(openConversationId),
-    onOpen: ({ pinned }) => ctx.onOpenConversation(openConversationId, pinned ? { pinned } : undefined),
+    onOpenSplit: () => ctx.onOpenSplit(conversation.id),
+    onOpen: ({ pinned }) => ctx.onOpenConversation(conversation.id, pinned ? { pinned } : undefined),
   })
   const guard = <T extends HTMLElement>(click: (event: MouseEvent<T>) => void) => (event: MouseEvent<T>) => {
     if (renaming || shouldSuppressClick()) { event.preventDefault(); event.stopPropagation(); return }
@@ -174,7 +167,7 @@ function useConversationRow(
   }
   const handleDoubleClick = (): void => {
     if (renaming) return
-    ctx.onOpenPinnedNoClose(openConversationId)
+    ctx.onOpenPinnedNoClose(conversation.id)
     if (renamable) onStartRename()
   }
 
@@ -260,7 +253,7 @@ function SidebarHoverPreviewContent({
   const displayModel = useModelDisplay()
   const cached = readConversationCache(card.root.id)
   const preview = buildConversationHoverPreview({ card, statusText, displayModel, detail: cached.detail, live: cached.live, t })
-  const facts = [preview.profileLabel, preview.nodeLabel, preview.turnsText, preview.subCountText].filter(Boolean)
+  const facts = [preview.profileLabel, preview.nodeLabel, preview.turnsText].filter(Boolean)
   return (
     <ConversationPreviewCard title={preview.title} idText={preview.idText} pinned={preview.pinned} status={preview.statusText} facts={facts.join(' · ')}>
       {preview.modelText && (
@@ -284,11 +277,10 @@ function SidebarHoverPreviewContent({
   )
 }
 
-const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendantRow({
-  descendant, navigation, viewedConversationIds, ctx, renaming, renamePending, located, searchHit, project,
+const SidebarWorkingSetSearchMatch = memo(function SidebarWorkingSetSearchMatch({
+  descendant, navigation, viewedConversationIds, ctx, renaming, renamePending, located, project,
 }: {
   descendant: OverviewDescendant
-  searchHit?: boolean
   project?: RowProject
   navigation: Parameters<typeof getConversationPresence>[0]
   viewedConversationIds: ReadonlySet<number>
@@ -300,12 +292,12 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   const { t } = useWebLocale()
   const pathId = useId()
   const presence = getConversationPresence(navigation, descendant.conv.id)
-  const { titleText, anchor: chipAnchor, status } = buildConversationDescendantModel(descendant, viewedConversationIds, t)
+  const { titleText, status } = buildConversationDescendantModel(descendant, viewedConversationIds, t)
   const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
     ctx, descendant.conv, renaming, renamePending,
   )
 
-  if (searchHit) return (
+  return (
     <WorkingSetRow
       data-conversation-id={descendant.conv.id}
       data-located={located ? 'true' : undefined}
@@ -327,76 +319,20 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
       metaClassName="sidebar-overview-meta"
     />
   )
-
-  const subtreeCount = descendant.subtreeDescendantCount ?? 0
-  const descSignals = [
-    (descendant.subtreeErrorCount ?? 0) > 0 ? t('shell.sidebar.overviewSubtreeError', { count: descendant.subtreeErrorCount ?? 0 }) : '',
-    (descendant.subtreeWaitingCount ?? 0) > 0 ? t('shell.sidebar.overviewSubtreeWaiting', { count: descendant.subtreeWaitingCount ?? 0 }) : '',
-  ].filter(Boolean)
-  const descBranchLabel = t('shell.sidebar.overviewDirectSubBadge', { count: subtreeCount })
-  const descMetaTitle = descSignals.length > 0 ? `${descBranchLabel} · ${descSignals.join(' · ')}` : descBranchLabel
-
-  return (
-    <div
-      data-conversation-id={descendant.conv.id}
-      data-located={located ? 'true' : undefined}
-      className={`nav-item nav-item-sub sidebar-overview-descendant${presenceNavClassSuffix(presence)}${renaming ? ' is-renaming' : ''}${located ? ' is-located' : ''}`}
-      {...rowHandlers}
-      {...contextMenu.triggerProps}
-    >
-      {titleSlot ?? (
-        <button
-          type="button"
-          className="nav-item-main nav-open"
-          {...buttonHandlers}
-          aria-current={presence.active ? 'page' : undefined}
-          title={titleText}
-        >
-          <span className="nav-item-label">{titleText}</span>
-        </button>
-      )}
-      <ConversationItemHeadMeta
-        className="nav-item-meta sidebar-overview-head-meta"
-        actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
-        statusSlotClassName="sidebar-status-slot"
-        actionsClassName="nav-item-row-actions"
-        leading={
-          subtreeCount > 0 || chipAnchor !== undefined ? (
-            <>
-              {subtreeCount > 0 && (
-                <span className={`sidebar-overview-desc-children tabular-nums${(descendant.subtreeActiveCount ?? 0) > 0 ? ' is-active' : ''}`} title={descMetaTitle}>
-                  <HelmxIcon name="git-branch" size={9} /> {subtreeCount}
-                </span>
-              )}
-              {chipAnchor && (
-                <ElapsedTimer since={chipAnchor.since} className={`sidebar-overview-desc-time mono tabular-nums${chipAnchor.kind === 'waiting' ? ' is-warn' : ''}`} />
-              )}
-            </>
-          ) : undefined
-        }
-        status={status}
-        actions={actions ?? null}
-      />
-    </div>
-  )
 })
 
-const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
-  card, tracking, workLabel, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
-  expanded, ctx, project, profileAmbiguous = false,
+const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
+  card, tracking, workLabel, viewedConversationIds, active, split, navClassSuffix,
+  ctx, project, profileAmbiguous = false,
   renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
   tracking?: 'open' | 'resolved'
   workLabel?: string
-  visibleDescendants: ReadonlyArray<OverviewDescendant>
-  descendantNavigation?: Parameters<typeof getConversationPresence>[0]
   viewedConversationIds: ReadonlySet<number>
   active: boolean
   split: boolean
   navClassSuffix: string
-  branchActive: boolean
-  expanded: boolean
   ctx: SidebarRowContext
   project?: RowProject
   /** 当前列表里是否同时存在多个角色；只有一个角色时角色名可由上下文推导，行内不再重复。 */
@@ -407,7 +343,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
 }): ReactNode {
   const { t } = useWebLocale()
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
-  const primaryTargetId = resolveSidebarOverviewPrimaryTarget(card, visibleDescendants)
 
   const isRenamingRoot = renamingId === card.root.id
   const isLocatedRoot = locatedConversationId === card.root.id
@@ -429,10 +364,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   useEffect(() => () => clearLongPress(), [clearLongPress])
 
   const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
-    ctx, card.root, isRenamingRoot, renamePending, {
-      openConversationId: primaryTargetId, splitId: card.targetConversationId,
-      shouldSuppressClick: () => Date.now() < suppressClickUntilRef.current,
-    },
+    ctx, card.root, isRenamingRoot, renamePending, () => Date.now() < suppressClickUntilRef.current,
   )
 
   const handleTouchCancel = useCallback(() => {
@@ -448,7 +380,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     const rowEl = rowRef.current
     const touch = event.touches[0]
     if (!rowEl || !touch || hasBlockingOverlay(rowEl.ownerDocument)) return
-    if (event.target instanceof Element && event.target.closest('input, textarea, .nav-item-row-actions, .sidebar-overview-desc-toggle, .sidebar-project-tag')) return
+    if (event.target instanceof Element && event.target.closest('input, textarea, .nav-item-row-actions, .sidebar-project-tag')) return
     const win = rowEl.ownerDocument.defaultView ?? (typeof window !== 'undefined' ? window : null)
     const session = beginRowTouchGesture({
       x: touch.clientX, y: touch.clientY, timeMs: event.timeStamp > 0 ? event.timeStamp : Date.now(),
@@ -531,7 +463,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   } else if (card.bucket === 'running') {
     statusSummaryText = isVisibleRun(card.root) ? t('status.running') : (card.summaryText || t('status.running'))
     // The sidebar stays quiet: the status light, elapsed time and attention facts are stable; live activity reads in the tray, overview and conversation.
-    if (!isVisibleRun(card.root) && card.summaryText && (card.backgroundActive || visibleDescendants.length === 0)) {
+    if (!isVisibleRun(card.root) && card.summaryText) {
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={card.summaryText}>{card.summaryText}</span>)
     }
   } else {
@@ -539,37 +471,10 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('status.idle'))
   }
 
-  const showDescendantToggle = overviewDescendantRows(card).direct.length > 0
-  const childCount = card.tree.descendantCount
-  const activeDescCount = card.activeDescendantCount
-  const descToggleLabel = activeDescCount > 0
-    ? t('shell.sidebar.overviewSubBadgeWithActivity', { active: activeDescCount, total: childCount })
-    : t('shell.sidebar.overviewSubBadge', { count: childCount })
-  const subtreeSignals = [card.hasError ? t('shell.overview.hasError') : '', card.hasWaiting ? t('shell.overview.waitingForYou') : ''].filter(Boolean)
-  const showUpdatedTime = !showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && card.root.updatedAt > 0
+  const showUpdatedTime = (card.bucket === 'quiet' || card.bucket === 'unread_done') && card.root.updatedAt > 0
   const runningTimer = card.bucket === 'running' && runningSince !== undefined
     ? <ElapsedTimer since={runningSince} className="sidebar-overview-meta-time mono tabular-nums" /> : undefined
-  const trailingNode: ReactNode = showUpdatedTime || showDescendantToggle || runningTimer !== undefined ? (
-    <>
-      {runningTimer}
-      {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
-      {showDescendantToggle && (
-        <Tooltip content={subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel} side="top">
-          <button
-            type="button"
-            tabIndex={-1}
-            className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescCount > 0 ? ' is-active' : ''}`}
-            aria-expanded={expanded}
-            aria-label={descToggleLabel}
-            onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
-          >
-            <HelmxIcon name="git-branch" size={10} />
-            <span>{String(childCount)}</span>
-          </button>
-        </Tooltip>
-      )}
-    </>
-  ) : undefined
+  const trailingNode = showUpdatedTime ? <ConversationUpdatedTime updatedAt={card.root.updatedAt} /> : runningTimer
   const singleLine = leadingParts.length === 0 && runningTimer === undefined && trailingParts.length === 0
   const headLeadingNode = singleLine ? trailingNode : undefined
 
@@ -577,110 +482,91 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   const previewDisabled = isRenamingRoot || contextMenu.open || swipeUi !== null
 
   return (
-    <div className="sidebar-overview-tree">
-      <Tooltip
-        side="right"
-        align="start"
-        sideOffset={8}
-        delayDuration={450}
-        open={previewDisabled ? false : hoverPreviewOpen}
-        onOpenChange={(next) => { if (!previewDisabled) setHoverPreviewOpen(next) }}
-        className="sidebar-hover-preview-tooltip"
-        content={<SidebarHoverPreviewContent card={card} statusText={statusSummaryText} readConversationCache={ctx.readConversationCache} />}
-      >
-        <div className="sidebar-swipe-row">
-          {swipeUi !== null && Math.abs(swipeUi.offsetPx) > 4 && (
-            <div
-              className={`sidebar-swipe-backdrop sidebar-swipe-${swipeUi.direction}${pastThreshold ? ' is-ready' : ''}`}
-              data-swipe-threshold={resolveRowSwipeCommitThreshold(260)}
-              aria-hidden="true"
-            >
-              <span className="sidebar-swipe-cue">
-                <HelmxIcon name={swipeUi.direction === 'left' ? 'archive' : card.root.pinned ? 'pin-off' : 'pin'} size={13} />
-                <span>
-                  {swipeUi.direction === 'left'
-                    ? t(pastThreshold ? 'shell.sidebar.swipeArchiveRelease' : 'shell.sidebar.swipeArchive')
-                    : card.root.pinned
-                      ? t(pastThreshold ? 'shell.sidebar.swipeUnpinRelease' : 'shell.sidebar.swipeUnpin')
-                      : t(pastThreshold ? 'shell.sidebar.swipePinRelease' : 'shell.sidebar.swipePin')}
-                </span>
+    <Tooltip
+      side="right"
+      align="start"
+      sideOffset={8}
+      delayDuration={450}
+      open={previewDisabled ? false : hoverPreviewOpen}
+      onOpenChange={(next) => { if (!previewDisabled) setHoverPreviewOpen(next) }}
+      className="sidebar-hover-preview-tooltip"
+      content={<SidebarHoverPreviewContent card={card} statusText={statusSummaryText} readConversationCache={ctx.readConversationCache} />}
+    >
+      <div className="sidebar-swipe-row">
+        {swipeUi !== null && Math.abs(swipeUi.offsetPx) > 4 && (
+          <div
+            className={`sidebar-swipe-backdrop sidebar-swipe-${swipeUi.direction}${pastThreshold ? ' is-ready' : ''}`}
+            data-swipe-threshold={resolveRowSwipeCommitThreshold(260)}
+            aria-hidden="true"
+          >
+            <span className="sidebar-swipe-cue">
+              <HelmxIcon name={swipeUi.direction === 'left' ? 'archive' : card.root.pinned ? 'pin-off' : 'pin'} size={13} />
+              <span>
+                {swipeUi.direction === 'left'
+                  ? t(pastThreshold ? 'shell.sidebar.swipeArchiveRelease' : 'shell.sidebar.swipeArchive')
+                  : card.root.pinned
+                    ? t(pastThreshold ? 'shell.sidebar.swipeUnpinRelease' : 'shell.sidebar.swipeUnpin')
+                    : t(pastThreshold ? 'shell.sidebar.swipePinRelease' : 'shell.sidebar.swipePin')}
               </span>
-            </div>
-          )}
-          <WorkingSetRow
-            ref={rowRef}
-            data-conversation-id={card.root.id}
-            data-swipe-ignore={swipeEnabled ? 'true' : undefined}
-            data-located={isLocatedRoot ? 'true' : undefined}
-            quiet={card.bucket === 'quiet'}
-            active={active}
-            split={split}
-            located={isLocatedRoot}
-            renaming={isRenamingRoot}
-            className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${navClassSuffix}${branchActive ? ' sidebar-overview-item-branch' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
-            style={swipeUi !== null ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` } : undefined}
-            {...rowHandlers}
-            {...contextMenu.triggerProps}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
-            onTouchCancel={handleTouchCancel}
-            headClassName="sidebar-overview-head"
-            titleSlot={titleSlot}
-            title={inlineProfile ? <><span className="truncate">{titleText}</span>{inlineProfile}</> : titleText}
-            titleLeading={<>
-              {tracking && <span className="sidebar-tracking" title={t(tracking === 'open' ? 'shell.sidebar.following' : 'shell.sidebar.resolved')}>
-                <HelmxIcon name={tracking === 'open' ? 'bookmark-plus' : 'check-circle'} size={12} />
-              </span>}
-              {card.root.pinned && <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />}
-            </>}
-            triggerClassName="nav-item-main nav-open sidebar-overview-open"
-            titleClassName={inlineProfile ? 'nav-item-label sidebar-inline-profile' : 'nav-item-label'}
-            triggerProps={{
-              ...buttonHandlers,
-              'aria-current': active ? 'page' : undefined,
-              title: titleText,
-            }}
-            titleTrailing={project && !isRenamingRoot && <ProjectTag project={project} onSelect={ctx.onSelectProject} />}
-            headLeading={headLeadingNode}
-            headMetaClassName={isHeadActionsOnly ? 'nav-item-meta sidebar-overview-head-meta sidebar-overview-head-meta-actions-only' : 'nav-item-meta sidebar-overview-head-meta'}
-            statusSlotClassName="sidebar-status-slot"
-            status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
-            actionsClassName="nav-item-row-actions"
-            actions={actions}
-            metaClassName="sidebar-overview-meta"
-            metaTextClassName="sidebar-overview-meta-text"
-            meta={
-              singleLine ? undefined : (
-                <>
-                  {interleaveMetaSeparators(leadingParts, 'sep')}
-                  {leadingParts.length > 0 && trailingParts.length > 0 && <span className="sidebar-overview-meta-sep" aria-hidden="true">·</span>}
-                  {interleaveMetaSeparators(trailingParts, 'trail-sep')}
-                </>
-              )
-            }
-            metaTrailing={singleLine ? undefined : trailingNode}
-          />
-        </div>
-      </Tooltip>
-
-      {descendantNavigation !== undefined && (
-        <div className="sidebar-overview-descendants">
-          {visibleDescendants.map((descendant) => (
-            <SidebarWorkingSetDescendantRow
-              key={descendant.conv.id}
-              descendant={descendant}
-              navigation={descendantNavigation}
-              viewedConversationIds={viewedConversationIds}
-              ctx={ctx}
-              renaming={renamingId === descendant.conv.id}
-              renamePending={renamePending}
-              located={locatedConversationId === descendant.conv.id}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+            </span>
+          </div>
+        )}
+        <WorkingSetRow
+          ref={rowRef}
+          data-conversation-id={card.root.id}
+          data-swipe-ignore={swipeEnabled ? 'true' : undefined}
+          data-located={isLocatedRoot ? 'true' : undefined}
+          quiet={card.bucket === 'quiet'}
+          active={active}
+          split={split}
+          located={isLocatedRoot}
+          renaming={isRenamingRoot}
+          className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${navClassSuffix}${swipeUi !== null ? ' is-swiping' : ''}`}
+          style={swipeUi !== null ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` } : undefined}
+          {...rowHandlers}
+          {...contextMenu.triggerProps}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
+          headClassName="sidebar-overview-head"
+          titleSlot={titleSlot}
+          title={inlineProfile ? <><span className="truncate">{titleText}</span>{inlineProfile}</> : titleText}
+          titleLeading={<>
+            {tracking && <span className="sidebar-tracking" title={t(tracking === 'open' ? 'shell.sidebar.following' : 'shell.sidebar.resolved')}>
+              <HelmxIcon name={tracking === 'open' ? 'bookmark-plus' : 'check-circle'} size={12} />
+            </span>}
+            {card.root.pinned && <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />}
+          </>}
+          triggerClassName="nav-item-main nav-open sidebar-overview-open"
+          titleClassName={inlineProfile ? 'nav-item-label sidebar-inline-profile' : 'nav-item-label'}
+          triggerProps={{
+            ...buttonHandlers,
+            'aria-current': active ? 'page' : undefined,
+            title: titleText,
+          }}
+          titleTrailing={project && !isRenamingRoot && <ProjectTag project={project} onSelect={ctx.onSelectProject} />}
+          headLeading={headLeadingNode}
+          headMetaClassName={isHeadActionsOnly ? 'nav-item-meta sidebar-overview-head-meta sidebar-overview-head-meta-actions-only' : 'nav-item-meta sidebar-overview-head-meta'}
+          statusSlotClassName="sidebar-status-slot"
+          status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
+          actionsClassName="nav-item-row-actions"
+          actions={actions}
+          metaClassName="sidebar-overview-meta"
+          metaTextClassName="sidebar-overview-meta-text"
+          meta={
+            singleLine ? undefined : (
+              <>
+                {interleaveMetaSeparators(leadingParts, 'sep')}
+                {leadingParts.length > 0 && trailingParts.length > 0 && <span className="sidebar-overview-meta-sep" aria-hidden="true">·</span>}
+                {interleaveMetaSeparators(trailingParts, 'trail-sep')}
+              </>
+            )
+          }
+          metaTrailing={singleLine ? undefined : trailingNode}
+        />
+      </div>
+    </Tooltip>
   )
 })
 
@@ -688,7 +574,6 @@ interface ConversationRow {
   key: string | number
   group: SidebarWorkingSetGroup
   card?: OverviewCard
-  descendant?: OverviewDescendant
 }
 
 export function SidebarConversationList({ store, background, viewedConversationIds, onNavigate, locateRequest }: SidebarConversationListProps): ReactNode {
@@ -721,7 +606,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }, [setSelectedScope, focusToggle])
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const { tracking, attention, failures, workLabels } = useConversationTracking(directories, scope)
-  const { expandedCardIds, toggleCardExpanded } = useExpandedCards('sidebar-expanded-trees', scopeKey)
 
   // Keep the edit across virtual row remounts without re-rendering the working set on every keystroke.
   const titleDraft = useRef('')
@@ -814,9 +698,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     retainedIds: renamingId === null ? activeConversationIds : new Set([...activeConversationIds, renamingId]),
   }), [tracking, directories, allCards, query, profileId, t, activeConversationIds, renamingId])
   const { groups: cardGroups, singleMatchId } = workingSet
-  const { entries, visibleByRoot, renderedRoots, workingIds } = useMemo(() => {
+  const { entries, renderedRoots, workingIds } = useMemo(() => {
     const entries: ConversationRow[] = []
-    const visibleByRoot = new Map<number, OverviewDescendant[]>()
     const renderedRoots: ConversationSummary[] = []
     const workingIds: number[] = []
     for (const group of cardGroups) {
@@ -825,19 +708,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
       for (const card of group.cards) {
         const id = overviewRowId(card)
         if (!card.childMatch) renderedRoots.push(card.root)
-        workingIds.push(card.targetConversationId)
+        workingIds.push(id)
         entries.push({ key: id, group, card })
-        const branches = overviewDescendantRows(card)
-        if (!branches.direct.length) continue
-        const { visible } = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(id), activeConversationIds })
-        // Normally only direct branches are listed. A deep link also needs a focusable destination.
-        for (const d of branches.all) if (!d.direct && activeConversationIds.has(d.conv.id)) visible.push(d)
-        visibleByRoot.set(id, visible)
-        for (const descendant of visible) entries.push({ key: descendant.conv.id, group, card, descendant })
       }
     }
-    return { entries, visibleByRoot, renderedRoots, workingIds }
-  }, [cardGroups, activeCollapsedKeys, expandedCardIds, activeConversationIds])
+    return { entries, renderedRoots, workingIds }
+  }, [cardGroups, activeCollapsedKeys])
   useEffect(() => { setSidebarWorkingSet(workingIds) }, [workingIds, setSidebarWorkingSet])
   useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
   const listWindow = useSidebarWindow(entries, rovingContainerRef, SIDEBAR_WORKING_SET_ROVING_SELECTOR)
@@ -936,7 +812,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingLocate}"]`)
     if (!row) {
       // Clearing a search restores the saved collapsed sections before locating the row.
-      const owner = cardGroups.find(g => g.cards.some(card => query ? overviewRowId(card) === pendingLocate : card.tree.members.some(member => member.id === pendingLocate)))
+      const owner = cardGroups.find(g => g.cards.some(card => overviewRowId(card) === pendingLocate))
       if (owner && activeCollapsedKeys.has(owner.key)) { toggleGroupCollapsed(owner.key); return }
     } else {
       if (listWindow.apiRef.current) listWindow.apiRef.current.scrollToIndex(entries.findIndex(entry => entry.key === pendingLocate))
@@ -945,7 +821,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
       setLocatedConversationId(pendingLocate)
     }
     setPendingLocate(null)
-  }, [pendingLocate, cardGroups, query, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
+  }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const currentProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group?.id && primary.draftScope?.pluginId === scope?.directory.pluginId
@@ -969,8 +845,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
       return
     }
     const res = resolveLocateConversationTarget({
-      conversationId, allCards, groups: cardGroups,
-      collapsedKeys: activeCollapsedKeys, expandedCardIds, searchActive: workingSet.searchActive, conversations: store.conversations,
+      conversationId, allCards,
+      hasRow: id => cardGroups.some(group => group.cards.some(card => overviewRowId(card) === id)),
+      searchActive: workingSet.searchActive, conversations: store.conversations,
     })
     handledLocate.current = locateRequest
     onHandled()
@@ -979,14 +856,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
       if (res.kind !== 'none') store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
       return
     }
-    // A hit in the same tree need not be the conversation we are trying to locate.
-    const matched = !!query && cardGroups.some(group => group.cards.some(card => overviewRowId(card) === res.targetId))
-    if (res.needsClearSearch || (query && !matched)) { clearFilters(); setPicker(undefined); setFilterOpen(false) }
-    else if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
-    if (!matched && res.needsExpandTree) toggleCardExpanded(res.rootId, true)
+    if (res.needsClearSearch) { clearFilters(); setPicker(undefined); setFilterOpen(false) }
     setPendingLocate(res.targetId)
-  }, [locateRequest, activeScope, baseCards, allCards, setSelectedScope, cardGroups, activeCollapsedKeys, expandedCardIds,
-    workingSet.searchActive, store, t, query, clearFilters, setFilterOpen, toggleGroupCollapsed, toggleCardExpanded, focusToggle])
+  }, [locateRequest, activeScope, baseCards, allCards, setSelectedScope, cardGroups,
+    workingSet.searchActive, store, t, clearFilters, setFilterOpen, focusToggle])
 
   const splitLabel = t('common.openInWorkbench')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
@@ -994,8 +867,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     titleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
     onCancelRename: handleCancelRename, onSwipeArchive: handleSwipeArchive, onSwipeTogglePin: handleSwipeTogglePin,
     onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit, splitLabel,
-    onToggleExpanded: toggleCardExpanded, onSelectProject,
-  }), [readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, splitLabel, toggleCardExpanded, onSelectProject])
+    onSelectProject,
+  }), [readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, splitLabel, onSelectProject])
 
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady && !scopeIssue)
@@ -1014,33 +887,26 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const renderCard = (card: OverviewCard) => {
     if (card.childMatch) {
       const id = card.childMatch.conv.id
-      return <SidebarWorkingSetDescendantRow key={id} searchHit descendant={card.childMatch} navigation={store}
+      return <SidebarWorkingSetSearchMatch key={id} descendant={card.childMatch} navigation={store}
         viewedConversationIds={effectiveViewedIds} ctx={rowCtx} project={rowProject(card.root.id)} renaming={renamingId === id}
         renamePending={renamePendingId === id} located={locatedConversationId === id} />
     }
     const rootPresence = getConversationPresence(store, card.root.id)
-    const visibleDescendants = visibleByRoot.get(card.root.id) ?? EMPTY_DESCENDANTS
-    const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
-    const branchActive = !query && !rootPresence.active && !rootPresence.splitSecondary && card.tree.members.some(member => member.id !== card.root.id && activeConversationIds.has(member.id))
     return (
-      <SidebarWorkingSetTreeItem
+      <SidebarWorkingSetRootRow
         key={card.root.id}
         card={card}
         tracking={tracking.get(card.root.id)}
         workLabel={workLabels.get(card.root.id)}
-        visibleDescendants={visibleDescendants}
-        descendantNavigation={!listWindow.enabled && visibleDescendants.length > 0 ? store : undefined}
-        viewedConversationIds={usesViewedIds ? effectiveViewedIds : EMPTY_VIEWED_IDS}
+        viewedConversationIds={card.root.unread ? effectiveViewedIds : EMPTY_VIEWED_IDS}
         active={rootPresence.active}
         split={rootPresence.splitSecondary}
         navClassSuffix={presenceNavClassSuffix(rootPresence)}
-        branchActive={branchActive}
-        expanded={expandedCardIds.has(card.root.id)}
         ctx={rowCtx}
         project={rowProject(card.root.id)}
         profileAmbiguous={profileAmbiguous}
         renamingId={renamingId}
-        renamePending={renamePendingId !== null && (card.tree.members.some(member => member.id === renamePendingId))}
+        renamePending={renamePendingId === card.root.id}
         locatedConversationId={locatedConversationId}
       />
     )
@@ -1073,22 +939,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }
 
   const estimateRow = (index: number) => {
-    const { card, descendant } = entries[index]!
+    const { card } = entries[index]!
     if (!card) return index ? 34 : 26
-    if (descendant) return 26
     return card.childMatch || card.bucket === 'needs_attention' || card.bucket === 'running' || (card.bucket !== 'quiet' && profileAmbiguous) ||
       (card.root.nodeId && card.root.nodeId !== 'local') ? 48 : 32
   }
   const renderEntry = (index: number) => {
-    const { group, card, descendant } = entries[index]!
-    if (!card) return renderSection(group)
-    if (!descendant) return renderCard(card)
-    return <div className="sidebar-overview-descendants">
-      <SidebarWorkingSetDescendantRow descendant={descendant} navigation={store} viewedConversationIds={effectiveViewedIds}
-        ctx={rowCtx}
-        renaming={renamingId === descendant.conv.id} renamePending={renamePendingId === descendant.conv.id}
-        located={locatedConversationId === descendant.conv.id} />
-    </div>
+    const { group, card } = entries[index]!
+    return card ? renderCard(card) : renderSection(group)
   }
 
   const list = (

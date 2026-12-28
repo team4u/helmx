@@ -188,7 +188,7 @@ test('Sidebar 当前会话保留、独立筛选、全局总览入口与单/多�
   assert.equal(multiClose, 1)
 })
 
-test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中与非模态菜单', async () => {
+test('Sidebar 工作集态势分节、根会话导航、全行命中与非模态菜单', async () => {
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES,
     primaryTarget: { kind: 'conversation', conversationId: 20 }, rightTarget: { kind: 'conversation', conversationId: 11 }, focusedPanel: 'primary',
@@ -212,21 +212,16 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
   assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') && runningItem.textContent!.includes('执行类型检查') === false && runningItem.querySelector('.sidebar-overview-meta-time') !== null)
 
   const waitingRoot = findRow('审批主任务')
-  const descRows = [...document.body.querySelectorAll('.sidebar-overview-descendant')]
-  assert.ok(waitingRoot.className.includes('sidebar-overview-item-branch') && descRows.length === 1 && descRows[0]!.textContent!.includes('待审批子代理') && descRows[0]!.className.includes('nav-item-split') && descRows[0]!.querySelector('.nav-pane-tag') === null)
+  assert.ok(waitingRoot.querySelector('.sidebar-overview-meta-warn'))
+  assert.deepEqual([...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')].map(row => row.dataset.conversationId), ['10', '30', '20', '40'])
 
   await act(async () => store.actions.setFocusedPanel('split'))
-  assert.ok(document.body.querySelector('.sidebar-overview-descendant')!.className.includes('nav-item-active') && runningItem.className.includes('nav-item-split'))
+  assert.ok(runningItem.classList.contains('nav-item-split'))
+  assert.ok(!document.body.querySelector('[data-conversation-id="11"]'))
 
   await actClick(waitingRoot.querySelector('.sidebar-overview-open'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 10 })
   assert.ok(closeCount === 1 && shellBubble === 1)
-
-  await actClick(findRow('历史安静话题').querySelector('button.sidebar-overview-desc-toggle'))
-  assert.ok(closeCount === 1 && shellBubble === 1 && document.body.textContent!.includes('安静历史子会话'))
-  await actClick(getByText(document.body, '安静历史子会话', '.sidebar-overview-descendant .nav-item-main'))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
-  assert.equal(closeCount, 2)
 
   const quietToggle = getByText<HTMLButtonElement>(document.body, '最近', '.sidebar-overview-section-toggle')
   await actClick(quietToggle)
@@ -340,7 +335,6 @@ test('侧栏键盘焦点、筛选与分屏导航', async () => {
   await actKey(railBtns[0]!, 'ArrowDown')
   assert.ok(document.activeElement === railBtns[1])
 
-  assert.ok([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-desc-toggle')].every((b) => b.tabIndex === -1))
   assert.deepEqual([...document.body.querySelectorAll('.sidebar-working-set-header button')].map(b => b.getAttribute('aria-label')), ['Filter conversations'])
 
   await actClick(document.body.querySelector('.sidebar-filter-toggle'))

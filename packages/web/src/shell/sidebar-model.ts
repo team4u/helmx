@@ -89,7 +89,6 @@ export interface ConversationHoverPreviewData {
   nodeLabel: string
   modelText: string
   cwd: string
-  subCountText?: string
   turnsText?: string
   updatedText: string
   snippetText: string
@@ -99,7 +98,7 @@ export type LocateConversationResolution =
   | { kind: 'none' }
   | { kind: 'archived'; conversationId: number }
   | { kind: 'automated'; conversationId: number }
-  | { kind: 'locate'; targetId: number; rootId: number; groupKey: string | null; needsClearSearch: boolean; needsUncollapseGroup: boolean; needsExpandTree: boolean }
+  | { kind: 'locate'; targetId: number; needsClearSearch: boolean }
 
 export { SIDEBAR_BADGE_STATUS_TONE, resolveSidebarBadgeStatusTone, resolveSidebarItemBadge, resolveSidebarViewBadge, type ResolvedSidebarBadge }
 
@@ -179,7 +178,6 @@ export function buildConversationHoverPreview(input: {
   const model = input.displayModel?.(conv.model)
   const baseModel = model?.label ? (ref === conv.model ? model.title : `${ref} → ${model.title}`) : ref
   const thinking = conv.thinkingLevel && conv.thinkingLevel !== 'off' ? conv.thinkingLevel : ''
-  const subCount = card.tree.descendantCount
   return {
     title: conv.title.trim() || t('conv.labelWithId', { id: conv.id }),
     idText: `#${conv.id}`,
@@ -190,7 +188,6 @@ export function buildConversationHoverPreview(input: {
     nodeLabel: conv.nodeId && conv.nodeId !== 'local' ? `@${conv.nodeId}` : '',
     modelText: baseModel && thinking ? `${baseModel} (${thinking})` : baseModel,
     cwd: overviewProjectKey(conv),
-    ...(subCount > 0 ? { subCountText: t('shell.sidebar.previewSubCount', { count: subCount }) } : {}),
     ...(conv.completionSeq > 0 ? { turnsText: t('conv.preview.turns', { count: conv.completionSeq }) } : {}),
     updatedText: formatFullTimestamp(conv.updatedAt),
     snippetText: extractCachedConversationSnippet(detail, isQuiet(conv) ? undefined : live),
@@ -200,9 +197,7 @@ export function buildConversationHoverPreview(input: {
 export function resolveLocateConversationTarget(input: {
   conversationId: number
   allCards: ReadonlyArray<OverviewCard>
-  groups: ReadonlyArray<{ key: string; cards: ReadonlyArray<OverviewCard> }>
-  collapsedKeys: ReadonlySet<string>
-  expandedCardIds: ReadonlySet<number>
+  hasRow: (id: number) => boolean
   searchActive: boolean
   conversations: ReadonlyArray<ConversationSummary>
 }): LocateConversationResolution {
@@ -223,17 +218,9 @@ export function resolveLocateConversationTarget(input: {
 
   const owningCard = input.allCards.find(c => c.root.id === candidateId || c.tree.members.some(member => member.id === candidateId))
   if (!owningCard) return { kind: 'none' }
-  const renderedGroup = input.groups.find((g) => g.cards.some((c) => c.root.id === owningCard.root.id))
-  const groupKey = renderedGroup?.key ?? null
-  return {
-    kind: 'locate',
-    targetId: candidateId,
-    rootId: owningCard.root.id,
-    groupKey,
-    needsClearSearch: input.searchActive && renderedGroup === undefined,
-    needsUncollapseGroup: groupKey !== null && input.collapsedKeys.has(groupKey),
-    needsExpandTree: candidateId !== owningCard.root.id && !input.expandedCardIds.has(owningCard.root.id),
-  }
+  if (input.hasRow(candidateId)) return { kind: 'locate', targetId: candidateId, needsClearSearch: false }
+  const rootId = owningCard.root.id
+  return { kind: 'locate', targetId: rootId, needsClearSearch: input.searchActive && !input.hasRow(rootId) }
 }
 
 export function resolveShiftRangeIds(
