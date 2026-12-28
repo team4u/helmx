@@ -631,7 +631,7 @@ test('follow-up configuration holds the model and thinking level in the same sta
       ['Reset', { model: null, thinkingLevel: null }],
     ] as const) {
       await withConfigForm({ pluginId: id, locale: 'en', inline: true, config, onSaved: () => {} }, async ({ container }) => {
-        const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Follow-up model"]')!
+        const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Prediction model"]')!
         assert.ok(trigger)
         assert.match(trigger.textContent ?? '', /low/)
         assert.ok(container.querySelector('[aria-label="Thinking level"]') === null)

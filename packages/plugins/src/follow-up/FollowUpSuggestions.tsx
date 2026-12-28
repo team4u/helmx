@@ -53,7 +53,7 @@ export function FollowUpSuggestions({ answerKey, conversation, entryId, active, 
 
   if (!ready || !active || !result || result !== attempts.get(answerKey) || result.modelKey !== modelKey || !result.suggestions?.length) return null
   return (
-    <div className="follow-up-suggestions" role="group" aria-label={t({ en: 'Follow-up suggestions', 'zh-CN': '追问建议' })}>
+    <div className="follow-up-suggestions" role="group" aria-label={t({ en: 'Reply predictions', 'zh-CN': '回复预测' })}>
       {result.suggestions.map(suggestion => (
         <Button key={suggestion} variant="ghost" size="sm" className="follow-up-choice" icon="corner-down-right"
           onClick={() => { if (insertDraft(suggestion)) dismiss() }}>

@@ -19,7 +19,7 @@ afterEach(resetHappyDom)
 
 const pluginId = 'builtin:follow-up'
 const module = 'client.tsx'
-const suggestions = ['展开说说为什么这个取舍更简单？', '怎么验证移动端没有阅读跳动？']
+const suggestions = ['开工', '怎么验证移动端没有阅读跳动？']
 const entries = [makeUserEntry('第一个问题', { id: 1 }), makeAssistantEntry('历史回答', { id: 2 }),
   makeUserEntry('怎么优化？', { id: 3 }), makeAssistantEntry('改为按需加载。', { id: 4 })]
 const selector = '.follow-up-choice'
