@@ -91,7 +91,8 @@ test('preset saves unexpanded rules, projects them from KV and validates health 
 
   const service = openTestService(t, { dataDir, host, presetsKv })
   const [listed] = service.listPresets()
-  assert.deepEqual([listed?.dateRules, service.getPreset(preset.id).dateRules], [[today], [today]])
+  assert.deepEqual(listed?.dateRules, [today])
+  assert.deepEqual(service.getPreset(preset.id).dateRules, [today])
 
   const run = await service.run({ preset: preset.id })
   const expected = { ...effectiveArgs(firstDay), range: { 'to/~': firstDay, note: 'kept' } }
