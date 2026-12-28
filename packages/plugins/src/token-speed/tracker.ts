@@ -203,6 +203,7 @@ export class ConversationTokenSpeedTracker {
     }
     this.window.reset()
     this.liveRate = undefined
+    this.lastPhase = 'decoding'
     this.active = { taskId, segment }
     return segment
   }
@@ -308,8 +309,8 @@ export class ConversationTokenSpeedTracker {
   }
 
   private status(phase: TokenSpeedStatus['phase'], now: number, rate?: TokenSpeedRate, seg?: Segment): TokenSpeedStatus | undefined {
+    if (!seg && this.count === 0) return undefined
     const outputTokens = this.tokens + (seg?.tokens ?? 0)
-    if (outputTokens <= 0) return undefined
     const ttftMs = seg && this.count === 0 ? this.firstTokenMs(seg) : this.ttftMs
     return {
       phase, outputTokens, source: sourceOf(this.usedProvider || !!seg?.usedProvider, this.usedEstimate || !!seg?.usedEstimate),

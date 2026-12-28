@@ -50,17 +50,18 @@ describe('token-speed-client-interactions', () => {
   })
   afterEach(resetHappyDom)
 
-  test('Fast Refresh export, no reading without a live rate, and live decode / tool-pause readings with honest tooltips', async () => {
+  test('Fast Refresh export, waiting placeholder, and live decode / tool-pause readings', async () => {
     assert.deepEqual(Object.keys(rawModule).filter((k) => k !== '__helmxClientCss'), ['TokenSpeedStatusBadge'])
     const ctx = makeSpyHost({ pluginId: TOKEN_SPEED_PLUGIN_ID, conversationId: CONV, theme: 'dark', locale: 'en' })
     await withBadge(ctx, undefined, async (container, badge, publish) => {
       assert.equal(container.innerHTML, '')
-      for (const empty of [null, { ...LIVE, rate: undefined }, { ...LIVE, rate: { ...LIVE.rate!, tps: 0 } }]) {
-        await publish(empty)
-        assert.ok(badge() === null)
-      }
+      await publish({ ...LIVE, rate: undefined, outputTokens: 0, ttftMs: undefined })
+      const waiting = badge()
+      assert.equal(waiting?.textContent, '—')
+      assert.equal(waiting?.getAttribute('title'), 'Waiting for enough output to measure speed')
       await publish(LIVE)
       const live = badge()!
+      assert.ok(live === waiting)
       assert.ok(live !== null && live.classList.contains('mono') && live.classList.contains('tabular-nums') && live.tagName === 'SPAN')
       assert.equal(live.textContent, '52 t/s')
       assert.equal(live.getAttribute('title'), 'Live decode 52 tok/s (45 tok / 860 ms · provider usage + CJK-aware char estimate · TTFT 180 ms)')
@@ -68,6 +69,8 @@ describe('token-speed-client-interactions', () => {
       await publish({ ...LIVE, phase: 'tools', rate: { ...LIVE.rate!, tps: 62, tokens: 31, ms: 500 } })
       assert.equal(badge()!.textContent, '62 t/s')
       assert.match(badge()!.getAttribute('title') ?? '', /^Tools running · latest decode 62 tok\/s/)
+      await publish(null)
+      assert.ok(badge() === null)
     })
   })
 
@@ -90,13 +93,18 @@ describe('token-speed-client-interactions', () => {
       assert.equal(badge()!.textContent, '125 t/s')
       assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（1000 token \/ 8\.0 s/)
 
-      // A new turn's first live frame replaces the settled reading without remount noise.
-      await publish({ ...LIVE, rate: undefined, outputTokens: 1, ttftMs: undefined })
-      assert.ok(badge() === null)
+      await publish({ ...LIVE, rate: undefined, outputTokens: 0, ttftMs: undefined })
+      assert.ok(badge() === live)
+      assert.equal(badge()?.textContent, '—')
+      assert.equal(badge()?.getAttribute('title'), '等待足够的输出样本')
       await publish({ ...LIVE, rate: { ...LIVE.rate!, tps: 30, tokens: 18, ms: 600 }, outputTokens: 20, ttftMs: undefined })
       assert.equal(badge()!.textContent, '30 t/s')
       assert.doesNotMatch(badge()!.getAttribute('title') ?? '', /首字延迟 \d+ ms/)
       assert.match(badge()!.getAttribute('title') ?? '', /（18 token \/ 600 ms · 供应商 usage \+ 中英字符估算混合）$/)
+      await publish({ ...SETTLED, rate: undefined })
+      assert.ok(badge() === live)
+      assert.equal(badge()?.textContent, '—')
+      assert.equal(badge()?.getAttribute('title'), '本回合无可用测速样本')
     })
   })
 })

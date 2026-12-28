@@ -80,7 +80,8 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         const prev = state.lastPublished
         const elapsed = now - (state.lastWriteAt ?? -Infinity)
         if (!force && status && prev && prev.phase === status.phase &&
-          Boolean(prev.rate) === Boolean(status.rate) && elapsed >= 0 && elapsed < DOC_WRITE_INTERVAL_MS) {
+          Boolean(prev.rate) === Boolean(status.rate) && Boolean(prev.outputTokens) === Boolean(status.outputTokens) &&
+          elapsed >= 0 && elapsed < DOC_WRITE_INTERVAL_MS) {
           state.pending = status
           if (state.timer === undefined) {
             state.timer = setTimeout(() => {
@@ -115,8 +116,7 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         s.tracker.observeStream(ev)
         const status = s.tracker.liveStatus(now)
         if (status) publish(ev.conversationId, s, status, now)
-        else if ((ev.kind === 'request_start' && s.lastPublished === undefined) ||
-          (ev.kind === 'response_end' && s.lastPublished != null)) {
+        else if (ev.kind === 'response_end' && s.lastPublished != null) {
           publish(ev.conversationId, s, null, now)
         }
       })

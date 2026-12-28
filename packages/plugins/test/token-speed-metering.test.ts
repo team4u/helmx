@@ -3,7 +3,7 @@
  *
  * 1. 中断重试：attempt 1 aborted/error 废弃段彻底剔除，attempt 2 成功总量精确对账；
  * 2. 瞬时工具轮（< 1ms 切轮）：按 taskId 精确分段，间隙绝不进 decodeMs；
- * 3. 多轮失败恢复：第 1 轮已成功后，第 2 轮 attempt 1 失败作废时恢复第 1 轮有效基线 TPS；
+ * 3. 多轮失败重试：失败段用量作废，等待本次请求的样本；
  * 4. 延迟响应（deferred）作废与旧任务/旧 attempt 乱序守卫；
  * 5. 长回合合计、字符累计估算、流式停顿、集中推送和未计时推理。
  */
@@ -61,7 +61,7 @@ test('回归 2：短工具轮瞬时切换——按 taskId 精确分段，间隙�
   assert.ok(Math.abs(settled.rate!.tps - (120 / 330) * 1000) < 1e-6)
 })
 
-test('边界：第 1 轮已成功后第 2 轮 attempt 1 失败，恢复第 1 轮有效基线速率不残留失败测量', () => {
+test('失败重试切回等待样本，保留本回合已结算的用量', () => {
   const tracker = trackerOf()
   tracker.observeStream(reqStart(1, 0))
   tracker.observeStream(blkStart(1, 100, 'toolCall', { chars: 4 }))
@@ -71,15 +71,14 @@ test('边界：第 1 轮已成功后第 2 轮 attempt 1 失败，恢复第 1 轮
   const round1Tps = tracker.liveStatus(300)!.rate!.tps
   assert.ok(Math.abs(round1Tps - 250) < 1e-6)
 
-  // 第 2 轮 attempt 1 瞬间喷错前产生一个极快假象，随后 error 作废
   tracker.observeStream(reqStart(2, 500, 1))
-  tracker.observeStream(blkStart(2, 600, 'text', { attempt: 1 }))
-  tracker.observeStream(chunk(2, 610, 'text', 4000, { attempt: 1 }))
-  tracker.observeStream(respEnd(2, 620, 'error', { attempt: 1 }))
+  tracker.observeStream(chunk(2, 610, 'text', 400, { attempt: 1 }))
+  tracker.observeStream(chunk(2, 810, 'text', 400, { attempt: 1 }))
+  assert.equal(tracker.liveStatus(810)?.rate?.tps, 500)
+  tracker.observeStream(respEnd(2, 820, 'error', { attempt: 1 }))
 
-  const recovered = tracker.liveStatus(620)!
-  assert.equal(recovered.outputTokens, 50)
-  assert.ok(Math.abs(recovered.rate!.tps - round1Tps) < 1e-6, '作废后恢复第 1 轮 250 tok/s 基线')
+  const waiting = tracker.liveStatus(820)!
+  assert.deepEqual([waiting.phase, waiting.outputTokens, waiting.rate], ['decoding', 50, undefined])
 })
 
 test('边界：deferred 响应与乱序低 taskId/attempt 帧不污染当前统计', () => {

@@ -14,9 +14,14 @@ const secLabel = (ms: number): string => ms < 1_000 ? `${Math.round(ms)} ms` : `
 export function tokenSpeedLabelOf(
   status: TokenSpeedStatus,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): { text: string; title: string } | null {
+): { text: string; title: string } {
   const rate = status.rate
-  if (!rate || !Number.isFinite(rate.tps) || rate.tps <= 0) return null
+  if (!rate || !Number.isFinite(rate.tps) || rate.tps <= 0) {
+    const title = status.phase === 'decoding'
+      ? loc('Waiting for enough output to measure speed', '等待足够的输出样本', locale)
+      : loc('No measurable speed for this turn', '本回合无可用测速样本', locale)
+    return { text: '—', title }
+  }
   const tps = Math.max(1, Math.round(rate.tps))
   const tokens = Math.round(rate.tokens)
   const elapsed = secLabel(rate.ms)
