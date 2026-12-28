@@ -31,6 +31,7 @@ import type {
   ConversationSubmissionInfo,
   ConversationSummary,
   InputOrigin,
+  ModelThinkingLevel,
   TurnSettledPayload,
   WhenBusy,
   WhenPendingAsk,
@@ -462,6 +463,8 @@ export interface HelmxHostCoreApi {
   completeText(input: {
     conversationId?: number
     model?: string
+    /** 'default' resolves Helmx thinking defaults. Omitting this leaves the provider reasoning option unset. */
+    thinkingLevel?: ModelThinkingLevel | 'default'
     systemPrompt: string
     text: string
     maxTokens?: number
