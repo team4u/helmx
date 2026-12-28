@@ -48,7 +48,7 @@ function readPreviewHistory() {
   }
 }
 
-function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
+function HomeLandingWatcher({ store, bareRoot }: { store: HelmxExternalStore; bareRoot: boolean }) {
   const pendingRef = useRef(true)
   const authenticated = useAuthenticated()
   const { profilesLoaded } = useProfilesSlice()
@@ -56,8 +56,8 @@ function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
   useEffect(() => {
     if (!pendingRef.current || !authenticated || !profilesLoaded || !sseConnected) return
     pendingRef.current = false
-    store.settleHomeLanding()
-  }, [authenticated, profilesLoaded, sseConnected, store])
+    store.settleHomeLanding(bareRoot)
+  }, [authenticated, profilesLoaded, sseConnected, store, bareRoot])
   return null
 }
 
@@ -247,7 +247,7 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
 
   return (
     <>
-      {boot.needsHomeLanding ? <HomeLandingWatcher store={store} /> : null}
+      {boot.needsHomeLanding ? <HomeLandingWatcher store={store} bareRoot={boot.bareRoot} /> : null}
       <HighlightedEntryWatcher store={store} />
     </>
   )

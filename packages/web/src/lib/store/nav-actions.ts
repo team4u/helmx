@@ -34,7 +34,7 @@ import {
   type RightStageState,
 } from '../right-stage-model.js'
 import { applyRouteParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch } from '../space-navigation.js'
-import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isNarrowViewportForSplit, isSameResolvedTarget, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
 import type { NavigationChange, NavSlice, StoreUpdater } from './types.js'
@@ -91,7 +91,7 @@ export interface StoreNavActions extends PublicStoreNavActions {
   applyPrimaryTarget: (target: ResolvedTarget) => void
   pruneConversationFromRightStage: (conversationId: number) => void
   applyExternalLocation: (parsed: WorkspaceLocationState) => void
-  performHomeLanding: (initialLocation: WorkspaceLocationState) => void
+  performHomeLanding: (initialLocation: WorkspaceLocationState, bareRoot: boolean) => void
   cancelHighlightedEntry: (request: NonNullable<NavSlice['highlightedEntry']>) => void
   stepHighlightedEntry: () => void
   clearEscAbortPrompt: () => void
@@ -426,13 +426,13 @@ export function createStoreNavActions(
       })
     },
 
-    performHomeLanding: (initialLocation) => {
+    performHomeLanding: (initialLocation, bareRoot) => {
       if (!isSameLocationState(store.getLocationState(), initialLocation)) return
       const input = tabs.buildSpaceTargetInput()
       const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
       if (!restored) {
-        const home = defaultSpaceTarget('conversations', input)
-        if (home) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
+        if (bareRoot && isNarrowViewportForSplit()) publicNavActions.openTarget({ kind: 'overview' }, { history: 'replace' })
+        else if (defaultSpaceTarget('conversations', input)) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
         return
       }
       store.pendingHistoryMode = 'replace'
