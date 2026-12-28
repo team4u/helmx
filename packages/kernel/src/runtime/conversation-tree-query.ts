@@ -111,15 +111,22 @@ function resolveScope(scope: string | undefined, { directories, unavailableDirec
   return { acceptsRoot: id => directory.byConversation.get(id) === group, trackingScope: { directory, group } }
 }
 
-function collectTrees(byId: ReadonlyMap<number, ConversationSummary>) {
-  const members = new Map<ConversationSummary, ConversationSummary[]>()
+function* collectTrees(byId: ReadonlyMap<number, ConversationSummary>): Generator<[ConversationSummary, readonly ConversationSummary[]]> {
+  const branches = new Map<number, ConversationSummary[]>()
+  // Singleton roots do not need a retained array while the rest of the catalog is indexed.
   for (const conversation of byId.values()) {
-    const root = conversation.parentConversationId === undefined ? conversation : byId.get(resolveConversationTreeRootId(byId, conversation.id))!
-    const tree = members.get(root)
+    if (conversation.parentConversationId === undefined) continue
+    const rootId = resolveConversationTreeRootId(byId, conversation.id)
+    const tree = branches.get(rootId)
     if (tree) tree.push(conversation)
-    else members.set(root, [conversation])
+    else branches.set(rootId, [conversation])
   }
-  return members
+  for (const root of byId.values()) {
+    const branch = branches.get(root.id)
+    if (root.parentConversationId === undefined) {
+      yield [root, branch ? [root, ...branch] : [root]]
+    } else if (branch) yield [root, branch]
+  }
 }
 
 const compacting = (c: ConversationSummary) => c.contextUsage?.compacting === true

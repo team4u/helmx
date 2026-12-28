@@ -38,7 +38,7 @@ export class EventHub {
   private readonly transientListeners = new Set<(frame: HelmxTransientLiveFrame) => void>()
   private readonly latestLives = new Map<number, ConversationLive>()
   private readonly deltaIds = new Set<number>()
-  private readonly liveRevs = new Map<number, number>()
+  private liveRevision = 0
   private hostDispatcher?: HostEventDispatcher
   redact: (text: string) => string = (t) => t
 
@@ -60,7 +60,7 @@ export class EventHub {
   close(): void {
     for (const stop of [...this.streamClosers]) stop()
     this.subscribers.clear(); this.transientStreamSenders.clear(); this.transientListeners.clear()
-    this.latestLives.clear(); this.deltaIds.clear(); this.liveRevs.clear(); this.hostDispatcher = undefined
+    this.latestLives.clear(); this.deltaIds.clear(); this.hostDispatcher = undefined
   }
 
   private report(source: string, message: string, error: unknown, conversationId?: number): void {
@@ -97,8 +97,7 @@ export class EventHub {
   publishTransientLive(live: ConversationLive): MaybePromise<void> | undefined {
     const view = this.publicLive(live)
     const { conversationId: id } = view
-    const rev = (this.liveRevs.get(id) ?? 0) + 1
-    this.liveRevs.set(id, rev)
+    const rev = ++this.liveRevision
     const stamped = { ...view, rev }
     const base = this.latestLives.get(id)
     const bytes = this.transientStreamSenders.size
@@ -138,10 +137,7 @@ export class EventHub {
   }
 
   private reconcileLive(event: HelmxEvent): void {
-    if (event.type === 'conversation.deleted' && 'conversationId' in event) {
-      this.setLive(event.conversationId)
-      this.liveRevs.delete(event.conversationId)
-    }
+    if (event.type === 'conversation.deleted' && 'conversationId' in event) this.setLive(event.conversationId)
     if (event.type !== 'conversation.upsert' || !('conversation' in event)) return
     const { id, status } = event.conversation
     if (status === 'working' || status === 'blocked') return
