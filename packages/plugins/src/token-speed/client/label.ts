@@ -2,6 +2,8 @@
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { TokenSpeedSource, TokenSpeedStatus } from '../contracts.js'
 
+const SPEED_UNIT = 't/s'
+
 const SOURCE_LABELS: Record<TokenSpeedSource, LocalizedText> = {
   provider: { en: 'provider usage', 'zh-CN': '供应商 usage' },
   mixed: { en: 'provider usage + CJK-aware char estimate', 'zh-CN': '供应商 usage + 中英字符估算混合' },
@@ -14,9 +16,14 @@ const secLabel = (ms: number): string => ms < 1_000 ? `${Math.round(ms)} ms` : `
 export function tokenSpeedLabelOf(
   status: TokenSpeedStatus,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): { text: string; title: string } | null {
+): { text: string; title: string } {
   const rate = status.rate
-  if (!rate || !Number.isFinite(rate.tps) || rate.tps <= 0) return null
+  if (!rate || !Number.isFinite(rate.tps) || rate.tps <= 0) {
+    const title = status.phase === 'decoding'
+      ? loc('Waiting for enough output to measure speed', '等待足够的输出样本', locale)
+      : loc('No measurable speed for this turn', '本回合无可用测速样本', locale)
+    return { text: `— ${SPEED_UNIT}`, title }
+  }
   const tps = Math.max(1, Math.round(rate.tps))
   const tokens = Math.round(rate.tokens)
   const elapsed = secLabel(rate.ms)
@@ -33,5 +40,5 @@ export function tokenSpeedLabelOf(
   }
   if (status.ttftMs !== undefined) details.push(loc(`TTFT ${Math.round(status.ttftMs)} ms`, `首字延迟 ${Math.round(status.ttftMs)} ms`, locale))
   const sample = details.join(' · ')
-  return { text: `${tps} t/s`, title: loc(`${phase} ${basis} ${tps} tok/s (${sample})`, `${phase}${basis} ${tps} tok/s（${sample}）`, locale) }
+  return { text: `${tps} ${SPEED_UNIT}`, title: loc(`${phase} ${basis} ${tps} tok/s (${sample})`, `${phase}${basis} ${tps} tok/s（${sample}）`, locale) }
 }

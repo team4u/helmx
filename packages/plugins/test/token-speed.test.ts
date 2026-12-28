@@ -72,7 +72,7 @@ test('SlidingWindow、estimateTokensOf、状态机全景与展示/事件守卫',
   assert.deepEqual([oneT.settle(160)!.outputTokens, oneT.settle(160)!.rate], [1, undefined])
 
   const base: TokenSpeedStatus = { phase: 'decoding', outputTokens: 500, source: 'mixed', windowMs: 1000, updatedAt: 0 }
-  assert.equal(tokenSpeedLabelOf(base), null)
+  assert.deepEqual(tokenSpeedLabelOf(base), { text: '— t/s', title: 'Waiting for enough output to measure speed' })
   const rate = { tps: 125, tokens: 100, ms: 800, source: 'provider', basis: 'decode', excludesUnobservedReasoning: true } as const
   assert.deepEqual(tokenSpeedLabelOf({ ...base, phase: 'settled', rate }, 'zh-CN'), {
     text: '125 t/s', title: '最近回合解码 125 tok/s（100 token / 800 ms · 供应商 usage · 扣除未能计时的推理 token · 累计输出 500 token）',
@@ -128,7 +128,7 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
   const { host, deleted, sessionDocs, dispatch, stream, docOf, writesOf, start } = await openPlugin(t)
   try {
     await stream(reqStart(1, 0, 1, 1))
-    assert.equal(docOf(1), null)
+    assert.deepEqual([docOf(1)?.phase, docOf(1)?.outputTokens, docOf(1)?.rate], ['decoding', 0, undefined])
     await stream(blkStart(1, 100, 'text', { conversationId: 1 }), chunk(1, 100, 'text', 400, { conversationId: 1 }))
     assert.deepEqual([docOf(1)!.phase, docOf(1)!.outputTokens, docOf(1)!.windowMs, docOf(1)!.rate], ['decoding', 100, 1000, undefined])
     const w1 = writesOf(1)
@@ -136,6 +136,9 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     assert.equal(writesOf(1), w1)
     await stream(blkEnd(1, 160, 'text', { conversationId: 1 }), respEnd(1, 160, 'toolUse', { conversationId: 1, usageOutput: 120 }))
     assert.deepEqual([docOf(1)!.phase, docOf(1)!.outputTokens, docOf(1)!.rate!.tps > 0, writesOf(1)], ['tools', 120, true, w1 + 1])
+
+    await stream(reqStart(2, 180, 1, 1))
+    assert.deepEqual([docOf(1)?.phase, docOf(1)?.outputTokens, docOf(1)?.rate], ['decoding', 120, undefined])
 
     await start(2)
     assert.notEqual(docOf(2), null)
@@ -149,8 +152,13 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     await host.runHook('turn_settled', { conversation: convOf(3, 'done'), inputs: [], outcome: 'completed', settledAt: 700 })
     assert.deepEqual([docOf(3)!.phase, docOf(3)!.outputTokens, docOf(3)!.source], ['settled', 600, 'provider'])
     approx(docOf(3)!.rate!.tps, 1500)
-    await stream(reqStart(2, 800, 1, 3), blkStart(2, 900, 'text', { conversationId: 3 }), chunk(2, 900, 'text', 40, { conversationId: 3 }))
-    assert.deepEqual([docOf(3)!.phase, docOf(3)!.outputTokens], ['decoding', 10])
+    await stream(reqStart(2, 800, 1, 3))
+    assert.deepEqual([docOf(3)?.phase, docOf(3)?.outputTokens, docOf(3)?.rate], ['decoding', 0, undefined])
+    await stream(blkStart(2, 900, 'text', { conversationId: 3 }), chunk(2, 900, 'text', 4, { conversationId: 3 }))
+    assert.deepEqual([docOf(3)?.phase, docOf(3)?.outputTokens, docOf(3)?.rate], ['decoding', 1, undefined])
+    await stream(respEnd(2, 900, 'stop', { conversationId: 3, usageOutput: 1 }))
+    await host.runHook('turn_settled', { conversation: convOf(3, 'done'), inputs: [], outcome: 'completed', settledAt: 910 })
+    assert.deepEqual([docOf(3)?.phase, docOf(3)?.outputTokens, docOf(3)?.rate], ['settled', 1, undefined])
 
     for (const kind of ['pi.compaction', 'helmx.rewind', 'pi.reset'] as const) {
       await stream(reqStart(2, 500, 1, 3), blkStart(2, 600, 'text', { conversationId: 3 }), chunk(2, 800, 'text', 400, { conversationId: 3 }), respEnd(2, 800, 'stop', { conversationId: 3, usageOutput: 100 }))

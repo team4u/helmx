@@ -9,7 +9,7 @@ import './index.css'
 export function TokenSpeedStatusBadge(_props: ComposerScopeProps): ReactNode {
   const status = usePluginSessionDoc<TokenSpeedStatus | null>('speed')
   const locale = usePluginLocale()
-  const label = status ? tokenSpeedLabelOf(status, locale) : null
-  if (!label) return null
+  if (!status) return null
+  const label = tokenSpeedLabelOf(status, locale)
   return <span className="token-speed-status mono tabular-nums" title={label.title}>{label.text}</span>
 }

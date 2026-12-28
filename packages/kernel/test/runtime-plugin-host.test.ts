@@ -5,8 +5,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { CORE_CONVERSATION_GROUPS, TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
+import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { withResource, fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
@@ -355,6 +357,34 @@ describe('real PluginHost integration', () => {
     const r4 = await runMode('ok', 'allowed rewrite')
     assert.equal(r4.lead, originalLeadContent)
     assert.equal(r4.last, 'plugin trailing note')
+  })
+
+  it('includes file-editing guidelines only for file tools sent to the model', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-file-guidelines-' })
+    let allowed: readonly string[] = ['edit', 'write']
+    await kernel.plugins.register(makeTestPlugin('test:file-guidelines', (ctx) => {
+      ctx.hook.onBeforeTurn((turn) => ({
+        action: 'transform',
+        value: { ...turn, tools: turn.tools.filter((tool) => !['edit', 'write'].includes(tool.name) || allowed.includes(tool.name)) },
+      }))
+    }))
+
+    for (allowed of [['edit', 'write'], ['edit'], ['write'], []]) {
+      let guidelines: string | undefined
+      let fileTools: string[] = []
+      kernel.__faux.setResponses([
+        ({ messages }) => {
+          guidelines = systemSectionsOf(messages).find((section) => section.id === 'prompt.tools.guidelines')?.text
+          fileTools = getCurrentTools(messages).map((tool) => tool.name).filter((name) => name === 'edit' || name === 'write').sort()
+          return fauxAssistantMessage('done')
+        },
+      ])
+      await submitAndWait(kernel.conversations, 1, 'Check file tools')
+
+      assert.deepEqual(fileTools, allowed)
+      assert.equal(guidelines?.includes('Prefer `edit` for modifying existing text files') ?? false, allowed.includes('edit'))
+      assert.equal(guidelines?.includes('Prefer `write` for creating new text files') ?? false, allowed.includes('write'))
+    }
   })
 
   it('rejects membership declarations without a public durable sessionDoc even on disabled registration', async t => {

@@ -25,6 +25,7 @@ import { actionCliCommand, projectActionPromptSection, renderAvailableActionsSec
 import { assertSafeMessageSurgery, projectToolPromptSections, sectionsEqual, systemSectionsOf, withDynamicContext, withSections, withToolDeclarations } from './hook-projection.js'
 import { guardToolExecutionResult, pluginToolResult, type GuardToolResultOptions } from './tools/tool-result-contract.js'
 import { ASK_USER_PROMPT_SNIPPET, ASK_USER_SCOPE, ASK_USER_TOOL_NAME } from './tools/ask-tools.js'
+import { FILE_TOOL_PROMPT_GUIDELINES } from './tools/file-ops.js'
 import { LOAD_SKILL_TOOL_NAME } from './tools/skill-tools.js'
 import type { PreparedTurnContext, PromptSection, TurnContextAssembler } from './turn-context.js'
 import { consumeRegistryToolAbortFallback, lookupRegistryToolSchemas } from './tool-registry.js'
@@ -312,7 +313,8 @@ export class HookBridge {
       ? this.options.turnContext!.applyPostSections(outcomeSections, preparedTurn.resolvePostSections(requestNames.has(LOAD_SKILL_TOOL_NAME) && finalNames.has(LOAD_SKILL_TOOL_NAME)))
       : outcomeSections
 
-    const activeTools: Array<{ name: string; promptSnippet?: string; promptGuidelines?: string[] }> = []
+    const activeTools: Array<{ name: string; promptSnippet?: string; promptGuidelines?: string[] }> =
+      FILE_TOOL_PROMPT_GUIDELINES.filter(({ name }) => finalNames.has(name))
     for (const spec of scopedPluginTools) {
       if (!requestNames.has(spec.name) || !finalNames.has(spec.name)) continue
       if (spec.promptSnippet === undefined && spec.promptGuidelines === undefined) continue
