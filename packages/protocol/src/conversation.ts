@@ -3,6 +3,7 @@ import type { RequestBody } from './request-schemas.js'
 import type { ConversationDto, ConversationRead } from './conversation-schemas.js'
 import type { ConversationAttachmentRef } from './artifact.js'
 import type { ContextReference } from './context-reference.js'
+import { isPlainObject } from './utils.js'
 
 export type { ConversationAttachmentRef, ContextReference }
 
@@ -19,6 +20,16 @@ export function isConversationStatus(value: unknown): value is ConversationStatu
 export const CORE_CONVERSATION_GROUPS = 'core:conversationGroups'
 
 export type InputOrigin = ConversationInput['origin']
+
+export function parseInputOrigin(value: unknown): InputOrigin | undefined {
+  return value === 'human' || value === 'agent' || value === 'trigger' ? value : undefined
+}
+
+/** Inputs sent directly by the user can be reused as local drafts. Human channels have their own sender identity. */
+export function isDirectHumanInput(data: unknown): boolean {
+  return isPlainObject(data) && data.origin === 'human' && data.channel === undefined && data.quiet !== true
+}
+
 export type WhenBusy = NonNullable<ConversationInput['whenBusy']>
 export type WhenPendingAsk = NonNullable<ConversationInput['whenPendingAsk']>
 export type ConversationOwnership = NonNullable<ConversationSummary['ownedBy']>
