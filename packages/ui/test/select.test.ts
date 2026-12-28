@@ -186,6 +186,27 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
   })
 })
 
+test('Remote Select keeps search available without local matches and preserves the selected label across pages', async () => {
+  const searches: string[] = []
+  const selected = { value: 'selected', label: 'Previous selection' }
+  const renderSelect = (value: string, options: SelectOption<string>[]) => e(Select, {
+    value: selected.value, selectedOption: selected, open: true, inline: true, options, onChange: noop,
+    remoteSearch: { value, onChange: (term: string) => searches.push(term), empty: e('div', { role: 'status' }, 'Loading'), footer: e('button', null, 'Load more') },
+  })
+  await withMountedRoot(renderSelect('', []), async ({ host, rerender }) => {
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    assert.equal(host.querySelector('button[role="combobox"]')?.textContent, selected.label)
+    assert.equal(host.querySelector('[role="status"]')?.textContent, 'Loading')
+    await actType(input, 'project')
+    assert.deepEqual(searches, ['project'])
+    await rerender(renderSelect('project', [{ value: '1', label: 'Server result' }]))
+    assert.equal(host.querySelector('[role="option"]')?.textContent, 'Server result')
+    assert.ok(host.querySelector('[role="listbox"] + button'))
+    await actKey(input, 'Escape')
+    assert.deepEqual(searches, ['project', ''])
+  })
+})
+
 test('Searchable Select requires a new highlight when options shrink past the active index', async () => {
   const options = [...FIVE_OPTIONS, { value: 'f', label: 'Foxtrot' }]
   const changed: string[] = []

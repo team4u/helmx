@@ -2,15 +2,17 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import * as React from 'react'
 import { afterEach, test } from 'vitest'
-import { createKeyedReactivePort, createProxyMock, createReactivePort, makeConversationSummary } from '@helmx/test-kit'
+import { createKeyedReactivePort, createProxyMock, createReactivePort, deferred, makeConversationSummary } from '@helmx/test-kit'
 import { buttonByText, createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { ConversationAttentionContext, PluginClientContext, PluginClientHostContext, type ConversationAttention, type PluginClientHostPort } from '@helmx/plugin-client'
-import type { AskSpec, ConversationRelation, ConversationSummary, PluginClientContext as Context } from '@helmx/protocol/browser'
+import type { AskSpec, ConversationRelation, ConversationSummary, DraftScope, PluginClientContext as Context } from '@helmx/protocol/browser'
 import type { DiscussionTopic, Request } from '../src/collaboration/client/topic-model.ts'
 import type { WorkView } from '../src/collaboration/work-view.ts'
+import type { WorkOwnerCandidatePage } from '../src/collaboration/work-owner-candidates.ts'
 
 ensureHappyDom()
 const { TopicView } = await import('../src/collaboration/client/topics.tsx')
+const { WorkHandoff } = await import('../src/collaboration/client/work-handoff.tsx')
 const dom = createReactDomHarness({ react: React, act: fn => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
 afterEach(() => resetHappyDom())
 
@@ -28,7 +30,11 @@ const item = (id: string, overrides: Partial<WorkView> = {}): WorkView => ({
 const request = (work: WorkView): Request => ({ ...work, dispatchId: work.workId, createdAt: 1, text: work.summary, status: 'pending', reports: [] })
 const ref = (workId: string) => ({ pluginId, trackingDoc: 'tracking-index', workId })
 
-function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean } = {}) {
+type CandidateQuery = { currentOwnerId?: number; q?: string; after?: WorkOwnerCandidatePage['next'] }
+function fixture(items: WorkView[], options: {
+  topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
+  ownerCandidates?: (query: CandidateQuery) => WorkOwnerCandidatePage | Promise<WorkOwnerCandidatePage>
+} = {}) {
   const conversations = createReactivePort(options.coldSummaries ? [] : [root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
   const empty: ConversationSummary[] = []
   const docs = createKeyedReactivePort<string, unknown>([
@@ -56,12 +62,13 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
     getConversationPendingAsks: (id: number) => asks.get(id) ?? [], subscribeConversationPendingAsks: asks.subscribe,
   })
   const calls: string[] = []
-  const ctx = createProxyMock<Context>({ pluginId, locale: 'en', conversationId: 1, callAction: async (id: string) => {
+  const ctx = createProxyMock<Context>({ pluginId, locale: 'en', conversationId: 1, callAction: async (id: string, input: unknown) => {
     calls.push(id)
     if (id === 'artifacts') return { items: [], total: 0 }
     if (id === 'topics') return { topics: options.topics ?? [] }
     if (id === 'dispatches') return { dispatches: options.dispatches ?? [], total: options.dispatches?.length ?? 0 }
     if (id === 'work') return { items, total: items.length, unavailable: [] }
+    if (id === 'work_owner_candidates' && options.ownerCandidates) return options.ownerCandidates(input as CandidateQuery)
     assert.fail(`Unexpected action ${id}`)
   } })
   const outlet = document.createElement('div')
@@ -79,20 +86,88 @@ function fixture(items: WorkView[], options: { topics?: DiscussionTopic[]; dispa
     completions = receipts
     return () => { related = []; completions = [] }
   }
-  const view = (mode: 'inline' | 'changes' | 'header' = 'changes', representedAsks?: Map<string, number>) => <PluginClientHostContext.Provider value={host}>
+  const wrap = (child: React.ReactNode) => <PluginClientHostContext.Provider value={host}>
     <PluginClientContext.Provider value={ctx}><ConversationAttentionContext.Provider value={attention}>
-      <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} registerRelated={registerRelated} outlets={outlets} cardActions={cardActions} representedAsks={representedAsks} />
+      {child}
     </ConversationAttentionContext.Provider></PluginClientContext.Provider>
   </PluginClientHostContext.Provider>
+  const view = (mode: 'inline' | 'changes' | 'header' = 'changes', representedAsks?: Map<string, number>) => wrap(
+    <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} registerRelated={registerRelated} outlets={outlets} cardActions={cardActions} representedAsks={representedAsks} />,
+  )
   const row = (name: string) => {
     const result = outlet.querySelector(`[role=article][aria-label="${name}"]`)
     assert.ok(result, `Missing ${name} in ${outlet.textContent}`)
     return result
   }
-  return { view, row, outlet, actions, cardActions, calls, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
+  return { view, wrap, row, outlet, actions, cardActions, calls, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
     publish: (summaries: ConversationSummary[]) => React.act(async () => { conversations.set(summaries) }),
     update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
 }
+
+test('handoff queries only when open, appends pages and verifies the selected owner by ID and current project', async () => {
+  const next = { pinned: false, cursor: 'page-two' }
+  const linked = makeConversationSummary({ id: 6, title: 'Reviewer', ownedBy: 'human', hasGroupMembership: true })
+  const searches: CandidateQuery[] = []
+  const submitted: Array<[number, DraftScope | null]> = []
+  const latePage = deferred<WorkOwnerCandidatePage>()
+  const first = { id: 4, title: 'First', profileId: 'assistant', scope: null }
+  const later = { ...first, id: 5, title: 'Later' }
+  let pages = 0
+  const h = fixture([], { coldSummaries: true, byConversation: { 6: 'two' }, ownerCandidates: query => {
+    searches.push(query)
+    if (query.q) return { items: [{ id: linked.id, title: linked.title, profileId: linked.profileId, scope: query.q === 'Mobile' ? second : scope }] }
+    if (query.after) return ++pages === 1 ? { items: [later] } : latePage.promise
+    return { items: [first], next }
+  } })
+  const task = request(item('Review pending'))
+  const noop = () => {}
+  await dom.withMountedRoot(h.wrap(<WorkHandoff task={task} pending={false} clearError={noop} close={noop}
+    submit={(id, scope) => submitted.push([id, scope])} />), async ({ host }) => {
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="New owner"]')!
+    const confirm = buttonByText(host, 'Confirm handoff')!
+    const more = () => buttonByText(document.body, 'Load more conversations')
+    const options = () => [...document.querySelectorAll('[role=option]')].map(el => el.textContent)
+    const searchBox = () => document.querySelector<HTMLInputElement>('input[role=combobox]')!
+    assert.deepEqual(searches, [])
+    await dom.actClick(trigger)
+    assert.deepEqual(searches, [{ currentOwnerId: 1 }])
+    assert.deepEqual(options(), ['#4 · First · assistant · Independent'])
+    await dom.actClick(more())
+    assert.deepEqual(searches.at(-1), { currentOwnerId: 1, after: next })
+    assert.deepEqual(options(), ['#4 · First · assistant · Independent', '#5 · Later · assistant · Independent'])
+
+    await dom.actKey(searchBox(), 'Escape')
+    await dom.actClick(trigger)
+    await dom.actClick(more())
+    await dom.actType(searchBox(), 'Mobile')
+    await dom.waitForCondition(() => options().some(label => label?.includes('Mobile')))
+    assert.deepEqual(searches.at(-1), { currentOwnerId: 1, q: 'Mobile' })
+    await React.act(async () => latePage.resolve({ items: [later] }))
+    assert.deepEqual(options(), [`#6 · Reviewer · ${linked.profileId} · Mobile`])
+
+    await dom.actClick(document.querySelector('[role=option]'))
+    assert.equal(confirm.disabled, true)
+    await h.publish([root, worker, linked])
+    assert.equal(confirm.disabled, false)
+    assert.match(host.textContent!, /Handoff summary.*Reviewer.*Mobile/)
+    const key = `${scope.pluginId}/directory`
+    const directory = h.docs.get(key) as { groups: { id: string; label: string }[] }
+    await React.act(async () => {
+      h.docs.set(key, { ...directory, revision: 2, byConversation: { 6: 'one' } })
+      confirm.click()
+    })
+    assert.deepEqual(submitted, [])
+    assert.equal(confirm.disabled, true)
+    assert.match(host.textContent!, /Destination changed/)
+
+    await dom.actClick(trigger)
+    await dom.actType(searchBox(), 'Design')
+    await dom.waitForCondition(() => options().some(label => label?.includes('Design')))
+    await dom.actClick(document.querySelector('[role=option]'))
+    await dom.actClick(confirm)
+    assert.deepEqual(submitted, [[linked.id, scope]])
+  })
+})
 
 test('a matching work title adds only a details action and loads the selected work on demand', async () => {
   const title = '核对手机与桌面的显示效果，保留所有现有操作并验证预览和工作交接'

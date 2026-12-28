@@ -189,6 +189,7 @@ export class ConversationService {
       if (filter.ownedBy && filter.ownedBy !== 'all' && (s.ownedBy ?? 'human') !== filter.ownedBy) continue
       if (filter.parentConversationId !== undefined && s.parentConversationId !== filter.parentConversationId) continue
       if (filter.level === 'top' && s.parentConversationId !== undefined) continue
+      if (filter.pinned !== undefined && Boolean(s.pinned) !== filter.pinned) continue
       if (filter.nodeId && (s.nodeId || 'local') !== filter.nodeId) continue
       if (cwdPrefix !== undefined) {
         const convCwd = s.cwd.replace(/[\\/]+$/, '') || s.cwd

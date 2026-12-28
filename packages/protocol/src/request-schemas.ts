@@ -206,6 +206,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     ownedBy: s.optional(field.choice(CONVERSATION_LIST_OWNERS, { description: 'Filter ownership (defaults to all)' })),
     parentConversationId: s.optional(s.integer({ minimum: 1, maximum: MAX_SAFE_INT, description: 'Only direct children of this conversation' })),
     level: s.optional(field.choice(CONVERSATION_LIST_LEVELS, { description: 'Filter hierarchy (defaults to all)' })),
+    pinned: s.optional(s.boolean({ description: 'Filter pinned or unpinned conversations (defaults to both)' })),
     q: s.optional(s.string({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source, description: 'Optional case-insensitive whitespace-tokenized AND filter matching title, cwd, profileId, or tags' })),
     nodeId: s.optional(s.string({ pattern: NODE_ID_PATTERN, description: 'Optional compute node ID filter (exact match; unset conversation nodeId defaults to local)' })),
     cwd: s.optional(s.string({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source, description: 'Optional workspace directory filter (exact match or directory prefix)' })),

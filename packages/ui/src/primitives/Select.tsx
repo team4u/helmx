@@ -46,6 +46,10 @@ export interface BaseSelectProps<T extends string = string> {
 export interface SingleSelectProps<T extends string = string> extends BaseSelectProps<T> {
   multiple?: false
   searchable?: boolean
+  /** Results are already filtered by the caller. The caller owns the query and paging state. */
+  remoteSearch?: { value: string; onChange: (value: string) => void; empty?: React.ReactNode; footer?: React.ReactNode }
+  /** Keeps the trigger label available when the selection is outside the loaded options. */
+  selectedOption?: SelectOption<T>
   value: T
   onChange: (event: SelectChangeEvent<T>) => void
 }
@@ -99,7 +103,8 @@ function useSharedSelectState<T extends string>(props: SelectProps<T>, onClose?:
   const { options, value, multiple, size, direction, className, style } = props
   const values = useMemo(() => multiple ? Array.from(value ?? []) : [value], [multiple, value])
   const selected = values[0]
-  const match = values.length === 1 ? options.find(option => option.value === selected) : undefined
+  const match = !multiple && props.selectedOption?.value === selected ? props.selectedOption
+    : values.length === 1 ? options.find(option => option.value === selected) : undefined
   const label = (text: React.ReactNode, placeholder = false) => (
     <span className={joinClass('helmx-select-label', placeholder && 'helmx-select-placeholder')}>{text}</span>
   )
@@ -201,15 +206,18 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
 
 function SearchSelectInner<T extends string>(props: SelectProps<T>) {
   const { options, name, multiple, disabled = false, inline = false, searchable = true } = props
-  const [searchTerm, setSearchTerm] = useState('')
+  const remote = multiple ? undefined : props.remoteSearch
+  const [localSearch, setLocalSearch] = useState('')
+  const searchTerm = remote?.value ?? localSearch
+  const setSearchTerm = remote?.onChange ?? setLocalSearch
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const s = useSharedSelectState(props, () => {
-    setSearchTerm('')
+    setLocalSearch('')
     nav.setActiveIndex(-1)
   })
   const listboxId = `${s.trigger.id}-listbox`
-  useEffect(() => { if (!s.isOpen) setSearchTerm('') }, [s.isOpen])
+  useEffect(() => { if (!s.isOpen) setLocalSearch('') }, [s.isOpen])
 
   const { values } = s
   const selectedSet = useMemo(() => new Set(values), [values])
@@ -230,11 +238,11 @@ function SearchSelectInner<T extends string>(props: SelectProps<T>) {
 
   const filteredOptions = useMemo(() => {
     const term = searchTerm.toLowerCase().trim()
-    if (!term) return options
+    if (remote || !term) return options
     return options.filter(option => [option.label, String(option.value), option.description].some(
       field => typeof field === 'string' && field.toLowerCase().includes(term),
     ))
-  }, [options, searchTerm])
+  }, [options, searchTerm, remote])
 
   const nav = useListKeyboardNav({
     count: filteredOptions.length,
@@ -286,7 +294,7 @@ function SearchSelectInner<T extends string>(props: SelectProps<T>) {
 
   const viewport = (
     <div ref={viewportRef} className="helmx-select-viewport" style={{ maxHeight: 280, overflowY: 'auto' }} onKeyDown={handlePopoverKeyDown}>
-      {searchable && options.length > 4 && (
+      {(remote || (searchable && options.length > 4)) && (
         <div className="helmx-select-search" onClick={(e) => e.stopPropagation()}>
           <SearchBox
             size="sm"
@@ -313,7 +321,7 @@ function SearchSelectInner<T extends string>(props: SelectProps<T>) {
       )}
       <div id={listboxId} role="listbox" aria-multiselectable={multiple || undefined} aria-label={props['aria-label']} aria-activedescendant={activeOptionId} tabIndex={0}>
         {filteredOptions.length === 0 ? (
-          <div className="helmx-select-empty">{s.t(uiCopy.noMatchingOptions)}</div>
+          remote ? null : <div className="helmx-select-empty">{s.t(uiCopy.noMatchingOptions)}</div>
         ) : (
           filteredOptions.map((opt, idx) => {
             const isSelected = selectedSet.has(opt.value)
@@ -351,6 +359,8 @@ function SearchSelectInner<T extends string>(props: SelectProps<T>) {
           })
         )}
       </div>
+      {remote && filteredOptions.length === 0 && (remote.empty ?? <div className="helmx-select-empty">{s.t(uiCopy.noMatchingOptions)}</div>)}
+      {remote?.footer}
     </div>
   )
   const contentNode = <FieldContext.Provider value={null}>{viewport}</FieldContext.Provider>
@@ -400,7 +410,7 @@ function SearchSelectInner<T extends string>(props: SelectProps<T>) {
 }
 
 export function Select<T extends string = string>(props: SelectProps<T>) {
-  if (props.multiple === true || props.searchable === true) return <SearchSelectInner {...props} />
+  if (props.multiple === true || props.searchable === true || props.remoteSearch) return <SearchSelectInner {...props} />
   return <SingleSelectInner {...props} />
 }
 

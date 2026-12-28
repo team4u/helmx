@@ -9,6 +9,7 @@ import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js
 import type { DispatchIdentity, DispatchList, ReportOutput } from '../src/collaboration/dispatch-actions.js'
 import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import { TRACKING_DOC } from '../src/collaboration/tracking.js'
+import type { WorkOwnerCandidatePage } from '../src/collaboration/work-owner-candidates.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
@@ -696,6 +697,48 @@ for (const stage of ['beforePublish', 'afterPublish', 'automatic', 'retry', 'rew
     assert.equal(conversations.getConversation(source).unread, true)
   })
 }
+
+test('交接候选按置顶与更新时间分页，在完整候选范围内搜索并核实项目归属', async t => {
+  const { source, target, project, plugins, conversations, call } = await fixture(t)
+  const pinned = await conversations.createConversation({ title: 'Pinned owner' })
+  await conversations.updateConversation(pinned.id, { pinned: true })
+  const linked = await conversations.createConversation({ title: 'Remote reviewer' })
+  const recent = await conversations.createConversation({ title: 'Newest owner' })
+  const archived = await conversations.createConversation({ title: 'Ineligible', tags: ['helmx:archived'] })
+  const automated = await conversations.createConversation({ title: 'Ineligible', ownedBy: 'helmx' })
+  const child = await conversations.createConversation({ title: 'Ineligible', ownedBy: 'human', parentConversationId: source })
+  const archivedMember = await conversations.createConversation({ title: 'Ineligible' })
+  const group = await project('create', { name: 'Release preparation' })
+  const archivedGroup = await project('create', { name: 'Archived group' })
+  await project('attach', { projectId: group.id, conversationId: linked.id })
+  await project('attach', { projectId: archivedGroup.id, conversationId: archivedMember.id })
+  await project('archive', { projectId: archivedGroup.id })
+
+  const page = (input: { q?: string; after?: WorkOwnerCandidatePage['next'] } = {}) =>
+    call<WorkOwnerCandidatePage>('work_owner_candidates', { currentOwnerId: source, limit: 1, ...input })
+  const listed: WorkOwnerCandidatePage['items'] = []
+  for (let result = await page(); ; result = await page({ after: result.next })) {
+    assert.ok(result.items.length <= 1)
+    listed.push(...result.items)
+    if (!result.next) break
+    assert.ok(listed.length < 10)
+  }
+  const unpinned = [1, target, linked.id, recent.id].map(id => conversations.getConversation(id))
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  assert.deepEqual(listed.map(row => row.id), [pinned.id, ...unpinned.map(c => c.id)])
+  const scope = { pluginId: projects, id: group.id }
+  assert.deepEqual((await page({ q: 'release preparation' })).items, [{ id: linked.id, title: linked.title, profileId: linked.profileId, scope }])
+  assert.deepEqual((await page({ q: `#${linked.id}` })).items.map(c => c.id), [linked.id])
+  assert.deepEqual((await page({ q: 'ineligible' })).items, [])
+  assert.ok(!listed.some(row => [archived.id, automated.id, child.id, archivedMember.id, source].includes(row.id)))
+  const moved = await project('create', { name: 'New project' })
+  await project('attach', { projectId: moved.id, fromProjectId: group.id, conversationId: linked.id })
+  assert.deepEqual((await page({ q: 'Remote reviewer' })).items[0]?.scope, { pluginId: projects, id: moved.id })
+  assert.deepEqual((await page({ q: 'release preparation' })).items, [])
+  await plugins.disable(projects)
+  assert.deepEqual((await page({ q: 'Remote reviewer' })).items, [])
+  assert.deepEqual((await page({ q: 'Pinned owner' })).items[0]?.scope, null)
+})
 
 test('交接后只向新负责人发布，跨项目不带原始委托文本或报告', async t => {
   const { source, target, project, plugins, conversations, faux, dispatchId, deliver, review, replies } = await delegatedReview(t)

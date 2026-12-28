@@ -1,4 +1,4 @@
-import { isConversationArchived, type HelmxPluginContext } from '@helmx/protocol'
+import { isConversationArchived, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
 import { isConsultation } from '../projects/visibility.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
@@ -32,14 +32,18 @@ export function createDispatchScope(ctx: HelmxPluginContext) {
     }
     return 'current'
   }
-  function ownerBinding(id: number) {
-    const c = getConversationOrUndefined(host, id)
-    if (!c || isConsultation(c) || c.parentConversationId !== undefined || isConversationArchived(c)) return
+  function resolveOwnerBinding(c: ConversationSummary) {
+    if (isConsultation(c) || c.parentConversationId !== undefined || isConversationArchived(c)) return
+    const { id } = c
     const provider = scopeProvider(ctx)
     const group = provider?.impl.resolve(id)
     if (group?.archived || (!group && (c.hasGroupMembership || hiddenMembership(ctx, id)))) return
     if (provider?.impl.rootScopeId(id) !== group?.id || (group && !provider?.impl.get(group.id))) return
     return { conversationId: id, ...(provider && group && { scope: { pluginId: provider.pluginId, id: group.id } }) }
+  }
+  function ownerBinding(id: number) {
+    const c = getConversationOrUndefined(host, id)
+    return c && resolveOwnerBinding(c)
   }
   function recipient(task: Dispatch) {
     if (!allowed(task)) return
@@ -47,5 +51,5 @@ export function createDispatchScope(ctx: HelmxPluginContext) {
     if (binding && sameScope(binding.scope, assignedScope(task))) return binding.conversationId
   }
   const allowed = (task: Dispatch) => placement(task) === 'current'
-  return { exists, placement, ownerBinding, recipient, allowed }
+  return { exists, placement, ownerBinding, resolveOwnerBinding, recipient, allowed }
 }

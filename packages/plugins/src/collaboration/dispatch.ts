@@ -13,6 +13,7 @@ import { createDispatchScope } from './dispatch-scope.js'
 import { registerWorkActions } from './work-actions.js'
 import { registerWorkEffects } from './work-effect.js'
 import { createWorkIndex } from './work-index.js'
+import { registerWorkOwnerCandidates } from './work-owner-candidates.js'
 
 export type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-actions.js'
 
@@ -23,6 +24,7 @@ export function registerCoordination(
   const directory = createDispatchScope(ctx)
   const { exclusive, background, running } = runtime
   const { allowed, ownerBinding, exists } = directory
+  registerWorkOwnerCandidates(ctx, directory.resolveOwnerBinding)
   const index = createWorkIndex(ctx, ledger, {
     owner: directory.recipient, allowed, changed, blocked: task => ledger.visibleStatus(task) === 'blocked',
     approval: id => effects.approval(id), uncertain: id => effects.uncertain(id),
