@@ -32,7 +32,12 @@ export interface TextEditReplacedSpan {
   readonly insertedLength: number
 }
 
-export type TextEditErrorCode = 'not_found' | 'ambiguous' | 'overlap' | 'embedded_match' | 'invalid_args'
+export interface TextEditRange {
+  readonly start: number
+  readonly end: number
+}
+
+export type TextEditErrorCode = 'not_found' | 'ambiguous' | 'overlap' | 'embedded_match' | 'invalid_args' | 'protected_range'
 
 export type TextEditHintKind =
   | 'embedded_identifier'
@@ -107,6 +112,10 @@ export interface ApplyTextEditsOptions {
    * request's `revision` against that snapshot before opting in.
    */
   readonly allowLineOperations?: boolean
+  /** Opaque ranges in LF-normalized original text. Replacements may cover a whole range. */
+  readonly protectedRanges?: readonly TextEditRange[]
+  /** Already-protected LF text used only for error locations and hints. */
+  readonly diagnosticText?: string
 }
 
 export type ApplyTextEditsResult =
@@ -116,6 +125,8 @@ export type ApplyTextEditsResult =
       readonly lfOriginal: string
       readonly lfUpdated: string
       readonly appliedSpans: TextEditReplacedSpan[]
+      /** Inserted ranges in updatedContent, after restoring the original line endings and BOM. */
+      readonly insertedRanges: readonly TextEditRange[]
       readonly totalReplacements: number
       /** `false` when the result is byte-identical to the input (callers may skip the write). */
       readonly changed: boolean
@@ -280,20 +291,23 @@ function restorePerLineSeparators(
   lfOriginal: string,
   baseSeparators: readonly string[],
   replacements: readonly PlannedReplacement[],
-): string {
+  bom: string,
+): { updatedContent: string; insertedRanges: TextEditRange[] } {
   const dominantEnding = baseSeparators[0] ?? '\n'
-  const parts: string[] = []
-  let origCursor = 0, sepCursor = 0
+  const parts: string[] = [bom]
+  const insertedRanges: TextEditRange[] = []
+  let origCursor = 0, sepCursor = 0, size = bom.length
+  const push = (part: string) => { parts.push(part); size += part.length }
   const emit = (text: string, nextSeparator: () => string): void => {
     let cursor = 0
     for (let pos = text.indexOf('\n'); pos >= 0; pos = text.indexOf('\n', cursor)) {
-      if (pos > cursor) parts.push(text.slice(cursor, pos))
+      if (pos > cursor) push(text.slice(cursor, pos))
       const ending = nextSeparator()
       // Adjacent CR and LF from separate lines would collapse into a single CRLF on the next read.
-      parts.push(ending === '\n' && parts.at(-1) === '\r' ? '\r\n' : ending)
+      push(ending === '\n' && parts.at(-1) === '\r' ? '\r\n' : ending)
       cursor = pos + 1
     }
-    if (cursor < text.length) parts.push(text.slice(cursor))
+    if (cursor < text.length) push(text.slice(cursor))
   }
   const originalSeparator = () => baseSeparators[sepCursor++] ?? dominantEnding
   for (const r of replacements) {
@@ -301,12 +315,14 @@ function restorePerLineSeparators(
     const spanNl = countNewlines(lfOriginal, r.offset, r.offset + r.length)
     let index = sepCursor
     const last = sepCursor + Math.max(0, spanNl - 1)
+    const start = size
     emit(r.replacementText, () => baseSeparators[Math.min(index++, last)] ?? baseSeparators[sepCursor - 1] ?? dominantEnding)
+    insertedRanges.push({ start, end: size })
     origCursor = r.offset + r.length
     sepCursor += spanNl
   }
   emit(lfOriginal.slice(origCursor), originalSeparator)
-  return parts.join('')
+  return { updatedContent: parts.join(''), insertedRanges }
 }
 
 function findOccurrences(haystack: string, needle: string, step: number, limit = Infinity): number[] {
@@ -357,6 +373,7 @@ function checkMatchIsolation(
   spans: ReadonlyArray<{ offset: number; length: number }>,
   previewSource: string,
   redact: (text: string) => string,
+  safeSource: () => string,
 ): TextEditError | undefined {
   const checkLeft = IDENTIFIER_CHAR_RE.test(firstCodePointOf(previewSource))
   const checkRight = IDENTIFIER_CHAR_RE.test(codePointBefore(previewSource, previewSource.length))
@@ -368,8 +385,8 @@ function checkMatchIsolation(
       (checkRight && IDENTIFIER_CHAR_RE.test(firstCodePointOf(haystack.slice(end))))
     ) {
       const line = lineNumberAt(lineStarts, start)
-      const token = redact(haystack) === haystack ? extractSurroundingToken(haystack, start, end) : '[REDACTED]'
-      const singleLinePreview = redact(previewSource.split('\n')[0] ?? previewSource).slice(0, 60)
+      const token = safeSource() === haystack ? extractSurroundingToken(haystack, start, end) : '[REDACTED]'
+      const singleLinePreview = (redact(previewSource).split('\n')[0] ?? '').slice(0, 60)
       return {
         code: 'embedded_match',
         editIndex,
@@ -532,7 +549,7 @@ function planTextReplacement(snapshot: EditSnapshot, editIndex: number, op: Requ
     return { ok: false, error: diagnoseAmbiguousText(editIndex, visible, expected, label, where, firstLine, locations, spans.length, redacted) }
   }
   if (replaceAll && !allowEmbeddedMatch) {
-    const isolationErr = checkMatchIsolation(editIndex, lfOriginal, lineStarts, spans, needle, redact)
+    const isolationErr = checkMatchIsolation(editIndex, lfOriginal, lineStarts, spans, needle, redact, safeSource)
     if (isolationErr !== undefined) return { ok: false, error: isolationErr }
   }
   return {
@@ -572,7 +589,7 @@ export function applyTextEdits(
   const baseSeparators = rawNoBom.match(/\r\n?|\n/g) ?? []
   const lfOriginal = toLF(rawNoBom)
   const lineStarts = scanLineStarts(lfOriginal)
-  const safeSource = () => redact(toLF(redact(rawContent).replace(/^\uFEFF/, '')))
+  const safeSource = () => options.diagnosticText ?? redact(toLF(redact(rawContent).replace(/^\uFEFF/, '')))
 
   const snapshot = { lfOriginal, lineStarts, displayPath, redact, safeSource }
   const allReplacements: PlannedReplacement[] = []
@@ -607,14 +624,26 @@ export function applyTextEdits(
     }
   }
 
-  const restored = restorePerLineSeparators(lfOriginal, baseSeparators, allReplacements)
-  const updatedContent = bom + restored
+  for (const replacement of allReplacements) {
+    const { offset, length } = replacement
+    const end = offset + length
+    const splitsProtected = options.protectedRanges?.some((range) =>
+      offset < range.end && end > range.start && (offset > range.start || end < range.end),
+    )
+    if (splitsProtected) {
+      return { ok: false, error: { code: 'protected_range', editIndex: replacement.editIndex,
+        message: 'This edit splits protected content. Replace the complete protected line range or edit a different line.' } }
+    }
+  }
+
+  const { updatedContent, insertedRanges } = restorePerLineSeparators(lfOriginal, baseSeparators, allReplacements, bom)
 
   return {
     ok: true,
     updatedContent,
     lfOriginal,
-    lfUpdated: toLF(restored),
+    lfUpdated: toLF(updatedContent.slice(bom.length)),
+    insertedRanges,
     appliedSpans: allReplacements.map((r) => ({
       matchOffset: r.offset,
       replacedLength: r.length,

@@ -10,8 +10,9 @@ import { FileNotFoundError } from '@helmx/env-io'
 import { s, type JsonSchema } from '@helmx/protocol'
 import { constants as fsConstants } from 'node:fs'
 import { BINARY_MIME, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime, isTextMime } from '../../services/index.js'
-import type { HelmxToolDeps } from '../tool-deps.js'
-import { basenameForShape, fileValue } from './file-env.js'
+import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
+import { assertCurrentProtection, captureFileText, captureToolText, ContentBoundaryError, rejectTargetReferences } from './content-boundary.js'
+import { basenameForShape, decodeStrictUtf8, fileValue, InvalidUtf8FileError } from './file-env.js'
 import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
 
 const ARTIFACT_READ_CHUNK_BYTES = 256 * 1024
@@ -131,26 +132,42 @@ export function createRegisterArtifactTool(deps: HelmxToolDeps): ToolRegistratio
       if (!deps.artifacts.writeUploaded) {
         return toolTextError('register_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
       }
-      const fail = (message: string) => toolTextError(deps.redact(message))
-      const target0 = await resolveToolTarget(deps, api, context)
-      if (target0.error !== undefined) return fail(`register_failed: ${target0.error}`)
-      const { nodeId } = target0
+      const protection = deps.contentProtection?.()
+      const redact = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, deps.redact, text) : deps.redact
+      const fail = (message: string) => toolTextError(redact(message))
       try {
+        rejectTargetReferences(args.path)
+        const target0 = await resolveToolTarget(deps, api, context)
+        if (target0.error !== undefined) return fail(`register_failed: ${target0.error}`)
+        const { nodeId } = target0
         const access = await fileAccess(deps, api, target0, args.path, 'read')
         if (access.error !== undefined) return fail(access.error)
         const lexicalAbs = access.path.abs
         const read = await readArtifactSource(access.env, lexicalAbs, args.path, context ?? BACKGROUND_CONTEXT)
         if ('error' in read) return fail(read.error)
-        const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {
-          name: args.name ?? basenameForShape(lexicalAbs),
-          bytes: read.bytes,
-          ...(args.mimeType !== undefined ? { mimeType: args.mimeType } : {}),
+        let bytes = read.bytes
+        const name = args.name ?? basenameForShape(lexicalAbs)
+        if (protection) {
+          try {
+            const text = decodeStrictUtf8(bytes, lexicalAbs)
+            if (text.includes('\0')) return toolTextError('register_failed: content protection requires UTF-8 text without NUL bytes')
+            bytes = Buffer.from(captureFileText(redact, deps.redact, text))
+          } catch (error) {
+            if (!(error instanceof InvalidUtf8FileError)) throw error
+            return toolTextError('register_failed: content protection requires valid UTF-8 text')
+          }
+        }
+        assertCurrentProtection(deps, protection)
+        const meta = await deps.artifacts.writeUploaded(api.conversationId, {
+          name: protection ? redact(name) : name,
+          bytes,
+          ...(args.mimeType !== undefined ? { mimeType: protection ? redact(args.mimeType) : args.mimeType } : {}),
         })
         const registered = {
           artifactId: deps.redact(meta.id),
-          path: deps.redact(nodeId === 'local' ? lexicalAbs : read.canonical),
+          path: redact(nodeId === 'local' ? lexicalAbs : read.canonical),
           nodeId: deps.redact(nodeId),
-          name: deps.redact(meta.name),
+          name: redact(meta.name),
           size: meta.size,
           mimeType: deps.redact(meta.mimeType),
         }
@@ -163,7 +180,14 @@ export function createRegisterArtifactTool(deps: HelmxToolDeps): ToolRegistratio
           details: { ...registered } as JsonValue,
         }
       } catch (error) {
-        return fail(`register_failed: ${String(error)}`)
+        throwIfToolAborted(context?.abortSignal)
+        if (error instanceof ContentBoundaryError) return toolTextError(`register_failed: ${error.message}`)
+        try {
+          return fail(`register_failed: ${String(error)}`)
+        } catch (captureError) {
+          if (!(captureError instanceof ContentBoundaryError)) throw captureError
+          return toolTextError(`register_failed: ${captureError.message}`)
+        }
       }
     },
   })
@@ -215,8 +239,8 @@ async function artifactSlice(artifacts: HelmxToolDeps['artifacts'], id: string, 
 }
 
 async function scanArtifactLines(
-  deps: HelmxToolDeps,
-  id: string,
+  readSlice: (offset: number, limit: number) => ReturnType<typeof artifactSlice>,
+  limit: number,
   onLine: (line: number, byteOffset: number, text: string) => boolean,
 ): Promise<number> {
   let lineNum = 1
@@ -224,9 +248,8 @@ async function scanArtifactLines(
   let pending: Buffer[] = []
   let offset = 0
   let totalSize: number
-  const limit = typeof deps.artifacts.readSlice === 'function' ? ARTIFACT_SEARCH_SCAN_CHUNK_BYTES : Infinity
   do {
-    const page = await artifactSlice(deps.artifacts, id, offset, limit)
+    const page = await readSlice(offset, limit)
     totalSize = page.totalSize
     const chunk = page.slice
     if (!chunk.length) break
@@ -257,37 +280,67 @@ export function createReadArtifactTool(
     parameters: readArtifactParameters,
     outputLimits: { maxBytes: ARTIFACT_READ_OUTPUT_MAX_BYTES, maxLines: ARTIFACT_READ_OUTPUT_MAX_LINES },
     structuredOutputSchema: READ_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA,
-    async execute(args, api) {
+    async execute(args, api, context) {
       const id = args.id
+      const protection = deps.contentProtection?.()
       if (args.query !== undefined && args.offset !== undefined) return toolTextError('invalid_arguments: offset and query are mutually exclusive')
       if (args.query !== undefined && args.query.length === 0) return toolTextError('invalid_arguments: query must be a non-empty string')
-      const conversationId = api.conversationId as number
+      const conversationId = api.conversationId
+      const redact = protection ? (text: string) => captureToolText(deps, protection, conversationId, deps.redact, text) : deps.redact
+      const fail = (message: string) => {
+        throwIfToolAborted(context?.abortSignal)
+        try { return toolTextError(redact(message)) }
+        catch (error) {
+          if (!(error instanceof ContentBoundaryError)) throw error
+          return toolTextError(`artifact_read_failed: ${error.message}`)
+        }
+      }
       let meta: Awaited<ReturnType<HelmxToolDeps['artifacts']['get']>>
       try {
         meta = await deps.artifacts.get(id)
       } catch (error) {
         return error instanceof FileNotFoundError
-          ? toolTextError(deps.redact(`artifact_not_found: ${id}`))
-          : toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
+          ? fail(`artifact_not_found: ${id}`)
+          : fail(`artifact_read_failed: ${String(error)}`)
       }
-      const safeId = deps.redact(id)
-      const safeName = deps.redact(meta.name)
-      const safeMime = deps.redact(meta.mimeType)
       if (!isAuthorized(conversationId, meta.conversationId)) {
-        return toolTextError(`artifact_forbidden: artifact ${safeId} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`)
+        return fail(`artifact_forbidden: artifact ${id} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`)
       }
       if (!isTextMime(meta.mimeType)) {
         try {
           if (meta.mimeType !== BINARY_MIME || !detectWorkspaceFileMime(meta.name, (await artifactSlice(deps.artifacts, id, 0, 8192)).slice).isText) {
-            return toolTextError(deps.redact(`artifact_not_text: artifact ${id} (${meta.name}, ${meta.mimeType}, ${meta.size} bytes) is binary; use \`helmx artifacts get ${id} --output <path>\` in bash to save it`))
+            return fail(`artifact_not_text: artifact ${id} (${meta.name}, ${meta.mimeType}, ${meta.size} bytes) is binary; use \`helmx artifacts get ${id} --output <path>\` in bash to save it`)
           }
         } catch (error) {
-          return toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
+          return fail(`artifact_read_failed: ${String(error)}`)
         }
       }
+      let safeId: string, safeName: string, safeMime: string, safeQuery: string | undefined
+      let protectedBytes: Buffer | undefined
+      try {
+        if (protection) {
+          const full = await artifactSlice(deps.artifacts, id, 0, MAX_ARTIFACT_BYTES + 1)
+          if (full.totalSize > MAX_ARTIFACT_BYTES) return toolTextError('artifact_read_failed: artifact exceeds the complete protection buffer')
+          if (full.slice.length !== full.totalSize) return toolTextError('artifact_read_failed: cannot protect an incomplete artifact')
+          protectedBytes = Buffer.from(captureFileText(redact, deps.redact, decodeStrictUtf8(full.slice, id)))
+        }
+        throwIfToolAborted(context?.abortSignal)
+        assertCurrentProtection(deps, protection)
+        safeId = deps.redact(id)
+        safeName = redact(meta.name)
+        safeMime = redact(meta.mimeType)
+        safeQuery = args.query === undefined ? undefined : redact(args.query)
+      } catch (error) {
+        throwIfToolAborted(context?.abortSignal)
+        if (!protection) return fail(`artifact_read_failed: ${String(error)}`)
+        return toolTextError(`artifact_read_failed: ${error instanceof ContentBoundaryError ? error.message : 'could not protect the complete UTF-8 artifact'}`)
+      }
+      const readSlice = async (offset: number, limit: number) => protectedBytes
+        ? { slice: protectedBytes.subarray(offset, offset + limit), totalSize: protectedBytes.length }
+        : artifactSlice(deps.artifacts, id, offset, limit)
       const identity = { id: safeId, conversationId: meta.conversationId, name: safeName, mimeType: safeMime }
 
-      if (args.query !== undefined) {
+      if (args.query !== undefined && safeQuery !== undefined) {
         const query = args.query
         const ignoreCase = args.ignoreCase === true
         const contextLines = Math.max(0, Math.min(MAX_SEARCH_CONTEXT_LINES, args.contextLines ?? DEFAULT_SEARCH_CONTEXT_LINES))
@@ -317,7 +370,8 @@ export function createReadArtifactTool(
 
         let totalSize = 0
         try {
-          totalSize = await scanArtifactLines(deps, id, (line, byteOffset, lineText) => {
+          const scanLimit = typeof deps.artifacts.readSlice === 'function' ? ARTIFACT_SEARCH_SCAN_CHUNK_BYTES : Infinity
+          totalSize = await scanArtifactLines(readSlice, scanLimit, (line, byteOffset, lineText) => {
             const context = formatSearchExcerptLine(line, lineText, -1)
             for (const active of inFlight) {
               if (active.remainingAfter > 0) { active.excerptLines.push(context); active.remainingAfter -= 1 }
@@ -342,13 +396,13 @@ export function createReadArtifactTool(
             if (contextLines > 0) { history.push(context); if (history.length > contextLines) history.shift() }
             return true
           })
+          assertCurrentProtection(deps, protection)
         } catch (error) {
-          return toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
+          return fail(`artifact_read_failed: ${String(error)}`)
         }
         for (const active of inFlight) active.remainingAfter = 0
         flush()
 
-        const safeQuery = deps.redact(query)
         const header = `[artifact ${safeId} name=${safeName} mime=${safeMime} size=${totalSize} query=${JSON.stringify(safeQuery)} matches=${matches.length}${truncatedMatches ? ' (truncated)' : ''}]`
         const body = matches.length === 0 ? '(no matches)' : matches.map((m) => `[line ${m.line} byteOffset=${m.byteOffset}]\n${m.excerpt}`).join('\n\n')
         const footer = matches.length > 0 ? `\n\n[hint: call read_artifact({ id: "${safeId}", offset: <byteOffset> }) to inspect around any match]` : ''
@@ -367,11 +421,12 @@ export function createReadArtifactTool(
       let windowBuf: Buffer
       let totalSize: number
       try {
-        const page = await artifactSlice(deps.artifacts, id, offset, limit + 8)
+        const page = await readSlice(offset, limit + 8)
+        assertCurrentProtection(deps, protection)
         windowBuf = page.slice
         totalSize = page.totalSize
       } catch (error) {
-        return toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
+        return fail(`artifact_read_failed: ${String(error)}`)
       }
       if (offset > totalSize) return toolTextError(`offset_out_of_range: ${offset} > ${totalSize}`)
       if (offset === totalSize) {

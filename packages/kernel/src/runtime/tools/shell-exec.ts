@@ -5,9 +5,10 @@
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
+import { ExecutionError, type ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
-import { ENV_EXEC_MAX_TIMEOUT_MS, redactJsonValue } from '@helmx/protocol'
+import { ENV_EXEC_MAX_TIMEOUT_MS, contentReferences, errorMessageOf, redactJsonValue, type ContentProtection } from '@helmx/protocol'
+import { truncateUtf8 } from '@helmx/env-io'
 import { StringDecoder } from 'node:string_decoder'
 import { MAX_ARTIFACT_BYTES, formatArtifactSpillMarker } from '../../services/artifacts.js'
 import { SecretStash } from '../../services/secret-stash.js'
@@ -15,6 +16,8 @@ import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from '
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { toolTextError } from './tool-target.js'
 import { remoteGuardText } from './guards.js'
+import { assertCurrentProtection, authorizeReferences, captureToolText, ContentBoundaryError, redactAuthorizedValues, rejectTargetReferences, requireReferenceProtection } from './content-boundary.js'
+import { prepareReferenceCommand } from './shell-references.js'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 export const MAX_TIMEOUT_MS = ENV_EXEC_MAX_TIMEOUT_MS
@@ -211,13 +214,18 @@ async function persistShellSpillToArtifact(
   redactAll: (text: string) => string,
 ): Promise<string> {
   const readR = await readSpillFileBounded(shell, spillPath)
+  assertCurrentProtection(deps, undefined)
   if (!readR.ok) return `\n[Note: failed to collect spilled command output (${boundInlineNoteText(redactAll(readR.error))})]`
   const redactedFull = redactAll(readR.text)
   const capNote = readR.capped ? `\n[Note: full command output (${readR.totalBytes} bytes) exceeded the 15 MiB artifact cap; saved artifact contains the first 15 MiB]` : ''
+  return capNote + await persistShellArtifact(deps, conversationId, callId, redactedFull)
+}
+
+async function persistShellArtifact(deps: HelmxToolDeps, conversationId: number, callId: string, safeText: string): Promise<string> {
   const meta = deps.artifacts.writeSpillArtifact
-    ? await deps.artifacts.writeSpillArtifact(conversationId, callId, redactedFull)
-    : (await deps.artifacts.spill(conversationId, callId, redactedFull)).artifact
-  return meta ? `${capNote}\n${formatArtifactSpillMarker(meta)}` : capNote
+    ? await deps.artifacts.writeSpillArtifact(conversationId, callId, safeText)
+    : (await deps.artifacts.spill(conversationId, callId, safeText)).artifact
+  return meta ? `\n${formatArtifactSpillMarker(meta)}` : ''
 }
 
 interface ShellOptions {
@@ -232,6 +240,163 @@ interface ShellOptions {
   env?: Record<string, string>
 }
 
+const shellFailure = { ok: false, exitCode: null, timedOut: false, signal: null } as const
+
+type ProtectedChunk = { stream: 'stdout' | 'stderr'; text: string }
+
+/** Raw output stays private until capture has seen the complete stream. A hole invalidates the entire buffer. */
+class ProtectedShellOutput {
+  private readonly chunks: ProtectedChunk[] = []
+  private bytes = 0
+  private transitions = 0
+  private incomplete = false
+
+  add(text: string, stream: ProtectedChunk['stream'], skipped = false) {
+    if (this.incomplete) return
+    this.bytes += Buffer.byteLength(text)
+    if (skipped || this.bytes > MAX_ARTIFACT_BYTES || this.chunks.length >= 64 * 1024) {
+      this.incomplete = true
+      this.chunks.length = 0
+      return
+    }
+    if (!text) return
+    const previous = this.chunks.at(-1)
+    if (previous && previous.stream !== stream) this.transitions++
+    if (previous?.stream === stream && previous.text.length < TAIL_COALESCE_CHARS) previous.text += text
+    else this.chunks.push({ stream, text })
+  }
+
+  finish(capture: (text: string) => string, observe?: ShellOptions['onOutputChunk']) {
+    if (this.incomplete) return { text: '[Shell output omitted: complete output exceeded the protection buffer or the environment skipped data]', incomplete: true }
+    const raw = this.chunks.map((chunk) => chunk.text).join('')
+    const safe = capture(raw)
+    if (this.transitions > 0) {
+      const forStream = (stream: ProtectedChunk['stream']) => this.chunks.filter((chunk) => chunk.stream === stream).map((chunk) => chunk.text).join('')
+      // A secret may be contiguous in either stream while the arrival order interleaves the other stream.
+      const first = this.chunks[0]!.stream
+      const left = forStream(first), right = forStream(first === 'stdout' ? 'stderr' : 'stdout')
+      const safeLeft = capture(left), safeRight = capture(right)
+      const changedInStream = safeLeft !== left || safeRight !== right
+      if ((changedInStream && safe !== safeLeft + safeRight) || (this.transitions > 1 && (changedInStream || safe !== raw))) {
+        return { text: '[Shell output omitted: protected content in interleaved stdout and stderr]', incomplete: false }
+      }
+    }
+    if (observe) {
+      const onlyStream = this.chunks[0]?.stream
+      const chunks = safe === raw ? this.chunks : this.transitions === 0 && onlyStream ? [{ stream: onlyStream, text: safe }] : []
+      for (const chunk of chunks) {
+        try { observe(chunk) } catch { /* disconnected observer */ }
+      }
+    }
+    return { text: safe, incomplete: false }
+  }
+}
+
+async function executeProtectedShell(
+  deps: HelmxToolDeps, protection: ContentProtection, shell: ExecutionEnv, original: string | string[],
+  options: ShellOptions & { timeoutMs: number }, target: { nodeId: string; cwd: string }, redact: (text: string) => string,
+  bash?: ToolExecutionApi,
+): Promise<ShellRunResult> {
+  const { conversationId, signal: abort, timeoutMs, tailOutput } = options
+  const { nodeId } = target
+  let { cwd } = target
+  let capture = (text: string): string => captureToolText(deps, protection, conversationId, redact, text)
+  const ctx = contextWithSignal(abort)
+  try {
+    let command = original
+    let env = options.env
+    const references = [...new Set((typeof original === 'string' ? [original] : original).flatMap(contentReferences))]
+    if (references.length) {
+      if (typeof original !== 'string' || conversationId === undefined) {
+        throw new ContentBoundaryError('invalid_content_reference: a shell source command and conversation are required for authorization')
+      }
+      const prepared = prepareReferenceCommand(original, references)
+      const canonical = await shell.canonicalPath(cwd, ctx)
+      if (!canonical.ok) throw new ContentBoundaryError('content_target_unavailable: cannot resolve the protected shell working directory')
+      const values = await authorizeReferences(deps, protection, {
+        conversationId, nodeId, signal: abort, target: { kind: 'shell', cwd: canonical.value, command: original },
+      }, references)
+      const mask = redactAuthorizedValues(values, redact)
+      capture = (text) => captureToolText(deps, protection, conversationId, mask, text)
+      const current = await shell.canonicalPath(cwd, ctx)
+      if (!current.ok || current.value !== canonical.value) {
+        throw new ContentBoundaryError('content_target_changed: the protected shell working directory changed')
+      }
+      env = { ...env }
+      for (const [reference, name] of prepared.names) {
+        const value = values.get(reference)!
+        if (redact(value) !== value) throw new ContentBoundaryError('content_reference_unavailable: managed values cannot be restored')
+        env[name] = value
+      }
+      cwd = canonical.value
+      command = prepared.source
+    }
+    assertCurrentProtection(deps, protection)
+    throwIfToolAborted(abort)
+    const output = new ProtectedShellOutput()
+    let result: Awaited<ReturnType<ExecutionEnv['exec']>>
+    try {
+      result = await shell.exec(command, {
+        cwd, timeout: timeoutMs / 1000,
+        ...(env === undefined ? {} : { env }),
+        // Native spills happen before capture. Persist only a projected copy at the tool boundary.
+        onOutput(text, _ctx, info) { output.add(text, info.stream, info.skipped !== undefined) },
+      }, ctx)
+    } catch (error) {
+      result = { ok: false, error: new ExecutionError('unknown', errorMessageOf(error)) }
+    }
+    const outcome = result.ok ? result.value : result.error
+    try {
+      throwIfToolAborted(abort)
+      // Include the diagnostic in the capture buffer so an error cannot disclose the end of a split value.
+      if (!result.ok) output.add(result.error.message, 'stderr')
+      const full = output.finish(capture, result.ok ? options.onOutputChunk : undefined)
+      const errorCode = result.ok ? undefined : result.error.code
+      const timedOut = errorCode === 'timeout'
+      const exitCode = result.ok ? result.value.exitCode : null
+      const signal = 'signal' in outcome && typeof outcome.signal === 'string' && outcome.signal ? outcome.signal : null
+      const displayCwd = capture(cwd)
+      // Transport failures and timeouts can end in the middle of a value. Keep only the host status.
+      if (!result.ok) {
+        return { ...shellFailure, output: capture(`[shell ${timedOut ? `timeout after ${timeoutMs}ms` : errorCode}]`),
+          timedOut, signal, nodeId, cwd: displayCwd, errorCode }
+      }
+      if (full.text) {
+        try { bash?.output?.(full.text) } catch { /* ignore late output */ }
+      }
+      const limit = options.onOutputChunk ? STREAM_AGGREGATE_LIMIT_BYTES : options.maxOutputBytes ?? MAX_OUTPUT_BYTES
+      const exceeded = full.incomplete || (!tailOutput && Buffer.byteLength(full.text) > limit)
+      let body = full.text
+      if (tailOutput && !full.incomplete) {
+        const tail = new RollingTailBuffer(tailOutput.tailLines, tailOutput.tailBytes)
+        tail.push(full.text)
+        const summary = tail.finish(redact)
+        body = summary.text + tailTruncationNote(summary)
+        if (bash && summary.truncated) {
+          const safeArtifact = truncateUtf8(full.text, MAX_ARTIFACT_BYTES)
+          body += await persistShellArtifact(deps, bash.conversationId, bash.callId, safeArtifact)
+          if (safeArtifact !== full.text) body += '\n[Note: protected output exceeded the 15 MiB artifact cap]'
+        }
+      } else if (exceeded && !full.incomplete) {
+        body = `output_limit_exceeded: output exceeded ${limit}-byte aggregation cap.`
+      }
+      assertCurrentProtection(deps, protection)
+      return { ok: !exceeded && exitCode === 0, exitCode, output: body, timedOut, signal, nodeId, cwd: displayCwd }
+    } finally {
+      if (outcome.spillPath) await shell.remove(outcome.spillPath, undefined, BACKGROUND_CONTEXT).catch(() => undefined)
+    }
+  } catch (error) {
+    if (bash) throwIfToolAborted(abort)
+    try {
+      const output = error instanceof ContentBoundaryError ? error.message : capture(errorMessageOf(error))
+      return { ...shellFailure, output, nodeId, cwd: capture(cwd) }
+    } catch (captureError) {
+      if (!(captureError instanceof ContentBoundaryError)) throw captureError
+      return { ...shellFailure, output: captureError.message, nodeId }
+    }
+  }
+}
+
 export async function runShell(deps: HelmxToolDeps, command: string | string[], options: ShellOptions = {}): Promise<ShellRunResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   assertTimeoutMs(timeoutMs)
@@ -244,16 +409,36 @@ async function executeShell(
 ): Promise<ShellRunResult> {
   const { conversationId, timeoutMs, tailOutput, onOutputChunk } = options
   const nodeId = options.nodeId ?? (conversationId !== undefined ? deps.nodeIdOf?.(conversationId) : undefined) ?? 'local'
-  const normalized = normalizePathForTarget(options.cwd ?? deps.defaultCwd, targetPlatformForNode(deps.envFabric, nodeId))
-  const failed = { ok: false, exitCode: null, timedOut: false, signal: null }
-  if (!normalized.ok) return { ...failed, output: redact(invalidPathText(normalized)), ...(bash ? { nodeId } : {}) }
+  const protection = deps.contentProtection?.()
+  const inputCwd = options.cwd ?? deps.defaultCwd
+  const capture = protection ? (text: string) => captureToolText(deps, protection, conversationId, redact, text) : redact
+  try {
+    rejectTargetReferences(inputCwd)
+    if (Object.entries(options.env ?? {}).some(([key, value]) => contentReferences(key).length > 0 || contentReferences(value).length > 0)) {
+      throw new ContentBoundaryError('invalid_content_reference: references in direct environment overrides are unsupported')
+    }
+    if ((typeof command === 'string' ? [command] : command).some((part) => contentReferences(part).length > 0)) requireReferenceProtection(protection)
+  } catch (error) {
+    if (!(error instanceof ContentBoundaryError)) throw error
+    return { ...shellFailure, output: error.message, nodeId }
+  }
+  const normalized = normalizePathForTarget(inputCwd, targetPlatformForNode(deps.envFabric, nodeId))
+  try {
+    if (!normalized.ok) return { ...shellFailure, output: capture(invalidPathText(normalized)), ...(bash ? { nodeId } : {}) }
+    const offline = remoteGuardText(deps.envFabric, nodeId, 'shell')
+    if (offline) return { ...shellFailure, output: protection ? capture(offline) : offline, nodeId,
+      cwd: protection ? capture(normalized.path) : normalized.path }
+  } catch (error) {
+    if (!(error instanceof ContentBoundaryError)) throw error
+    return { ...shellFailure, output: error.message, nodeId }
+  }
   const cwd = normalized.path
-  const offline = remoteGuardText(deps.envFabric, nodeId, 'shell')
-  if (offline) return { ...failed, output: offline, nodeId, cwd }
   const injected = bash?.env
   const shell = injected?.cwd === cwd ? injected : deps.envFabric.envForTarget({
     nodeId, cwd, ...(conversationId !== undefined ? { conversationId } : {}),
   })
+
+  if (protection) return executeProtectedShell(deps, protection, shell, command, options, { cwd, nodeId }, redact, bash)
 
   // Raw RPC streams keep flowing after aggregation overflows. Model and gate tails must be
   // redacted before truncation, including a secret split across the final retained boundary.
@@ -268,11 +453,13 @@ async function executeShell(
   let body = ''
   let bytes = 0
   let exceeded = false
+  let protectionChanged = false
   const result = await shell.exec(command, {
     cwd, timeout: timeoutMs / 1000,
     ...(options.env !== undefined ? { env: options.env } : {}),
     ...(bash ? { spill: { afterBytes: BASH_TAIL_MAX_BYTES, afterLines: BASH_TAIL_MAX_LINES } } : {}),
     onOutput(text, _ctx, info) {
+      if (protectionChanged || deps.contentProtection?.()) { protectionChanged = true; return }
       if (onOutputChunk) {
         try { onOutputChunk({ stream: info.stream, text }) } catch { /* disconnected observer */ }
       }
@@ -287,6 +474,10 @@ async function executeShell(
   const outcome = result.ok ? result.value : result.error
   const spillPath = bash && outcome.spillPath
   try {
+    if (protectionChanged || deps.contentProtection?.()) {
+      if (bash) throwIfToolAborted(options.signal)
+      return { ...shellFailure, output: 'content_protection_changed: retry with the current protection provider', nodeId }
+    }
     if (redactor) append(redactor.flush())
     if (bash) throwIfToolAborted(options.signal)
     const summary = tail?.finish(redact)
@@ -308,12 +499,16 @@ async function executeShell(
       if (spillPath) body += await persistShellSpillToArtifact(shell, deps, bash.conversationId, bash.callId, spillPath, redact)
       else if (summary?.truncated) body += '\n[Note: environment did not provide a spill file for omitted prefix]'
     }
+    assertCurrentProtection(deps, undefined)
     const exitCode = result.ok ? result.value.exitCode : null
     const signal = 'signal' in outcome && typeof outcome.signal === 'string' && outcome.signal ? outcome.signal : null
     return {
       ok: !exceeded && exitCode === 0, exitCode, output: redact(body), timedOut, signal, nodeId, cwd,
       ...(errorCode ? { errorCode } : {}),
     }
+  } catch (error) {
+    if (!(error instanceof ContentBoundaryError)) throw error
+    return { ...shellFailure, output: error.message, nodeId }
   } finally {
     if (spillPath) await shell.remove(spillPath, undefined, BACKGROUND_CONTEXT).catch(() => undefined)
   }
@@ -339,7 +534,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
   return defineTool({
     name: 'bash',
     description:
-      'Run a shell command in conversation cwd on the bound node (default 120s, max 1800s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
+      'Run a shell command in conversation cwd on the bound node (default 120s, max 1800s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact). Use protected references as arguments in a single simple command with a literal executable and literal arguments.',
     parameters: bashParameters,
     outputLimits: { maxBytes: BASH_TAIL_MAX_BYTES + 8192, maxLines: BASH_TAIL_MAX_LINES + 64, retain: 'tail' },
     structuredOutputSchema: {

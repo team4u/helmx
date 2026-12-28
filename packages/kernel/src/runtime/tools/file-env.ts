@@ -17,7 +17,7 @@ export class InvalidUtf8FileError extends Error {
 }
 
 /** Strict UTF-8 decoder: rejects invalid byte sequences instead of producing U+FFFD, while preserving leading BOM. */
-function decodeStrictUtf8(bytes: Uint8Array, path: string): string {
+export function decodeStrictUtf8(bytes: Uint8Array, path: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
