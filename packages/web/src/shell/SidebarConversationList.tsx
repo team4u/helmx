@@ -36,6 +36,7 @@ import {
 import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
+import { useLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
@@ -774,8 +775,15 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setPendingLocate(null)
   }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
+  const rememberedScope = useLastCreatedDraftScope()
+  const rememberedGroup = rememberedScope && directories.some(directory => {
+    const group = directory.pluginId === rememberedScope.pluginId && directory.groups.get(rememberedScope.id)
+    return group && !group.archived
+  })
+  const topicDraftScope = scope?.group ? { pluginId: scope.directory.pluginId, id: scope.group.id }
+    : !activeScope && rememberedGroup ? rememberedScope : undefined
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
-  const currentProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group?.id && primary.draftScope?.pluginId === scope?.directory.pluginId
+  const currentProfile = primary.kind === 'agent' && primary.draftScope?.id === topicDraftScope?.id && primary.draftScope?.pluginId === topicDraftScope?.pluginId
     ? primary.profileId : primaryId && allCards.some(c => c.tree.members.some(member => member.id === primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
   const topicProfile = profileId || scope?.group?.profileId || currentProfile
   const lastPrimary = useRef(primaryId)
@@ -826,12 +834,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const filtersActive = !!activeScope || workingSet.searchActive
   const canFilterProject = populatedDirectories.length > 0 || !!activeScope
   const complete = !filtersActive && renderedRoots.length === workingSet.totalRootCount
-  const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === scope?.group?.id && target.draftScope?.pluginId === scope?.directory.pluginId)
+  const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === topicDraftScope?.id && target.draftScope?.pluginId === topicDraftScope?.pluginId)
   const newTopicButtonClass = `sidebar-new-topic-btn${standbyPresence.active ? ' is-active' : standbyPresence.splitSecondary ? ' is-split' : ''}${standbyPresence.focused ? ' nav-item-focused' : ''}`
 
   const topicActions = (
     <WorkingSetActionBar className="sidebar-topic-actions">
-      {!scopeIssue && !scope?.group?.archived && <NewTopicButton profileId={topicProfile} scope={scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
+      {!scopeIssue && !scope?.group?.archived && <NewTopicButton profileId={topicProfile} scope={activeScope === 'independent' ? null : scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
     </WorkingSetActionBar>
   )
 

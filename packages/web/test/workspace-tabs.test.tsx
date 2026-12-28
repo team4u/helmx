@@ -24,6 +24,7 @@ import { makeDomainCtx } from './helpers/omnibox-context.js'
 import { deferred } from '@helmx/test-kit'
 import { contextualTopicTarget, startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
+import { recordLastCreatedDraftScope } from '../src/conversation/last-created-draft-scope.js'
 import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
 import {
@@ -861,6 +862,32 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
       await startNewTopic(store, { source: home('alpha') })
       assert.deepEqual(store.getPrimaryTarget(), agentT('assistant', alpha))
+    } finally { store.dispose() }
+  })
+
+  test('global new topics load the remembered project and use its current environment', async () => {
+    const source = { kind: 'overview' } as const
+    const draftScope = { pluginId: 'team', id: 'alpha' }
+    const updatedDirectory = { ...topicDirectory, groups: [{ ...topicDirectory.groups[0]!, profileId: 'assistant', cwd: '/updated' }] }
+    const store = topicStore({ primaryTarget: source, pluginDocs: {} })
+    try {
+      recordLastCreatedProfile(store.uiState, 'coder')
+      recordLastCreatedDraftScope(store.uiState, draftScope)
+      assert.equal(contextualTopicTarget(store), undefined)
+      const restore = stubStoreActions(store, { ensurePluginDoc: async (pluginId, doc) => {
+        assert.deepEqual([pluginId, doc], ['team', 'groups'])
+        store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': updatedDirectory } }))
+      } })
+      try {
+        await withTabBar(store, async ({ host }) => {
+          await actClick(host.querySelector('.workspace-tab-add-btn'))
+          assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { draftScope, cwd: '/updated' }))
+        })
+      } finally { restore() }
+      assert.deepEqual(contextualTopicTarget(store, { source: screenT('team', 'list', { team: 'alpha' }) }), agentT('assistant', { draftScope, cwd: '/updated' }))
+      assert.deepEqual(contextualTopicTarget(store, { source: { ...source, params: { scope: 'independent' } } }), agentT('coder'))
+      store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': { ...updatedDirectory, groups: [{ ...updatedDirectory.groups[0]!, archived: true }] } } }))
+      assert.deepEqual(contextualTopicTarget(store, { source }), agentT('coder'))
     } finally { store.dispose() }
   })
 

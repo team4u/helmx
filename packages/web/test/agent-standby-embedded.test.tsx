@@ -4,7 +4,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { afterEach, test } from 'vitest'
 import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
-import { ScreenHostContext, UiScope, UiStateScope } from '@helmx/ui'
+import { ScreenHostContext, UiScope, UiStateScope, UiStateStore } from '@helmx/ui'
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { getStandbyFocusRequest, requestStandbyFocus } from '../src/conversation/standby-focus.js'
 import { actClick, actType, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
@@ -12,7 +12,8 @@ import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import type { AgentTarget } from '../src/lib/target-path-model.js'
 import { makePlugin } from './helpers/fixtures.js'
-import { makeTestStore } from './helpers/store.js'
+import { createMemoryUiStateStorage, makeTestStore } from './helpers/store.js'
+import { getLastCreatedDraftScope } from '../src/conversation/last-created-draft-scope.js'
 import {
   DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
 } from './helpers/standby-app-harness.js'
@@ -20,6 +21,7 @@ import {
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
+const { startNewTopic } = await import('../src/shell/contextual-new-topic.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
 const draft = { profileId: 'assistant', nodeId: 'remote-1', cwd: '/project', draftScope: { pluginId: 'team', id: 'alpha' } }
 const key = standbyDraftKey({ panel: 'primary', ...draft })
@@ -32,7 +34,7 @@ afterEach(() => {
   resetStandbyHarness()
 })
 
-async function mountProject(split = false) {
+async function mountProject(split = false, uiState?: UiStateStore) {
   installStandbyFetch()
   const store = makeTestStore({
     profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations,
@@ -45,7 +47,7 @@ async function mountProject(split = false) {
     ],
     pluginDocs: { 'team/groups': { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }], byConversation: {} } },
     primaryTarget: split ? { kind: 'conversation', conversationId: 1 } : project,
-    rightTarget: split ? project : null, focusedPanel: split ? 'split' : 'primary',
+    rightTarget: split ? project : null, focusedPanel: split ? 'split' : 'primary', uiState,
   })
   const view = (active = true, duplicate = false, cwd = draft.cwd) => (
     <HostStoreProviders value={store}>
@@ -227,6 +229,32 @@ test('embedded first send leaves focus alone, retains the anchored draft on fail
   await openMenuAndClick(q('.composer-plus-trigger'), 'Input history')
   await waitForCondition(() => !!q('.composer-history-item'))
   assert.match(q('.composer-history-item').textContent!, /review project/)
+})
+
+test('new topic restores the last created project across reloads and clears it when an independent conversation is created', async () => {
+  const localStorage = createMemoryUiStateStorage()
+  const newUiState = () => new UiStateStore({ localStorage, sessionStorage: null, autoBindUnload: false })
+  const { store, root } = await mountProject(false, newUiState())
+  await actType(await waitForComposerEditor(root.host), 'project topic')
+  await actClick(q('.btn-send'))
+  await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
+
+  const reloaded = newUiState()
+  try { assert.deepEqual(getLastCreatedDraftScope(reloaded), draft.draftScope) }
+  finally { reloaded.dispose() }
+  const source = { kind: 'overview' } as const
+  await act(async () => startNewTopic(store, { source }))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: draft.draftScope })
+
+  await act(async () => startNewTopic(store, { source, scope: null }))
+  const standalone = { kind: 'agent', profileId: 'assistant' } as const
+  assert.deepEqual(store.getPrimaryTarget(), standalone)
+  await root.rerender(<HostStoreProviders value={store}><AgentStandbyPane profileId="assistant" /></HostStoreProviders>)
+  await actType(await waitForComposerEditor(root.host), 'independent topic')
+  await actClick(q('.btn-send'))
+  await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
+  await act(async () => startNewTopic(store, { source }))
+  assert.deepEqual(store.getPrimaryTarget(), standalone)
 })
 
 test('restoring a template inside a screen leaves the existing input focused and makes slots editable', async () => {

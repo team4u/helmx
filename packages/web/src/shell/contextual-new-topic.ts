@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom'
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget } from '../conversation/agent-standby/conversation-draft-scope.js'
+import { getLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { embeddedTopicEditor } from '../conversation/standby-focus.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isSameCommandFocus, resolveCommandFocus } from '../lib/command-focus.js'
@@ -83,6 +84,18 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
     }
     if (source.kind === 'overview') return
   }
+  const remembered = getLastCreatedDraftScope(store.uiState)
+  if (remembered) {
+    const providers = conversationDraftProviders(store).filter(({ pluginId }) => pluginId === remembered.pluginId)
+    if (providers.length) {
+      const group = draftGroup(remembered, items, store.getPluginDoc)
+      if (group && !group.archived) {
+        const id = profile ?? defaultTopicProfile(store)
+        return id ? agentStandbyTarget(id, remembered, group) : { kind: 'profiles' }
+      }
+      if (providers.some(({ pluginId, doc }) => !readGroupDirectory(store.getPluginDoc(`${pluginId}/${doc}`)))) return
+    }
+  }
   return standalone()
 }
 
@@ -101,15 +114,17 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   const { openTarget, pushNotice, ensurePluginDoc } = store.actions
   const focus = resolveCommandFocus(store)
   const source = options.source ?? focus.target
-  if (options.scope === undefined && (source.kind === 'conversation' || source.kind === 'screen' || source.kind === 'agent' && source.draftScope || source.kind === 'overview' && source.params?.scope)) {
+  const origin = { ...options, source }
+  let target = contextualTopicTarget(store, origin)
+  if (!target && options.scope === undefined) {
     const missing = conversationDraftProviders(store).filter(({ pluginId, doc }) => !store.hasPluginDoc(`${pluginId}/${doc}`))
     if (missing.length) {
       const nav = store.getNavSlice()
       await Promise.all(missing.map(({ pluginId, doc }) => ensurePluginDoc(pluginId, doc)))
       if (nav !== store.getNavSlice() || !isSameCommandFocus(focus, resolveCommandFocus(store))) return
+      target = contextualTopicTarget(store, origin)
     }
   }
-  const target = contextualTopicTarget(store, { ...options, source })
   if (!target) {
     pushNotice({ type: 'notification', level: 'error', title: t('shell.scope.loadFailed') })
     return
