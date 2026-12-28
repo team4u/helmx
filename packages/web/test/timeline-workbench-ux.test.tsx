@@ -21,7 +21,7 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { actPointerDown } from './helpers/dom-interactions.js'
-import { withFetchStub } from './helpers/fetch-stub.js'
+import { stubFetchJson, withFetchStub, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
@@ -905,8 +905,16 @@ describe('timeline-workbench-ux', () => {
           { id: 11, createdAt: 1001, kind: 'pi.assistant' as const, data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'saved artifact://art-r1' }] }] },
         ],
       }
+      const beforeFetch = globalThis.fetch
+      const coldReads = stubFetchJson({
+        'GET /api/conversations?*': ({ search }: RecordedFetchCall) => {
+          const ids = JSON.parse(new URLSearchParams(search).get('conversationIds') ?? '[]') as number[]
+          return { conversations: ids.includes(childConv.id) ? [childConv] : [], watermark: { bootId: 'test-boot', seq: 1 } }
+        },
+      }, { fallback: ({ input, init }: RecordedFetchCall) => beforeFetch(input, init) })
+      t.onTestFinished(coldReads.restore)
       const store = makeTestStore({
-        conversations: [parentConv, childConv, unrelatedConv],
+        conversations: [parentConv, unrelatedConv],
         primaryTarget: { kind: 'conversation', conversationId: 1 },
         conversationDetails: { 1: detail1, 2: { ...childConv, entries: [
           { id: 31, kind: 'helmx.input', data: { text: 'review' } },
@@ -988,6 +996,8 @@ describe('timeline-workbench-ux', () => {
         await actClick(parentToggle()!)
         await actClick(ui.host.querySelector<HTMLButtonElement>('[data-right-frame-visible="true"] [data-artifact-id="art-r1"] button[aria-label="Reference in composer"]'))
         assert.equal(childInserts[0]?.attachments[0]?.artifactId, 'art-r1')
+        assert.ok(coldReads.calls.some(call => call.search.includes('conversationIds=')))
+        assert.equal(store.getConversationSummary(childConv.id), undefined)
         assert.equal(delivered.length, 2)
       } finally {
         unregisterChild()

@@ -15,7 +15,6 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { buildSlashMenuItems, findComposerShortcutCommand, insertAtCaret, SKILL_SLASH_PREFIX, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
-  useConversations,
   useGroupedUi,
   useHelmxExternalStore,
   usePlugins,
@@ -23,6 +22,7 @@ import {
   useStoreActions,
   useTemplates,
 } from '../lib/store-context.js'
+import { useConversationLineage } from '../lib/store/use-retained-conversation-summaries.js'
 import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import type { SkillScope } from '../skills/skill-scope-model.js'
@@ -138,7 +138,7 @@ export function useComposerTemplateControls(opts: {
 /** Shared authorized-artifact drop resolver for Composer and StandbyComposer. */
 function useComposerArtifactDrop({ targetConversationId: targetId, resetKey: scopeId, acceptArtifact }: ComposerShellWiringInput) {
   const externalStore = useHelmxExternalStore()
-  const conversations = useConversations()
+  const conversations = useConversationLineage(targetId)
   const { loadConversationArtifacts, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const scope = useMemo(() => ({ scopeId, targetId }), [scopeId, targetId])

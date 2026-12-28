@@ -4,11 +4,13 @@ import { omitUndefined, type PublicArtifactMetadata, type ContextReference, type
 import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, LoadingState, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
+import { compareSummaries } from '../lib/conversation-index.js'
 import { formatBytes, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import {
-  useConversationArtifacts, useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector,
-  useConversations, useSseConnected, useStoreActions,
+  useConversationArtifacts, useConversationDetail, useConversationSummaryState, useHelmxExternalStore, useHelmxSelector,
+  useSseConnected, useStoreActions,
 } from '../lib/store-context.js'
+import { useConversationLineage, useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { isArtifactLineageAuthorized } from './composer-drag-drop.js'
@@ -138,12 +140,15 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const external = useHelmxExternalStore()!
   const rawArtifacts = useConversationArtifacts(conversationId)
   const detail = useConversationDetail(conversationId)
-  const summary = useConversationSummary(conversationId)
-  const conversations = useConversations()
+  const summary = useConversationSummaryState(conversationId)?.summary
+  const lineage = useConversationLineage(conversationId)
   const parentConversationId = (summary ?? detail)?.parentConversationId
   const parentArtifactsRaw = useConversationArtifacts(parentConversationId)
-  const parentSummary = useConversationSummary(parentConversationId)
+  const parentSummary = useConversationSummaryState(parentConversationId)?.summary
   const allArtifactsMap = useHelmxSelector(state => state.conversationArtifacts)
+  const relatedIds = useMemo(() => new Set(Object.entries(allArtifactsMap)
+    .filter(([, artifacts]) => artifacts?.length).map(([id]) => Number(id))), [allArtifactsMap])
+  const { summaries: relatedConversations } = useRetainedConversationSummaries(relatedIds, 'parents')
   const { openArtifactPreview, openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const artifacts = useMemo(() => (Array.isArray(rawArtifacts) ? rawArtifacts : []), [rawArtifacts])
@@ -156,7 +161,9 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const relatedPanelId = useId()
 
   const organized = useMemo(() => organizeConversationArtifacts({ artifacts, entries: detail?.entries, filter, query: searchQuery }), [artifacts, detail?.entries, filter, searchQuery])
-  const subtaskGroups = useMemo(() => collectRelatedSubtaskArtifacts({ rootConversationId: conversationId, conversations, artifactsByConversation: allArtifactsMap }), [conversationId, conversations, allArtifactsMap])
+  const subtaskGroups = useMemo(() => collectRelatedSubtaskArtifacts({
+    rootConversationId: conversationId, conversations: [...relatedConversations].sort(compareSummaries), artifactsByConversation: allArtifactsMap,
+  }), [conversationId, relatedConversations, allArtifactsMap])
   const parentArtifacts = useMemo(() => (Array.isArray(parentArtifactsRaw) ? parentArtifactsRaw : []), [parentArtifactsRaw])
   const hasRelatedArtifacts = parentArtifacts.length > 0 || subtaskGroups.length > 0
 
@@ -174,7 +181,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       .finally(() => setDownloadingId((cur) => (cur === artifact.id ? null : cur)))
   }
   const handleReference = (artifact: PublicArtifactMetadata, sourceConvId: number) => {
-    const authorized = isArtifactLineageAuthorized(conversations, conversationId, sourceConvId)
+    const authorized = isArtifactLineageAuthorized(lineage, conversationId, sourceConvId)
     const delivered = dispatchComposerInsert({
       conversationId,
       ...(authorized
@@ -296,7 +303,7 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, act
 }) {
   const paneRef = useRef<HTMLDivElement | null>(null)
   const external = useHelmxExternalStore()!
-  const conversations = useConversations()
+  const conversations = useConversationLineage(active ? conversationId : undefined)
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const primaryConversationId = useHelmxSelector(({ nav }) => nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined)

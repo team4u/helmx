@@ -616,7 +616,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     if (renamingId !== null) ids.add(renamingId)
     return ids
   }, [primary, store.rightTarget, requestedId, renamingId])
-  const retainedSummaries = useRetainedConversationSummaries(retainedIds, true)
+  const retainedSummaries = useRetainedConversationSummaries(retainedIds, 'parents')
   const coldRetained = useMemo(() => retainedSummaries.summaries.filter(c => !liveById.has(c.id)), [retainedSummaries.summaries, liveById])
   const sidebarConversations = useMemo(() => coldRetained.length
     ? [...store.conversations, ...coldRetained].sort(compareSummaries) : store.conversations, [store.conversations, coldRetained])

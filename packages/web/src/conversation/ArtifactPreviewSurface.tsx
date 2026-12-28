@@ -1,6 +1,7 @@
 import { useCallback, useContext, type DragEvent, type ReactNode } from 'react'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
-import { useConversations, usePrimaryTarget } from '../lib/store-context.js'
+import { usePrimaryTarget } from '../lib/store-context.js'
+import { useConversationLineage } from '../lib/store/use-retained-conversation-summaries.js'
 import { usePreviewComposer } from './use-preview-composer.js'
 import { PreviewShell, type PreviewModalChromeOptions } from './PreviewShell.js'
 import { useArtifactPreview } from './preview-blob-hooks.js'
@@ -14,12 +15,12 @@ export interface ArtifactPreviewSurfaceProps { artifactId: string; conversationI
 export interface ArtifactPreviewProps extends ArtifactPreviewSurfaceProps { modal?: PreviewModalChromeOptions }
 
 export function ArtifactPreview({ artifactId, conversationId, active, modal }: ArtifactPreviewProps): ReactNode {
-  const conversations = useConversations()
   const primaryTarget = usePrimaryTarget()
   const preview = useArtifactPreview({ artifactId, conversationId })
 
   const paneId = useContext(PaneShortcutContext)
   const targetConvId = !paneId && primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : (conversationId ?? preview.meta?.conversationId)
+  const conversations = useConversationLineage(targetConvId)
   const reference = useCallback(() => {
     const m = preview.meta
     if (m && targetConvId !== undefined && isArtifactLineageAuthorized(conversations, targetConvId, m.conversationId)) {

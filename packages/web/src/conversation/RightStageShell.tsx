@@ -391,7 +391,7 @@ export function RightStageShell({
     if (workbenchScopeConvId !== undefined) ids.add(workbenchScopeConvId)
     return ids
   }, [frameIds, convWindows, workbenchScopeConvId])
-  const { summaries: retained, missing } = useRetainedConversationSummaries(retainedIds, true)
+  const { summaries: retained, missing } = useRetainedConversationSummaries(retainedIds, 'parents')
   const conversations = useMemo(() => {
     const newer = retained.filter(summary => liveById.get(summary.id) !== summary)
     if (!newer.length && !missing.size) return liveConversations

@@ -59,7 +59,7 @@ export function selectAskDockPendingAsks(
 export function useAskDockPending(conversationId: number) {
   const asks = usePendingAsks()
   const ids = useMemo(() => new Set(asks.filter(ask => ask.status === 'pending').map(ask => ask.conversationId)), [asks])
-  const { summaries } = useRetainedConversationSummaries(ids, true)
+  const { summaries } = useRetainedConversationSummaries(ids, 'parents')
   const byId = useHelmxSelector(state => state.summaryById)
   return useMemo(() => {
     const retained = new Map(summaries.map(summary => [summary.id, summary]))
