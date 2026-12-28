@@ -7,6 +7,12 @@
  */
 export { debugBackendTsLoaderState } from '@helmx/env-io';
 export { EventHub } from './runtime/events.js';
+export {
+  conversationTreeDirectories,
+  indexConversationTreeQuery,
+  prepareConversationTreeQuery,
+  readConversationTreeQuery,
+} from './runtime/conversation-tree-query.js';
 export { wrapModelsForCompaction } from './runtime/models.js';
 export { HelmxPluginConfigStore } from './runtime/plugin-config-store.js';
 export { runNativeSpawn, type NativeSpawnDeps } from './runtime/spawn.js';
