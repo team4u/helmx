@@ -1,4 +1,4 @@
-import type { AskSpec, ConversationSummary, HelmxLocale, ScreenSpec, SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import { projectConversationAttention, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
@@ -99,14 +99,9 @@ export interface CardScope {
 
 /** An ask can arrive before its summary. A scoped follow-up only promotes a resting tree. */
 export function projectAttentionTree(tree: AttentionTreeAggregate, { attention, failures, asks }: CardScope): AttentionTreeAggregate {
-  const trackedFailure = failures?.has(tree.root.id) || undefined
-  const hasError = tree.hasError || !!trackedFailure
   const target = !tree.hasWaiting && asks?.size ? tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)) : undefined
-  if (target || trackedFailure) return { ...tree, bucket: 'needs_attention', hasError, trackedFailure,
-    trackedAttention: target === tree.root || undefined,
-    hasWaiting: tree.hasWaiting || !!target, targetConversationId: target?.id ?? tree.targetConversationId }
-  if (hasTrackedAttention(tree, attention)) return { ...tree, bucket: 'needs_attention', trackedAttention: true }
-  return tree
+  const projection = projectConversationAttention(tree, attention, failures, target?.id)
+  return projection ? { ...tree, ...projection } : tree
 }
 
 export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {

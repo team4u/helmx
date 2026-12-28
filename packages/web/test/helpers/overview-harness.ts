@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { act } from 'react'
 import { HelmxError, isPluginSummaryActive, type ConversationSummary, type ConversationTreeQuery } from '@helmx/protocol'
-import { conversationTreeDirectories, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
+import { conversationTreeDirectories, conversationTreeTrackingDocs, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
 import { actPointerDown } from './dom-interactions.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, withFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './fetch-stub.js'
@@ -80,21 +80,26 @@ export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: M
 }
 
 export function archiveQueryResponse(input: ConversationTreeQuery, { conversations, profiles = BASE_PROFILES,
-  activePlugins = new Set<string>(), uiContributions = [], pluginDocs = {}, bootId = 'fixture-boot', seq = 0,
+  activePlugins = new Set<string>(), uiContributions = [], pluginDocs = {}, pendingAsks = [], bootId = 'fixture-boot', seq = 0,
 }: Pick<Parameters<typeof indexConversationTreeQuery>[1], 'conversations'> & Partial<Pick<Parameters<typeof indexConversationTreeQuery>[1], 'profiles' | 'activePlugins'> & {
-  uiContributions: ReturnType<HelmxExternalStore['getLiveState']>['uiContributions']; pluginDocs: Readonly<Record<string, unknown>>; bootId: string; seq: number
+  uiContributions: ReturnType<HelmxExternalStore['getLiveState']>['uiContributions']
+  pendingAsks: ReturnType<HelmxExternalStore['getLiveState']>['pendingAsks']
+  pluginDocs: Readonly<Record<string, unknown>>; bootId: string; seq: number
 }>) {
   const redact = (value: string) => value
-  const directories = conversationTreeDirectories({
-    listUi: () => uiContributions,
+  const host: Parameters<typeof conversationTreeDirectories>[0] = {
+    listUi: () => uiContributions.filter(item => activePlugins.has(item.pluginId)),
     getPublicDoc: (pluginId, name) => {
       const key = `${pluginId}/${name}`
       if (!Object.hasOwn(pluginDocs, key)) throw new HelmxError('plugin_doc_not_found', key, 404)
       return { pluginId, name, value: pluginDocs[key] }
     },
-  }, input.locale ?? 'en', redact)
+  }
+  const directories = conversationTreeDirectories(host, input.locale ?? 'en', redact)
+  const trackingDocs = conversationTreeTrackingDocs(host)
+  const pendingAskConversationIds = new Set(pendingAsks.filter(ask => ask.status === 'pending').map(ask => ask.conversationId))
   const prepared = prepareConversationTreeQuery(input, bootId, Date.now())
-  const index = indexConversationTreeQuery(prepared, { conversations, profiles, directories, activePlugins, redact })
+  const index = indexConversationTreeQuery(prepared, { conversations, profiles, directories, activePlugins, trackingDocs, pendingAskConversationIds, redact })
   const byId = new Map(conversations.map(conv => [conv.id, conv]))
   return readConversationTreeQuery(input, prepared, index, { bootId, seq, redact, read: id => byId.get(id)! })
 }

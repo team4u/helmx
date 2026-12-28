@@ -2,6 +2,7 @@
 
 export * from './conversation.js'
 export * from './conversation-tree.js'
+export * from './conversation-tracking.js'
 export * from './project-path.js'
 export type { ConversationTreeBucket, ConversationTreeCardConversation, ConversationTreeQuery, ConversationTreeQueryResult, ConversationTreeRow } from './conversation-tree-schemas.js'
 export * from './context-reference.js'

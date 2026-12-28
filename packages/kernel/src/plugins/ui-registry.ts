@@ -7,6 +7,7 @@ import { assertPrebuiltEntryIntegrity, materializePrebuiltBundle, readPrebuiltCl
 import {
   errorMessageOf,
   HelmxError,
+  OVERVIEW_CARD_META_SLOT,
   UI_CLIENT_REF_FIELDS,
   UI_SURFACES,
   assertModuleRefShape,
@@ -178,6 +179,11 @@ export class UiRegistry {
     };
     for (const activeId of activePluginIds) if (activeId !== pluginId) sweep(activeId);
     sweep(pluginId);
+  }
+
+  usesConversationTrackingDoc(pluginId: string, name: string): boolean {
+    return this.ui.get(pluginId)?.some(item => item.surface === 'plugin.slot' &&
+      isPlainObject(item.spec) && item.spec.target === OVERVIEW_CARD_META_SLOT && item.spec.trackingDoc === name) === true;
   }
 
   listUi(activePluginIds?: Iterable<string>): PluginUiContribution[] {

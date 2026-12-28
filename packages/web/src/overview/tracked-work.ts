@@ -1,6 +1,6 @@
 import {
-  isConversationArchived, isPlainObject, isValidCoreOwnerId,
-  type AskSpec, type ConversationSummary, type DraftScope,
+  isConversationArchived, isPlainObject, isValidCoreOwnerId, openConversationWork,
+  type AskSpec, type ConversationSummary, type DraftScope, type TrackedConversationWork,
 } from '@helmx/protocol/browser'
 import { canUseAssistant } from '../assistant/personal.js'
 import { askDraftKey } from '../conversation/ask-dock/ask-drafts.js'
@@ -13,9 +13,8 @@ import { projectOf, readConversationDirectory, type ConversationDirectory } from
 import type { PendingRequests } from './tree-attention.js'
 import { directorySources } from './use-conversation-grouping.js'
 import { trackingSources } from './use-conversation-tracking.js'
-import { openWork, type Work } from './tracking-doc.js'
 
-export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId' | 'summary' | 'sourceConversationId' | 'requiresUser' | 'executionFailed'> {
+export interface TrackedWork extends Pick<TrackedConversationWork, 'submissionId' | 'resultEntryId' | 'summary' | 'sourceConversationId' | 'requiresUser' | 'executionFailed'> {
   key: string
   workId: string
   title: string
@@ -49,14 +48,14 @@ export function globalWork(state: HelmxZustandState, conversationId?: number) {
 export function trackedWork(store: HelmxExternalStore, { docs, byRoot, directories, asks, active, conversationId, global }: WorkInputs) {
   const result = new Map<string, TrackedWork>()
   const submissions = new Map<string, string | null>()
-  const unavailable = new Map<string, Pick<Work, 'workId' | 'title' | 'sourceConversationId' | 'ownerConversationId' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
+  const unavailable = new Map<string, Pick<TrackedConversationWork, 'workId' | 'title' | 'sourceConversationId' | 'ownerConversationId' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
   const { summaryById } = store.getState()
   const viewer = !global && conversationId !== undefined
     ? projectOf(directories, resolveNotificationRootId(summaryById, conversationId)) : undefined
   const inProject = (scope?: DraftScope) => !!scope && viewer?.directory.pluginId === scope.pluginId && viewer.group?.id === scope.id
   for (const [docKey, doc] of Object.entries(docs)) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
-    for (const work of openWork(doc, directories, summaryById)) {
+    for (const work of openConversationWork(doc, directories, summaryById)) {
       const owner = work.ownerConversationId
       const targetId = work.targetConversationId
       const targetScope = work.scope ?? work.targetScope

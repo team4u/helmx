@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import {
   CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
-  normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive,
+  normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive, OVERVIEW_CARD_META_SLOT,
   isRecord, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution,
-  resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
-  type ConversationSummary, type ConversationTreeBucket, type ConversationTreeCardConversation, type ConversationTreeQuery,
+  projectConversationAttention, projectConversationTracking, resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
+  type ConversationTrackingScope, type ConversationTracking, type ConversationSummary, type ConversationTreeBucket, type ConversationTreeCardConversation, type ConversationTreeQuery,
   type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
 } from '@helmx/protocol'
 import type { PluginHost } from '../plugins/plugin-host.js'
@@ -16,7 +16,7 @@ type DirectoryOption = Options['directories'][number]
 type MetadataPage = Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'options' | 'nextMetadataOffset'>
 type MetadataCatalog = { revision: string; pages: Map<number, MetadataPage> }
 type DirectoryGroup = DirectoryOption['groups'][number] & { nodeId?: string; cwd?: string }
-type Directory = { key: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Map<number, DirectoryGroup> }
+type Directory = { key: string; pluginId: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Map<number, DirectoryGroup> }
 type DirectoryHost = Pick<PluginHost, 'listUi' | 'getPublicDoc'>
 
 function readDirectory(value: unknown, redact: Redact) {
@@ -29,19 +29,20 @@ function readDirectory(value: unknown, redact: Redact) {
       [group.profileId, group.nodeId, group.cwd].some(v => v !== undefined && (typeof v !== 'string' || !v.trim())) ||
       (group.archived !== undefined && typeof group.archived !== 'boolean')) return
     groups.set(group.id, {
-      id: redact(group.id), label: redact(group.label), archived: group.archived === true,
+      id: group.id, label: redact(group.label), archived: group.archived === true,
       nodeId: typeof group.nodeId === 'string' ? redact(group.nodeId) : undefined,
       cwd: typeof group.cwd === 'string' ? redact(group.cwd) : undefined,
     })
   }
-  if (new Set(Array.from(groups.values(), group => group.id)).size !== groups.size) return
+  const publicGroups = new Map(Array.from(groups.values(), group => [redact(group.id), group]))
+  if (publicGroups.size !== groups.size) return
   for (const [key, id] of Object.entries(value.byConversation)) {
     const conversationId = parseCanonicalId(key)
     if (typeof id !== 'string' || conversationId === undefined) return
     const group = groups.get(id)
     if (group) byConversation.set(conversationId, group)
   }
-  return { groups: new Map(Array.from(groups.values(), group => [group.id, group])), byConversation }
+  return { groups: publicGroups, byConversation }
 }
 
 export function conversationTreeDirectories(host: DirectoryHost, locale: NonNullable<ConversationTreeQuery['locale']>, redact: Redact) {
@@ -60,18 +61,39 @@ export function conversationTreeDirectories(host: DirectoryHost, locale: NonNull
     catch (err) {
       if (!(err instanceof HelmxError && ['plugin_doc_not_found', 'session_doc_requires_conversation'].includes(err.code))) throw err
     }
-    if (data) directories.set(key, { key, label: redact(resolveLocalizedText(source.label, locale)), ...data })
+    if (data) directories.set(key, { key, pluginId, label: redact(resolveLocalizedText(source.label, locale)), ...data })
     else unavailableDirectories.add(key)
   }
   return { directories, unavailableDirectories }
 }
 
-function resolveScope(scope: string | undefined, { directories, unavailableDirectories }: ReturnType<typeof conversationTreeDirectories>) {
-  if (!scope) return () => true
+export function conversationTreeTrackingDocs(host: DirectoryHost): unknown[] {
+  const seen = new Set<string>()
+  const docs: unknown[] = []
+  for (const raw of host.listUi()) {
+    if (raw.surface !== 'plugin.slot') continue
+    const item = parsePluginUiContribution(raw)
+    if (item?.surface !== 'plugin.slot' || item.spec.target !== OVERVIEW_CARD_META_SLOT || !item.spec.trackingDoc) continue
+    const key = `${item.pluginId}/${item.spec.trackingDoc}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    try { docs.push(host.getPublicDoc(item.pluginId, item.spec.trackingDoc).value) }
+    catch (error) {
+      if (!(error instanceof HelmxError && ['plugin_doc_not_found', 'session_doc_requires_conversation'].includes(error.code))) throw error
+      docs.push(undefined)
+    }
+  }
+  return docs
+}
+
+function resolveScope(scope: string | undefined, { directories, unavailableDirectories }: ReturnType<typeof conversationTreeDirectories>): {
+  acceptsRoot: (id: number) => boolean; trackingScope?: ConversationTrackingScope
+} {
+  if (!scope) return { acceptsRoot: () => true }
   if (scope === 'independent') {
     if (unavailableDirectories.size) throw new HelmxError('conversation_directory_unavailable', 'A public conversation directory is unavailable', 409)
     const all = [...directories.values()]
-    return (id: number) => !all.some(d => d.byConversation.has(id))
+    return { acceptsRoot: id => !all.some(d => d.byConversation.has(id)) }
   }
   const separator = scope.indexOf('/', scope.indexOf('/') + 1)
   const key = scope.slice(0, separator), groupId = scope.slice(separator + 1)
@@ -79,7 +101,7 @@ function resolveScope(scope: string | undefined, { directories, unavailableDirec
   const directory = directories.get(key)
   const group = directory?.groups.get(groupId)
   if (!directory || (groupId && !group)) throw new HelmxError('validation_error', 'Unknown conversation directory scope', 400)
-  return (id: number) => directory.byConversation.get(id) === group
+  return { acceptsRoot: id => directory.byConversation.get(id) === group, trackingScope: { directory, group } }
 }
 
 function collectTrees(byId: ReadonlyMap<number, ConversationSummary>) {
@@ -120,7 +142,10 @@ function treeActivity(root: ConversationSummary, members: readonly ConversationS
   return { ...facts, bucket, representative, activeSourceId: active?.id, compacting: compactingIds.size > 0 }
 }
 
-type Tree = ReturnType<typeof treeActivity> & { root: ConversationSummary; descendantCount: number; profileLabel: string; project: string; nodeId: string }
+type Tree = ReturnType<typeof treeActivity> & {
+  root: ConversationSummary; descendantCount: number; profileLabel: string; project: string; nodeId: string
+  tracking?: ConversationTracking; trackedAttention?: true; trackedFailure?: true
+}
 type Position = readonly [number, number, number, number, number, number, number]
 type Candidate = Omit<Tree, 'root' | 'representative' | 'project' | 'nodeId' | 'bucket'> & {
   bucket: ConversationTreeBucket
@@ -214,6 +239,8 @@ function projectRow(candidate: Candidate, read: ReadConversation, query: ReturnT
     targetConversationId: target.id, targetStateChangeSeq: target.stateChangeSeq,
     representative: cardConversation(rootHit || candidate.representativeId === rootId ? root : requireRow(candidate.representativeId), redact),
     activeSourceId: candidate.activeSourceId, compacting: candidate.compacting,
+    tracking: candidate.tracking, trackedAttention: rootHit ? undefined : candidate.trackedAttention,
+    trackedFailure: rootHit ? undefined : candidate.trackedFailure,
     hasError: rootHit ? bucket !== 'archived' && root.status === 'error' : hasError,
     hasWaiting: rootHit ? bucket !== 'archived' && waiting(root) : hasWaiting,
     descendantCount, activeDescendantCount,
@@ -258,6 +285,8 @@ interface QuerySnapshot {
   profiles: readonly Profile[]
   activePlugins: ReadonlySet<string>
   directories: ReturnType<typeof conversationTreeDirectories>
+  trackingDocs?: Iterable<unknown>
+  pendingAskConversationIds?: ReadonlySet<number>
   redact: Redact
 }
 
@@ -273,7 +302,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     includes(redact(c.title)) || (isVisibleConversationRun(c) && c.doing !== undefined && includes(redact(c.doing))) ||
     (c.status === 'error' && c.lastError !== undefined && includes(redact(c.lastError)))
   )
-  const acceptsRoot = resolveScope(scope, snapshot.directories)
+  const { acceptsRoot, trackingScope } = resolveScope(scope, snapshot.directories)
   const linked = directories.get(groupBy)
   if (groupBy.startsWith('groups:') && !linked) {
     if (unavailableDirectories.has(groupBy)) throw new HelmxError('conversation_directory_unavailable', 'The grouping directory is unavailable', 409)
@@ -288,6 +317,9 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const profileCatalog = new Map(profiles.map(p => [p.id, p]))
   const profileLabels = new Map<string, string>(), nodes = new Set<string>(), projects = new Set<string>()
   const byId = new Map(conversations.map(c => [c.id, c]))
+  const tracking = snapshot.trackingDocs && projectConversationTracking({
+    docs: snapshot.trackingDocs, directories: [...directories.values()], byId, scope: trackingScope,
+  })
   let rowCount = 0
   for (const [root, members] of collectTrees(byId)) {
     const profile = profileCatalog.get(root.profileId)
@@ -311,6 +343,12 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     if (rootsOnly && !rootMatches) continue
     const activity = treeActivity(root, members, viewed, archived)
     const tree: Tree = { ...activity, root, profileLabel, project: rootProject, nodeId: rootNode, descendantCount: members.length - Number(members.includes(root)) }
+    if (!archived) {
+      tree.tracking = tracking?.tracking.get(root.id)
+      const pending = !tree.hasWaiting && snapshot.pendingAskConversationIds?.size
+        ? members.find(c => snapshot.pendingAskConversationIds?.has(c.id)) : undefined
+      Object.assign(tree, projectConversationAttention(tree, tracking?.attention, tracking?.failures, pending?.id))
+    }
     function count(child?: ConversationSummary) {
       counts[tree.bucket]++
       if (!archived) counts.all++
@@ -320,14 +358,17 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       else if (flat) group = { key: 'flat', kind: 'flat' }
       else if (linked) {
         const link = linked.byConversation.get(root.id)
-        group = { key: `${linked.key}/${link?.id ?? ''}`, kind: 'linked', label: link?.label }
+        group = { key: `${linked.key}/${link ? redact(link.id) : ''}`, kind: 'linked', label: link?.label }
       } else if (groupBy === 'profile') group = { key: `profile:${rootProfile}`, kind: 'profile', label: profileLabel }
       else if (groupBy === 'node') group = { key: `node:${rootNode}`, kind: 'node' }
       else if (groupBy === 'project') group = { key: rootProject ? `project:${rootProject}` : 'project', kind: 'project' }
       else if (groupBy === 'date') {
         const time = needle && !child ? root.updatedAt : Math.max(root.updatedAt, tree.representative.updatedAt)
         group = { key: `date:${date!.classify(time)}`, kind: 'date' }
-      } else group = { key: `bucket:${tree.bucket}`, kind: 'bucket' }
+      } else {
+        const status = tree.bucket === 'quiet' && tree.tracking ? tree.tracking === 'open' ? 'following' : 'resolved' : tree.bucket
+        group = { key: `bucket:${status}`, kind: 'bucket' }
+      }
       let section = sections.get(group.key)
       if (!section) sections.set(group.key, section = { group: { ...group, count: 0 }, candidates: [] })
       section.group.count++
@@ -349,6 +390,10 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     const order = ['date:today', 'date:yesterday', 'date:earlier']
     groups.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
   }
+  if (groupBy === 'status' && !flat) {
+    const order = ['bucket:needs_attention', 'bucket:unread_done', 'bucket:running', 'bucket:following', 'bucket:quiet', 'bucket:resolved', 'bucket:archived']
+    groups.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
+  }
   const automated = sections.get('partition:automated')
   if (automated) groups.push(automated.group)
 
@@ -363,12 +408,12 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   for (const label of profileLabels.values()) duplicateLabels.set(label, (duplicateLabels.get(label) ?? 0) + 1)
   return { sections, rowCount, rowsRevision, catalogs: new Map(), metadata: {
     counts, groups,
-    coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [...unavailableDirectories] },
+    coverage: { activity: 'native', tracking: tracking?.complete && !unavailableDirectories.size ? 'public' : 'unavailable', unavailableDirectories: [...unavailableDirectories] },
     options: {
       profiles: Array.from(profileLabels, ([id, label]) => ({ id, label: duplicateLabels.get(label)! > 1 ? `${label} · @${id}` : label })),
       nodes: [...nodes], projects: Array.from(projectLabels, ([id, label]) => ({ id, label })), hasUnspecifiedProject: projects.has(''), sources,
       directories: Array.from(directories.values(), ({ key, label, groups }) => ({
-        key, label, groups: Array.from(groups.values(), ({ id, label, archived }) => ({ id, label, archived })),
+        key, label, groups: Array.from(groups, ([id, { label, archived }]) => ({ id, label, archived })),
       })),
     },
   } }

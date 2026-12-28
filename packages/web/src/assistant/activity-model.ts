@@ -2,9 +2,8 @@ import { unreadResultTarget } from '../overview/overview-actions-model.js'
 import { projectAttentionTree } from '../shell/attention-model.js'
 import { aggregateAttentionTree } from '../shell/attention-tree-index.js'
 import { isQuiet } from '../lib/quiet-turn.js'
-import { isConversationArchived, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived, needsConversationWorkAttention, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
-import { needsWorkAttention } from '../overview/tracking-doc.js'
 import type { TrackedWork } from '../overview/tracked-work.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { attentionPriority } from '../overview/tree-attention.js'
@@ -30,11 +29,11 @@ function matchingWork(rows: TrackedWork[] | undefined, kind: ActivityKind, sourc
   if (!rows || isQuiet(source)) return
   const matches = rows.filter(row => {
     if (row.crossScope || row.executionFailed) return false
-    if (needsWorkAttention(row) && kind !== 'blocked') return false
+    if (needsConversationWorkAttention(row) && kind !== 'blocked') return false
     if (kind === 'done') return row.phase === 'review' && !!row.resultEntryId && row.resultEntryId === source.lastEntryId
     if (!row.submissionId || row.submissionId !== source.runSubmissionId) return false
     if (kind === 'running') return row.phase === 'active' && isVisibleRun(source)
-    return kind === 'blocked' && needsWorkAttention(row) && source.status === 'blocked'
+    return kind === 'blocked' && needsConversationWorkAttention(row) && source.status === 'blocked'
   })
   // Competing claims cannot be resolved by update order.
   return matches.length === 1 ? matches[0] : undefined
@@ -94,7 +93,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
     let hasRequest = false
     for (const { kind, source, ask, tracked } of pending(tree, members)) {
       // The concrete blocker already represents this tracking reminder.
-      if (tracked && rows?.some(row => needsWorkAttention(row) || row.executionFailed)) continue
+      if (tracked && rows?.some(row => needsConversationWorkAttention(row) || row.executionFailed)) continue
       hasRequest = true
       add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' && !isQuiet(source) ? source.doing : undefined, ask)
     }
@@ -133,7 +132,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
       continue
     }
     const running = runningByTarget.get(root.id) === entry
-    const kind = running ? 'running' : row.executionFailed ? 'error' : needsWorkAttention(row) ? 'blocked' : 'following'
+    const kind = running ? 'running' : row.executionFailed ? 'error' : needsConversationWorkAttention(row) ? 'blocked' : 'following'
     items.push({
       key: `work:${row.key}`, work: row, kind, root, source, project, at: updatedAt, detail: running ? root.doing : row.summary,
     })

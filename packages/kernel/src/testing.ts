@@ -9,6 +9,7 @@ export { debugBackendTsLoaderState } from '@helmx/env-io';
 export { EventHub } from './runtime/events.js';
 export {
   conversationTreeDirectories,
+  conversationTreeTrackingDocs,
   indexConversationTreeQuery,
   prepareConversationTreeQuery,
   readConversationTreeQuery,

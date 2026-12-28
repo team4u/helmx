@@ -129,8 +129,8 @@ export class PluginHost {
   private managedRecordOf?: (pluginId: string) => PluginPackageRecord | undefined;
   private managementHostPort?: PluginManagementHost;
   private releaseConversationDeletedListener?: () => void;
-  private conversationDirectoryVersion = 0;
-  get conversationDirectoryRevision(): number { return this.conversationDirectoryVersion; }
+  private conversationProjectionVersion = 0;
+  get conversationProjectionRevision(): number { return this.conversationProjectionVersion; }
   private readonly fallbackEmitDiagnostic: KernelDiagnosticEmitter;
 
   constructor(protected readonly options: PluginHostOptions) {
@@ -143,7 +143,8 @@ export class PluginHost {
     this.docRegistry = new PluginDocRegistry(
       options.docs,
       (pluginId, name, value) => {
-        if (this.plugins.get(pluginId)?.conversationGroups?.some(group => group.doc === name)) this.conversationDirectoryVersion += 1;
+        if (this.plugins.get(pluginId)?.conversationGroups?.some(group => group.doc === name) ||
+            this.uiRegistry.usesConversationTrackingDoc(pluginId, name)) this.conversationProjectionVersion += 1;
         options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId, name, value } satisfies PublicPluginDoc });
       },
       {

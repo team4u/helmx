@@ -72,6 +72,8 @@ const row = s.object({
   representative: cardConversation,
   activeSourceId: field.optPosInt,
   hasError: field.bool, hasWaiting: field.bool, compacting: field.bool,
+  tracking: s.optional(s.enum(['open', 'resolved'] as const)),
+  trackedAttention: s.optional(s.literal(true)), trackedFailure: s.optional(s.literal(true)),
   descendantCount: COUNT, activeDescendantCount: COUNT,
 })
 const option = s.object({ id: field.nonEmpty, label: field.str })
@@ -83,7 +85,7 @@ const group = s.object({
 export const conversationTreeQueryResultSchema = s.object({
   bootId: field.nonEmpty, seq: COUNT, rowsRevision: field.nonEmpty,
   coverage: s.object({
-    activity: s.literal('native'), tracking: s.literal('unavailable'),
+    activity: s.literal('native'), tracking: s.enum(['public', 'unavailable'] as const),
     unavailableDirectories: s.array(field.nonEmpty),
   }),
   counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, quiet: COUNT, archived: COUNT }),

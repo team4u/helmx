@@ -32,7 +32,8 @@ import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
 import {
-  ConversationTreeQueryCache, conversationTreeDirectories, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery,
+  ConversationTreeQueryCache, conversationTreeDirectories, conversationTreeTrackingDocs, indexConversationTreeQuery,
+  prepareConversationTreeQuery, readConversationTreeQuery,
 } from './conversation-tree-query.js'
 import { ConversationTracker } from './conversations.js'
 import { projectPublicEntry } from './entry-projection.js'
@@ -158,7 +159,7 @@ export function assembleRuntimeServices(
       if ('plugin' in event && !isPluginSummaryActive(event.plugin)) sessionDocStreams.closeForPlugin(event.plugin.id)
     } else if (event.type === 'profile.changed') {
       pluginPrefixEpoch += 1
-    } else if (event.type === 'conversation.upsert') {
+    } else if (event.type === 'conversation.upsert' || event.type === 'ask.upsert' || event.type === 'ask.resolved') {
       // Token/live frames do not change query membership or activity buckets.
       conversationActivityRevision++
     } else if (event.type === 'conversation.deleted' && 'conversationId' in event) {
@@ -524,7 +525,7 @@ export function assembleRuntimeServices(
     const plugins = pluginHost()
     const revision = () => JSON.stringify([
       store.conversationQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
-      plugins.conversationDirectoryRevision, stashService.redactionRevision, plugins.activePluginIds(),
+      plugins.conversationProjectionRevision, stashService.redactionRevision, plugins.activePluginIds(),
     ])
     // The query index stores IDs and sort keys. Loading row metadata here keeps CAS versions fresh.
     const project = (index: ReturnType<typeof indexConversationTreeQuery>) => {
@@ -553,7 +554,11 @@ export function assembleRuntimeServices(
       if (current) return project(current)
       const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
-      const index = indexConversationTreeQuery(prepared, { conversations: conversations.listConversations(), profiles, activePlugins, directories, redact })
+      const trackingDocs = conversationTreeTrackingDocs(plugins)
+      const pendingAskConversationIds = new Set(asks.listAsks('pending').map(ask => ask.conversationId))
+      const index = indexConversationTreeQuery(prepared, {
+        conversations: conversations.listConversations(), profiles, activePlugins, directories, trackingDocs, pendingAskConversationIds, redact,
+      })
       cache?.set(prepared.digest, index)
       return project(index)
     }

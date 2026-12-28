@@ -1,9 +1,8 @@
-import { isPlainObject, OVERVIEW_CARD_META_SLOT, type ConversationSummary, type ConversationTracking } from '@helmx/protocol/browser'
+import { isPlainObject, OVERVIEW_CARD_META_SLOT, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useAuthenticated, useGroupedUi, useHelmxSelector, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { useActivityCopy } from '../assistant/activity-copy.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
-import { needsWorkAttention, openWork, type Work } from './tracking-doc.js'
 import type { HelmxZustandState } from '../lib/helmx-store.js'
 import { collectAttentionTrees, hasTrackedAttention } from '../shell/attention-model.js'
 import { directorySources } from './use-conversation-grouping.js'
@@ -37,65 +36,21 @@ export function useConversationTracking(directories: readonly ConversationDirect
       if (!Object.hasOwn(docs, key)) void ensurePluginDoc(pluginId, doc)
     }
   }, [authenticated, sources, docs, ensurePluginDoc])
-  const followUps = useMemo(() => readFollowUps(docs, directories, scope), [docs, directories, scope])
   return useMemo(() => {
-    const failures = new Set<number>()
     const workLabels = new Map<number, string>()
     const lookup: SummaryLookup | undefined = byId && queryRoots?.size ? {
       get: id => byId.get(id) ?? queryRoots.get(id),
       has: id => byId.has(id) || queryRoots.has(id),
     } : byId
-    const attention = workAttention(followUps.attention, docs, directories, lookup, scope, (id, work) => {
-      if (work.executionFailed) failures.add(id)
-      else if (failures.has(id)) return
-      workLabels.set(id, work.requiresUser || work.executionFailed ? work.summary || attentionLabel : phases.review!)
+    const { tracking, attention, failures } = projectConversationTracking({
+      docs: Object.values(docs), directories, byId: lookup, scope,
+      onWork(id, work, failed) {
+        if (failed && !work.executionFailed) return
+        workLabels.set(id, work.requiresUser || work.executionFailed ? work.summary || attentionLabel : phases.review!)
+      },
     })
-    return { tracking: followUps.tracking, attention, failures, workLabels, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
-  }, [docs, directories, scope, followUps, byId, phases, attentionLabel, sources, queryRoots])
-}
-
-type Docs = Readonly<Record<string, unknown>>
-function readFollowUps(docs: Docs, directories: readonly ConversationDirectory[], scope?: ConversationScope) {
-  const tracking = new Map<number, ConversationTracking>()
-  const attention = new Set<number>()
-  for (const doc of Object.values(docs)) {
-    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
-    const scopes = isPlainObject(doc.attentionScopes) ? doc.attentionScopes : undefined
-    for (const [key, value] of Object.entries(doc.byConversation)) {
-      const id = Number(key)
-      if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== key) continue
-      // A conversation stays open while any contributing provider still follows it.
-      if (value === 'open' || (value === 'resolved' && !tracking.has(id))) tracking.set(id, value)
-      const requests = scopes?.[key]
-      if (value !== 'open' || !Array.isArray(requests)) continue
-      if (requests.some(request => {
-        if (request === null) return !scope?.group
-        if (!isPlainObject(request) || typeof request.id !== 'string') return false
-        if (scope && scope.group?.id !== request.id) return false
-        return directories.some(d => (!scope || d === scope.directory) && d.pluginId === request.pluginId && d.byConversation.get(id)?.id === request.id)
-      })) attention.add(id)
-    }
-  }
-  return { tracking, attention }
-}
-
-function workAttention(initial: Set<number>, docs: Docs, directories: readonly ConversationDirectory[],
-  byId: SummaryLookup | undefined, scope?: ConversationScope, label?: (id: number, work: Work) => void) {
-  const attention = new Set(initial)
-  if (byId) for (const doc of Object.values(docs)) {
-    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
-    for (const work of openWork(doc, directories, byId)) {
-      const { targetConversationId: id, phase } = work
-      if (work.ask || !byId.has(id) || doc.byConversation[id] === 'resolved') continue
-      const target = work.scope ?? work.targetScope
-      if (scope && (target?.id !== scope.group?.id || (target && target.pluginId !== scope.directory.pluginId))) continue
-      if (work.executionFailed || needsWorkAttention(work)) {
-        attention.add(id)
-        label?.(id, work)
-      } else if (phase === 'review' && !attention.has(id)) label?.(id, work)
-    }
-  }
-  return attention
+    return { tracking, attention, failures, workLabels, trackingDocs: docs, ready: Object.keys(docs).length === sources.size }
+  }, [docs, directories, scope, byId, phases, attentionLabel, sources, queryRoots])
 }
 
 // Both tab strips observe the same unscoped tracking and execution trees, even with the sidebar closed.
@@ -106,9 +61,9 @@ export function tabAttention(state: HelmxZustandState): ReadonlySet<number> | un
   const groups = directorySources(groupedUi.sidebarItems, live.plugins)
   const directories = groups.flatMap(({ item, key }) => readConversationDirectory(item, live.pluginDocs[key], prefs.locale) ?? [])
   if (directories.length !== groups.length) return
-  const docs = Object.fromEntries([...sources.keys()].map(key => [key, live.pluginDocs[key]]))
+  const docs = Array.from(sources.keys(), key => live.pluginDocs[key])
   const byId = auth.authenticated && auth.sseConnected ? state.summaryById : undefined
-  const attention = workAttention(readFollowUps(docs, directories).attention, docs, directories, byId)
+  const { attention } = projectConversationTracking({ docs, directories, byId })
   if (!attention.size) return
   const trees = collectAttentionTrees({ conversations: live.conversations, plugins: live.plugins,
     profiles: profilesSlice.profiles, background: conversationBackground.snapshot.byConversation })
