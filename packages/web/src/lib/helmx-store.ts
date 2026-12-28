@@ -31,6 +31,7 @@ import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey, type WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
+import { allowsLocalComposerInput } from './content-protection.js'
 import { errorText } from './error-text.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
@@ -142,6 +143,7 @@ export class HelmxExternalStore {
   private uiPrefsEpoch = 0
   private sseWakeupCallback: ((opts?: { force?: boolean }) => void) | null = null
   private disposed = false
+  private composerPersistenceEpoch = 0
 
   sseCursor: SseCursor | null = null
   lastSyncedLocation: WorkspaceLocationState
@@ -229,13 +231,19 @@ export class HelmxExternalStore {
   /** @internal */ hasArtifactListeners = (id: number): boolean => (this.artifactListenerCounts.get(id) ?? 0) > 0
   /** @internal */ getStateInternal = (): HelmxZustandState => this.pendingBatchState ?? this.zustand.getState()
   /** @internal */ getState = this.getStateInternal
+  /** @internal */ getComposerPersistenceEpoch = (): number | undefined =>
+    !this.disposed && allowsLocalComposerInput(this.getStateInternal()) ? this.composerPersistenceEpoch : undefined
   /** @internal */ ttInternal = (key: WebMessageKey, params?: Record<string, string | number>): string => createWebTranslator(this.getLocale())(key, params as never)
 
   /** @internal */
   commitInternal = (patch: Partial<HelmxZustandState> | null): void => {
     if (!patch) return
-    if (this.pendingBatchState) this.pendingBatchState = { ...this.pendingBatchState, ...patch }
-    else this.runInBatch(() => this.commitInternal(patch))
+    const previous = this.pendingBatchState
+    if (!previous) return this.runInBatch(() => this.commitInternal(patch))
+    const next = { ...previous, ...patch }
+    if ((previous.auth !== next.auth || previous.live.plugins !== next.live.plugins) &&
+      allowsLocalComposerInput(previous) !== allowsLocalComposerInput(next)) this.composerPersistenceEpoch += 1
+    this.pendingBatchState = next
   }
   /** @internal */ commit = this.commitInternal
 
@@ -619,6 +627,7 @@ export class HelmxExternalStore {
     this.patchAuth({ authConfigured: true, authError: null, authenticated: true })
   }
   prepareLogoutHistoryReset(): void {
+    this.composerPersistenceEpoch += 1
     this.previews.clear()
     this.archiveUndoHistory.clear()
     this.askDrafts.clear()

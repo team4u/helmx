@@ -2,7 +2,6 @@ import type { ConversationLive } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs } from '../lib/format.js'
 import type { AssistantTurn, ToolTrace } from './timeline-model.js'
-import { redactDisplayText } from './credential-patterns.js'
 import { clipLine, isCommand, publicLine } from './tool-line.js'
 import { isAnswerPlacement, isToolFailed } from './tool-placement.js'
 import { turnRecords, type ProcessRecord, type ToolRecord } from './turn-presentation.js'
@@ -20,7 +19,7 @@ export type ActivityOutput = Extract<ActivityRow, { kind: 'output' }>
 
 export function activityExcerpt(text: string | undefined): string {
   if (!text) return ''
-  const last = redactDisplayText(text).text.trimEnd().split(/[\r\n]/).at(-1)!
+  const last = text.trimEnd().split(/[\r\n]/).at(-1)!
   return clipLine(last.trimStart()).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
 }
 
@@ -31,16 +30,12 @@ export function commandProgress(tool: ToolTrace, limit: number): ActivityOutput[
   if (limit < 1 || tool.status !== 'running' || !isCommand(tool)) return []
   const output: ActivityOutput[] = []
   if (!tool.resultText) return output
-  const command = redactDisplayText(tool.input.command)
-  if (command.mentionsCredential) return output
   const lines = tool.resultText.slice(-4096).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/[\r\n]/)
-  // An external trace can start with the clipped suffix of a sensitive value.
   if (tool.resultText.length > 4096) lines.shift()
   for (let i = lines.length - 1; i >= 0 && output.length < limit; i--) {
-    const line = lines[i]!.trim()
-    if (!line || line.length > 200 || /[{};=`"'<>]|\w\(|\w{32}/.test(line) || !PROGRESS_LINE.test(line)) continue
-    const { text, mentionsCredential } = redactDisplayText(line)
-    if (mentionsCredential || text === output[0]?.text) continue
+    const text = lines[i]!.trim()
+    if (!text || text.length > 200 || text === output[0]?.text || !PROGRESS_LINE.test(text)) continue
+    if (/^(?:[\w.-]+=\S|(?:const|let|var|export|function)\s)/.test(text)) continue
     // Line numbers reset as the server trims the rolling tail. Surviving rows keep their identity.
     output.unshift({ kind: 'output', key: `${tool.key}:output:${text}`, toolKey: tool.key, text })
   }

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
 import { activityExcerpt, commandProgress, recentProcessRows, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
-import { redactDisplayText } from '../src/conversation/credential-patterns.js'
 import { toolPlacement } from '../src/conversation/tool-placement.js'
 import { buildTimelineItems, type AssistantResponse, type AssistantSegment, type AssistantTurn, type ToolTrace } from '../src/conversation/timeline-model.js'
 import type { QualifiedToolView } from '../src/conversation/timeline-plugins.js'
@@ -52,7 +51,7 @@ test('插件声明行的来源和优先级，宿主只读取公开字段，模�
     assert.notEqual(line.summary, 'Review')
   }
   const render = (input: unknown) => toolLinePresentation(trace({ toolName: 'job', toolView: view, input }), 'en')
-  assert.equal(render({ requested: 'secret=private-value' }).badge, undefined)
+  assert.deepEqual(render({ requested: '{{HX_MODEL_1234abcd}}' }).badge, { model: '{{HX_MODEL_1234abcd}}', thinkingLevel: undefined })
   assert.equal(render({ recipient: 7 }).summary, '#7')
   assert.equal(render({ prompt: 'private', script: 'secret' }).summary, '')
   assert.equal(render(Object.create(args)).summary, '')
@@ -76,9 +75,9 @@ test('Step summaries prefer a settled choice and never expose input prose or inh
   const fold = (value: ToolTrace) => toolPlacement(value) === 'step'
   assert.equal(fold(tool), false)
   assert.equal(toolLinePresentation(tool, 'zh-CN').title, '已批准')
-  for (const [summary, expected] of [['Token refresh', 'Token refresh'], ['token=private', 'token=[REDACTED]']]) {
+  for (const summary of ['Token refresh', 'token=private', 'token={{HX_API_KEY_1234abcd}}', 'token=[REDACTED]']) {
     const line = toolLinePresentation({ ...tool, presentationMeta: { ...tool.presentationMeta, summary } }, 'en')
-    assert.deepEqual([line.title, line.summary], ['Accepted', expected])
+    assert.deepEqual([line.title, line.summary], ['Accepted', summary])
   }
   for (const partial of [{ status: 'running' }, { isError: true }, { status: 'unknown' }] as const) {
     assert.equal(fold({ ...tool, ...partial }), true)
@@ -357,54 +356,21 @@ test('动态窗口按调用键滚动，并发和命令输出不能遮住当前�
   assert.equal(nativeToolSummary(trace({ toolName: 'bash', input: { command: 'python -c "print(123)"' } }), 'compact'), 'python -c …')
 })
 
-test('字段检索与变量引用可读，跨会话预览独立限制命令和输出', () => {
-  const running = (command: string, resultText = 'Tests 42 passed') => trace({ toolName: 'bash', input: { command }, status: 'running', resultText })
+test('命令、活动摘要和短进度行保留服务端文本', () => {
+  const resultText = 'Tests 42 passed\nChecking {{HX_API_KEY_1234abcd}}\nLoading [REDACTED]'
   for (const command of [
-    "rg -n 'cookie|TOKEN|authToken' src", "rg -n 'cookie|TOKEN|authToken'", String.raw`rg -n '\.token' src`,
-    "rg 'tokenCount' src", "rg 'bearer' src", "rg 'token=' src", 'inspect authToken cookie.ts', 'echo $TOKEN && pnpm test', 'echo ${TOKEN}', "request -H 'Authorization: Bearer $TOKEN'",
+    "rg -n 'cookie|TOKEN|authToken' src", 'echo ${TOKEN}', "request -H 'Authorization: Bearer $TOKEN'",
+    'check --token "${TOKEN:-example}"', 'run --token {{HX_API_KEY_1234abcd}}', 'run --token [REDACTED]',
   ]) {
-    const tool = running(command)
+    const tool = trace({ toolName: 'bash', input: { command }, status: 'running', resultText })
     assert.equal(nativeToolSummary(tool, 'compact'), command)
     assert.equal(toolLinePresentation(tool, 'en').summary, command)
-    assert.deepEqual(commandProgress(tool, 2), [])
+    assert.equal(activityExcerpt(`Heading\n${command}`), command)
+    assert.deepEqual(commandProgress(tool, 2).map(row => row.text), ['Checking {{HX_API_KEY_1234abcd}}', 'Loading [REDACTED]'])
   }
-  assert.doesNotMatch(activityExcerpt('Heading\nTOKEN="first\nsecond"'), /first|second/)
-  assert.equal(activityExcerpt('Heading\nCheck cookie and authToken fields'), 'Check cookie and authToken fields')
-  assert.equal(nativeToolSummary(trace({ toolName: 'run_action', input: { query: 'authToken' } })), 'authToken')
-  assert.equal(commandProgress(running('build', 'Tests 42 passed\nerror token: private\nLoading [REDACTED]'), 2)[0]?.text, 'Tests 42 passed')
-  assert.deepEqual(commandProgress(running('build\necho $TOKEN'), 2), [])
-  assert.deepEqual(commandProgress(running('build ' + 'x'.repeat(1100) + ' --token example'), 2), [])
-  assert.deepEqual(commandProgress(running('build [REDACTED]'), 2), [])
-})
-
-test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条', () => {
-  for (const [source, expected] of [
-    ['--authHeader private', '--authHeader [REDACTED]'], ['--apiKey private', '--apiKey [REDACTED]'],
-    [`echo AKIA${'A'.repeat(16)}`, 'echo [REDACTED]'], ['curl -u alice:example', 'curl -u [REDACTED]'],
-    ["curl -u ':example' https://host", "curl -u '[REDACTED]' https://host"],
-    ['config set users.dev.token example', 'config set users.dev.token [REDACTED]'],
-    ['config set //registry.example.org/:_authToken example', 'config set //registry.example.org/:_authToken [REDACTED]'],
-    ['token: Bearer example', 'token: Bearer [REDACTED]'],
-    ['SESSION_ID=private pnpm build', 'SESSION_ID=[REDACTED] pnpm build'],
-    ['curl -H "Authorization: Bearer private" https://example.org', 'curl -H "Authorization: Bearer [REDACTED]" https://example.org'],
-    ['curl https://alice:' + 'example@host/path', 'curl https://[REDACTED]@host/path'],
-    ["TOKEN='first value' run --token example --api-key=other", "TOKEN='[REDACTED]' run --token [REDACTED] --api-key=[REDACTED]"],
-    ['run --token ' + 'x'.repeat(1200), 'run --token [REDACTED]'],
-    ['run --token ' + 'ghp_' + 'a'.repeat(24), 'run --token [REDACTED]'],
-    ['send --cookie "id=abc; name=def"', 'send --cookie "[REDACTED]"'],
-  ] as const) {
-    const tool = trace({ toolName: 'bash', input: { command: source }, status: 'running', resultText: 'Tests 42 passed' })
-    assert.equal(nativeToolSummary(tool), expected, source)
-    assert.equal(toolLinePresentation(tool, 'en').summary, expected)
-    assert.equal(activityExcerpt(`Heading\n${source}`), expected)
-    assert.deepEqual(commandProgress(tool, 2), [])
-  }
-  for (const source of ['--token "unterminated', 'TOKEN="abc"suffix', String.raw`token="abc\" rest"`,
-    'PASSWORD=${PW:-one two} ./check', '-----BEGIN PRIVATE KEY-----', 'Cookie' + ': id=abc; name=def', 'curl -H X-Custom:private']) {
-    assert.deepEqual(redactDisplayText(source), { text: '[REDACTED]', status: 'uncertain', mentionsCredential: true })
-  }
-  const summary = toolLinePresentation(trace({ input: { options: { token: 'private' }, label: 'password=example' } }), 'en').summary
-  assert.doesNotMatch(summary, /private|example/)
+  const view = { pluginId: 'demo', spec: { id: 'inspect', toolNames: ['inspect'], line: [{ source: 'input' as const, summary: 'token' }] } }
+  const tool = trace({ toolName: 'inspect', toolView: view, input: { token: '{{HX_API_KEY_1234abcd}}' } })
+  assert.equal(toolLinePresentation(tool, 'en').summary, '{{HX_API_KEY_1234abcd}}')
 })
 
 test('连续读取同一路径的四次调用保留各自的行、顺序和结果', () => {

@@ -236,17 +236,23 @@ export function resetEnvStandbyDraft(from: string, to: string): boolean {
 }
 
 /** A panel move keeps attachments, environment and model together. An in-flight send owns its original address. */
-export function moveStandbyDraft(store: UiStateStore, target: AgentTarget, destination: 'primary' | 'split'): boolean {
+export function moveStandbyDraft(store: UiStateStore, target: AgentTarget, destination: 'primary' | 'split', canPersist: boolean): boolean {
   const from = standbyDraftKey({ ...target, panel: destination === 'primary' ? 'split' : 'primary' })
   const to = standbyDraftKey({ ...target, panel: destination })
   if (from === to) return true
   const state = standbyStore.getState()
   const draft = state.drafts.get(from)
-  if (draft?.sending || isStandbyDraftDirty(to) || !moveSavedStandbyDraft(store, from, to)) return false
-  if (draft) {
+  if (draft?.sending || isStandbyDraftDirty(to)) return false
+  const saved = moveSavedStandbyDraft(store, from, to, canPersist)
+  if (saved === false) return false
+  const base = draft ?? EMPTY_STANDBY_DRAFT
+  const next = saved && canRestoreStandbyDraft(base)
+    ? patchComposerContent(base, { text: saved.text, references: saved.references })
+    : draft
+  if (next) {
     const drafts = new Map(state.drafts)
     drafts.delete(from)
-    drafts.set(to, draft)
+    drafts.set(to, next)
     setStandbyDrafts(drafts)
   }
   return true

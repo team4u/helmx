@@ -46,7 +46,7 @@ test('行切片、键值归一、prettyToolInput 与 write/read/bash 数据提�
 
   assert.equal(prettyToolInput({ a: 1 }), '{\n  "a": 1\n}')
   const cyclic: Record<string, unknown> = {}; cyclic.self = cyclic
-  assert.equal(prettyToolInput(cyclic), '[REDACTED]')
+  assert.equal(prettyToolInput(cyclic), '[Unserializable input]')
 
   // writeBodyData
   const wInput = { path: '/tmp/src/foo.ts', content: 'a\nb\nc' }

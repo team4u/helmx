@@ -306,6 +306,7 @@ export function useStandbySend(input: {
       if ((isSplit || target.draftScope) && isSameResolvedTarget(store.getRightTarget(), target)) return 'split'
       return null
     }
+    const recordInputHistory = draftPersistence.captureInputHistory()
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target, purpose: purpose?.key }, {
       action: purpose?.action,
       assertIndependent: id => assertAssistantTarget(store, id, t),
@@ -336,7 +337,7 @@ export function useStandbySend(input: {
         if (current.text || current.references.length) {
           if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
         } else draftPersistence.clearSavedDraft(scopeKey)
-        draftPersistence.recordInputHistory(purpose?.action ? conversationDraftScopeKey(conversationId) : scopeKey, text, references)
+        recordInputHistory(purpose?.action ? conversationDraftScopeKey(conversationId) : scopeKey, text, references)
         if (!purpose?.isDialogOpen) purpose?.onAccepted(conversationId)
       },
     }, t, modelDefaultEnv, modelPreflight, profile).finally(() => {
