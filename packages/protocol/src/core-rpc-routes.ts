@@ -16,6 +16,7 @@ import type {
   ConversationSummary,
   ModelThinkingLevel,
 } from './conversation.js'
+import type { ConversationTreeQuery, ConversationTreeQueryResult } from './conversation-tree-schemas.js'
 import type * as Env from './env-rpc.js'
 import type * as Http from './http.js'
 import type { NodeForwardSession } from './node-forward.js'
@@ -115,8 +116,9 @@ const routes = {
     queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'],
   }),
   'conversations.list': rpc<ConversationListQuery, ConversationListPage>()('GET', '/api/conversations', {
-    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor'],
+    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor', 'withWatermark'],
   }),
+  'conversations.query': rpc<ConversationTreeQuery, ConversationTreeQueryResult>()('POST', '/api/conversations/query', REQUIRED),
   'conversations.get': rpc<DetailInput, ConversationSummary | ConversationDetail>()(
     'GET', '/api/conversations/:id', { ...BY_CONVERSATION, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view', 'q', 'fromEntryId', 'throughEntryId'] },
   ),

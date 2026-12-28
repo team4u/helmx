@@ -8,7 +8,7 @@ import {
   Badge, Button, Callout, Checkbox, DockTrayRow, HelmxIcon, IconButton, Input, ModalDialog, Stack, formatStopwatchMs,
 } from '@helmx/ui'
 import {
-  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversations, usePluginAction, usePluginContext,
+  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversationSummaries, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
 } from '@helmx/plugin-client'
 import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
@@ -228,9 +228,8 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
 function BtwParentDock({ conversationId, parentProfileId }: { conversationId: number; parentProfileId?: string }): ReactNode {
   const docState = usePluginSessionDocState<unknown>(BTW_SESSION_DOC, { conversationId })
   const pointer = parseBtwParentPointer(docState.data, conversationId)
-  const conversations = useConversations()
-  const btwConv = useConversation(pointer?.btwConversationId, { includeDetail: false, includeLive: false })
-  const btwSummary = btwConv.summary ?? (pointer !== null ? conversations.find((c) => c.id === pointer.btwConversationId) : undefined)
+  const { byId } = useConversationSummaries(pointer ? [pointer.btwConversationId] : [])
+  const btwSummary = pointer ? byId.get(pointer.btwConversationId)?.summary : undefined
   const canAct = docState.status === 'ready'
   useBtwCommand(conversationId, canAct && btwSummary ? pointer?.btwConversationId : undefined)
 

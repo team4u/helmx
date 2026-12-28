@@ -308,6 +308,32 @@ export const conversations = {
     formatHuman: (ctx, page) => {
       formatConversationList(ctx, page.conversations)
       if (page.nextCursor !== undefined) ctx.io.out(`more: --cursor ${page.nextCursor}\n`)
+      if (page.watermark !== undefined) ctx.io.out(`watermark: ${page.watermark.bootId} ${page.watermark.seq}\n`)
+    },
+  },
+  'conversations.query': {
+    extraFlags: [CURRENT_CONVERSATION_FLAG],
+    mutuallyExclusive: [['current', 'anchor-row-id']],
+    validateInput: (input, ctx) => {
+      if (ctx.flags.get('current') === true) input['anchorRowId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
+    },
+    validateResponse: 'conversation tree query',
+    formatHuman: (ctx, result) => {
+      ctx.io.out('Activity reflects native conversation state.\n')
+      for (const key of result.coverage.unavailableDirectories) ctx.io.out(`${key} unavailable\n`)
+      for (const group of result.groups) ctx.io.out(`${group.key} (${group.count})\n`)
+      if (result.nextMetadataOffset !== undefined) {
+        ctx.io.out(`more groups and filters: --groups-only --metadata-offset ${result.nextMetadataOffset} --metadata-revision ${result.metadataRevision}\n`)
+      }
+      const page = result.page
+      if (!page) return
+      ctx.io.out(`\n${page.groupKey}\n`)
+      for (const { root, childMatch, bucket } of page.rows) {
+        const row = childMatch ?? root
+        ctx.io.out(`#${row.id} [${bucket}] ${row.title}${childMatch ? ` (root #${root.id})` : ''}\n`)
+      }
+      if (page.previousCursor) ctx.io.out(`previous: --before ${page.previousCursor}\n`)
+      if (page.nextCursor) ctx.io.out(`next: --after ${page.nextCursor}\n`)
     },
   },
   'conversations.bulk_delete': {

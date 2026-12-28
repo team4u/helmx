@@ -76,6 +76,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
   })
   const convs = createReactivePort<ConversationSummary[]>(init.conversations ?? [makeSummary(7)])
   const summaries = createKeyedReactivePort<number, ConversationSummary>(convs.get().map((c) => [c.id, c]))
+  const summaryStates = createKeyedReactivePort<number, SDK.ConversationSummaryState>(convs.get().map(summary => [summary.id, { summary }]))
   const details = createKeyedReactivePort<number, ConversationDetail>(Object.entries(init.conversationDetails ?? {}).map(([k, v]) => [Number(k), v]))
   const lives = createKeyedReactivePort<number, ConversationLive>(Object.entries(init.conversationLives ?? {}).map(([k, v]) => [Number(k), v]))
   const asksByConv = new Map<number, AskSpec[]>()
@@ -92,6 +93,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     getNodes: undefined, subscribeNodes: undefined,
     getConversations: convs.get, subscribeConversations: convs.subscribe,
     getConversationSummary: summaries.get, subscribeConversationSummary: summaries.subscribe,
+    getConversationSummaryState: summaryStates.get, subscribeConversationSummaryState: summaryStates.subscribe,
     getConversationDetail: details.get, subscribeConversationDetail: details.subscribe,
     getConversationLive: lives.get, subscribeConversationLive: lives.subscribe,
     getConversationPendingAsks: (id: number) => asksByConv.get(id) ?? EMPTY_ASKS,
@@ -536,6 +538,7 @@ test('MarkdownView / CodeBlockView forward host props & MarkdownText enforces st
 
 test('useConversation: includeDetail & includeLive control auto-load, live subscription, and reload', async () => {
   const loadCalls: Array<{ id: number; force?: boolean }> = [], liveSubscriptions: number[] = []
+  const summaryReloads: number[] = []
   const cachedDetail = makeDetail(8)
   const { port } = createReactiveHostPort({
     conversations: [makeSummary(7), makeSummary(8)], conversationDetails: { 8: cachedDetail },
@@ -543,6 +546,7 @@ test('useConversation: includeDetail & includeLive control auto-load, live subsc
     pendingAsks: [{ id: 'ask-7', conversationId: 7 } as unknown as AskSpec],
     overrides: {
       loadConversationDetail: (id, force) => { loadCalls.push({ id, force }); return Promise.resolve(undefined) },
+      reloadConversationSummary: id => { summaryReloads.push(id) },
       subscribeConversationLive: (id) => { liveSubscriptions.push(id); return () => {} },
     },
   })
@@ -556,11 +560,14 @@ test('useConversation: includeDetail & includeLive control auto-load, live subsc
     assert.deepEqual([loadCalls, liveSubscriptions, view7.summary?.id, view7.detail, view7.live, view7.pendingAsks.length], [[], [], 7, undefined, undefined, 1])
     assert.ok(view8.detail === cachedDetail)
     await actRender(() => view7.reload())
-    assert.deepEqual(loadCalls, [{ id: 7, force: true }])
+    assert.deepEqual(summaryReloads, [7])
+    assert.deepEqual(loadCalls, [])
     await rerender(withHost(port, e(Probe, { includeDetail: false, includeLive: true })))
     assert.deepEqual([liveSubscriptions, view7.live?.text], [[7], 'streaming...'])
     await rerender(withHost(port, e(Probe, {})))
-    assert.deepEqual(loadCalls, [{ id: 7, force: true }, { id: 7, force: undefined }])
+    assert.deepEqual(loadCalls, [{ id: 7, force: undefined }])
+    await actRender(() => view7.reload())
+    assert.deepEqual(loadCalls, [{ id: 7, force: undefined }, { id: 7, force: true }])
   })
 })
 

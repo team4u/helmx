@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary } from '@helmx/protocol'
+import { HelmxError, isPluginSummaryActive, type ConversationSummary, type ConversationTreeQuery } from '@helmx/protocol'
+import { conversationTreeDirectories, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
 import { actPointerDown } from './dom-interactions.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, withFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './fetch-stub.js'
@@ -78,20 +79,39 @@ export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: M
   return withMountedRoot(await overviewElement(store, isSplit), fn)
 }
 
-export function archiveListFixture(conversations: readonly ConversationSummary[], search: string) {
-  const params = new URLSearchParams(search)
-  const ids = params.has('conversationIds') ? new Set<number>(JSON.parse(params.get('conversationIds')!)) : undefined
-  const limit = Number(params.get('limit'))
-  const offset = Number(params.get('cursor') ?? 0)
-  const roots = conversations.filter(c => !c.parentConversationId && c.ownedBy !== 'helmx' && c.tags.includes(params.get('tag')!) && (!ids || ids.has(c.id)))
-    .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-  return { conversations: roots.slice(offset, offset + limit), nextCursor: roots.length > offset + limit ? String(offset + limit) : undefined }
+export function archiveQueryResponse(input: ConversationTreeQuery, { conversations, profiles = BASE_PROFILES,
+  activePlugins = new Set<string>(), uiContributions = [], pluginDocs = {}, bootId = 'fixture-boot', seq = 0,
+}: Pick<Parameters<typeof indexConversationTreeQuery>[1], 'conversations'> & Partial<Pick<Parameters<typeof indexConversationTreeQuery>[1], 'profiles' | 'activePlugins'> & {
+  uiContributions: ReturnType<HelmxExternalStore['getLiveState']>['uiContributions']; pluginDocs: Readonly<Record<string, unknown>>; bootId: string; seq: number
+}>) {
+  const redact = (value: string) => value
+  const directories = conversationTreeDirectories({
+    listUi: () => uiContributions,
+    getPublicDoc: (pluginId, name) => {
+      const key = `${pluginId}/${name}`
+      if (!Object.hasOwn(pluginDocs, key)) throw new HelmxError('plugin_doc_not_found', key, 404)
+      return { pluginId, name, value: pluginDocs[key] }
+    },
+  }, input.locale ?? 'en', redact)
+  const prepared = prepareConversationTreeQuery(input, bootId, Date.now())
+  const index = indexConversationTreeQuery(prepared, { conversations, profiles, directories, activePlugins, redact })
+  const byId = new Map(conversations.map(conv => [conv.id, conv]))
+  return readConversationTreeQuery(input, prepared, index, { bootId, seq, redact, read: id => byId.get(id)! })
+}
+
+export function archiveQueryFixture(store: HelmxExternalStore, input: ConversationTreeQuery, conversations = store.getConversations()) {
+  const live = store.getLiveState()
+  return archiveQueryResponse(input, {
+    ...live, conversations, profiles: store.getProfilesSlice().profiles,
+    activePlugins: new Set(live.plugins.filter(isPluginSummaryActive).map(plugin => plugin.id)),
+    bootId: store.getAuthSlice().kernelBootId ?? 'fixture-boot',
+  })
 }
 
 export function withArchiveOverview(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<void>, bulkDelete?: FetchJsonRouteHandler) {
   return withFetchJson({
     ...(bulkDelete && { 'POST /api/conversations/bulk-delete': bulkDelete }),
-    'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
+    'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, call.json as ConversationTreeQuery),
   }, () => withOverview(store, fn))
 }
 

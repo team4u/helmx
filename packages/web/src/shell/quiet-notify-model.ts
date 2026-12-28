@@ -1,6 +1,7 @@
 import { isQuiet } from '../lib/quiet-turn.js'
 import {
   parseLocalizedText,
+  resolveConversationTreeRootId as resolveNotificationRootId,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -9,7 +10,6 @@ import {
   type WorkspaceTabStatusTone,
 } from '@helmx/protocol/browser'
 import { conversationIndex } from '../lib/conversation-index.js'
-import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { formatLocationHash } from '../lib/url-hash-model.js'
@@ -72,17 +72,7 @@ export interface ScreenItemNotificationDraft {
 const MAX_LISTED_CONVERSATIONS = 3
 const convLabel = (c: ConversationSummary): string => `#${c.id} ${c.title}`
 
-export function resolveNotificationRootId(byId: ReadonlyMap<number, ConversationSummary>, conversationId: number): number {
-  let cur = conversationId
-  const visited = new Set<number>([conversationId])
-  for (let d = 0; d < MAX_ANCESTRY_DEPTH; d++) {
-    const parentId = byId.get(cur)?.parentConversationId
-    if (parentId === undefined || visited.has(parentId) || !byId.has(parentId)) break
-    visited.add(parentId)
-    cur = parentId
-  }
-  return cur
-}
+export { resolveNotificationRootId }
 
 export const getBlockedWatermark = (c: Pick<ConversationSummary, 'stateChangeSeq' | 'pendingAskCount'>): string =>
   `${c.stateChangeSeq}:${c.pendingAskCount}`

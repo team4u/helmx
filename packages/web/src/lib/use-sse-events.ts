@@ -113,7 +113,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const deletedIds = store.navActions.acceptConversationSnapshot(nextConvIds)
 
   ctx.streamState.mode = 'fresh'
-  store.requests.resetOnSnapshot()
+  store.requests.resetOnSnapshot(snap)
   unreadSync.unreadClearInFlight.current.clear()
   unreadSync.unreadClearedSeq.current.clear()
   reconcilePluginClientCache(snap.plugins)
@@ -121,7 +121,10 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
 
   const changes = pluginChanges(prevPlugins, snap.plugins, 'snapshot')
   reconcileSessionDocs(changes, deletedIds)
-  for (const id of deletedIds) store.requests.forgetConversation(id)
+  for (const id of deletedIds) {
+    store.requests.forgetConversation(id)
+    store.requestActions.conversationSummaries.observeFrame(id, snap.seq, true)
+  }
 
   store.setLoadErrors((prev) =>
     withoutKeys(prev, Object.keys(prev).filter(key => {
@@ -135,6 +138,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
     })),
   )
 
+  store.observeConversationSnapshot(snap, nextLive.conversations)
   store.updateLive(() => nextLive)
   if (snap.uiPreferences !== undefined) {
     const parsed = parseUiPreferencesOrNull(snap.uiPreferences)
@@ -344,6 +348,11 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
     ctx.announceLive()
   }
   if (frame.seq <= oldSeq) return
+  if (changed) store.requestActions.conversationSummaries.observeFrame(changed.id, frame.seq, false)
+  if (deletedId !== undefined) {
+    store.observeConversationDeletion(deletedId, frame.seq)
+    store.requestActions.conversationSummaries.observeFrame(deletedId, frame.seq, true)
+  }
   // A plugin.changed frame keeps the contribution array only for a config-only change.
   dispatchFrameSideEffects(event, deletedId, deletedSummary, archivedSummary, uiContributions === prevLive.uiContributions, ctx)
 }

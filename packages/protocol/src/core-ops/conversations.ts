@@ -2,6 +2,7 @@
 import { ARTIFACT_KINDS } from '../artifact.js'
 import { CONVERSATION_DETAIL_VIEWS, MAX_CONVERSATION_DETAIL_CURSOR_LENGTH, MAX_CONVERSATION_DETAIL_LIMIT, MAX_CONVERSATION_DETAIL_TURNS } from '../conversation.js'
 import { CONVERSATION_READ_OUTPUT_SCHEMAS } from '../conversation-schemas.js'
+import { conversationTreeQuerySchema, conversationTreeQueryResultSchema } from '../conversation-tree-schemas.js'
 import type { JsonSchema } from '../plugin-contract-types.js'
 import { CONVERSATION_DTO_SCHEMAS } from '../conversation-schemas.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
@@ -50,13 +51,22 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.list', {
     description:
-      'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page.',
+      'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page. With conversationIds, set withWatermark to include the event stream bootId and seq for the page.',
     inputSchema: REQUEST_SCHEMAS.conversationListQuery,
     outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.list,
     http: { methodNotAllowed: true, strictQuery: true },
     cli: {
       flagAliases: { profileId: 'profile', parentConversationId: 'parent', nodeId: 'node' },
     },
+    action: { idempotent: true, readOnly: true },
+  }),
+  defineCoreOp('conversations.query', {
+    description:
+      'Read conversation overview trees with exact group counts and one bounded card page. Filter roots by source, bucket, profile, node, project or a public directory scope. Search titles, visible activity, errors or an exact #id, including child matches. Page by groupKey with after or before, or use anchorRowId. Activity covers native conversation state.',
+    inputSchema: conversationTreeQuerySchema,
+    outputSchema: conversationTreeQueryResultSchema,
+    http: { methodNotAllowed: true, strictQuery: true },
+    cli: { flagAliases: { profileId: 'profile', nodeId: 'node' } },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.get', {

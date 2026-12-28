@@ -27,7 +27,7 @@ export function useConversationScopeCheck(scopeKey?: string) {
   return useMemo(() => {
     if (!scopeKey) return
     const error = t('shell.overview.scopeChanged')
-    return (ids: readonly number[]) => {
+    return (ids: readonly number[], knownRootId?: number) => {
       if (!store || !store.getAuthSlice().sseConnected) return t('shell.connection.cannotConnect')
       const sources = directorySources(store.getGroupedUi().sidebarItems, store.getPlugins())
       const independent = scopeKey === 'independent'
@@ -36,7 +36,7 @@ export function useConversationScopeCheck(scopeKey?: string) {
       if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
       const matches = conversationRootFilter(scope, directories)
       const { summaryById } = store.getState()
-      if (!matches || ids.some(id => !matches({ id: resolveNotificationRootId(summaryById, id) }))) return error
+      if (!matches || ids.some(id => !matches({ id: summaryById.has(id) ? resolveNotificationRootId(summaryById, id) : knownRootId ?? id }))) return error
     }
   }, [store, scopeKey, t])
 }
@@ -61,6 +61,7 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
     return { all, directories: all.filter((d) => d.groups.size > 0) }
   }, [sources, docs, locale])
   const groupingDirectory = directories.find((d) => d.key === requested)
+  const groupingDirectoryRegistered = sources.some(source => `groups:${source.key}` === requested)
   const groupBy = isConversationGroupKey(requested) && !groupingDirectory ? 'status' as const : requested
   const scope = useMemo(() => resolveConversationScope(all, scopeKey), [all, scopeKey])
   const source = sources.find(({ key }) => scopeKey?.startsWith(`groups:${key}/`))
@@ -86,5 +87,5 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   if (independent) scopeIssue = directoryIssue
   const includeRoot = useMemo(() => unresolved || (independent && missing)
     ? () => false : conversationRootFilter(scope, independent ? all : undefined), [unresolved, independent, missing, all, scope])
-  return { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
+  return { directories, groupingDirectory, groupingDirectoryRegistered, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
 }

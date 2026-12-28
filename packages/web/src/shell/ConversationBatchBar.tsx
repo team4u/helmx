@@ -25,12 +25,14 @@ export function ConversationBatchBar({
   batch,
   className,
   busy,
+  canSelectMore = false,
   extraActions,
   restore = false,
 }: {
   batch: UseBulkArchiveResult
   className?: string
   busy?: boolean
+  canSelectMore?: boolean
   extraActions?: ReactNode
   restore?: boolean
 }): ReactNode {
@@ -39,7 +41,7 @@ export function ConversationBatchBar({
     <BatchActionBar
       className={className}
       selectedCount={batch.selectedIds.size}
-      selectableCount={batch.selectableIds.length}
+      selectableCount={Math.max(batch.selectableIds.length, Number(canSelectMore))}
       isAllSelected={batch.isAllSelected}
       deleting={batch.deleting}
       deleteDisabled={batch.deleteDisabled}

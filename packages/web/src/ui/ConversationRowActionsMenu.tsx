@@ -20,9 +20,10 @@ import { RowMenuContext, useConversationMenuItems } from './use-conversation-men
 export interface RowMenuPrependItem { key: string; icon: string; label: string; shortcut?: ReactNode; onSelect: () => void }
 
 export function ConversationRowActionsMenu({
-  conversation, enableDelete = false, prependItems, onRequestRename, triggerTabIndex, contextMenu, checkScope,
+  conversation, enableDelete = false, prependItems, onRequestRename, triggerTabIndex, contextMenu, checkScope, descendantCount,
 }: {
   checkScope?: (ids: readonly number[]) => string | undefined
+  descendantCount?: number
   conversation: ConversationSummary; triggerTabIndex?: number; enableDelete?: boolean
   prependItems?: ReadonlyArray<RowMenuPrependItem>; onRequestRename?: () => void; contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
@@ -177,7 +178,7 @@ export function ConversationRowActionsMenu({
             })()
           }}
         >
-          {deleteConfirmOpen ? <DeleteImpactSummary mode="single" targetIds={[conversation.id]} /> : null}
+          {deleteConfirmOpen ? <DeleteImpactSummary mode="single" targetIds={[conversation.id]} knownDescendantCount={descendantCount} /> : null}
         </ConfirmDialog>
       )}
     </>

@@ -6,9 +6,10 @@ import { computeDeletionImpact } from './bulk-delete-ops.js'
 export interface DeleteImpactSummaryProps {
   mode: 'single' | 'batch'
   targetIds: readonly number[]
+  knownDescendantCount?: number
 }
 
-export function DeleteImpactSummary({ mode, targetIds }: DeleteImpactSummaryProps) {
+export function DeleteImpactSummary({ mode, targetIds, knownDescendantCount = 0 }: DeleteImpactSummaryProps) {
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
   const live = store?.getLiveState()
@@ -23,7 +24,8 @@ export function DeleteImpactSummary({ mode, targetIds }: DeleteImpactSummaryProp
       <span className={tabular ? 'tabular-nums' : undefined}>{text}</span>
     </div>
   )
-  const { descendantCount, activeRunCount, pendingAskCount, knownArtifactCount } = impact
+  const { activeRunCount, pendingAskCount, knownArtifactCount } = impact
+  const descendantCount = Math.max(impact.descendantCount, knownDescendantCount)
   return (
     <div className="delete-impact-summary" role="region" aria-label={t('shell.batch.deleteConfirmAria')}>
       {targetConv && targetTitle && row('message-square', t('conv.pane.deleteImpactTarget', { id: targetConv.id, title: targetTitle }))}

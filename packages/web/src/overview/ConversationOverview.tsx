@@ -4,11 +4,11 @@ import { useConversationPreview } from '@helmx/plugin-client'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
   EmptyState, HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar,
-  isImeComposingEvent,
+  isImeComposingEvent, useIsomorphicLayoutEffect,
   SearchBox, SegmentedControl, Select, TabCount, Tooltip, ToggleChip,
   TriageCardGrid,
 } from '@helmx/ui'
-import { conversationGroupTarget, conversationScopeKey } from './conversation-groups.js'
+import { conversationGroupTarget, conversationScopeKey, isConversationGroupKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
@@ -31,7 +31,7 @@ import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import {
   batchModeToggleLabel, buildOverviewActiveFilters, buildOverviewCards,
   conversationSections, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
-  overviewProjectLabel, overviewRowId,
+  limitOverviewSearch, overviewProjectLabel, overviewRowId,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, unreadResultTargets,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
@@ -39,7 +39,7 @@ import {
 export interface ConversationOverviewProps { isSplit?: boolean }
 
 function useGroupingDay(active: boolean) {
-  const [day, setDay] = useState<number>()
+  const [day, setDay] = useState(() => new Date(serverNow()).setHours(0, 0, 0, 0))
   useEffect(() => {
     if (!active) return
     let timer: ReturnType<typeof setTimeout>
@@ -71,12 +71,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   if (fixed && !fixedScope) issue = { status: 'invalid' }
   if (!issue && fixedScope && independent && !all.length) issue = { status: catalogReady ? 'invalid' : 'loading' }
   const redundantGroup = !!fixedScope && !!grouping.groupingDirectory && (independent || filters.groupBy === scope?.directory.key)
+  const removedArchiveGroup = filters.bucket === 'archived' && catalogReady && isConversationGroupKey(filters.groupBy) && !grouping.groupingDirectoryRegistered
   useEffect(() => {
     const repair = overviewFilterParamsRepair(params)
     if (!fixed && issue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
-    else if (redundantGroup) setScreenParams({ ...repair, group: undefined }, { split: isSplit })
+    else if (redundantGroup || removedArchiveGroup) setScreenParams({ ...repair, group: undefined }, { split: isSplit })
     else if (repair) setScreenParams(repair, { split: isSplit })
-  }, [params, fixed, issue?.status, redundantGroup, setScreenParams, isSplit])
+  }, [params, fixed, issue?.status, redundantGroup, removedArchiveGroup, setScreenParams, isSplit])
 
   const scopeLabel = independent ? t('shell.overview.independent')
     : scope && `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}`
@@ -165,7 +166,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }, [searchOpen, focusToolbarEntry])
 
   const applyFilterParam = useCallback((patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) => setScreenParams(patch, { split: isSplit }), [setScreenParams, isSplit])
-  const handleSearchChange = useCallback((next: string) => {
+  const handleSearchChange = useCallback((value: string) => {
+    const next = limitOverviewSearch(value)
     setSearchDraft(next)
     clearSearchTimer()
     if (fixedScope || !next) { applyFilterParam({ q: next || undefined }); return }
@@ -188,35 +190,49 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft, directories,
   }), [profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft, directories])
   const searchPending = searchDraft.trim() !== routeQueryFilter.trim()
+  const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
+  const groupingDay = useGroupingDay(groupBy === 'date')
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
   const archivePage = useArchivedOverview({
     conversations, background, profiles, plugins, filters, includeRoot, enabled: isArchivedView && !searchPending,
+    scope: overviewParams?.scope, groupBy: routeFilters.groupBy, groupingDirectory, day: groupingDay, flat: !showSectionHeaders,
+    collapsed: activeCollapsedKeys, locale, t,
   })
   const matching = useMemo(() => filterOverviewCards(cards, { ...filters, bucket: 'all' }), [cards, filters])
-  const bucketCounts = useMemo(() => countMatchingBuckets(matching, archivePage.matching.length), [matching, archivePage.matching.length])
+  const bucketCounts = useMemo(() => countMatchingBuckets(matching, archivePage.count), [matching, archivePage.count])
   const visibleCards = useMemo(() => bucketFilter === 'archived' ? archivePage.cards
     : bucketFilter === 'all' ? matching : matching.filter(card => card.bucket === bucketFilter), [matching, archivePage.cards, bucketFilter])
   const splitAuto = !isArchivedView && sourceFilter === 'all'
   const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
   const humanVisibleCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => !c.automated) : visibleCards), [visibleCards, splitAuto])
 
-  const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
-  const groupingDay = useGroupingDay(groupBy === 'date')
-  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
-  const sections = useMemo(() => conversationSections(humanVisibleCards, t, {
-    flat: !showSectionHeaders, archive: isArchivedView ? archivePage.matching : undefined, automated: partitionAutomatedCards,
+  const sections = useMemo(() => isArchivedView ? archivePage.sections : conversationSections(humanVisibleCards, t, {
+    flat: !showSectionHeaders, automated: partitionAutomatedCards,
     groupBy, directory: groupingDirectory, nowMs: groupingDay, tracking, collapsed: activeCollapsedKeys,
-  }), [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, tracking, partitionAutomatedCards, activeCollapsedKeys])
+  }), [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.sections, groupBy, t, groupingDirectory, groupingDay, tracking, partitionAutomatedCards, activeCollapsedKeys])
 
-  const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
-    !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
+  const { hasMore: archiveHasMore, loading: archiveLoading, error: archiveError, load: loadArchive, nextKey, openGroup: openArchiveGroup } = archivePage
+  const toggleGroup = (key: string) => {
+    toggleGroupCollapsed(key)
+    if (isArchivedView && activeCollapsedKeys.has(key)) openArchiveGroup(key)
+  }
+  const dataReady = isArchivedView ? !searchPending && (archivePage.ready || !!archiveError) : conversations.length > 0 || (assetsLoaded && sseConnected)
   const archiveMoreRef = useRef<HTMLDivElement>(null)
-  const { hasMore: archiveHasMore, loading: archiveLoading, error: archiveError, load: loadArchive } = archivePage
-  // The archive cursor advances across all groups. A collapsed group can own
-  // every new row and leave the sentinel in view after arbitrarily many pages.
-  const canAutoLoadArchive = isArchivedView && !sections.some(section => section.collapsed && section.items.length < section.rows.length)
+  const showArchiveMore = isArchivedView && archiveHasMore && dataReady
+  const [archiveMoreFocused, setArchiveMoreFocused] = useState(false)
+  useIsomorphicLayoutEffect(() => {
+    if (showArchiveMore || !archiveMoreFocused) return
+    const footer = archiveMoreRef.current
+    if (footer?.contains(footer.ownerDocument.activeElement)) {
+      const rows = footer.closest('.screen-host-body')?.querySelectorAll<HTMLButtonElement>('.overview-card-open:not([disabled])')
+      const target = rows?.[rows.length - 1] ?? viewMenuRef.current
+      target?.focus()
+    }
+    setArchiveMoreFocused(false)
+  }, [showArchiveMore, archiveMoreFocused])
   useEffect(() => {
     const target = archiveMoreRef.current
-    if (!target || !dataReady || !canAutoLoadArchive || !archiveHasMore || archiveLoading || archiveError || typeof IntersectionObserver !== 'function') return
+    if (!target || !dataReady || !nextKey || archiveLoading || archiveError || typeof IntersectionObserver !== 'function') return
     let observing = true
     const stop = () => {
       observing = false
@@ -229,7 +245,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     }, { root: target.closest('.screen-host-body'), rootMargin: '0px 0px 160px' })
     observer.observe(target)
     return stop
-  }, [dataReady, canAutoLoadArchive, archiveHasMore, archiveLoading, archiveError, loadArchive])
+  }, [dataReady, nextKey, archiveLoading, archiveError, loadArchive])
   const hasGroupConversations = useMemo(() => !!directory && !!fixedGroup && Array.from(directory.byConversation.values()).includes(fixedGroup), [directory, fixedGroup])
   const groupLinks = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly)
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
@@ -263,10 +279,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }, [clearAllFilters])
   const readTargets = useMemo(() => unreadResultTargets(visibleCards), [visibleCards])
   const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.filter(card => !card.childMatch).map(card => card.root)), [sections])
-  const batchRoots = useMemo(() => isArchivedView
-    ? sections.flatMap(section => section.collapsed ? [] : section.rows.filter(row => !row.childMatch).map(row => row.root))
-    : renderedRoots, [isArchivedView, sections, renderedRoots])
-  const batch = useOverviewBatch(batchRoots, readTargets, isArchivedView, overviewParams?.scope)
+  const batch = useOverviewBatch(renderedRoots, readTargets, isArchivedView ? archivePage.selection : undefined, overviewParams?.scope)
 
   const openTargetRequest = useCallback(
     (req: ConversationOpenRequest, origin?: HTMLElement) => previewConversation(req.conversationId, req.highlightEntryId, origin, { askId: req.askId }),
@@ -428,7 +441,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
                   if (e.defaultPrevented || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
                   if (e.key === 'Escape' && !searchDraft) closeSearchFromKeyboard()
                   if (e.key !== 'Enter' || batch.batchMode || !anyFilterActive || visibleCards.length !== 1) return
-                  if (isArchivedView && (searchPending || archivePage.loading || archivePage.error || archivePage.matching.length !== 1)) return
+                  if (isArchivedView && (searchPending || archivePage.loading || archivePage.error || archivePage.count !== 1)) return
                   e.preventDefault()
                   previewConversation(overviewRowId(visibleCards[0]!), undefined, e.currentTarget)
                 }}
@@ -484,7 +497,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     >
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
-          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={!!batch.patching} extraActions={
+          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={batch.resolving || !!batch.patching}
+            canSelectMore={batch.haveMissingGroups} extraActions={
             <>
               {batch.pinTargets.length > 0 && (
                 <Button size="sm" icon={batch.pin ? 'pin' : 'pin-off'} disabled={batch.busy} pending={batch.patching === 'pin'} onClick={() => void batch.patch('pin')}>
@@ -498,6 +512,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
               )}
             </>
           } />
+          {batch.resolving && <LoadingState label={t('shell.overview.archiveSelectionLoading')} iconSize={13} />}
         </div>
       )}
 
@@ -508,7 +523,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       ) : showFirstTopic && directory ? (
         <GroupComposerHost draftScope={{ pluginId: directory.pluginId, id: fixedGroup.id }} isSplit={isSplit}
           onPendingDraftChange={setFirstTopicPending} />
-      ) : isArchivedView && archivePage.hasMore && !visibleCards.length ? null : visibleCards.length === 0 ? (
+      ) : isArchivedView && !sections.length && archiveError ? null : sections.length === 0 ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
             <EmptyState compact className="overview-empty" title={t(fixedScope ? 'shell.overview.emptyScope' : 'shell.overview.emptySystem')} />
@@ -520,17 +535,20 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           )}
         </TriageCardGrid>
       ) : (
-        <ConversationList sections={sections} toggleGroup={toggleGroupCollapsed} anchorKey={JSON.stringify([overviewParams, searchDraft])}
+        <ConversationList sections={sections} toggleGroup={toggleGroup} anchorKey={JSON.stringify([overviewParams, searchDraft])}
           viewed={viewedConversationIds} isSplit={isSplit} onTarget={openTargetRequest} onSplit={openRightConversation}
           scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? directories : [], onSelectProject: handleSelectProject,
             showAutomated: () => applyFilterParam({ source: 'automated' }),
             searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv }} />
       )}
-      {isArchivedView && archivePage.hasMore && dataReady && (
+      {(showArchiveMore || archiveMoreFocused) && (
         <div ref={archiveMoreRef} className="overview-empty">
-          {archivePage.error && <span role="alert">{archivePage.error}</span>}
-          <Button size="sm" pending={archivePage.loading} onClick={archivePage.load}>
-            {archivePage.error ? t('common.retry') : t('shell.overview.loadMoreArchived', { count: visibleCards.length, total: bucketCounts.archived })}
+          {archiveError && <span role="alert">{archiveError}</span>}
+          <Button size="sm" aria-disabled={archiveLoading || undefined} aria-busy={archiveLoading || undefined}
+            onFocus={() => setArchiveMoreFocused(true)}
+            onBlur={() => setArchiveMoreFocused(false)}
+            onClick={() => { if (!archiveLoading) loadArchive(undefined, true) }}>
+            {archiveError ? t('common.retry') : t('shell.overview.loadMoreArchived', { count: visibleCards.length, total: bucketCounts.archived })}
           </Button>
         </div>
       )}

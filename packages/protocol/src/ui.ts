@@ -934,7 +934,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'captureMarkdownViewport', 'collectMarkdownBlocks', 'parseMarkdownViewport', 'restoreMarkdownViewport',
   'usePluginContext', 'usePluginLocale', 'usePluginTranslator',
   'usePluginDoc', 'usePluginDocState', 'usePluginSessionDoc', 'usePluginSessionDocState',
-  'useConversationAttention', 'useTimelineToolCalls', 'useConversations', 'useConversation', 'usePlugins', 'usePluginConfig',
+  'useConversationAttention', 'useTimelineToolCalls', 'useConversations', 'useConversationSummaries', 'useConversation', 'usePlugins', 'usePluginConfig',
   'useScreenParams', 'useScreenDialog', 'nodeIssue', 'questionLabel', 'useEnvironmentCheck', 'useHostModels', 'useHostNodes', 'useHostProfiles', 'useSharedNowMs', 'usePluginAction', 'usePluginQuery', 'PluginQueryState',
   'ModelPickerControl', 'SchemaFieldControl', 'SchemaForm', 'TemplateSlotComposer',
   'resolveTemplateSlotComposerCopy', 'mergeTemplateSlotComposerCopy', 'parsePromptTemplate', 'hasTemplateSlots',

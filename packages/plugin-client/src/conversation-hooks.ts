@@ -2,12 +2,13 @@
  * Reactive hooks for conversations, host catalogs, plugin registry, and shared elapsed-time tickers.
  * No component exports (Fast Refresh friendly).
  */
-import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type {
   AskSpec, ConversationDetail, ConversationLive, ConversationSummary,
   HostModelsSlice, HostNodesSlice, HostProfilesSlice, UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { PluginClientHostContext, usePluginClientHost, type PluginClientClockPort } from './host-port.js'
+import { isPosInt } from './client-utils.js'
+import { PluginClientHostContext, usePluginClientHost, type ConversationSummaryState, type PluginClientClockPort } from './host-port.js'
 import { UNDEFINED_SNAPSHOT, useHostSubscription, useKeyedHostSubscription } from './internal/hooks.js'
 import { useRequiredPluginContextBase } from './plugin-context.js'
 
@@ -17,6 +18,42 @@ const EMPTY_PENDING_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
 export function useConversations(): ConversationSummary[] {
   const port = usePluginClientHost()
   return useSyncExternalStore(port.subscribeConversations, port.getConversations, port.getConversations)
+}
+
+export interface ConversationSummariesResult {
+  /** IDs without a resolved result have no entry. */
+  byId: ReadonlyMap<number, ConversationSummaryState>
+  reload: () => void
+}
+
+/** Read and subscribe to a set of explicitly identified conversations. */
+export function useConversationSummaries(conversationIds: readonly number[]): ConversationSummariesResult {
+  const port = usePluginClientHost()
+  if (!conversationIds.every(isPosInt)) throw new TypeError('Conversation IDs must be positive safe integers')
+  const idsKey = [...new Set(conversationIds)].sort((a, b) => a - b).join(',')
+  const { subscribe, getSnapshot, reload } = useMemo(() => {
+    const ids = idsKey ? idsKey.split(',').map(Number) : []
+    let snapshot = new Map<number, ConversationSummaryState>()
+    return {
+      subscribe(listener: () => void) {
+        const stops = ids.map(id => port.subscribeConversationSummaryState(id, listener))
+        return () => { for (const stop of stops) stop() }
+      },
+      getSnapshot() {
+        let next: Map<number, ConversationSummaryState> | undefined
+        for (const id of ids) {
+          const state = port.getConversationSummaryState(id)
+          if (state === snapshot.get(id)) continue
+          next ??= new Map(snapshot)
+          if (state) next.set(id, state)
+          else next.delete(id)
+        }
+        return (snapshot = next ?? snapshot)
+      },
+      reload() { for (const id of ids) port.reloadConversationSummary(id) },
+    }
+  }, [port, idsKey])
+  return { byId: useSyncExternalStore(subscribe, getSnapshot, getSnapshot), reload }
 }
 
 export function useHostModels(): HostModelsSlice | undefined {
@@ -69,19 +106,27 @@ export function useConversation(conversationId: number | undefined, options?: Co
   const includeLive = options?.includeLive !== false
   const errorKey = conversationId !== undefined ? `conversation:${conversationId}` : undefined
 
-  const summary = useKeyedHostSubscription(port, conversationId, port.subscribeConversationSummary, port.getConversationSummary, undefined)
+  const liveSummary = useKeyedHostSubscription(port, includeDetail ? conversationId : undefined, port.subscribeConversationSummary, port.getConversationSummary, undefined)
+  const summaryState = useKeyedHostSubscription(port, includeDetail ? undefined : conversationId, port.subscribeConversationSummaryState, port.getConversationSummaryState, undefined)
   const detail = useKeyedHostSubscription(port, conversationId, port.subscribeConversationDetail, port.getConversationDetail, undefined)
   const live = useKeyedHostSubscription(port, includeLive ? conversationId : undefined, port.subscribeConversationLive, port.getConversationLive, undefined)
   const pendingAsks = useKeyedHostSubscription(port, conversationId, port.subscribeConversationPendingAsks, port.getConversationPendingAsks, EMPTY_PENDING_ASKS)
-  const loadError = useKeyedHostSubscription(port, errorKey, port.subscribeLoadError, port.getLoadError, undefined)
+  const detailError = useKeyedHostSubscription(port, includeDetail ? errorKey : undefined, port.subscribeLoadError, port.getLoadError, undefined)
 
   const load = port.loadConversationDetail
   useEffect(() => {
-    if (includeDetail && conversationId !== undefined && detail === undefined && loadError === undefined) void load(conversationId)
-  }, [includeDetail, conversationId, detail, loadError, load])
+    if (includeDetail && conversationId !== undefined && detail === undefined && detailError === undefined) void load(conversationId)
+  }, [includeDetail, conversationId, detail, detailError, load])
 
-  const reload = useCallback(() => { if (conversationId !== undefined) void load(conversationId, true) }, [conversationId, load])
-  return { summary, detail, live, pendingAsks, loadError, reload }
+  const reload = useCallback(() => {
+    if (conversationId === undefined) return
+    if (includeDetail) void load(conversationId, true)
+    else port.reloadConversationSummary(conversationId)
+  }, [conversationId, includeDetail, load, port])
+  return {
+    summary: includeDetail ? liveSummary : summaryState?.summary, detail, live, pendingAsks,
+    loadError: includeDetail ? detailError : summaryState?.loadError, reload,
+  }
 }
 
 interface SharedTickerEntry {

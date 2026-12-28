@@ -57,9 +57,19 @@ export interface PluginClientLoadErrorPort {
   subscribeLoadError(key: string, listener: () => void): () => void
 }
 
+export interface ConversationSummaryState {
+  readonly summary?: ConversationSummary
+  /** Confirmed by a scoped read or a deletion event. */
+  readonly missing?: true
+  readonly loadError?: string
+}
+
 export interface PluginClientConversationPort extends PluginClientLoadErrorPort {
   getConversations(): ConversationSummary[]
   subscribeConversations(listener: () => void): () => void
+  getConversationSummaryState(conversationId: number): ConversationSummaryState | undefined
+  subscribeConversationSummaryState(conversationId: number, listener: () => void): () => void
+  reloadConversationSummary(conversationId: number): void
   getConversationSummary(conversationId: number): ConversationSummary | undefined
   subscribeConversationSummary(conversationId: number, listener: () => void): () => void
   getConversationDetail(conversationId: number): ConversationDetail | undefined

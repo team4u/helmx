@@ -315,7 +315,7 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
   assert.ok(PLUGIN_DEV_SKILL_MD.includes('helmx plugins init') && PLUGIN_DEV_SKILL_MD.includes('helmx plugins doctor') && PLUGIN_DEV_SKILL_MD.includes('helmx plugins install'))
 
   assert.equal(CONVERSATIONS_SKILL_ASSET.skillMd, CONVERSATIONS_SKILL_MD)
-  for (const s of ['core:conversations.search', 'core:conversations.list', 'core:conversations.get', 'core:conversations.entry', 'core:conversations.artifacts_list', 'compact', 'run_action({ discover: true, pluginId: "core:conversations" })', '409 self_mutation_forbidden']) assert.ok(CONVERSATIONS_SKILL_MD.includes(s))
+  for (const s of ['core:conversations.search', 'core:conversations.list', 'core:conversations.query', 'core:conversations.get', 'core:conversations.entry', 'core:conversations.artifacts_list', 'compact', 'run_action({ discover: true, pluginId: "core:conversations" })', '409 self_mutation_forbidden']) assert.ok(CONVERSATIONS_SKILL_MD.includes(s))
   for (const s of [
     '## After a Hit: Re-Check Later Turns Before Treating It as Current', 'latest visible `pi.reset` boundary',
     'including turns before the latest `/clear`', 'align its result by `toolCallId`', 'Verify the present independently',

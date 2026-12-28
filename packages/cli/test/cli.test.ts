@@ -36,6 +36,8 @@ test('conversations list (protocol-driven): queryParams mapping and client-side 
   const { hub, fail, run } = await checkQueries(t, ['conversations', 'list'], [
     [[], '/api/conversations', page, { human: [/more: --cursor page2/] }],
     [['--conversation-ids', '[3,2]', '--sort', 'createdAt'], '/api/conversations?conversationIds=%5B3%2C2%5D&sort=createdAt', page],
+    [['--conversation-ids', '[9,2]', '--with-watermark'], '/api/conversations?conversationIds=%5B9%2C2%5D&withWatermark=true',
+      { conversations: page.conversations, watermark: { bootId: 'test-boot', seq: 42 } }, { human: [/watermark: test-boot 42/] }],
     [['--parent', '3'], '/api/conversations?parentConversationId=3', page],
     [['--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parentConversationId=3', page],
     [['--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top', page],

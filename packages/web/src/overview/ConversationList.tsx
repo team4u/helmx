@@ -121,7 +121,8 @@ interface CardContext {
   onOpenTarget: (req: ConversationOpenRequest, origin?: HTMLElement) => void
   onOpenSplit: (id: number) => void
   onSelectProject?: (projectKey: string) => void
-  checkScope: (ids: readonly number[]) => string | undefined
+  checkScope: (ids: readonly number[], knownRootId?: number) => string | undefined
+  notifyScopeError: (error: string) => void
   onClearErrors: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
   mark: (id: number | string, targets: readonly ConversationSummary[]) => Promise<void>
   pending?: number | string
@@ -194,8 +195,8 @@ function OverviewProjectTag({ project, ctx }: { project: OverviewProject; ctx: C
     onClick={!ctx.batchMode && ctx.onSelectProject ? () => ctx.onSelectProject?.(project.key) : undefined} />
 }
 
-function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
-  hit: OverviewDescendant; asks: readonly AskSpec[]; tabIndex: number; ctx: CardContext; project?: OverviewProject
+function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
+  hit: OverviewDescendant; rootId: number; asks: readonly AskSpec[]; tabIndex: number; ctx: CardContext; project?: OverviewProject
 }) {
   const { t } = useWebLocale()
   const { batchMode } = ctx
@@ -204,6 +205,12 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
   const { conv, titleText, status } = buildConversationDescendantModel(hit, ctx.viewedConversationIds, t)
   const failed = conv.status === 'error'
   const attention = failed || asks.length > 0
+  const checkScope = (ids: readonly number[]) => ctx.checkScope(ids, rootId)
+  const openSplit = () => {
+    const error = checkScope([conv.id])
+    if (error) ctx.notifyScopeError(error)
+    else ctx.onOpenSplit(conv.id)
+  }
   return (
     <TriageCard
       className="overview-card"
@@ -212,7 +219,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
       attention={failed ? conv.lastError?.trim() : undefined}
       disabled={batchMode}
       onActivate={event => ctx.onOpenTarget({ conversationId: conv.id }, cardTrigger(event.currentTarget))}
-      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(conv.id)}
+      onSplitOpen={batchMode ? undefined : openSplit}
       headClassName="overview-card-head"
       triggerClassName="overview-card-open"
       triggerProps={{ tabIndex, 'aria-describedby': pathId, 'aria-haspopup': batchMode ? undefined : 'dialog', title: batchMode ? t('shell.overview.batchChild') : t('shell.overview.previewConversation') }}
@@ -224,9 +231,9 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx, project }: {
       statusSlotClassName="overview-card-status-slot"
       status={status.hasLight ? <ConversationStatusLight conv={conv} background={status.background} showDone={status.showDone} /> : undefined}
       actionsClassName="overview-card-actions"
-      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={ctx.checkScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
+      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={checkScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
       subtitleClassName="overview-card-sub"
-      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} />}
+      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} serverPath={hit.ancestorPath} />}
       {...menu.triggerProps}
     >
       {!batchMode && failed && <OverviewErrorActions errors={[conv]} conversationId={conv.id} ctx={ctx} />}
@@ -375,7 +382,7 @@ const OverviewCardView = memo(function OverviewCardView({
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       status={hasStatusLight
         ? <ConversationStatusLight conv={status.conv} background={!ctx.embedded && backgroundRun ? { active: true, summary: '' } : status.background} aggregate={aggregate} showDone={status.showDone} /> : undefined}
-      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ctx.checkScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}</>}
+      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ctx.checkScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
       attention={reason || undefined}
@@ -455,7 +462,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey)
-  const checkTargets = useCallback((ids: readonly number[]) => {
+  const checkTargets = useCallback((ids: readonly number[], knownRootId?: number) => {
     const viewer = embedded?.viewerId
     const scoped = viewer ? [viewer] : []
     for (const id of ids) {
@@ -463,7 +470,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
       if (receipt === undefined) scoped.push(id)
       else if (store?.getConversationSummary(id)?.completionSeq !== receipt) return t('shell.overview.scopeChanged')
     }
-    return checkScope?.(scoped)
+    return checkScope?.(scoped, knownRootId)
   }, [checkScope, embedded, store, t])
   const [pending, setPending] = useState<number | string>()
   const [error, setError] = useState('')
@@ -482,12 +489,13 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     if (outcome.rejected) pushNotice(clearErrorBatchNotice(outcome, t))
   }, [pushNotice, t, checkTargets])
   const batch = page?.batch
+  const notifyScopeError = useCallback((title: string) => pushNotice({ type: 'notification', level: 'error', title }), [pushNotice])
   const cardCtx = useMemo<CardContext>(() => ({
     batchMode: !!batch?.batchMode, viewedConversationIds: viewed, getDetail: store?.getConversationDetail,
     isSplit, onOpenTarget: onTarget, onOpenSplit: onSplit,
-    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, mark, pending, embedded,
+    onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, notifyScopeError, mark, pending, embedded,
     onToggleSelect: batch?.toggleSelect,
-  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, mark, pending, embedded])
+  }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, notifyScopeError, mark, pending, embedded])
   const pendingAsksByConv = page?.pendingAsksByConv
   const renderCards = (list: ReadonlyArray<OverviewCard>, trackingGroup?: ConversationTracking, tabStop?: OverviewCard) => list.map((card) => {
     const id = overviewRowId(card)
@@ -499,7 +507,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     const owner = page?.projectDirectories.length ? projectOf(page.projectDirectories, card.root.id) : undefined
     const project = owner?.group && !extra?.restricted
       ? { key: conversationScopeKey(owner.directory, owner.group.id), label: owner.group.label } : undefined
-    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} project={project} />
+    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} rootId={card.root.id} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} project={project} />
     return (
       <OverviewCardView extra={extra}
         key={card.root.id}
@@ -538,13 +546,14 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     const automation = group === undefined
     const label = group?.label ?? t('shell.overview.automationPartition')
     const groupIds = batch?.batchMode && !section.collapsed ? section.rows.map(overviewRowId).filter(id => batch.selectable.has(id)) : []
-    const allSelected = groupIds.length > 0 && groupIds.every(id => batch?.selectedIds.has(id))
-    const groupCheck = batch && groupIds.length > 0 && (
+    const archiveGroup = batch?.batchMode ? batch.groupSelection(key) : undefined
+    const allSelected = archiveGroup?.allSelected ?? (groupIds.length > 0 && groupIds.every(id => batch?.selectedIds.has(id)))
+    const groupCheck = batch && (archiveGroup?.available ?? groupIds.length > 0) && (
       <IconButton
         size="xs" className="overview-group-batch-check" disabled={batch.busy}
         icon={<HelmxIcon name={allSelected ? 'check-square' : 'square'} size={12} />}
         aria-label={t(allSelected ? 'shell.overview.deselectGroup' : 'shell.overview.selectGroup', { label })}
-        aria-pressed={allSelected} onClick={() => batch.setRangeSelected(groupIds, !allSelected)}
+        aria-pressed={allSelected} onClick={archiveGroup?.toggle ?? (() => batch.setRangeSelected(groupIds, !allSelected))}
       />
     )
     const className = automation ? 'overview-automation-partition' : group.kind === 'bucket' ? '' : `overview-section-${group.kind}`
@@ -565,7 +574,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         }
         title={label}
         titleClassName={group?.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-        count={section.rows.length}
+        count={section.count ?? section.rows.length}
         titleExtra={batch?.batchMode ? groupCheck : <>
           {readButton(section)}
           {automation && <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={page?.showAutomated}>

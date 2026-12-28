@@ -5,13 +5,13 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import { Fragment, act, createElement as e, type ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary, ConversationTreeQuery } from '@helmx/protocol'
 import { conversationFeed, stubConversationReads } from './helpers/conversation-feed.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, getByRole, openMenuAndClick, queryAllByRole, queryByRole } from './helpers/dom-interactions.js'
 import { jsonOk } from './helpers/fetch-stub.js'
-import { archiveListFixture, setOverviewBatchMode } from './helpers/overview-harness.js'
+import { archiveQueryResponse, setOverviewBatchMode } from './helpers/overview-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import type { ResolvedTarget, RightStageState } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
@@ -42,7 +42,10 @@ function installFetch(): void {
   restoreFetch?.()
   const detail = (id: number) => ({ ...(conversations.find(c => c.id === id) ?? summary(id)), entries: [] })
   restoreFetch = stubConversationReads(feed, detail, async (url, method, init) => {
-    if (url.startsWith('/api/conversations?') && method === 'GET') return jsonOk(archiveListFixture(conversations, url.slice(url.indexOf('?'))))
+    if (url === '/api/conversations/query' && method === 'POST') {
+      const input = JSON.parse(String(init?.body)) as ConversationTreeQuery
+      return jsonOk(archiveQueryResponse(input, { conversations, bootId: 'test-boot', seq: eventSeq - 1 }))
+    }
     const match = /^\/api\/conversations\/(\d+)$/.exec(url)
     if (match && method === 'PATCH') {
       const body = init?.body ? (JSON.parse(String(init.body)) as { tags?: string[] }) : {}
@@ -50,6 +53,7 @@ function installFetch(): void {
       const id = Number(match[1])
       const updated = { ...conversations.find((c) => c.id === id)!, ...body } as ConversationSummary
       if (holdPatch) await new Promise<void>(complete => pendingPatches.push({ complete }))
+      conversations = conversations.map(c => c.id === id ? updated : c)
       feed.emit?.(eventSeq++, { type: 'conversation.upsert', conversation: updated })
       return jsonOk(updated)
     }

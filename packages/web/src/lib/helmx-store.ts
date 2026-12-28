@@ -33,6 +33,7 @@ import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { allowsLocalComposerInput } from './content-protection.js'
 import { errorText } from './error-text.js'
+import { conversationIndex } from './conversation-index.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
@@ -146,6 +147,30 @@ export class HelmxExternalStore {
   private composerPersistenceEpoch = 0
 
   sseCursor: SseCursor | null = null
+  private conversationSnapshot?: { cursor: SseCursor; byId: ReadonlyMap<number, ConversationSummary> }
+  private readonly conversationDeletions = new Map<number, number>()
+  private conversationQueryEvidenceVersion = 0
+
+  getConversationQueryEvidenceVersion = (): number => this.conversationQueryEvidenceVersion
+
+  observeConversationSnapshot({ bootId, seq }: SseCursor, summaries: readonly ConversationSummary[]): void {
+    this.conversationSnapshot = { cursor: { bootId, seq }, byId: conversationIndex(summaries) }
+    this.conversationDeletions.clear()
+    this.conversationQueryEvidenceVersion++
+  }
+
+  observeConversationDeletion(id: number, seq: number): void {
+    this.conversationDeletions.set(id, seq)
+    this.conversationQueryEvidenceVersion++
+  }
+
+  isConversationQueryRowObsolete(id: number, { bootId, seq }: SseCursor): boolean {
+    const snapshot = this.conversationSnapshot
+    return snapshot?.cursor.bootId === bootId && (
+      (this.conversationDeletions.get(id) ?? -1) >= seq ||
+      (snapshot.cursor.seq >= seq && !snapshot.byId.has(id))
+    )
+  }
   lastSyncedLocation: WorkspaceLocationState
   pendingHistoryMode: 'push' | 'replace' | null = null
   private sidebarWorkingSetIds: readonly number[] = []
@@ -643,6 +668,9 @@ export class HelmxExternalStore {
     this.workspaceTabs.resetOnLogoutStorage()
     this.uiState.clearAll()
     this.sseCursor = null
+    this.conversationSnapshot = undefined
+    this.conversationDeletions.clear()
+    this.conversationQueryEvidenceVersion++
     resetStandbyDrafts()
     resetRecoverableDrafts()
     clearPendingComposerInserts()

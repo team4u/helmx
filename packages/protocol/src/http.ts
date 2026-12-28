@@ -84,7 +84,7 @@ export interface ConversationGrepResponse {
 /** Single source of truth for static core CLI command paths. */
 export const CORE_CLI_COMMAND_PATHS = [
   'setup', 'login', 'status', 'doctor', 'start', 'stop', 'restart', 'service', 'update', 'events watch',
-  'conversations list', 'conversations get', 'conversations entry', 'conversations grep', 'conversations file', 'conversations file-watch',
+  'conversations list', 'conversations query', 'conversations get', 'conversations entry', 'conversations grep', 'conversations file', 'conversations file-watch',
   'conversations create', 'conversations update', 'conversations runtime-model', 'conversations delete',
   'conversations reset', 'conversations compact', 'conversations fork', 'conversations watch',
   'ask', 'send', 'conversations continue', 'conversations rewrite', 'conversations withdraw', 'conversations promote', 'conversations queued-input', 'abort',

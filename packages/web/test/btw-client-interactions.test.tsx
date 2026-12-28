@@ -15,6 +15,7 @@ import { BTW_COPY } from '../../plugins/src/btw/client/copy.ts'
 import { BTW_COMMAND_ID, BTW_JOIN_REPORT_RENDERER, BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_TAG, type BtwSessionState } from '../../plugins/src/btw/client/types.ts'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -109,6 +110,28 @@ describe('btw-client-interactions', () => {
       await act(async () => { res = commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' }) })
       assert.equal(res?.handled, true)
       assert.deepEqual(ctx.openConversationInSplitCalls, [88, 88])
+    })
+  })
+
+  test('Parent DockTray reads the cold conversation from a matching parent pointer', async () => {
+    const parent = makeConv(10)
+    const side = makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle', unread: true })
+    const harness = createHarness()
+    await withFetchJson([{ match: call => call.pathname === '/api/conversations', respond: (call: RecordedFetchCall) => {
+      assert.equal(new URLSearchParams(call.search).get('conversationIds'), '[88]')
+      return { conversations: [side], watermark: { bootId: 'boot', seq: 0 } }
+    } }], async ({ calls }) => {
+      await withTray(makeSpyCtx(), { conversation: parent, composer: makeComposer() }, async ({ host }) => {
+        await act(async () => harness.setDocValue(10, makeBtwState({ parentConversationId: 11 })))
+        assert.ok(host.querySelector('.btw-dock-tray') === null)
+        assert.equal(calls.length, 0)
+
+        await act(async () => harness.setDocValue(10, makeBtwState()))
+        assert.equal(host.querySelector('.btw-dock-tray')?.getAttribute('data-status'), 'idle')
+        assert.equal(calls.length, 1)
+        assert.deepEqual(harness.loadDetailCalls, [])
+        assert.equal(harness.store.getConversationSummary(88), undefined)
+      }, harness)
     })
   })
 

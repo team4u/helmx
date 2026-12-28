@@ -228,6 +228,8 @@ test('归档全选覆盖未加载页，确认时断线或恢复使确认失效�
     await runAct(() => store.updateLive(prev => ({ ...prev, conversations: [conv({ id: 1 }), ...conversations.slice(1)] })))
     assert.ok(dialog() === null)
     assert.equal(requests.length, 0)
+    assert.ok(batchBarBtn(container, /^Delete/)!.disabled)
+    await actClick(batchBarBtn(container, 'Select all'))
     await request()
     assert.ok(dialog()?.textContent?.includes('Delete 1001 selected conversations?'))
     await actClick(buttonByText(dialog()!, 'Delete conversation')!)

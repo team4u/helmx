@@ -13,6 +13,8 @@ export interface UseBatchConversationDeleteOptions {
   deleteDisabled?: boolean
   canSend?: () => boolean
   checkScope?: (ids: readonly number[]) => string | undefined
+  checkSelection?: () => Promise<boolean>
+  selectionVersion?: object
 }
 
 export type UseBatchConversationDeleteResult = ReturnType<typeof useBatchConversationDelete>
@@ -26,12 +28,14 @@ export function useBatchConversationDelete({
   deleteDisabled = false,
   canSend,
   checkScope,
+  checkSelection,
+  selectionVersion,
 }: UseBatchConversationDeleteOptions) {
   const [batchMode, setBatchModeState] = useState(false)
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set())
   const [deleting, setDeleting] = useState(false)
   const deletingRef = useRef(false)
-  const [confirmation, setConfirmation] = useState<{ ids: ReadonlySet<number>; expectedArchived?: boolean } | null>(null)
+  const [confirmation, setConfirmation] = useState<{ ids: ReadonlySet<number>; expectedArchived?: boolean; selectionVersion?: object } | null>(null)
   const activeConfirmation = useRef<typeof confirmation>(null)
 
   const selectable = useMemo(() => new Set(selectableIds), [selectableIds])
@@ -42,7 +46,7 @@ export function useBatchConversationDelete({
 
   const isAllSelected = selectableIds.length > 0 && selectableIds.length === selectedIds.size
   const confirmOpen =
-    !deleteDisabled && !busy && confirmation !== null && confirmation.expectedArchived === expectedArchived &&
+    !deleteDisabled && !busy && confirmation !== null && confirmation.expectedArchived === expectedArchived && confirmation.selectionVersion === selectionVersion &&
     confirmation.ids.size === selectedIds.size && [...confirmation.ids].every((id) => selectedIds.has(id))
 
   useIsomorphicLayoutEffect(() => {
@@ -86,9 +90,9 @@ export function useBatchConversationDelete({
 
   const requestDeleteConfirm = useCallback(() => {
     if (selectedIds.size > 0 && !deleting && !busy && !deleteDisabled && (!canSend || canSend())) {
-      setConfirmation({ ids: selectedIds, expectedArchived })
+      setConfirmation({ ids: selectedIds, expectedArchived, selectionVersion })
     }
-  }, [selectedIds, deleting, busy, deleteDisabled, canSend, expectedArchived])
+  }, [selectedIds, deleting, busy, deleteDisabled, canSend, expectedArchived, selectionVersion])
 
   const executeBatchDelete = useCallback(async (): Promise<void> => {
     if (!confirmation || activeConfirmation.current !== confirmation || deletingRef.current) return
@@ -97,6 +101,7 @@ export function useBatchConversationDelete({
     deletingRef.current = true
     setDeleting(true)
     try {
+      if (checkSelection && !await checkSelection()) return
       const outcome = await bulkDeleteConversations([...confirmation.ids], confirmation.expectedArchived, canSend, checkScope)
       pushNotice(bulkDeleteNotice(outcome, t))
       exitBatchMode()
@@ -104,7 +109,7 @@ export function useBatchConversationDelete({
       deletingRef.current = false
       setDeleting(false)
     }
-  }, [confirmation, canSend, setConfirmOpen, pushNotice, t, exitBatchMode, checkScope])
+  }, [confirmation, canSend, setConfirmOpen, pushNotice, t, exitBatchMode, checkScope, checkSelection])
 
   return {
     batchMode,

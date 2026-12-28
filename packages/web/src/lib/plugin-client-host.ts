@@ -60,6 +60,8 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   const sub = <T>(sel: (s: ReturnType<typeof store.zustand.getState>) => T, eq?: (a: T, b: T) => boolean) =>
     (listener: () => void) => store.zustand.subscribe(sel, () => listener(), eq ? { equalityFn: eq } : undefined)
 
+  const { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary } = store.requestActions.conversationSummaries
+
   return {
     getAuthenticated: store.getAuthenticated,
     subscribeAuthenticated: sub((s) => s.auth.authenticated),
@@ -69,6 +71,9 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     subscribePrefs: sub((s) => s.prefs, (a, b) => a.theme === b.theme && a.locale === b.locale),
     getConversations: store.getConversations,
     subscribeConversations: sub((s) => s.live.conversations),
+    getConversationSummaryState,
+    subscribeConversationSummaryState,
+    reloadConversationSummary,
     getConversationSummary: store.getConversationSummary,
     subscribeConversationSummary: store.subscribeConversationSummary,
     getConversationDetail: store.getConversationDetail,

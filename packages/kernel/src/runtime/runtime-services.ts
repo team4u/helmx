@@ -15,6 +15,7 @@ import {
   isPluginSummaryActive,
   type ConversationInput,
   type ConversationSummary,
+  type ConversationTreeQuery,
   type ForkCwdResolverCapability,
   type ForkInitializerCapability,
   type ModelsChangedEvent,
@@ -30,6 +31,9 @@ import { AssetReloader } from './asset-reloader.js'
 import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
+import {
+  ArchiveConversationTreeCache, conversationTreeDirectories, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery,
+} from './conversation-tree-query.js'
 import { ConversationTracker } from './conversations.js'
 import { projectPublicEntry } from './entry-projection.js'
 import { EventHub, SessionDocEventHub } from './events.js'
@@ -145,12 +149,17 @@ export function assembleRuntimeServices(
   init.bindPlatformHost((type, payload) => events.publish(type, payload), assertWritable, (secret) => stashService.addRedaction(secret))
 
   let pluginPrefixEpoch = 0
+  let conversationActivityRevision = 0
+  const archiveQueries = new ArchiveConversationTreeCache()
   const sessionDocLifecycleRelease = events.subscribe(({ event }) => {
     if (event.type === 'plugin.changed') {
       pluginPrefixEpoch += 1
       if ('plugin' in event && !isPluginSummaryActive(event.plugin)) sessionDocStreams.closeForPlugin(event.plugin.id)
     } else if (event.type === 'profile.changed') {
       pluginPrefixEpoch += 1
+    } else if (event.type === 'conversation.upsert') {
+      // Archive queries also return counts for the active tabs. Token/live frames do not change these counts.
+      conversationActivityRevision++
     } else if (event.type === 'conversation.deleted' && 'conversationId' in event) {
       sessionDocStreams.closeForConversation(event.conversationId)
     } else if (event.type === 'models.changed' && 'payload' in event) {
@@ -508,13 +517,55 @@ export function assembleRuntimeServices(
     },
   })
 
+  const queryTrees = async (input: ConversationTreeQuery) => {
+    const prepared = prepareConversationTreeQuery(input, events.bootId, Date.now())
+    const archive = prepared.bucket === 'archived'
+    const plugins = pluginHost()
+    const revision = () => JSON.stringify([
+      store.conversationQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
+      plugins.conversationDirectoryRevision, stashService.redactionRevision, plugins.activePluginIds(),
+    ])
+    // The query index stores IDs and sort keys. Loading row metadata here keeps CAS versions fresh.
+    const project = (index: ReturnType<typeof indexConversationTreeQuery>) => {
+      const visited = new Map<number, ConversationSummary | undefined>()
+      const read = (id: number) => {
+        if (!visited.has(id)) {
+          try { visited.set(id, conversations.getConversation(id)) }
+          catch (error) {
+            if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
+            visited.set(id, undefined)
+          }
+        }
+        return visited.get(id)
+      }
+      return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
+    }
+    const cached = archive ? archiveQueries.get(prepared.digest, revision()) : undefined
+    if (cached) return project(cached)
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const epoch = profilesSvc.mutationEpoch
+      const profiles = await profilesSvc.list()
+      // File watchers also invalidate profile reads without a profile.changed event.
+      if (epoch !== profilesSvc.mutationEpoch) continue
+      const current = archive ? archiveQueries.get(prepared.digest, revision()) : undefined
+      if (current) return project(current)
+      const activePlugins = new Set(plugins.activePluginIds())
+      const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
+      const index = indexConversationTreeQuery(prepared, { conversations: conversations.listConversations(), profiles, activePlugins, directories, redact })
+      if (archive) archiveQueries.set(prepared.digest, index)
+      return project(index)
+    }
+    throw new HelmxError('conversation_query_catalog_changed', 'The profile or plugin catalog changed during the query', 409)
+  }
+
   return {
     profilesSvc, templatesSvc, nodeCredentials, skillsSvc, scopedSkillsSvc, configSvc,
     providersSvc, providerKeysSvc, pluginSecrets, accounts, modelSource, processTokens,
     pluginConfig, uiPreferences, artifactsSvc, models, envFabric, nodeControl,
     disposeEnvFabric: () => fabric.dispose(),
     toolDeps, nodes, ownership, agentSpawn, events, sessionDocStreams,
-    sessionDocLifecycleRelease, asks, tracker, conversations, hookBridge,
+    sessionDocLifecycleRelease, asks, tracker, conversations, queryTrees, hookBridge,
     triggers, toolRegistry, assetReloader,
   }
 }

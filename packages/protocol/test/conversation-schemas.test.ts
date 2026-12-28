@@ -49,9 +49,11 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     const querySchema = REQUEST_SCHEMAS.conversationListQuery
     assert.deepEqual(querySchema.properties.status.enum, [...CANONICAL_STATUSES])
     assert.deepEqual(CONVERSATION_DTO_SCHEMAS.summary.properties.status.enum, [...CANONICAL_STATUSES])
-    assert.equal('not' in querySchema, false)
-    assert.equal('allOf' in querySchema, false)
     const queryCheck = checker(querySchema)
+    accepts(queryCheck, { conversationIds: [1], withWatermark: true }, 'watermark for an ID-scoped page')
+    accepts(queryCheck, { withWatermark: false }, 'watermark disabled')
+    rejects(queryCheck, { withWatermark: true }, 'watermark requires explicit IDs')
+    rejects(queryCheck, { conversationIds: [1], withWatermark: 'true' }, 'watermark opt-in must be boolean')
     accepts(queryCheck, { level: 'all', ownedBy: 'all', parentConversationId: 1 }, 'independent filters')
     accepts(queryCheck, { level: 'top', ownedBy: 'helmx', parentConversationId: 1 }, 'filter intersection')
     for (const value of [{ all: true }, { topLevelOnly: true }, { ownedBy: 'bot' }, { parentConversationId: 0 }]) {

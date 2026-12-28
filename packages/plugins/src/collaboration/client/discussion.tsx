@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react'
-import type { DraftScope, ToolViewProps } from '@helmx/protocol/browser'
-import { isPosInt, formatErrorMessage, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import type { ConversationSummary, DraftScope, ToolViewProps } from '@helmx/protocol/browser'
+import { isPosInt, formatErrorMessage, useConversationSummaries, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { ActionCard, Button, HelmxIcon, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
 import { DiscussionDialog } from './project-discussion.tsx'
 import type { Directory } from './topic-model.ts'
-import { sameScope, useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
+import { sameScope, useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, useText } from './model.ts'
 import './discussion.css'
 
 type Topic = DiscussionSuggestion['suggestions'][number]
@@ -117,9 +117,16 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
   const split = useComparison()
   const jump = useConversationLink()
   const { conversationId, scope, suggestions } = proposal
-  const source = usePeerSummary(conversationId)
+  const targets = suggestions.map(item => {
+    const id = item.targetConversationId
+    const canResume = !item.targetScope && id !== undefined && members?.[id] === scope?.id
+    return { item, canResume, summaryId: canResume && members ? id : undefined }
+  })
+  const summaryIds = targets.flatMap(({ summaryId }) => summaryId === undefined ? [] : [summaryId])
+  if (group?.profileId === undefined) summaryIds.push(conversationId)
+  const { byId } = useConversationSummaries(summaryIds)
   const check = useEnvironmentCheck()
-  const profileId = group?.profileId ?? source?.profileId
+  const profileId = group?.profileId ?? byId.get(conversationId)?.summary?.profileId
   const selected = useRef<Topic | undefined>(undefined)
   // One action serializes choices across the group. Its callback sees current membership and node availability.
   const action = usePluginAction<DiscussionDestination>({ notifyError: true, onSuccess: result => {
@@ -157,10 +164,11 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
   const [pendingIndex, pendingMode] = action.pendingKey?.split('/') ?? []
   return <div className="collaboration-discussion" data-multiple={multiple || undefined} role="group" aria-label={label}>
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
-    {suggestions.map((item, index) => <TopicRow key={index} item={item} multiple={multiple} showTarget={!!members} detail={multiple ? undefined : detail}
+    {targets.map(({ item, canResume, summaryId }, index) => <TopicRow key={index} item={item} multiple={multiple} detail={multiple ? undefined : detail}
+      target={summaryId === undefined ? undefined : byId.get(summaryId)?.summary}
       project={binding && binding.pluginId === item.targetScope?.pluginId ? directory?.groups.find(g => g.id === item.targetScope?.id && !g.archived)?.label : undefined}
       discuss={() => discuss(item)}
-      canResume={!item.targetScope && item.targetConversationId !== undefined && members?.[item.targetConversationId] === scope?.id}
+      canResume={canResume}
       pending={action.pending} pendingKey={pendingIndex === String(index) ? pendingMode : undefined}
       open={resume => {
         if (selected.current) return
@@ -173,12 +181,11 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
   </div>
 }
 
-function TopicRow({ item, project, discuss, multiple, detail, showTarget, canResume, pending, pendingKey, open }: {
-  item: Topic; project?: string; discuss: () => void; multiple: boolean; detail: ToolViewProps['detail']; showTarget: boolean; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
+function TopicRow({ item, project, discuss, multiple, detail, target, canResume, pending, pendingKey, open }: {
+  item: Topic; project?: string; discuss: () => void; multiple: boolean; detail: ToolViewProps['detail']; target?: ConversationSummary; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
 }) {
   const t = useText()
   const { title, description, targetConversationId } = item
-  const target = usePeerSummary(canResume && showTarget ? targetConversationId : undefined)
   const targetTitle = target?.title !== title && target?.title
   const destination = item.targetScope ? project || t('Project unavailable', '目标项目不可用') : targetConversationId !== undefined && (canResume
     ? `${t('Original conversation', '原会话')} · ${targetTitle || `#${targetConversationId}`}`

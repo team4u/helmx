@@ -22,6 +22,7 @@
     "conversations grep",
     "conversations list",
     "conversations promote",
+    "conversations query",
     "conversations queued-input",
     "conversations reset",
     "conversations rewrite",
@@ -359,7 +360,8 @@
         "q",
         "sort",
         "status",
-        "tag"
+        "tag",
+        "withWatermark"
       ],
       "cliCommand": "conversations list",
       "cliPositionals": [],
@@ -376,7 +378,8 @@
         "q",
         "sort",
         "status",
-        "tag"
+        "tag",
+        "withWatermark"
       ]
     },
     {
@@ -392,6 +395,37 @@
         "expectedStateSeq",
         "requireDirectHuman",
         "submissionId"
+      ]
+    },
+    {
+      "key": "conversations.query",
+      "http": "POST /api/conversations/query",
+      "queryParams": [],
+      "cliCommand": "conversations query",
+      "cliPositionals": [],
+      "inputFields": [
+        "after",
+        "anchorRowId",
+        "before",
+        "bucket",
+        "groupBy",
+        "groupKey",
+        "groupsOnly",
+        "includeOptions",
+        "limit",
+        "locale",
+        "metadataOffset",
+        "metadataRevision",
+        "nodeId",
+        "profileId",
+        "project",
+        "q",
+        "rootsOnly",
+        "rowsRevision",
+        "scope",
+        "source",
+        "timeZone",
+        "viewedConversationIds"
       ]
     },
     {
@@ -3525,7 +3559,8 @@
         "q",
         "sort",
         "status",
-        "tag"
+        "tag",
+        "withWatermark"
       ]
     },
     {
@@ -3536,6 +3571,34 @@
         "expectedStateSeq",
         "requireDirectHuman",
         "submissionId"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:query",
+      "visibility": "public",
+      "inputFields": [
+        "after",
+        "anchorRowId",
+        "before",
+        "bucket",
+        "groupBy",
+        "groupKey",
+        "groupsOnly",
+        "includeOptions",
+        "limit",
+        "locale",
+        "metadataOffset",
+        "metadataRevision",
+        "nodeId",
+        "profileId",
+        "project",
+        "q",
+        "rootsOnly",
+        "rowsRevision",
+        "scope",
+        "source",
+        "timeZone",
+        "viewedConversationIds"
       ]
     },
     {

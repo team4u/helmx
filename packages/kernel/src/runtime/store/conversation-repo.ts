@@ -53,6 +53,8 @@ const comparePosition = (meta: ReadonlyConvMeta, sort: ConversationListSort, val
 
 export class ConversationRepo {
   private readonly convs = new Map<number, ConvMeta>()
+  private queryVersion = 0
+  get queryRevision(): number { return this.queryVersion }
   // Keep ascending indexes so new conversations usually append and descending pages can seek backward.
   private readonly orderedIds: Record<ConversationListSort, number[]> = { id: [], createdAt: [], updatedAt: [] }
   constructor(private readonly queue: SqliteMirrorQueue) {}
@@ -80,6 +82,7 @@ export class ConversationRepo {
         createdAt: r.created_at, updatedAt: r.updated_at,
       })
     }
+    this.queryVersion++
     for (const sort of CONVERSATION_LIST_SORTS) {
       this.orderedIds[sort] = [...this.convs.keys()].sort((a, b) => comparePosition(this.convs.get(a)!, sort, this.convs.get(b)![sort], b))
     }
@@ -106,6 +109,7 @@ export class ConversationRepo {
       ids.splice(this.lowerBound(sort, meta[sort], meta.id), 0, meta.id)
     }
     this.convs.set(meta.id, meta)
+    this.queryVersion++
   }
 
   /** Iterate the live mirror synchronously so callers can stop as soon as the page is full. */
@@ -138,7 +142,8 @@ export class ConversationRepo {
       throw new HelmxError('validation_error', `lastEntryId must be a non-negative safe integer, received: ${String(lastEntryId)}`, 400)
     }
     const existing = this.convs.get(id)
-    if (existing) this.setInMemory({ ...existing, lastEntryId }, existing)
+    // Entry anchors are read fresh when projecting a selected row.
+    if (existing) this.convs.set(id, { ...existing, lastEntryId })
   }
 
   advanceStateInMemory(id: number, updatedAt: number): number | undefined {
@@ -198,6 +203,7 @@ export class ConversationRepo {
       this.orderedIds[sort].splice(this.lowerBound(sort, existing[sort], id), 1)
     }
     this.convs.delete(id)
+    this.queryVersion++
   }
   deleteInTx(tx: SqliteExecutor, id: number): Promise<void> { return tx.run('DELETE FROM helmx_conversations WHERE id = ?', id) }
 }

@@ -1,5 +1,6 @@
 import { parseCanonicalId } from '@helmx/protocol/browser'
 import type { ConversationWatermark } from './sync-watermarks.js'
+import type { SseCursor } from './live-state.js'
 
 export const FAILED_DOC_RETRY_COOLDOWN_MS = 30_000
 export const isAbortError = (err: unknown): boolean => err !== null && typeof err === 'object' && (err as { name?: string }).name === 'AbortError'
@@ -35,6 +36,7 @@ export class StoreRequestManager {
   private readonly prevVisibleConversationIds = new Set<number>()
   readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined || this.inFlight(`history:${id}`) !== undefined }
   onDetailLoadCleared?: (conversationId: number) => void
+  onSessionReset?: (scope: 'snapshot' | 'logout', snapshot?: SseCursor) => void
   private assetsController?: AbortController
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
 
@@ -148,10 +150,10 @@ export class StoreRequestManager {
     return task
   }
 
-  resetOnSnapshot(): void { this.reset('snapshot') }
+  resetOnSnapshot(snapshot?: SseCursor): void { this.reset('snapshot', snapshot) }
   resetOnLogout(): void { this.reset('logout') }
 
-  private reset(scope: 'snapshot' | 'logout'): void {
+  private reset(scope: 'snapshot' | 'logout', snapshot?: SseCursor): void {
     // Abort listeners run synchronously. A retry here would belong to the outgoing session.
     const outer = this.resetting
     this.resetting = true
@@ -165,6 +167,7 @@ export class StoreRequestManager {
         this.prevVisibleConversationIds.clear()
       }
       this.failedDocs.clear()
+      this.onSessionReset?.(scope, snapshot)
     } finally {
       this.resetting = outer
     }

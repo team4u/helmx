@@ -22,6 +22,7 @@ import { isAbortError } from '../request-manager.js'
 import { reconcileSessionDocs } from '../session-docs.js'
 import { artifactWatermark, isConversationStatusActive } from '../sync-watermarks.js'
 import { defaultConversationDetailTurns } from '../types.js'
+import { createConversationSummaryCache } from './conversation-summary-cache.js'
 import type { CatalogSlice } from './types.js'
 import { reconcileArtifactList } from './zustand-state.js'
 
@@ -48,6 +49,7 @@ export type StoreRequestActions = ReturnType<typeof createStoreRequestActions>
 
 export function createStoreRequestActions(store: HelmxExternalStore) {
   const { requests } = store
+  const conversationSummaries = createConversationSummaryCache(store)
 
   const refreshAssets = async (): Promise<void> => {
     const controller = requests.beginAssetRefresh()
@@ -300,6 +302,7 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
   }
 
   return {
+    conversationSummaries,
     refreshAssets,
     syncPlugins,
     refreshNodes,

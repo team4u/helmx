@@ -110,6 +110,7 @@ export class KernelRuntime {
   private settledInflight: Promise<void> = Promise.resolve()
   readonly nodes: NodeManager
   readonly conversations: ConversationService
+  readonly queryConversationTrees: AssembledRuntimeServices['queryTrees']
   readonly agentSpawn: RuntimeAgentSpawn
   readonly models: ModelRegistry
   readonly asks: AskService
@@ -196,6 +197,7 @@ export class KernelRuntime {
     this.events = this.svc.events
     this.sessionDocEvents = this.svc.sessionDocStreams
     this.conversations = this.svc.conversations
+    this.queryConversationTrees = this.svc.queryTrees
     this.agentSpawn = this.svc.agentSpawn
     this.asks = this.svc.asks
     this.triggers = this.svc.triggers
