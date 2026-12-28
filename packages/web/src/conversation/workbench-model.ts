@@ -7,7 +7,7 @@ import {
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
 import { filterRewoundEntries } from './timeline-entries.js'
-import { parseHelmxInputData } from './timeline-input.js'
+import { parseInputAttachments } from './timeline-input.js'
 
 export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
 export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
@@ -203,7 +203,7 @@ export function buildArtifactTurnCorrelationMap(entries: ReadonlyArray<Conversat
     const found = new Set<string>()
     if (entry.kind === 'helmx.input') {
       turnNumber++
-      for (const attachment of parseHelmxInputData(entry.data)?.attachments ?? []) found.add(attachment.id)
+      for (const attachment of parseInputAttachments(isJsonObject(entry.data) ? entry.data.attachments : undefined)) found.add(attachment.id)
     } else if (turnNumber === 0) turnNumber = 1
     collectArtifactIds(entry.data, found, 0)
     collectArtifactIds(entry.model, found, 0)

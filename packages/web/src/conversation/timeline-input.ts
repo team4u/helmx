@@ -47,13 +47,15 @@ export function parseContextReferences(raw: unknown): ContextReference[] {
   return Array.isArray(raw) ? raw.map(normalizeContextReference).filter((r): r is ContextReference => r !== null) : []
 }
 
+export function parseInputAttachments(raw: unknown): ConversationAttachmentRef[] {
+  return Array.isArray(raw) ? raw.filter((a): a is ConversationAttachmentRef => isJsonObject(a) && typeof a.id === 'string') : []
+}
+
 export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
   if (!isJsonObject(data) || typeof data.text !== 'string') return undefined
   const origin = parseInputOrigin(data.origin)
   if (origin === undefined) return undefined
-  const attachments = Array.isArray(data.attachments)
-    ? data.attachments.filter((a): a is ConversationAttachmentRef => isJsonObject(a) && typeof a.id === 'string')
-    : []
+  const attachments = parseInputAttachments(data.attachments)
   const references = parseContextReferences(data.references)
   const channel = parseInputChannel(data.channel)
   if (data.channel !== undefined && channel === undefined) return undefined
