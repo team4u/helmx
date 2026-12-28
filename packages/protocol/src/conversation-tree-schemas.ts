@@ -89,6 +89,7 @@ const row = s.object({
   tracking: s.optional(s.enum(['open', 'resolved'] as const)),
   trackedAttention: s.optional(s.literal(true)), trackedFailure: s.optional(s.literal(true)),
   descendantCount: COUNT, activeDescendantCount: COUNT,
+  subtreeRevision: field.optNonEmpty,
 })
 const option = s.object({ id: field.nonEmpty, label: field.str })
 const group = s.object({

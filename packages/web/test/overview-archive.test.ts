@@ -447,7 +447,7 @@ test.each([false, true])('归档全选只纳入服务端直接命中的根，删
     await actClick(buttonByText(deleteDialog(), 'Delete conversation'))
     assert.equal(requests[2]?.groupsOnly, true)
     assert.equal(requests[2]?.rowsRevision, version)
-    assert.deepEqual(deletes, changed ? [] : [{ ids: [2], expectedArchived: true }])
+    assert.deepEqual(deletes, changed ? [] : [{ ids: [2], expectedArchived: true, expectedSubtrees: [{ id: 2, revision: 'empty' }] }])
     if (changed) {
       assert.deepEqual(cards(container), ['#1', '#3'])
       assert.ok(buttonByText(container, 'Delete (0)')?.disabled)

@@ -75,6 +75,7 @@ export interface OverviewCard {
   waitingMembers: readonly ConversationSummary[]
   searchMatch?: true
   serverDescendantCount?: number
+  subtreeRevision?: string
   waitingConversationId?: number
   waitingSince?: number
   runningSince?: number
@@ -602,7 +603,7 @@ export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket
   return groupBy === 'date' ? DATE_BUCKET_ORDER.map(key => byKey.get(key)).filter(group => group !== undefined) : [...byKey.values()]
 }
 
-export type SectionRow = Pick<OverviewCard, 'root' | 'profileLabel' | 'bucket' | 'childMatch'>
+export type SectionRow = Pick<OverviewCard, 'root' | 'profileLabel' | 'bucket' | 'childMatch' | 'subtreeRevision' | 'serverDescendantCount'>
 export interface ConversationListSection {
   key: string
   group?: Omit<OverviewCardGroup, 'cards'>

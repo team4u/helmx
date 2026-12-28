@@ -28,6 +28,7 @@ import {
   type ConversationSummary,
   type ConversationTreeQuery,
   type ConversationTreeQueryResult,
+  type ConversationTreeRow,
   type HelmxHostApi,
   type HumanChannelHandle,
   type JsonSchema,
@@ -409,6 +410,32 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.notEqual(first.rowsRevision, latest.rowsRevision)
     assert.throws(() => readConversationTreeQuery({ ...input, groupKey: 'project:/a', rowsRevision: first.rowsRevision }, prepared, moved, context),
       isHelmxError('conversation_query_rows_changed', 409))
+  })
+
+  it('checks the reviewed descendant identities under the bulk deletion reservation', async (t) => {
+    const k = await useCoreRuntime(t)
+    const root = await k.conversations.createConversation({ title: 'Reviewed bulk deletion root' })
+    const first = await k.conversations.createConversation({ parentConversationId: root.id })
+    const read = async (): Promise<ConversationTreeRow> => {
+      const result: ConversationTreeQueryResult = await postOk(k, 'conversations', 'query', { q: `#${root.id}` })
+      return result.page!.rows[0]!
+    }
+    const reviewed = await read()
+    assert.equal(reviewed.descendantCount, 1)
+    await k.conversations.deleteConversation(first.id)
+    const replacement = await k.conversations.createConversation({ parentConversationId: root.id })
+    const request = (revision: string | undefined) => ({ ids: [root.id], expectedArchived: false,
+      expectedSubtrees: [{ id: root.id, revision }],
+    })
+    const stale = await postOk(k, 'conversations', 'bulk_delete', request(reviewed.subtreeRevision))
+    assert.deepEqual(stale.deleted, [])
+    assert.equal(stale.failures[0].code, 'conversation_subtree_changed')
+    assert.equal(k.conversations.getConversation(replacement.id).parentConversationId, root.id)
+    const current = await read()
+    assert.equal(current.descendantCount, reviewed.descendantCount)
+    const deleted = await postOk(k, 'conversations', 'bulk_delete', request(current.subtreeRevision))
+    assert.deepEqual(deleted.deleted, [root.id])
+    assert.throws(() => k.conversations.getConversation(replacement.id), isHelmxError('not_found', 404))
   })
 
   it('refreshes cached profile labels after a file watcher invalidates the profile catalog', async (t) => {

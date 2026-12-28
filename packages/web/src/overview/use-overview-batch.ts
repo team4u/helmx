@@ -20,11 +20,12 @@ const EMPTY_ADDITIONS: GroupAdditions = new Map()
 
 function selectionGroups(selection: PagedSelection, additions: GroupAdditions) {
   return selection.sections.filter(section => !section.collapsed).map(({ key, rows }) => {
-    const candidates = new Map(rows.map(({ root, bucket }) => [root.id, { root, bucket }]))
+    const candidates = new Map(rows.map(({ root, bucket, subtreeRevision, serverDescendantCount }) =>
+      [root.id, { root, bucket, subtreeRevision, descendantCount: serverDescendantCount }]))
     const loaded = additions.get(key)
     for (const row of loaded ?? []) {
       const root = selection.rootOf(row)
-      if (root && !candidates.has(root.id)) candidates.set(root.id, { root, bucket: row.bucket })
+      if (root && !candidates.has(root.id)) candidates.set(root.id, { root, bucket: row.bucket, subtreeRevision: row.subtreeRevision, descendantCount: row.descendantCount })
     }
     return { key, candidates: [...candidates.values()], complete: loaded !== undefined || selection.groupComplete(key) }
   })
@@ -49,6 +50,8 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
   const groups = useMemo(() => selectionGroups(selection, additions), [selection, additions])
   const pool = useMemo(() => groups.flatMap(group => group.candidates.map(candidate => candidate.root)), [groups])
   const eligibleIds = useMemo(() => new Set(pool.filter(isConversationBulkSelectable).map(root => root.id)), [pool])
+  const subtreeRevisions = useMemo(() => new Map(groups.flatMap(group => group.candidates.flatMap(({ root, subtreeRevision }) =>
+    subtreeRevision === undefined ? [] : [[root.id, subtreeRevision] as const]))), [groups])
   const reportSelectionError = useStableCallback((error: unknown) => {
     if (error instanceof CoreRpcError && error.code === OVERVIEW_ROWS_CHANGED) {
       selection.refresh()
@@ -79,9 +82,11 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
   }, [selection.settling, pool])
   // Retain selection intent across loading. Only the current settled pool can authorize mutations.
   const batch = useBulkArchive({ renderedRoots: !archived && selection.settling ? settledPool.current : pool, settling: selection.settling,
-    targetArchived: !archived, pushNotice, t, checkScope, checkSelection, selectionVersion: version })
+    targetArchived: !archived, pushNotice, t, checkScope, checkSelection, selectionVersion: version, subtreeRevisions })
   const busy = selection.settling || resolving || !!readingGroup || !!patching || batch.deleting || batch.archiving
   const { selectable, selectedIds, archivable } = batch
+  const selectedDescendants = useMemo(() => groups.reduce((total, group) => total + group.candidates.reduce((count, candidate) =>
+    count + (selectedIds.has(candidate.root.id) ? candidate.descendantCount ?? 0 : 0), 0), 0), [groups, selectedIds])
   if (extra && (extra.version !== version || !batch.batchMode)) setExtra(undefined)
   const executeBatchArchive = async () => {
     if (busy) return
@@ -211,5 +216,5 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
   }
 
   return { ...batch, executeBatchArchive, busy, resolving, readingGroup, markGroupRead, toggleSelect, toggleSelectAll, isAllSelected, haveMissingGroups, groupSelection,
-    patching, patch, unread, pin, pinTargets, checkScope }
+    patching, patch, unread, pin, pinTargets, checkScope, selectedDescendants }
 }

@@ -26,6 +26,7 @@ export function ConversationBatchBar({
   className,
   busy,
   canSelectMore = false,
+  knownDescendantCount,
   extraActions,
   restore = false,
 }: {
@@ -33,6 +34,7 @@ export function ConversationBatchBar({
   className?: string
   busy?: boolean
   canSelectMore?: boolean
+  knownDescendantCount?: number
   extraActions?: ReactNode
   restore?: boolean
 }): ReactNode {
@@ -53,7 +55,7 @@ export function ConversationBatchBar({
       onConfirmOpenChange={batch.setConfirmOpen}
       onRequestDelete={batch.requestDeleteConfirm}
       onConfirmDelete={() => void batch.executeBatchDelete()}
-      deleteConfirmChildren={batch.confirmOpen ? <DeleteImpactSummary mode="batch" targetIds={selectedIdList} /> : undefined}
+      deleteConfirmChildren={batch.confirmOpen ? <DeleteImpactSummary mode="batch" targetIds={selectedIdList} knownDescendantCount={knownDescendantCount} /> : undefined}
     />
   )
 }

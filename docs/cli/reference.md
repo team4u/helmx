@@ -113,7 +113,7 @@
 - `coverage.activity` 为 `native`，覆盖可见运行、待审批、失败、未读完成、原生压缩以及公开工作台徽标声明的后台活动。`viewedConversationIds` 可传当前打开的会话 ID。`coverage.tracking` 为 `public` 表示查询已读取当前启用的公开跟进文档和目录。声明的文档或目录不可读时返回 `unavailable`。`coverage.unavailableDirectories` 列出不可用的目录。
 - 首次查询遍历候选并计算分组计数。会话总览查询在预算内复用分组索引，滚动续页只读取当前页涉及的摘要。会话、角色和声明的公开文档发生相关变化时重新计算。`bootId` 与 `seq` 标记返回时的事件水位。
 
-`POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。
+`POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。`--expected-subtrees <json>` 可以为每个直接目标传入 `{ "id": 12, "revision": "…" }`，其中 `revision` 取自 `conversations query` 的 `subtreeRevision`。子会话集合变化时，该目标返回 `conversation_subtree_changed`。
 
 CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时仍汇总 `deleted` 和 `failures`，退出码为 1。请求中断后停止发送，`--json` 的标准错误输出在 `error.details` 中保留已确认的结果，并列出结果未知的 `unknownIds` 和尚未发送的 `skippedIds`。重试前请先核实状态。
 

@@ -161,6 +161,10 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationBulkDelete: s.object({
     ids: s.array(field.safePosInt, { minItems: 1, maxItems: MAX_CONVERSATION_BULK_DELETE_IDS }),
     expectedArchived: s.optional(s.boolean({ description: 'Require each target to be archived (true) or unarchived (false) at deletion. Mismatches fail individually with archive_state_conflict. Omit to accept either state. Child conversations still cascade.' })),
+    expectedSubtrees: s.optional(s.array(s.object({ id: field.safePosInt, revision: s.string({ minLength: 1, maxLength: 64 }) }), {
+      minItems: 1, maxItems: MAX_CONVERSATION_BULK_DELETE_IDS,
+      description: 'Require the subtreeRevision returned by conversations.query for each requested root. Changes fail individually with conversation_subtree_changed.',
+    })),
   }),
   conversationGrep: s.object({
     conversationIds: s.optional(s.array(field.safePosInt, {

@@ -6,6 +6,7 @@ import {
   runConversationBulkDelete,
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
+  type ConversationBulkDeleteRequest,
   type ConversationSummary,
 } from '@helmx/protocol'
 import { booleanPositionalHint, flagValue } from '../args.js'
@@ -350,9 +351,15 @@ export const conversations = {
           `refusing to delete conversation #${selfId}: it is the conversation executing this command (the turn would be aborted mid-delete); delete it from the Web UI or a human terminal, or unset HELMX_ENV if this really is an interactive terminal`,
       )
       const expectedArchived = flagValue<boolean>(ctx.flags, 'expected-archived')
+      const expectedSubtrees = flagValue<NonNullable<ConversationBulkDeleteRequest['expectedSubtrees']>>(ctx.flags, 'expected-subtrees')
+      const revisions = expectedSubtrees && new Map(expectedSubtrees.map(({ id, revision }) => [id, revision]))
+      if (revisions && (revisions.size !== expectedSubtrees!.length || revisions.size !== new Set(ids).size || ids.some(id => !revisions.has(id)))) {
+        failCli('--expected-subtrees must include exactly one revision for each requested ID', 'validation_error')
+      }
       const hub = await ctx.hub()
-      const result = await runConversationBulkDelete(ids, batch =>
-        requestCoreRoute(hub, 'conversations.bulk_delete', { ids: batch, expectedArchived }))
+      const result = await runConversationBulkDelete(ids, batch => requestCoreRoute(hub, 'conversations.bulk_delete', {
+        ids: batch, expectedArchived, expectedSubtrees: revisions && batch.map(id => ({ id, revision: revisions.get(id)! })),
+      }))
       if (result.interruption) {
         const { unknownIds, skippedIds, cause } = result.interruption
         const { message, code, exitCode, details } = describeError(cause)

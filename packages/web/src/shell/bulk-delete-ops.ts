@@ -62,10 +62,13 @@ export function computeDeletionImpact(
 
 export async function bulkDeleteConversations(
   ids: readonly number[], expectedArchived?: boolean, canSend?: () => boolean, checkScope?: (ids: readonly number[]) => string | undefined,
+  subtreeRevisions?: ReadonlyMap<number, string>,
 ): Promise<BulkDeleteOutcome> {
   let scopeError: string | undefined
   const { deleted, failures, interruption } = await runConversationBulkDelete(ids,
-    batch => coreRpc.call('conversations.bulk_delete', { ids: batch, expectedArchived }), batch => {
+    batch => coreRpc.call('conversations.bulk_delete', { ids: batch, expectedArchived,
+      expectedSubtrees: subtreeRevisions && batch.map(id => ({ id, revision: subtreeRevisions.get(id)! })),
+    }), batch => {
       if (canSend && !canSend()) return false
       scopeError = checkScope?.(batch)
       return !scopeError

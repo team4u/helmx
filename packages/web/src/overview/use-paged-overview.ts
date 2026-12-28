@@ -51,6 +51,7 @@ function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, lo
   const direct = searching || profileFiltered && (row.hasWaiting || row.hasError)
   const common = {
     serverDescendantCount: row.descendantCount,
+    subtreeRevision: row.subtreeRevision,
     targetConversationId: row.targetConversationId,
     searchMatch: searching ? true as const : undefined,
     directOpen: direct ? true as const : undefined,

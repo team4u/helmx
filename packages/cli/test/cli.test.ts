@@ -144,6 +144,9 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   assert.deepEqual(lastHit()?.body, { ids: [7] })
 
   assert.deepEqual(await requestBody(['conversations', 'delete', '--current', '--expected-archived=false'], cur7), { ids: [7], expectedArchived: false })
+  const expectedSubtrees = [{ id: 7, revision: 'empty' }]
+  assert.deepEqual(await requestBody(['conversations', 'delete', '7', '--expected-subtrees', JSON.stringify(expectedSubtrees)]), { ids: [7], expectedSubtrees })
+  await fail(['conversations', 'delete', '8', '--expected-subtrees', JSON.stringify(expectedSubtrees)], 'validation_error')
   await fail(['conversations', 'delete', '7', '--expected-archived=no'], 'invalid_flag_value')
   const ids = Array.from({ length: 1001 }, (_, i) => i + 1)
   const many = await run(['conversations', 'delete', ...ids.map(String), '--expected-archived', '--json'])

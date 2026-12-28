@@ -15,6 +15,7 @@ export interface UseBatchConversationDeleteOptions {
   checkScope?: (ids: readonly number[]) => string | undefined
   checkSelection?: () => Promise<boolean>
   selectionVersion?: object
+  subtreeRevisions?: ReadonlyMap<number, string>
 }
 
 export type UseBatchConversationDeleteResult = ReturnType<typeof useBatchConversationDelete>
@@ -30,12 +31,15 @@ export function useBatchConversationDelete({
   checkScope,
   checkSelection,
   selectionVersion,
+  subtreeRevisions,
 }: UseBatchConversationDeleteOptions) {
   const [batchMode, setBatchModeState] = useState(false)
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set())
   const [deleting, setDeleting] = useState(false)
   const deletingRef = useRef(false)
-  const [confirmation, setConfirmation] = useState<{ ids: ReadonlySet<number>; expectedArchived?: boolean; selectionVersion?: object } | null>(null)
+  const [confirmation, setConfirmation] = useState<{
+    ids: ReadonlySet<number>; expectedArchived?: boolean; selectionVersion?: object; subtreeRevisions?: ReadonlyMap<number, string>
+  } | null>(null)
   const activeConfirmation = useRef<typeof confirmation>(null)
 
   const selectable = useMemo(() => new Set(selectableIds), [selectableIds])
@@ -45,9 +49,11 @@ export function useBatchConversationDelete({
   }
 
   const isAllSelected = selectableIds.length > 0 && selectableIds.length === selectedIds.size
+  const cannotDelete = deleteDisabled || !!subtreeRevisions && [...selectedIds].some(id => !subtreeRevisions.has(id))
   const confirmOpen =
-    !deleteDisabled && !busy && confirmation !== null && confirmation.expectedArchived === expectedArchived && confirmation.selectionVersion === selectionVersion &&
-    confirmation.ids.size === selectedIds.size && [...confirmation.ids].every((id) => selectedIds.has(id))
+    !cannotDelete && !busy && confirmation !== null && confirmation.expectedArchived === expectedArchived && confirmation.selectionVersion === selectionVersion &&
+    confirmation.ids.size === selectedIds.size && [...confirmation.ids].every(id => selectedIds.has(id) &&
+      confirmation.subtreeRevisions?.get(id) === subtreeRevisions?.get(id))
 
   useIsomorphicLayoutEffect(() => {
     if (!confirmOpen && confirmation !== null) setConfirmation(null)
@@ -89,10 +95,10 @@ export function useBatchConversationDelete({
   )
 
   const requestDeleteConfirm = useCallback(() => {
-    if (selectedIds.size > 0 && !deleting && !busy && !deleteDisabled && (!canSend || canSend())) {
-      setConfirmation({ ids: selectedIds, expectedArchived, selectionVersion })
+    if (selectedIds.size > 0 && !deleting && !busy && !cannotDelete && (!canSend || canSend())) {
+      setConfirmation({ ids: selectedIds, expectedArchived, selectionVersion, subtreeRevisions })
     }
-  }, [selectedIds, deleting, busy, deleteDisabled, canSend, expectedArchived, selectionVersion])
+  }, [selectedIds, deleting, busy, cannotDelete, canSend, expectedArchived, selectionVersion, subtreeRevisions])
 
   const executeBatchDelete = useCallback(async (): Promise<void> => {
     if (!confirmation || activeConfirmation.current !== confirmation || deletingRef.current) return
@@ -102,7 +108,7 @@ export function useBatchConversationDelete({
     setDeleting(true)
     try {
       if (checkSelection && !await checkSelection()) return
-      const outcome = await bulkDeleteConversations([...confirmation.ids], confirmation.expectedArchived, canSend, checkScope)
+      const outcome = await bulkDeleteConversations([...confirmation.ids], confirmation.expectedArchived, canSend, checkScope, confirmation.subtreeRevisions)
       pushNotice(bulkDeleteNotice(outcome, t))
       exitBatchMode()
     } finally {
@@ -122,7 +128,7 @@ export function useBatchConversationDelete({
     setRangeSelected,
     toggleSelectAll,
     deleting,
-    deleteDisabled,
+    deleteDisabled: cannotDelete,
     confirmOpen,
     setConfirmOpen,
     requestDeleteConfirm,

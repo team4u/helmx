@@ -11,7 +11,7 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 export type OverviewPageQuery = Pick<ConversationTreeQuery, 'bucket' | 'source' | 'q' | 'profileId' | 'nodeId' | 'project' |
   'scope' | 'groupBy' | 'locale' | 'timeZone' | 'viewedConversationIds' | 'limit'>
 type OverviewPageRow = { row: ConversationTreeRow; seq: number }
-export type OverviewSelectionRoot = Pick<ConversationTreeRow, 'root' | 'bucket'> & { seq: number }
+export type OverviewSelectionRoot = Pick<ConversationTreeRow, 'root' | 'bucket' | 'subtreeRevision' | 'descendantCount'> & { seq: number }
 type GroupPage = { rows: readonly OverviewPageRow[]; nextCursor?: string }
 type OverviewOptions = NonNullable<ConversationTreeQueryResult['options']>
 type OverviewMetadata = Pick<ConversationTreeQueryResult, 'bootId' | 'seq' | 'counts' | 'groups' | 'rowsRevision' | 'coverage' | 'options'>
@@ -258,7 +258,7 @@ export function useOverviewPages(query: OverviewPageQuery | undefined, day: numb
         for (const row of page.rows) {
           if (obsoleteRow({ row, seq: reply.seq }, result.bootId)) throw rowsChanged()
           if (!row.childMatch && row.rowId === row.root.id && row.root.parentConversationId === undefined) {
-            roots.push({ root: row.root, bucket: row.bucket, seq: reply.seq })
+            roots.push({ root: row.root, bucket: row.bucket, subtreeRevision: row.subtreeRevision, descendantCount: row.descendantCount, seq: reply.seq })
           }
         }
         index += page.rows.length

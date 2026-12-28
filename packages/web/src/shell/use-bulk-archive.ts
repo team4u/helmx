@@ -18,6 +18,7 @@ export interface UseBulkArchiveOptions {
   checkScope?: (ids: readonly number[]) => string | undefined
   checkSelection?: () => Promise<boolean>
   selectionVersion?: object
+  subtreeRevisions?: ReadonlyMap<number, string>
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   t: WebMessageTranslator
 }
@@ -31,6 +32,7 @@ export function useBulkArchive({
   checkScope,
   checkSelection,
   selectionVersion,
+  subtreeRevisions,
   pushNotice,
   t,
 }: UseBulkArchiveOptions) {
@@ -42,12 +44,12 @@ export function useBulkArchive({
     [renderedRoots],
   )
   const archivedView = !targetArchived
-  const needsConnection = archivedView || !!checkScope
+  const needsConnection = subtreeRevisions !== undefined || archivedView || !!checkScope
   const deleteDisabled = useHelmxSelector(state => needsConnection && !state.auth.sseConnected, () => needsConnection)
   const canSend = useCallback(() => externalStore?.getAuthSlice().sseConnected === true, [externalStore])
   const batch = useBatchConversationDelete({
     selectableIds, pushNotice, t, busy: settling || archiving, expectedArchived: archivedView,
-    deleteDisabled, checkScope, checkSelection, selectionVersion, canSend: needsConnection ? canSend : undefined,
+    deleteDisabled, checkScope, checkSelection, selectionVersion, canSend: needsConnection ? canSend : undefined, subtreeRevisions,
   })
   const selected = useMemo(() => batch.selectedIds.size ? renderedRoots.filter(root => batch.selectedIds.has(root.id)) : [],
     [renderedRoots, batch.selectedIds])

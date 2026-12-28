@@ -9,6 +9,7 @@ import {
   type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
 } from '@helmx/protocol'
 import type { PluginHost } from '../plugins/plugin-host.js'
+import { conversationSubtreeRevision } from './conversation-subtree.js'
 
 type Redact = (text: string) => string
 type Group = ConversationTreeQueryResult['groups'][number]
@@ -113,10 +114,25 @@ function resolveScope(scope: string | undefined, { directories, unavailableDirec
 
 function* collectTrees(byId: ReadonlyMap<number, ConversationSummary>): Generator<[ConversationSummary, readonly ConversationSummary[]]> {
   const branches = new Map<number, ConversationSummary[]>()
+  const roots = new Map<number, number>()
+  const findRoot = (id: number) => {
+    const path = new Set<number>()
+    let current = id
+    while (!roots.has(current)) {
+      const parent = byId.get(current)?.parentConversationId
+      if (parent === undefined || !byId.has(parent)) break
+      if (path.has(parent)) return resolveConversationTreeRootId(byId, id)
+      path.add(current)
+      current = parent
+    }
+    const root = roots.get(current) ?? current
+    for (const member of path) roots.set(member, root)
+    return root
+  }
   // Singleton roots do not need a retained array while the rest of the catalog is indexed.
   for (const conversation of byId.values()) {
     if (conversation.parentConversationId === undefined) continue
-    const rootId = resolveConversationTreeRootId(byId, conversation.id)
+    const rootId = findRoot(conversation.id)
     const tree = branches.get(rootId)
     if (tree) tree.push(conversation)
     else branches.set(rootId, [conversation])
@@ -177,6 +193,7 @@ type Tree = ReturnType<typeof treeActivity> & {
   root: ConversationSummary; descendantCount: number; profileLabel: string; project: string; nodeId: string
   tracking?: ConversationTracking; trackedAttention?: true; trackedFailure?: true
   attentionIds?: number[]
+  subtreeRevision?: string
 }
 type Position = readonly [number, number, number, number, number, number, number]
 type Candidate = Omit<Tree, 'root' | 'representative' | 'project' | 'nodeId' | 'bucket' | 'backgroundIds'> & {
@@ -290,6 +307,7 @@ function projectRow(candidate: Candidate, read: ReadConversation, query: ReturnT
     hasError: rootHit ? bucket !== 'archived' && root.status === 'error' : hasError,
     hasWaiting: rootHit ? bucket !== 'archived' && waiting(root) : hasWaiting,
     descendantCount, activeDescendantCount,
+    subtreeRevision: rowId === rootId ? candidate.subtreeRevision : undefined,
   }
 }
 
@@ -414,6 +432,9 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     recordOption(projects, rootProject, position)
     if (automated && tree.bucket === 'needs_attention') automatedNeedsAttention++
     if (!matchesFilters || !matchesSource || (rootsOnly && !rootMatches)) continue
+    if (!rootsOnly && rootMatches && root.parentConversationId === undefined) {
+      tree.subtreeRevision = conversationSubtreeRevision(root.id, members.map(member => member.id))
+    }
     function count(child?: ConversationSummary) {
       counts[tree.bucket]++
       if (!archived) counts.all++
@@ -486,8 +507,9 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       rowHash.update(`\n${JSON.stringify(row.position)}`)
       projection.update(`\n${JSON.stringify([
         row.position, row.representativeId, row.targetConversationId, row.activeSourceId, row.hasError, row.hasWaiting,
+        byId.get(row.rootId)?.stateChangeSeq, byId.get(row.rowId)?.stateChangeSeq,
         row.backgroundActive, row.childBackgroundActive, row.tracking, row.trackedAttention, row.trackedFailure,
-        row.descendantCount, row.activeDescendantCount, row.runningSince, row.waitingSince, row.compacting, row.attentionIds,
+        row.descendantCount, row.activeDescendantCount, row.runningSince, row.waitingSince, row.compacting, row.attentionIds, row.subtreeRevision,
       ])}`)
     }
     group.projectionRevision = projection.digest('base64url')

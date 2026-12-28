@@ -16,6 +16,7 @@ import {
   splitSearchTerms,
   type BackgroundBadgeCandidate,
   type ArtifactMetadata,
+  type ConversationBulkDeleteRequest,
   type ConversationBulkDeleteResponse,
   type ConversationInputAdmission,
   type ConversationListFilter,
@@ -345,8 +346,13 @@ export class ConversationService {
     assertGuardShape(guard)
     return lifecycle.deleteConversation(this.ctx, id, { guard, allowActive: opts.allowActive === true })
   }
-  async deleteConversations(ids: readonly number[], callerId?: number, expectedArchived?: boolean): Promise<ConversationBulkDeleteResponse> {
+  async deleteConversations(ids: readonly number[], callerId?: number, expectedArchived?: boolean,
+    expectedSubtrees?: ConversationBulkDeleteRequest['expectedSubtrees']): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
+    const expected = expectedSubtrees && new Map(expectedSubtrees.map(({ id, revision }) => [id, revision]))
+    if (expected && (expected.size !== expectedSubtrees!.length || expected.size !== new Set(ids).size || ids.some(id => !expected.has(id)))) {
+      throw new HelmxError('validation_error', 'expectedSubtrees must include exactly one revision for each requested ID', 400)
+    }
     lifecycle.assertDeletionExcludesCaller(this.ctx, ids, callerId)
     return lifecycle.bulkDeleteConversations(ids, (id, settled) => {
       // reserveDeletionSubtree runs this check under the subtree mutation gates before marking any node.
@@ -355,7 +361,7 @@ export class ConversationService {
           throw new HelmxError('archive_state_conflict', `Conversation ${id} is ${expectedArchived ? 'no longer archived' : 'archived'}`, 409)
         }
       }
-      return lifecycle.deleteConversation(this.ctx, id, { assertBeforeCommit: assertArchiveState, callerId }, settled)
+      return lifecycle.deleteConversation(this.ctx, id, { assertBeforeCommit: assertArchiveState, callerId, expectedSubtree: expected?.get(id) }, settled)
     })
   }
   async deleteConversationsGuarded(

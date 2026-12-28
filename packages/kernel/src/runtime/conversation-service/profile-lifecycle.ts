@@ -16,6 +16,7 @@ import {
 } from '@helmx/protocol'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
+import { conversationSubtreeRevision } from '../conversation-subtree.js'
 import { assertNotSelfConversationId, assertValidConversationOwnership } from '../guards/conversation-guards.js'
 import { THINKING_LEVELS, clampThinkingLevelForModel, resolveClampedThinkingLevel, type ResolvedModelRef } from '../models.js'
 import { asEntryId, asSdkThinkingLevel, getSdkConversation, requireSdkConversation, hasSdkLiveTasks, readSdkEntryPage, scanSdkConversations } from '../sdk-ids.js'
@@ -442,12 +443,13 @@ export function assertDeletionExcludesCaller(ctx: ConversationCtx, ids: readonly
 interface DeletionOptions {
   guard?: GuardedMutationExpectation
   allowActive?: boolean
+  expectedSubtree?: string
   assertBeforeCommit?: () => void
   callerId?: number
 }
 
 async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options: DeletionOptions): Promise<number[]> {
-  const { guard, allowActive, assertBeforeCommit, callerId } = options
+  const { guard, allowActive, assertBeforeCommit, callerId, expectedSubtree } = options
   for (;;) {
     ctx.assertNotDeleting(id)
     const candidate = collectDeletionSubtree(ctx, id)
@@ -455,6 +457,9 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
     const outcome = await ctx.withMutationGates(candidate, async () => {
       ctx.assertNotDeleting(id)
       const current = collectDeletionSubtree(ctx, id)
+      if (expectedSubtree !== undefined && expectedSubtree !== conversationSubtreeRevision(id, current)) {
+        throw new HelmxError('conversation_subtree_changed', `Conversation ${id} has a different set of derived conversations`, 409)
+      }
       if (current.some((nodeId) => !candidateSet.has(nodeId))) return { retry: true as const }
       if (callerId !== undefined && current.includes(callerId)) {
         assertNotSelfConversationId(callerId, callerId, 'conversation deletion', { requestedConversationId: id })

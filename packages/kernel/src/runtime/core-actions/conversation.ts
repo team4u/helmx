@@ -179,7 +179,7 @@ export function createConversationCommands(
         ...(caller.conversationId !== undefined ? { callerId: caller.conversationId } : {}),
       }), 'delete')),
 
-    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids, caller.conversationId, input.expectedArchived),
+    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids, caller.conversationId, input.expectedArchived, input.expectedSubtrees),
 
     'conversations.artifacts_list': async (input) => {
       const artifacts = await deps.artifacts.list(input.conversationId)
