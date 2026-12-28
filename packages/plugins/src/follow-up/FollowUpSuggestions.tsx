@@ -5,7 +5,7 @@ import { Button, useVisibleSubscription } from '@helmx/ui'
 import type { FollowUpConfig, FollowUpResult } from './contracts.js'
 
 interface Attempt {
-  model: string
+  modelKey: string
   suggestions?: string[]
 }
 
@@ -15,8 +15,9 @@ const attempts = new WeakMap<object, Attempt>()
 
 export function FollowUpSuggestions({ answerKey, conversation, entryId, active, hasAnswerActions, draftAvailable, insertDraft }: AssistantTurnFooterSlotProps) {
   const { callAction, translate: t } = usePluginContext()
-  const { enabled, model } = usePluginConfig<FollowUpConfig>()
+  const { enabled, model, thinkingLevel } = usePluginConfig<FollowUpConfig>()
   const modelRef = model?.trim()
+  const modelKey = enabled === true && modelRef ? JSON.stringify([modelRef, thinkingLevel]) : undefined
   const [dismissed, setDismissed] = useState(() => dismissedAnswers.has(answerKey))
   const [result, setResult] = useState(() => attempts.get(answerKey))
   const { id: conversationId, completionSeq } = conversation
@@ -25,12 +26,16 @@ export function FollowUpSuggestions({ answerKey, conversation, entryId, active, 
     setDismissed(true)
   }, [answerKey])
   useLayoutEffect(() => { if (!draftAvailable) dismiss() }, [draftAvailable, dismiss])
+  useLayoutEffect(() => {
+    const attempt = attempts.get(answerKey)
+    if (attempt && attempt.modelKey !== modelKey) attempts.delete(answerKey)
+  }, [answerKey, modelKey])
 
-  const ready = enabled === true && !!modelRef && !hasAnswerActions && !dismissed && draftAvailable
+  const ready = modelKey !== undefined && !hasAnswerActions && !dismissed && draftAvailable
   const load = useCallback((signal: AbortSignal) => {
     queueMicrotask(() => {
-      if (signal.aborted || !modelRef || attempts.get(answerKey)?.model === modelRef) return
-      const attempt: Attempt = { model: modelRef }
+      if (signal.aborted || modelKey === undefined || attempts.get(answerKey)?.modelKey === modelKey) return
+      const attempt: Attempt = { modelKey }
       attempts.set(answerKey, attempt)
       void callAction('generate', { conversationId, entryId, completionSeq }, { intent: 'query', signal }).then(response => {
         if (signal.aborted || attempts.get(answerKey) !== attempt) return
@@ -39,10 +44,10 @@ export function FollowUpSuggestions({ answerKey, conversation, entryId, active, 
         setResult(finished)
       }, () => { /* Optional suggestions must not interrupt reading or sending. */ })
     })
-  }, [answerKey, callAction, conversationId, entryId, completionSeq, modelRef])
+  }, [answerKey, callAction, conversationId, entryId, completionSeq, modelKey])
   useVisibleSubscription({ active: ready && active, subscribe: load })
 
-  if (!ready || !active || !result || result !== attempts.get(answerKey) || result.model !== modelRef || !result.suggestions?.length) return null
+  if (!ready || !active || !result || result !== attempts.get(answerKey) || result.modelKey !== modelKey || !result.suggestions?.length) return null
   return (
     <div className="follow-up-suggestions" role="group" aria-label={t({ en: 'Follow-up suggestions', 'zh-CN': '追问建议' })}>
       {result.suggestions.map(suggestion => (

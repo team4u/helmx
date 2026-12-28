@@ -8,6 +8,7 @@ import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
   HelmxError,
+  MODEL_THINKING_LEVELS,
   isPlainObject,
   redactJsonValue,
   type ArtifactMetadata,
@@ -27,8 +28,10 @@ import { normalizeContextReferences, publicInputOrigin } from '../conversation-m
 import { collectReachableConversationIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
+import { clampThinkingLevelForModel, type ResolvedModelRef } from '../models.js'
 import {
   asConversationId,
+  asSdkThinkingLevel,
   asSubmissionId,
   getSdkConversation,
   requireSdkConversation,
@@ -37,7 +40,7 @@ import {
   isSdkTurnSubmissionFor,
 } from '../sdk-ids.js'
 import type { ConversationCtx } from './ctx.js'
-import { resetRuntimeModelOnRunEnd, resolveEffectiveModelDetails } from './profile-lifecycle.js'
+import { resetRuntimeModelOnRunEnd, resolveEffectiveModelDetails, resolveEffectiveThinkingLevel } from './profile-lifecycle.js'
 
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
@@ -452,16 +455,21 @@ export async function completeConversationText(
 ): Promise<string> {
   input.signal?.throwIfAborted()
   const explicitModel = input.model?.trim()
+  const requestedLevel = input.thinkingLevel
+  if (requestedLevel !== undefined && requestedLevel !== 'default' && !MODEL_THINKING_LEVELS.includes(requestedLevel)) {
+    throw new HelmxError('validation_error', `Invalid thinkingLevel '${requestedLevel}'. Expected default or one of ${MODEL_THINKING_LEVELS.join(' | ')}`, 400)
+  }
   let effective: string | undefined
+  let inherited: ResolvedModelRef | undefined
+  let profileId: string | undefined
   if (input.conversationId !== undefined) {
     const meta = ctx.store.getConv(input.conversationId)
     if (meta === undefined) {
       throw new HelmxError('not_found', `Conversation not found: ${input.conversationId}`, 404, { conversationId: input.conversationId })
     }
-    effective =
-      explicitModel !== undefined && explicitModel !== ''
-        ? explicitModel
-        : (await resolveEffectiveModelDetails(ctx, meta.modelOverride, meta.profileId))?.canonicalRef
+    profileId = meta.profileId
+    if (!explicitModel) inherited = await resolveEffectiveModelDetails(ctx, meta.modelOverride, profileId)
+    effective = explicitModel || inherited?.canonicalRef
     if (effective === undefined || effective === '') {
       throw new HelmxError(
         'model_not_configured',
@@ -477,7 +485,7 @@ export async function completeConversationText(
       throw new HelmxError('model_not_configured', 'No explicit model or global defaultModel configured; cannot run stateless text completion', 409)
     }
   }
-  const ref = ctx.registry.resolveModelRef(effective)
+  const ref = inherited ?? ctx.registry.resolveModelRef(effective)
   const models = ctx.registry.models
   const model = models.getModel(ref.provider, ref.modelId)
   if (model === undefined) {
@@ -495,6 +503,10 @@ export async function completeConversationText(
       executionMode: ref.executionMode,
     })
   }
+  const level = requestedLevel === 'default'
+    ? await resolveEffectiveThinkingLevel(ctx, undefined, profileId, ref, ref.tierThinkingLevel)
+    : clampThinkingLevelForModel(models, ref, requestedLevel)
+  const reasoning = model.reasoning ? asSdkThinkingLevel(level) : undefined
   input.signal?.throwIfAborted()
   const message = await models.completeSimple(
     model,
@@ -502,7 +514,11 @@ export async function completeConversationText(
       systemPrompt: ctx.stash.redact(input.systemPrompt),
       messages: [{ role: 'user', content: ctx.stash.redact(input.text), timestamp: Date.now() }],
     },
-    { signal: input.signal, ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}) },
+    {
+      signal: input.signal,
+      ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
+      ...(reasoning !== undefined && reasoning !== 'off' ? { reasoning } : {}),
+    },
   )
   input.signal?.throwIfAborted()
   if (message.stopReason !== 'stop') {

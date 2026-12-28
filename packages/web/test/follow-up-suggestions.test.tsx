@@ -109,6 +109,34 @@ test('the public configuration opens and closes suggestions without remounting t
   })
 })
 
+test('changing the same model’s thinking level clears cached suggestions and cancels the pending request', async () => {
+  const store = fixture(true)
+  const configured = makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })
+  const delayed = deferred<{ suggestions: string[] }>()
+  const replacements = ['可以用一个更小的示例解释吗？']
+  const responses = [{ suggestions }, delayed.promise, { suggestions: replacements }]
+  let requests = 0
+  await withFetchJson({ [route]: () => responses[requests++] }, async ({ calls }) => {
+    await withStoreRoot(store, pane(), async ({ host }) => {
+      await waitForComposerEditor(host)
+      assert.equal(host.querySelectorAll(selector).length, 2)
+      const configure = (thinkingLevel: 'low' | 'off') => act(() => store.actions.syncPlugins([{
+        ...configured, publicConfig: { enabled: true, model: 'faux/fast', thinkingLevel },
+      }]))
+      await configure('low')
+      assert.ok(host.querySelector(selector) === null)
+      const pending = calls.filter(call => call.method === 'POST')[1]
+      assert.ok(pending?.signal && !pending.signal.aborted)
+      await configure('off')
+      assert.ok(pending.signal.aborted)
+      assert.equal(host.querySelector(selector)?.textContent, replacements[0])
+      await act(() => delayed.resolve({ suggestions }))
+      assert.equal(host.querySelector(selector)?.textContent, replacements[0])
+      assert.equal(requests, 3)
+    })
+  })
+})
+
 test('typing dismisses the suggestions even when paging remounts the latest answer', async () => {
   const store = fixture(true)
   await withFetchJson({ [route]: { suggestions } }, async ({ calls }) => {

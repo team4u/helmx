@@ -1,4 +1,4 @@
-import { ASSISTANT_TURN_FOOTER_SLOT, HelmxError, isPlainObject, type ConversationSummary, type HelmxHostApi, type PluginDefinition } from '@helmx/protocol'
+import { ASSISTANT_TURN_FOOTER_SLOT, HelmxError, isPlainObject, type ConversationSummary, type HelmxHostApi, type ModelThinkingLevel, type PluginDefinition } from '@helmx/protocol'
 import { MEMORY_PLUGIN_ID } from './memory/store.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { getConversationOrUndefined, ignoreConversationNotFound, isTopLevelHumanConversation } from './shared-helpers.js'
@@ -18,7 +18,8 @@ const EMPTY: FollowUpResult = { suggestions: [] }
 
 interface Attempt {
   conversationId: number
-  model: string
+  key: string
+  modelKey: string
   controller: AbortController
   result: Promise<Outcome>
   done: Promise<void>
@@ -86,40 +87,43 @@ export function createFollowUpPlugin(): PluginDefinition {
         scope: { ownedBy: 'human', topLevelOnly: true },
       })
 
-      const attempts = new Map<string, Attempt>()
-      const cache = new Map<number, { key: string; model: string; result: FollowUpResult | HelmxError; expiresAt: number }>()
+      const attempts = new Set<Attempt>()
+      const cache = new Map<number, { key: string; modelKey: string; result: FollowUpResult | HelmxError; expiresAt: number }>()
       let stopping = false
-      const configuredModel = () => {
+      const configuredCompletion = () => {
         const config = ctx.getConfig() as FollowUpConfig
-        return config.enabled === true ? config.model?.trim() || undefined : undefined
+        const model = config.model?.trim()
+        if (config.enabled !== true || !model) return undefined
+        const thinkingLevel: ModelThinkingLevel | 'default' = config.thinkingLevel ?? 'default'
+        return { model, thinkingLevel, modelKey: JSON.stringify([model, thinkingLevel]) }
       }
-      const remember = (id: number, key: string, model: string, result: FollowUpResult | HelmxError) => {
+      const remember = (id: number, key: string, modelKey: string, result: FollowUpResult | HelmxError) => {
         cache.delete(id)
-        cache.set(id, { key, model, result, expiresAt: Date.now() + CACHE_TTL_MS })
+        cache.set(id, { key, modelKey, result, expiresAt: Date.now() + CACHE_TTL_MS })
         if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
       }
 
       ctx.host.onEvent('conversation.deleted', ({ conversationId }) => {
         cache.delete(conversationId)
-        for (const attempt of attempts.values()) {
+        for (const attempt of attempts) {
           if (attempt.conversationId === conversationId) attempt.controller.abort()
         }
       })
       ctx.host.onEvent('plugin.changed', ({ plugin }) => {
         if (plugin.id !== FOLLOW_UP_PLUGIN_ID) return
-        const model = configuredModel()
-        for (const [id, item] of cache) if (item.model !== model) cache.delete(id)
-        for (const attempt of attempts.values()) if (attempt.model !== model) attempt.controller.abort()
+        const modelKey = configuredCompletion()?.modelKey
+        for (const [id, item] of cache) if (item.modelKey !== modelKey) cache.delete(id)
+        for (const attempt of attempts) if (attempt.modelKey !== modelKey) attempt.controller.abort()
       })
       ctx.service({
         id: 'follow-up-generator',
-        liveTasks: () => Array.from(attempts.values(), attempt => `follow-up:${attempt.conversationId}`),
+        liveTasks: () => Array.from(attempts, attempt => `follow-up:${attempt.conversationId}`),
         start: () => { stopping = false },
         async stop() {
           stopping = true
           cache.clear()
-          for (const attempt of attempts.values()) attempt.controller.abort()
-          await Promise.all(Array.from(attempts.values(), attempt => attempt.done))
+          for (const attempt of attempts) attempt.controller.abort()
+          await Promise.all(Array.from(attempts, attempt => attempt.done))
         },
       })
 
@@ -135,19 +139,20 @@ export function createFollowUpPlugin(): PluginDefinition {
           }
           const cancelled = () => new HelmxError('aborted', 'Follow-up request cancelled.', 499)
           if (caller?.aborted) throw cancelled()
-          const model = configuredModel()
-          if (stopping || model === undefined) return EMPTY
+          const completion = configuredCompletion()
+          if (stopping || !completion) return EMPTY
+          const { model, thinkingLevel, modelKey } = completion
           const snapshot = getConversationOrUndefined(ctx.host, id)
           if (!matchesAnswer(snapshot, input) || ctx.host.isConversationBusy(id)) return EMPTY
           const stampMatches = (live: ConversationSummary | undefined) => matchesAnswer(live, input) &&
             live.stateChangeSeq === snapshot.stateChangeSeq && live.lastEntryId === snapshot.lastEntryId
-          const stillCurrent = () => !stopping && configuredModel() === model &&
+          const stillCurrent = () => !stopping && configuredCompletion()?.modelKey === modelKey &&
             stampMatches(getConversationOrUndefined(ctx.host, id)) && !ctx.host.isConversationBusy(id)
-          const key = JSON.stringify([id, model, input.entryId, input.completionSeq, snapshot.stateChangeSeq, snapshot.lastEntryId])
+          const key = JSON.stringify([id, modelKey, input.entryId, input.completionSeq, snapshot.stateChangeSeq, snapshot.lastEntryId])
           const cached = cache.get(id)
-          if (cached?.model === model && cached.key === key && cached.expiresAt > Date.now()) return unwrap(cached.result)
+          if (cached?.key === key && cached.expiresAt > Date.now()) return unwrap(cached.result)
 
-          let attempt = attempts.get(key)
+          let attempt = Array.from(attempts).find(candidate => candidate.key === key && !candidate.controller.signal.aborted)
           if (!attempt) {
             if (attempts.size >= MAX_IN_FLIGHT) throw new HelmxError('follow_up_busy', 'Follow-up generation is at capacity.', 429)
             const controller = new AbortController()
@@ -162,7 +167,7 @@ export function createFollowUpPlugin(): PluginDefinition {
               const preferences = await readFollowUpMemory(ctx.host, id, signal)
               if (signal.aborted || !stillCurrent()) return undefined
               const text = JSON.stringify({ dialogue, ...(preferences.length > 0 && { preferences }) })
-              const raw = await ctx.host.completeText({ model, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, signal })
+              const raw = await ctx.host.completeText({ model, thinkingLevel, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, signal })
               if (signal.aborted || !stillCurrent()) return undefined
               return { suggestions: parseFollowUpSuggestions(raw, redact) }
             })
@@ -172,21 +177,21 @@ export function createFollowUpPlugin(): PluginDefinition {
                 error instanceof HelmxError ? { cause: error.code } : undefined)
             }).then((outcome) => {
               current.settled = true
-              if (outcome === undefined || !stillCurrent()) return undefined
-              remember(id, key, model, outcome)
+              if (signal.aborted || outcome === undefined || !stillCurrent()) return undefined
+              remember(id, key, modelKey, outcome)
               return outcome
             })
             // Retain the live task until the provider actually releases it, even after the caller disconnects.
-            const done = Promise.allSettled([work, result]).then(() => { attempts.delete(key) })
-            const current: Attempt = { conversationId: id, model, controller, waiters: 0, settled: false, result, done }
-            attempts.set(key, current)
+            const done = Promise.allSettled([work, result]).then(() => { attempts.delete(current) })
+            const current: Attempt = { conversationId: id, key, modelKey, controller, waiters: 0, settled: false, result, done }
+            attempts.add(current)
             attempt = current
           }
 
           attempt.waiters++
           try {
             const result = caller ? await untilAbort(attempt.result, caller, cancelled) : await attempt.result
-            return stillCurrent() ? unwrap(result) : EMPTY
+            return !attempt.controller.signal.aborted && stillCurrent() ? unwrap(result) : EMPTY
           } finally {
             attempt.waiters--
             if (attempt.waiters === 0 && !attempt.settled) attempt.controller.abort()
