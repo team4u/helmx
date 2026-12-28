@@ -2,10 +2,10 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { AskSpec } from '@helmx/protocol/browser'
 import { resolveLocalizedText, Stack, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversations, useHelmxExternalStore, useHelmxSelector, usePendingAsks } from '../lib/store-context.js'
+import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { WorkAskPrompt } from './ask-dock/WorkAsk.js'
 import { AskCard } from './ask-dock/AskCard.js'
-import { resolveActiveAskId, selectAskDockPendingAsks } from './ask-dock-model.js'
+import { resolveActiveAskId, useAskDockPending } from './ask-dock-model.js'
 
 export interface AskDockProps {
   conversationId: number
@@ -17,12 +17,10 @@ export interface AskDockProps {
 }
 
 function AskDockActive({
-  conversationId, initialAskId, onAskSelect, pendingAsks, shortcutPanel, shortcutActive, onFocusReturn,
-}: AskDockProps & { pendingAsks: ReadonlyArray<AskSpec>; shortcutPanel: 'primary' | 'split'; shortcutActive: boolean }) {
+  conversationId, initialAskId, onAskSelect, pending, sourceTitle, shortcutPanel, shortcutActive, onFocusReturn,
+}: AskDockProps & { pending: readonly AskSpec[]; sourceTitle: (id: number) => string; shortcutPanel: 'primary' | 'split'; shortcutActive: boolean }) {
   const { locale, t } = useWebLocale()
   const baseId = useId()
-  const conversations = useConversations()
-  const pending = useMemo(() => selectAskDockPendingAsks(pendingAsks, conversations, conversationId), [pendingAsks, conversations, conversationId])
   const pendingKey = useMemo(() => pending.map((a) => a.id).join('\n'), [pending])
   const store = useHelmxExternalStore()
   const requested = useHelmxSelector(s => shortcutActive && s.nav.requestedAsk?.conversationId === conversationId ? s.nav.requestedAsk : undefined)
@@ -62,7 +60,7 @@ function AskDockActive({
   const userSelected = activeId === activeAskId
   const sourceOf = (ask: AskSpec) =>
     ask.conversationId !== conversationId
-      ? { conversationId: ask.conversationId, title: conversations.find((c) => c.id === ask.conversationId)?.title ?? '' }
+      ? { conversationId: ask.conversationId, title: sourceTitle(ask.conversationId) }
       : undefined
 
   // Every card stays mounted (only `hidden` changes) so partially filled answers, stepper position and conflict locks survive switching.
@@ -119,7 +117,8 @@ function AskDockActive({
 }
 
 export function AskDock({ conversationId, initialAskId, onAskSelect, shortcutPanel = 'primary', shortcutActive = true, onFocusReturn }: AskDockProps) {
-  const pendingAsks = usePendingAsks()
-  if (!pendingAsks.some((a) => a.status === 'pending')) return null
-  return <AskDockActive conversationId={conversationId} initialAskId={initialAskId} onAskSelect={onAskSelect} pendingAsks={pendingAsks} shortcutPanel={shortcutPanel} shortcutActive={shortcutActive} onFocusReturn={onFocusReturn} />
+  const { pending, waiting, sourceTitle } = useAskDockPending(conversationId)
+  if (!waiting) return null
+  return <AskDockActive conversationId={conversationId} initialAskId={initialAskId} onAskSelect={onAskSelect} pending={pending}
+    sourceTitle={sourceTitle} shortcutPanel={shortcutPanel} shortcutActive={shortcutActive} onFocusReturn={onFocusReturn} />
 }

@@ -27,7 +27,7 @@ import { collectToolCallsByName } from './timeline-plugins.js'
 import { isSteeredInput, lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
 import type { TimelineItem } from './timeline-model.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { askDockPendingKey, useAskDockPendingKey } from './ask-dock-model.js'
+import { selectAskDockPendingAsks, useAskDockPendingKey } from './ask-dock-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {
@@ -219,9 +219,10 @@ export function ConversationTimeline({
     if (!footerActive || source !== answerKey || entryId !== footerEntryId || !isVisibleForInteraction(rootRef.current)) return false
     const current = externalStore?.getConversationSummary(conversationId) ?? externalStore?.getConversationDetail(conversationId)
     const state = externalStore?.getLiveState()
+    const read = (id: number) => externalStore?.requestActions.conversationSummaries.getConversationSummaryState(id)?.summary ?? externalStore?.getConversationSummary(id)
     if (!state || !current || current.completionSeq !== completionSeq || current.lastEntryId !== lastEntryId ||
       (current.status !== 'done' && current.status !== 'idle') || current.pendingAskCount > 0 || current.contextUsage?.compacting ||
-      askDockPendingKey(state.pendingAsks, state.conversations, conversationId) ||
+      selectAskDockPendingAsks(state.pendingAsks, read, conversationId).length > 0 ||
       (state.conversationLives[conversationId]?.queuedInputs?.length ?? 0) > 0) return false
     return draftTarget?.insert(text) === true
   })

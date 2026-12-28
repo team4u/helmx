@@ -2,11 +2,11 @@
  * AskDock pure state/validation/keyboard helpers and card lifecycle hooks
  * (zero React components; Fast Refresh safe).
  */
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { useStore } from 'zustand'
 import type { AskAnswers, AskKind, AskSpec, ConversationSummary } from '@helmx/protocol/browser'
-import { schemaFormErrorsFrom } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_MAX_ANCESTORS, schemaFormErrorsFrom } from '@helmx/protocol/browser'
 import type { AskDrafts } from './ask-dock/ask-drafts.js'
 import type { AskDisplayField, AskDisplaySpec } from './ask-dock/schema-model.js'
 import { ApiClientError, coreRpc } from '../lib/api.js'
@@ -15,10 +15,10 @@ import { isImeComposing } from '../lib/ime.js'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
-import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-context.js'
+import { HelmxExternalStoreContext, useHelmxSelector, usePendingAsks } from '../lib/store-context.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
 import { hasAnyOpenOverlay, isEditableShortcutTarget } from '../shell/shortcuts-model.js'
-import { collectSubtreeIds } from './ancestry-model.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 
 export interface TerminalSnapshot { source: 'context' | 'description'; text: string; prefix?: string }
@@ -36,23 +36,42 @@ export interface AskKeyEvent {
 
 const NO_PENDING_ASKS: AskSpec[] = []
 
+type ReadParent = (id: number) => Pick<ConversationSummary, 'parentConversationId'> | undefined
+
 /** Pending asks surfaced by the AskDock of `conversationId`: its own asks plus those of descendant conversations. */
 export function selectAskDockPendingAsks(
-  pendingAsks: ReadonlyArray<AskSpec>, conversations: ReadonlyArray<ConversationSummary>, conversationId: number,
+  pendingAsks: readonly AskSpec[], read: ReadParent, conversationId: number,
 ): AskSpec[] {
-  if (!pendingAsks.some((a) => a.status === 'pending')) return NO_PENDING_ASKS
-  const subtreeIds = collectSubtreeIds(conversations as ConversationSummary[], conversationId)
-  return pendingAsks.filter((a) => a.status === 'pending' && subtreeIds.has(a.conversationId))
+  if (!pendingAsks.length) return NO_PENDING_ASKS
+  return pendingAsks.filter(ask => {
+    if (ask.status !== 'pending') return false
+    let id: number | undefined = ask.conversationId
+    const seen = new Set<number>()
+    for (let depth = 0; id !== undefined && depth <= CONVERSATION_TREE_MAX_ANCESTORS && !seen.has(id); depth++) {
+      if (id === conversationId) return true
+      seen.add(id)
+      id = read(id)?.parentConversationId
+    }
+    return false
+  })
 }
 
-/** Stable primitive signature of the dock's pending asks (cheap subscription for gates such as the Composer collapse). */
-export function askDockPendingKey(pendingAsks: ReadonlyArray<AskSpec>, conversations: ReadonlyArray<ConversationSummary>, conversationId: number): string {
-  return selectAskDockPendingAsks(pendingAsks, conversations, conversationId).map((a) => a.id).join('\n')
+export function useAskDockPending(conversationId: number) {
+  const asks = usePendingAsks()
+  const ids = useMemo(() => new Set(asks.filter(ask => ask.status === 'pending').map(ask => ask.conversationId)), [asks])
+  const { summaries } = useRetainedConversationSummaries(ids, true)
+  const byId = useHelmxSelector(state => state.summaryById)
+  return useMemo(() => {
+    const retained = new Map(summaries.map(summary => [summary.id, summary]))
+    const read = (id: number) => retained.get(id) ?? byId.get(id)
+    const pending = selectAskDockPendingAsks(asks, read, conversationId)
+    return { pending, waiting: ids.size > 0, sourceTitle: (id: number) => read(id)?.title ?? '' }
+  }, [asks, summaries, byId, ids, conversationId])
 }
 
-/** Reactive `askDockPendingKey`; empty string when the dock renders no card. */
+/** Stable primitive signature of the dock's pending asks. */
 export function useAskDockPendingKey(conversationId: number): string {
-  return useHelmxSelector((s) => askDockPendingKey(s.live.pendingAsks, s.live.conversations, conversationId))
+  return useAskDockPending(conversationId).pending.map(ask => ask.id).join('\n')
 }
 
 /** Keeps the user's selected ask when still pending, otherwise falls back to the first pending ask. */

@@ -40,8 +40,9 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   const resolveSplit = (prefer: boolean): boolean => prefer && !(store.getRightStage().tabs.length === 0 && isNarrowViewportForSplit())
   const openWithAsk = (open: () => void, conversationId?: number, askId?: string): void => {
     if (askId === undefined) return open()
-    const { pendingAsks, conversations } = store.getLiveState()
-    if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, conversations, conversationId).some(ask => ask.id === askId)) {
+    const { pendingAsks } = store.getLiveState()
+    const read = (id: number) => store.requestActions.conversationSummaries.getConversationSummaryState(id)?.summary ?? store.getConversationSummary(id)
+    if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, read, conversationId).some(ask => ask.id === askId)) {
       store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
       return
     }

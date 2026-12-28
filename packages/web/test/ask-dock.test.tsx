@@ -16,7 +16,7 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { askPosts } from './helpers/ask-posts.js'
-import { jsonOk } from './helpers/fetch-stub.js'
+import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeAsk, makeConversation, makeTestStore } from './helpers/fixtures.js'
 
 const { PaneShortcutContext } = await import('../src/lib/pane-shortcuts.js')
@@ -83,6 +83,21 @@ const tabIndexesOf = (els: HTMLButtonElement[]) => els.map((el) => el.tabIndex)
 
 describe('ask-dock', () => {
   afterEach(() => { mounted?.unmount(); mounted = undefined; restore(); document.body.innerHTML = '' })
+
+  test('opens a descendant approval after loading its missing ancestor summaries by ID', async () => {
+    const store = makeStore({ conversations: [conversations[0]!], pendingAsks: [pendingAsks[2]!] })
+    const requests = new Set<number>()
+    await withFetchJson({ 'GET /api/conversations?*': ({ search }: RecordedFetchCall) => {
+      const ids = JSON.parse(new URLSearchParams(search).get('conversationIds') ?? '[]') as number[]
+      for (const id of ids) requests.add(id)
+      return { conversations: conversations.filter(summary => ids.includes(summary.id)), watermark: { bootId: 'test-boot', seq: 1 } }
+    } }, async () => {
+      await renderAskDock(store)
+      assert.deepEqual(cardTitles(), ['审批 ask-grand'])
+      assert.deepEqual([...requests], [111, 11])
+      assert.deepEqual(store.getConversations().map(summary => summary.id), [1])
+    })
+  })
 
   test('a request link selects the specified card once, preserving other answers and rejecting stale or misdirected links', async () => {
     const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
