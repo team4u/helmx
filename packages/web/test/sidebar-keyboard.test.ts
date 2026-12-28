@@ -33,7 +33,6 @@ test('sidebar-keyboard: ArrowRight/Left row actions, split toggle, header collap
           <button type="button" class="nav-item-main nav-open">工作</button>
           <span class="nav-item-meta"><span class="nav-item-row-actions"><button type="button" class="btn">会话 #7 会话操作</button></span></span>
         </div>
-        <div class="nav-item nav-item-sub sidebar-overview-descendant"><button type="button" class="nav-item-main nav-open">child</button></div>
         <div class="nav-item">
           <button type="button" class="nav-item-main nav-open">视图</button>
           <span class="nav-item-meta"><span class="sidebar-split-action"><button type="button" class="btn">分屏</button></span></span>
@@ -42,7 +41,7 @@ test('sidebar-keyboard: ArrowRight/Left row actions, split toggle, header collap
     </section>
   `, (root) => {
     const toggle = root.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
-    const [main, , other] = [...root.querySelectorAll<HTMLButtonElement>('.nav-open')] as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
+    const [main, other] = [...root.querySelectorAll<HTMLButtonElement>('.nav-open')] as [HTMLButtonElement, HTMLButtonElement]
     const trigger = root.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
     const split = root.querySelector<HTMLButtonElement>('.sidebar-split-action button')!
     const toggles: boolean[] = []
@@ -71,30 +70,28 @@ test('sidebar-keyboard: ArrowRight/Left row actions, split toggle, header collap
     ]) assert.equal(press(main, opts).handled, false)
     assert.ok(document.activeElement === main)
 
-    assert.deepEqual([...root.querySelectorAll(SIDEBAR_WORKING_SET_ROVING_SELECTOR)].map((el) => el.textContent?.trim()), ['空闲2', '工作', 'child', '视图'])
+    assert.deepEqual([...root.querySelectorAll(SIDEBAR_WORKING_SET_ROVING_SELECTOR)].map((el) => el.textContent?.trim()), ['空闲2', '工作', '视图'])
   })
 })
 
-test('sidebar-keyboard: traverses descendant-expand pill and never hijacks rename inputs', () => {
+test('sidebar-keyboard: skips disabled actions and never hijacks rename inputs', () => {
   withHtml(`
     <section>
       <div class="sidebar-overview-list">
         <div class="nav-item sidebar-overview-item">
           <button type="button" class="nav-item-main nav-open">Root Topic</button>
           <span class="nav-item-meta"><span class="nav-item-row-actions"><button type="button" tabindex="-1">...</button></span></span>
-          <div class="sidebar-overview-meta"><button type="button" class="sidebar-overview-desc-toggle" tabindex="-1">2</button></div>
+          <button type="button" class="sidebar-project-tag" tabindex="-1" disabled>Project</button>
         </div>
       </div>
     </section>
   `, (root) => {
     const main = root.querySelector<HTMLButtonElement>('.nav-open')!
     const menuBtn = root.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
-    const descBtn = root.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!
 
     main.focus()
     assert.ok(press(main, { key: 'ArrowRight' }).handled && document.activeElement === menuBtn)
-    assert.ok(press(menuBtn, { key: 'ArrowRight' }).handled && document.activeElement === descBtn)
-    assert.ok(press(descBtn, { key: 'ArrowLeft' }).handled && document.activeElement === menuBtn)
+    assert.ok(!press(menuBtn, { key: 'ArrowRight' }).handled && document.activeElement === menuBtn)
     assert.ok(press(menuBtn, { key: 'ArrowLeft' }).handled && document.activeElement === main)
   })
 

@@ -22,7 +22,7 @@ import {
   resolveStandingStatusIndicator,
   summarizeConversationBackgroundActivity,
 } from '../src/shell/background-activity-model.js'
-import { actClick, mustQuery } from './helpers/dom-harness.js'
+import { mustQuery } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -241,7 +241,7 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
   assert.ok(rootTrees.includes('title="Error: model_error: boom"') && rootTrees.includes('status-dot-blocked') && rootTrees.includes('title="Idle · background task: 4 Running"') && (rootTrees.match(/status-dot-background/g) ?? []).length === 1 && countLights(rootTrees) === 3)
 })
 
-test('trailing status slot, descendant DOM interaction, on-demand badge doc fetch, and live compacting update', async () => {
+test('trailing status slot, on-demand badge doc fetch, and live compacting update', async () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '当前在跑', status: 'working', doing: '正在思考方案', createdAt: 9000, updatedAt: 9000 }),
@@ -263,11 +263,6 @@ test('trailing status slot, descendant DOM interaction, on-demand badge doc fetc
   // 空闲且无补充信息的会话单行：更新时间留在标题行，不再有第二行元信息
   assert.ok(idleRow.querySelector('.helmx-working-set-row-meta') === null && idleRow.querySelector('.sidebar-overview-head-meta time') !== null && !idleRow.querySelector('.sidebar-overview-head-meta')?.classList.contains('sidebar-overview-head-meta-actions-only'))
   assert.equal((sidebarConvHtml(html).match(/class="[^"]*\bsidebar-status-slot\b[^"]*"/g) ?? []).length, 3)
-
-  await withStoreRoot(store, e(Sidebar), async ({ container }) => {
-    await actClick(mustQuery<HTMLButtonElement>(container, '.sidebar-overview-desc-toggle'))
-    assert.ok(indicatorAfterLabel(mustQuery(container, '.sidebar-overview-descendant'), '.status-dot-working'))
-  })
 
   // On-demand ensurePluginDoc on mount
   await withFetchJson({ '/api/plugins/builtin%3Aworkflow/docs/run-badges': { key: 'stub', value: {} } }, async (stub) => {

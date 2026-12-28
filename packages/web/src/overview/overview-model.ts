@@ -48,7 +48,6 @@ export interface OverviewDescendant {
   subtreeErrorCount?: number
   subtreeWaitingCount?: number
   subtreeDescendantCount?: number
-  subtreeConversationIds?: number[]
 }
 
 export interface OverviewCard {
@@ -117,14 +116,7 @@ export interface SidebarGroupedWorkingSet {
   searchActive: boolean
 }
 
-export interface SidebarOverviewDescendantsSlice {
-  visible: OverviewDescendant[]
-  hiddenCount: number
-  hasCollapsibleQuiet: boolean
-}
-
 export const OVERVIEW_DESCENDANT_LIMIT = 5
-export const SIDEBAR_DESCENDANT_AUTO_LIMIT = 3
 export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope', 'fixed'] as const
 export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
@@ -210,7 +202,6 @@ function sortOverviewDescendants(
       subtreeErrorCount,
       subtreeWaitingCount,
       subtreeDescendantCount: Math.max(0, subtree.size - 1),
-      subtreeConversationIds: [...subtree],
     }
   })
   const deeper = members.filter((m) => m.id !== rootId && m.parentConversationId !== rootId).map(makeEntry)
@@ -717,9 +708,12 @@ export function buildSidebarGroupedWorkingSet(input: {
   for (const card of cards) {
     if (card.automated) continue
     totalRootCount++
-    const target = card.root.pinned ? pinned : unpinned
-    if (searchActive) search.appendMatches(target, card)
-    else target.push(card)
+    const { root, profileLabel } = card
+    if (searchActive && (root.parentConversationId !== undefined || !search.inScope(root))) continue
+    // The tree summary can contain activity from children. Search the root's own fields.
+    if (search.needle && !search.matchesRoot({ root, profileLabel })) continue
+    const target = root.pinned ? pinned : unpinned
+    target.push(card)
   }
   const single = searchActive && pinned.length + unpinned.length === 1 ? pinned[0] ?? unpinned[0] : undefined
   if (pinned.length) {
@@ -737,37 +731,5 @@ export function buildSidebarGroupedWorkingSet(input: {
     }
     groups.push(group)
   }
-  return { groups, totalRootCount, searchActive, ...(single && { singleMatchId: overviewRowId(single) }) }
-}
-
-export function resolveSidebarOverviewDescendants(input: {
-  card: OverviewCard
-  expanded: boolean
-  activeConversationIds: ReadonlySet<number>
-}): SidebarOverviewDescendantsSlice {
-  const { card, expanded, activeConversationIds } = input
-  const descendants = overviewDescendantRows(card).direct
-  if (descendants.length === 0) return { visible: [], hiddenCount: 0, hasCollapsibleQuiet: false }
-
-  const branchByConv = new Map<number, number>()
-  for (const d of descendants) for (const id of d.subtreeConversationIds ?? [d.conv.id]) branchByConv.set(id, d.conv.id)
-  const currentBranches = new Set<number>()
-  for (const id of activeConversationIds) { const b = branchByConv.get(id); if (b !== undefined) currentBranches.add(b) }
-  const isAttn = (d: OverviewDescendant) => (d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0
-  const ranked = [...descendants].sort(
-    (a, b) =>
-      Number(currentBranches.has(b.conv.id)) - Number(currentBranches.has(a.conv.id)) ||
-      Number(isAttn(b)) - Number(isAttn(a)) ||
-      a.conv.createdAt - b.conv.createdAt ||
-      a.conv.id - b.conv.id,
-  )
-  const selected = expanded ? ranked : ranked.filter((d) => currentBranches.has(d.conv.id) || isAttn(d)).slice(0, SIDEBAR_DESCENDANT_AUTO_LIMIT)
-  const selectedIds = new Set(selected.map((d) => d.conv.id))
-  const visible = descendants.filter((d) => selectedIds.has(d.conv.id))
-  return { visible, hiddenCount: Math.max(0, ranked.length - visible.length), hasCollapsibleQuiet: ranked.length > 0 }
-}
-
-export function resolveSidebarOverviewPrimaryTarget(card: OverviewCard, visibleDescendants: ReadonlyArray<OverviewDescendant>): number {
-  if (card.directOpen || card.targetConversationId === card.root.id) return card.targetConversationId
-  return visibleDescendants.some(d => d.conv.id === card.targetConversationId) ? card.root.id : card.targetConversationId
+  return { groups, totalRootCount, searchActive, ...(single && { singleMatchId: single.root.id }) }
 }

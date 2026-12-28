@@ -110,7 +110,7 @@ test('统一侧栏混合独立和项目会话，项目标签原位筛选，底�
   assert.equal(projectTag.textContent, 'Alpha')
   await actClick(projectTag)
   assert.deepEqual(rootIds(container), [1])
-  assert.deepEqual(store.getSidebarWorkingSet(), [11])
+  assert.deepEqual(store.getSidebarWorkingSet(), [1])
   assert.deepEqual(store.getPrimaryTarget(), initial)
   assert.equal(navigate.mock.calls.length, 0)
   assert.ok(container.querySelector('.sidebar-project-tag') === null)
@@ -129,10 +129,10 @@ test('统一侧栏混合独立和项目会话，项目标签原位筛选，底�
   assert.ok(!queryByRole(container, 'combobox', { name: 'Filter by project' }))
 })
 
-test('项目、角色和关键词叠加筛选，以根会话的项目和角色匹配子会话', async () => {
+test('侧栏按项目、角色和关键词叠加筛选根会话', async () => {
   const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
     conversations: [conv({ id: 1 }), conv({ id: 4, profileId: 'coder', title: 'Deploy' }), conv({ id: 3, pinned: true }),
-      conv({ id: 5, profileId: 'coder' }), conv({ id: 6, parentConversationId: 5, title: 'Deploy report' }),
+      conv({ id: 5, profileId: 'coder', title: 'Deploy notes' }), conv({ id: 6, parentConversationId: 5, title: 'Deploy report' }),
       conv({ id: 7, parentConversationId: 4, title: 'Deploy checks' })],
   })
   const container = await renderList(store)
@@ -140,17 +140,19 @@ test('项目、角色和关键词叠加筛选，以根会话的项目和角色�
   const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input, 'Deploy checks')
   await filterByProject(container, 'Alpha')
-  assert.deepEqual(rootIds(container), [7])
+  assert.deepEqual(rootIds(container), [])
   assert.equal(input.value, 'Deploy checks')
   await actKey(input, 'Enter')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
-  await filterByProject(container, 'No project')
-  assert.deepEqual(rootIds(container), [])
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
   await actType(input, 'Deploy')
-  assert.deepEqual(rootIds(container), [6])
+  assert.deepEqual(rootIds(container), [4])
+  await actKey(input, 'Enter')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 4 })
+  await filterByProject(container, 'No project')
+  assert.deepEqual(rootIds(container), [5])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
-  assert.deepEqual(rootIds(container), [6])
+  assert.deepEqual(rootIds(container), [5])
   await withOverview(store, ({ container: overview }) => {
     assert.ok(cardById(overview, 1) && cardById(overview, 3) && cardById(overview, 4))
   })
@@ -213,7 +215,7 @@ test('筛选的角色不能新建时提示并提供其他可用角色，避免�
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
 })
 
-test('按角色和编号查找会话时，孙会话的审批不会接管根行与总览卡片的跳转', async () => {
+test('侧栏按编号只打开根会话，总览仍可预览深层子会话', async () => {
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, conversations: [
     conv({ id: 1, title: 'Release' }), conv({ id: 2, parentConversationId: 1 }),
     conv({ id: 3, parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }), conv({ id: 4, profileId: 'coder' }),
@@ -222,8 +224,8 @@ test('按角色和编号查找会话时，孙会话的审批不会接管根行�
   const openRoot = () => actClick(container.querySelector('[data-conversation-id="1"] .nav-open'))
   const current = () => store.getPrimaryTarget()
   await openRoot()
-  assert.deepEqual(current(), { kind: 'conversation', conversationId: 3 })
-  act(() => store.actions.openTarget('conversation:4'))
+  assert.deepEqual(current(), { kind: 'conversation', conversationId: 1 })
+  await act(async () => { store.actions.openTarget('conversation:4') })
   await filterByProfile(container, '个人助理')
   assert.deepEqual(store.getSidebarWorkingSet(), [1])
   const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
@@ -233,18 +235,17 @@ test('按角色和编号查找会话时，孙会话的审批不会接管根行�
   assert.deepEqual(store.getSidebarWorkingSet(), [1])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   await withOverview(store, async ({ container: overview }) => {
-    await actType(overview.querySelector<HTMLInputElement>('.overview-search-box input')!, '#1')
-    await actClick(cardById(overview, 1))
-    assert.equal(document.querySelector('.conversation-preview .text-muted.mono')?.textContent, '#1')
+    await actType(overview.querySelector<HTMLInputElement>('.overview-search-box input')!, '#3')
+    await actClick(cardById(overview, 3))
+    assert.equal(document.querySelector('.conversation-preview .text-muted.mono')?.textContent, '#3')
     assert.equal(current().kind, 'overview')
   })
-  await actType(input, '#2')
-  await actClick(container.querySelector('[data-conversation-id="2"] .nav-open'))
-  assert.deepEqual(current(), { kind: 'conversation', conversationId: 2 })
-  await actType(input, '#3')
-  assert.deepEqual(store.getSidebarWorkingSet(), [3])
-  await actKey(input, 'Enter')
-  assert.deepEqual(current(), { kind: 'conversation', conversationId: 3 })
+  for (const query of ['#2', '#3']) {
+    await actType(input, query)
+    assert.deepEqual(store.getSidebarWorkingSet(), [])
+    await actKey(input, 'Enter')
+    assert.deepEqual(current(), { kind: 'overview' })
+  }
 })
 
 test('项目筛选保留会话上限、编号搜索和全局总览', async () => {
@@ -265,9 +266,11 @@ test('项目筛选保留会话上限、编号搜索和全局总览', async () =>
   await actType(input, 'Build')
   assert.equal(rootIds(container).length, 11)
   await actType(input, 'Approval')
-  assert.deepEqual(rootIds(container), [13])
+  assert.deepEqual(rootIds(container), [])
+  await actType(input, '#2')
+  assert.deepEqual(rootIds(container), [2])
   await actKey(input, 'ArrowDown')
-  assert.ok(document.activeElement === container.querySelector('[data-conversation-id="13"] .nav-open'))
+  assert.ok(document.activeElement === container.querySelector('[data-conversation-id="2"] .nav-open'))
   await actType(input, '')
   await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 3 }) })
   assert.deepEqual(rootIds(container), [...ids, 3])
@@ -297,7 +300,8 @@ test('主栏和工作台导航保留项目筛选，项目归属变化更新会�
   assert.deepEqual(rootIds(container), [])
   await move('a')
   assert.deepEqual(rootIds(container), [1])
-  assert.ok(container.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
+  assert.ok(!container.querySelector('[data-conversation-id="11"]'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 11 })
 })
 
 test('项目筛选分别记住折叠与滚动位置', async () => {
@@ -453,7 +457,7 @@ test('inline rename via double-click, menu, and F2 with IME & Escape guards and 
   } finally { restore() }
 })
 
-test('locate active conversation uncollapses group, expands tree, clears search, and warns on archived', async () => {
+test('locating a child focuses its root in a collapsed group and warns on archived', async () => {
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 11 },
     conversations: [
@@ -471,8 +475,10 @@ test('locate active conversation uncollapses group, expands tree, clears search,
   HTMLElement.prototype.scrollIntoView = function () { scrolled = true }
   await requestLocate(11)
   await flushMicrotasks()
-  const childRow = container.querySelector<HTMLElement>('[data-conversation-id="11"]')!
-  assert.ok(quietToggle.getAttribute('aria-expanded') === 'true' && childRow?.dataset.located === 'true' && scrolled && document.activeElement === childRow.querySelector('.nav-open'))
+  const rootRow = container.querySelector<HTMLElement>('[data-conversation-id="10"]')!
+  assert.ok(quietToggle.getAttribute('aria-expanded') === 'true' && rootRow.dataset.located === 'true' && scrolled && document.activeElement === rootRow.querySelector('.nav-open'))
+  assert.deepEqual(rootIds(container), [10])
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 11 })
 
   await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 20 }) })
   await requestLocate(20)
@@ -579,11 +585,10 @@ test('idle rows are single-line; role label only when ambiguous; remote node kep
   assert.ok(errRow.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-node')?.textContent === '@gpu-1' && errRow.querySelector('.sidebar-overview-meta-err') !== null)
   const localRow = findRowByTitle(container, '本地空闲会话')
   assert.ok(localRow.querySelector('.sidebar-overview-meta-node') === null && localRow.querySelector('.helmx-working-set-row-meta') === null && localRow.querySelector('.sidebar-overview-meta-profile') === null)
-  // 子会话折叠保留在单行标题行
-  const treeRow = findRowByTitle(container, '有子会话的空闲根')
-  assert.ok(treeRow.querySelector('.helmx-working-set-row-head-meta .sidebar-overview-desc-toggle') !== null && treeRow.querySelector('.helmx-working-set-row-meta') === null)
-  await actClick(treeRow.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!)
-  assert.ok(container.querySelector('[data-conversation-id="61"]') !== null)
+  const parentRow = findRowByTitle(container, '有子会话的空闲根')
+  assert.ok(parentRow.querySelector('.helmx-working-set-row-head time') && !parentRow.querySelector('.helmx-working-set-row-meta'))
+  assert.equal(parentRow.querySelectorAll('button').length, localRow.querySelectorAll('button').length)
+  assert.ok(!container.querySelector('[data-conversation-id="61"]'))
 
   // 悬停预览：本机不再是常驻信息，远程节点仍可见
   await actHover(localRow)

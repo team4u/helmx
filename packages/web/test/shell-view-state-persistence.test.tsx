@@ -117,13 +117,11 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     assert.ok(latestPersisted!.activeCollapsedKeys.has('running') && !latestLocal!.activeCollapsedKeys.has('quiet'))
   })
 
-  test('SidebarConversationList persists collapsed groups (local) and expanded trees (session)', async () => {
+  test('SidebarConversationList persists collapsed groups across refresh and a fresh browser session', async () => {
     const local = createMemoryStorage(), session = createMemoryStorage()
     const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }]
     const conversations = [
       makeConv(10, { title: 'Root Quiet', status: 'idle', updatedAt: 5000 }),
-      makeConv(11, { title: 'Child One', parentConversationId: 10, status: 'idle', updatedAt: 5100 }),
-      makeConv(12, { title: 'Child Two', parentConversationId: 10, status: 'idle', updatedAt: 5200 }),
     ]
     const appStore = makeAppStore({ profiles, conversations })
     const sidebarView: SidebarStoreView = {
@@ -132,24 +130,13 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
       locale: 'en', openTarget: appStore.actions.openTarget, pushNotice: appStore.actions.pushNotice,
     }
     const renderSidebar = (uiStore: UiStateStore) => wrapHosted(appStore, uiStore,
-      e(SidebarConversationList, { store: sidebarView, background: new Map() as ConversationBackgroundIndex, viewedConversationIds: new Set([10, 11, 12]) }))
+      e(SidebarConversationList, { store: sidebarView, background: new Map() as ConversationBackgroundIndex, viewedConversationIds: new Set([10]) }))
     for (const phase of ['initial', 'refresh', 'cold'] as const) {
       const { host, unmount } = await mountTracked(renderSidebar(makeUiStore(local, phase === 'cold' ? createMemoryStorage() : session)))
       const section = () => host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
-      const tree = () => host.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!
-      if (phase === 'initial') {
-        assert.equal(tree().getAttribute('aria-expanded'), 'false')
-        await actClick(tree())
-        assert.equal(section().getAttribute('aria-expanded'), 'true')
-      } else {
-        assert.equal(section().getAttribute('aria-expanded'), 'false')
-        await actClick(section())
-      }
-      assert.equal(tree().getAttribute('aria-expanded'), String(phase !== 'cold'))
-      if (phase !== 'cold') {
-        await actClick(section())
-        assert.equal(section().getAttribute('aria-expanded'), 'false')
-      }
+      assert.equal(section().getAttribute('aria-expanded'), String(phase === 'initial'))
+      if (phase === 'initial') await actClick(section())
+      assert.ok(!host.querySelector('[data-conversation-id="10"]'))
       unmount()
     }
   })

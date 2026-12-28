@@ -4,7 +4,7 @@ import { isImeComposingEvent } from '@helmx/ui'
 export const SIDEBAR_WORKING_SET_ROVING_SELECTOR = '.sidebar-overview-section-toggle, .nav-item-main.nav-open'
 export const SIDEBAR_WORKING_SET_ROW_SELECTOR = '.sidebar-overview-section-head, .nav-item'
 export const SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR =
-  '.nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-project-tag'
+  '.nav-item-row-actions button, .sidebar-split-action button, .sidebar-project-tag'
 export const SIDEBAR_NAV_GROUP_ROVING_SELECTOR = '.nav-item-main.nav-open'
 
 function isEditableTarget(target: Element): boolean {

@@ -948,7 +948,7 @@ test('总览搜索框 Enter 打开唯一命中，保留修饰键和输入法组�
   })
 })
 
-test('侧栏只发布命中行，按会话定位，定位同树中未命中的会话时恢复浏览', async () => {
+test('侧栏定位子会话时聚焦根会话并按需清除筛选', async () => {
   const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'conversation', conversationId: 3 } })
   await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container, rerender }) => {
     const locate = async (conversationId: number) => {
@@ -957,25 +957,21 @@ test('侧栏只发布命中行，按会话定位，定位同树中未命中的�
     }
     await actClick(container.querySelector('.sidebar-filter-toggle'))
     const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
-    await actType(input, '上线')
-    assert.deepEqual(store.getSidebarWorkingSet(), [4, 3])
-    assert.equal(container.querySelectorAll('[data-conversation-id]').length, 2)
-    const row = (id: number) => container.querySelector<HTMLElement>(`[data-conversation-id="${id}"]`)!
-    assert.equal(row(3).querySelector('.nav-item-label')?.textContent, '确认上线日期')
-    assert.equal(row(3).querySelector('.sidebar-overview-meta')?.textContent, '版本排期 / 整理需求')
+    const rootTrigger = () => container.querySelector('[data-conversation-id="1"] .nav-open')
+    await actType(input, '版本排期')
+    assert.deepEqual(store.getSidebarWorkingSet(), [1])
     await actClick(container.querySelector('.sidebar-overview-section-toggle'))
     assert.deepEqual(store.getSidebarWorkingSet(), [])
     await locate(3)
-    assert.ok(document.activeElement === row(3).querySelector('.nav-open') && input.value === '上线')
-    await actKey(document.activeElement, 'ArrowUp')
-    assert.ok(document.activeElement === row(4).querySelector('.nav-open'))
-    await actKey(document.activeElement, 'Enter', { ctrlKey: true })
-    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 4 })
-    await actClick(row(3).querySelector('.conversation-ancestor-path'))
+    assert.ok(document.activeElement === rootTrigger() && input.value === '版本排期')
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    await actType(input, '上线')
+    assert.deepEqual(store.getSidebarWorkingSet(), [])
     await runAct(() => store.actions.openTarget('conversation:5'))
     await locate(5)
-    assert.ok(document.activeElement === row(5).querySelector('.nav-open'))
-    assert.ok(!container.querySelector('.conversation-ancestor-path'))
+    assert.ok(document.activeElement === rootTrigger())
+    assert.deepEqual(store.getSidebarWorkingSet(), [1])
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 5 })
+    assert.ok(!container.querySelector('.sidebar-search-input'))
   })
 })

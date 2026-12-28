@@ -42,26 +42,20 @@ async function withSidebarList(conversations: ConversationSummary[], fn: (ctx: {
 
 afterEach(() => disposeOverviewTestEnv())
 
-test('SidebarConversationList: root/descendant menus, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10 guards', async () => {
+test('SidebarConversationList: root row menu, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10 guards', async () => {
   const stub = installConversationMutationStub()
   try {
     await withSidebarList(
       [conv({ id: 1, title: '根会话 A', createdAt: 9000, updatedAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '子代理 Alpha', status: 'blocked', createdAt: 9100, updatedAt: 9200 })],
-      async ({ store, container }) => {
+      async ({ container }) => {
         const rootBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="根会话 A"]')!
         const rootRow = rootBtn.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
-        const descRow = container.querySelector<HTMLButtonElement>('.sidebar-overview-descendant button.nav-open[title="子代理 Alpha"]')!.closest<HTMLElement>('.nav-item.sidebar-overview-descendant')!
 
         assert.equal((await rightClick(rootRow)).defaultPrevented, true)
-        assert.ok(rootRow.getAttribute('data-context-menu-open') === 'true' && descRow.getAttribute('data-context-menu-open') === null)
+        assert.equal(rootRow.getAttribute('data-context-menu-open'), 'true')
         for (const l of ['Open in workbench', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
         await dismissMenu()
         assert.ok(rootRow.getAttribute('data-context-menu-open') === null && document.activeElement === rootBtn)
-
-        assert.equal((await rightClick(descRow, { clientX: 96, clientY: 112 })).defaultPrevented, true)
-        assert.ok(descRow.getAttribute('data-context-menu-open') === 'true' && menuLabels().includes('Open in workbench') && !menuLabels().includes('Archive conversation'))
-        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' })); await flushMacrotask(0)
-        assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
 
         await actPointerDown(rootRow.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks(); assert.equal(menuCount(), 1)
         await rightClick(rootRow, { clientX: 120, clientY: 80 })

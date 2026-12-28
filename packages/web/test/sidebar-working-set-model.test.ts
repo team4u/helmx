@@ -63,7 +63,12 @@ test('sidebar promotes pinned and active trees before splitting quiet roots by f
   assert.equal(ws.totalRootCount, 11)
   assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['open', 'resolved', 'open', 'resolved', 'open'])
   const search = buildSidebarGroupedWorkingSet({ ...input, query: '会话' })
-  assert.deepEqual(search.groups.at(-1)?.cards.map(c => c.targetConversationId), [11, 10, 9, 90, 7])
+  assert.deepEqual(search.groups.at(-1)?.cards.map(c => c.root.id), [11, 10, 9, 7])
+  const runningRoot = buildSidebarGroupedWorkingSet({ ...input, query: '#5' })
+  assert.equal(runningRoot.groups[0]?.key, 'bucket:running')
+  assert.equal(runningRoot.singleMatchId, 5)
+  assert.equal(runningRoot.groups[0]?.cards[0]?.summaryText, '1 sub-conversations active')
+  assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, query: 'sub-conversations active' }).groups, [])
 })
 
 test('open blockers outrank unread completions in overview filters, counts and the sidebar', () => {
@@ -113,7 +118,7 @@ test('quiet caps retain opened roots and nested children, while search and all a
   assert.equal(totalRootCount, 84)
   assert.deepEqual(groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 10])
   assert.deepEqual(groups.at(-1)?.cards.map(c => c.root.id), [36, 35, 34, 33, 32, 31, 30, 29, 25, 1])
-  assert.deepEqual(list('会话').groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 26])
+  assert.deepEqual(list('会话').groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 24])
   const overview = groupOverviewCards(cards, 'status', zhT, { tracking })
   assert.deepEqual(overview.slice(-3).map(g => [g.label, g.cards.length]), [['跟进中', 12], ['空闲', 24], ['已解决', 12]])
   assert.deepEqual(list('#26').groups.flatMap(g => g.cards.map(c => c.root.id)), [26])
@@ -172,7 +177,7 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
   assert.equal(extractCachedConversationSnippet(detail, live), 'Streaming latest token...')
   const preview = buildConversationHoverPreview({ card: cards[0]!, statusText: 'Running', detail, live: undefined, t: enT })
   assert.ok(preview.idText === '#42' && preview.pinned && preview.nodeLabel === '@gpu-1' && preview.modelText === 'anthropic/claude-sonnet-4 (medium)' &&
-    preview.cwd === '/repo/auth' && preview.turnsText === '4 turns' && preview.subCountText === '1 sub-tasks' && preview.snippetText === 'Checked signature verification and expiry checks.')
+    preview.cwd === '/repo/auth' && preview.turnsText === '4 turns' && preview.snippetText === 'Checked signature verification and expiry checks.')
 
   const conversations = [
     conv({ id: 10, title: 'Root', status: 'idle', updatedAt: 5000 }),
@@ -181,12 +186,15 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
     conv({ id: 30, title: 'Cron', ownedBy: 'helmx', updatedAt: 3000 }),
   ]
   const allCards = buildOverviewCards({ conversations, background: new Map(), profiles: PROFILES, plugins: [], t: zhT })
-  const ws = buildSidebarGroupedWorkingSet({ cards: allCards, t: zhT })
-  const baseLoc = { allCards, groups: ws.groups, expandedCardIds: new Set<number>(), searchActive: false, conversations }
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, collapsedKeys: new Set(['bucket:quiet']) }),
-    { kind: 'locate', targetId: 11, rootId: 10, groupKey: 'bucket:quiet', needsClearSearch: false, needsUncollapseGroup: true, needsExpandTree: true })
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 20, collapsedKeys: new Set() }), { kind: 'archived', conversationId: 20 })
-  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 30, collapsedKeys: new Set() }), { kind: 'automated', conversationId: 30 })
+  const baseLoc = { allCards, hasRow: (id: number) => id === 10, searchActive: false, conversations }
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11 }),
+    { kind: 'locate', targetId: 10, needsClearSearch: false })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, searchActive: true }),
+    { kind: 'locate', targetId: 10, needsClearSearch: false })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 11, searchActive: true, hasRow: () => false }),
+    { kind: 'locate', targetId: 10, needsClearSearch: true })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 20 }), { kind: 'archived', conversationId: 20 })
+  assert.deepEqual(resolveLocateConversationTarget({ ...baseLoc, conversationId: 30 }), { kind: 'automated', conversationId: 30 })
 
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 2, 4, new Set([1, 2, 4, 5])), [2, 4])
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 4, 1, new Set([1, 2, 3, 4, 5])), [1, 2, 3, 4])

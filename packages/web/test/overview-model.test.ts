@@ -10,14 +10,12 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import {
   buildArchivedOverviewCards, buildOverviewActiveFilters, buildOverviewCards, buildSidebarGroupedWorkingSet,
-  filterOverviewCards, groupOverviewCards, isOverviewDescendantActive, isOverviewLongRunning, isOverviewLongWaiting,
+  filterOverviewCards, groupOverviewCards, isOverviewLongRunning, isOverviewLongWaiting,
   overviewBucketCounts, overviewDescendantRows, overviewRowId, overviewFilterOptions, overviewFilterParamsRepair,
   overviewNodeKey, overviewProjectKey, overviewProjectLabel,
   overviewProjectOptions, overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
-  resolveOverviewCardTiming, resolveOverviewDescendantChipAnchor, resolveSidebarOverviewDescendants,
-  resolveSidebarOverviewPrimaryTarget, resolveUnreadFinalResultTarget,
+  resolveOverviewCardTiming, resolveOverviewDescendantChipAnchor, resolveUnreadFinalResultTarget,
   OVERVIEW_DESCENDANT_LIMIT, OVERVIEW_LONG_RUNNING_THRESHOLD_MS, OVERVIEW_LONG_WAITING_THRESHOLD_MS,
-  SIDEBAR_DESCENDANT_AUTO_LIMIT,
   type OverviewCard,
 } from '../src/overview/overview-model.js'
 import { conversationScopeKey, readConversationDirectory, resolveConversationScope, scopedAgentTarget, conversationRootFilter } from '../src/overview/conversation-groups.js'
@@ -148,10 +146,10 @@ test('搜索按根角色和工作目录限定整棵树，每个命中独立打�
   assert.deepEqual(groupOverviewCards(results, 'profile', enT).map(g => [g.key, g.cards.length]), [['profile:assistant', 3]])
   assert.equal(overviewBucketCounts(cards, { ...base, query: '期' }).needs_attention, 2)
   const list = (query: string, profileId = 'assistant') => buildSidebarGroupedWorkingSet({ cards, profileId, query, t: enT })
-  assert.deepEqual(list('上线').groups.flatMap(g => g.cards.map(c => c.targetConversationId)), [4, 5, 3])
+  assert.deepEqual(list('上线').groups, [])
   assert.equal(list('上线').singleMatchId, undefined)
-  assert.equal(list('日期').singleMatchId, 3)
-  assert.equal(list(' #3 ', '').singleMatchId, 3)
+  assert.equal(list('日期').singleMatchId, undefined)
+  assert.equal(list(' #3 ', '').singleMatchId, undefined)
   assert.equal(list('#3', 'coder').singleMatchId, undefined)
   assert.equal(list('#1').singleMatchId, 1)
   assert.equal(list('  ').singleMatchId, 1)
@@ -167,12 +165,16 @@ test('子会话错误只命中自身，普通数字继续搜索标题、目录�
     conv({ id: 1, title: 'Design', cwd: '/srv/release-2025' }),
     conv({ id: 2, title: 'Log service', parentConversationId: 1, status: 'error', lastError: 'HTTP 502' }),
     conv({ id: 3, title: '502 guide' }),
+    conv({ id: 4, parentConversationId: 404, title: 'Detached child' }),
   ])
   const find = (query: string) => buildSidebarGroupedWorkingSet({ cards, query, t: enT })
-  assert.equal(find('HTTP').singleMatchId, 2)
+  const overview = (query: string) => filterOverviewCards(cards, { bucket: 'all', profileId: '', nodeId: '', query }).map(overviewRowId)
+  assert.deepEqual(overview('HTTP'), [2])
+  assert.equal(find('HTTP').singleMatchId, undefined)
   assert.equal(find('2025').singleMatchId, 1)
-  assert.deepEqual(find('502').groups.flatMap(group => group.cards.map(overviewRowId)), [2, 3])
+  assert.deepEqual(find('502').groups.flatMap(group => idsOf(group.cards)), [3])
   assert.deepEqual(find('#502').groups, [])
+  assert.deepEqual(find('#4').groups, [])
 })
 
 test('parseOverviewFilterParams / Repair / groupOverviewCards / URL hash 往返', () => {
@@ -312,48 +314,13 @@ test('overviewFilterOptions / buildOverviewActiveFilters：筛选只在有效时
   assert.deepEqual(buildOverviewActiveFilters({ project: '', profileId: '', nodeId: '', source: 'automated', archivedView: true, profileOptions, t: enT }), [])
 })
 
-test('resolveSidebarOverviewDescendants / PrimaryTarget：活跃分支浮现、切换不重排及宽嵌套树上限', () => {
-  const vis = (card: OverviewCard, expanded: boolean, active: number[]) =>
-    resolveSidebarOverviewDescendants({ card, expanded, activeConversationIds: new Set(active) }).visible.map((d) => d.conv.id)
-
-  const [card] = buildCards([
-    conv({ id: 10, title: '主任务', createdAt: 9000 }),
-    conv({ id: 11, parentConversationId: 10, title: '审批子代理', status: 'blocked', pendingAskCount: 1, pendingAskSince: 5000, createdAt: 9200 }),
-    conv({ id: 12, parentConversationId: 10, title: '历史调研子代理', createdAt: 9100 }),
-    conv({ id: 13, parentConversationId: 10, title: '已完成子代理', status: 'done', createdAt: 9050 }),
-  ])
-  const descendants = overviewDescendantRows(card!).all
-  assert.deepEqual([card!.targetConversationId, isOverviewDescendantActive(descendants[0]!), isOverviewDescendantActive(descendants[1]!)], [11, true, false])
-
-  const def = resolveSidebarOverviewDescendants({ card: card!, expanded: false, activeConversationIds: new Set() })
-  assert.deepEqual([def.visible.map((d) => d.conv.id), def.hiddenCount, def.hasCollapsibleQuiet, resolveSidebarOverviewPrimaryTarget(card!, def.visible), resolveSidebarOverviewPrimaryTarget(card!, [])], [[11], 2, true, 10, 11])
-  const viewed = resolveSidebarOverviewDescendants({ card: card!, expanded: false, activeConversationIds: new Set([12]) })
-  assert.deepEqual([viewed.visible.map((d) => d.conv.id), viewed.hiddenCount], [[11, 12], 1])
-  const exp = resolveSidebarOverviewDescendants({ card: card!, expanded: true, activeConversationIds: new Set() })
-  assert.deepEqual([exp.visible.map((d) => d.conv.id), exp.hiddenCount, exp.hasCollapsibleQuiet], [[11, 13, 12], 0, true])
-
-  const [quietCard] = buildCards([conv({ id: 1, createdAt: 1000 }), ...[12, 13, 14, 15].map((id) => conv({ id, parentConversationId: 1, title: `worker-${id}`, createdAt: id * 100 }))])
-  assert.deepEqual(overviewDescendantRows(quietCard!).direct.map((d) => d.conv.id), [12, 13, 14, 15])
-  for (const active of [[], [13], [15], [15, 13]]) assert.deepEqual(vis(quietCard!, true, active), [12, 13, 14, 15])
-  assert.deepEqual([vis(quietCard!, false, [15]), vis(quietCard!, false, [15, 13])], [[15], [13, 15]])
-
-  const [attnCard] = buildCards([conv({ id: 2, createdAt: 2000 }), conv({ id: 21, parentConversationId: 2, status: 'error', createdAt: 2500 }), conv({ id: 22, parentConversationId: 2, status: 'blocked', pendingAskCount: 1, createdAt: 2400 }), conv({ id: 23, parentConversationId: 2, createdAt: 2300 })])
-  assert.deepEqual(overviewDescendantRows(attnCard!).direct.map((d) => d.conv.id), [22, 21, 23])
-  assert.deepEqual([vis(attnCard!, false, []), vis(attnCard!, false, [21]), vis(attnCard!, false, [23]), vis(attnCard!, true, [23])], [[22, 21], [22, 21], [22, 21, 23], [22, 21, 23]])
-
-  const [cappedCard] = buildCards([conv({ id: 3, createdAt: 3000 }), ...[31, 32, 33].map((id) => conv({ id, parentConversationId: 3, status: 'error', createdAt: id * 100 })), conv({ id: 34, parentConversationId: 3, createdAt: 3400 })])
-  assert.deepEqual(vis(cappedCard!, false, []), [31, 32, 33])
-  const capped = resolveSidebarOverviewDescendants({ card: cappedCard!, expanded: false, activeConversationIds: new Set([34]) })
-  assert.deepEqual([capped.visible.length, capped.visible.map((d) => d.conv.id), capped.hiddenCount], [SIDEBAR_DESCENDANT_AUTO_LIMIT, [31, 32, 34], 1])
-
+test('overviewDescendantRows 展示宽树分支和后代状态', () => {
   const wideConvs = [conv({ id: 100 }), ...Array.from({ length: 18 }, (_, i) => [conv({ id: 200 + i, parentConversationId: 100, title: `worker-${i}`, status: 'working' }), conv({ id: 300 + i, parentConversationId: 200 + i, title: `nested-${i}`, status: i < 5 ? 'error' : 'working' })]).flat()]
   const [wideCard] = buildCards(wideConvs)
   const { all, direct } = overviewDescendantRows(wideCard!)
   assert.equal(direct.length, 18)
   assert.equal(all.length, 36)
   assert.deepEqual([direct[0]!.conv.id, direct[0]!.subtreeDescendantCount, direct[0]!.subtreeErrorCount], [200, 1, 1])
-  const wideCol = resolveSidebarOverviewDescendants({ card: wideCard!, expanded: false, activeConversationIds: new Set() })
-  assert.deepEqual([wideCol.visible.map((i) => i.conv.id), wideCol.hiddenCount, vis(wideCard!, false, [317]), vis(wideCard!, true, []).length], [[200, 201, 202], 15, [200, 201, 217], 18])
 })
 
 test('buildNewTopicCandidates / buildSidebarGroupedWorkingSet 与分组持久化', () => {

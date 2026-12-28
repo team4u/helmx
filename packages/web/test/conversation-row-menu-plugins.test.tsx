@@ -75,10 +75,6 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     assert.equal(h.listeners.size, 0)
     assert.ok(!host.querySelector('[data-plugin-id]'))
-    await rightClick(mustQuery(host, '.sidebar-overview-descendant'))
-    assert.ok(!item('Discuss separately') && !item('Link to project'))
-    assert.equal(h.listeners.size, 0)
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' }))
     await actPointerDown(more(2))
     assert.deepEqual([...h.listeners.values()], [2])
     for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Discuss separately', 'Remove from project']) assert.ok(item(label), label)
