@@ -16,6 +16,19 @@ import { checkEditRevision, editFailure, editStructuredOutput } from './edit-fee
 import { basenameForShape, changedSinceSnapshot, dirnameForShape, fileValue, readStrictFileSnapshot } from './file-env.js'
 import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
 
+export const FILE_TOOL_PROMPT_GUIDELINES = [
+  {
+    name: 'edit',
+    promptGuidelines: [
+      'Prefer `edit` for modifying existing text files. Use `edits[]` for multiple changes in the same file. ' +
+      'Do not use shell commands such as `apply_patch`, `sed -i`, or Python scripts for routine file edits. ' +
+      'Reserve shell-based modifications for bulk transformations, code generation, or operations the file tools cannot express. ' +
+      'If an edit fails due to a mismatch, re-read the file and retry.',
+    ],
+  },
+  { name: 'write', promptGuidelines: ['Prefer `write` for creating new text files.'] },
+]
+
 const writeParameters = obj({
   path: str({ description: 'Target file path (relative to cwd or absolute; creates parent dirs)' }),
   content: str({ description: 'UTF-8 text content to write' }),
