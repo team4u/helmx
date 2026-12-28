@@ -64,11 +64,16 @@ export class LockedJsonStore<State> extends WriteGuard {
     readonly path: string,
     options: PlatformWriteOptions,
     private readonly normalize: (raw: unknown, path: string) => State,
-    private readonly file: { crossProcess?: boolean; mode?: number; encode?: (state: State) => unknown } = {},
+    private readonly file: {
+      crossProcess?: boolean
+      mode?: number
+      encode?: (state: State) => unknown
+      read?: typeof readJsonFileOptional
+    } = {},
   ) { super(options) }
 
   async readRaw() {
-    const raw = await readJsonFileOptional(this.path)
+    const raw = await (this.file.read ?? readJsonFileOptional)(this.path)
     return { raw, state: this.normalize(raw, this.path) }
   }
 

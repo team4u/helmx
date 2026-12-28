@@ -13,6 +13,7 @@ import { updateCliCredentials } from '../src/credentials.js'
 import { CliError } from '../src/errors.js'
 import { DEFAULT_HUB_URL, resolveEndpoint } from '../src/hub-client.js'
 import { withTimeout } from '@helmx/test-kit'
+import { CredentialService } from '@helmx/platform'
 import {
   assertMatches,
   deferred,
@@ -47,8 +48,10 @@ test('setup/login token persistence (0600 cli-token), credentials.json isolation
   // login writes 0600 cli-token without touching credentials.json
   const credFile = path.join(dir, 'credentials.json')
   const tokenFile = path.join(dir, 'cli-token')
-  const legacyBefore = `${JSON.stringify({ providers: { openai: 'sk-x' }, pluginSecrets: { herdr: 's' }, futureKey: 1 }, null, 2)}\n`
-  await fsp.writeFile(credFile, legacyBefore)
+  const credentials = new CredentialService(dir)
+  await credentials.set('openai', 'sk-x')
+  await credentials.setPluginSecret('test:herdr', 'key', 'fixture-secret')
+  const before = await fsp.readFile(credFile, 'utf8')
 
   // status without token -> unauthenticated
   assert.deepEqual(await json(['status'], { extraEnv: { HELMX_TOKEN: undefined } }), { configured: true, authenticated: false })
@@ -60,7 +63,7 @@ test('setup/login token persistence (0600 cli-token), credentials.json isolation
   assert.equal((await json<{ token: string }>(['login', '--password', 'pw'], { extraEnv: { HELMX_TOKEN: undefined } })).token, 'tok-1')
   await assertPrivateCredentialFile(tokenFile)
   assert.deepEqual(JSON.parse(await fsp.readFile(tokenFile, 'utf8')), { hubUrl: hub.url, token: 'tok-1' })
-  assert.equal(await fsp.readFile(credFile, 'utf8'), legacyBefore)
+  assert.equal(await fsp.readFile(credFile, 'utf8'), before)
 
   // status with stored token -> authenticated
   assert.deepEqual(await json(['status'], { extraEnv: { HELMX_TOKEN: undefined } }), { configured: true, authenticated: true })
@@ -199,7 +202,6 @@ test('cross-process concurrency: concurrent CLI login writes & Hub CredentialSer
       child.on('error', reject)
       child.on('close', (code) => resolve({ code, err }))
     })
-  const { CredentialService } = await import('@helmx/platform')
   const svc = new CredentialService(dataDir)
   await svc.set('base', 'sk-base-0123456789')
 
@@ -224,7 +226,10 @@ test('cross-process concurrency: concurrent CLI login writes & Hub CredentialSer
   assert.equal(finalToken.hubUrl, hub.url)
   assert.match(finalToken.token, /^tok-cli-pw-[0-3]$/)
   assert.deepEqual(await svc.list(), ['base', 'provider-0', 'provider-1', 'provider-2', 'provider-3'])
-  for (let i = 0; i < contenders; i++) assert.equal(final.providers[`provider-${i}`]?.value, `sk-value-${i}`)
+  for (let i = 0; i < contenders; i++) {
+    assert.equal(await svc.get(`provider-${i}`), `sk-value-${i}`)
+    assert.match(final.providers[`provider-${i}`]!.value, /^helmx:v1:/)
+  }
   await assertPrivateCredentialFile(path.join(dataDir, 'credentials.json'))
   await assertPrivateCredentialFile(path.join(dataDir, 'cli-token'))
   assert.deepEqual((await fsp.readdir(dataDir)).filter((f) => f.includes('.lock') || f.includes('.tmp')), [])

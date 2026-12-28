@@ -14,6 +14,7 @@ import { HelmxError, PROFILE_DETAIL_SECTION_SLOT, type ConversationSummary } fro
 import { createHelmx } from '../../hub/src/app.js'
 import { createHubHandler } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { CredentialService } from '@helmx/platform'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
@@ -206,7 +207,9 @@ test('triggers6-9 & 11: webhook CRUD、HTTP 验签、defang/UTF-8、0600 无 SQL
   const credPath = join(env.dataDir, 'credentials.json')
   await waitFor(() => existsSync(credPath))
   assertMode0600(statSync(credPath))
-  assert.equal((JSON.parse(readFileSync(credPath, 'utf8')) as { pluginSecrets: Record<string, Record<string, string>> }).pluginSecrets[TRIGGERS]!['webhook:ci'], S1)
+  const credentials = new CredentialService(env.dataDir)
+  assert.equal(await credentials.getPluginSecret(TRIGGERS, 'webhook:ci'), S1)
+  assert.equal(readFileSync(credPath, 'utf8').includes(S1), false)
   await kernel.documentStore.flush()
   const db = new DatabaseSync(join(env.dataDir, 'state.sqlite'), { readOnly: true })
   try {
@@ -216,7 +219,7 @@ test('triggers6-9 & 11: webhook CRUD、HTTP 验签、defang/UTF-8、0600 无 SQL
     }
   } finally { db.close() }
   await invoke('webhook_delete', { id: 'hook-b' })
-  await waitFor(() => { const raw = readFileSync(credPath, 'utf8'); return !raw.includes(S2) && raw.includes(S1) })
+  assert.deepEqual((await credentials.listPluginSecrets())[TRIGGERS], { 'webhook:ci': S1 })
 
   // disable 后路由撤下、动作拒绝、doc 404
   await assertRejectsCode(() => host.disable(TRIGGERS), 'plugin_in_use', 409)

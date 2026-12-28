@@ -519,11 +519,14 @@ test('CredentialService, ProviderService, MemoryStore concurrency, and cross-pro
   const regDir = await freshDataDir()
   const regCreds = new CredentialService(regDir)
   const credPath = join(regDir, 'credentials.json')
-  const raw = { cli: { hubUrl: 'http://127.0.0.1:3202', token: 'cli-tok' }, providers: { openai: { value: 'sk-first', createdAt: 't1', updatedAt: 't1' } }, pluginSecrets: {}, extraFlag: true }
+  await regCreds.set('openai', 'sk-first')
+  const raw = { ...JSON.parse(await readFile(credPath, 'utf8')), cli: { hubUrl: 'http://127.0.0.1:3202', token: 'cli-tok' }, extraFlag: true }
   await writeFile(credPath, JSON.stringify(raw, null, 2), { mode: 0o600 })
   await regCreds.set('anthropic', 'sk-second')
   const after = JSON.parse(await readFile(credPath, 'utf8'))
-  assert.deepEqual(after.cli, raw.cli); assert.equal(after.extraFlag, true); assert.equal(after.providers.openai.value, 'sk-first')
+  assert.deepEqual(after.cli, raw.cli); assert.equal(after.extraFlag, true)
+  assert.equal(await regCreds.get('openai'), 'sk-first')
+  assert.equal(after.providers.openai.value, raw.providers.openai.value)
   await regCreds.delete('openai')
   assert.deepEqual(JSON.parse(await readFile(credPath, 'utf8')).cli, raw.cli)
 
