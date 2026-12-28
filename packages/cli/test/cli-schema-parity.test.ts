@@ -154,7 +154,10 @@ test('conversation query CLI forwards overview filters and translates --current 
   assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupKey: 'flat', before: 'previous' })
   assert.deepEqual(await json([...args, '--groups-only']), result)
   assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupsOnly: true })
+  await json([...args, '--groups-only', '--include-options=false', '--metadata-offset', '256', '--metadata-revision', 'revision'])
+  assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupsOnly: true, includeOptions: false, metadataOffset: 256, metadataRevision: 'revision' })
   const called = hits.length
+  await fail([...args, '--groups-only', '--metadata-offset', '256'], 'invalid_flag_value')
   await fail([...args, '--current', '--anchor-row-id', '42'], 'conflicting_flags', current)
   await fail([...args, '--groups-only', '--group-key', 'flat'], 'invalid_flag_value')
   await fail([...args, '--after', 'next'], 'invalid_flag_value')

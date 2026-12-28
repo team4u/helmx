@@ -160,8 +160,6 @@ export function assembleRuntimeServices(
     } else if (event.type === 'conversation.upsert') {
       // Archive queries also return counts for the active tabs. Token/live frames do not change these counts.
       conversationActivityRevision++
-    } else if (event.type === 'plugin.doc.updated' && 'doc' in event) {
-      archiveQueries.invalidateDirectory(`groups:${event.doc.pluginId}/${event.doc.name}`)
     } else if (event.type === 'conversation.deleted' && 'conversationId' in event) {
       sessionDocStreams.closeForConversation(event.conversationId)
     } else if (event.type === 'models.changed' && 'payload' in event) {
@@ -522,7 +520,11 @@ export function assembleRuntimeServices(
   const queryTrees = async (input: ConversationTreeQuery) => {
     const prepared = prepareConversationTreeQuery(input, events.bootId, Date.now())
     const archive = prepared.bucket === 'archived'
-    const revision = () => `${store.conversationQueryRevision}:${conversationActivityRevision}:${pluginPrefixEpoch}:${stashService.redactionRevision}`
+    const plugins = pluginHost()
+    const revision = () => JSON.stringify([
+      store.conversationQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
+      plugins.conversationDirectoryRevision, stashService.redactionRevision, plugins.activePluginIds(),
+    ])
     // The query index stores IDs and sort keys. Loading row metadata here keeps CAS versions fresh.
     const project = (index: ReturnType<typeof indexConversationTreeQuery>) => {
       const visited = new Map<number, ConversationSummary | undefined>()
@@ -542,14 +544,13 @@ export function assembleRuntimeServices(
     if (cached) return project(cached)
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const epoch = pluginPrefixEpoch
+      const epoch = profilesSvc.mutationEpoch
       const profiles = await profilesSvc.list()
-      // Do not pair a stale profile catalog with a watermark that has already passed its change.
-      if (epoch !== pluginPrefixEpoch) continue
+      // File watchers also invalidate profile reads without a profile.changed event.
+      if (epoch !== profilesSvc.mutationEpoch) continue
       const current = archive ? archiveQueries.get(prepared.digest, revision()) : undefined
       if (current) return project(current)
-      const plugins = pluginHost()
-      const activePlugins = new Set(plugins.list().filter(isPluginSummaryActive).map(p => p.id))
+      const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
       const index = indexConversationTreeQuery(prepared, { conversations: conversations.listConversations(), profiles, activePlugins, directories, redact })
       if (archive) archiveQueries.set(prepared.digest, index)

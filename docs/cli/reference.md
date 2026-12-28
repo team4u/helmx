@@ -104,7 +104,8 @@
 
 `POST /api/conversations/query` 与 `core:conversations.query` 接受同一份 JSON。比如 `{"q":"#42","bucket":"archived","anchorRowId":42,"limit":20}` 在归档中定位会话 42。子会话命中时，`rowId` 等于子会话 ID，范围与分组仍取自 `root`。`ancestorPath` 描述打开目标的祖先路径，从较远的祖先到直接父会话，最多保留最近 32 层。`targetStateChangeSeq` 对应 `targetConversationId`，可作为修改操作的 `expectedStateSeq`。
 
-- `groups` 返回选中标签下所有匹配组的键和行数。`groupsOnly: true` 返回分组、计数和筛选选项，`page` 为 `null`。需要卡片时传 `groupKey` 读取指定分组，省略时读取首组。传 `anchorRowId` 时自动选择锚点所在组。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
+- `groupsOnly: true` 读取有序分组和筛选选项目录，`page` 为 `null`。仅需分组时传 `includeOptions: false`。存在 `nextMetadataOffset` 时，保持筛选条件和 `includeOptions`，同时传回 `metadataOffset` 与 `metadataRevision`。目录内容变化时返回 `409 conversation_query_metadata_changed`，从目录首片重读。跨片的 `groups`、筛选选项和不可用目录按返回顺序合并，同键目录的子分组合并到同一目录。
+- 显式传 `groupKey` 时返回指定组的卡片和组计数。省略 `groupKey` 时返回目录首片和首组卡片，传 `anchorRowId` 则返回锚点所在组的卡片。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
 - `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，未指定工作目录的组键为 `project`。插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`scope` 支持 `independent`、`groups:<pluginId>/<doc>/<groupId>` 和以 `/` 结尾的目录未关联范围。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
 - 用同一组 `groupKey` 和筛选条件，将 `page.nextCursor` 传给 `after`，或将 `page.previousCursor` 传给 `before`。游标以排序键定位，边界行删除后仍可续读。排序变化可以使行跨页移动，客户端可用 `bootId` 与 `seq` 判断是否需要重读。Hub 重启后请从首页或锚点重新读取。日期分组请传浏览器的 `timeZone`，默认使用 UTC，跨日时重新读取。读取期间 Profile 或插件目录持续变更会返回 `409 conversation_query_catalog_changed`，客户端可重试。
 - `coverage.activity` 为 `native`，覆盖可见运行、阻塞和待审批、失败、原生压缩、未读完成。`viewedConversationIds` 可传当前打开的会话 ID。`coverage.tracking` 为 `unavailable`，插件跟进与失败投影、插件后台徽标，以及基于本地化摘要文案的搜索留在使用端。`coverage.unavailableDirectories` 列出不能用于文本匹配的公开目录。

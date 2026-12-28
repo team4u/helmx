@@ -129,6 +129,8 @@ export class PluginHost {
   private managedRecordOf?: (pluginId: string) => PluginPackageRecord | undefined;
   private managementHostPort?: PluginManagementHost;
   private releaseConversationDeletedListener?: () => void;
+  private conversationDirectoryVersion = 0;
+  get conversationDirectoryRevision(): number { return this.conversationDirectoryVersion; }
   private readonly fallbackEmitDiagnostic: KernelDiagnosticEmitter;
 
   constructor(protected readonly options: PluginHostOptions) {
@@ -140,7 +142,10 @@ export class PluginHost {
     for (const name of Object.keys(HOOK_ALLOWED_ACTIONS) as HookName[]) this.pipelines.set(name, new HookPipeline(name));
     this.docRegistry = new PluginDocRegistry(
       options.docs,
-      (pluginId, name, value) => options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId, name, value } satisfies PublicPluginDoc }),
+      (pluginId, name, value) => {
+        if (this.plugins.get(pluginId)?.conversationGroups?.some(group => group.doc === name)) this.conversationDirectoryVersion += 1;
+        options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId, name, value } satisfies PublicPluginDoc });
+      },
       {
         sessionStore: options.sessionDocs,
         encryption: options.encryption,
@@ -325,7 +330,8 @@ export class PluginHost {
     const policy = conversationId === undefined ? undefined : this.toolPolicy(conversationId);
     return policy ? actions.filter(action => allowsAction(policy, action)) : actions;
   }
-  listUi(): PluginUiContribution[] { this.assertNotDisposed(); return this.uiRegistry.listUi(getActiveEnabledPluginIds(this.plugins)); }
+  activePluginIds(): string[] { this.assertNotDisposed(); return getActiveEnabledPluginIds(this.plugins); }
+  listUi(): PluginUiContribution[] { return this.uiRegistry.listUi(this.activePluginIds()); }
 
   private channelLifecycleOf(pluginId: string) {
     if (this.disposed) return undefined;

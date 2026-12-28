@@ -11,7 +11,10 @@ import type { PluginHost } from '../plugins/plugin-host.js'
 
 type Redact = (text: string) => string
 type Group = ConversationTreeQueryResult['groups'][number]
-type DirectoryOption = ConversationTreeQueryResult['options']['directories'][number]
+type Options = NonNullable<ConversationTreeQueryResult['options']>
+type DirectoryOption = Options['directories'][number]
+type MetadataPage = Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'options' | 'nextMetadataOffset'>
+type MetadataCatalog = { revision: string; pages: Map<number, MetadataPage> }
 type DirectoryGroup = DirectoryOption['groups'][number] & { nodeId?: string; cwd?: string }
 type Directory = { key: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Map<number, DirectoryGroup> }
 type DirectoryHost = Pick<PluginHost, 'listUi' | 'getPublicDoc'>
@@ -130,7 +133,8 @@ type Section = { group: Group; candidates: Candidate[] }
 interface ConversationTreeIndex {
   sections: ReadonlyMap<string, Section>
   rowCount: number
-  metadata: Omit<ConversationTreeQueryResult, 'bootId' | 'seq' | 'page'>
+  metadata: Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'counts'> & { options: Options }
+  catalogs: Map<boolean, MetadataCatalog>
 }
 type ReadConversation = (id: number) => ConversationSummary | undefined
 
@@ -347,7 +351,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
 
   const duplicateLabels = new Map<string, number>()
   for (const label of profileLabels.values()) duplicateLabels.set(label, (duplicateLabels.get(label) ?? 0) + 1)
-  return { sections, rowCount, metadata: {
+  return { sections, rowCount, catalogs: new Map(), metadata: {
     counts, groups,
     coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [...unavailableDirectories] },
     options: {
@@ -360,6 +364,65 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   } }
 }
 
+const MAX_METADATA_PAGE_ITEMS = 256
+const MAX_METADATA_PAGE_BYTES = 256 * 1024
+
+function metadataPage(index: ConversationTreeIndex, input: ConversationTreeQuery, digest: string): MetadataPage & { metadataRevision: string } {
+  const withOptions = input.includeOptions !== false
+  let catalog = index.catalogs.get(withOptions)
+  if (!catalog) {
+    const { coverage, options } = index.metadata
+    const hash = createHash('sha256').update(JSON.stringify([digest, withOptions, withOptions ? [options.hasUnspecifiedProject, options.sources] : null]))
+    const pages = new Map<number, MetadataPage>()
+    const newPage = (): MetadataPage => ({
+      groups: [], coverage: { ...coverage, unavailableDirectories: [] },
+      options: withOptions ? { ...options, profiles: [], nodes: [], projects: [], directories: [] } : undefined,
+    })
+    let page = newPage()
+    let offset = 0, start = 0, bytes = 0
+    function append(kind: string, value: unknown, write: (target: MetadataPage) => void) {
+      const line = JSON.stringify([kind, value]) + '\n'
+      const size = Buffer.byteLength(line)
+      if (offset > start && (offset - start >= MAX_METADATA_PAGE_ITEMS || bytes + size > MAX_METADATA_PAGE_BYTES)) {
+        page.nextMetadataOffset = offset
+        pages.set(start, page)
+        page = newPage()
+        start = offset
+        bytes = 0
+      }
+      hash.update(line)
+      write(page)
+      offset++
+      bytes += size
+    }
+    for (const group of index.metadata.groups) append('group', group, target => target.groups.push(group))
+    for (const key of coverage.unavailableDirectories) append('unavailable', key, target => target.coverage.unavailableDirectories.push(key))
+    if (withOptions) {
+      for (const option of options.profiles) append('profile', option, target => target.options!.profiles.push(option))
+      for (const node of options.nodes) append('node', node, target => target.options!.nodes.push(node))
+      for (const option of options.projects) append('project', option, target => target.options!.projects.push(option))
+      for (const { key, label, groups } of options.directories) {
+        if (!groups.length) append('directory', [key, label], target => target.options!.directories.push({ key, label, groups: [] }))
+        for (const group of groups) append('directoryGroup', [key, label, group], target => {
+          const directories = target.options!.directories
+          const last = directories.at(-1)
+          if (last?.key === key) last.groups.push(group)
+          else directories.push({ key, label, groups: [group] })
+        })
+      }
+    }
+    pages.set(start, page)
+    catalog = { revision: hash.digest('base64url'), pages }
+    index.catalogs.set(withOptions, catalog)
+  }
+  if (input.metadataOffset !== undefined && input.metadataRevision !== catalog.revision) {
+    throw new HelmxError('conversation_query_metadata_changed', 'The conversation group catalog changed while reading metadata', 409)
+  }
+  const page = catalog.pages.get(input.metadataOffset ?? 0)
+  if (!page) throw new HelmxError('validation_error', 'Invalid conversation query metadata offset', 400)
+  return { ...page, metadataRevision: catalog.revision }
+}
+
 export function readConversationTreeQuery(
   input: ConversationTreeQuery, prepared: ReturnType<typeof prepareConversationTreeQuery>, index: ConversationTreeIndex,
   { bootId, seq, read, redact }: { bootId: string; seq: number; read: ReadConversation; redact: Redact },
@@ -368,7 +431,7 @@ export function readConversationTreeQuery(
   const { sections, metadata } = index
   const { groups } = metadata
   const { digest, needle, profileId } = prepared
-  if (groupsOnly) return { ...metadata, bootId, seq, page: null }
+  if (groupsOnly) return { ...metadataPage(index, input, digest), counts: metadata.counts, bootId, seq, page: null }
   const cursorScope = (key: string) => createHash('sha256').update(JSON.stringify([digest, key])).digest('base64url')
   const requestedGroup = groupKey === undefined ? undefined : redact(groupKey)
   const position = after || before ? cursorPosition((after ?? before)!, cursorScope(requestedGroup!)) : undefined
@@ -403,12 +466,16 @@ export function readConversationTreeQuery(
     }
   }
 
-  return { ...metadata, bootId, seq, page }
+  const extra = groupKey === undefined ? metadataPage(index, input, digest) : {
+    groups: sections.has(requestedGroup!) ? [sections.get(requestedGroup!)!.group] : [],
+    coverage: { ...metadata.coverage, unavailableDirectories: [] },
+  }
+  return { ...extra, counts: metadata.counts, bootId, seq, page }
 }
 
 const MAX_ARCHIVE_VIEWS = 3
 const MAX_ARCHIVE_INDEX_ROWS = 100_000
-const MAX_ARCHIVE_METADATA_BYTES = 2 * 1024 * 1024
+const MAX_ARCHIVE_METADATA_BYTES = 16 * 1024 * 1024
 
 /** A view keeps ordered IDs and counts. Summaries are projected only for the requested page. */
 export class ArchiveConversationTreeCache {
@@ -439,13 +506,6 @@ export class ArchiveConversationTreeCache {
     this.views.set(key, { index, bytes })
     this.rows += index.rowCount
     this.bytes += bytes
-  }
-
-  invalidateDirectory(directory: string): void {
-    for (const [key, { index }] of this.views) {
-      if (index.metadata.options.directories.some(option => option.key === directory) ||
-          index.metadata.coverage.unavailableDirectories.includes(directory)) this.delete(key)
-    }
   }
 
   private clear(): void {

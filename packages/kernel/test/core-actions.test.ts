@@ -222,6 +222,60 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 0)
   })
 
+  it('keeps metadata pages bounded and binds continuation to their ordered content', async (t) => {
+    const k = await useCoreRuntime(t)
+    const conversations = Array.from({ length: 4200 }, (_, i) => makeConversationSummary({
+      id: i + 1, cwd: `/fixture/${'x'.repeat(1000)}/project-${i}`, tags: [ARCHIVED_TAG],
+    }))
+    const list = vi.spyOn(k.conversations, 'listConversations').mockReturnValue(conversations)
+    const read = vi.spyOn(k.conversations, 'getConversation').mockImplementation(id => conversations[id - 1]!)
+    t.onTestFinished(() => { list.mockRestore(); read.mockRestore() })
+    const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
+    const filters = { bucket: 'archived', groupBy: 'project', groupsOnly: true, includeOptions: false } as const
+    const first = await query(filters)
+    assert.ok(first.metadataRevision)
+    assert.ok(first.nextMetadataOffset)
+    assert.equal(first.page, null)
+    assert.equal(first.options, undefined)
+    assert.equal(first.counts.archived, conversations.length)
+    assert.ok(Buffer.byteLength(JSON.stringify(first)) < 262_400)
+    const continuation = { ...filters, metadataOffset: first.nextMetadataOffset, metadataRevision: first.metadataRevision }
+    const groupKey = first.groups[0]!.key
+    const rows = await query({ bucket: 'archived', groupBy: 'project', groupKey, limit: 1 })
+    assert.deepEqual(rows.groups, [first.groups[0]])
+    assert.equal(rows.options, undefined)
+    assert.equal(rows.nextMetadataOffset, undefined)
+    assert.equal(rows.page?.rows.length, 1)
+    assert.ok(Buffer.byteLength(JSON.stringify(rows)) < 12_000)
+    k.events.publish('notification', { level: 'info', title: 'Independent event' })
+    const second = await query(continuation)
+    assert.ok(second.seq > first.seq)
+    assert.equal(second.metadataRevision, first.metadataRevision)
+    assert.ok(!first.groups.some(group => second.groups.some(other => other.key === group.key)))
+    assert.equal(list.mock.calls.length, 1)
+    await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, metadataOffset: 1 })
+    await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, metadataRevision: first.metadataRevision })
+    const replacement = { ...conversations.at(-1)!, cwd: '/fixture/replacement' }
+    conversations[replacement.id - 1] = replacement
+    k.events.publish('conversation.upsert', replacement)
+    await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_metadata_changed', continuation)
+    const next = await query(filters)
+    assert.equal(next.counts.archived, first.counts.archived)
+    assert.notEqual(next.metadataRevision, first.metadataRevision)
+  })
+
+  it('refreshes cached profile labels after a file watcher invalidates the profile catalog', async (t) => {
+    const k = await useCoreRuntime(t)
+    const root = await k.conversations.createConversation({ tags: [ARCHIVED_TAG] })
+    const filters = { bucket: 'archived', groupBy: 'profile', groupsOnly: true, includeOptions: false, q: `#${root.id}` } as const
+    const query = (): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', filters)
+    const path = join(k.dataDir, 'profiles', root.profileId, 'profile.json')
+    assert.notEqual((await query()).groups[0]?.label, 'Renamed from disk')
+    writeFileSync(path, JSON.stringify({ name: 'Renamed from disk' }))
+    k.profiles.invalidateCache()
+    assert.equal((await query()).groups[0]?.label, 'Renamed from disk')
+  })
+
   it('uses registered public directories and keeps archived counts, root filters and options independent of paging', async (t) => {
     const k = await useCoreRuntime(t)
     const pluginId = 'ext:query-directory'
@@ -233,6 +287,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const archiveChild = await k.conversations.createConversation({ title: 'query-scope archive child', parentConversationId: archive.id })
     await k.conversations.createConversation({ title: 'query-scope hidden archive', tags: [ARCHIVED_TAG], ownedBy: 'helmx' })
     let moveArchiveToLinkedGroup!: () => void
+    let renameLinkedGroup!: () => void
+    const stopping = deferred<void>()
+    const stop = deferred<void>()
     await k.plugins.register(makeTestPlugin(pluginId, (ctx) => {
       const directory = ctx.doc('index', {
         revision: 1,
@@ -243,6 +300,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         const before = directory.get()
         directory.set({ ...before, revision: before.revision + 1, byConversation: { ...before.byConversation, [archive.id]: 'nested/group' } })
       }
+      renameLinkedGroup = () => directory.update(before => ({
+        ...before, revision: before.revision + 1,
+        groups: before.groups.map(group => group.id === 'nested/group' ? { ...group, label: 'Renamed workspace' } : group),
+      }))
+      ctx.service({ id: 'gate', start() {}, async stop() { stopping.resolve(); await stop.promise } })
       ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${pluginId}/directory`,
         conversationGroups: { doc: 'index', groupParam: 'group', label: 'Group' },
       })
@@ -251,8 +313,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const scoped = await query({ scope: `${directoryKey}/nested/group`, q: 'query-scope', project: k.dataDir, groupBy: 'profile', limit: 1 })
     assert.equal(scoped.counts.all, 2)
     assert.equal(scoped.groups[0]?.count, 2)
-    assert.deepEqual(scoped.options.sources, { human: 1, automated: 0, archived: 0 })
-    assert.deepEqual(scoped.options.projects, [{ id: k.dataDir, label: k.dataDir.split('/').at(-1) }])
+    assert.deepEqual(scoped.options?.sources, { human: 1, automated: 0, archived: 0 })
+    assert.deepEqual(scoped.options?.projects, [{ id: k.dataDir, label: k.dataDir.split('/').at(-1) }])
     assert.equal(scoped.page?.rows.length, 1)
     assert.deepEqual((await query({ q: 'linked workspace', groupBy: directoryKey })).groups.map(g => g.key), [`${directoryKey}/nested/group`])
     assert.equal((await query({ q: 'old directory', bucket: 'archived' })).counts.archived, 0)
@@ -271,9 +333,25 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     moveArchiveToLinkedGroup()
     assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })).counts.archived, 0)
     assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/nested/group`, q: `#${archiveChild.id}` })).counts.archived, 1)
-    await k.plugins.disable(pluginId)
-    await postErr(k, 'conversations', 'query', { scope: `${directoryKey}/old` }, 400, 'validation_error')
-    assert.deepEqual((await query({ q: `#${root.id}` })).options.directories, [])
+    const unmask = k.stash.addRedaction('query-directory/index')
+    try {
+      const labelSearch = { q: 'linked workspace', bucket: 'archived' } as const
+      assert.equal((await query(labelSearch)).counts.archived, 1)
+      renameLinkedGroup()
+      assert.equal((await query(labelSearch)).counts.archived, 0)
+      assert.equal((await query({ ...labelSearch, q: 'renamed workspace' })).counts.archived, 1)
+    } finally { unmask() }
+    const scope = { bucket: 'archived', scope: `${directoryKey}/nested/group` } as const
+    assert.equal((await query(scope)).counts.archived, 1)
+    const disabling = k.plugins.disable(pluginId)
+    try {
+      await stopping.promise
+      await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', scope)
+    } finally {
+      stop.resolve()
+      await disabling
+    }
+    assert.deepEqual((await query({ q: `#${root.id}` })).options?.directories, [])
     const unreadable = 'ext:query-unreadable'
     await k.plugins.register(makeTestPlugin(unreadable, (ctx) => {
       ctx.doc('private', { revision: 1, groups: [], byConversation: {} })

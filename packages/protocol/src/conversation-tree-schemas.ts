@@ -24,12 +24,17 @@ export const conversationTreeQuerySchema = s.object({
   timeZone: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   viewedConversationIds: s.optional(s.array(POS, { maxItems: 100 })),
   groupsOnly: s.optional(s.boolean({ description: 'Read group and filter counts without projecting any card page.' })),
+  includeOptions: s.optional(s.boolean({ description: 'Include filter option catalog pages.' })),
+  metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
+  metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
   groupKey: s.optional(groupKey),
   after: s.optional(cursor),
   before: s.optional(cursor),
   anchorRowId: s.optional(POS),
   limit: s.optional(s.integer({ minimum: 1, maximum: CONVERSATION_TREE_MAX_LIMIT })),
 }, { not: { anyOf: [
+  { required: ['metadataOffset'], not: { required: ['metadataRevision', 'groupsOnly'], properties: { groupsOnly: { const: true } } } },
+  { required: ['metadataRevision'], not: { required: ['metadataOffset'] } },
   { required: ['before', 'after'] },
   { required: ['before', 'anchorRowId'] },
   { required: ['after', 'anchorRowId'] },
@@ -78,7 +83,9 @@ export const conversationTreeQueryResultSchema = s.object({
     unavailableDirectories: s.array(field.nonEmpty),
   }),
   counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, quiet: COUNT, archived: COUNT }),
-  options: s.object({
+  metadataRevision: s.optional(field.nonEmpty),
+  nextMetadataOffset: field.optNonNegInt,
+  options: s.optional(s.object({
     profiles: s.array(option), nodes: s.array(field.nonEmpty), projects: s.array(option),
     hasUnspecifiedProject: field.bool,
     sources: s.object({ human: COUNT, automated: COUNT, archived: COUNT }),
@@ -86,7 +93,7 @@ export const conversationTreeQueryResultSchema = s.object({
       key: field.nonEmpty, label: field.str,
       groups: s.array(s.object({ id: field.nonEmpty, label: field.str, archived: field.bool })),
     })),
-  }),
+  })),
   groups: s.array(group),
   page: s.union([s.null(), s.object({
     groupKey: field.nonEmpty, startIndex: COUNT,
