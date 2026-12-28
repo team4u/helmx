@@ -314,6 +314,7 @@ test('hook payload boundaries: model empty string, integer/seq bounds, agent_spa
   // Input preparation checks attachments even when the hook result bypasses PluginHost.
   for (const badAttachments of ['not-array', [null], [{ id: '', name: 'a', mimeType: 'text/plain', size: 1 }]]) {
     await rejectsCode(() => prepareInput({
+      assertOpen() {},
       stash: { redact: (text) => text },
       runInputHook: async (payload) => {
         const { conversationId, input } = payload as { conversationId: number; input: Record<string, unknown> }

@@ -374,7 +374,7 @@ function assertRequestId(requestId: string | undefined): void {
 }
 
 export async function prepareInput(
-  host: Pick<ConversationCtx, 'contentProtection' | 'runInputHook' | 'resolvePluginContextResolver' | 'resolveAuthorizedAttachments'> & {
+  host: Pick<ConversationCtx, 'assertOpen' | 'contentProtection' | 'runInputHook' | 'resolvePluginContextResolver' | 'resolveAuthorizedAttachments'> & {
     stash: Pick<ConversationCtx['stash'], 'redact'>
   },
   id: number, text: string, opts: SubmitInputOptions | undefined, initialAttachments: ResolvedAttachment[] | undefined,
@@ -446,6 +446,7 @@ export async function prepareInput(
   else input.channel = safeChannel
   const finalIds = input.attachments?.map((a) => a.id) ?? []
   const resolvedAttachments = finalIds.length > 0 ? await resolveAuthorizedAttachments(id, finalIds) : undefined
+  host.assertOpen()
   if (protection !== host.contentProtection?.()) throw new HelmxError('content_protection_changed', 'Content protection changed. Submit the message again.', 409)
   input.text = redact(input.text)
   const references = input.references?.length ? redactAndDedupeContextReferences(input.references, locator) : undefined
