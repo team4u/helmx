@@ -26,6 +26,8 @@ export interface AskSpec {
   conversationId: number
   ownerPluginId?: string
   kind: AskKind
+  /** Set by the host for approvals owned by a content protection provider. */
+  humanDecisionRequired?: true
   title: LocalizedText
   description?: LocalizedText
   hint?: LocalizedText
@@ -40,7 +42,7 @@ export interface AskSpec {
   createdAt: number
 }
 
-export interface AskCreateSpec extends Omit<AskSpec, 'id' | 'status' | 'createdAt' | 'initialValues'> {
+export interface AskCreateSpec extends Omit<AskSpec, 'id' | 'status' | 'createdAt' | 'initialValues' | 'humanDecisionRequired'> {
   id?: string
   initialValues?: AskAnswers
 }

@@ -325,6 +325,7 @@ export function assembleRuntimeServices(
       store,
       validateConversation: (id) => store.getConv(id) !== undefined,
       contentProtection,
+      isContentProtectionProvider: (id) => pluginHost().get(id)?.protectsContent === true,
       assertWritable,
       redact,
       onEvent: (type, payload) => events.publish(type, payload),

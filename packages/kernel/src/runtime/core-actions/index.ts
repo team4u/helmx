@@ -51,6 +51,7 @@ export type CoreActionRegistrar = Pick<PluginHost, 'registerCoreAction'>
 export interface CoreOperationCaller {
   readonly conversationId?: number
   readonly agentOrigin: boolean
+  readonly authKind?: PluginActionContext['authKind']
   readonly forkDefaultsToHuman: boolean
   readonly nodeDirsCwdScope: boolean
   readonly signal?: AbortSignal
@@ -80,6 +81,7 @@ export type CoreOperationCommands<TOps extends readonly CoreOperationSpec[]> = {
 function actionCaller(context: PluginActionContext): CoreOperationCaller {
   return omitUndefined({
     conversationId: context.conversationId,
+    authKind: context.authKind,
     agentOrigin: context.conversationId !== undefined || context.authKind === 'process' || context.callerPluginId !== undefined,
     forkDefaultsToHuman: false,
     nodeDirsCwdScope: context.conversationId !== undefined,
@@ -146,13 +148,13 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
     },
     'asks.answer': async (input, caller) => {
       const { id, ...response } = input
-      if (caller.conversationId !== undefined) {
+      if (caller.authKind !== 'user' && caller.conversationId !== undefined) {
         const conversationId = asks.conversationIdOfAsk(id)
         if (conversationId !== undefined) {
           assertNotSelfConversationId(caller.conversationId, conversationId, 'core:asks.answer', { actionId: 'answer', askId: id })
         }
       }
-      await asks.answerAsk(id, response)
+      await asks.answerAsk(id, response, caller.authKind === 'user' ? 'human' : 'automation')
       return { ok: true }
     },
   }
@@ -266,7 +268,7 @@ export function createTemplateCommands(deps: TemplateCommandsDeps): CoreOperatio
 }
 
 type PluginCommandsHost = Pick<PluginHost,
-  | 'list' | 'listConfigCatalog' | 'getManifest' | 'getPublicDoc' | 'getPublicSessionDoc'
+  | 'list' | 'get' | 'listConfigCatalog' | 'getManifest' | 'getPublicDoc' | 'getPublicSessionDoc'
   | 'getConfig' | 'getConfigSchema' | 'getConfigSources' | 'setConfig' | 'enable' | 'disable'
 > & Partial<Pick<PluginHost, 'listManifests'>>
 
@@ -289,6 +291,15 @@ export function createPluginCommands(
   },
 ): CoreOperationCommands<typeof PLUGIN_CORE_OPERATIONS> {
   const { plugins } = deps
+  function assertPluginActivationAllowed(id: string, caller: CoreOperationCaller): void {
+    if (caller.authKind === 'user') return
+    const target = plugins.get(id)
+    // An absent target could be registered before the queued lifecycle operation runs.
+    if (target === undefined) throw new HelmxError('unknown_plugin', `Unregistered plugin: ${id}`, 404, { pluginId: id })
+    if (target.protectsContent === true) {
+      throw new HelmxError('content_protection_user_required', 'Changing the activation of a content protection plugin requires user authentication.', 403)
+    }
+  }
   return {
     'plugins.list': () => plugins.list(),
     'plugins.config_catalog': () => plugins.listConfigCatalog(),
@@ -308,11 +319,13 @@ export function createPluginCommands(
       await plugins.setConfig(input.id, input.values)
       return { ok: true }
     },
-    'plugins.enable': async (input) => {
+    'plugins.enable': async (input, caller) => {
+      assertPluginActivationAllowed(input.id, caller)
       await plugins.enable(input.id)
       return plugins.list()
     },
-    'plugins.disable': async (input) => {
+    'plugins.disable': async (input, caller) => {
+      assertPluginActivationAllowed(input.id, caller)
       await plugins.disable(input.id, input.force === true ? { force: true } : undefined)
       return plugins.list()
     },
