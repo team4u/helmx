@@ -5,6 +5,7 @@ import {
   type Project, type ProjectMembership,
 } from './contracts.js'
 import type { ProjectStore } from './store.js'
+import { projectSummarySchema, readProjectSummaries } from './conversation-catalog.js'
 
 const project = { projectId: projectIdSchema }
 const member = { ...project, conversationId: projectConversationIdSchema }
@@ -19,9 +20,12 @@ const update = s.object({
   resources: s.optional(s.nullable(projectFields.resources)),
 })
 const current = s.object({ conversationId: s.optional(projectConversationIdSchema) })
-const list = s.object({ includeArchived: s.optional(s.boolean()) })
+const list = s.object({
+  includeArchived: s.optional(s.boolean()),
+  includeActivity: s.optional(s.boolean({ description: 'Include conversation counts and the most recent conversation and approval per project.' })),
+})
 const currentResult = s.object({ project: s.nullable(projectSchema), membership: s.nullable(membershipSchema) })
-const listResult = s.object({ projects: s.array(projectSchema) })
+const listResult = s.object({ projects: s.array(projectSchema), summaries: s.optional(s.array(projectSummarySchema)) })
 export type CurrentProject = Infer<typeof currentResult>
 export type ProjectListResult = Infer<typeof listResult>
 const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, idempotent: true } as const
@@ -49,7 +53,10 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
     })
   }
   read('list', 'List projects, optionally including archived projects.', list, listResult,
-    ({ includeArchived }) => ({ projects: store.list().filter(p => includeArchived || p.archivedAt === undefined) }))
+    ({ includeArchived, includeActivity }) => {
+      const projects = store.list().filter(p => includeArchived || p.archivedAt === undefined)
+      return { projects, ...(includeActivity && { summaries: readProjectSummaries(ctx, projects.map(p => p.id), store.membership) }) }
+    })
   read('get', 'Read a project by ID, including resources and instructions.', byId, projectSchema,
     ({ projectId }) => store.require(projectId))
   read('current', 'Resolve the project for a conversation or --current. Only top-level conversations have explicit membership.',

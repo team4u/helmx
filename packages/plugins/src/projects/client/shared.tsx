@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { ReactNode } from 'react'
+import type { ProjectAttachCandidates } from '../conversation-catalog.js'
 import { Button, EmptyState, IconButton, List, ListRow, ModalDialog, Stack } from '@helmx/ui'
 import { useText } from './project-model.ts'
 
@@ -35,18 +35,15 @@ export function ProjectPager({ offset, size, change, ...page }: {
   </Stack>
 }
 
+type Candidate = ProjectAttachCandidates['items'][number]
+
 export function ConversationChoices({ rows, label, empty, disabled, describe, select, selectedId }: {
-  rows: ConversationSummary[]; selectedId?: number; label: string; empty: string; disabled: boolean
-  describe?: (conversation: ConversationSummary) => string | undefined
-  select: (conversation: ConversationSummary) => void
+  rows: Candidate[]; selectedId?: number; label: string; empty: string; disabled: boolean
+  describe: (conversation: Candidate) => string
+  select: (conversation: Candidate) => void
 }) {
-  const t = useText()
-  const [limit, setLimit] = useState(50)
   if (!rows.length) return <EmptyState compact title={empty} />
-  return <>
-    <List density="compact" label={label}>{rows.slice(0, limit).map(c =>
-      <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${c.profileId}`} description={describe?.(c)}
-        selected={selectedId === c.id} disabled={disabled} onSelect={() => select(c)} />)}</List>
-    {rows.length > limit && <Button size="sm" onClick={() => setLimit(limit + 50)}>{t('Show more', '显示更多')}</Button>}
-  </>
+  return <List density="compact" label={label}>{rows.map(c =>
+    <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${c.profileId}`} description={describe(c)}
+      selected={selectedId === c.id} disabled={disabled} onSelect={() => select(c)} />)}</List>
 }

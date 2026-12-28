@@ -2388,6 +2388,15 @@
       ]
     },
     {
+      "qualifiedId": "builtin:projects:attach_candidates",
+      "visibility": "public",
+      "inputFields": [
+        "after",
+        "projectId",
+        "q"
+      ]
+    },
+    {
       "qualifiedId": "builtin:projects:complete_projects",
       "visibility": "public",
       "inputFields": [
@@ -2450,6 +2459,7 @@
       "qualifiedId": "builtin:projects:list",
       "visibility": "public",
       "inputFields": [
+        "includeActivity",
         "includeArchived"
       ]
     },

@@ -23,7 +23,7 @@
 
 选中会话或项目后，先核对会话编号、标题和目标项目。跨项目移动时还会显示原项目。点击「确认关联」或「确认移动」后，目标项目可检索这段会话的全部历史，后续对话使用目标项目的指令和记忆。原角色、模型、节点和工作目录保持不变。旧项目的记忆和已采集的 Dream 候选留在原处。
 
-取消确认会回到原列表，保留搜索词和选择。提交失败时可以查看原因并重试。确认期间如果会话归属、标题或项目名称发生变化，需重新选择并核对。
+候选列表按更新时间排序，每页最多 50 条。可以用标题、编号、角色或目录搜索全部候选。取消确认会回到原列表，保留搜索词和选择。提交失败时可以查看原因并重试。确认期间如果会话归属、标题或项目名称发生变化，需重新选择并核对。
 
 ## 在侧栏按项目筛选会话
 
@@ -118,7 +118,8 @@ Dream 在每日计划时间或候选积满时自动整理。暂停某个项目�
 
 ```bash
 helmx projects create --name Helmx --json
-helmx projects list --json
+helmx projects list --include-activity --json
+helmx projects attach_candidates --project-id "$PROJECT_ID" --q '发版' --json
 helmx projects attach --project-id "$PROJECT_ID" --conversation-id 12
 helmx projects activity --project-id "$PROJECT_ID" --preview-limit 3 --json
 helmx projects activity --project-id "$PROJECT_ID" --root-id 12 --json
@@ -131,6 +132,8 @@ helmx memory get --project-id "$PROJECT_ID" --json
 helmx memory dream_status --project-id "$PROJECT_ID" --json
 ```
 
-`activity` 与 `conversations` 可用 `--root-id` 限定顶层会话，或用 `--preview-limit` 分别取最近的待处理会话和其他未解决会话，每组最多 50 条。筛选先于分页。
+`list --include-activity` 返回每个项目的会话数、进行中数量和最近会话及审批入口。`attach_candidates` 返回候选会话的编号、标题、角色和目录。续页时保持项目和搜索词一致，将上页响应的 `next` 作为 `after` 传入。
+
+`activity` 与 `conversations` 可用 `--root-id` 限定顶层会话，或用 `--preview-limit` 分别取最近的待处理会话和其他未解决会话，每组最多 50 条。筛选先于分页。项目预览同时返回常规顶层会话总数，含归档会话。
 
 在会话环境中，`helmx projects current --current --json` 可查询当前归属。`update` 接受 `expectedUpdatedAt` 防止覆盖其他端的编辑，`resources` 按完整数组替换。需要清除可选字段时可用 `--input` 传 JSON `null`。所有公开操作共用 Action Schema。

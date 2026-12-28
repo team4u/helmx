@@ -1,10 +1,7 @@
-import { useMemo } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
-import { formatErrorMessage, isConversationArchived, useConversations, useEnvironmentCheck, usePluginContext, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
-import { isConsultation } from '../visibility.js'
-import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
+import { formatErrorMessage, isPosInt, useConversationSummaries, useEnvironmentCheck, usePluginContext, usePluginDocState, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
+import type { Project, ProjectDirectory, ProjectQueryRevision, ProjectResource } from '../contracts.ts'
 
-import { projectConversationsTarget, projectResourcesTarget } from '../navigation.js'
+import { PROJECT_QUERY_REVISION_DOC, projectConversationsTarget, projectResourcesTarget } from '../navigation.js'
 export { projectConversationsTarget, projectResourcesTarget, projectsTarget } from '../navigation.js'
 
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
@@ -67,56 +64,22 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
   return { open, issue }
 }
 
-export interface ProjectSummary {
-  count: number
-  recent?: ConversationSummary
-  waiting?: ConversationSummary
-  running: number
+export function useProjectQueryRevision(projectId?: string) {
+  const doc = usePluginDocState<ProjectQueryRevision>(PROJECT_QUERY_REVISION_DOC)
+  const changes = doc.data
+  const revision = changes && `${changes.generation}/${projectId === undefined
+    ? changes.revision : (Object.hasOwn(changes.byProject, projectId) ? changes.byProject[projectId] : changes.base)}`
+  return { ...doc, revision }
 }
 
-// A snapshot may arrive before a parent or temporarily contain a cycle. The catalog
-// can use the last known ancestor, while artifacts require a resolved root.
-export function projectAncestor(
-  byId: ReadonlyMap<number, ConversationSummary>, start: ConversationSummary,
-  matches?: (id: number) => boolean,
-) {
-  let current = start
-  const seen = new Set<number>()
-  while (current.parentConversationId !== undefined && !seen.has(current.id)) {
-    if (matches?.(current.id)) break
-    seen.add(current.id)
-    const parent = byId.get(current.parentConversationId)
-    if (!parent) return { current, missing: current.parentConversationId }
-    current = parent
-  }
-  return { current }
-}
-
-// The catalog needs a recent conversation and an approval target without querying every project.
-function summarize(directory: ProjectDirectory | undefined, conversations: ConversationSummary[]) {
-  const groups = new Map<string, ProjectSummary>()
-  if (!directory) return groups
-  const byId = new Map(conversations.map(c => [c.id, c]))
-  for (const [rootId, id] of Object.entries(directory.byConversation)) {
-    const group = groups.get(id) ?? { count: 0, running: 0 }
-    const root = byId.get(Number(rootId))
-    if (!root || !isConsultation(root)) group.count++
-    groups.set(id, group)
-  }
-  for (const c of conversations) {
-    const { current: root } = projectAncestor(byId, c)
-    const id = directory.byConversation[root.id]
-    const group = id && groups.get(id)
-    if (!group || isConversationArchived(root)) continue
-    if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
-    if (isConsultation(root)) continue
-    if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
-    if (c.status === 'working') group.running++
-  }
-  return groups
-}
-
-export function useProjectSummaries(directory?: ProjectDirectory) {
-  const conversations = useConversations()
-  return useMemo(() => summarize(directory, conversations), [directory, conversations])
+export function useProjectMemberSummaries(projectId: string, directory?: ProjectDirectory) {
+  const ids = Object.entries(directory?.byConversation ?? {}).flatMap(([id, group]) => {
+    const numeric = Number(id)
+    return group === projectId && isPosInt(numeric) ? [numeric] : []
+  })
+  const { byId, reload } = useConversationSummaries(ids)
+  const loading = ids.some(id => !byId.has(id))
+  const error = [...byId.values()].find(state => state.loadError)?.loadError
+  const rows = [...byId.values()].flatMap(state => state.summary ? [state.summary] : []).sort((a, b) => a.id - b.id)
+  return { byId, rows, loading, error, reload }
 }

@@ -6,6 +6,7 @@ import { registerProjectQueries } from './projects/activity.js'
 import { registerProjectArtifacts } from './projects/artifacts.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
+import { registerProjectQueryRevision } from './projects/query-revision.js'
 import { registerProjectReferences } from './projects/references.js'
 import { createProjectStore } from './projects/store.js'
 
@@ -26,6 +27,7 @@ export function createProjectsPlugin(): PluginDefinition {
       const store = createProjectStore(ctx, {
         busy: ids => hasExecutions(ctx, ids),
       })
+      registerProjectQueryRevision(ctx, store)
       registerProjectQueries(ctx, store)
       registerProjectArtifacts(ctx, store)
       registerProjectReferences(ctx, store)

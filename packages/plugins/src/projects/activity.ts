@@ -5,6 +5,7 @@ import {
 import { activityItemSchema, activityOptions, activityPageSchema, readActivity } from '../collaboration/activity.js'
 import { collectTrees } from '../collaboration/query-scope.js'
 import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
+import { registerProjectAttachCandidates } from './conversation-catalog.js'
 import { membershipSchema, projectIdSchema, type ProjectActivity } from './contracts.js'
 import { projectConversationsTarget } from './navigation.js'
 import { isConsultation } from './visibility.js'
@@ -13,31 +14,30 @@ import type { ProjectStore } from './store.js'
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
 
 const activityInput = s.extend(activityOptions, { projectId: projectIdSchema })
-const activityOutput = activityPageSchema(s.extend(activityItemSchema, { membership: membershipSchema }))
+const activityOutput = s.extend(activityPageSchema(s.extend(activityItemSchema, { membership: membershipSchema })), {
+  conversationCount: s.optional(s.integer({ minimum: 0 })),
+})
 const searchInput = s.object({
   projectId: projectIdSchema, q: s.string({ pattern: /\S/, maxLength: 1000 }),
   offset: s.optional(s.integer({ minimum: 0, maximum: 10000 })), limit: s.optional(s.integer({ minimum: 1, maximum: 100 })),
 })
 
-export function projectRoots(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'members'>, projectId: string, includeWaiting = false) {
+type MemberStore = Pick<ProjectStore, 'require' | 'members'>
+
+function projectRootGroups(ctx: HelmxPluginContext, store: MemberStore, projectId: string, rootId?: number) {
   store.require(projectId)
-  const roots = store.members(projectId)
-  const hidden = new Set(ctx.host.listConversations({ tag: 'consult', level: 'top', ownedBy: 'helmx' })
+  const members = store.members(projectId).filter(id => rootId === undefined || id === rootId)
+  const consultations = new Set(ctx.host.listConversations({ tag: 'consult', level: 'top', ownedBy: 'helmx' })
     .filter(isConsultation).map(c => c.id))
-  if (!hidden.size) return roots
-  // A pending question or approval may belong to a child of the temporary conversation.
-  if (includeWaiting) {
-    const consultations = roots.filter(id => hidden.has(id))
-    if (consultations.length) {
-      for (const { root, members } of collectTrees(ctx, consultations).trees) {
-        if (members.some(c => c.pendingAskCount > 0)) hidden.delete(root.id)
-      }
-    }
-  }
-  return roots.filter(id => !hidden.has(id))
+  return { ordinary: members.filter(id => !consultations.has(id)), temporary: members.filter(id => consultations.has(id)) }
+}
+
+export function projectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string) {
+  return projectRootGroups(ctx, store, projectId).ordinary
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore): void {
+  registerProjectAttachCandidates(ctx, store)
   for (const id of ['activity', 'conversations']) {
     ctx.action<Infer<typeof activityInput>, ProjectActivity>({
       id, description: id === 'activity' ? 'Review project work, approvals, active executions, follow-ups and latest reports. Idle does not mean resolved.'
@@ -45,10 +45,15 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: activityInput, outputSchema: activityOutput,
       handler(input) {
         const { projectId } = input
-        return readActivity(ctx, projectRoots(ctx, store, projectId, true), input, conversationId => {
+        const { ordinary, temporary } = projectRootGroups(ctx, store, projectId, input.rootId)
+        // An execution descendant can be the one asking for a decision during a consultation.
+        const waiting = temporary.length ? collectTrees(ctx, temporary).trees
+          .filter(tree => tree.members.some(c => c.pendingAskCount > 0)).map(tree => tree.root.id) : []
+        const result = readActivity(ctx, ordinary.concat(waiting), input, conversationId => {
           const membership = store.membership(conversationId)
           if (membership?.projectId === projectId) return { membership }
         }, { pluginId: ctx.pluginId, id: projectId })
+        return { ...result, ...(input.rootId === undefined && input.previewLimit !== undefined && { conversationCount: ordinary.length }) }
       },
     })
   }

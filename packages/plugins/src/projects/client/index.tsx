@@ -106,7 +106,7 @@ function ProjectResourcesPage({ scope, projectId, directory, dialog }: PageProps
         <ProjectArtifacts projectId={project.id} compact={false} />
       </>}
       {project && selectedId !== undefined && <ProjectConversationDetails key={selectedId}
-        project={project} directory={directory} revision={revision} selectedId={selectedId} close={closeDialog} saved={saved} />}
+        project={project} revision={revision} selectedId={selectedId} close={closeDialog} saved={saved} />}
     </Stack>
     <ConfirmDialog open={!!discard} danger onOpenChange={open => { if (!open) setDiscard(undefined) }}
       title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
