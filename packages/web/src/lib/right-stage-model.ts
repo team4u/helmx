@@ -536,7 +536,7 @@ export function computeRightStageWindows({ stage, ownerKey, open, previous, dirt
   getParkedStage: (key: string) => RightStageState | undefined
   nextId: () => number
 }): readonly RightStageWindow[] {
-  const live = new Map(stage.tabs.map(frame => [rightStageFrameKey(frame), frame]))
+  const live = new Map(stage.tabs.filter(frame => frame.kind !== 'conversation').map(frame => [rightStageFrameKey(frame), frame]))
   // Dirty live frames have reserved slots and stay mounted even if they exhaust the budget.
   const reserved = [...live.keys()].filter(key => dirtyKeys.has(key)).length
   const windows: RightStageWindow[] = []

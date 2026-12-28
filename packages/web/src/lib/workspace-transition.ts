@@ -15,6 +15,10 @@ import type { WorkspaceLocationState } from './url-hash-model.js'
 
 type Screens = WorkspaceTabsCatalog['groupedUi']['screens']
 type Placement = RememberedTabRightStage
+
+export const rightStageOwnerKey = (nav: Pick<NavSlice, 'rightLockKey' | 'primaryTarget'>, screens: Screens): string =>
+  nav.rightLockKey ?? targetToWorkspaceTabKey(nav.primaryTarget, screens)
+
 export interface RightLayout {
   readonly rightStage: RightStageState
   readonly rightCollapsed: boolean

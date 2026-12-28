@@ -1,13 +1,12 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useReadingPosition, type ZoomPanOffset } from '@helmx/ui'
-import { captureMarkdownViewport, restoreMarkdownViewport } from '@helmx/plugin-client'
-import { parsePreviewPosition, previewSurfaceKey, type PreviewPosition } from '../lib/preview-model.js'
-import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { captureMarkdownViewport, collectMarkdownBlocks, restoreMarkdownViewport } from '@helmx/plugin-client'
+import { parsePreviewPosition, PreviewOwnerContext, previewSurfaceKey, type PreviewPosition } from '../lib/preview-model.js'
+import { useHelmxExternalStore } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import type { PreviewControllerState } from './preview-blob-hooks.js'
 import type { HtmlPreviewState } from './use-html-preview.js'
 import type { CodeLineRange } from './syntax-code-model.js'
-import { useMarkdownBlocks } from './use-markdown-viewport.js'
 
 const subscribeEmpty = () => () => {}
 const initialZoom = { scale: 1, offset: { x: 0, y: 0 } }
@@ -16,9 +15,11 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
   const doc = preview.document
   const store = useHelmxExternalStore()
   const memory = store?.previews
-  const key = previewSurfaceKey(doc, modal)
-  const siblings = useHelmxSelector(() => memory?.group(key), () => undefined)
-  const request = useSyncExternalStore(memory?.subscribe ?? subscribeEmpty, () => memory?.pending(key), () => undefined)
+  const owner = useContext(PreviewOwnerContext)
+  const key = previewSurfaceKey(doc, modal ? undefined : owner ?? store?.getRightStageOwnerKey())
+  const subscribe = memory?.subscribe ?? subscribeEmpty
+  const siblings = useSyncExternalStore(subscribe, () => memory?.group(key), () => undefined)
+  const request = useSyncExternalStore(subscribe, () => memory?.pending(key), () => undefined)
   const [wrapped, setWrapped] = useState(false)
   const [zoom, setZoom] = useState<{ scale: number; offset: ZoomPanOffset }>(initialZoom)
   const [readerKey, setReaderKey] = useState(preview.readingScope)
@@ -30,12 +31,14 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
   const contentRef = useRef<HTMLDivElement | null>(null)
   const text = html?.source ?? preview.text
   const managesScroll = preview.isTextLike && !html
-  const getBlocks = useMarkdownBlocks(contentRef, text, !preview.markdown || preview.view === 'source')
+  const getBlocks = (body: HTMLElement) => collectMarkdownBlocks(contentRef.current ?? body, {
+    source: !preview.markdown || preview.view === 'source', revision: text,
+  })
   const archive = preview.html === 'zip' ? html : undefined
   const ready = preview.state.phase === 'loaded' && preview.textState !== 'decoding' && (!archive || !!archive.path || archive.invalidArchive)
   const read = (body: HTMLElement): PreviewPosition => ({
     view: preview.view, wrapped, range, ...zoom, archivePage: archive?.path,
-    top: body.scrollTop, left: body.querySelector('.preview-modal-code pre')?.scrollLeft ?? 0,
+    top: body.scrollTop, left: body.querySelector('.preview-modal-code .code-block-pre')?.scrollLeft ?? 0,
     viewport: managesScroll ? captureMarkdownViewport(body, getBlocks(body)) : undefined,
     time: body.querySelector<HTMLMediaElement>('video,audio')?.currentTime,
   })
@@ -51,26 +54,31 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     scopeKey: preview.readingScope, storageKey: 'preview-reading-position', scroller: preview.modalBodyRef,
     active, ready: ready && request === undefined,
     maintain: managesScroll ? { content: contentRef, revision: text } : undefined,
-    canSave: () => doc.kind !== 'workspace-file' || !store || store.getConversationSummary(doc.conversationId) !== undefined,
+    canSave: () => !store || (store.getState().auth.authenticated && preview.readingConversationId !== undefined &&
+      store.getConversationSummary(preview.readingConversationId) !== undefined),
     parse: parsePreviewPosition,
     capture: (body) => {
       const position = read(body)
-      return position.top <= 4 && position.left === 0 && position.view === 'rich' && !position.wrapped &&
+      const defaultView = doc.kind !== 'workspace-file' || doc.startLine === undefined
+      return defaultView && position.top <= 4 && position.left === 0 && position.view === 'rich' && !position.wrapped &&
         position.scale === 1 && position.offset.x === 0 && position.offset.y === 0 && !position.time && !position.archivePage ? null : position
     },
-    restore: (body, position) => {
-      configure(position)
-      if (preview.view !== position.view || wrapped !== position.wrapped) return false
+    restore: (body, position, reason) => {
+      if (reason === 'open') {
+        configure(position)
+        if (preview.view !== position.view || wrapped !== position.wrapped) return false
+        if (position.range && (range?.start !== position.range.start || range.end !== position.range.end)) restoreRange?.(position.range)
+      }
       if (position.viewport) restoreMarkdownViewport(body, getBlocks(body), position.viewport, 0, { sourceLine: position.matchSourceLine })
       else body.scrollTop = position.top
-      const pre = body.querySelector('.preview-modal-code pre')
+      const pre = body.querySelector('.preview-modal-code .code-block-pre')
       if (pre) pre.scrollLeft = position.left
       preview.refreshMarkdownReadingPosition()
-      const media = body.querySelector<HTMLMediaElement>('video,audio')
+      const media = reason === 'open' ? body.querySelector<HTMLMediaElement>('video,audio') : null
       if (media && position.time !== undefined) {
         const time = position.time
         if (media.readyState > 0) media.currentTime = time
-        else media.addEventListener('loadedmetadata', () => { media.currentTime = time }, { once: true })
+        else media.addEventListener('loadedmetadata', () => { if (media.isConnected) media.currentTime = time }, { once: true })
       }
     },
   })
@@ -88,10 +96,11 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
       reading.restoreTo(incoming.position)
       return
     }
+    const standaloneModal = modal && store?.getActiveModal() == null
     const line = incoming && 'line' in incoming ? incoming.line
-      : first && !reading.pending && !reading.isPending() && doc.kind === 'workspace-file' ? doc.startLine : undefined
+      : first && standaloneModal && !reading.pending && doc.kind === 'workspace-file' ? doc.startLine : undefined
     if (line === undefined) return
-    reading.cancel()
+    reading.beginNavigation()
     preview.setView('source')
     setJump({ key, line })
   })
@@ -103,6 +112,29 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     setJump(undefined)
   }, [active, jump, key, preview.view, preview.modalBodyRef, ready, text])
 
+  const playback = useRef<{ key: string; second: number } | undefined>(undefined)
+  const rememberPlayback = (media: HTMLMediaElement) => {
+    const body = preview.modalBodyRef.current
+    const second = Math.floor(media.currentTime)
+    if (!body || reading.isPending() || (playback.current?.key === key && playback.current.second === second)) return
+    playback.current = { key, second }
+    reading.savePosition({ ...read(body), time: media.currentTime })
+  }
+  const zoomEdited = useRef<string | undefined>(undefined)
+  const rememberZoom = (update: (current: typeof zoom) => typeof zoom) => {
+    zoomEdited.current = key
+    setZoom(update)
+  }
+  const archiveState = useRef<{ key: string; path?: string } | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!ready || !active || reading.isPending()) return
+    const previous = archiveState.current
+    const path = archive?.path
+    archiveState.current = { key, path }
+    const body = preview.modalBodyRef.current
+    if (body && (zoomEdited.current === key || (previous?.key === key && path && previous.path !== path))) reading.savePosition(read(body))
+    zoomEdited.current = undefined
+  })
   const setView = useStableCallback((view: PreviewPosition['view']) => {
     const body = preview.modalBodyRef.current
     preview.setView(view)
@@ -133,8 +165,8 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     store.actions.openArtifactPreview({ artifactId, conversationId: doc.conversationId, siblings, ...(modal ? {} : { mode: 'preview' }) })
   }
   const jumpToHeading = (heading: number) => {
-    reading.cancel()
+    reading.beginNavigation()
     preview.jumpToMarkdownHeading(heading)
   }
-  return { pin, wrapped, toggleWrap, zoom, setZoom, setView, jumpToHeading, contentRef, managesScroll, index, count: siblings?.length ?? 0, move }
+  return { pin, wrapped, toggleWrap, zoom, rememberZoom, rememberPlayback, setView, jumpToHeading, contentRef, managesScroll, index, count: siblings?.length ?? 0, move }
 }

@@ -75,7 +75,7 @@ import {
   type HomeLandingSceneCandidate,
   type WorkspaceSceneSnapshot,
 } from '../workspace-scene-model.js'
-import { currentPlacement, rightLayout, transferToRight, transitionPrimary, type Ownership, type PrimaryOpenIntent } from '../workspace-transition.js'
+import { currentPlacement, rightLayout, rightStageOwnerKey, transferToRight, transitionPrimary, type Ownership, type PrimaryOpenIntent } from '../workspace-transition.js'
 import type { NavigationChange } from './types.js'
 import { WorkspaceTabCatalogTracker } from './workspace-tab-catalog.js'
 import { shallowEqualObj, type HelmxZustandState } from './zustand-state.js'
@@ -325,7 +325,7 @@ export class StoreWorkspaceTabsController {
     if (framesChanged || current.nav.rightOpen !== previous.nav.rightOpen || current.nav.rightLockKey !== previous.nav.rightLockKey ||
         current.nav.primaryTarget !== previous.nav.primaryTarget || current.workspaceTabs.targetByKey !== previous.workspaceTabs.targetByKey ||
         current.auth.authenticated !== previous.auth.authenticated) {
-      const ownerKey = current.nav.rightLockKey ?? this.tabKeyOf(current.nav.primaryTarget)
+      const ownerKey = rightStageOwnerKey(current.nav, this.screens)
       const windows = this.live ? computeRightStageWindows({
         stage: current.nav.rightStage, ownerKey, open: current.nav.rightOpen,
         previous: current.rightStageWindows,
@@ -498,7 +498,7 @@ export class StoreWorkspaceTabsController {
   private snapshotRightByKey(): Map<string, RememberedTabRightStage> {
     const nav = this.state.nav
     const map = new Map(this.tabs.owner.memory)
-    const activeKey = nav.rightLockKey ?? this.tabKeyOf(nav.primaryTarget)
+    const activeKey = rightStageOwnerKey(nav, this.screens)
     const eff = currentPlacement(nav, true)
     if (eff) map.set(activeKey, eff)
     else map.delete(activeKey)
@@ -860,7 +860,7 @@ export class StoreWorkspaceTabsController {
       const remaining = closeRightStageTabSet(nav.rightStage, closing, fallback)
       for (const key of closing) this.tabs.inFlight.split.delete(key)
       if (remaining !== nav.rightStage) {
-        const ownerKey = nav.rightLockKey ?? this.tabKeyOf(nav.primaryTarget)
+        const ownerKey = rightStageOwnerKey(nav, this.screens)
         // A same-key reopen can happen before React sees the close.
         const windows = rightStageWindows.filter(entry => entry.ownerKey !== ownerKey || !closing.has(entry.frameKey))
         if (windows.length !== rightStageWindows.length) this.store.commitInternal({ rightStageWindows: windows })

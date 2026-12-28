@@ -49,7 +49,7 @@ export function getEditingToolbarHeight(scroller: HTMLElement): number {
   return bounds.top <= top + 4 ? Math.max(0, bounds.bottom - top) : 0
 }
 
-const collectProseBlocks = (root: HTMLElement | null) => collectMarkdownBlocks(root, { exclude: EXCLUDED_ANCESTOR_SELECTOR })
+const collectProseBlocks = (root: HTMLElement | null, revision?: unknown) => collectMarkdownBlocks(root, { exclude: EXCLUDED_ANCESTOR_SELECTOR, revision })
 
 const textNodes = (element: HTMLElement): Text[] => {
   const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
@@ -148,9 +148,9 @@ export function parseStoredNoteViewport(raw: unknown): NoteViewportSnapshot | un
   return snapshot && (raw as NoteViewportSnapshot).sourceMode === 'read' ? { ...snapshot, sourceMode: 'read' } : undefined
 }
 
-export function captureNoteViewportSnapshot(scroller: HTMLElement | null, sourceMode: 'read' | 'edit', options?: { viewportOnly: boolean }): NoteViewportSnapshot | null {
+export function captureNoteViewportSnapshot(scroller: HTMLElement | null, sourceMode: 'read' | 'edit', options?: { viewportOnly: boolean; revision?: unknown }): NoteViewportSnapshot | null {
   if (!scroller) return null
-  const blocks = collectProseBlocks(resolveProseRoot(scroller, sourceMode))
+  const blocks = collectProseBlocks(resolveProseRoot(scroller, sourceMode), options?.revision)
   const inset = sourceMode === 'edit' ? getEditingToolbarHeight(scroller) : 0
   const snapshot = captureMarkdownViewport(scroller, blocks, inset)
   const selection = options?.viewportOnly ? undefined : captureNoteSelection(scroller, sourceMode, blocks)

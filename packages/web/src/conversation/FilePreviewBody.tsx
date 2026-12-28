@@ -12,6 +12,7 @@ type ImageControls = Pick<ZoomPanStageProps, 'scale' | 'offset' | 'onScaleChange
 
 export interface FilePreviewBodyProps {
   imageControls?: ImageControls
+  onPlaybackChange?: (media: HTMLMediaElement) => void
   name: string; mime: string; blobUrl: string; text: string | null; textState: FilePreviewTextState
   isTextLike: boolean; markdown: boolean; view: 'rich' | 'source'; language: string
   conversationId?: number; workspaceBaseDir?: string; markdownPreviewRef: RefObject<HTMLDivElement | null>
@@ -28,7 +29,7 @@ export function isCodePreviewActive(opts: {
 }
 
 export function FilePreviewBody({
-  name, mime, blobUrl, imageControls, text, textState, isTextLike, markdown, view, language,
+  name, mime, blobUrl, imageControls, onPlaybackChange, text, textState, isTextLike, markdown, view, language,
   conversationId, workspaceBaseDir, markdownPreviewRef, showLineNumbers, highlightLines,
   hideCodeHeader = true, wrapCode, onLineClick,
 }: FilePreviewBodyProps): ReactNode {
@@ -39,8 +40,8 @@ export function FilePreviewBody({
   const isPdf = mime === 'application/pdf'
   if (isImage) return <ImagePreviewStage controls={imageControls} src={blobUrl} alt={name} allowUpscale={mime === 'image/svg+xml'} />
   // eslint-disable-next-line jsx-a11y/media-has-caption
-  if (isAudio) return <audio controls src={blobUrl} className="preview-modal-audio" />
-  if (isVideo) return <video controls src={blobUrl} className="preview-modal-video" />
+  if (isAudio) return <audio controls src={blobUrl} className="preview-modal-audio" onTimeUpdate={(event) => onPlaybackChange?.(event.currentTarget)} />
+  if (isVideo) return <video controls src={blobUrl} className="preview-modal-video" onTimeUpdate={(event) => onPlaybackChange?.(event.currentTarget)} />
   if (isPdf) return <iframe src={blobUrl} title={name} className="preview-modal-pdf" />
   if (!isTextLike || textState === 'binary') return <Callout tone="info">{t('conv.artifact.noInlinePreview')}</Callout>
   if (textState === 'exceeded') return <Callout tone="info">{t('conv.artifact.textExceededDefault', { limit: formatBytes(MAX_PREVIEW_TEXT_BYTES) })}</Callout>

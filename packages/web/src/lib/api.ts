@@ -1,5 +1,6 @@
 import {
   omitUndefined,
+  parsePositiveSafeInt,
   CoreRpcError,
   createCoreRpcClient,
   type ActionManifest,
@@ -205,10 +206,16 @@ export const conversationsApi = {
   },
 }
 
+async function fetchArtifactContent(artifactId: string, inline = true, signal?: AbortSignal): Promise<{ blob: Blob; conversationId?: number }> {
+  const res = await coreRpc.requestRaw('GET', `/api/artifacts/${encodeURIComponent(artifactId)}/content${inline ? '?inline=1' : ''}`, sigOpt(signal))
+  const conversationId = parsePositiveSafeInt(res.headers.get('x-helmx-conversation-id') ?? '') ?? undefined
+  return { blob: await res.blob(), conversationId }
+}
+
 export const artifactsApi = {
+  fetchContent: fetchArtifactContent,
   async fetchBlob(artifactId: string, inline = true, signal?: AbortSignal): Promise<Blob> {
-    const res = await coreRpc.requestRaw('GET', `/api/artifacts/${encodeURIComponent(artifactId)}/content${inline ? '?inline=1' : ''}`, sigOpt(signal))
-    return res.blob()
+    return (await fetchArtifactContent(artifactId, inline, signal)).blob
   },
   async downloadToBrowser(artifactId: string, filename: string): Promise<void> {
     triggerBlobDownload(await this.fetchBlob(artifactId, false), filename)

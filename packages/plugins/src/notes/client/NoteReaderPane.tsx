@@ -84,8 +84,11 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     maintain: editing ? undefined : { content: paperRef, revision: activeNote },
     skipRestore: anchor ? `${anchor}:${anchorRequest}` : editing,
     parse: parseStoredNoteViewport,
-    capture: (scroller) => scroller.scrollTop <= 4 ? null : captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true }),
-    restore: restoreReadViewport,
+    capture: (scroller) => scroller.scrollTop <= 4 ? null : captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true, revision: activeNote }),
+    restore: (scroller, snapshot, reason) => {
+      if (reason === 'layout') restoreNoteViewportSnapshot(scroller, 'read', snapshot)
+      else restoreReadViewport(scroller, snapshot)
+    },
   })
 
   const handleBodyEditorReady = (editor: MarkdownEditorHandle): void => {

@@ -1,9 +1,12 @@
 /** Markdown reading positions use text blocks and viewport-relative geometry. */
-export interface MarkdownViewportBlockAnchor {
+interface BlockIdentity {
   readonly tag: string
   readonly textKey: string
   readonly occurrence: number
   readonly blockIndex: number
+}
+
+export interface MarkdownViewportBlockAnchor extends BlockIdentity {
   readonly totalBlocks: number
   readonly offsetFromVisibleTop: number
   readonly sourceLine?: number
@@ -13,6 +16,7 @@ export interface MarkdownViewport {
   readonly scrollRatio: number
   readonly contentHeight: number
   readonly block: MarkdownViewportBlockAnchor | null
+  readonly neighbors?: readonly BlockIdentity[]
 }
 export interface MarkdownViewportBlock {
   readonly el: HTMLElement; readonly rectEl: HTMLElement; readonly tag: string
@@ -43,8 +47,14 @@ function extractBlockText(el: Element): string {
   return (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
-export function collectMarkdownBlocks(proseRoot: HTMLElement | null, options?: { exclude?: string; source?: boolean }): MarkdownViewportBlock[] {
+interface BlockCollectionOptions { exclude?: string; source?: boolean; revision?: unknown }
+const blockCache = new WeakMap<HTMLElement, { options: BlockCollectionOptions; blocks: MarkdownViewportBlock[] }>()
+
+export function collectMarkdownBlocks(proseRoot: HTMLElement | null, options?: BlockCollectionOptions): MarkdownViewportBlock[] {
   if (!proseRoot) return []
+  const cached = options?.revision !== undefined ? blockCache.get(proseRoot) : undefined
+  if (cached && cached.options.revision === options?.revision && cached.options.exclude === options?.exclude &&
+      cached.options.source === options?.source && cached.blocks[0] && proseRoot.contains(cached.blocks[0].el)) return cached.blocks
   const blocks: MarkdownViewportBlock[] = []
   const occByKey = new Map<string, number>()
   for (const el of proseRoot.querySelectorAll<HTMLElement>(options?.source ? '[data-line]' : PROSE_BLOCK_SELECTOR)) {
@@ -54,15 +64,17 @@ export function collectMarkdownBlocks(proseRoot: HTMLElement | null, options?: {
     if (lowerTag === 'li' && Array.from(el.children).some((c) => c.tagName.toLowerCase() === 'p')) continue
     if (lowerTag === 'p' && el.closest('table, pre')) continue
     const tag = normalizeBlockTag(el)
-    const textKey = extractBlockText(el)
+    const textKey = extractBlockText(options?.source ? el.querySelector('code') ?? el : el)
     const key = `${tag}\0${textKey}`
     const occurrence = occByKey.get(key) ?? 0
     occByKey.set(key, occurrence + 1)
     const rectEl = lowerTag === 'pre' && el.getBoundingClientRect().height === 0 ? (el.closest<HTMLElement>('.helmx-md-codeblock') ?? el) : el
-    const sourceLine = Number(el.getAttribute(options?.source ? 'data-line' : 'data-md-start-line')) || undefined
-    const endLine = Number(el.getAttribute('data-md-end-line')) || sourceLine
+    const sourceBlock = options?.source ? el : el.closest('[data-md-start-line]')
+    const sourceLine = Number(sourceBlock?.getAttribute(options?.source ? 'data-line' : 'data-md-start-line')) || undefined
+    const endLine = Number(sourceBlock?.getAttribute('data-md-end-line')) || sourceLine
     blocks.push({ el, rectEl, tag, textKey, occurrence, blockIndex: blocks.length, sourceLine, endLine })
   }
+  if (options?.revision !== undefined && blocks.length > 0) blockCache.set(proseRoot, { options, blocks })
   return blocks
 }
 
@@ -79,10 +91,15 @@ function pickClosest(candidates: readonly MarkdownViewportBlock[], targetIdx: nu
   return best
 }
 
+function exactBlock(blocks: readonly MarkdownViewportBlock[], anchor: BlockIdentity): MarkdownViewportBlock | null {
+  const exact = blocks.filter((b) => b.tag === anchor.tag && b.textKey === anchor.textKey)
+  return exact[anchor.occurrence] ?? pickClosest(exact, anchor.blockIndex)
+}
+
 function findMatchingBlock(blocks: readonly MarkdownViewportBlock[], anchor: MarkdownViewportBlockAnchor | null): MarkdownViewportBlock | null {
   if (!anchor || blocks.length === 0) return null
-  const exact = blocks.filter((b) => b.tag === anchor.tag && b.textKey === anchor.textKey)
-  if (exact.length > 0) return exact[anchor.occurrence] ?? pickClosest(exact, anchor.blockIndex)
+  const exact = exactBlock(blocks, anchor)
+  if (exact) return exact
   if (anchor.textKey) {
     const sameText = blocks.filter((b) => b.textKey === anchor.textKey)
     if (sameText.length > 0) return sameText[anchor.occurrence] ?? pickClosest(sameText, anchor.blockIndex)
@@ -92,7 +109,7 @@ function findMatchingBlock(blocks: readonly MarkdownViewportBlock[], anchor: Mar
       if (prefMatches.length > 0) return pickClosest(prefMatches, anchor.blockIndex)
     }
   }
-  return anchor.totalBlocks > 0 && blocks.length === anchor.totalBlocks ? (blocks[anchor.blockIndex] ?? null) : null
+  return null
 }
 
 export function parseMarkdownViewport(raw: unknown): MarkdownViewport | undefined {
@@ -100,11 +117,13 @@ export function parseMarkdownViewport(raw: unknown): MarkdownViewport | undefine
   const value = raw as Partial<MarkdownViewport>
   const finite = (item: unknown): item is number => typeof item === 'number' && Number.isFinite(item)
   if (!finite(value.scrollTop) || !finite(value.scrollRatio) || !finite(value.contentHeight)) return undefined
+  const isIdentity = (b: Partial<BlockIdentity> | null | undefined): b is BlockIdentity =>
+    Boolean(b && typeof b === 'object' && typeof b.tag === 'string' && typeof b.textKey === 'string' && finite(b.occurrence) && finite(b.blockIndex))
   const b = value.block
-  const block = b && typeof b === 'object' && typeof b.tag === 'string' && typeof b.textKey === 'string'
-    && finite(b.occurrence) && finite(b.blockIndex) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop)
+  const block = b && isIdentity(b) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop)
     && (b.sourceLine === undefined || (Number.isSafeInteger(b.sourceLine) && b.sourceLine > 0)) ? b : null
-  return { scrollTop: value.scrollTop, scrollRatio: value.scrollRatio, contentHeight: value.contentHeight, block }
+  const neighbors = Array.isArray(value.neighbors) ? value.neighbors.slice(0, 2).filter(isIdentity) : undefined
+  return { scrollTop: value.scrollTop, scrollRatio: value.scrollRatio, contentHeight: value.contentHeight, block, neighbors }
 }
 
 export function captureMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], inset = 0): MarkdownViewport {
@@ -135,7 +154,12 @@ export function captureMarkdownViewport(scroller: HTMLElement, blocks: readonly 
       }
     }
   }
-  return { scrollTop, scrollRatio, contentHeight, block }
+  const neighbors = block ? [blocks[block.blockIndex + 1], blocks[block.blockIndex - 1]].flatMap((nearby) => {
+    if (!nearby?.textKey) return []
+    const { tag, textKey, occurrence, blockIndex } = nearby
+    return [{ tag, textKey, occurrence, blockIndex }]
+  }) : undefined
+  return { scrollTop, scrollRatio, contentHeight, block, neighbors }
 }
 
 export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], snapshot: MarkdownViewport, inset = 0, options?: { sourceLine?: boolean }): HTMLElement | null {
@@ -151,10 +175,13 @@ export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly 
     ? blocks.findLast((block) => block.sourceLine !== undefined && block.sourceLine <= line && (block.endLine ?? block.sourceLine) >= line)
       ?? blocks.find((block) => block.sourceLine !== undefined && block.sourceLine >= line)
     : undefined
-  const matched = byLine ?? findMatchingBlock(blocks, snapshot.block)
+  const exact = byLine ?? findMatchingBlock(blocks, snapshot.block)
+  const nearby = !exact && snapshot.neighbors?.map(neighbor => exactBlock(blocks, neighbor)).find(Boolean)
+  const sameLength = snapshot.block?.totalBlocks === blocks.length ? blocks[snapshot.block.blockIndex] : undefined
+  const matched = exact ?? (nearby || sameLength)
   if (matched && snapshot.block && hasVerticalGeometry(blocks)) {
     const rect = matched.rectEl.getBoundingClientRect()
-    const desired = inset + Math.max(snapshot.block.offsetFromVisibleTop, VISIBLE_MARGIN_PX - rect.height)
+    const desired = inset + (nearby ? 0 : Math.max(snapshot.block.offsetFromVisibleTop, VISIBLE_MARGIN_PX - rect.height))
     const rawNext = scroller.scrollTop + (rect.top - scrollerRect.top) - desired
     const nextScrollTop = Math.max(0, Math.min(maxScrollTop > 0 ? maxScrollTop : Math.max(0, rawNext), Math.round(rawNext)))
     scroller.scrollTop = nextScrollTop

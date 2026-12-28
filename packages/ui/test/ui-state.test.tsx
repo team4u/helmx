@@ -10,6 +10,7 @@ import {
   type UiStateStorageLike,
 } from '../src/index.js'
 import { actClick, createMemoryStorage, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { stubResizeObserver } from '@helmx/test-kit/dom'
 
 afterEach(() => resetHappyDom())
 
@@ -349,4 +350,61 @@ test('reading position waits for content and yields to user input or a loaded vi
     assert.deepEqual(restored, [102])
   })
   store.dispose()
+})
+
+test('reading positions recover after a zero-height mount, yield during resize and flush to a same-commit replacement', async (t) => {
+  const store = makeStore(mockStorage(true))
+  const observer = stubResizeObserver()
+  t.onTestFinished(() => { observer.restore(); store.dispose() })
+  const scopeKey = 'conv:42/document'
+  const key = a('reading-position', scopeKey)
+  store.set(key, 120)
+  let width = 600
+  let height = 0
+  function Reader() {
+    const scroller = React.useRef<HTMLDivElement>(null)
+    useReadingPosition({
+      scopeKey, scroller, active: true, ready: true, maintain: { content: scroller },
+      parse: (raw) => typeof raw === 'number' ? raw : undefined,
+      capture: (el) => el.scrollTop,
+      restore: (el, position) => { el.scrollTop = position },
+    })
+    return <div ref={(el) => {
+      scroller.current = el
+      if (el) Object.defineProperties(el, {
+        clientHeight: { configurable: true, get: () => height },
+        clientWidth: { configurable: true, get: () => width },
+      })
+    }} />
+  }
+  const view = (instance: number) => <UiStateProvider store={store}><Reader key={instance} /></UiStateProvider>
+  await withMountedRoot(view(1), async ({ host, root }) => {
+    const element = host.firstElementChild as HTMLElement
+    assert.equal(element.scrollTop, 0)
+    await React.act(() => { height = 400; observer.triggerEl(element) })
+    assert.equal(element.scrollTop, 120)
+    await React.act(() => {
+      element.scrollTop = 430
+      element.dispatchEvent(new Event('scroll'))
+      width = 380
+      element.dispatchEvent(new WheelEvent('wheel'))
+      element.scrollTop = 510
+      element.dispatchEvent(new Event('scroll'))
+      observer.triggerEl(element)
+    })
+    assert.equal(element.scrollTop, 510)
+    await React.act(() => {
+      element.scrollTop = 700
+      element.dispatchEvent(new Event('scroll'))
+      root.render(view(2))
+    })
+    assert.ok(host.firstElementChild !== element)
+    assert.equal((host.firstElementChild as HTMLElement).scrollTop, 700)
+    await React.act(() => {
+      store.set(a('reading-position', 'conv:420/document'), 300)
+      store.evictScope('conv:42', { descendants: true })
+    })
+    assert.equal(store.get(key, null), null)
+    assert.equal(store.get(a('reading-position', 'conv:420/document'), null), 300)
+  })
 })

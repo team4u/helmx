@@ -141,6 +141,8 @@ test('跨主标签预览共用六帧预算，保留最近实例并裁剪已移�
   }
   const expected = windows.slice(0, 5)
   assert.equal(windows.length, 6)
+  visit('c/7', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 42 }))
+  assert.equal(windows.length, 6, 'conversation windows use their own budget')
   const panel = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 7, tab: 'artifacts' })
   visit('c/7', panel)
   assert.equal(windows[0]?.frameKey, 'wb:7:artifacts')

@@ -1,4 +1,4 @@
-import { captureMarkdownViewport, parseMarkdownViewport, restoreMarkdownViewport, type MarkdownViewport } from '@helmx/plugin-client'
+import { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport, type MarkdownViewport } from '@helmx/plugin-client'
 import type * as React from 'react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { formatSkillOrigin, type SkillFilePresentation, type SkillSummary } from '@helmx/protocol/browser'
@@ -10,7 +10,6 @@ import {
 import { CenterTabSwitch, StatusCallout } from '../centers/CenterPrimitives.js'
 import { MarkdownNoticeContext } from '../conversation/markdown-notice-context.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
-import { useMarkdownBlocks } from '../conversation/use-markdown-viewport.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useResourceRead } from '../ui/use-resource-read.js'
 import type { HelmxStoreActions } from '../lib/helmx-store.js'
@@ -171,8 +170,8 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
   const ready = open && data !== null && !loading && !error
 
   useIsomorphicLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0 }, [fileKey])
-  const getBlocks = useMarkdownBlocks(bodyRef, content, !richText)
-  const capture = (el: HTMLElement) => ({ ...captureMarkdownViewport(el, getBlocks(el)), source, wrapped: codeWrapped })
+  const getBlocks = () => collectMarkdownBlocks(bodyRef.current, { source: !richText, revision: content })
+  const capture = (el: HTMLElement) => ({ ...captureMarkdownViewport(el, getBlocks()), source, wrapped: codeWrapped })
   const reading = useReadingPosition<MarkdownViewport & { source: boolean; wrapped: boolean; matchSourceLine?: boolean }>({
     scopeKey: `skill:${fileKey}`, scroller: scrollRef, active: open && !catalogLoading && !catalogError, ready,
     maintain: { content: bodyRef, revision: content },
@@ -183,12 +182,12 @@ export function SkillReaderView({ skill, filePresentation, open, inline = false,
       if (typeof value.source === 'boolean' && typeof value.wrapped === 'boolean') return { ...viewport, source: value.source, wrapped: value.wrapped }
     },
     capture: (el) => el.scrollTop <= 4 && source === !isMarkdown && !codeWrapped ? null : capture(el),
-    restore: (el, snapshot) => {
-      if (snapshot.source !== source || snapshot.wrapped !== codeWrapped) {
+    restore: (el, snapshot, reason) => {
+      if (reason === 'open' && (snapshot.source !== source || snapshot.wrapped !== codeWrapped)) {
         setDisplay({ key: fileKey, source: snapshot.source, wrapped: snapshot.wrapped })
         return false
       }
-      restoreMarkdownViewport(el, getBlocks(el), snapshot, 0, { sourceLine: snapshot.matchSourceLine })
+      restoreMarkdownViewport(el, getBlocks(), snapshot, 0, { sourceLine: snapshot.matchSourceLine })
     },
   })
   const changeDisplay = (source: boolean, wrapped: boolean) => {

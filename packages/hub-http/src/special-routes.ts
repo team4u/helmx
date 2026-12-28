@@ -93,6 +93,7 @@ export async function handleArtifactsDomain(
       'content-length': String(buffer.byteLength),
       'cache-control': 'private, max-age=31536000, immutable',
       'content-disposition': buildSafeContentDisposition(metadata.name, inline),
+      'x-helmx-conversation-id': String(metadata.conversationId),
       ...documentHeaders(metadata.mimeType, inline),
     },
   })

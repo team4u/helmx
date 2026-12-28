@@ -10,7 +10,7 @@ import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/sh
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import { isDocumentModal, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest } from '../preview-model.js'
+import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest } from '../preview-model.js'
 import { activeTargetForPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
@@ -20,6 +20,7 @@ import {
   closeRightStageTab,
   findRightWorkbenchFrame,
   isDuplicateOfPrimaryTarget,
+  isSameRightStageFrame,
   normalizeRightFrameParams,
   normalizeWorkbenchTab,
   pinRightStageTab,
@@ -158,9 +159,9 @@ export function createStoreNavActions(
 
   const openPreview = (modal: DocumentModal, frame: RightStageFrame, request: FilePreviewRequest | ArtifactPreviewRequest): void => {
     const { mode, source, onPromote } = request
-    store.previews.prepare(modal, request)
     const nav = store.getNavSlice()
     if (mode === undefined) {
+      store.previews.prepare(modal, request)
       if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
         const active = source?.isConnected ? source : document.activeElement
         store.previews.origin = active instanceof HTMLElement && active !== document.body ? active : null
@@ -170,9 +171,12 @@ export function createStoreNavActions(
       publicNavActions.setActiveModal(modal)
       return
     }
-    presentFrame(frame, mode, true, undefined, onPromote ?? (() => {
-      if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
-    }))
+    store.runInBatch(() => {
+      presentFrame(frame, mode, true, undefined, onPromote ?? (() => {
+        if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
+      }))
+      store.previews.prepare(modal, request, store.getRightStageOwnerKey())
+    })
   }
 
   const publicNavActions: PublicStoreNavActions = {
@@ -423,10 +427,20 @@ export function createStoreNavActions(
       }
       if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
       store.runInBatch(() => {
-        store.previews.locate(parsed.activeModal?.kind === 'workspace-file' ? parsed.activeModal : null, true)
-        if (parsed.rightFrame?.kind === 'file') store.previews.locate({ ...parsed.rightFrame, kind: 'workspace-file' }, false)
+        const oldModal = store.getActiveModal()
+        const oldRight = activeRightStageFrame(store.getRightStage())
+        const oldOwner = store.getRightStageOwnerKey()
         store.lastSyncedLocation = parsed
         tabs.openPrimary(parsed.primaryTarget, { focus: false, external: parsed })
+        const modal = parsed.activeModal
+        if (modal?.kind === 'workspace-file' && (oldModal?.kind !== 'workspace-file' || previewKey(oldModal) !== previewKey(modal))) {
+          store.previews.locate(modal)
+        }
+        const frame = parsed.rightFrame
+        const owner = store.getRightStageOwnerKey()
+        if (frame?.kind === 'file' && (!oldRight || owner !== oldOwner || !isSameRightStageFrame(oldRight, frame))) {
+          store.previews.locate({ ...frame, kind: 'workspace-file' }, owner)
+        }
       })
     },
 

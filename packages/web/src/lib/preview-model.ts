@@ -5,6 +5,7 @@ import type { RightStageTabMode } from './right-stage-model.js'
 import type { ActiveModal } from './types.js'
 
 export const PreviewModeContext = createContext<RightStageTabMode | undefined>(undefined)
+export const PreviewOwnerContext = createContext<string | undefined>(undefined)
 export type PreviewModifiers = Pick<MouseEvent, 'shiftKey' | 'ctrlKey' | 'metaKey'> & { currentTarget?: EventTarget | null }
 export interface PreviewOpenIntent {
   mode?: RightStageTabMode
@@ -53,10 +54,12 @@ export interface PreviewPosition {
 
 export function parsePreviewPosition(raw: unknown): PreviewPosition | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { view, wrapped, top, left, scale, offset, viewport, time, archivePage } = raw as Partial<PreviewPosition>
+  const { view, wrapped, top, left, scale, offset, viewport, time, archivePage, range } = raw as Partial<PreviewPosition>
   if ((view !== 'rich' && view !== 'source') || typeof wrapped !== 'boolean' || !finite(top) || !finite(left) ||
       !finite(scale) || scale <= 0 || !offset || !finite(offset.x) || !finite(offset.y)) return undefined
-  return { view, wrapped, top, left, scale, offset, viewport: parseMarkdownViewport(viewport),
+  const validRange = range && Number.isSafeInteger(range.start) && range.start > 0 &&
+    (range.end === undefined || (Number.isSafeInteger(range.end) && range.end >= range.start))
+  return { view, wrapped, top, left, scale, offset, viewport: parseMarkdownViewport(viewport), range: validRange ? range : undefined,
     time: finite(time) && time >= 0 ? time : undefined, archivePage: typeof archivePage === 'string' ? archivePage : undefined }
 }
 
@@ -70,8 +73,8 @@ export function previewKey(doc: DocumentModal): string {
     : JSON.stringify([doc.conversationId, doc.artifactId])
 }
 
-export function previewSurfaceKey(doc: DocumentModal, modal: boolean): string {
-  return `${modal ? 'modal' : 'surface'}:${previewKey(doc)}`
+export function previewSurfaceKey(doc: DocumentModal, owner?: string): string {
+  return JSON.stringify([owner ?? null, previewKey(doc)])
 }
 
 /** Transient view data only. Target identity and navigation remain in the URL store. */
@@ -96,8 +99,8 @@ export class PreviewMemory {
     map.set(key, value)
   }
 
-  prepare(doc: DocumentModal, request: FilePreviewRequest | ArtifactPreviewRequest) {
-    const key = previewSurfaceKey(doc, request.mode === undefined)
+  prepare(doc: DocumentModal, request: FilePreviewRequest | ArtifactPreviewRequest, owner?: string) {
+    const key = previewSurfaceKey(doc, owner)
     const siblings = 'siblings' in request ? request.siblings : undefined
     if (siblings && siblings.length > 1) this.remember(this.groups, key, siblings)
     else this.groups.delete(key)
@@ -107,9 +110,9 @@ export class PreviewMemory {
     this.publish()
   }
   group(key: string) { return this.groups.get(key) }
-  locate(doc: DocumentModal | null, modal: boolean) {
-    if (doc?.kind !== 'workspace-file' || doc.startLine === undefined) return
-    this.remember(this.requests, previewSurfaceKey(doc, modal), { line: doc.startLine })
+  locate(doc: DocumentModal, owner?: string) {
+    if (doc.kind !== 'workspace-file' || doc.startLine === undefined) return
+    this.remember(this.requests, previewSurfaceKey(doc, owner), { line: doc.startLine })
     this.publish()
   }
   pending(key: string) { return this.requests.get(key) }

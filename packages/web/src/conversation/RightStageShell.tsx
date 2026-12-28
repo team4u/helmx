@@ -1,4 +1,5 @@
-import { PreviewModeContext } from '../lib/preview-model.js'
+import { PreviewModeContext, PreviewOwnerContext } from '../lib/preview-model.js'
+import { rightStageOwnerKey } from '../lib/workspace-transition.js'
 /** Unified right-stage host container (`RightStageShell`). */
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
@@ -298,8 +299,8 @@ function RightStageAuxiliaryFrameHost({
   return <RightStageFrameWrapper active={isActive} visible={isVisible}><PreviewModeContext value="preview">{body}</PreviewModeContext></RightStageFrameWrapper>
 }
 
-const RightStagePreviewHost = memo(function RightStagePreviewHost({ frame, visible, navigation }: {
-  frame: RightStagePreviewFrame; visible: boolean; navigation: ScreenTopbarNavigationState
+const RightStagePreviewHost = memo(function RightStagePreviewHost({ frame, owner, visible, navigation }: {
+  frame: RightStagePreviewFrame; owner: string; visible: boolean; navigation: ScreenTopbarNavigationState
 }) {
   const body = useRef<HTMLDivElement>(null)
   useIsomorphicLayoutEffect(() => {
@@ -313,17 +314,19 @@ const RightStagePreviewHost = memo(function RightStagePreviewHost({ frame, visib
   return (
     <div ref={body} className="right-stage-frame" data-right-frame-visible={visible} hidden={!visible} inert={!visible} aria-hidden={!visible || undefined}>
       <ScreenTopbarNavigationContext.Provider value={navigation}>
-        <PreviewModeContext value="preview">
-          {frame.kind === 'file' ? (
-            <div className="right-stage-target-frame" data-right-frame-kind="file" data-conversation-id={frame.conversationId} data-file-path={frame.path} data-start-line={frame.startLine} data-end-line={frame.endLine}>
-              <WorkspaceFileSurface conversationId={frame.conversationId} path={frame.path} startLine={frame.startLine} endLine={frame.endLine} active={visible} />
-            </div>
-          ) : (
-            <div className="right-stage-target-frame" data-right-frame-kind="artifact" data-artifact-id={frame.artifactId} data-conversation-id={frame.conversationId}>
-              <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={visible} />
-            </div>
-          )}
-        </PreviewModeContext>
+        <PreviewOwnerContext value={owner}>
+          <PreviewModeContext value="preview">
+            {frame.kind === 'file' ? (
+              <div className="right-stage-target-frame" data-right-frame-kind="file" data-conversation-id={frame.conversationId} data-file-path={frame.path} data-start-line={frame.startLine} data-end-line={frame.endLine}>
+                <WorkspaceFileSurface conversationId={frame.conversationId} path={frame.path} startLine={frame.startLine} endLine={frame.endLine} active={visible} />
+              </div>
+            ) : (
+              <div className="right-stage-target-frame" data-right-frame-kind="artifact" data-artifact-id={frame.artifactId} data-conversation-id={frame.conversationId}>
+                <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={visible} />
+              </div>
+            )}
+          </PreviewModeContext>
+        </PreviewOwnerContext>
       </ScreenTopbarNavigationContext.Provider>
     </div>
   )
@@ -364,7 +367,7 @@ export function RightStageShell({
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
   const rightStageWindows = useHelmxSelector(s => s.rightStageWindows)
-  const ownerKey = useHelmxSelector(({ nav, groupedUi }) => nav.rightLockKey ?? targetToWorkspaceTabKey(nav.primaryTarget, groupedUi.screens))
+  const ownerKey = useHelmxSelector(({ nav, groupedUi }) => rightStageOwnerKey(nav, groupedUi.screens))
   const { locale, t } = useWebLocale()
   const actions = useStoreActions()
   // Persistent DOM host for the frame subtree (see the collapse-keep-alive note at the bottom).
@@ -560,7 +563,7 @@ export function RightStageShell({
         {previewWindows.map(({ id, ownerKey: owner, frameKey, frame }) => {
           if (!isRightStagePreview(frame)) return null
           const visible = isVisibleStage && !deferOverlay && owner === ownerKey && frameKey === rightStage.activeKey
-          return <RightStagePreviewHost key={id} frame={frame} visible={visible} navigation={visible ? navigationValue ?? EMPTY_TOPBAR_NAVIGATION : EMPTY_TOPBAR_NAVIGATION} />
+          return <RightStagePreviewHost key={id} frame={frame} owner={owner} visible={visible} navigation={visible ? navigationValue ?? EMPTY_TOPBAR_NAVIGATION : EMPTY_TOPBAR_NAVIGATION} />
         })}
       </div>
     </>

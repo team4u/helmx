@@ -98,6 +98,7 @@ import {
 import { isBriefNotice, isTransientNotice, shouldReplaceNotice } from './toast-notice-model.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
 import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
+import { rightStageOwnerKey } from './workspace-transition.js'
 
 export type {
   AuthSlice, CatalogSlice, ConversationBackgroundSlice, HelmxStoreActions, HelmxZustandState, HelmxZustandStore,
@@ -167,11 +168,6 @@ export class HelmxExternalStore {
     // A reload still owns its empty right stage when browser storage is unavailable.
     const navigation = globalThis.performance?.getEntriesByType?.('navigation')[0]
     const restored = navigation && 'type' in navigation && (navigation.type === 'reload' || navigation.type === 'back_forward')
-    if (!restored) {
-      const { activeModal, rightFrame } = bootLocation
-      if (activeModal?.kind === 'workspace-file') this.previews.locate(activeModal, true)
-      if (rightFrame?.kind === 'file') this.previews.locate({ ...rightFrame, kind: 'workspace-file' }, false)
-    }
     const bootKey = targetToWorkspaceTabKey(bootLocation.primaryTarget)
     const initialUiPreferences = loadCachedUiPreferences(this.uiState)
     this.serverUiPreferences = cloneUiPreferences(initialUiPreferences)
@@ -184,6 +180,11 @@ export class HelmxExternalStore {
       initialUiPreferences,
       ...(bootResolution ? { initialRightStage: bootResolution.rightStage, initialRightCollapsed: bootResolution.rightCollapsed, initialRightMaximized: bootResolution.rightMaximized, initialRightLockKey: bootResolution.rightLockKey } : {}),
     })
+    if (!restored) {
+      const { activeModal, rightFrame } = bootLocation
+      if (activeModal?.kind === 'workspace-file') this.previews.locate(activeModal)
+      if (rightFrame?.kind === 'file') this.previews.locate({ ...rightFrame, kind: 'workspace-file' }, this.getRightStageOwnerKey())
+    }
     this.lastSyncedLocation = this.zustand.getState().locationState
     this.requests.onDetailLoadCleared = (id) => { if (!this.disposed) this.updateLive((s) => clearPendingEntries(s, id)) }
 
@@ -337,6 +338,7 @@ export class HelmxExternalStore {
   getConversationArtifactsMap = (): Record<number, PublicArtifactMetadata[]> => this.getStateInternal().conversationArtifacts
   getPlugins = (): PluginSummary[] => this.getStateInternal().live.plugins
   getGroupedUi = (): GroupedUiSpecs => this.getStateInternal().groupedUi
+  getRightStageOwnerKey = (): string => rightStageOwnerKey(this.getNavSlice(), this.getGroupedUi().screens)
   getPluginsSnapshot = (): UsePluginsResult => this.getStateInternal().pluginsSnapshot
   getLoadErrorsMap = (): Record<string, string> => this.getStateInternal().loadErrors
   getNavSlice = (): NavSlice => this.getStateInternal().nav

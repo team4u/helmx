@@ -284,11 +284,13 @@ export function PreviewShell({
     selectionAsk.clear(true)
     if (snap !== null) onAskSelection(snap)
   })
-  const fileBody = loaded && !htmlStage ? <FilePreviewBody
+  const decoding = preview.textState === 'decoding'
+  const fileBody = preview.state.phase === 'loaded' && !decoding && !htmlStage ? <FilePreviewBody
     {...preview}
     {...(html ? { text: copyText, textState: 'idle', isTextLike: true } as const : {})}
-    blobUrl={preview.state.phase === 'loaded' ? preview.state.blobUrl : ''}
-    imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
+    blobUrl={preview.state.blobUrl}
+    imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.rememberZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.rememberZoom((current) => ({ ...current, offset })) }}
+    onPlaybackChange={reader.rememberPlayback}
     conversationId={conversationId}
     showLineNumbers={copyText !== null}
     highlightLines={html?.nested ? undefined : highlightLines}
@@ -314,7 +316,7 @@ export function PreviewShell({
         aria-label={title}
         {...selectionAsk.containerProps}
       >
-        {preview.state.phase === 'loading' ? <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" /> : null}
+        {preview.state.phase === 'loading' || decoding ? <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" /> : null}
         {preview.state.phase === 'error' ? (
           <Callout tone="err">
             <div className="preview-modal-error-row">

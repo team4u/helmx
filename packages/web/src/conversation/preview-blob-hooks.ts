@@ -487,7 +487,7 @@ function usePreviewContent(state: FilePreviewLoadState, name: string | undefined
 export function useArtifactPreview({ artifactId, conversationId, active = true }: { artifactId: string; conversationId?: number; active?: boolean }) {
   const convArtifacts = useConversationArtifacts(conversationId)
   const { loadConversationArtifacts } = useStoreActions()
-  const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }), active)
+  const { state, refreshing, revalidate } = usePreviewBlob(artifactId, (signal) => artifactsApi.fetchContent(artifactId, true, signal), active)
   const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
 
   const loadArtifactsRef = useRef(loadConversationArtifacts); loadArtifactsRef.current = loadConversationArtifacts
@@ -506,7 +506,9 @@ export function useArtifactPreview({ artifactId, conversationId, active = true }
 
   const retry = useCallback((): void => { void revalidate() }, [revalidate])
   const document = { kind: 'artifact-preview', artifactId, conversationId } as const
-  return { document, readingScope: `artifact:${artifactId}`, state, refreshing, retry, meta, name, ...content, download }
+  const readingConversationId = (state.phase === 'loaded' ? state.conversationId : undefined) ?? meta?.conversationId
+  const readingScope = readingConversationId === undefined ? `artifact:${artifactId}` : `conv:${readingConversationId}/artifact:${artifactId}`
+  return { document, readingScope, readingConversationId, state, refreshing, retry, meta, name, ...content, download }
 }
 
 export function useWorkspaceFilePreview({
@@ -599,7 +601,7 @@ export function useWorkspaceFilePreview({
 
   const documentTarget = { kind: 'workspace-file', conversationId, path, startLine, endLine } as const
   return {
-    document: documentTarget, readingScope, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
+    document: documentTarget, readingScope, readingConversationId: conversationId, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
     ...content, name: fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
     retry, download,
   }
