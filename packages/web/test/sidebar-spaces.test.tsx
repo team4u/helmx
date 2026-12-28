@@ -9,7 +9,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import { archiveQueryFixture } from './helpers/overview-harness.js'
+import { sidebarQueryFixture } from './helpers/sidebar-query-fixture.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -47,7 +47,7 @@ beforeEach(() => {
   patchOverviewSearchDebounceMs(0)
   const fetchBefore = globalThis.fetch
   stub = stubFetchJson({
-    'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(queryStore, json as ConversationTreeQuery),
+    'POST /api/conversations/query': ({ json }: RecordedFetchCall) => sidebarQueryFixture(queryStore, json as ConversationTreeQuery),
   }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
 })
 const NavBubbleWrap = ({ onBubble, children }: { onBubble: () => void; children?: React.ReactNode }) =>

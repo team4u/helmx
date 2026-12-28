@@ -62,7 +62,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.query', {
     description:
-      'Read conversation overview trees with exact group counts and one bounded card page. Filter roots by source, bucket, profile, node, project or a public directory scope. Search titles, visible activity, errors or an exact #id, including child matches. Page by groupKey with after or before, or use anchorRowId. Activity covers native conversation state.',
+      'Read conversation overview trees with exact group counts and one bounded card page. Filter roots by source, bucket, profile, node, project or a public directory scope. Search titles, visible activity, errors or an exact #id, including child matches. Page by groupKey with after or before, or use anchorRowId. Use recentQuiet for a single page of unpinned quiet human roots ordered by last update within the requested scope. Activity covers native conversation state.',
     inputSchema: conversationTreeQuerySchema,
     outputSchema: conversationTreeQueryResultSchema,
     http: { methodNotAllowed: true, strictQuery: true },

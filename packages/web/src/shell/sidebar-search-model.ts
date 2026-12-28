@@ -1,16 +1,114 @@
-import { isConversationArchived, type ConversationSummary, type ConversationTreeRow } from '@helmx/protocol/browser'
+import {
+  isConversationArchived, isPlainObject, projectConversationTracking, resolveConversationTreeRootId,
+  type ConversationSummary, type ConversationTreeRow,
+} from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { cardFromTree, compareOverviewCards, conversationCardState, type OverviewCard } from '../overview/overview-model.js'
-import { projectAttentionTree, type AttentionTreeAggregate, type CardScope } from './attention-model.js'
+import { compareSummaries } from '../lib/conversation-index.js'
+import { cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
+import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate, type CardScope } from './attention-model.js'
 import { aggregateAttentionTree } from './attention-tree-index.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+
+export const SIDEBAR_RECENT_LIMIT = 8
+
+export function sidebarTrackingIds(docs: readonly unknown[]): Set<number> {
+  const { tracking } = projectConversationTracking({ docs, directories: [] })
+  const ids = new Set<number>()
+  for (const [id, state] of tracking) if (state === 'open') ids.add(id)
+  // Work projection checks the target and, when present, its owner against the directory.
+  for (const doc of docs) {
+    if (!isPlainObject(doc) || !Array.isArray(doc.work)) continue
+    for (const work of doc.work) {
+      if (!isPlainObject(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
+      for (const id of [work.targetConversationId, work.ownerConversationId]) {
+        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
+      }
+    }
+  }
+  return ids
+}
+
+export function mergeSidebarTrees(
+  liveTrees: readonly AttentionTreeAggregate[], cold: readonly ConversationSummary[],
+  lookup: ReadonlyMap<number, ConversationSummary>, background: ConversationBackgroundIndex,
+): readonly AttentionTreeAggregate[] {
+  if (!cold.length) return liveTrees
+  const byRoot = new Map<number, AttentionTreeAggregate>()
+  const additions = new Map<number, ConversationSummary[]>()
+  const addMembers = (rootId: number, extra: readonly ConversationSummary[]) => {
+    const members = additions.get(rootId)
+    if (members) for (const member of extra) members.push(member)
+    else additions.set(rootId, [...extra])
+  }
+  for (const summary of cold) addMembers(resolveConversationTreeRootId(lookup, summary.id), [summary])
+  for (const tree of liveTrees) {
+    const { root } = tree
+    const rootId = root.parentConversationId === undefined ? root.id : resolveConversationTreeRootId(lookup, root.id)
+    if (rootId === root.id) byRoot.set(rootId, tree)
+    else addMembers(rootId, tree.members)
+  }
+  for (const [id, members] of additions) {
+    const live = byRoot.get(id)
+    const root = live?.root ?? lookup.get(id)!
+    const combined = live ? [...live.members, ...members] : members
+    byRoot.set(id, aggregateAttentionTree(root, combined.sort(compareSummaries), background))
+  }
+  return [...byRoot.values()]
+}
+
+export function buildSidebarLiveCards(input: CardScope & {
+  trees: readonly AttentionTreeAggregate[]
+  background: ConversationBackgroundIndex
+  profileLabels: ReadonlyMap<string, string>
+  hiddenProfileIds: ReadonlySet<string>
+  tracking: ReadonlyMap<number, 'open' | 'resolved'>
+  viewed: ReadonlySet<number>
+  heldUnreadIds: ReadonlySet<number>
+  retainedIds: ReadonlySet<number>
+  queryIds: ReadonlySet<number>
+  includeRoot?: (root: ConversationSummary) => boolean
+  t: WebMessageTranslator
+}) {
+  const { trees, background, profileLabels, hiddenProfileIds, tracking, viewed, heldUnreadIds, retainedIds, queryIds, includeRoot, t } = input
+  const cards: OverviewCard[] = []
+  const recent: AttentionTreeAggregate[] = []
+  const emit = (tree: AttentionTreeAggregate) => {
+    cards.push(cardFromTree(tree, background, profileLabels.get(tree.root.profileId) ?? tree.root.profileId, t))
+  }
+  for (let tree of trees) {
+    const { root } = tree
+    if (root.parentConversationId !== undefined || root.ownedBy === 'helmx' || isConversationArchived(root) || hiddenProfileIds.has(root.profileId)) continue
+    const retained = tree.members.some(member => retainedIds.has(member.id))
+    const inScope = !includeRoot || includeRoot(root)
+    if (!inScope && !retained) continue
+    if (!root.unread && heldUnreadIds.has(root.id)) {
+      const heldRoot = { ...root, unread: true }
+      tree = aggregateAttentionTree(heldRoot, tree.members.map(member => member === root ? heldRoot : member), background)
+    }
+    tree = projectAttentionTree(tree, input)
+    if (retained || queryIds.has(root.id) || root.pinned || tracking.get(root.id) === 'open' || resolveViewedAttentionBucket(tree, viewed)) {
+      emit(tree)
+    } else {
+      const index = recent.findIndex(other => compareSidebarRecency(root, other.root) < 0)
+      if (index !== -1) recent.splice(index, 0, tree)
+      else if (recent.length < SIDEBAR_RECENT_LIMIT) recent.push(tree)
+      if (recent.length > SIDEBAR_RECENT_LIMIT) recent.pop()
+    }
+  }
+  for (const tree of recent) emit(tree)
+  return projectViewedOverviewCards(cards.sort(compareOverviewCards), viewed)
+}
+
+function compareSidebarRecency(a: ConversationSummary, b: ConversationSummary) {
+  return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id - a.id
+}
 
 export interface SidebarSearchRow { row: ConversationTreeRow; seq: number }
 export interface SidebarSearchResult { seq: number; rows: readonly SidebarSearchRow[]; total: number }
 
 export function mergeSidebarSearchCards(input: CardScope & {
   liveCards: readonly OverviewCard[]
-  liveById: ReadonlyMap<number, ConversationSummary>
+  liveById: Pick<ReadonlyMap<number, ConversationSummary>, 'get'>
   liveSeq: number
   result: SidebarSearchResult
   background: ConversationBackgroundIndex

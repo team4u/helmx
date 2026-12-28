@@ -126,7 +126,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     ]
     const appStore = makeAppStore({ profiles, conversations })
     const sidebarView: SidebarStoreView = {
-      conversations, profiles, plugins: [], groupedUi: appStore.getGroupedUi(),
+      profiles, plugins: [], groupedUi: appStore.getGroupedUi(),
       primaryTarget: { kind: 'overview' }, rightTarget: null, rightOpen: false, focusedPanel: 'primary',
       locale: 'en', openTarget: appStore.actions.openTarget, pushNotice: appStore.actions.pushNotice,
     }
