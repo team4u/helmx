@@ -207,6 +207,33 @@ test('Remote Select keeps search available without local matches and preserves t
   })
 })
 
+test('Remote Select returns keyboard focus to search when load more disappears on the final page', async () => {
+  const first = { value: 'first', label: 'First owner' }
+  const last = { value: 'last', label: 'Last owner' }
+  const changed: string[] = []
+  let requests = 0
+  const select = (options: SelectOption<string>[], loadMore: boolean) => e(Select, {
+    value: '', open: true, inline: true, options, onChange: (event: SelectChangeEvent<string>) => changed.push(event.target.value),
+    remoteSearch: { value: '', onChange: noop, loadMore: loadMore ? { label: 'Load more', onLoad: () => { requests++ } } : undefined },
+  })
+  await withMountedRoot(select([first], true), async ({ host, rerender }) => {
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    const load = [...host.querySelectorAll('button')].find(button => button.textContent === 'Load more')!
+    await actRender(() => load.focus())
+    assert.ok(document.activeElement === load)
+    assert.equal((await actKey(load, 'Enter')).defaultPrevented, false)
+    await actClick(load)
+    assert.equal(requests, 1)
+    await rerender(select([first, last], false))
+    assert.ok(!load.isConnected)
+    assert.ok(document.activeElement === input)
+    await actKey(input, 'ArrowDown')
+    assert.equal(document.getElementById(input.getAttribute('aria-activedescendant')!)?.textContent, last.label)
+    await actKey(input, 'Enter')
+    assert.deepEqual(changed, [last.value])
+  })
+})
+
 test('Searchable Select requires a new highlight when options shrink past the active index', async () => {
   const options = [...FIVE_OPTIONS, { value: 'f', label: 'Foxtrot' }]
   const changed: string[] = []

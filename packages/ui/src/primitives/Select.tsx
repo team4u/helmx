@@ -6,6 +6,7 @@ import { uiCopy } from '../ui-copy.js'
 import { FieldContext, useChoiceControlProps } from './field-context.js'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
+import { Button } from './Button.js'
 import { useListKeyboardNav } from './roving-nav.js'
 import {
   isImeComposingEvent,
@@ -47,7 +48,13 @@ export interface SingleSelectProps<T extends string = string> extends BaseSelect
   multiple?: false
   searchable?: boolean
   /** Results are already filtered by the caller. The caller owns the query and paging state. */
-  remoteSearch?: { value: string; onChange: (value: string) => void; empty?: React.ReactNode; footer?: React.ReactNode }
+  remoteSearch?: {
+    value: string
+    onChange: (value: string) => void
+    empty?: React.ReactNode
+    footer?: React.ReactNode
+    loadMore?: { label: string; pending?: boolean; onLoad: () => void }
+  }
   /** Keeps the trigger label available when the selection is outside the loaded options. */
   selectedOption?: SelectOption<T>
   value: T
@@ -361,6 +368,16 @@ function SearchSelectInner<T extends string>(props: SelectProps<T>) {
       </div>
       {remote && filteredOptions.length === 0 && (remote.empty ?? <div className="helmx-select-empty">{s.t(uiCopy.noMatchingOptions)}</div>)}
       {remote?.footer}
+      {remote?.loadMore && <Button size="sm" variant="inline" pending={remote.loadMore.pending} disabled={disabled}
+        onClick={event => {
+          if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+            searchInputRef.current?.focus({ preventScroll: true })
+            nav.setActiveIndex(filteredOptions.findLastIndex(option => !option.disabled))
+          }
+          remote.loadMore?.onLoad()
+        }}>
+        {remote.loadMore.label}
+      </Button>}
     </div>
   )
   const contentNode = <FieldContext.Provider value={null}>{viewport}</FieldContext.Provider>

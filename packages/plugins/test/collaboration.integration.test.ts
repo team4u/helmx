@@ -727,7 +727,11 @@ test('交接候选按置顶与更新时间分页，在完整候选范围内搜�
     .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
   assert.deepEqual(listed.map(row => row.id), [pinned.id, ...unpinned.map(c => c.id)])
   const scope = { pluginId: projects, id: group.id }
-  assert.deepEqual((await page({ q: 'release preparation' })).items, [{ id: linked.id, title: linked.title, profileId: linked.profileId, scope }])
+  const match = { id: linked.id, title: linked.title, profileId: linked.profileId, scope, projectLabel: 'Release preparation' }
+  assert.deepEqual((await page({ q: 'release preparation' })).items, [match])
+  const verify = (candidateId: number) => call<WorkOwnerCandidatePage>('work_owner_candidates', { currentOwnerId: source, candidateId })
+  assert.deepEqual((await verify(linked.id)).items, [match])
+  for (const id of [source, archived.id, automated.id, child.id, archivedMember.id]) assert.deepEqual((await verify(id)).items, [])
   assert.deepEqual((await page({ q: `#${linked.id}` })).items.map(c => c.id), [linked.id])
   assert.deepEqual((await page({ q: 'ineligible' })).items, [])
   assert.ok(!listed.some(row => [archived.id, automated.id, child.id, archivedMember.id, source].includes(row.id)))
@@ -738,6 +742,49 @@ test('交接候选按置顶与更新时间分页，在完整候选范围内搜�
   await plugins.disable(projects)
   assert.deepEqual((await page({ q: 'Remote reviewer' })).items, [])
   assert.deepEqual((await page({ q: 'Pinned owner' })).items[0]?.scope, null)
+})
+
+test('交接候选续页在未读会话越过游标或项目目录变更后从首屏重读', async t => {
+  const { source, target, project, conversations, call, faux } = await fixture(t)
+  const group = await project('create', { name: 'Original project name' })
+  await project('attach', { projectId: group.id, conversationId: target })
+  const older = await conversations.createConversation({ title: 'Older owner' })
+  for (let i = 0; i < 32; i++) await conversations.createConversation({ title: `Candidate ${i}` })
+  const page = (after?: WorkOwnerCandidatePage['next']) => call<WorkOwnerCandidatePage>('work_owner_candidates', { currentOwnerId: source, after })
+  let first = await page()
+  assert.equal(first.items.length, 30)
+  assert.ok(first.next?.cursor && !first.next.pinned)
+  assert.ok(!first.items.some(row => row.id === older.id || row.id === target))
+
+  faux.setResponses([fauxAssistantMessage('Conversation resumed')])
+  await conversations.submitInput(older.id, 'Check the current work')
+  await conversations.waitForIdle(older.id)
+  let restarted = await page(first.next)
+  assert.equal(restarted.restarted, true)
+  assert.equal(restarted.items[0]?.id, older.id)
+
+  first = restarted
+  assert.ok(first.next?.cursor && !first.next.pinned)
+  await conversations.updateConversation(target, { pinned: true })
+  restarted = await page(first.next)
+  assert.equal(restarted.restarted, true)
+  assert.equal(restarted.items[0]?.id, target)
+
+  first = restarted
+  assert.ok(first.next?.cursor)
+  const catalogRevision = conversations.listConversationPage({ withRevision: true, limit: 1 }).revision
+  await project('update', { projectId: group.id, name: 'Renamed project' })
+  assert.equal(conversations.listConversationPage({ withRevision: true, limit: 1 }).revision, catalogRevision)
+  restarted = await page(first.next)
+  assert.equal(restarted.restarted, true)
+  assert.equal(restarted.items[0]?.projectLabel, 'Renamed project')
+  assert.ok(restarted.next)
+  const last = await page(restarted.next)
+  assert.equal(last.restarted, undefined)
+  assert.equal(last.next, undefined)
+  const complete = [...restarted.items, ...last.items].map(row => row.id)
+  assert.equal(complete.length, 35)
+  assert.equal(new Set(complete).size, complete.length)
 })
 
 test('交接后只向新负责人发布，跨项目不带原始委托文本或报告', async t => {

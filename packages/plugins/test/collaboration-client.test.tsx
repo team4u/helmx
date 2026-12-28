@@ -30,7 +30,7 @@ const item = (id: string, overrides: Partial<WorkView> = {}): WorkView => ({
 const request = (work: WorkView): Request => ({ ...work, dispatchId: work.workId, createdAt: 1, text: work.summary, status: 'pending', reports: [] })
 const ref = (workId: string) => ({ pluginId, trackingDoc: 'tracking-index', workId })
 
-type CandidateQuery = { currentOwnerId?: number; q?: string; after?: WorkOwnerCandidatePage['next'] }
+type CandidateQuery = { currentOwnerId?: number; candidateId?: number; q?: string; after?: WorkOwnerCandidatePage['next'] }
 function fixture(items: WorkView[], options: {
   topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
   ownerCandidates?: (query: CandidateQuery) => WorkOwnerCandidatePage | Promise<WorkOwnerCandidatePage>
@@ -104,18 +104,25 @@ function fixture(items: WorkView[], options: {
     update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
 }
 
-test('handoff queries only when open, appends pages and verifies the selected owner by ID and current project', async () => {
-  const next = { pinned: false, cursor: 'page-two' }
-  const linked = makeConversationSummary({ id: 6, title: 'Reviewer', ownedBy: 'human', hasGroupMembership: true })
+test('handoff loads on demand and verifies a renamed candidate by ID while live summaries and the directory lag', async () => {
+  const next = { pinned: false, cursor: 'page-two', revision: 'first' }
+  const stale = makeConversationSummary({ id: 6, title: 'Old reviewer name', ownedBy: 'human', hasGroupMembership: true })
+  let linked = { id: stale.id, title: 'Renamed reviewer', profileId: stale.profileId, scope: second, projectLabel: 'Mobile' }
   const searches: CandidateQuery[] = []
   const submitted: Array<[number, DraftScope | null]> = []
   const latePage = deferred<WorkOwnerCandidatePage>()
+  const firstVerification = deferred<WorkOwnerCandidatePage>()
+  let checks = 0
   const first = { id: 4, title: 'First', profileId: 'assistant', scope: null }
   const later = { ...first, id: 5, title: 'Later' }
   let pages = 0
   const h = fixture([], { coldSummaries: true, byConversation: { 6: 'two' }, ownerCandidates: query => {
     searches.push(query)
-    if (query.q) return { items: [{ id: linked.id, title: linked.title, profileId: linked.profileId, scope: query.q === 'Mobile' ? second : scope }] }
+    if (query.candidateId !== undefined) {
+      assert.equal(query.candidateId, linked.id)
+      return ++checks === 1 ? firstVerification.promise : { items: [linked] }
+    }
+    if (query.q) return { items: [linked] }
     if (query.after) return ++pages === 1 ? { items: [later] } : latePage.promise
     return { items: [first], next }
   } })
@@ -128,6 +135,7 @@ test('handoff queries only when open, appends pages and verifies the selected ow
     const more = () => buttonByText(document.body, 'Load more conversations')
     const options = () => [...document.querySelectorAll('[role=option]')].map(el => el.textContent)
     const searchBox = () => document.querySelector<HTMLInputElement>('input[role=combobox]')!
+    await h.publish([root, worker, stale])
     assert.deepEqual(searches, [])
     await dom.actClick(trigger)
     assert.deepEqual(searches, [{ currentOwnerId: 1 }])
@@ -143,19 +151,19 @@ test('handoff queries only when open, appends pages and verifies the selected ow
     await dom.waitForCondition(() => options().some(label => label?.includes('Mobile')))
     assert.deepEqual(searches.at(-1), { currentOwnerId: 1, q: 'Mobile' })
     await React.act(async () => latePage.resolve({ items: [later] }))
-    assert.deepEqual(options(), [`#6 · Reviewer · ${linked.profileId} · Mobile`])
+    assert.deepEqual(options(), [`#6 · Renamed reviewer · ${linked.profileId} · Mobile`])
 
     await dom.actClick(document.querySelector('[role=option]'))
+    assert.deepEqual(searches.at(-1), { currentOwnerId: 1, candidateId: linked.id })
     assert.equal(confirm.disabled, true)
-    await h.publish([root, worker, linked])
+    assert.doesNotMatch(host.textContent!, /Destination changed/)
+    await React.act(async () => firstVerification.resolve({ items: [linked] }))
     assert.equal(confirm.disabled, false)
-    assert.match(host.textContent!, /Handoff summary.*Reviewer.*Mobile/)
-    const key = `${scope.pluginId}/directory`
-    const directory = h.docs.get(key) as { groups: { id: string; label: string }[] }
-    await React.act(async () => {
-      h.docs.set(key, { ...directory, revision: 2, byConversation: { 6: 'one' } })
-      confirm.click()
-    })
+    assert.match(host.textContent!, /Handoff summary.*Renamed reviewer.*Mobile/)
+
+    linked = { ...linked, scope, projectLabel: 'Design' }
+    await dom.actClick(confirm)
+    assert.deepEqual(searches.at(-1), { currentOwnerId: 1, candidateId: linked.id })
     assert.deepEqual(submitted, [])
     assert.equal(confirm.disabled, true)
     assert.match(host.textContent!, /Destination changed/)
@@ -166,6 +174,21 @@ test('handoff queries only when open, appends pages and verifies the selected ow
     await dom.actClick(document.querySelector('[role=option]'))
     await dom.actClick(confirm)
     assert.deepEqual(submitted, [[linked.id, scope]])
+  })
+})
+
+test('handoff replaces previously loaded rows when the server restarts a continuation', async () => {
+  const next = { pinned: false, cursor: 'older', revision: 'original' }
+  const previous = { id: 4, title: 'Previous first page', profileId: 'assistant', scope: null }
+  const moved = { ...previous, id: 5, title: 'Moved before the cursor' }
+  const h = fixture([], { coldSummaries: true, ownerCandidates: query => query.after
+    ? { restarted: true, items: [moved] } : { items: [previous], next } })
+  const noop = () => {}
+  await dom.withMountedRoot(h.wrap(<WorkHandoff task={request(item('Review'))} pending={false} clearError={noop} close={noop} submit={noop} />), async ({ host }) => {
+    await dom.actClick(host.querySelector('button[aria-label="New owner"]'))
+    assert.match(document.querySelector('[role=option]')?.textContent ?? '', /Previous first page/)
+    await dom.actClick(buttonByText(document.body, 'Load more conversations'))
+    assert.deepEqual([...document.querySelectorAll('[role=option]')].map(row => row.textContent), ['#5 · Moved before the cursor · assistant · Independent'])
   })
 })
 

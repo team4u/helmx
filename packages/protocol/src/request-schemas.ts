@@ -218,6 +218,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     limit: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_LIST_LIMIT, description: 'Maximum rows per page (default 50)' })),
     cursor: s.optional(s.string({ minLength: 1, maxLength: 256, description: 'nextCursor from the previous page with the same sort and filters' })),
     withWatermark: s.optional(s.boolean({ description: 'Include the event stream watermark for this page. Requires conversationIds.' })),
+    withRevision: s.optional(s.boolean({ description: 'Include a revision of the conversation metadata and order for detecting changes between list pages' })),
   }, { not: {
     required: ['withWatermark'], properties: { withWatermark: { const: true } }, not: { required: ['conversationIds'] },
   } }),

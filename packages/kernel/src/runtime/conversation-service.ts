@@ -209,7 +209,7 @@ export class ConversationService {
     return (filter?.limit !== undefined ? ids.slice(0, filter.limit) : ids).map((id) => this.ctx.summaryWithOwnership(id))
   }
 
-  listConversationPage({ limit = DEFAULT_CONVERSATION_LIST_LIMIT, cursor, withWatermark, ...filter }: ConversationListQuery): ConversationListPage {
+  listConversationPage({ limit = DEFAULT_CONVERSATION_LIST_LIMIT, cursor, withWatermark, withRevision, ...filter }: ConversationListQuery): ConversationListPage {
     const appliedFilter = { ...filter, sort: filter.sort ?? 'updatedAt', level: filter.level ?? 'all', ownedBy: filter.ownedBy ?? 'all' } as const
     const orderedFilters = Object.entries(appliedFilter).sort(([a], [b]) => a.localeCompare(b))
     const scope = createHash('sha256').update(JSON.stringify(orderedFilters)).digest('base64url')
@@ -233,12 +233,13 @@ export class ConversationService {
       conversations.push(this.ctx.summaryWithOwnership(id))
     }
     const last = conversations.at(-1)
-    // The synchronous scan and event watermark are sampled in the same turn of the hub.
-    const { events } = this.ctx
+    // Sample the metadata revision and watermark in the same turn as the synchronous scan.
+    const { events, store } = this.ctx
     return {
       conversations,
       ...(hasMore && last !== undefined ? { nextCursor: `${scope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
       ...(withWatermark ? { watermark: { bootId: events.bootId, seq: events.seq } } : {}),
+      ...(withRevision ? { revision: `${events.bootId}:${store.conversationQueryRevision}` } : {}),
     }
   }
 
