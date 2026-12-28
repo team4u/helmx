@@ -40,7 +40,7 @@ import {
   type ModelDefaultsSnapshot,
 } from './model-config-helpers.js'
 import { probeProviderConnection } from './model-connection-test.js'
-import { buildModels, knownContextWindowOf, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
+import { buildModels, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
 
 export type { ModelDefaultsSnapshot, ResolvedModelRef }
 
@@ -312,14 +312,7 @@ export class ModelRegistry {
     // Harness reads settings on every task phase. Rebuild only when the catalog changes.
     if (this.compactionCache?.epoch === this.alignmentEpoch) return this.compactionCache.settings
     const modelOverrides: Record<string, Partial<CompactionPolicy>> = {}
-    for (const model of this.modelsCurrent.getModels()) {
-      // The reserve only decides when compaction starts; PI sizes summary output from the model limit itself.
-      // Keep native thresholds on smaller windows.
-      if ((knownContextWindowOf(model) ?? 0) >= 500_000) {
-        modelOverrides[`${model.provider}/${model.id}`] = { reserveTokens: 32_768 }
-      }
-    }
-    for (const ref of this.listAutoCompactionDisabledModelRefs()) modelOverrides[ref] = { ...modelOverrides[ref], enabled: false }
+    for (const ref of this.listAutoCompactionDisabledModelRefs()) modelOverrides[ref] = { enabled: false }
     const settings = { modelOverrides }
     this.compactionCache = { epoch: this.alignmentEpoch, settings }
     return settings

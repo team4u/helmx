@@ -200,7 +200,7 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     assert.equal((await kernel.conversations.getConversationDetail(noCompactId, { limit: 100 })).entries.some((e) => e.kind === 'pi.compaction'), false)
   })
 
-  it('blocks generation for native compaction at 470k tokens in a 500k window even under exclusive management', async (t) => {
+  it('uses Pi default compaction thresholds for a 500k window under exclusive management', async (t) => {
     const kernel = await openBare(t)
     const calls: string[] = []
     const model = makeCustomModel('long', 'chat', { contextWindow: 500_000, maxTokens: 128_000 })
@@ -211,10 +211,11 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
       }
       const hasSummary = ctx.messages.some((msg) => extractContentText(msg.content).includes('summary-marker'))
       calls.push(hasSummary ? 'reply after summary' : 'reply')
-      return emitReplyStream(m.provider, m.id, 'ok', { inputTokens: calls.length === 2 ? 470_000 : 100 })
+      return emitReplyStream(m.provider, m.id, 'ok', { inputTokens: calls.length === 2 ? 485_000 : 100 })
     })
     await kernel.models.registerRuntimeProvider(provider)
     await kernel.start()
+    assert.deepEqual(kernel.models.compactionSettings().modelOverrides, {})
     const conv = await kernel.conversations.createConversation({ model: 'long/chat' })
     await submitAndWait(kernel.conversations, conv.id, 'first turn')
     await submitAndWait(kernel.conversations, conv.id, 'recent text '.repeat(8_000))
