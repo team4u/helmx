@@ -253,7 +253,24 @@ export function usePluginClientHost(): PluginClientHostPort {
 
 export type PreviewConversation = (conversationId: number, entryId?: number, origin?: HTMLElement, options?: { askId?: string }) => void
 
-export const ConversationPreviewContext = createContext<{ open: PreviewConversation; dismiss?: () => void }>({
+export interface ConversationPreviewTarget {
+  conversationId: number
+  entryId?: number
+  askId?: string
+}
+
+export type ReusePreviewTarget = (target: ConversationPreviewTarget, beforeReuse?: () => void) => boolean
+
+export const ConversationPreviewContext = createContext<{
+  open: PreviewConversation
+  dismiss?: () => void
+  validate?: (target: ConversationPreviewTarget) => boolean
+  reuseWorkspace?: ReusePreviewTarget
+  reveal?: ReusePreviewTarget
+  registerPreview?: (reopen: ReusePreviewTarget) => () => void
+  reusePreview?: ReusePreviewTarget
+  visibleWorkspace?: readonly number[]
+}>({
   open() { throw new Error('Conversation preview requires a host') },
 })
 
