@@ -339,7 +339,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
               onSelect={() => openTarget(conversationGroupTarget(directory, fixedGroup.id, link.params), { split: isSplit })}>{link.label}</DropdownMenuItem>)}
           </DropdownMenuContent></DropdownMenuPortal>
         </DropdownMenu>}
-        {!showFirstTopic && !scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
+        {!showFirstTopic && !scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={independent ? null : scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       </>}
       toolbar={
         <ScreenToolbar

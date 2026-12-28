@@ -26,6 +26,7 @@ import { isInlineRightStageViewport, isSameResolvedTarget } from '../../lib/type
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { openNewTopic } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
+import { recordLastCreatedDraftScope } from '../last-created-draft-scope.js'
 import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
@@ -331,7 +332,10 @@ export function useStandbySend(input: {
         ...(embedded ? { history: 'push' } : { history: 'replace', replaceTarget: target }),
       }),
       isStillViewing: purpose?.isDialogOpen ?? (() => viewingPanel() !== null),
-      onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
+      onCreated: uiState && ((createdProfileId) => {
+        recordLastCreatedProfile(uiState, createdProfileId)
+        recordLastCreatedDraftScope(uiState, target.draftScope)
+      }),
       onSubmitted: ({ conversationId, text, references }) => {
         const current = getStandbyDraft(draftKey)
         if (current.text || current.references.length) {

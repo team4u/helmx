@@ -2,10 +2,11 @@ import { useState, type ReactNode } from 'react'
 import type { Profile } from '@helmx/protocol/browser'
 import { Button, SplitButton, useModelDisplay } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/agent-standby/standby-model.js'
+import { useLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
-import { isSameResolvedTarget, type FocusedPanel } from '../lib/types.js'
+import { isSameResolvedTarget, type FocusedPanel, type ResolvedTarget } from '../lib/types.js'
 import type { ConversationScope } from '../overview/conversation-groups.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
 import { contextualTopicTarget, matchesWorkspaceNewTopic, startNewTopic } from './contextual-new-topic.js'
@@ -18,7 +19,7 @@ export interface NewTopicButtonProps {
   variant: 'toolbar' | 'sidebar'
   className?: string
   active?: boolean
-  scope?: ConversationScope
+  scope?: ConversationScope | null
   profileId?: string
   panel?: FocusedPanel
   onNavigate?: () => void
@@ -29,9 +30,11 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const displayModel = useModelDisplay()
   const store = useHelmxExternalStore()
   const [open, setOpen] = useState(false)
+  useLastCreatedDraftScope()
   if (!candidates.length && !profileId) return null
   const sidebar = variant === 'sidebar'
-  const origin = { scope: scope ?? null, profileId, panel, onNavigate }
+  const source: ResolvedTarget = { kind: 'overview' }
+  const origin = { source, scope, profileId, panel, onNavigate }
   const target = store && contextualTopicTarget(store, origin)
   const group = target?.kind === 'agent' && target.draftScope && store
     ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
