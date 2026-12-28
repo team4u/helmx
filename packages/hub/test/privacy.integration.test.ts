@@ -24,8 +24,11 @@ async function decide(env: HubTestEnv, conversationId: number, decision: string)
   await waitFor(() => pending() !== undefined)
   const ask = pending()!
   assert.equal(ask.ownerPluginId, plugin)
+  assert.equal(ask.humanDecisionRequired, true)
   assert.ok(!JSON.stringify(ask).includes(sample))
-  await env.kernel.asks.answerAsk(ask.id, { decision, answers: {}, expectedStateSeq: ask.expectedStateSeq })
+  const response = { decision, answers: {}, expectedStateSeq: ask.expectedStateSeq }
+  await assert.rejects(env.kernel.asks.answerAsk(ask.id, response, 'automation'), { code: 'ask_human_decision_required' })
+  await env.kernel.asks.answerAsk(ask.id, response, 'human')
 }
 
 test('隐私插件默认停用，热启用后跨轮引用稳定，SQLite、文本产物及回执不保存原值，停用撤销贡献', async () => {
@@ -73,6 +76,7 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
     await action(env, 'save', { ...initial, config: policy })
     await assert.rejects(action(env, 'save', initial), { code: 'privacy_policy_changed' })
     await assert.rejects(kernel.plugins.invokeAction(plugin, 'get', {}, {}, { surface: 'run_action' }), { code: 'privacy_settings_forbidden' })
+    await assert.rejects(kernel.plugins.invokeAction(plugin, 'preview', { text: line }, {}, { surface: 'run_action' }), { code: 'privacy_settings_forbidden' })
     const turn = await captureTurn(env, 1, line, [], `received ${sample}`)
     assert.ok(turn.userTexts.at(-1)?.includes(sample))
     reference = contentReferences(await kernel.conversations.getLastAssistantText(1))[0]!

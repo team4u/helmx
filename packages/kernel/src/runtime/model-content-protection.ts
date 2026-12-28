@@ -1,10 +1,10 @@
 import {
-  createModels, ModelsError, type Api, type AssistantMessage, type Context, type JsonObject, type JsonValue,
+  createModels, ModelsError, type Api, type AssistantMessage, type Context, type JsonObject,
   type ImageContent, type Message, type Model, type Models, type TextContent, type ThinkingContent, type ToolCall,
 } from '@earendil-works/pi-ai'
 import { resolveAzureBaseUrl } from '@earendil-works/pi-ai/api/azure-openai-config'
 import { createAssistantMessageEventStream, type AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
-import { ContentProtectionRejection, errorMessageOf, HelmxError, isPlainObject, type ContentProtection, type ContentRequestScope } from '@helmx/protocol'
+import { assertJsonSafe, ContentProtectionRejection, errorMessageOf, HelmxError, type ContentProtection, type ContentRequestScope } from '@helmx/protocol'
 
 type TextTransform = (text: string, field?: string) => string
 export type ModelTaskScope = Pick<ContentRequestScope, 'conversationId' | 'taskId' | 'attempt'>
@@ -42,27 +42,40 @@ function projection(run: () => string): string {
 }
 
 function mapJsonObject(object: JsonObject, transform: TextTransform): JsonObject {
-  if (!isPlainObject(object)) throw new ModelContentProtectionError()
-  return Object.fromEntries(Object.entries(object).map(([key, value]) => [key, typeof value === 'string' ? transform(value, key) : mapJson(value, transform)]))
+  return assertJsonSafe(object, {
+    requirePlainObject: true, redact: text => transform(text),
+    redactValue: (text, _, key) => transform(text, key),
+  }) as JsonObject
 }
 
-function mapJson(value: JsonValue, transform: TextTransform): JsonValue {
-  if (typeof value === 'string') return transform(value)
-  if (value === null || typeof value !== 'object') return value
-  return Array.isArray(value) ? value.map((item) => mapJson(item, transform)) : mapJsonObject(value as JsonObject, transform)
-}
+type Block = TextContent | ImageContent | ThinkingContent | ToolCall
 
-function mapBlock(block: TextContent, transform: TextTransform): TextContent
-function mapBlock(block: TextContent | ImageContent, transform: TextTransform): TextContent | ImageContent
-function mapBlock(block: AssistantMessage['content'][number], transform: TextTransform): AssistantMessage['content'][number]
-function mapBlock(block: TextContent | ImageContent | ThinkingContent | ToolCall, transform: TextTransform) {
-  switch (block.type) {
-    case 'text': return { ...block, text: transform(block.text) }
-    case 'thinking': return { ...block, thinking: transform(block.thinking) }
-    case 'toolCall': return mapToolCall(block, transform)
-    case 'image': return { ...block }
-    default: throw new ModelContentProtectionError()
+function mapBlocks<T extends Block>(blocks: T[], transform: TextTransform): T[] {
+  const mapped: Block[] = []
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!
+    if (block.type === 'toolCall') mapped.push(mapToolCall(block, transform))
+    else if (block.type === 'image') mapped.push({ ...block })
+    else if (block.type === 'text' || block.type === 'thinking') {
+      // Providers can split a single visible string across several terminal content blocks.
+      const start = i
+      let text = block.type === 'text' ? block.text : block.thinking
+      while (blocks[i + 1]?.type === block.type) {
+        const part = blocks[++i]!
+        if (part.type === 'text') text += part.text
+        else if (part.type === 'thinking') text += part.thinking
+      }
+      const safe = transform(text)
+      for (let index = start; index <= i; index++) {
+        const part = blocks[index]!
+        // Retain the protocol's block order and signatures, including on a cross-block replacement.
+        const value = i !== start && safe === text ? undefined : (index === start ? safe : '')
+        if (part.type === 'text') mapped.push({ ...part, text: value ?? transform(part.text) })
+        else if (part.type === 'thinking') mapped.push({ ...part, thinking: value ?? transform(part.thinking) })
+      }
+    } else throw new ModelContentProtectionError()
   }
+  return mapped as T[]
 }
 
 function mapToolCall(block: ToolCall, transform: TextTransform): ToolCall {
@@ -76,7 +89,7 @@ function mapToolCall(block: ToolCall, transform: TextTransform): ToolCall {
 function mapAssistant(message: AssistantMessage, transform: TextTransform): AssistantMessage {
   return {
     ...message,
-    content: message.content.map((block) => mapBlock(block, transform)),
+    content: mapBlocks(message.content, transform),
     ...(message.errorMessage === undefined ? {} : { errorMessage: transform(message.errorMessage) }),
     ...(message.rawStopReason === undefined ? {} : { rawStopReason: transform(message.rawStopReason) }),
     ...(message.diagnostics === undefined ? {} : {
@@ -102,16 +115,16 @@ function mapMessage(message: Message, transform: TextTransform): Message {
     case 'assistant': return mapAssistant(message, transform)
     case 'system': return {
       ...message,
-      content: typeof message.content === 'string' ? transform(message.content) : message.content.map((block) => mapBlock(block, transform)),
+      content: typeof message.content === 'string' ? transform(message.content) : mapBlocks(message.content, transform),
       ...(message.sections === undefined ? {} : {
         sections: Object.fromEntries(Object.entries(message.sections).map(([id, text]) => [id, text === null ? null : transform(text)])),
       }),
     }
     case 'user': return {
       ...message,
-      content: typeof message.content === 'string' ? transform(message.content) : message.content.map((block) => mapBlock(block, transform)),
+      content: typeof message.content === 'string' ? transform(message.content) : mapBlocks(message.content, transform),
     }
-    case 'toolResult': return { ...message, content: message.content.map((block) => mapBlock(block, transform)) }
+    case 'toolResult': return { ...message, content: mapBlocks(message.content, transform) }
     default: throw new ModelContentProtectionError()
   }
 }

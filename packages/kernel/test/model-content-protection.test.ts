@@ -102,8 +102,28 @@ it('projects private transcript copies after managed redaction using the endpoin
     { role: 'system', content: '[managed]', timestamp: 0, toolsAdded: tools },
     { role: 'system', content: protectedText, sections: { [privateText]: protectedText, removed: null }, timestamp: 0 },
     { role: 'user', content: [{ type: 'text', text: protectedText, textSignature: privateText }, image], timestamp: 0 },
-    { ...assistant, content: [{ ...call, arguments: { [privateText]: [protectedText, false] } }, { type: 'thinking', thinking: protectedText, thinkingSignature: privateText }] },
+    { ...assistant, content: [{ ...call, arguments: { [protectedText]: [protectedText, false] } }, { type: 'thinking', thinking: protectedText, thinkingSignature: privateText }] },
     { role: 'toolResult', toolCallId: privateText, toolName: 'read', content: [{ type: 'text', text: protectedText }, image], isError: false, timestamp: 0 },
+  ])
+})
+
+it('protects adjacent terminal text and reasoning blocks before storing and before dispatch', async () => {
+  const parts = [privateText.slice(0, 4), privateText.slice(4)]
+  const { models } = fixture((model, context) => {
+    const user = context.messages.find(m => m.role === 'user')
+    assert.ok(user && Array.isArray(user.content))
+    assert.deepEqual(user.content, [{ type: 'text', text: protectedText }, { type: 'text', text: '' }])
+    return settled({ ...reply(model, ''), content: parts.map(thinking => ({ type: 'thinking', thinking, thinkingSignature: 'signed' })) })
+  })
+  const wrapped = wrapModelsForStreamObservation(models, () => undefined, redact, undefined, {
+    get: () => protect(), resolveScope: async () => ({ conversationId: 7 }),
+  })
+  const message = await wrapped.streamSimple(currentModel, { messages: [
+    { role: 'user', content: parts.map(text => ({ type: 'text', text })), timestamp: 1 },
+  ] }).result()
+  assert.deepEqual(message.content, [
+    { type: 'thinking', thinking: protectedText, thinkingSignature: 'signed' },
+    { type: 'thinking', thinking: '', thinkingSignature: 'signed' },
   ])
 })
 
