@@ -47,13 +47,14 @@ export function buildResetFieldPayload(path: readonly string[], sibling?: string
   return path.slice(0, -1).reduceRight<Record<string, unknown>>((patch, parent) => ({ [parent]: patch }), reset)
 }
 
-export function matchesPluginConfigSearch(query: string, field: SchemaFormFieldSpec, path: readonly string[]): boolean {
-  return matchesNormalizedQuery(query, [field.key, path.join('.'), field.label, field.description])
+export function matchesPluginConfigSearch(query: string, field: SchemaFormFieldSpec, path: readonly string[], siblings: readonly SchemaFormFieldSpec[] = []): boolean {
+  const level = siblings.find(sibling => sibling.key === field.thinkingLevelField)
+  return matchesNormalizedQuery(query, [field.key, path.join('.'), field.label, field.description, level?.key, level?.label, level?.description])
 }
 
-export function pluginConfigFieldMatches(query: string, field: SchemaFormFieldSpec, path: readonly string[]): boolean {
-  return matchesPluginConfigSearch(query, field, path) ||
-    (field.fields?.some((child) => pluginConfigFieldMatches(query, child, [...path, child.key])) ?? false) ||
+export function pluginConfigFieldMatches(query: string, field: SchemaFormFieldSpec, path: readonly string[], siblings?: readonly SchemaFormFieldSpec[]): boolean {
+  return matchesPluginConfigSearch(query, field, path, siblings) ||
+    (field.fields?.some((child) => pluginConfigFieldMatches(query, child, [...path, child.key], field.fields)) ?? false) ||
     (field.item !== undefined && pluginConfigFieldMatches(query, field.item, path))
 }
 

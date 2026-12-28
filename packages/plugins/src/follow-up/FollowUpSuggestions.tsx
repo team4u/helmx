@@ -42,7 +42,11 @@ export function FollowUpSuggestions({ answerKey, conversation, entryId, active, 
         const finished = { ...attempt, suggestions: (response as FollowUpResult).suggestions }
         attempts.set(answerKey, finished)
         setResult(finished)
-      }, () => { /* Optional suggestions must not interrupt reading or sending. */ })
+      }, (error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'follow_up_busy' && attempts.get(answerKey) === attempt) {
+          attempts.delete(answerKey)
+        }
+      })
     })
   }, [answerKey, callAction, conversationId, entryId, completionSeq, modelKey])
   useVisibleSubscription({ active: ready && active, subscribe: load })

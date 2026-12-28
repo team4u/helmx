@@ -619,7 +619,7 @@ test('follow-up configuration holds the model and thinking level in the same sta
     schema: FOLLOW_UP_CONFIG_SCHEMA,
   }
   const overrides: TestStoreOverrides = { models: [
-    { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off', 'low', 'high'] },
+    { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off', 'low', 'high', 'future-level'] },
     { id: 'openai/plain', provider: 'openai', modelId: 'plain', label: 'Plain Model', available: true, thinkingLevels: ['off'] },
   ] }
   await withApiStubs({ setConfig: async (_id, values) => { writes.push(values); return { ok: true } } }, async () => {

@@ -137,6 +137,25 @@ test('changing the same model’s thinking level clears cached suggestions and c
   })
 })
 
+test('a capacity rejection allows suggestions to load when the pane becomes visible again', async () => {
+  const store = fixture(true)
+  let requests = 0
+  await withFetchJson({ [route]: () => ++requests === 1
+    ? Response.json({ error: { code: 'follow_up_busy', message: 'At capacity' } }, { status: 429 })
+    : { suggestions },
+  }, async () => {
+    await withStoreRoot(store, pane(), async ({ host, rerender }) => {
+      await waitForComposerEditor(host)
+      assert.ok(host.querySelector(selector) === null)
+      assert.equal(requests, 1)
+      await rerender(pane(false))
+      await rerender(pane())
+      assert.equal(host.querySelectorAll(selector).length, 2)
+      assert.equal(requests, 2)
+    })
+  })
+})
+
 test('typing dismisses the suggestions even when paging remounts the latest answer', async () => {
   const store = fixture(true)
   await withFetchJson({ [route]: { suggestions } }, async ({ calls }) => {

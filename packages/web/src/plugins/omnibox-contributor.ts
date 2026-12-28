@@ -162,6 +162,10 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
       const pName = resolveLocalizedText(entry.pluginName, locale) || entry.pluginId
       return entry.fields.map((field) => {
         const label = resolveOptionalLocalizedText(field.label, locale) ?? field.key
+        const modelField = !field.secret && field.type === 'string' ? entry.fields.find((model) =>
+          model.format === 'model' && model.metadata?.thinkingLevelField === field.path.at(-1) &&
+          model.path.length === field.path.length && model.path.slice(0, -1).every((part, index) => part === field.path[index]),
+        ) : undefined
         return omniboxPageItem({
           id: `plugin-config:${entry.pluginId}/${field.key}`, surface: 'plugins', alsoSurfaces: ['screen'], title: label, breadcrumb: [configCrumb, pName],
           subtitle: resolveOptionalLocalizedText(field.description, locale) ?? field.key, icon: field.secret ? 'lock' : 'sliders',
@@ -173,7 +177,7 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
             aliases: [...extractLocalizedStrings(field.description), `${entry.pluginId}.${field.key}`, `${entry.pluginId}/${field.key}`, field.format, field.type, 'config', 'setting', 'configuration', '配置', '设置'],
             exactTokens: [`${entry.pluginId}.${field.key}`, `${entry.pluginId}/${field.key}`],
           },
-          target: { kind: 'plugins', pluginId: entry.pluginId }, focusAnchor: pluginConfigAnchor(entry.pluginId, field.path),
+          target: { kind: 'plugins', pluginId: entry.pluginId }, focusAnchor: pluginConfigAnchor(entry.pluginId, modelField?.path ?? field.path),
         })
       })
     }),

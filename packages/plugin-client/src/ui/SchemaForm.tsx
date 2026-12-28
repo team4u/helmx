@@ -187,6 +187,7 @@ export function SchemaForm({
       }}
       modelThinking={levelField === undefined ? undefined : {
         level: typeof level === 'string' ? level : undefined,
+        allowedLevels: field.thinkingLevelOptions?.map(option => String(option.raw)),
         onChange: (model, nextLevel) => {
           const choice = field.thinkingLevelOptions?.find(option => option.raw === nextLevel)?.value
           change(model || undefined, [levelField, choice ?? nextLevel ?? undefined])

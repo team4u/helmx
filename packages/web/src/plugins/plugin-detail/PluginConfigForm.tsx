@@ -150,7 +150,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   if (fields.length === 0) return <HelperText>{t('plugins.config.empty')}</HelperText>
   const linkedThinking = schemaFormThinkingLevelFields(describedFields)
   const controls = describedFields.filter(field => !linkedThinking.has(field.key))
-  const visibleFields = isSearching ? controls.filter((field) => pluginConfigFieldMatches(searchQuery, field, [field.key])) : controls
+  const visibleFields = isSearching ? controls.filter((field) => pluginConfigFieldMatches(searchQuery, field, [field.key], describedFields)) : controls
   const optionalFields = controls.length > 5 ? visibleFields.filter((field) =>
     !field.required && !field.secret && pluginConfigSource(configPathValue(config.sources, [field.key])) !== 'configured',
   ) : []
@@ -171,17 +171,19 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
       onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => { setRequestError(null); setFeedback(null); setValues((prev) => updatePluginConfigDraft(prev, [key], value)) }}
       presentField={(field, path) => {
         if (findField(fields, path) === undefined) return {}
-        const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path)
+        const parentPath = path.slice(0, -1)
+        const siblings = parentPath.length === 0 ? fields : findField(fields, parentPath)?.fields
+        const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path, siblings)
         const ancestorMatch = isSearching && path.slice(1).some((_, index) => {
           const parent = path.slice(0, index + 1)
           const spec = findField(fields, parent)
           return spec !== undefined && matchesPluginConfigSearch(searchQuery, spec, parent)
         })
-        if (isSearching && !ancestorMatch && !pluginConfigFieldMatches(searchQuery, field, path)) return { hidden: true }
+        if (isSearching && !ancestorMatch && !pluginConfigFieldMatches(searchQuery, field, path, siblings)) return { hidden: true }
         const saved = configPathValue(config.values, path)
         const sources = configPathValue(config.sources, path)
         const source = pluginConfigSource(sources)
-        const levelPath = field.thinkingLevelField === undefined ? undefined : [...path.slice(0, -1), field.thinkingLevelField]
+        const levelPath = field.thinkingLevelField === undefined ? undefined : [...parentPath, field.thinkingLevelField]
         const levelField = levelPath && findField(fields, levelPath)
         const resetLevel = levelPath !== undefined && levelField !== undefined &&
           canResetPluginConfigField(levelField, configPathValue(config.sources, levelPath), configPathValue(config.values, levelPath))

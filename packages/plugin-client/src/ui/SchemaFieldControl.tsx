@@ -26,7 +26,7 @@ export interface SchemaFieldControlProps {
   spec: SchemaFieldSpec
   value: SchemaFieldDraftValue | number | undefined
   onChange: (next: SchemaFieldDraftValue) => void
-  modelThinking?: { level?: string; onChange: (model: string, level: string | null) => void }
+  modelThinking?: { level?: string; allowedLevels?: readonly string[]; onChange: (model: string, level: string | null) => void }
   id?: string
   ariaLabel?: string
   placeholder?: string
@@ -213,7 +213,7 @@ function ModelFieldControl({ spec, value, id, ariaLabel, size, invalid, disabled
       placeholderLabel={unsetText} effectiveModel={value || undefined}
       activeThinkingLevel={modelThinking?.level ?? ''} showResetDefault={spec.allowReset !== false}
       resetLabel={spec.resetLabel ?? copy.modelUnset} resetTitle={spec.resetTitle ?? copy.modelResetTitle}
-      enableShortcut={false} showThinkingLevels={modelThinking !== undefined} disabled={disabled} copy={copy.modelPicker}
+      enableShortcut={false} showThinkingLevels={modelThinking !== undefined} allowedThinkingLevels={modelThinking?.allowedLevels} disabled={disabled} copy={copy.modelPicker}
       onNotice={onNotice} onApply={applyModel} onResetDefault={() => applyModel('', null)}
     />
   )
