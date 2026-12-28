@@ -15,6 +15,7 @@ import {
   statusFromRun,
   statusFromRunNode,
   type ExecutionAggregate,
+  type ExecutionConversation,
   type ExecutionNode,
   type ExecutionStatus,
 } from './execution-status.js'
@@ -32,7 +33,7 @@ const getOrCreate = <K, V>(map: Map<K, V>, k: K, create: () => V): V => {
   return v
 }
 
-function sumAggregates(children: ReadonlyArray<ExecutionNode>, self?: { status: ExecutionStatus; counts: boolean }): ExecutionAggregate {
+function sumAggregates(children: ReadonlyArray<ExecutionNode<ExecutionConversation>>, self?: { status: ExecutionStatus; counts: boolean }): ExecutionAggregate {
   const c = self?.counts === true
   let total = c ? 1 : 0, done = c && self.status === 'done' ? 1 : 0, running = c && self.status === 'working' ? 1 : 0
   let blocked = c && self.status === 'blocked' ? 1 : 0, error = c && self.status === 'error' ? 1 : 0, aborted = c && self.status === 'aborted' ? 1 : 0
@@ -50,7 +51,7 @@ function sumAggregates(children: ReadonlyArray<ExecutionNode>, self?: { status: 
   return { status: aggregateStatuses(statuses), total, done, running, blocked, error, aborted }
 }
 
-const finalizeNode = (node: Omit<ExecutionNode, 'aggregated' | 'settledAt'>): ExecutionNode => ({
+const finalizeNode = <T extends ExecutionConversation>(node: Omit<ExecutionNode<T>, 'aggregated' | 'settledAt'>): ExecutionNode<T> => ({
   ...node,
   settledAt: node.children.reduce(
     (latest, child) => Math.max(latest, child.settledAt),
@@ -71,26 +72,26 @@ function isStrongerOwner(candidate: WorkflowRunSummary, current: WorkflowRunSumm
   return candidate.id > current.id
 }
 
-const runNodeLeaf = (run: WorkflowRunSummary, node: WorkflowNodeState): ExecutionNode =>
-  finalizeNode({
+const runNodeLeaf = <T extends ExecutionConversation>(run: WorkflowRunSummary, node: WorkflowNodeState): ExecutionNode<T> =>
+  finalizeNode<T>({
     key: `node:${run.id}:${node.id}`,
     kind: node.kind === 'action' ? 'action' : 'agent',
     ...(node.conversationId !== undefined ? { conversationId: node.conversationId } : {}),
     run, runNode: node, label: node.label, status: statusFromRunNode(node), updatedAt: run.updatedAt, children: [],
   })
 
-export const buildLeafNodesForRun = (run: WorkflowRunSummary): ExecutionNode[] => (run.nodes ?? []).map((n) => runNodeLeaf(run, n))
+export const buildLeafNodesForRun = (run: WorkflowRunSummary): ExecutionNode[] => (run.nodes ?? []).map((n) => runNodeLeaf<ConversationSummary>(run, n))
 
-export interface BuildExecutionTreeInput {
+export interface BuildExecutionTreeInput<T extends ExecutionConversation = ConversationSummary> {
   rootConversationId: number
-  conversations: ReadonlyArray<ConversationSummary>
+  conversations: ReadonlyArray<T>
   runs?: ReadonlyArray<WorkflowRunSummary>
   /** With scoped summaries, only an authoritative lookup can establish uniqueness. */
   resolveChildLink?: (parentConversationId: number, parentToolCallId: string) => WorkflowChildLink | undefined
 }
 
-interface TreeIndex {
-  convById: Map<number, ConversationSummary>
+interface TreeIndex<T extends ExecutionConversation> {
+  convById: Map<number, T>
   runsByParent: Map<number, WorkflowRunSummary[]>
   dslConvOwner: Map<number, WorkflowRunSummary>
   dslClaimedByParent: Map<number, Set<number>>
@@ -100,8 +101,8 @@ interface TreeIndex {
   foldedAttemptNodes: Map<string, WorkflowNodeState>
 }
 
-function indexExecutionTree({ conversations, runs = [], resolveChildLink }: BuildExecutionTreeInput): TreeIndex {
-  const idx: TreeIndex = {
+function indexExecutionTree<T extends ExecutionConversation>({ conversations, runs = [], resolveChildLink }: BuildExecutionTreeInput<T>): TreeIndex<T> {
+  const idx: TreeIndex<T> = {
     convById: new Map(), runsByParent: new Map(),
     dslConvOwner: new Map(), dslClaimedByParent: new Map(), subagentClaimsByParent: new Map(),
     subagentClaimedRunIds: new Set(), subagentClaimsByRunId: new Map(), foldedAttemptNodes: new Map(),
@@ -166,18 +167,18 @@ function indexExecutionTree({ conversations, runs = [], resolveChildLink }: Buil
   return idx
 }
 
-export function buildExecutionTree(input: BuildExecutionTreeInput): ExecutionNode[] {
+export function buildExecutionTree<T extends ExecutionConversation>(input: BuildExecutionTreeInput<T>): ExecutionNode<T>[] {
   const { rootConversationId, runs } = input
   return !runs?.length ? [] : childrenOf(indexExecutionTree(input), rootConversationId, new Set([rootConversationId]))
 }
 
-const creationAnchorOf = (n: ExecutionNode): number => firstPositiveTimestamp(n.summary?.createdAt, n.run?.createdAt, n.runNode?.startedAt) ?? 0
+const creationAnchorOf = (n: ExecutionNode<ExecutionConversation>): number => firstPositiveTimestamp(n.summary?.createdAt, n.run?.createdAt, n.runNode?.startedAt) ?? 0
 
 export function compareSettledTasks(a: Pick<ExecutionNode, 'settledAt' | 'key'>, b: Pick<ExecutionNode, 'settledAt' | 'key'>): number {
   return b.settledAt - a.settledAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
 }
 
-function compareExecutionNodes(a: ExecutionNode, b: ExecutionNode): number {
+function compareExecutionNodes(a: ExecutionNode<ExecutionConversation>, b: ExecutionNode<ExecutionConversation>): number {
   const bucketDiff = executionListSortBucket(a.aggregated.status) - executionListSortBucket(b.aggregated.status)
   if (bucketDiff !== 0) return bucketDiff
   if (!isActiveExecutionStatus(a.aggregated.status)) return compareSettledTasks(a, b)
@@ -190,11 +191,11 @@ function compareExecutionNodes(a: ExecutionNode, b: ExecutionNode): number {
   return aId !== bId ? (aId < bId ? -1 : 1) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0
 }
 
-function conversationNode(
-  idx: TreeIndex,
-  m: { convId: number; summary: ConversationSummary | undefined; run: WorkflowRunSummary; runNode?: WorkflowNodeState; label?: string; status: ExecutionStatus },
+function conversationNode<T extends ExecutionConversation>(
+  idx: TreeIndex<T>,
+  m: { convId: number; summary: T | undefined; run: WorkflowRunSummary; runNode?: WorkflowNodeState; label?: string; status: ExecutionStatus },
   ancestry: ReadonlySet<number>,
-): ExecutionNode {
+): ExecutionNode<T> {
   return finalizeNode({
     key: `conv:${m.convId}`, kind: 'agent', conversationId: m.convId, run: m.run, status: m.status,
     ...(m.summary ? { summary: m.summary } : {}), ...(m.runNode ? { runNode: m.runNode } : {}), ...(m.label !== undefined ? { label: m.label } : {}),
@@ -203,8 +204,8 @@ function conversationNode(
   })
 }
 
-function childrenOf(idx: TreeIndex, conversationId: number, ancestry: ReadonlySet<number>): ExecutionNode[] {
-  const out: ExecutionNode[] = []
+function childrenOf<T extends ExecutionConversation>(idx: TreeIndex<T>, conversationId: number, ancestry: ReadonlySet<number>): ExecutionNode<T>[] {
+  const out: ExecutionNode<T>[] = []
   const dslClaimed = idx.dslClaimedByParent.get(conversationId)
   const subClaims = idx.subagentClaimsByParent.get(conversationId)
   if (subClaims) {
@@ -229,7 +230,7 @@ function childrenOf(idx: TreeIndex, conversationId: number, ancestry: ReadonlySe
     const mounted = new Set<number>()
     const children = (run.nodes ?? []).map((node) => {
       const convId = node.conversationId
-      if (convId === undefined || ancestry.has(convId) || idx.dslConvOwner.get(convId) !== run || mounted.has(convId)) return runNodeLeaf(run, node)
+      if (convId === undefined || ancestry.has(convId) || idx.dslConvOwner.get(convId) !== run || mounted.has(convId)) return runNodeLeaf<T>(run, node)
       mounted.add(convId)
       const summary = idx.convById.get(convId)
       return conversationNode(idx, { convId, summary, run, runNode: node, label: node.label, status: node.status === 'aborted' ? 'aborted' : statusFromConversation(summary, undefined, NODE_TO_TOOL_STATUS[node.status]) }, ancestry)

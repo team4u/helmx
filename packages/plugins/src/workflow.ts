@@ -278,6 +278,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         listRuns: () => workflows.listRuns(),
         taskNodes: (run) => workflows.taskNodes(run),
         listConversations: () => ctx.host.listConversations(),
+        getConversation: id => ctx.host.getConversation(id),
       })
 
       const workflows = new WorkflowService({
