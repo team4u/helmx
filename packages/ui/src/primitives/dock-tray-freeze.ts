@@ -63,33 +63,24 @@ export function extractKeyedTrayChildren(children: ReactNode): FrozenTrayEntry[]
 /**
  * Reconciles `incoming` live rows against the active `frozen` snapshot:
  * - Preserves locked order of previously seen rows and updates matched rows in place.
- * - Retains previously seen rows absent from `incoming` (e.g. just finished) at their locked slot.
- * - Appends brand-new rows (added while frozen) to the end.
+ * - Drops removed rows immediately and appends new rows to the end.
  */
 export function reconcileFrozenTrayChildren(
   frozen: ReadonlyArray<FrozenTrayEntry>,
   incoming: ReadonlyArray<FrozenTrayEntry>,
 ): FrozenTrayEntry[] {
   const incomingByKey = new Map<string, FrozenTrayEntry>()
-  const incomingOrder: FrozenTrayEntry[] = []
   for (const entry of incoming) {
-    if (!incomingByKey.has(entry.key)) {
-      incomingByKey.set(entry.key, entry)
-      incomingOrder.push(entry)
-    }
+    if (!incomingByKey.has(entry.key)) incomingByKey.set(entry.key, entry)
   }
 
-  const seen = new Set<string>()
   const next: FrozenTrayEntry[] = []
   for (const prev of frozen) {
-    seen.add(prev.key)
     const updated = incomingByKey.get(prev.key)
-    next.push(updated ?? prev)
+    if (updated === undefined) continue
+    next.push(updated)
+    incomingByKey.delete(prev.key)
   }
-  for (const entry of incomingOrder) {
-    if (!seen.has(entry.key)) {
-      next.push(entry)
-    }
-  }
+  for (const entry of incomingByKey.values()) next.push(entry)
   return next
 }
