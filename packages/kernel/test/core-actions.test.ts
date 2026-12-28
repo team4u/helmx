@@ -84,6 +84,30 @@ async function assertSearchResolvesEntry(
 }
 
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('returns the hub event watermark for opt-in ID reads on HTTP and the shared action', async (t) => {
+    const k = await useCoreRuntime(t)
+    const conv = await k.conversations.createConversation({ title: 'Before' })
+    const updated = await k.conversations.updateConversation(conv.id, { title: 'After' })
+    const bootId = k.events.bootId
+    const updateSeq = k.events.seq
+    const ids = [conv.id, Number.MAX_SAFE_INTEGER]
+    const url = `/api/conversations?conversationIds=${encodeURIComponent(JSON.stringify(ids))}`
+    const legacy = await expectApi(k, 'GET', url)
+    assert.deepEqual(Object.keys(legacy), ['conversations'])
+    assert.deepEqual(legacy.conversations.map((c: ConversationSummary) => [c.id, c.title, c.stateChangeSeq]), [[conv.id, 'After', updated.stateChangeSeq]])
+    assert.deepEqual(await expectApi(k, 'GET', `${url}&withWatermark=true`), { ...legacy, watermark: { bootId, seq: updateSeq } })
+    assert.deepEqual(await postOk(k, 'conversations', 'list', { conversationIds: ids, withWatermark: true }), { ...legacy, watermark: { bootId, seq: updateSeq } })
+
+    await k.conversations.deleteConversation(conv.id)
+    const deleteSeq = k.events.seq
+    assert.ok(deleteSeq > updateSeq)
+    assert.deepEqual(await expectApi(k, 'GET', `${url}&withWatermark=true`), { conversations: [], watermark: { bootId, seq: deleteSeq } })
+    await apiErr(k, 'GET', '/api/conversations?withWatermark=true', 400, 'validation_error')
+    await postErr(k, 'conversations', 'list', { withWatermark: true }, 400, 'validation_error')
+    await apiErr(k, 'GET', `${url}&withWatermark=maybe`, 400, 'validation_error')
+    assert.deepEqual(await expectApi(k, 'GET', `${url}&withWatermark=false`), { conversations: [] })
+  })
+
   it('seeks past the list cursor and stops after the next matching conversation', async (t) => {
     const k = await useCoreRuntime(t)
     const tag = 'paging-regression'

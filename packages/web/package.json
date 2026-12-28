@@ -28,6 +28,8 @@
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
+    "@helmx/envfabric": "workspace:*",
+    "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/platform": "workspace:*",
     "@helmx/plugin-build": "workspace:*",

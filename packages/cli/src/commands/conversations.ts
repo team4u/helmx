@@ -308,6 +308,7 @@ export const conversations = {
     formatHuman: (ctx, page) => {
       formatConversationList(ctx, page.conversations)
       if (page.nextCursor !== undefined) ctx.io.out(`more: --cursor ${page.nextCursor}\n`)
+      if (page.watermark !== undefined) ctx.io.out(`watermark: ${page.watermark.bootId} ${page.watermark.seq}\n`)
     },
   },
   'conversations.query': {

@@ -3,6 +3,7 @@ import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
 import { coreRpc } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
+import type { SseCursor } from '../live-state.js'
 
 const BATCH_SIZE = 32
 const MISSING: ConversationSummaryState = { missing: true }
@@ -10,10 +11,11 @@ const MISSING: ConversationSummaryState = { missing: true }
 type Listener = () => void
 interface Subscription {
   listeners: Set<Listener>
-  stopLive: () => void
-  cold?: ConversationSummaryState
+  published?: ConversationSummaryState
+  cold?: { state: ConversationSummaryState; watermark: SseCursor }
+  loadError?: ConversationSummaryState
   batch?: SummaryBatch
-  deleted?: boolean
+  frame?: { seq: number; deleted: boolean }
 }
 interface SummaryBatch {
   key: string
@@ -26,20 +28,29 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
   const liveStates = new WeakMap<ConversationSummary, ConversationSummaryState>()
   let nextBatch = 0
   let scheduled = false
+  let hasPendingObservation = false
   let loggedOut = false
 
   const getConversationSummaryState = (id: number): ConversationSummaryState | undefined => {
     if (loggedOut || !store.getAuthenticated()) return
     const entry = subscriptions.get(id)
-    if (entry?.deleted) return MISSING
+    if (entry?.cold) return entry.cold.state
+    if (entry?.frame?.deleted) return MISSING
     const summary = store.getConversationSummary(id)
-    if (!summary) return entry?.cold
+    if (!summary) return entry?.loadError
     let state = liveStates.get(summary)
     if (!state) liveStates.set(summary, state = { summary })
     return state
   }
 
-  const notify = (entry: Subscription) => { for (const listener of entry.listeners) listener() }
+  function publish(id: number, entry: Subscription): void {
+    if (entry.listeners.size === 0) return
+    const state = getConversationSummaryState(id)
+    if (!state && !entry.batch) scheduleRead()
+    if (state === entry.published) return
+    entry.published = state
+    for (const listener of entry.listeners) listener()
+  }
 
   function cancelRead(id: number, entry: Subscription): void {
     const batch = entry.batch
@@ -56,34 +67,43 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
       entry.batch = batch
       batch.pending.set(id, entry)
     }
-    const finish = (result: (id: number) => ConversationSummaryState) => {
+    const finish = (apply: (id: number, entry: Subscription) => void) => {
       for (const [id, entry] of batch.pending) {
         batch.pending.delete(id)
         entry.batch = undefined
-        if (entry.listeners.size === 0 || store.getConversationSummary(id)) continue
-        entry.cold = result(id)
-        notify(entry)
+        if (entry.listeners.size === 0) continue
+        apply(id, entry)
+        publish(id, entry)
       }
+    }
+    const fail = (loadError: string) => {
+      const state: ConversationSummaryState = { loadError }
+      finish((id, entry) => { if (!getConversationSummaryState(id)) entry.loadError = state })
     }
     void requests.runControlled({
       key: batch.key,
       exec: async ({ signal, isStale }) => {
-        const page = await coreRpc.call('conversations.list', { conversationIds: ids, limit: ids.length }, { signal })
+        const page = await coreRpc.call('conversations.list', { conversationIds: ids, limit: ids.length, withWatermark: true }, { signal })
         if (isStale()) return
+        const watermark = page?.watermark
+        const bootId = store.sseCursor?.bootId
+        if (!watermark || typeof watermark.bootId !== 'string' || !watermark.bootId ||
+            !Number.isSafeInteger(watermark.seq) || watermark.seq < 0 || !Array.isArray(page.conversations) ||
+            (bootId !== undefined && bootId !== watermark.bootId)) {
+          throw new CoreRpcError('invalid_response', 'Invalid event watermark or page for a scoped conversation summary read', 502)
+        }
         const byId = new Map(page.conversations.map(summary => [summary.id, summary]))
-        if (page.nextCursor || byId.size !== page.conversations.length || [...byId.keys()].some(id => !ids.includes(id))) {
+        if (page.nextCursor !== undefined || byId.size !== page.conversations.length || [...byId.keys()].some(id => !ids.includes(id))) {
           throw new CoreRpcError('invalid_response', 'Unexpected result for a scoped conversation summary read', 502)
         }
-        finish(id => {
+        finish((id, entry) => {
+          if (entry.frame && entry.frame.seq > watermark.seq) return
           const summary = byId.get(id)
-          return summary ? { summary } : MISSING
+          entry.cold = { watermark, state: summary ? { summary } : MISSING }
         })
       },
-      onError: error => {
-        const state: ConversationSummaryState = { loadError: errorText(error) }
-        finish(() => state)
-      },
-      onSettled: () => finish(() => ({ loadError: 'Conversation summary read was interrupted' })),
+      onError: error => fail(errorText(error)),
+      onSettled: () => fail('Conversation summary read was interrupted'),
     })
   }
 
@@ -94,7 +114,6 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
       scheduled = false
       const { authenticated, ssePhase } = store.getAuthSlice()
       if (loggedOut || !authenticated || ssePhase === 'reconnecting') return
-      // Coalesce subscriptions and let all SSE frames in the current store batch settle first.
       const ids = [...subscriptions]
         .filter(([id, entry]) => entry.listeners.size > 0 && !entry.batch && !getConversationSummaryState(id))
         .map(([id]) => id)
@@ -102,52 +121,52 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     })
   }
 
-  function invalidateAll(clearDeleted: boolean): void {
-    for (const [id, entry] of subscriptions) {
-      cancelRead(id, entry)
-      entry.cold = undefined
-      if (clearDeleted) entry.deleted = undefined
-      notify(entry)
-    }
-  }
-
-  requests.onConversationForgotten = id => {
+  // Called for accepted frames inside the SSE batch. Even an identical upsert carries a new sequence.
+  function observeFrame(id: number, seq: number, deleted: boolean): void {
     const entry = subscriptions.get(id)
     if (!entry) return
-    cancelRead(id, entry)
-    entry.cold = undefined
-    entry.deleted = true
-    notify(entry)
+    hasPendingObservation = true
+    entry.frame = { seq, deleted }
+    if (entry.cold && entry.cold.watermark.seq < seq) entry.cold = undefined
+    entry.loadError = undefined
   }
-  requests.onSessionReset = scope => {
+
+  requests.onSessionReset = (scope, snapshot) => {
+    hasPendingObservation = true
     loggedOut = scope === 'logout'
-    invalidateAll(true)
-    if (!loggedOut) scheduleRead()
+    for (const [id, entry] of subscriptions) {
+      cancelRead(id, entry)
+      const watermark = entry.cold?.watermark
+      if (!snapshot || watermark?.bootId !== snapshot.bootId || watermark.seq < snapshot.seq) entry.cold = undefined
+      entry.frame = undefined
+      entry.loadError = undefined
+      if (loggedOut) publish(id, entry)
+    }
   }
-  store.zustand.subscribe(s => s.auth, (auth, previous) => {
-    if (auth.authenticated !== previous.authenticated) {
-      if (!auth.authenticated) invalidateAll(true)
-      else { loggedOut = false; scheduleRead() }
-    } else if (auth.ssePhase !== previous.ssePhase) {
-      if (auth.ssePhase === 'reconnecting') invalidateAll(false)
-      else if (previous.ssePhase === 'reconnecting') scheduleRead()
+  store.zustand.subscribe(({ auth, summaryById }, previous) => {
+    if (!hasPendingObservation && auth === previous.auth && summaryById === previous.summaryById) return
+    hasPendingObservation = false
+    if (auth.authenticated && !previous.auth.authenticated) loggedOut = false
+    const lostAuth = !auth.authenticated && previous.auth.authenticated
+    const reconnecting = auth.ssePhase === 'reconnecting' && previous.auth.ssePhase !== 'reconnecting'
+    for (const [id, entry] of subscriptions) {
+      if (lostAuth || reconnecting) {
+        cancelRead(id, entry)
+        entry.loadError = undefined
+      }
+      if (lostAuth) {
+        entry.cold = undefined
+        entry.frame = undefined
+      }
+      publish(id, entry)
     }
   })
 
   const subscribeConversationSummaryState = (id: number, listener: Listener): (() => void) => {
     let entry = subscriptions.get(id)
     if (!entry) {
-      const current: Subscription = {
-        listeners: new Set(),
-        stopLive: store.subscribeConversationSummary(id, () => {
-          cancelRead(id, current)
-          current.cold = undefined
-          if (store.getConversationSummary(id)) current.deleted = undefined
-          else if (!current.deleted) scheduleRead()
-          notify(current)
-        }),
-      }
-      subscriptions.set(id, entry = current)
+      entry = { listeners: new Set(), published: getConversationSummaryState(id) }
+      subscriptions.set(id, entry)
     }
     const retained = entry
     // A caller may subscribe the same listener more than once.
@@ -160,7 +179,6 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
       queueMicrotask(() => {
         if (retained.listeners.size > 0 || subscriptions.get(id) !== retained) return
         subscriptions.delete(id)
-        retained.stopLive()
         cancelRead(id, retained)
       })
     }
@@ -168,11 +186,11 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
 
   const reloadConversationSummary = (id: number): void => {
     const entry = subscriptions.get(id)
-    if (!entry || entry.deleted || entry.batch || store.getConversationSummary(id)) return
+    if (!entry || entry.frame?.deleted || entry.batch || store.getConversationSummary(id)) return
     entry.cold = undefined
-    scheduleRead()
-    notify(entry)
+    entry.loadError = undefined
+    publish(id, entry)
   }
 
-  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary }
+  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary, observeFrame }
 }

@@ -216,7 +216,10 @@ export const REQUEST_SCHEMAS = Object.freeze({
     sort: s.optional(field.choice(CONVERSATION_LIST_SORTS, { description: 'Order by updatedAt (default), createdAt or id, descending' })),
     limit: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_LIST_LIMIT, description: 'Maximum rows per page (default 50)' })),
     cursor: s.optional(s.string({ minLength: 1, maxLength: 256, description: 'nextCursor from the previous page with the same sort and filters' })),
-  }),
+    withWatermark: s.optional(s.boolean({ description: 'Include the event stream watermark for this page. Requires conversationIds.' })),
+  }, { not: {
+    required: ['withWatermark'], properties: { withWatermark: { const: true } }, not: { required: ['conversationIds'] },
+  } }),
   profileStarter: ProfileStarterSchema,
   templateSave: s.object({
     label: s.string({ description: 'Short human-readable display label shown in the template picker' }),

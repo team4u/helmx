@@ -4,7 +4,9 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { useConversationSummaries, usePluginClientHost, type ConversationSummariesResult, type PluginClientHostPort } from '@helmx/plugin-client'
 import { deferred } from '@helmx/test-kit'
+import { registerClosableTempDir } from '@helmx/test-kit/node'
 import { eventFrame } from './helpers/shell-api.js'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
@@ -13,7 +15,7 @@ import { actClick, flushMacrotask, waitForCondition } from './helpers/dom-harnes
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeConversation, makePlugin, makeSnapshotFrame } from './helpers/fixtures.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
-import { isConfigOnlyPluginChange, patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
+import { isConfigOnlyPluginChange, patchSseClientTimings, resetSseClientTimings, sseClientTimings } from '../src/lib/live-state.js'
 import {
   getCachedClientComponent,
   getPluginClientCacheRevision,
@@ -84,7 +86,7 @@ describe('sse-resume', () => {
         if (response !== undefined) return response
         if (path === '/api/events' || path.startsWith('/api/events?')) return events.respond(path, init?.signal)
         return jsonOk([])
-      }, () => withLiveStore(mounted => run(harness(mounted, events, fetchedUrls)), { children: options?.children }))
+      }, () => withLiveStore(mounted => run(harness(mounted, events, fetchedUrls)), { children: options?.children }), options?.token ?? undefined)
     } finally {
       localStorage.removeItem('helmx:token')
       clearWindowUiStateStorage()
@@ -150,6 +152,223 @@ describe('sse-resume', () => {
       assert.equal(h.store().conversations.length, 2)
       stream.send(eventFrame(4, { type: 'conversation.upsert', conversation: conv(3, 'Live') }))
       await h.waitFor((o) => o.conversations.length === 3)
+    })
+  })
+
+  test('real Hub HTTP reads stay ahead of buffered SSE creates and converge on later updates', async t => {
+    const [{ KernelRuntime }, { seedCoreSkills }, { createPlatform }, { createEnvFabric }, { withLocalSkillHome }, { createHubHandler }] = await Promise.all([
+      import('@helmx/kernel'), import('@helmx/kernel/testing'), import('@helmx/platform'),
+      import('@helmx/envfabric'), import('@helmx/envfabric/testing'), import('@helmx/hub-http'),
+    ])
+    let closeKernel: (() => Promise<void>) | undefined
+    const dir = await registerClosableTempDir(t, 'helmx-scoped-sse-', async () => { await closeKernel?.() })
+    seedCoreSkills(dir)
+    const kernel = await KernelRuntime.open({
+      dataDir: dir, cwd: dir, externalSkillRoots: [], platform: createPlatform,
+      execution: ports => withLocalSkillHome(createEnvFabric(ports), dir),
+    })
+    closeKernel = () => kernel.close()
+    const handle = createHubHandler(kernel)
+    const request = (path: string, init?: RequestInit) => handle(new Request(`http://localhost${path}`, init))
+    const setup = await request('/api/auth/setup', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: crypto.randomUUID() }),
+    })
+    assert.equal(setup.status, 200)
+    const { token } = await setup.json() as { token: string }
+    const releaseOlder = deferred<void>()
+    const releaseRest = deferred<void>()
+    let hold = false
+    let olderThroughSeq = 0
+    let scoped!: ConversationSummariesResult
+    let setIds!: React.Dispatch<React.SetStateAction<number[]>>
+    function Probe() {
+      const [ids, updateIds] = React.useState<number[]>([])
+      setIds = updateIds
+      scoped = useConversationSummaries(ids)
+      return null
+    }
+
+    const { idleTimeoutMs } = sseClientTimings
+    patchSseClientTimings({ idleTimeoutMs: 5000 })
+    try {
+      await withSseHarness({ token, hash: '#/overview', children: e(Probe), onFetch: (path, init) => {
+        if (path.startsWith('/api/conversations?')) return request(path, init)
+        if (path !== '/api/events') return
+        return request(path, init).then(response => {
+          assert.equal(response.status, 200)
+          const reader = response.body!.getReader()
+          const decoder = new TextDecoder()
+          return eventStreamResponse(new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              const chunk = await reader.read()
+              if (chunk.done) { controller.close(); return }
+              if (hold) {
+                await releaseOlder.promise
+                const data = /^data: (.+)$/m.exec(decoder.decode(chunk.value))?.[1]
+                if (data && JSON.parse(data).seq > olderThroughSeq) await releaseRest.promise
+              }
+              controller.enqueue(chunk.value)
+            },
+            cancel: () => reader.cancel(),
+          }))
+        })
+      } }, async h => {
+        await h.waitFor(o => o.sseConnected || o.connectionError !== null)
+        assert.equal(h.store().connectionError, null)
+        hold = true
+        const older = await kernel.conversations.createConversation({ title: 'Older create' })
+        const deleted = await kernel.conversations.createConversation({ title: 'Will be deleted' })
+        olderThroughSeq = kernel.events.seq
+        const newest = await kernel.conversations.updateConversation(older.id, { title: 'Newer HTTP title' })
+        await kernel.conversations.deleteConversation(deleted.id)
+        await actDo(() => setIds([older.id, deleted.id]))
+        await h.waitFor(() => scoped.byId.has(older.id))
+        assert.equal(scoped.byId.get(older.id)?.loadError, undefined)
+        assert.equal(scoped.byId.get(older.id)?.summary?.title, newest.title)
+        assert.deepEqual(scoped.byId.get(deleted.id), { missing: true })
+
+        releaseOlder.resolve()
+        await h.waitFor(o => o.conversations.some(c => c.id === deleted.id))
+        assert.equal(h.store().conversations.find(c => c.id === older.id)?.title, older.title)
+        assert.equal(scoped.byId.get(older.id)?.summary?.stateChangeSeq, newest.stateChangeSeq)
+        assert.equal(scoped.byId.get(older.id)?.summary?.title, newest.title)
+        assert.deepEqual(scoped.byId.get(deleted.id), { missing: true })
+
+        await kernel.conversations.updateConversation(older.id, { title: 'Later live title' })
+        releaseRest.resolve()
+        await h.waitFor(() => scoped.byId.get(older.id)?.summary?.title === 'Later live title')
+        assert.equal(h.store().conversations.some(c => c.id === deleted.id), false)
+        assert.deepEqual(scoped.byId.get(deleted.id), { missing: true })
+      })
+    } finally {
+      releaseOlder.resolve()
+      releaseRest.resolve()
+      patchSseClientTimings({ idleTimeoutMs })
+    }
+  })
+
+  test('scoped HTTP summaries survive older same-ID frames in a batch past the HTTP watermark', async () => {
+    const newest = conv(8, 'New HTTP title', { stateChangeSeq: 2 })
+    const showing = conv(10, 'Status', { stateChangeSeq: 2, status: 'working', doing: 'Reading' })
+    const olderStatus = conv(10, 'Status', { stateChangeSeq: 2 })
+    const coldOnly = conv(11, 'Read on demand')
+    let scoped!: ConversationSummariesResult
+    let setIds!: React.Dispatch<React.SetStateAction<number[]>>
+    let port!: PluginClientHostPort
+    function Probe() {
+      const [ids, updateIds] = React.useState<number[]>([])
+      setIds = updateIds
+      port = usePluginClientHost()
+      scoped = useConversationSummaries(ids)
+      return null
+    }
+    let reads = 0
+    await withSseHarness({ hash: '#/overview', children: e(Probe), onFetch: path => {
+      if (!path.startsWith('/api/conversations?')) return
+      reads++
+      const params = new URLSearchParams(path.split('?')[1])
+      assert.equal(params.get('conversationIds'), '[8,9,10,11,12]')
+      assert.equal(params.get('withWatermark'), 'true')
+      return jsonOk({ conversations: [newest, showing, coldOnly], watermark: { bootId: 'b1', seq: 5 } })
+    } }, async h => {
+      const stream = await h.openSnapshot()
+      await actDo(() => setIds([8, 9, 10, 11, 12]))
+      await h.waitFor(() => scoped.byId.get(11)?.summary?.title === coldOnly.title)
+      assert.deepEqual(scoped.byId.get(9), { missing: true })
+      assert.deepEqual(h.store().conversations, [])
+      const settled = scoped.byId
+
+      stream.send([
+        eventFrame(2, { type: 'conversation.upsert', conversation: conv(8, 'Older SSE title', { stateChangeSeq: 1 }) }),
+        eventFrame(3, { type: 'conversation.upsert', conversation: conv(9, 'Already gone') }),
+        eventFrame(4, { type: 'conversation.upsert', conversation: olderStatus }),
+        eventFrame(5, { type: 'conversation.upsert', conversation: conv(8, 'At the HTTP watermark', { stateChangeSeq: 2 }) }),
+        eventFrame(6, { type: 'conversation.upsert', conversation: conv(20, 'Unrelated') }),
+      ].join(''))
+      await h.waitFor(o => o.conversations.some(c => c.id === 20))
+      assert.ok(scoped.byId === settled)
+      assert.equal(h.store().conversations.find(c => c.id === 8)?.title, 'At the HTTP watermark')
+      assert.equal(h.store().conversations.find(c => c.id === 10)?.status, 'idle')
+
+      const observed: string[] = []
+      const stop = port.subscribeConversationSummaryState(8, () => {
+        const state = port.getConversationSummaryState(8)
+        observed.push(state?.summary?.title ?? (state?.missing ? 'missing' : 'pending'))
+      })
+      try {
+        stream.send([
+          eventFrame(7, { type: 'conversation.upsert', conversation: conv(8, 'Before deletion') }),
+          eventFrame(8, { type: 'conversation.deleted', conversationId: 8 }),
+          eventFrame(9, { type: 'conversation.deleted', conversationId: 9 }),
+          eventFrame(10, { type: 'conversation.upsert', conversation: olderStatus }),
+          eventFrame(11, { type: 'conversation.upsert', conversation: conv(12, 'Created after the read') }),
+        ].join(''))
+        await h.waitFor(() => scoped.byId.get(12)?.summary?.title === 'Created after the read')
+        assert.deepEqual(observed, ['missing'])
+        assert.deepEqual(scoped.byId.get(8), { missing: true })
+        assert.deepEqual(scoped.byId.get(9), { missing: true })
+        assert.deepEqual(scoped.byId.get(10)?.summary, olderStatus)
+      } finally { stop() }
+      await actDo(() => setIds([]))
+      assert.equal(port.getConversationSummaryState(8), undefined)
+      assert.equal(port.getConversationSummaryState(11), undefined)
+      assert.equal(reads, 1)
+    })
+  })
+
+  test('scoped reads survive same-boot replay and reject an HTTP watermark from another boot', async () => {
+    const before = conv(8, 'HTTP before reconnect')
+    const after = conv(9, 'HTTP after restart')
+    const fromOtherBoot = conv(9, 'Other boot')
+    const newBootReply = deferred<Response>()
+    let reads = 0
+    let scoped!: ConversationSummariesResult
+    let start!: () => void
+    function Probe() {
+      const [watch, setWatch] = React.useState(false)
+      start = () => setWatch(true)
+      scoped = useConversationSummaries(watch ? [8, 9] : [])
+      return null
+    }
+    await withSseHarness({ hash: '#/overview', children: e(Probe), onFetch: path => {
+      if (!path.startsWith('/api/conversations?')) return
+      switch (++reads) {
+        case 1: return jsonOk({ conversations: [before, conv(9, 'Cold before restart')], watermark: { bootId: 'b1', seq: 4 } })
+        case 2: return newBootReply.promise
+        case 3: return jsonOk({ conversations: [after], watermark: { bootId: 'b2', seq: 1 } })
+        default: throw new Error('Unexpected scoped read')
+      }
+    } }, async h => {
+      const first = await h.openSnapshot()
+      await actDo(start)
+      await h.waitFor(() => scoped.byId.get(8)?.summary?.title === before.title)
+
+      const resnapshot = await h.reconnect(first.end, '/api/events?afterSeq=1&bootId=b1')
+      resnapshot.send(snapFrame({ seq: 2, conversations: [conv(8, 'Older snapshot')] }))
+      await h.waitFor(o => o.sseConnected && o.conversations.some(c => c.id === 8))
+      assert.equal(scoped.byId.get(8)?.summary?.title, before.title)
+
+      const replay = await h.reconnect(resnapshot.end, '/api/events?afterSeq=2&bootId=b1')
+      replay.send(resumedFrame({ bootId: 'b1', seq: 2, headSeq: 4 }) +
+        eventFrame(3, { type: 'conversation.upsert', conversation: conv(8, 'Older replay') }) +
+        eventFrame(4, { type: 'conversation.upsert', conversation: conv(21, 'Unrelated') }))
+      await h.waitFor(o => o.sseConnected && o.conversations.some(c => c.title === 'Older replay'))
+      assert.equal(scoped.byId.get(8)?.summary?.title, before.title)
+      assert.equal(reads, 1)
+
+      const restarted = await h.reconnect(replay.end, '/api/events?afterSeq=4&bootId=b1')
+      restarted.send(snapFrame({ bootId: 'b2', seq: 0 }))
+      await h.waitFor(o => o.kernelBootId === 'b2' && reads === 2)
+      assert.deepEqual(scoped.byId.get(8), { missing: true })
+      assert.equal(scoped.byId.has(9), false)
+      await actDo(() => newBootReply.resolve(jsonOk({ conversations: [fromOtherBoot], watermark: { bootId: 'b1', seq: 99 } })))
+      await h.waitFor(() => scoped.byId.get(9)?.loadError !== undefined)
+      await actDo(() => scoped.reload())
+      await h.waitFor(() => scoped.byId.get(9)?.summary?.title === after.title)
+      restarted.send(eventFrame(1, { type: 'conversation.upsert', conversation: conv(21, 'Unrelated') }) +
+        eventFrame(2, { type: 'conversation.upsert', conversation: conv(9, 'Current boot live') }))
+      await h.waitFor(() => scoped.byId.get(9)?.summary?.title === 'Current boot live')
+      assert.equal(reads, 3)
     })
   })
 

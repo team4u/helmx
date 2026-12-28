@@ -110,7 +110,11 @@ const detail = s.object({
     createdAt: field.optNonNegInt, matchEntryId: field.optPosInt,
   }))),
 })
-const listPage = s.object({ conversations: s.array(summary), nextCursor: field.optNonEmpty })
+const listPage = s.object({
+  conversations: s.array(summary),
+  nextCursor: field.optNonEmpty,
+  watermark: s.optional(s.object({ bootId: field.nonEmpty, seq: field.safeNonNegInt })),
+})
 
 const queuedInput = s.object({
   conversationId: field.safePosInt,

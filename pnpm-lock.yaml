@@ -847,6 +847,12 @@ importers:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4
         version: 21.0.4
+      '@helmx/envfabric':
+        specifier: workspace:*
+        version: link:../envfabric
+      '@helmx/hub-http':
+        specifier: workspace:*
+        version: link:../hub-http
       '@helmx/kernel':
         specifier: workspace:*
         version: link:../kernel

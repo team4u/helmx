@@ -119,7 +119,7 @@ describe('btw-client-interactions', () => {
     const harness = createHarness()
     await withFetchJson([{ match: call => call.pathname === '/api/conversations', respond: (call: RecordedFetchCall) => {
       assert.equal(new URLSearchParams(call.search).get('conversationIds'), '[88]')
-      return { conversations: [side] }
+      return { conversations: [side], watermark: { bootId: 'boot', seq: 0 } }
     } }], async ({ calls }) => {
       await withTray(makeSpyCtx(), { conversation: parent, composer: makeComposer() }, async ({ host }) => {
         await act(async () => harness.setDocValue(10, makeBtwState({ parentConversationId: 11 })))

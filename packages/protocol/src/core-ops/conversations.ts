@@ -51,7 +51,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.list', {
     description:
-      'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page.',
+      'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page. With conversationIds, set withWatermark to include the event stream bootId and seq for the page.',
     inputSchema: REQUEST_SCHEMAS.conversationListQuery,
     outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.list,
     http: { methodNotAllowed: true, strictQuery: true },
