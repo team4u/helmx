@@ -8,7 +8,7 @@ export type TrackedConversationWork = NonNullable<ConversationTrackingDoc['work'
 type Membership = Pick<DraftScope, 'id'> & { archived?: boolean }
 export interface ConversationTrackingDirectory {
   pluginId: string
-  byConversation: ReadonlyMap<number, Membership>
+  byConversation: Pick<ReadonlyMap<number, Membership>, 'get' | 'has'>
 }
 export interface ConversationTrackingScope {
   directory: ConversationTrackingDirectory

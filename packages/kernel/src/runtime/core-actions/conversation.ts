@@ -18,6 +18,7 @@ import {
   resolveConversationMutationAccess,
   type ConversationMutationAccess,
 } from '../guards/index.js'
+import type { PluginHost } from '../../plugins/plugin-host.js'
 import type { ConversationService } from '../conversation-service.js'
 import type { CoreOperationCaller, CoreOperationCommand, CoreOperationCommands } from './index.js'
 
@@ -50,7 +51,8 @@ export type ConversationCommandsDeps = {
   readonly queryConversationTrees: (input: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>
 }
 
-type MutationInput = { conversationId: number; expectedStateSeq?: number }
+type MutationInput = { conversationId: number; expectedStateSeq?: number; expectedScope?: string }
+type MutationAccess = ConversationMutationAccess & { assertScope?: () => void }
 type SelfMutationAction = 'rewrite' | 'continue' | 'abort' | 'reset' | 'delete'
 
 const settleSubmission = (
@@ -69,23 +71,26 @@ const fromValidated = <T, R>(normalize: (value: T) => R) => (body: Record<string
 
 export function createConversationCommands(
   deps: ConversationCommandsDeps,
+  plugins: Pick<PluginHost, 'assertConversationGroupScope'>,
 ): CoreOperationCommands<typeof CONVERSATION_CORE_OPERATIONS> {
   const { conversations } = deps
   const mutate = <T>(
     prepare: (body: Record<string, unknown>) => T,
-    run: (id: number, value: T, access: ConversationMutationAccess, caller: CoreOperationCaller) => MaybePromise<unknown>,
+    run: (id: number, value: T, access: MutationAccess, caller: CoreOperationCaller) => MaybePromise<unknown>,
     selfAction?: SelfMutationAction,
   ): CoreOperationCommand<MutationInput> => (mutation, caller) => {
     if (selfAction !== undefined) {
       assertNotSelfConversationId(caller.conversationId, mutation.conversationId, `core:conversations.${selfAction}`, { actionId: selfAction })
     }
-    const { conversationId, expectedStateSeq, ...body } = mutation
+    const { conversationId, expectedStateSeq, expectedScope, ...body } = mutation
     const value = prepare(body)
-    const access = resolveConversationMutationAccess({ conversations: deps.conversations }, conversationId, { expectedStateSeq })
-    return run(conversationId, value, access, caller)
+    const access = resolveConversationMutationAccess({ conversations }, conversationId, { expectedStateSeq })
+    const assertScope = expectedScope === undefined ? undefined : () => plugins.assertConversationGroupScope(conversationId, expectedScope)
+    return run(conversationId, value, { ...access, assertScope }, caller)
   }
-  const commitOptions = ({ assertExpectedStateSeq }: ConversationMutationAccess) =>
-    assertExpectedStateSeq === undefined ? {} : { assertBeforeCommit: assertExpectedStateSeq }
+  const commitOptions = ({ assertExpectedStateSeq }: ConversationMutationAccess, assertScope?: () => void) =>
+    assertScope ? { assertBeforeCommit: () => { assertExpectedStateSeq?.(); assertScope() } }
+      : assertExpectedStateSeq === undefined ? {} : { assertBeforeCommit: assertExpectedStateSeq }
   const queued = fromValidated((body: ConversationWithdrawRequest) => body)
   const submitWith = (
     normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>,
@@ -137,8 +142,12 @@ export function createConversationCommands(
 
     'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input)),
 
-    'conversations.update': mutate(fromValidated(normalizeConversationPatch), (id, patch, access) =>
-      conversations.updateConversation(id, patch, commitOptions(access))),
+    'conversations.update': mutate(fromValidated(normalizeConversationPatch), (id, patch, access) => {
+      if (access.assertScope && Object.keys(patch).some(key => !['tags', 'pinned', 'unread', 'clearError'].includes(key))) {
+        throw new HelmxError('validation_error', 'expectedScope supports tags, pinned, unread and clearError updates', 400)
+      }
+      return conversations.updateConversation(id, patch, commitOptions(access, access.assertScope))
+    }),
 
     'conversations.runtime_model': mutate(fromValidated(normalizeConversationRuntimeModelBody), (id, target, access) =>
       conversations.setConversationRuntimeModel(id, target, commitOptions(access))),
@@ -176,10 +185,15 @@ export function createConversationCommands(
     'conversations.delete': acknowledge(mutate(() => undefined, (id, _, access, caller) =>
       conversations.deleteConversation(id, {
         ...commitOptions(access),
+        assertScope: access.assertScope,
         ...(caller.conversationId !== undefined ? { callerId: caller.conversationId } : {}),
       }), 'delete')),
 
-    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids, caller.conversationId, input.expectedArchived, input.expectedSubtrees),
+    'conversations.bulk_delete': (input, caller) => {
+      const { ids, expectedArchived, expectedSubtrees, expectedScope } = input
+      const assertScope = expectedScope === undefined ? undefined : (id: number) => plugins.assertConversationGroupScope(id, expectedScope)
+      return conversations.deleteConversations(ids, caller.conversationId, expectedArchived, expectedSubtrees, assertScope)
+    },
 
     'conversations.artifacts_list': async (input) => {
       const artifacts = await deps.artifacts.list(input.conversationId)

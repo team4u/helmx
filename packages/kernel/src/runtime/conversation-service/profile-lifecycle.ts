@@ -298,6 +298,7 @@ export function updateConversationConfiguration(
       { ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}), model: effectiveRef ?? null, thinkingLevel: asSdkThinkingLevel(nextThinking) ?? null },
       BACKGROUND_CONTEXT,
     )
+    assertBeforeCommit?.()
     const latest = requireConv(ctx.store, id)
     ctx.store.upsertConv({
       ...latest,
@@ -444,12 +445,13 @@ interface DeletionOptions {
   guard?: GuardedMutationExpectation
   allowActive?: boolean
   expectedSubtree?: string
+  assertScope?: () => void
   assertBeforeCommit?: () => void
   callerId?: number
 }
 
 async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options: DeletionOptions): Promise<number[]> {
-  const { guard, allowActive, assertBeforeCommit, callerId, expectedSubtree } = options
+  const { guard, allowActive, assertBeforeCommit, assertScope, callerId, expectedSubtree } = options
   for (;;) {
     ctx.assertNotDeleting(id)
     const candidate = collectDeletionSubtree(ctx, id)
@@ -465,6 +467,7 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
         assertNotSelfConversationId(callerId, callerId, 'conversation deletion', { requestedConversationId: id })
       }
       for (const nodeId of current) ctx.assertNotDeleting(nodeId)
+      assertScope?.()
       assertBeforeCommit?.()
       for (const nodeId of current) ctx.management.assertDeletable(nodeId, id)
       if (guard !== undefined) {

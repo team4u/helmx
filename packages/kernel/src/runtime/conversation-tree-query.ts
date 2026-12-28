@@ -18,7 +18,8 @@ type DirectoryOption = Options['directories'][number]
 type MetadataPage = Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'options' | 'nextMetadataOffset'>
 type MetadataCatalog = { revision: string; pages: Map<number, MetadataPage> }
 type DirectoryGroup = DirectoryOption['groups'][number] & { nodeId?: string; cwd?: string }
-type Directory = { key: string; pluginId: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Map<number, DirectoryGroup> }
+type Memberships = Pick<ReadonlyMap<number, DirectoryGroup>, 'get' | 'has'>
+type Directory = { key: string; pluginId: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Memberships }
 type DirectoryHost = Pick<PluginHost, 'listUi' | 'getPublicDoc'>
 
 function publicQueryDoc(host: DirectoryHost, pluginId: string, name: string): unknown {
@@ -28,10 +29,9 @@ function publicQueryDoc(host: DirectoryHost, pluginId: string, name: string): un
   }
 }
 
-function readDirectory(value: unknown, redact: Redact) {
-  if (!isRecord(value) || !Number.isFinite(value.revision) || !Array.isArray(value.groups) || !isRecord(value.byConversation)) return
+function readDirectory(value: unknown, redact: Redact, readMembership?: (id: number) => string | null) {
+  if (!isRecord(value) || !Number.isFinite(value.revision) || !Array.isArray(value.groups)) return
   const groups = new Map<string, DirectoryGroup>()
-  const byConversation = new Map<number, DirectoryGroup>()
   for (const group of value.groups) {
     if (!isRecord(group) || typeof group.id !== 'string' || !group.id.trim() || groups.has(group.id) ||
       typeof group.label !== 'string' || !group.label.trim() ||
@@ -45,6 +45,15 @@ function readDirectory(value: unknown, redact: Redact) {
   }
   const publicGroups = new Map(Array.from(groups.values(), group => [redact(group.id), group]))
   if (publicGroups.size !== groups.size) return
+  if (readMembership) {
+    const byConversation: Memberships = {
+      get: id => groups.get(readMembership(id) ?? ''),
+      has: id => readMembership(id) !== null,
+    }
+    return { groups: publicGroups, byConversation }
+  }
+  if (!isRecord(value.byConversation)) return
+  const byConversation = new Map<number, DirectoryGroup>()
   for (const [key, id] of Object.entries(value.byConversation)) {
     const conversationId = parseCanonicalId(key)
     if (typeof id !== 'string' || conversationId === undefined) return
@@ -54,7 +63,7 @@ function readDirectory(value: unknown, redact: Redact) {
   return { groups: publicGroups, byConversation }
 }
 
-export function conversationTreeDirectories(host: DirectoryHost, locale: NonNullable<ConversationTreeQuery['locale']>, redact: Redact) {
+export function conversationTreeDirectories(host: DirectoryHost & Pick<PluginHost, 'conversationGroupMembershipReader'>, locale: NonNullable<ConversationTreeQuery['locale']>, redact: Redact) {
   const items = host.listUi().flatMap(raw => {
     if (raw.surface !== 'sidebar.item') return []
     const item = parsePluginUiContribution(raw)
@@ -65,7 +74,8 @@ export function conversationTreeDirectories(host: DirectoryHost, locale: NonNull
     const source = spec.conversationGroups!
     const key = redact(`groups:${pluginId}/${source.doc}`)
     if (directories.has(key) || unavailableDirectories.has(key)) continue
-    const data = readDirectory(publicQueryDoc(host, pluginId, source.doc), redact)
+    const read = source.membershipField ? host.conversationGroupMembershipReader(pluginId, source.doc) : undefined
+    const data = (!source.membershipField || read) && readDirectory(publicQueryDoc(host, pluginId, source.doc), redact, read)
     if (data) directories.set(key, { key, pluginId, label: redact(resolveLocalizedText(source.label, locale)), ...data })
     else unavailableDirectories.add(key)
   }
@@ -145,7 +155,10 @@ function resolveScope(scope: string | undefined, { directories, unavailableDirec
   const directory = directories.get(key)
   const group = directory?.groups.get(groupId)
   if (!directory || (groupId && !group)) throw new HelmxError('validation_error', 'Unknown conversation directory scope', 400)
-  return { acceptsRoot: id => directory.byConversation.get(id) === group, trackingScope: { directory, group } }
+  return {
+    acceptsRoot: id => group ? directory.byConversation.get(id) === group : !directory.byConversation.has(id),
+    trackingScope: { directory, group },
+  }
 }
 
 function* collectTrees(byId: ReadonlyMap<number, ConversationSummary>): Generator<[ConversationSummary, readonly ConversationSummary[]]> {
@@ -435,7 +448,8 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   let rowCount = 0, automatedNeedsAttention = 0
   for (const [root, members] of collectTrees(byId)) {
     const profile = profileCatalog.get(root.profileId)
-    if (rootsOnly && root.parentConversationId !== undefined || !acceptsRoot(root.id) || !isProfileOwnerActive(profile?.managedByPlugin, activePlugins)) continue
+    if (rootsOnly && root.parentConversationId !== undefined || !acceptsRoot(root.id) ||
+      (scope === 'independent' && root.hasGroupMembership) || !isProfileOwnerActive(profile?.managedByPlugin, activePlugins)) continue
     const archived = isConversationArchived(root), automated = root.ownedBy === 'helmx'
     if (archived && (automated || root.parentConversationId !== undefined)) continue
     const rootProfile = redact(root.profileId), profileLabel = redact(profile?.name || root.profileId)

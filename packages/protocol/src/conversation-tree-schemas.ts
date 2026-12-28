@@ -8,6 +8,7 @@ const bucket = s.enum(CONVERSATION_TREE_BUCKETS)
 const POS = field.safePosInt
 const COUNT = field.safeNonNegInt
 const linkedKey = 'groups:[^/]+/[A-Za-z0-9._-]+'
+export const conversationGroupScopeSchema = s.string({ pattern: `^(?:independent|${linkedKey}/.*)$`, maxLength: 8192 })
 const groupKey = s.string({ minLength: 1, maxLength: 8192 })
 const cursor = s.string({ minLength: 1, maxLength: 256 })
 
@@ -18,7 +19,7 @@ export const conversationTreeQuerySchema = s.object({
   profileId: s.optional(field.nonWhitespace),
   nodeId: s.optional(field.nodeId),
   project: s.optional(s.string({ minLength: 1, maxLength: 8192 })),
-  scope: s.optional(s.string({ pattern: `^(?:independent|${linkedKey}/.*)$`, maxLength: 8192 })),
+  scope: s.optional(conversationGroupScopeSchema),
   groupBy: s.optional(s.string({ pattern: `^(?:status|profile|node|project|date|${linkedKey})$`, maxLength: 160 })),
   locale: s.optional(s.enum(HELMX_LOCALES)),
   timeZone: s.optional(s.string({ minLength: 1, maxLength: 64 })),

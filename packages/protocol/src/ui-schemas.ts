@@ -102,10 +102,12 @@ const ConversationGroupsSchema = s.object({
   doc: CompleterDocName,
   /** A row of this public durable sessionDoc denotes membership. Delete it on detach. */
   membershipDoc: s.optional(CompleterDocName),
+  /** Read the group ID from this field in the membership session document. */
+  membershipField: s.optional(CompleterDocName),
   label: GroupLabel, groupParam: ScreenParamKey,
   homeParams: s.optional(ScreenParamsSchema),
   links: s.optional(s.array(s.object({ label: GroupLabel, icon: SearchKeyword, params: s.optional(ScreenParamsSchema), activeOnly: s.optional(s.boolean()) }), { minItems: 1, maxItems: 8 })),
-})
+}, { not: { required: ['membershipField'], not: { required: ['membershipDoc'] } } })
 
 const SidebarBadgeSchema = s.object({
   doc: field.nonEmpty,

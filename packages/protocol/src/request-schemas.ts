@@ -18,6 +18,7 @@ import {
   MAX_CONVERSATION_LIST_LIMIT,
 } from './conversation.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
+import { conversationGroupScopeSchema } from './conversation-tree-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS } from './env-rpc.js'
 import {
   CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, MAX_CONVERSATION_BULK_DELETE_IDS, MAX_SEARCH_CONVERSATION_IDS,
@@ -160,6 +161,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationPromote: queuedInputMutation,
   conversationBulkDelete: s.object({
     ids: s.array(field.safePosInt, { minItems: 1, maxItems: MAX_CONVERSATION_BULK_DELETE_IDS }),
+    expectedScope: s.optional(conversationGroupScopeSchema),
     expectedArchived: s.optional(s.boolean({ description: 'Require each target to be archived (true) or unarchived (false) at deletion. Mismatches fail individually with archive_state_conflict. Omit to accept either state. Child conversations still cascade.' })),
     expectedSubtrees: s.optional(s.array(s.object({ id: field.safePosInt, revision: s.string({ minLength: 1, maxLength: 64 }) }), {
       minItems: 1, maxItems: MAX_CONVERSATION_BULK_DELETE_IDS,

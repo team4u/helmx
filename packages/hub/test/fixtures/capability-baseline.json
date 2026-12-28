@@ -65,6 +65,7 @@
     "plugins doc",
     "plugins doctor",
     "plugins enable",
+    "plugins group-memberships",
     "plugins init",
     "plugins install",
     "plugins list",
@@ -205,6 +206,7 @@
       ],
       "inputFields": [
         "expectedArchived",
+        "expectedScope",
         "expectedSubtrees",
         "ids"
       ]
@@ -264,6 +266,7 @@
       "cliPositionals": [],
       "inputFields": [
         "conversationId",
+        "expectedScope",
         "expectedStateSeq"
       ]
     },
@@ -581,6 +584,7 @@
         "clearError",
         "conversationId",
         "cwd",
+        "expectedScope",
         "expectedStateSeq",
         "model",
         "nodeId",
@@ -1007,6 +1011,21 @@
       ],
       "inputFields": [
         "id"
+      ]
+    },
+    {
+      "key": "plugins.group_memberships",
+      "http": "POST /api/plugins/group-memberships",
+      "queryParams": [],
+      "cliCommand": "plugins group-memberships",
+      "cliPositionals": [
+        "pluginId:req",
+        "name:req"
+      ],
+      "inputFields": [
+        "conversationIds",
+        "name",
+        "pluginId"
       ]
     },
     {
@@ -3516,6 +3535,7 @@
       "visibility": "public",
       "inputFields": [
         "expectedArchived",
+        "expectedScope",
         "expectedSubtrees",
         "ids"
       ]
@@ -3557,6 +3577,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedScope",
         "expectedStateSeq"
       ]
     },
@@ -3762,6 +3783,7 @@
         "clearError",
         "conversationId",
         "cwd",
+        "expectedScope",
         "expectedStateSeq",
         "model",
         "nodeId",
@@ -3965,6 +3987,15 @@
       "visibility": "public",
       "inputFields": [
         "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:group_memberships",
+      "visibility": "public",
+      "inputFields": [
+        "conversationIds",
+        "name",
+        "pluginId"
       ]
     },
     {

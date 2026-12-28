@@ -22,15 +22,19 @@ export const resolveUndoSnapshot = (
 export async function patchConversationArchived(
   conv: Pick<ConversationSummary, 'id' | 'tags'>,
   archived: boolean,
-  opts?: { expectedStateSeq?: number },
+  opts?: { expectedStateSeq?: number; expectedScope?: string },
 ): Promise<ConversationSummary> {
   const tags = archived ? archiveConversationTags(conv.tags) : restoreConversationTags(conv.tags)
-  return conversationsApi.patch(conv.id, opts?.expectedStateSeq === undefined ? { tags } : { tags, expectedStateSeq: opts.expectedStateSeq })
+  return conversationsApi.patch(conv.id, { tags,
+    ...(opts?.expectedStateSeq !== undefined && { expectedStateSeq: opts.expectedStateSeq }),
+    ...(opts?.expectedScope !== undefined && { expectedScope: opts.expectedScope }),
+  })
 }
 
 export interface SingleArchiveWithUndoOptions {
   conversation: Pick<ConversationSummary, 'id' | 'tags' | 'stateChangeSeq'>
   targetArchived: boolean
+  expectedScope?: string
   getConversation?: (id: number) => ConversationSummary | undefined
   readConversations?: (ids: readonly number[]) => Promise<ReadonlyMap<number, ConversationSummary>>
   undoHistory?: ArchiveUndoHistory
@@ -54,7 +58,7 @@ export async function executeSingleArchiveWithUndo({ conversation, ...ctx }: Sin
   const before = live && live.stateChangeSeq >= conversation.stateChangeSeq ? live : conversation
   if (isConversationArchived(before) === targetArchived) return
   undoHistory?.track(before)
-  const updated = await patchConversationArchived(before, targetArchived, { expectedStateSeq: before.stateChangeSeq })
+  const updated = await patchConversationArchived(before, targetArchived, { expectedStateSeq: before.stateChangeSeq, expectedScope: ctx.expectedScope })
   const tag = `archive-single:${conversation.id}`
   pushNotice({
     type: 'notification', level: 'success', tag, durationMs: ARCHIVE_UNDO_DURATION_MS,
@@ -91,7 +95,7 @@ export function archiveUndo(succeeded: ConversationSummary[], ctx: ArchiveContex
         return pushNotice({ ...warning, tag, title: t('shell.archive.undoAlreadyChangedTitle'),
           body: t('shell.archive.undoAlreadyChangedBody', { id }), target: { kind: 'conversation', conversationId: id } })
       }
-      const { outcome, succeeded: reverted } = await patchConversationsArchivedDetailed(eligible, !targetArchived, { useExpectedStateSeq: true })
+      const { outcome, succeeded: reverted } = await patchConversationsArchivedDetailed(eligible, !targetArchived, { useExpectedStateSeq: true, expectedScope: ctx.expectedScope })
       reverted.forEach(record)
       if (tag) {
         const { id } = eligible[0]!
@@ -123,10 +127,10 @@ export interface BatchArchiveDetailedResult {
 export async function patchConversationsArchivedDetailed(
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'tags' | 'stateChangeSeq'>>,
   archived: boolean,
-  opts?: { useExpectedStateSeq?: boolean },
+  opts?: { useExpectedStateSeq?: boolean; expectedScope?: string },
 ): Promise<BatchArchiveDetailedResult> {
   const results = await Promise.allSettled(conversations.map(c =>
-    patchConversationArchived(c, archived, opts?.useExpectedStateSeq ? { expectedStateSeq: c.stateChangeSeq } : undefined)))
+    patchConversationArchived(c, archived, { expectedStateSeq: opts?.useExpectedStateSeq ? c.stateChangeSeq : undefined, expectedScope: opts?.expectedScope })))
   const succeeded: ConversationSummary[] = []
   let firstError: string | undefined
   for (const result of results) {

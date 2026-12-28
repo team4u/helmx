@@ -21,12 +21,13 @@ export function ConversationUpdatedTime({ updatedAt }: { updatedAt: number }): R
 }
 
 export function ConversationViewActionsMenu({
-  conversation, targetConversationId, onOpenSplit, triggerTabIndex, contextMenu, checkScope, descendantCount,
+  conversation, targetConversationId, onOpenSplit, triggerTabIndex, contextMenu, checkScope, expectedScope, descendantCount,
 }: {
   conversation: ConversationSummary
   targetConversationId: number
   descendantCount?: number
   checkScope?: (ids: readonly number[]) => string | undefined
+  expectedScope?: string
   onOpenSplit: (conversationId: number) => void
   triggerTabIndex?: number
   contextMenu?: PointDropdownMenuBindingProps
@@ -41,7 +42,7 @@ export function ConversationViewActionsMenu({
   }]
   return (
     <ConversationRowActionsMenu
-      conversation={conversation} enableDelete checkScope={checkScope} prependItems={prependItems} descendantCount={descendantCount}
+      conversation={conversation} enableDelete checkScope={checkScope} expectedScope={expectedScope} prependItems={prependItems} descendantCount={descendantCount}
       triggerTabIndex={triggerTabIndex} contextMenu={contextMenu}
     />
   )

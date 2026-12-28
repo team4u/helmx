@@ -12,7 +12,7 @@ import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import type { ProjectListResult } from '../src/projects/actions.js'
 import type { ProjectAttachCandidates } from '../src/projects/conversation-catalog.js'
 import {
-  MemoryKvStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,
+  MemoryKvStore, MemorySessionDocStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,
   type OpenPluginHostHarnessOptions,
 } from './helpers/plugin-test-env.js'
 
@@ -54,6 +54,35 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const directory = () => h.host.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
   const membership = (id: number) => h.host.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value as ProjectMembership | null
   return { ...h, store, pending, busy, act, create, directory, membership }
+}
+
+for (const [count, oldBytes] of [[1_000, 58_108], [10_000, 580_108], [36_155, 2_097_098], [36_156, 2_097_156]] as const) {
+  test(`a session-backed directory resolves selected IDs with ${count} historical memberships`, async t => {
+    const sessionDocs = new MemorySessionDocStore()
+    const group = { id: 'p'.repeat(36), label: 'Project' }
+    const startId = 1_000_000_000_000_000
+    const compact = { revision: 1, groups: [group] }
+    const ids = Array.from({ length: count }, (_, i) => startId + i)
+    for (const id of ids) sessionDocs.put(pluginId, PROJECT_MEMBERSHIP_DOC, id, JSON.stringify({ projectId: group.id, joinedAt: 1 }))
+    const last = ids.at(-1)!
+    const { host } = await openPluginHostHarness(t, { sessionDocs, seedConversations: [makeConversationSummary({ id: last })],
+      plugins: [{ id: pluginId, definePlugin(ctx) {
+        ctx.sessionDoc(PROJECT_MEMBERSHIP_DOC, null, { public: true })
+        ctx.doc(PROJECT_DIRECTORY_DOC, compact, { public: true, durable: false })
+        ctx.ui.sidebarItem({ id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: {
+          doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC, membershipField: 'projectId', label: 'Project', groupParam: 'projectId',
+        } })
+      } }],
+    })
+    const old = { ...compact, byConversation: Object.fromEntries(ids.map(id => [id, group.id])) }
+    assert.equal(Buffer.byteLength(JSON.stringify(old)), oldBytes)
+    const published = host.listPublicDocs().find(doc => doc.pluginId === pluginId && doc.name === PROJECT_DIRECTORY_DOC)?.value
+    assert.deepEqual(published, compact)
+    assert.equal(Buffer.byteLength(JSON.stringify(published)), 89)
+    assert.deepEqual(host.readConversationGroupMemberships(pluginId, PROJECT_DIRECTORY_DOC, [last]), {
+      items: [{ conversationId: last, status: 'known', groupId: group.id }],
+    })
+  })
 }
 
 test('the command palette opens the project create dialog, mobile New omits it, and standby keeps the project picker', async t => {

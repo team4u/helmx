@@ -264,7 +264,7 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
     } },
     { match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: ({ pathname, json }: RecordedFetchCall) => {
       const id = Number(pathname.split('/').at(-1))
-      assert.deepEqual(json, { pinned: true, expectedStateSeq: roots[id - 1]!.stateChangeSeq })
+      assert.deepEqual(json, { pinned: true, expectedStateSeq: roots[id - 1]!.stateChangeSeq, expectedScope: params.scope })
       patches.push(id)
       return { ...roots[id - 1], pinned: true }
     } },

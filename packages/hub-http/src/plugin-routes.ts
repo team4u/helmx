@@ -30,8 +30,8 @@ export type PluginRoutesHost = Pick<
   PluginHost,
   | 'list' | 'get' | 'getManifest' | 'listConfigCatalog' | 'enable' | 'disable'
   | 'listActions' | 'invokeAction' | 'getConfig' | 'getConfigSchema' | 'getConfigSources'
-  | 'setConfig' | 'listRoutes' | 'getPublicDoc' | 'getPublicSessionDoc' | 'getClientModule'
-  | 'beginTask' | 'endTask' | 'assertConversationActionGuard'
+  | 'setConfig' | 'listRoutes' | 'getPublicDoc' | 'getPublicSessionDoc' | 'getClientModule' | 'readConversationGroupMemberships'
+  | 'beginTask' | 'endTask' | 'assertConversationActionGuard' | 'assertConversationGroupScope'
   | 'issueChannelTicket' | 'consumeChannelTicket' | 'getChannelConfig'
 >
 export type PluginRoutesStash = Pick<SecretStash, 'redact'> & Partial<Pick<SecretStash, 'createStreamingRedactor'>>

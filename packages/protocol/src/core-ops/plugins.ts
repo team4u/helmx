@@ -1,4 +1,5 @@
 /** Core Operation specifications for the `plugins` domain. */
+import { CONVERSATION_GROUP_MEMBERSHIP_LIMIT } from '../conversation-group-memberships.js'
 import { REQUEST_SCHEMAS, REQUEST_SCHEMA_PATTERNS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
@@ -49,6 +50,22 @@ export const PLUGIN_CORE_OPERATIONS = [
       flagAliases: { conversationId: 'conversation' },
     },
     action: { idempotent: true },
+  }),
+  defineCoreOp('plugins.group_memberships', {
+    description: 'Read the group IDs for selected root conversations from a public session-backed directory. A known root can have a null groupId. Missing conversations and children have explicit statuses.',
+    inputSchema: s.object({
+      pluginId: CORE_ID_SCHEMA, name: DOC_NAME_SCHEMA,
+      conversationIds: s.array(SCHEMA_PRIMITIVES.safePositiveInt, { minItems: 1, maxItems: CONVERSATION_GROUP_MEMBERSHIP_LIMIT, uniqueItems: true }),
+    }),
+    outputSchema: s.object({ items: s.array(s.union([
+      s.object({ conversationId: SCHEMA_PRIMITIVES.safePositiveInt, status: s.literal('known'), groupId: s.nullable(NON_WHITESPACE_STRING_SCHEMA) }),
+      s.object({ conversationId: SCHEMA_PRIMITIVES.safePositiveInt, status: s.enum(['missing', 'child'] as const) }),
+    ]), { maxItems: CONVERSATION_GROUP_MEMBERSHIP_LIMIT }) }),
+    http: { methodNotAllowed: true },
+    cli: {
+      positional: [{ field: 'pluginId', required: true, label: 'pluginId' }, { field: 'name', required: true, label: 'name' }],
+    },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('plugins.config_get', {
     description: 'Read plugin configuration schema, sources, and masked values (secret fields are never exposed)',

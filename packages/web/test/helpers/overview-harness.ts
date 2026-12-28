@@ -116,6 +116,7 @@ export function archiveQueryResponse(input: ConversationTreeQuery, { conversatio
   const redact = (value: string) => value
   const host: Parameters<typeof conversationTreeDirectories>[0] = {
     listUi: () => uiContributions.filter(item => activePlugins.has(item.pluginId)),
+    conversationGroupMembershipReader: () => undefined,
     getPublicDoc: (pluginId, name) => {
       const key = `${pluginId}/${name}`
       if (!Object.hasOwn(pluginDocs, key)) throw new HelmxError('plugin_doc_not_found', key, 404)
