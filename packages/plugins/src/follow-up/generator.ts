@@ -15,6 +15,8 @@ export const FOLLOW_UP_SYSTEM_PROMPT = [
 const MAX_TRANSCRIPT_MESSAGES = 6
 const MAX_EXCERPT_CHARS = 600
 
+type DialogueMessage = { role: 'user' | 'assistant'; text: string }
+
 function humanText(entry: ConversationEntry): string {
   const data = entry.data
   return isPlainObject(data) && data.origin === 'human' && data.quiet !== true && typeof data.text === 'string' ? data.text : ''
@@ -35,6 +37,25 @@ export function followUpExcerpt(text: string, redact: (text: string) => string):
     .replace(/\s+/g, ' ').trim(), MAX_EXCERPT_CHARS)
 }
 
+// Collect newest first so the budget retains the user's latest instructions.
+function recentTurnMessages(entries: readonly ConversationEntry[], redact: (text: string) => string, limit: number) {
+  const answerIndex = entries.findLastIndex(entry => entry.kind === 'pi.assistant' || entry.kind === TURN_FAILURE_ENTRY_KIND)
+  const answer = entries[answerIndex]
+  if (answer?.kind !== 'pi.assistant') return undefined
+  const answerText = followUpExcerpt(assistantText(answer), redact)
+  if (!answerText) return undefined
+
+  const messages: DialogueMessage[] = [{ role: 'assistant', text: answerText }]
+  for (let i = answerIndex - 1; i >= 0 && messages.length < limit; i--) {
+    const entry = entries[i]!
+    if (entry.kind !== 'helmx.input') continue
+    const raw = humanText(entry)
+    const text = raw && followUpExcerpt(raw, redact)
+    if (text) messages.push({ role: 'user', text })
+  }
+  return messages.length > 1 ? messages : undefined
+}
+
 export function buildFollowUpTranscript(detail: ConversationDetail, entryId: number, redact: (text: string) => string) {
   if (detail.newerCursor !== undefined) return undefined
   const entries = detail.entries
@@ -43,29 +64,32 @@ export function buildFollowUpTranscript(detail: ConversationDetail, entryId: num
   const floor = Math.max(reset, detail.latestResetEntryId ?? 0, detail.forkedFrom?.entryId ?? 0)
   if (entryId <= floor || (detail.forkedFrom && detail.forkedFrom.entryId === undefined)) return undefined
 
-  const visible = entries.filter(e => e.id > floor && !e.quiet)
-  const latest = visible.findLast(e => e.kind === 'pi.assistant' || e.kind === 'helmx.input' || e.kind === 'pi.user' || e.kind === TURN_FAILURE_ENTRY_KIND)
-  if (latest?.kind !== 'pi.assistant' || latest.id !== entryId) return undefined
-  const questionIndex = visible.findLastIndex(e => e.kind === 'helmx.input' || e.kind === 'pi.user')
-  const question = visible[questionIndex]
-  if (question?.kind !== 'helmx.input' || (latest.readingTurnId !== undefined && question.readingTurnId !== latest.readingTurnId)) return undefined
-  const questionText = followUpExcerpt(humanText(question), redact)
-  const answerText = followUpExcerpt(assistantText(latest), redact)
-  if (!questionText || !answerText) return undefined
-
-  const humanTurns = new Set(visible.flatMap(e => e.kind === 'helmx.input' && humanText(e) ? [e.readingTurnId ?? e.id] : []))
-  const excerpts: Array<{ role: 'user' | 'assistant'; text: string }> = [
-    { role: 'assistant', text: answerText }, { role: 'user', text: questionText },
-  ]
-  for (let i = questionIndex - 1; i >= 0 && excerpts.length < MAX_TRANSCRIPT_MESSAGES; i--) {
-    const entry = visible[i]!
-    const user = entry.kind === 'helmx.input'
-    const fromHumanTurn = entry.readingTurnId !== undefined && humanTurns.has(entry.readingTurnId)
-    const raw = user ? humanText(entry) : entry.kind === 'pi.assistant' && fromHumanTurn ? assistantText(entry) : ''
-    const text = raw && followUpExcerpt(raw, redact)
-    if (text) excerpts.push({ role: user ? 'user' : 'assistant', text })
+  // The dialogue view owns turn membership, including inputs placed during a reply.
+  const turns = new Map<number, ConversationEntry[]>()
+  let latest: ConversationEntry | undefined
+  for (const entry of entries) {
+    if (entry.id <= floor || entry.quiet) continue
+    if (entry.kind !== 'pi.assistant' && entry.kind !== 'helmx.input' && entry.kind !== 'pi.user' && entry.kind !== TURN_FAILURE_ENTRY_KIND) continue
+    latest = entry
+    if (entry.readingTurnId === undefined) continue
+    const turn = turns.get(entry.readingTurnId)
+    if (turn) turn.push(entry)
+    else turns.set(entry.readingTurnId, [entry])
   }
-  return excerpts.reverse()
+  if (latest?.kind !== 'pi.assistant' || latest.id !== entryId || latest.readingTurnId === undefined) return undefined
+
+  const currentTurnId = latest.readingTurnId
+  const dialogue = recentTurnMessages(turns.get(currentTurnId)!, redact, MAX_TRANSCRIPT_MESSAGES)
+  if (!dialogue) return undefined
+
+  turns.delete(currentTurnId)
+  for (const turn of [...turns.values()].reverse()) {
+    const remaining = MAX_TRANSCRIPT_MESSAGES - dialogue.length
+    if (remaining < 2) break
+    const messages = recentTurnMessages(turn, redact, remaining)
+    if (messages) dialogue.push(...messages)
+  }
+  return dialogue.reverse()
 }
 
 export function parseFollowUpSuggestions(raw: string, redact: (text: string) => string): string[] {
