@@ -473,12 +473,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       { id: 10, status: 'done', unread: true, updatedAt: now },
       { id: 11, parentConversationId: 10, status: 'working', quiet: true, doing: 'internal progress', updatedAt: now },
       { id: 20, updatedAt: yesterday },
-      { id: 21, parentConversationId: 20, status: 'working', doing: 'public progress', updatedAt: now },
-      { id: 22, parentConversationId: 20, status: 'blocked', pendingAskCount: 1, stateChangeSeq: 19, updatedAt: now },
+      { id: 21, parentConversationId: 20, status: 'working', doing: 'public progress', runStartedAt: now - 1000, updatedAt: now },
+      { id: 22, parentConversationId: 20, status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 2000, stateChangeSeq: 19, updatedAt: now },
       { id: 23, parentConversationId: 20, status: 'error', lastError: 'child failure', updatedAt: now },
       { id: 30, contextUsage: { tokens: null, compacting: true }, updatedAt: yesterday },
       { id: 40, parentConversationId: 999, updatedAt: yesterday },
       { id: 50, profileId: 'hidden', title: 'hidden conversation' },
+      { id: 70, ownedBy: 'helmx', status: 'error', nodeId: 'remote' },
     ] satisfies Array<Partial<ConversationSummary>>
     const conversations = summaries.map(makeConversationSummary)
     const byId = new Map(conversations.map(c => [c.id, c]))
@@ -500,6 +501,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(card?.root.id, 20)
     assert.equal(card?.representative.id, 23)
     assert.equal(card?.activeSourceId, 21)
+    assert.equal(card?.activeSource?.doing, 'public progress')
+    assert.equal(card?.runningSince, now - 1000)
+    assert.equal(card?.waitingSince, now - 2000)
+    assert.equal(attention.groups.find(group => group.key === 'bucket:unread_done')?.unreadRootCount, 1)
+    assert.equal(attention.options?.automatedNeedsAttention, 1)
+    assert.equal(query({ nodeId: 'local', q: '#20' }).options?.automatedNeedsAttention, 1)
     assert.equal(card?.targetConversationId, 22)
     assert.equal(card?.targetStateChangeSeq, 19)
     assert.deepEqual(card?.ancestorPath.map(a => a.id), [20])

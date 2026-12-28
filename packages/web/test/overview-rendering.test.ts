@@ -14,14 +14,13 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
-import { archiveQueryFixture, cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { archiveQueryFixture, cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview, withQueryOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
 import { makeAsk, makeAssistantEntry, makeConversationDetail } from './helpers/fixtures.js'
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
-const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT } = await import('@helmx/protocol/browser')
@@ -619,14 +618,16 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
     assert.ok(sectionGroupKeys(container).every((k) => k?.startsWith('profile:')) && container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length === 0)
   })
 
-  const mounted = await mountOverview(overviewStore({ conversations: [], profilesLoaded: false, assetsLoaded: false, sseConnected: false, primaryTarget: { kind: 'overview' } }))
-  try {
-    assert.ok(mounted.container.textContent?.includes('Loading conversations') && !mounted.container.textContent?.includes('No conversations yet'))
-    await mounted.rerender(e(HostStoreProviders, { value: overviewStore({ conversations: [], primaryTarget: { kind: 'overview' } }) }, e(ConversationOverview)))
-    assert.ok(mounted.container.textContent?.includes('No conversations yet') && !mounted.container.textContent?.includes('Loading conversations'))
-    await mounted.rerender(e(HostStoreProviders, { value: overviewScenarioStore() }, e(ConversationOverview)))
-    assert.ok(cardsCount(mounted.container) > 0)
-  } finally { mounted.unmount() }
+  const loadingStore = overviewStore({ conversations: [], profilesLoaded: false, assetsLoaded: false, sseConnected: false, primaryTarget: { kind: 'overview' } })
+  await withOverview(loadingStore, ({ container }) => {
+    assert.ok(container.textContent?.includes('Loading conversations') && !container.textContent?.includes('No conversations yet'))
+  })
+  const emptyStore = overviewStore({ conversations: [], primaryTarget: { kind: 'overview' } })
+  await withOverview(emptyStore, async ({ container }) => {
+    assert.ok(container.textContent?.includes('No conversations yet') && !container.textContent?.includes('Loading conversations'))
+    await runAct(() => emptyStore.updateLive(live => ({ ...live, conversations: overviewScenarioStore().getConversations() })))
+    assert.ok(cardsCount(container) > 0)
+  })
 
   const filterStore = overviewScenarioStore()
   await withOverview(filterStore, async ({ container }) => {
@@ -667,6 +668,73 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
   }, true)
 })
 
+test('普通总览从服务端读取完整计数、小页和冷卡片，滚动续接组内游标', async () => {
+  const roots = Array.from({ length: 53 }, (_, index) => conv({ id: index + 1, cwd: index < 2 ? '/work/cold' : '/work/warm' }))
+  const done = conv({ id: 100, status: 'done', unread: true, lastEntryId: 42 })
+  const waiting = conv({ id: 201, parentConversationId: 200, status: 'blocked', pendingAskCount: 1 })
+  const failed = conv({ id: 202, parentConversationId: 200, status: 'error', lastError: 'Cold failure', lastEntryId: 43 })
+  const automatic = conv({ id: 300, ownedBy: 'helmx', status: 'error', profileId: 'coder', nodeId: 'remote-node' })
+  const server = [...roots, done, conv({ id: 200 }), waiting, failed, automatic, conv({ id: 400, tags: [ARCHIVED_TAG] })]
+  const bootId = 'sparse-overview'
+  const localOnly = conv({ id: 999 })
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, kernelBootId: bootId, conversations: [localOnly],
+    pendingAsks: [makeAsk({ id: 'cold-request', conversationId: waiting.id, title: 'Approve cold task?' })] })
+  store.observeConversationSnapshot({ bootId, seq: 1, conversationCoverage: 'sparse' }, [localOnly])
+  const requests: ConversationTreeQuery[] = []
+  let intersect: (() => void) | undefined
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(notify: (entries: Array<{ isIntersecting: boolean }>) => void) { intersect = () => notify([{ isIntersecting: true }]) }
+    observe() {}
+    disconnect() {}
+  })
+  try {
+    await withFetchJson({
+      'POST /api/conversations/query': (call: RecordedFetchCall) => {
+        const input = call.json as ConversationTreeQuery
+        requests.push(input)
+        return { ...archiveQueryFixture(store, input, server), seq: 2 }
+      },
+      'GET /api/conversations/100': makeConversationDetail({ ...done, entries: [makeAssistantEntry('Cold result.', { id: 42 })] }),
+    }, () => withQueryOverview(store, async ({ container }) => {
+      assert.deepEqual(requests.map(r => [r.groupsOnly, r.groupKey]), [
+        [true, undefined], [undefined, 'bucket:needs_attention'], [undefined, 'bucket:unread_done'], [undefined, 'bucket:quiet'],
+      ])
+      assert.match(container.querySelector('.screen-subtitle')?.textContent ?? '', /55 conversation groups/)
+      assert.match(container.querySelector('[data-group-key="bucket:quiet"] .screen-section-head')?.textContent ?? '', /53/)
+      assert.match(segTab(container, 'Archived')?.textContent ?? '', /1/)
+      assert.ok(container.querySelector('.overview-automated-banner'))
+      assert.match(cardById(container, 200)?.textContent ?? '', /Cold failure.*Approve cold task/s)
+      assert.equal(cardById(container, 100)?.querySelector('.overview-card-result')?.textContent, 'Cold result.')
+      assert.ok(!container.querySelector('[data-conversation-id="999"], [data-conversation-id="1"]'))
+      const filterPopover = await openOverviewFilters(container)
+      assert.ok(filterPopover.querySelector('[aria-label="Filter by directory"]'))
+      await actClick(filterPopover.querySelector('[aria-label="Filter by source"]'))
+      const sources = document.querySelector('[role="listbox"]')
+      assert.match(sources?.textContent ?? '', /Automated \(1\)/)
+      await actKey(document.activeElement, 'Escape')
+      if (filterPopover.isConnected) await actKey(filterPopover, 'Escape')
+      const version = requests.at(-1)?.rowsRevision
+      assert.ok(version && intersect)
+      await runAct(() => { intersect?.(); intersect?.() })
+      assert.equal(requests.length, 5)
+      assert.equal(requests[4]?.groupKey, 'bucket:quiet')
+      assert.equal(requests[4]?.rowsRevision, version)
+      assert.ok(requests[4]?.after && !requests[4]?.before && container.querySelector('[data-conversation-id="1"]'))
+      assert.equal(store.getConversationSummary(1), undefined)
+      assert.doesNotMatch(container.textContent ?? '', /Load more conversations/)
+      await applyHash(store, '#/overview?sp.q=%23201')
+      assert.equal(container.querySelector('.conversation-ancestor-path')?.textContent, '会话 200')
+      assert.match(container.querySelector('.ask-reminder')?.textContent ?? '', /Approve cold task/)
+      await applyHash(store, '#/overview?sp.bucket=archived&sp.source=all')
+      assert.match(container.querySelector('.screen-subtitle')?.textContent ?? '', /1 archived/)
+      assert.match(segTab(container, 'All', true)?.textContent ?? '', /56$/)
+      assert.equal(container.querySelector('.overview-card-id')?.textContent, '#400')
+      assert.equal(store.getConversationSummary(400), undefined)
+      assert.ok((await openOverviewFilters(container)).querySelector('[aria-label="Filter by directory"]'))
+    }))
+  } finally { vi.unstubAllGlobals() }
+})
+
 test('总览复用打开的工作台会话并保留定位和临时标签', async () => {
   const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [conv({ id: 42 })] })
   const target = { kind: 'conversation' as const, conversationId: 42, entryId: 77 }
@@ -693,7 +761,8 @@ test('ConversationOverview：窄容器搜索按需展开（点开聚焦、空检
     assert.ok(entries().dataset.searchOpen === undefined && document.activeElement === toggle)
     await actClick(toggle)
     await actType(searchInput()!, '调研')
-    assert.ok(entries().dataset.searchOpen === 'true' && cardsCount(container) === 1)
+    await waitForCondition(() => cardsCount(container) === 1)
+    assert.equal(entries().dataset.searchOpen, 'true')
     await actClick(container.querySelector<HTMLButtonElement>('.overview-search-box .search-box-clear')!)
     assert.equal(store.getNavSlice().primaryTarget.kind, 'overview')
     // 侧栏「在总览中查看匹配」等外部导航带入检索词时直接展开

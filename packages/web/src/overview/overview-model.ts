@@ -75,6 +75,9 @@ export interface OverviewCard {
   waitingMembers: readonly ConversationSummary[]
   searchMatch?: true
   serverDescendantCount?: number
+  waitingConversationId?: number
+  waitingSince?: number
+  runningSince?: number
 }
 
 interface OverviewCardTree {
@@ -605,9 +608,31 @@ export interface ConversationListSection {
   group?: Omit<OverviewCardGroup, 'cards'>
   items: readonly OverviewCard[]
   rows: readonly SectionRow[]
-  /** Archive counts cover the entire server query, including unfetched pages. */
+  /** Server counts include unfetched pages. */
   count?: number
+  unreadRootCount?: number
   collapsed?: boolean
+}
+
+export function overviewGroupFromQuery(group: { key: string; kind: 'flat' | OverviewCardGroup['kind']; label?: string },
+  t: WebMessageTranslator): ConversationListSection['group'] {
+  const { key, kind } = group
+  if (kind === 'flat' || kind === 'source') return
+  if (kind === 'bucket') {
+    const status = key.slice('bucket:'.length) as StatusGroup
+    const trackingGroup = status === 'following' ? 'open' : status === 'resolved' ? 'resolved' : undefined
+    return { key, kind, trackingGroup, bucket: trackingGroup ? 'quiet' : status as OverviewCardBucket, label: t(BUCKET_LABEL_KEYS[status]) }
+  }
+  if (kind === 'date') return { key, kind, label: t(DATE_BUCKET_LABEL_KEYS[key.slice('date:'.length) as DateBucket]) }
+  if (kind === 'node') {
+    const nodeId = key.slice('node:'.length)
+    return { key, kind, nodeId, label: nodeId === 'local' ? t('common.localMachine') : nodeId }
+  }
+  if (kind === 'project') {
+    const projectKey = key.slice('project:'.length)
+    return { key, kind, projectKey, label: group.label || projectKey || t('shell.overview.noProject') }
+  }
+  return { key, kind, label: group.label ?? (kind === 'linked' ? t('shell.scope.unlinked') : key.slice('profile:'.length)) }
 }
 
 export function conversationSections(cards: OverviewCard[], t: WebMessageTranslator, options: GroupOptions & {

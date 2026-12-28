@@ -31,6 +31,7 @@ function waitingAnchorOf(conv: Pick<ConversationSummary, 'status' | 'pendingAskC
 
 export function resolveOverviewCardWaitingSince(card: OverviewCard): number | undefined {
   if (card.bucket !== 'needs_attention' || !card.hasWaiting) return undefined
+  if (card.waitingSince !== undefined) return card.waitingSince
   let earliest = waitingAnchorOf(card.root)
   for (const member of card.tree.members) {
     if (member.id === card.root.id) continue
@@ -42,6 +43,7 @@ export function resolveOverviewCardWaitingSince(card: OverviewCard): number | un
 
 export function resolveOverviewCardRunStartedAt(card: OverviewCard): number | undefined {
   if (card.bucket !== 'running') return undefined
+  if (card.runningSince !== undefined) return card.runningSince
   if (isVisibleRun(card.root) && isFiniteTime(card.root.runStartedAt)) return card.root.runStartedAt
   let earliest: number | undefined
   for (const member of card.tree.members) {

@@ -71,6 +71,10 @@ const row = s.object({
   targetConversationId: POS, targetStateChangeSeq: COUNT,
   representative: cardConversation,
   activeSourceId: field.optPosInt,
+  activeSource: s.optional(cardConversation),
+  waitingConversationId: field.optPosInt,
+  waitingSince: field.optNonNegInt,
+  runningSince: field.optNonNegInt,
   hasError: field.bool, hasWaiting: field.bool, compacting: field.bool,
   backgroundActive: s.optional(s.literal(true)), childBackgroundActive: s.optional(s.literal(true)),
   tracking: s.optional(s.enum(['open', 'resolved'] as const)),
@@ -81,7 +85,7 @@ const option = s.object({ id: field.nonEmpty, label: field.str })
 const group = s.object({
   key: field.nonEmpty,
   kind: s.enum(['flat', 'source', 'bucket', 'profile', 'node', 'project', 'date', 'linked'] as const),
-  label: field.optStr, count: COUNT,
+  label: field.optStr, count: COUNT, unreadRootCount: field.optNonNegInt,
 })
 export const conversationTreeQueryResultSchema = s.object({
   bootId: field.nonEmpty, seq: COUNT, rowsRevision: field.nonEmpty,
@@ -96,6 +100,7 @@ export const conversationTreeQueryResultSchema = s.object({
     profiles: s.array(option), nodes: s.array(field.nonEmpty), projects: s.array(option),
     hasUnspecifiedProject: field.bool,
     sources: s.object({ human: COUNT, automated: COUNT, archived: COUNT }),
+    automatedNeedsAttention: COUNT,
     directories: s.array(s.object({
       key: field.nonEmpty, label: field.str,
       groups: s.array(s.object({ id: field.nonEmpty, label: field.str, archived: field.bool })),

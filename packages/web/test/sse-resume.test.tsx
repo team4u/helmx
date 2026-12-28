@@ -39,8 +39,8 @@ import { WORKSPACE_SCENE_ADDRESS, type WorkspaceSceneSnapshot } from '../src/lib
 import { eventStreamResponse, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { withLiveStore, type mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
-import { overviewPreview } from './helpers/overview-harness.js'
-import type { HelmxSnapshot } from '@helmx/protocol/browser'
+import { archiveQueryResponse, overviewPreview } from './helpers/overview-harness.js'
+import type { ConversationTreeQuery, HelmxSnapshot } from '@helmx/protocol/browser'
 
 const e = React.createElement
 
@@ -591,11 +591,16 @@ describe('sse-resume', () => {
       hash: '#/overview',
       children: e(ConversationPreviews, { children: e(ConversationOverview) }),
       onFetch: (path, init) => {
+        if (path === '/api/conversations/query') {
+          const input = JSON.parse(String(init?.body)) as ConversationTreeQuery
+          return jsonOk(archiveQueryResponse(input, { conversations: [current()], bootId: seq === 1 ? 'b1' : 'b2', seq }))
+        }
         if (init?.method === 'PATCH' && path === '/api/conversations/1') patches++
         if (path === '/api/conversations/1' || path.startsWith('/api/conversations/1?')) return jsonOk(detail())
       },
     }, async h => {
       const first = await h.openSnapshot({ conversations: [current()] })
+      await h.waitFor(() => !!h.host.querySelector('.overview-card-open'))
       await actClick(h.host.querySelector('.overview-card-open'))
       await h.waitFor(() => !!overviewPreview()?.textContent?.includes('Report version 1'))
       seq++

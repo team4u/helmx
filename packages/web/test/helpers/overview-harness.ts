@@ -71,12 +71,39 @@ async function overviewElement(store: HelmxExternalStore, isSplit?: boolean): Pr
   return e(HostStoreProviders, { value: store }, e(ConversationOverview, isSplit !== undefined ? { isSplit } : undefined))
 }
 
+export function stubOverviewQuery(store: HelmxExternalStore) {
+  const fetch = globalThis.fetch
+  return stubFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    try { return archiveQueryFixture(store, call.json as ConversationTreeQuery) }
+    catch (error) {
+      if (!(error instanceof HelmxError)) throw error
+      return Response.json({ error: { code: error.code, message: error.message } }, { status: error.status })
+    }
+  } }, { fallback: (call: RecordedFetchCall) => fetch(call.input, call.init) })
+}
+
 export async function mountOverview(store: HelmxExternalStore, isSplit?: boolean): Promise<MountedDomRoot> {
-  return mountDomRoot(await overviewElement(store, isSplit))
+  const { restore } = stubOverviewQuery(store)
+  try {
+    const mounted = await mountDomRoot(await overviewElement(store, isSplit))
+    return { ...mounted, unmount: async () => { try { await mounted.unmount() } finally { restore() } } }
+  } catch (error) { restore(); throw error }
+}
+
+export async function withQueryOverview<T>(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<T> | T, isSplit?: boolean): Promise<T> {
+  return withMountedRoot(await overviewElement(store, isSplit), fn)
+}
+
+export async function withOverviewStoreRoot<T>(store: HelmxExternalStore, element: React.ReactElement,
+  fn: (mounted: MountedDomRoot) => Promise<T> | T, options?: import('./host-store.js').MountStoreRootOptions): Promise<T> {
+  const { withStoreRoot } = await import('./host-store.js')
+  const { restore } = stubOverviewQuery(store)
+  try { return await withStoreRoot(store, element, fn, options) } finally { restore() }
 }
 
 export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<T> | T, isSplit?: boolean): Promise<T> {
-  return withMountedRoot(await overviewElement(store, isSplit), fn)
+  const { restore } = stubOverviewQuery(store)
+  try { return await withQueryOverview(store, fn, isSplit) } finally { restore() }
 }
 
 export function archiveQueryResponse(input: ConversationTreeQuery, { conversations, profiles = BASE_PROFILES,
@@ -120,7 +147,7 @@ export function withArchiveOverview(store: HelmxExternalStore, fn: (mounted: Mou
   return withFetchJson({
     ...(bulkDelete && { 'POST /api/conversations/bulk-delete': bulkDelete }),
     'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, call.json as ConversationTreeQuery),
-  }, () => withOverview(store, fn))
+  }, () => withQueryOverview(store, fn))
 }
 
 export const openDropdownTrigger = actPointerDown

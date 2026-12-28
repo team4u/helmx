@@ -13,6 +13,7 @@ import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitF
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
+import { withOverviewStoreRoot } from './helpers/overview-harness.js'
 
 ensureHappyDom()
 const module = 'tracking.tsx'
@@ -204,7 +205,7 @@ test('status headings suppress matching tracking badges without hiding metadata 
   store.updateLive(live => ({ ...live, conversations: [makeConversation(1), makeConversation(2), makeConversation(3, { parentConversationId: 2 })],
     pluginDocs: { ...live.pluginDocs, [`${pluginId}/tracking-index`]: { byConversation: { 1: 'open', 2: 'resolved' } } },
   }))
-  await withStoreRoot(store, <ConversationOverview />, async ({ host }) => {
+  await withOverviewStoreRoot(store, <ConversationOverview />, async ({ host }) => {
     const card = (id: number) => mustQuery(host, `.overview-card[data-conversation-id="${id}"]`)
     assert.ok(host.querySelector('[data-section="bucket:resolved"] [data-conversation-id="2"]'))
     assert.ok(host.querySelector('[data-section="bucket:following"] [data-conversation-id="1"]'))

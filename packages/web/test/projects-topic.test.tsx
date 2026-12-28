@@ -5,14 +5,13 @@ import { getStandbyDraft, standbyDraftKey } from '../src/conversation/agent-stan
 import { act } from 'react'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { actClick, actType, ensureHappyDom, mustQuery, waitForCondition } from './helpers/dom-harness.js'
-import { cardById } from './helpers/overview-harness.js'
+import { cardById, withOverviewStoreRoot } from './helpers/overview-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import {
   DEFAULT_STANDBY_PROFILES, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
 } from './helpers/standby-app-harness.js'
 
 ensureHappyDom()
-const { withStoreRoot } = await import('./helpers/host-store.js')
 const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
 const pluginId = 'builtin:projects', screenId = 'projects', projectId = 'alpha'
 const overview = { kind: 'overview' as const, params: { fixed: '1', scope: `groups:${pluginId}/directory/${projectId}` } }
@@ -42,7 +41,7 @@ function linkMember(store: ReturnType<typeof setup>, id: number) {
 
 test('an empty project opens the scoped editor and preserves its draft when another member appears', async () => {
   const store = setup()
-  await withStoreRoot(store, page, async ({ host }) => {
+  await withOverviewStoreRoot(store, page, async ({ host }) => {
     await actType(await waitForComposerEditor(host), 'keep this new topic')
     assert.equal(getStandbyDraft(ordinary).text, 'keep this new topic')
     await act(async () => linkMember(store, 1))
@@ -56,7 +55,7 @@ test('an empty project opens the scoped editor and preserves its draft when anot
 
 test('a project topic uses the default profile and project workspace and retries without creating a second conversation', async () => {
   const store = setup()
-  await withStoreRoot(store, page, async ({ host }) => {
+  await withOverviewStoreRoot(store, page, async ({ host }) => {
     await actType(await waitForComposerEditor(host), 'coordinate')
     assert.equal(state.createCalls.length, 0)
     const gate = makeGate()

@@ -8,6 +8,7 @@ import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, res
 import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
+import { withOverviewStoreRoot } from './helpers/overview-harness.js'
 import { createViewport } from './helpers/shell-viewport.js'
 
 ensureHappyDom()
@@ -564,7 +565,7 @@ test.each([390, 1280])('overview, sidebar and related share completion eligibili
     update({ unread: false })
     return store.getConversationSummary(id)!
   })
-  await withStoreRoot(store, <><Sidebar /><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+  await withOverviewStoreRoot(store, <><Sidebar /><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     const trigger = mustQuery(host, '.conversation-changes-trigger')
     await actClick(trigger)
     const panel = () => mustQuery(document, width === 390 ? '.helmx-mobile-sheet' : '[role="dialog"]')
@@ -582,16 +583,16 @@ test.each([390, 1280])('overview, sidebar and related share completion eligibili
     }
     check('running')
     assert.equal(mustQuery(dialog, '.screen-section-toggle').textContent, 'Running3')
-    act(() => update({ lastEntryId: 5, updatedAt: 24, stateChangeSeq: 9 }))
+    await act(() => update({ lastEntryId: 5, updatedAt: 24, stateChangeSeq: 9 }))
     check('running')
-    act(() => update({ status: 'done', unread: true, stateChangeSeq: 10, completionSeq: 1, lastEntryId: undefined }))
+    await act(() => update({ status: 'done', unread: true, stateChangeSeq: 10, completionSeq: 1, lastEntryId: undefined }))
     check('unread_done')
     assert.equal(patch.mock.calls.length, 0)
     await actClick(buttonByText(dialog, 'Mark read'))
     check('quiet')
-    act(() => update({ status: 'working', runStartedAt: 25 }))
+    await act(() => update({ status: 'working', runStartedAt: 25 }))
     check('running')
-    act(() => update({ status: 'done', unread: true, completionSeq: 2, stateChangeSeq: 15 }))
+    await act(() => update({ status: 'done', unread: true, completionSeq: 2, stateChangeSeq: 15 }))
     check('unread_done')
     await actClick(mustQuery(dialog, '[aria-label="Close"]'))
     await actClick(buttonByText(host, 'Mark all read (1)'))
@@ -613,7 +614,7 @@ test('mixed unread flags only offer the same settled result to related, overview
   ], pendingAsks: [makeAsk({ id: 'publish', conversationId: 5 })] })
   store.actions.openTarget('conversation:9', { split: true })
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue({ ...done, unread: false })
-  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+  await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="Related · Global 4"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
     assert.ok(dialog.querySelector('[data-request-key="ask:publish"]'))
@@ -819,7 +820,7 @@ test('the same grid ranks pinned rows, addresses sibling failures and opens exac
     makeConversation(6, { status: 'working', createdAt: 500 }),
   ], pendingAsks: [makeAsk({ id: 'later', conversationId: 3, createdAt: 20 }), makeAsk({ id: 'earlier', conversationId: 3, createdAt: 10 })] })
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(makeConversation(2))
-  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+  await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     const trigger = mustQuery(host, '.conversation-changes-trigger')
     await actClick(trigger)
     const dialog = mustQuery(document, '[role="dialog"]')
@@ -906,7 +907,7 @@ test('both lists can reach the first and last approval outside the rendered wind
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66)
   const pendingAsks = Array.from({ length: 90 }, (_, i) => makeAsk({ id: `q${i}`, createdAt: i + 1 }))
   const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [makeConversation(1)], pendingAsks })
-  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+  await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     await actClick(buttonByText(host, /89 more pending/))
     for (const container of [host, document]) {
       if (container === document) await actClick(mustQuery(host, '.conversation-changes-trigger'))
@@ -945,7 +946,7 @@ test('overview and related agree on the unread status of a collapsed workbench t
   const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
   const store = makeTestStore({ primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 2 }, rightCollapsed: true,
     conversations: [makeConversation(2, { status: 'done', unread: true })] })
-  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+  await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     await actClick(mustQuery(host, '.conversation-changes-trigger'))
     assert.ok(!document.querySelector('.overview-mark-all-read-btn,.overview-unread-mark-btn'))
     assert.ok(!store.getNavSlice().rightOpen)
@@ -956,7 +957,7 @@ test('both list surfaces keep row actions and expose every failed member before 
   const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
   const errors = [2, 3, 4, 5].map(id => makeConversation(id, { parentConversationId: 1, status: 'error', lastError: `Error ${id}`, lastEntryId: 100 + id }))
   const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [makeConversation(1), ...errors] })
-  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+  await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     await actClick(mustQuery(host, '.conversation-changes-trigger'))
     const dialog = mustQuery(document, '[role="dialog"]')
     for (const root of [host, dialog]) {
