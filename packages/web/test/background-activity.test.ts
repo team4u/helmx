@@ -156,7 +156,7 @@ test('workbench tabs, Web background and Kernel projection share badge fallback 
   } }
   const groupedUi = groupUiContributions([panel])
   const background = summarize({ contributions: [panel], conversations, pluginDocs, locale: 'zh-CN' })
-  const projection = createPluginBackgroundActivityProjection({ contributions: [panel], pluginDocs })
+  const projection = createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels([panel]), pluginDocs })
   const expectedActive = [1, 2, 4, 5, 6, 7, 8]
   assert.deepEqual([...background.keys()], expectedActive)
   assert.deepEqual(conversations.filter((candidate) => projection.has(candidate)).map(({ id }) => id), expectedActive)
@@ -179,9 +179,9 @@ test('workbench tabs, Web background and Kernel projection share badge fallback 
   const panels = collectBackgroundBadgePanels([panel, panel, globalOnly, nonWorkbench])
   assert.deepEqual(collectBackgroundBadgeDocs(panels), [{ pluginId, doc: 'run-badges' }])
   assert.deepEqual(collectBackgroundBadgeDocs(panels, [conversations[8]!]), [])
-  assert.equal(createPluginBackgroundActivityProjection({ contributions: [globalOnly, nonWorkbench], pluginDocs }).has(conversations[0]!), false)
-  assert.equal(createPluginBackgroundActivityProjection({ contributions: [], pluginDocs }).has(conversations[0]!), false)
-  assert.equal(createPluginBackgroundActivityProjection({ contributions: [panel], pluginDocs: {} }).has(conversations[0]!), false)
+  assert.equal(createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels([globalOnly, nonWorkbench]), pluginDocs }).has(conversations[0]!), false)
+  assert.equal(createPluginBackgroundActivityProjection({ panels: [], pluginDocs }).has(conversations[0]!), false)
+  assert.equal(createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels([panel]), pluginDocs: {} }).has(conversations[0]!), false)
 })
 
 test('standing priority, tooltips, resolveConversationStatusLight, and subtree background aggregation', () => {

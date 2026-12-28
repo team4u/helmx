@@ -181,9 +181,11 @@ export class UiRegistry {
     sweep(pluginId);
   }
 
-  usesConversationTrackingDoc(pluginId: string, name: string): boolean {
-    return this.ui.get(pluginId)?.some(item => item.surface === 'plugin.slot' &&
-      isPlainObject(item.spec) && item.spec.target === OVERVIEW_CARD_META_SLOT && item.spec.trackingDoc === name) === true;
+  usesConversationActivityDoc(pluginId: string, name: string): boolean {
+    return this.ui.get(pluginId)?.some(({ surface, spec }) => isPlainObject(spec) && (
+      surface === 'plugin.slot' && spec.target === OVERVIEW_CARD_META_SLOT && spec.trackingDoc === name ||
+      surface === 'workbench.panel' && isPlainObject(spec.badge) && Boolean(spec.badge.byConversationField) && spec.badge.doc === name
+    )) === true;
   }
 
   listUi(activePluginIds?: Iterable<string>): PluginUiContribution[] {

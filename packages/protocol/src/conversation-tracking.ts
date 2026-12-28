@@ -113,10 +113,10 @@ export function projectConversationAttention(
   failures: ReadonlySet<number> | undefined,
   pendingId: number | undefined,
 ) {
-  const trackedFailure = failures?.has(tree.root.id) ? true : undefined
+  const trackedFailure: true | undefined = failures?.has(tree.root.id) ? true : undefined
   if (pendingId === undefined && !trackedFailure &&
       (!(tree.bucket === null || tree.bucket === 'quiet' || tree.bucket === 'unread_done') || !attention?.has(tree.root.id))) return
-  const trackedAttention = (pendingId === tree.root.id || pendingId === undefined && !trackedFailure) ? true : undefined
+  const trackedAttention: true | undefined = pendingId === tree.root.id || pendingId === undefined && !trackedFailure ? true : undefined
   return {
     bucket: 'needs_attention' as const,
     hasError: tree.hasError || !!trackedFailure,

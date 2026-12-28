@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
+  collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection,
   normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive, OVERVIEW_CARD_META_SLOT,
   isRecord, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution,
   projectConversationAttention, projectConversationTracking, resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
@@ -18,6 +19,13 @@ type MetadataCatalog = { revision: string; pages: Map<number, MetadataPage> }
 type DirectoryGroup = DirectoryOption['groups'][number] & { nodeId?: string; cwd?: string }
 type Directory = { key: string; pluginId: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Map<number, DirectoryGroup> }
 type DirectoryHost = Pick<PluginHost, 'listUi' | 'getPublicDoc'>
+
+function publicQueryDoc(host: DirectoryHost, pluginId: string, name: string): unknown {
+  try { return host.getPublicDoc(pluginId, name).value }
+  catch (error) {
+    if (!(error instanceof HelmxError && ['plugin_doc_not_found', 'session_doc_requires_conversation'].includes(error.code))) throw error
+  }
+}
 
 function readDirectory(value: unknown, redact: Redact) {
   if (!isRecord(value) || !Number.isFinite(value.revision) || !Array.isArray(value.groups) || !isRecord(value.byConversation)) return
@@ -56,11 +64,7 @@ export function conversationTreeDirectories(host: DirectoryHost, locale: NonNull
     const source = spec.conversationGroups!
     const key = redact(`groups:${pluginId}/${source.doc}`)
     if (directories.has(key) || unavailableDirectories.has(key)) continue
-    let data: ReturnType<typeof readDirectory>
-    try { data = readDirectory(host.getPublicDoc(pluginId, source.doc).value, redact) }
-    catch (err) {
-      if (!(err instanceof HelmxError && ['plugin_doc_not_found', 'session_doc_requires_conversation'].includes(err.code))) throw err
-    }
+    const data = readDirectory(publicQueryDoc(host, pluginId, source.doc), redact)
     if (data) directories.set(key, { key, pluginId, label: redact(resolveLocalizedText(source.label, locale)), ...data })
     else unavailableDirectories.add(key)
   }
@@ -77,13 +81,16 @@ export function conversationTreeTrackingDocs(host: DirectoryHost): unknown[] {
     const key = `${item.pluginId}/${item.spec.trackingDoc}`
     if (seen.has(key)) continue
     seen.add(key)
-    try { docs.push(host.getPublicDoc(item.pluginId, item.spec.trackingDoc).value) }
-    catch (error) {
-      if (!(error instanceof HelmxError && ['plugin_doc_not_found', 'session_doc_requires_conversation'].includes(error.code))) throw error
-      docs.push(undefined)
-    }
+    docs.push(publicQueryDoc(host, item.pluginId, item.spec.trackingDoc))
   }
   return docs
+}
+
+export function conversationTreeBackground(host: DirectoryHost) {
+  const panels = collectBackgroundBadgePanels(host.listUi())
+  const docs = Object.fromEntries(collectBackgroundBadgeDocs(panels).map(({ pluginId, doc }) =>
+    [`${pluginId}/${doc}`, publicQueryDoc(host, pluginId, doc)]))
+  return createPluginBackgroundActivityProjection({ panels, pluginDocs: docs }).has
 }
 
 function resolveScope(scope: string | undefined, { directories, unavailableDirectories }: ReturnType<typeof conversationTreeDirectories>): {
@@ -118,28 +125,35 @@ function collectTrees(byId: ReadonlyMap<number, ConversationSummary>) {
 const compacting = (c: ConversationSummary) => c.contextUsage?.compacting === true
 const waiting = (c: ConversationSummary) => c.status === 'blocked' || c.pendingAskCount > 0
 const statusRank = { error: 4, blocked: 3, working: 2, done: 1, idle: 0 } as const
-const attentionRank = (c: ConversationSummary) => Number(isVisibleConversationRun(c) || compacting(c) || waiting(c) || c.status === 'error')
+const attentionRank = (c: ConversationSummary, background: boolean) => Number(isVisibleConversationRun(c) || background || waiting(c) || c.status === 'error')
 
-function treeActivity(root: ConversationSummary, members: readonly ConversationSummary[], viewed: ReadonlySet<number>, archived: boolean) {
+function treeActivity(root: ConversationSummary, members: readonly ConversationSummary[], viewed: ReadonlySet<number>, archived: boolean,
+  pluginBackground?: (c: ConversationSummary) => boolean) {
   if (archived) return {
     bucket: 'archived' as const, representative: root, targetConversationId: root.id, activeSourceId: undefined,
-    hasError: false, hasWaiting: false, compacting: false, activeDescendantCount: 0,
+    hasError: false, hasWaiting: false, compacting: false, activeDescendantCount: 0, backgroundActive: false, backgroundIds: undefined,
   }
-  const visible = members.filter(c => c.status !== 'working' || isVisibleConversationRun(c) || c.pendingAskCount || compacting(c))
-  const compactingIds = new Set(visible.filter(compacting).map(c => c.id))
-  const facts = summarizeConversationActivity(root, visible, id => compactingIds.has(id))
+  const backgroundIds = new Set<number>()
+  let hasCompacting = false
+  for (const c of members) {
+    const isCompacting = compacting(c)
+    hasCompacting ||= isCompacting
+    if (isCompacting || pluginBackground?.(c)) backgroundIds.add(c.id)
+  }
+  const visible = members.filter(c => c.status !== 'working' || isVisibleConversationRun(c) || c.pendingAskCount || backgroundIds.has(c.id))
+  const facts = summarizeConversationActivity(root, visible, id => backgroundIds.has(id))
   function score(c: ConversationSummary) {
-    return (isVisibleConversationRun(c) ? 4 : compacting(c) ? 2 : 0) + Number(c.id === root.id)
+    return (isVisibleConversationRun(c) ? 4 : backgroundIds.has(c.id) ? 2 : 0) + Number(c.id === root.id)
   }
   let representative = root, active: ConversationSummary | undefined
   for (const c of members) {
     if ((statusRank[c.status] - statusRank[representative.status] || c.updatedAt - representative.updatedAt || c.id - representative.id) > 0) representative = c
-    if ((!isVisibleConversationRun(c) && !compacting(c)) || c.pendingAskCount) continue
+    if ((!isVisibleConversationRun(c) && !backgroundIds.has(c.id)) || c.pendingAskCount) continue
     if (!active || (score(c) - score(active) || c.id - active.id) > 0) active = c
   }
   const bucket: ConversationTreeBucket = facts.hasError || facts.hasWaiting ? 'needs_attention' : facts.hasMachineActive ? 'running'
     : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread && !viewed.has(root.id) ? 'unread_done' : 'quiet'
-  return { ...facts, bucket, representative, activeSourceId: active?.id, compacting: compactingIds.size > 0 }
+  return { ...facts, bucket, representative, activeSourceId: active?.id, compacting: hasCompacting, backgroundActive: backgroundIds.size > 0, backgroundIds }
 }
 
 type Tree = ReturnType<typeof treeActivity> & {
@@ -147,7 +161,8 @@ type Tree = ReturnType<typeof treeActivity> & {
   tracking?: ConversationTracking; trackedAttention?: true; trackedFailure?: true
 }
 type Position = readonly [number, number, number, number, number, number, number]
-type Candidate = Omit<Tree, 'root' | 'representative' | 'project' | 'nodeId' | 'bucket'> & {
+type Candidate = Omit<Tree, 'root' | 'representative' | 'project' | 'nodeId' | 'bucket' | 'backgroundIds'> & {
+  childBackgroundActive?: true
   bucket: ConversationTreeBucket
   rootId: number
   representativeId: number
@@ -165,11 +180,12 @@ interface ConversationTreeIndex {
 type ReadConversation = (id: number) => ConversationSummary | undefined
 
 function candidateOf(tree: Tree, child?: ConversationSummary): Candidate {
-  const { root, bucket, representative, project: _project, nodeId: _node, ...facts } = tree
+  const { root, bucket, representative, backgroundIds, project: _project, nodeId: _node, ...facts } = tree
+  const childBackgroundActive = child && backgroundIds?.has(child.id) ? true : undefined
   return {
-    ...facts, bucket, rootId: root.id, representativeId: representative.id, rowId: child?.id ?? root.id,
+    ...facts, bucket, childBackgroundActive, rootId: root.id, representativeId: representative.id, rowId: child?.id ?? root.id,
     position: [CONVERSATION_TREE_BUCKETS.indexOf(bucket), Number(bucket !== 'archived' && !root.pinned), -root.createdAt, -root.id,
-      child ? 2 - attentionRank(child) : 0, -(child?.createdAt ?? 0), -(child?.id ?? 0)],
+      child ? 2 - attentionRank(child, childBackgroundActive === true) : 0, -(child?.createdAt ?? 0), -(child?.id ?? 0)],
   }
 }
 
@@ -239,6 +255,7 @@ function projectRow(candidate: Candidate, read: ReadConversation, query: ReturnT
     targetConversationId: target.id, targetStateChangeSeq: target.stateChangeSeq,
     representative: cardConversation(rootHit || candidate.representativeId === rootId ? root : requireRow(candidate.representativeId), redact),
     activeSourceId: candidate.activeSourceId, compacting: candidate.compacting,
+    backgroundActive: candidate.backgroundActive || undefined, childBackgroundActive: candidate.childBackgroundActive,
     tracking: candidate.tracking, trackedAttention: rootHit ? undefined : candidate.trackedAttention,
     trackedFailure: rootHit ? undefined : candidate.trackedFailure,
     hasError: rootHit ? bucket !== 'archived' && root.status === 'error' : hasError,
@@ -287,6 +304,7 @@ interface QuerySnapshot {
   directories: ReturnType<typeof conversationTreeDirectories>
   trackingDocs?: Iterable<unknown>
   pendingAskConversationIds?: ReadonlySet<number>
+  pluginBackground?: (conversation: ConversationSummary) => boolean
   redact: Redact
 }
 
@@ -341,12 +359,13 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       })
     ))
     if (rootsOnly && !rootMatches) continue
-    const activity = treeActivity(root, members, viewed, archived)
+    const activity = treeActivity(root, members, viewed, archived, snapshot.pluginBackground)
     const tree: Tree = { ...activity, root, profileLabel, project: rootProject, nodeId: rootNode, descendantCount: members.length - Number(members.includes(root)) }
     if (!archived) {
       tree.tracking = tracking?.tracking.get(root.id)
       const pending = !tree.hasWaiting && snapshot.pendingAskConversationIds?.size
-        ? members.find(c => snapshot.pendingAskConversationIds?.has(c.id)) : undefined
+        ? members.filter(c => snapshot.pendingAskConversationIds?.has(c.id))
+          .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || b.id - a.id)[0] : undefined
       Object.assign(tree, projectConversationAttention(tree, tracking?.attention, tracking?.failures, pending?.id))
     }
     function count(child?: ConversationSummary) {
@@ -427,7 +446,8 @@ function metadataPage(index: ConversationTreeIndex, input: ConversationTreeQuery
   let catalog = index.catalogs.get(withOptions)
   if (!catalog) {
     const { coverage, options } = index.metadata
-    const hash = createHash('sha256').update(JSON.stringify([digest, withOptions, withOptions ? [options.hasUnspecifiedProject, options.sources] : null]))
+    const hash = createHash('sha256').update(JSON.stringify([digest, withOptions, coverage.tracking,
+      withOptions ? [options.hasUnspecifiedProject, options.sources] : null]))
     const pages = new Map<number, MetadataPage>()
     const newPage = (): MetadataPage => ({
       groups: [], coverage: { ...coverage, unavailableDirectories: [] },

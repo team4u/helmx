@@ -72,6 +72,7 @@ const row = s.object({
   representative: cardConversation,
   activeSourceId: field.optPosInt,
   hasError: field.bool, hasWaiting: field.bool, compacting: field.bool,
+  backgroundActive: s.optional(s.literal(true)), childBackgroundActive: s.optional(s.literal(true)),
   tracking: s.optional(s.enum(['open', 'resolved'] as const)),
   trackedAttention: s.optional(s.literal(true)), trackedFailure: s.optional(s.literal(true)),
   descendantCount: COUNT, activeDescendantCount: COUNT,

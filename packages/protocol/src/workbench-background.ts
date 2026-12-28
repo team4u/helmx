@@ -98,9 +98,9 @@ export function* projectWorkbenchBackgroundBadges(
 
 /** Evaluate plugin activity one summary at a time. The projection retains no conversation summaries. */
 export function createPluginBackgroundActivityProjection(input: {
-  contributions: readonly PluginUiContribution[]
+  panels: readonly BackgroundBadgePanel[]
   pluginDocs: Readonly<Record<string, unknown>>
 }): { has(candidate: BackgroundBadgeCandidate): boolean } {
-  const readers = [...projectWorkbenchBackgroundBadges(collectBackgroundBadgePanels(input.contributions), input.pluginDocs)]
+  const readers = [...projectWorkbenchBackgroundBadges(input.panels, input.pluginDocs)]
   return { has: (candidate) => readers.some((read) => read(candidate) !== undefined) }
 }

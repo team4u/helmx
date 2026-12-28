@@ -198,7 +198,8 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
   store.updateLive(prev => applySnapshot(prev, snapshot))
   let server = [warm, other, cold, conv({ id: 43, parentConversationId: 42, title: 'child only' }),
     conv({ id: 44, title: 'Cold release archived', tags: [ARCHIVED_TAG] }), conv({ id: 45, title: 'Cold release automated', ownedBy: 'helmx' }),
-    conv({ id: 46, title: 'Maintenance', contextUsage: { tokens: null, compacting: true } })]
+    conv({ id: 46, title: 'Maintenance', contextUsage: { tokens: null, compacting: true } }),
+    conv({ id: 47, title: 'Another release', createdAt: 5, updatedAt: 5 })]
   const oldReply = deferred<void>()
   let changeRows = true
   queryReply = async ({ json }) => {
@@ -249,8 +250,8 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
     await actClick(more())
     await waitForCondition(() => more() !== undefined)
     await actClick(more())
-    await waitForCondition(() => rootIds(container).length === 2)
-    assert.deepEqual(store.getSidebarWorkingSet(), [42, 1])
+    await waitForCondition(() => rootIds(container).length === 3)
+    assert.deepEqual(store.getSidebarWorkingSet(), [42, 1, 47])
     const releaseCalls = stub.calls.map(call => call.json as ConversationTreeQuery | undefined).filter(call => call?.q === 'release')
     assert.equal(releaseCalls.filter(call => !call?.groupKey).length, 2)
     assert.ok(releaseCalls.some(call => call?.groupKey === 'bucket:quiet' && call.after))

@@ -17,6 +17,7 @@ import {
   CONTENT_PROTECTION_CAPABILITY_ID,
   CORE_CLI_COMMAND_PATHS,
   HelmxError,
+  OVERVIEW_CARD_META_SLOT,
   validateOrThrow,
   type ActionManifest,
   type AskResult,
@@ -30,7 +31,7 @@ import {
   type HumanChannelHandle,
   type JsonSchema,
 } from '@helmx/protocol'
-import { createPluginManagement } from '@helmx/plugin-build'
+import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '../src/runtime/conversation-tree-query.js'
@@ -421,6 +422,48 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual((await query({})).coverage.unavailableDirectories, [`groups:${unreadable}/private`])
     await postErr(k, 'conversations', 'query', { scope: 'independent' }, 409, 'conversation_directory_unavailable')
     await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
+  })
+
+  it('reclassifies cached roots when public workbench activity and tracking docs change', async (t) => {
+    const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-overview-facts-' })
+    const root = await k.conversations.createConversation({ title: 'tracked overview root' })
+    const child = await k.conversations.createConversation({ title: 'tracked overview child', parentConversationId: root.id })
+    const clientRoot = join(k.dataDir, 'overview-client')
+    mkdirSync(clientRoot)
+    writeFileSync(join(clientRoot, 'index.tsx'), 'export function Badge() { return null }\n')
+    let setBadge!: (tone: 'accent' | 'neutral') => void
+    let setAttention!: () => void
+    await k.plugins.register(makeTestPlugin('ext:overview-facts', ctx => {
+      const badge = ctx.doc('progress', { sessions: { [child.id]: { count: 0, tone: 'neutral' as string } } }, { public: true })
+      const tracking = ctx.doc('tracking', {
+        byConversation: { [root.id]: 'open' }, attentionScopes: {} as Record<number, null[]>,
+      }, { public: true })
+      setBadge = tone => badge.set({ sessions: { [child.id]: { count: 0, tone } } })
+      setAttention = () => tracking.update(value => ({ ...value, attentionScopes: { [root.id]: [null] } }))
+      ctx.ui.workbenchPanel({ id: 'progress', label: 'Progress', badge: { doc: 'progress', byConversationField: 'sessions' } })
+      ctx.ui.slot({ id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking', client: { module: 'index.tsx', export: 'Badge' } })
+    }, { clientRoot }))
+    const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
+    const request = { q: `#${root.id}`, rootsOnly: true }
+    const following = await query(request)
+    assert.equal(following.coverage.tracking, 'public')
+    assert.equal(following.groups[0]?.key, 'bucket:following')
+    setBadge('accent')
+    const running = await query(request)
+    assert.equal(running.counts.running, 1)
+    assert.equal(running.page?.rows[0]?.backgroundActive, true)
+    assert.equal(running.page?.rows[0]?.activeSourceId, child.id)
+    assert.equal(running.page?.rows[0]?.activeDescendantCount, 1)
+    assert.notEqual(running.rowsRevision, following.rowsRevision)
+    setAttention()
+    assert.equal((await query(request)).counts.running, 1)
+    setBadge('neutral')
+    const blocked = await query(request)
+    assert.equal(blocked.counts.needs_attention, 1)
+    assert.equal(blocked.page?.rows[0]?.trackedAttention, true)
+    await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_rows_changed', { ...request, rowsRevision: running.rowsRevision })
+    await k.plugins.disable('ext:overview-facts')
+    assert.equal((await query(request)).groups[0]?.key, 'bucket:quiet')
   })
 
   it('projects native attention, viewed completions, date groups and surviving ancestry from the same tree facts', () => {

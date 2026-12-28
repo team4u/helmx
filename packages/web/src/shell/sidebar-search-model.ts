@@ -44,12 +44,14 @@ export function mergeSidebarSearchCards(input: CardScope & {
     const native = aggregateAttentionTree(root, members, background)
     const hasError = native.hasError || row.hasError
     const hasWaiting = native.hasWaiting || row.hasWaiting
-    const compacting = root === row.root && row.root.compacting
+    const compacting = row.compacting && (root === row.root || native.backgroundActive)
     const running = native.hasMachineActive || row.bucket === 'running'
     const tree: AttentionTreeAggregate = {
       ...native, representative, hasError, hasWaiting,
-      bucket: hasError || hasWaiting ? 'needs_attention' : running ? 'running' : native.bucket,
-      backgroundActive: native.backgroundActive || compacting,
+      bucket: hasError || hasWaiting || row.trackedAttention ? 'needs_attention' : running ? 'running' : native.bucket,
+      trackedAttention: row.trackedAttention, trackedFailure: row.trackedFailure,
+      targetConversationId: row.targetConversationId,
+      backgroundActive: native.backgroundActive || row.backgroundActive === true,
       backgroundSummary: native.backgroundSummary || (compacting ? t('shell.background.compacting') : ''),
       activeDescendantCount: Math.max(native.activeDescendantCount, row.activeDescendantCount),
     }

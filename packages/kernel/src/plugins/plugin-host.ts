@@ -144,7 +144,7 @@ export class PluginHost {
       options.docs,
       (pluginId, name, value) => {
         if (this.plugins.get(pluginId)?.conversationGroups?.some(group => group.doc === name) ||
-            this.uiRegistry.usesConversationTrackingDoc(pluginId, name)) this.conversationProjectionVersion += 1;
+            this.uiRegistry.usesConversationActivityDoc(pluginId, name)) this.conversationProjectionVersion += 1;
         options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId, name, value } satisfies PublicPluginDoc });
       },
       {
