@@ -7,15 +7,18 @@ import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   useConversations,
   useGroupedUi,
+  useHelmxExternalStore,
   useNotices,
   usePlugins,
   useStoreActions,
 } from '../lib/store-context.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import type { ResolvedTarget, ToastNotice } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
-import { useActivityDocs } from './use-attention-indicator.js'
-import { executeOmniboxDismissAction } from './activity-dismiss.js'
+import { mergeActivityConversations, useActivityDocs } from './use-attention-indicator.js'
+import { executeOmniboxDismissAction, readActivityConversation } from './activity-dismiss.js'
 import {
   collectNoticeDismissDocRefs,
   resolveNoticeTarget,
@@ -69,7 +72,8 @@ const subscribeToVisibility = (listener: () => void) => {
 }
 
 function ToastOverlayList({ notices, container = null, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
-  const conversations = useConversations()
+  const liveConversations = useConversations()
+  const store = useHelmxExternalStore()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const {
@@ -107,6 +111,17 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
     [notices, isMobile, engagedIds, deferredIds],
   )
   const queuedCount = notices.length - visibleNotices.length
+  const targetIds = useMemo(() => {
+    const ids = new Set<number>()
+    for (const notice of visibleNotices) {
+      if (notice.action) continue
+      const target = resolveNoticeTarget(notice, liveConversations)
+      if (target?.kind === 'conversation' && !conversationIndex(liveConversations).has(target.conversationId)) ids.add(target.conversationId)
+    }
+    return ids
+  }, [visibleNotices, liveConversations])
+  const { summaries } = useRetainedConversationSummaries(targetIds)
+  const conversations = useMemo(() => mergeActivityConversations(liveConversations, summaries), [liveConversations, summaries])
 
   useIsomorphicLayoutEffect(() => {
     const visible = new Set(visibleNotices.map(({ id }) => id))
@@ -250,7 +265,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
     pauseNoticeTimer(id)
     try {
       if (indicator) {
-        const ok = await executeOmniboxDismissAction(indicator, { conversations, invokePluginAction, pushNotice, t })
+        const ok = await executeOmniboxDismissAction(indicator, { getConversation: id => readActivityConversation(store, id), invokePluginAction, pushNotice, t })
         if (ok) dismissWithFocusReturn(id)
       } else if (action) {
         await action.onAction()

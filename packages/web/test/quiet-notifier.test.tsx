@@ -9,7 +9,9 @@ import * as React from 'react'
 import type { ConversationSummary, HelmxLocale, PluginUiContribution, ScreenSpec, WorkbenchPanelSpec } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { ensureHappyDom, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
-import { makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { applySnapshot } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 import { browserNotificationClient, registerBrowserNotificationServiceWorker } from '../src/lib/browser-notification.js'
@@ -22,7 +24,7 @@ const [COMPLETED, ENDED, WAITING] = [enT('shell.quiet.completedTitle'), enT('she
 
 ensureHappyDom()
 const e = React.createElement
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const sleep = (ms: number) => React.act(() => new Promise<void>((r) => setTimeout(r, ms)))
 
 interface CapturedNotification { title: string; options: NotificationOptions; onclick: ((event: Event) => void) | null }
 
@@ -407,6 +409,52 @@ test('声明式屏条目后台通知：首载基线、blocked/failed/done 按 lo
     await h.rerender(tState('blocked', true)); await waitForCondition(() => notifications.length === 1); assert.equal(notifications[0]!.title, '终端 等待你的处理')
     await h.rerender(tState('done')); await h.rerender({ locale: 'zh-CN', conversations: [], uiContributions: [PANEL_CONTRIB] })
     await sleep(20); assert.equal(notifications.length, 1)
+  })
+})
+
+test('sparse reconnect settles only after reading the omitted participants and preserves quiet suppression', async () => {
+  await withQuietEnv({ settleMs: 8 }, async ({ notifications, mount }) => {
+    const bootId = 'quiet-sparse'
+    const root = conv(1, 'idle', { title: 'Public tree' })
+    const child = conv(2, 'working', { parentConversationId: 1 })
+    const quiet = conv(3, 'working', { quiet: true })
+    const removed = conv(4, 'working')
+    const settled = [root, { ...child, status: 'done' }, { ...quiet, status: 'idle' }]
+    const requested = deferred<void>()
+    const reply = deferred<Response>()
+    await withFetchJson([{
+      method: 'GET', match: '/api/conversations', respond: (call: RecordedFetchCall) => {
+        const query = new URLSearchParams(call.search)
+        assert.equal(query.get('withWatermark'), 'true')
+        assert.deepEqual(JSON.parse(query.get('conversationIds')!).sort(), [1, 2, 3, 4])
+        requested.resolve()
+        return reply.promise
+      },
+    }], async stub => {
+      const harness = await mount({ conversations: [root, child, quiet, removed] })
+      const store = harness.store()
+      await React.act(async () => {
+        store.setSseConnected(false)
+        store.setSseConnectionMeta({ ssePhase: 'reconnecting' })
+      })
+      const live = store.getLiveState()
+      await React.act(async () => {
+        store.updateLive(previous => applySnapshot(previous, { bootId, seq: 3, conversationCoverage: 'sparse',
+          conversations: [], pendingAsks: [], plugins: live.plugins, ui: live.uiContributions,
+          pluginDocs: [{ pluginId: 'builtin:workflow', name: 'run-badges', value: IDLE_BADGE }] }))
+        store.sseCursor = { bootId, seq: 3 }
+        store.setSseConnectionMeta({ ssePhase: 'connected' })
+        store.setSseConnected(true)
+      })
+      await requested.promise
+      await sleep(12)
+      assert.equal(notifications.length, 0)
+      await React.act(async () => reply.resolve(jsonOk({ conversations: settled, watermark: { bootId, seq: 3 } })))
+      await waitForCondition(() => notifications.length === 1)
+      assert.deepEqual(notifications.map(n => [n.title, n.options.body, n.options.tag]), [[COMPLETED, '#1 Public tree', 'helmx-conv-1']])
+      assert.equal(stub.calls.length, 1)
+      assert.equal(store.getConversations().length, 0)
+    })
   })
 })
 

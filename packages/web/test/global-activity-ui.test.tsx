@@ -12,17 +12,20 @@ import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { PluginUiContribution, ScreenSpec } from '@helmx/protocol'
+import { OVERVIEW_CARD_META_SLOT, type PluginUiContribution, type ScreenSpec } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { createEmptyWorkspaceTabsState } from '../src/shell/workspace-tabs-model.js'
 import { buildGlobalActivitySummary } from '../src/shell/activity-model.js'
 import { shellOmniboxModule } from '../src/shell/omnibox-contributor.js'
 import { withShortcutListener } from './helpers/shortcuts-harness.js'
-import type { LiveState } from '../src/lib/live-state.js'
+import { applyEventFrame, applySnapshot, type LiveState } from '../src/lib/live-state.js'
+import { useGlobalActivity } from '../src/shell/use-global-activity.js'
+import { useGlobalAttention } from '../src/shell/use-attention-indicator.js'
+import { useActivityItems } from '../src/shell/use-activity-items.js'
 import { makeDomainCtx } from './helpers/omnibox-context.js'
 
 ensureHappyDom()
@@ -60,6 +63,85 @@ describe('global-activity-ui', () => {
     dispose()
     restore()
     document.body.innerHTML = ''
+  })
+
+  test('sparse activity keeps approval and error targets, hydrates public tracking references, and batch reads the unread set', async () => {
+    const pluginId = 'builtin:workflow'
+    const archived = makeConversation(31, { tags: ['helmx:archived'] })
+    const root = makeConversation(10, { status: 'idle' })
+    const failed = makeConversation(11, { status: 'error', parentConversationId: 10, stateChangeSeq: 5, lastError: 'Worker failed' })
+    const approval = makeConversation(12, { status: 'idle', parentConversationId: 10, title: 'Pending worker' })
+    const done = makeConversation(20, { status: 'done', unread: true, stateChangeSeq: 8 })
+    const target = makeConversation(30, { status: 'idle', title: 'Review the dispatch' })
+    const owner = makeConversation(32, { status: 'idle' })
+    const linked = makeConversation(40, { status: 'idle' })
+    const work = (ownerConversationId: number) => ({ workId: 'w1', title: 'Dispatch', phase: 'review', requiresUser: true,
+      sourceConversationId: ownerConversationId, ownerConversationId, targetConversationId: target.id, summary: 'Needs review', updatedAt: 200 })
+    const trackingDoc = 'tracking-index'
+    const tracking = (ownerId: number) => ({ byConversation: { 30: 'open' }, work: [work(ownerId)] })
+    const cold = new Map([approval, target, owner, archived, linked].map(c => [c.id, c]))
+    const store = makeTestStore({ authenticated: true, primaryTarget: { kind: 'overview' } })
+    const snapshot = { bootId: 'sparse-activity', seq: 1, conversationCoverage: 'sparse' as const, conversations: [root, failed, done],
+      pendingAsks: [], plugins: [makePlugin({ id: pluginId })], ui: [...WORKFLOW_UI, {
+        pluginId, surface: 'plugin.slot', spec: { id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc, client: { module: 'index.tsx' } },
+      }] satisfies PluginUiContribution[], pluginDocs: [
+        { pluginId, name: trackingDoc, value: tracking(owner.id) },
+        { pluginId, name: 'runs-signal', value: { activityItems: [
+          { id: 'linked', statusTone: 'done', title: 'Represented by a conversation', conversationId: linked.id },
+          { id: 'standalone', statusTone: 'done', title: 'Standalone run', conversationId: 41 },
+        ] } },
+      ] }
+    store.updateLive(live => applySnapshot(live, snapshot))
+    const apply = (event: Parameters<typeof applyEventFrame>[1]['event']) => act(async () => store.updateLive(live => applyEventFrame(live, { seq: live.seq + 1, event })))
+    const reads = new Set<number>()
+    const patches: Array<{ path: string; body: unknown }> = []
+    let activity!: ReturnType<typeof useGlobalActivity>
+    let attention!: ReturnType<typeof useGlobalAttention>['indicator']
+    let items!: ReturnType<typeof useActivityItems>
+    const row = (id: number) => items.activityItems.find(item => item.activity?.rootConversationId === id)
+    function Probe() {
+      activity = useGlobalActivity()
+      attention = useGlobalAttention().indicator
+      items = useActivityItems(activity, store.pushNotice)
+      return null
+    }
+    await withFetchStub(async (input, init) => {
+      const url = new URL(urlOf(input), 'http://localhost')
+      if (url.pathname === '/api/conversations') {
+        assert.equal(url.searchParams.get('withWatermark'), 'true')
+        const ids: number[] = JSON.parse(url.searchParams.get('conversationIds')!)
+        for (const id of ids) reads.add(id)
+        return jsonOk({ conversations: ids.flatMap(id => cold.get(id) ?? []), watermark: { bootId: snapshot.bootId, seq: 2 } })
+      }
+      assert.ok(init?.method === 'PATCH' || init?.method === 'POST')
+      patches.push({ path: url.pathname, body: JSON.parse(String(init?.body)) })
+      return jsonOk({ ok: true })
+    }, async () => {
+      await mountWithStore(store, <Probe />)
+      await waitForCondition(() => row(30)?.activity?.detail === 'Needs review' && activity.counts.unreadDone === 2)
+      assert.deepEqual(activity.counts, { total: 4, needsAttention: 2, unreadDone: 2, running: 0 })
+      assert.equal(attention.tone, 'failed')
+      assert.deepEqual(row(10)?.activity?.erroredConversationIds, [11])
+      assert.equal(row(10)?.conv?.id, 11)
+      assert.equal(row(30)?.conv?.title, target.title)
+      assert.deepEqual([...reads].sort((a, b) => a - b), [30, 32, 40, 41])
+
+      await apply({ type: 'ask.upsert', ask: makeAsk({ conversationId: 12 }) })
+      await waitForCondition(() => row(10)?.conv?.id === 12)
+      assert.deepEqual(row(10)?.intent, { type: 'navigate', target: { kind: 'conversation', conversationId: 12 } })
+      await apply({ type: 'conversation.upsert', conversation: { ...failed, status: 'idle' } })
+      assert.equal(attention.tone, 'blocked')
+      await apply({ type: 'plugin.doc.updated', doc: { pluginId, name: trackingDoc, value: tracking(archived.id) } })
+      await waitForCondition(() => reads.has(31))
+      assert.equal(row(30), undefined)
+
+      await act(async () => items.markAllDoneActivityReadFromOmnibox())
+      assert.equal(patches.length, 2)
+      assert.deepEqual(patches.find(patch => patch.path === '/api/conversations/20')?.body, { unread: false, expectedStateSeq: 8 })
+      assert.deepEqual(patches.find(patch => patch.path.includes('mark_read'))?.body, { input: { runId: 'standalone' } })
+      assert.equal(items.activityItems.some(item => item.activity?.bucket === 'unread_done'), false)
+      assert.deepEqual(store.getConversations().map(c => c.id).sort((a, b) => a - b), [10, 11, 20])
+    })
   })
 
   describe('long activity lists', () => {
