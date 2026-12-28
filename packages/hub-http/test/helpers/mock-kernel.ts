@@ -198,6 +198,7 @@ export function createMockRoutesKernel() {
         tools: [], ui: [], routes: [], docs: [], configFields: [], providers: [], services: [], clientModules: [],
       }),
       list: () => [],
+      get: (id: string) => id === 'builtin:x' ? { id, name: id, enabled: true, status: 'active' as const, hooks: [], actions: [], tools: [] } : undefined,
       disable: vi.fn(async () => {}),
       invokeAction: vi.fn<CoreRoutesTarget['plugins']['invokeAction']>(async () => null),
       setConfig: vi.fn(async () => {}),

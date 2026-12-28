@@ -216,6 +216,7 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         route: ctx, redactor, body: bodyObj, query: queryObj, path: pathObj,
         ...(isProcess && ctx.processScope ? { conversationId: ctx.processScope.conversationId } : {}),
         agentOrigin: isProcess,
+        ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
         forkDefaultsToHuman: !isProcess,
         nodeDirsCwdScope: false,
         signal: ctx.request.signal,
