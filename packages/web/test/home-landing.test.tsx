@@ -10,6 +10,7 @@ import { deferred, makeConversation, makeSnapshot } from './helpers/fixtures.js'
 import { controlledEventStream, eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 import { withLiveStore } from './helpers/live-store-harness.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
+import { createViewport } from './helpers/shell-viewport.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 
 const { App } = await import('../src/App.js')
@@ -21,6 +22,7 @@ const snapshotOf = (conversations: Array<typeof CONV_ROOT>) => makeSnapshot({ bo
 
 function stubHomeFetch(opts: {
   snapshotPayload: object
+  snapshotReady?: Promise<void>
   profilesResponse?: () => Promise<unknown>
   modelsResponse?: () => Promise<unknown>
   authResponse?: () => Promise<unknown>
@@ -32,6 +34,7 @@ function stubHomeFetch(opts: {
     const path = String(input)
     if (path === '/api/auth/status') return jsonOk(await auth())
     if (path === '/api/events') {
+      await opts.snapshotReady
       return new Response(hangingEventStream((send) => send(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(opts.snapshotPayload)}\n\n`)), { signal: init?.signal }), { status: 200 })
     }
     if (path === '/api/profiles') return jsonOk(await profiles())
@@ -118,7 +121,65 @@ test.each(['#/assistant?right=overview', '#/overview?right=assistant'])('无有�
   })
 })
 
-test('显式主屏目标与弹窗深链入口均不触发首页落地', async (t) => {
+test.each([[860, '#/overview'], [861, '#/c/2']])('裸根入口在 %i px 落到 %s 且不新增历史项', async (width, expected) => {
+  const viewport = createViewport()
+  viewport.set(width)
+  onTestFinished(viewport.restore)
+  onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([makeConversation(2)]) }))
+  resetEmptyHash()
+  window.history.replaceState(null, '', '#/')
+  const history = window.history.length
+  await withProbeApp(async app => {
+    await app.waitFor(allReady)
+    await app.waitFor(() => window.location.hash === expected)
+    assert.equal(window.history.length, history)
+  })
+})
+
+test('移动端等待首个快照时刷新裸根，仍恢复最近的会话现场', async t => {
+  const viewport = createViewport()
+  viewport.set(390)
+  t.onTestFinished(viewport.restore)
+  const snapshotPayload = snapshotOf([CONV_ROOT])
+  const restore = stubHomeFetch({ snapshotPayload })
+  resetEmptyHash()
+  window.history.replaceState(null, '', '#/c/1')
+  try {
+    await withProbeApp(async app => { await app.waitFor(allReady) })
+  } finally { restore() }
+
+  const gate = deferred<void>()
+  t.onTestFinished(() => gate.resolve())
+  t.onTestFinished(stubHomeFetch({ snapshotPayload, snapshotReady: gate.promise }))
+  window.history.replaceState(null, '', '#/')
+  await withProbeApp(async app => {
+    await app.waitFor(o => o.authenticated && o.profilesLoaded)
+    assert.equal(window.location.hash, '#/')
+  })
+  await withProbeApp(async app => {
+    await app.waitFor(o => o.authenticated && o.profilesLoaded)
+    await act(async () => gate.resolve())
+    await app.waitFor(allReady)
+    await app.waitFor(() => window.location.hash === '#/c/1')
+  })
+})
+
+test('移动端无角色时裸根入口仍可打开会话总览', async () => {
+  const viewport = createViewport()
+  viewport.set(390)
+  onTestFinished(viewport.restore)
+  onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([]), profilesResponse: async () => [] }))
+  resetEmptyHash()
+  await withProbeApp(async app => {
+    await app.waitFor(allReady)
+    await app.waitFor(o => o.primaryTarget.kind === 'overview' && window.location.hash === '#/overview')
+  })
+})
+
+test('移动端显式主屏目标与弹窗深链入口均不触发首页落地', async (t) => {
+  const viewport = createViewport()
+  viewport.set(390)
+  t.onTestFinished(viewport.restore)
   t.onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) }))
   window.history.replaceState(null, '', '#/settings/profiles')
   await withProbeApp(async (app) => {

@@ -3,13 +3,14 @@ import type { AskSpec } from '@helmx/protocol/browser'
 import { HelmxIcon, ListRow, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 
-export function AskReminder({ ask, context, split, more, onLeave, isCurrent }: {
+export function AskReminder({ ask, context, split, more, onLeave, isCurrent, onPreview }: {
   ask: AskSpec
   context?: string
   split?: boolean
   more?: number
   onLeave?: () => void
   isCurrent?: () => boolean
+  onPreview?: (ask: AskSpec, origin: HTMLElement) => void
 }) {
   const { locale, t } = useWebLocale()
   const host = usePluginClientHost()
@@ -19,8 +20,9 @@ export function AskReminder({ ask, context, split, more, onLeave, isCurrent }: {
   const source = `#${ask.conversationId}`
   const label = [action, title, source, context].filter(Boolean).join(' · ')
   return <ListRow className="ask-reminder" data-request-key={`ask:${ask.id}`} aria-label={label}
-    onSelect={() => {
+    onSelect={event => {
       if (isCurrent?.() === false) return
+      if (onPreview) return onPreview(ask, event.currentTarget)
       onLeave?.()
       host.openTarget(`conversation:${ask.conversationId}`, { askId: ask.id, split })
     }}

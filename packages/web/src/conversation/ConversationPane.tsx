@@ -1,7 +1,7 @@
 /** Conversation pane: top bar (title / actions), timeline + outline, Composer (with AskDock), and confirm dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PluginSlot } from '@helmx/plugin-client'
-import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type AskSpec, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
 import { canUseAssistant } from '../assistant/personal.js'
 import { ConversationAttentionHost } from '../overview/ConversationAttentionHost.js'
@@ -43,9 +43,11 @@ export interface ConversationPaneProps {
   isSplit?: boolean
   staged?: boolean
   initialEntryId?: number
+  initialAskId?: string
+  onAskSelect?: (ask?: Pick<AskSpec, 'conversationId' | 'id'>) => void
 }
 
-export function ConversationPane({ conversationId, initialEntryId, isSplit, staged = true }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, initialEntryId, initialAskId, onAskSelect, isSplit, staged = true }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -239,7 +241,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
         />
         <Composer key={`composer-${conversation.id}`} conversation={conversation} independent={assistant} prefill={prefill}
           onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onDraftTargetChange={setDraftTarget}
-          onNewThread={startNewThread}
+          onNewThread={startNewThread} initialAskId={initialAskId} onAskSelect={onAskSelect}
           isSplit={isSplit} staged={staged} />
       </ConversationVisibilityContext.Provider>
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />

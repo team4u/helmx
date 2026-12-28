@@ -167,17 +167,23 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   ctx.resetRetry()
   ctx.announceLive()
 
-  for (const id of unreadSync.visibleConversationIds()) {
+  const readTargets = new Set(unreadSync.visibleConversationIds())
+  const openDetails = new Set(readTargets)
+  // Embedded readers retain detail without participating in read receipts.
+  for (const id of nextConvIds) if (store.hasDetailListeners(id)) openDetails.add(id)
+  for (const id of openDetails) {
     const detail = prevDetails[id]
     const summary = store.getConversationSummary(id)
     if (!isCurrentAtRest(summary, detail)) {
       void store.actions.loadConversationDetail(id, true, detail ? { silent: true } : undefined)
-    } else if (prevLive.seq < 0 && summary && store.getConversationArtifactsMap()[id] && !store.requests.artifactsWatermarks.has(id)) {
+    } else if (readTargets.has(id) && prevLive.seq < 0 && summary && store.getConversationArtifactsMap()[id] && !store.requests.artifactsWatermarks.has(id)) {
       // Before the first snapshot, deep links can finish both reads without a summary to sample.
       store.requests.artifactsWatermarks.set(id, artifactWatermark(summary))
     }
-    ensureConversationArtifacts(store, id, detail !== undefined)
-    unreadSync.clearVisibleConversationUnread(id)
+    if (readTargets.has(id)) {
+      ensureConversationArtifacts(store, id, detail !== undefined)
+      unreadSync.clearVisibleConversationUnread(id)
+    }
   }
 }
 
@@ -276,7 +282,9 @@ function dispatchFrameSideEffects(
     store.requests.abortRequestKey(`conversation:${id}`)
     store.requests.abortRequestKey(`history:${id}`)
     store.uiState.clear({ owner: 'host', key: 'reading-position', scopeKey: `conv:${id}` })
-    if (unreadSync.visibleConversationIds().includes(id)) void store.actions.loadConversationDetail(id, true, { silent: true, latest: true })
+    if (store.hasDetailListeners(id) || unreadSync.visibleConversationIds().includes(id)) {
+      void store.actions.loadConversationDetail(id, true, { silent: true, latest: true })
+    }
   }
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation

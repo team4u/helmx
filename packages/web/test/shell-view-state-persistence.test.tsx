@@ -154,7 +154,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     }
   })
 
-  test('ConversationOverview persists collapsed groups (local) and expanded cards (session) with primary/split isolation', async () => {
+  test('ConversationOverview persists collapsed groups across refresh with primary/split isolation', async () => {
     const local = createMemoryStorage(), session = createMemoryStorage()
     const appStore = makeAppStore({
       profiles: [{ id: 'assistant', name: 'Assistant' }],
@@ -167,23 +167,20 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     })
     const renderOv = (uiStore: UiStateStore, isSplit: boolean) => wrapHosted(appStore, uiStore, e(ConversationOverview, { isSplit }))
     const runToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')
-    const cardExpanded = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.overview-card-quiet .overview-chip-more')?.getAttribute('aria-expanded')
 
     const first = makeUiStore(local, session)
     const m1 = await mountTracked(renderOv(first, false))
-    await actClick(m1.host.querySelector<HTMLButtonElement>('.overview-card-quiet .overview-chip-more')!)
-    assert.equal(cardExpanded(m1.host), 'true')
     assert.equal(runToggle(m1.host)!.getAttribute('aria-expanded'), 'true')
     await actClick(runToggle(m1.host)!)
     assert.equal(runToggle(m1.host)?.getAttribute('aria-expanded'), 'false')
     m1.unmount()
 
-    for (const [phase, section, card] of [
-      ['split', 'true', 'false'], ['refresh', 'false', 'true'], ['cold', 'false', 'false'],
+    for (const [phase, section] of [
+      ['split', 'true'], ['refresh', 'false'], ['cold', 'false'],
     ] as const) {
       const ui = phase === 'split' ? first : makeUiStore(local, phase === 'refresh' ? session : createMemoryStorage())
       const { host, unmount } = await mountTracked(renderOv(ui, phase === 'split'))
-      assert.deepEqual([runToggle(host)?.getAttribute('aria-expanded'), cardExpanded(host)], [section, card], phase)
+      assert.equal(runToggle(host)?.getAttribute('aria-expanded'), section, phase)
       unmount()
     }
   })

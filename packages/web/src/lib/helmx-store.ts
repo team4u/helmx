@@ -439,11 +439,11 @@ export class HelmxExternalStore {
     this.commitInternal({ notices: next })
   }
 
-  settleHomeLanding = (): void => {
+  settleHomeLanding = (bareRoot: boolean): void => {
     if (this.getStateInternal().homeLandingSettled) return
     this.runInBatch(() => {
       this.commitInternal({ homeLandingSettled: true, homeLandingPending: false })
-      this.navActions.performHomeLanding(this.bootInitialLocation)
+      this.navActions.performHomeLanding(this.bootInitialLocation, bareRoot)
     })
   }
 

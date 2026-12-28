@@ -231,6 +231,8 @@ export const shellMessages = defineMessages({
   'shell.overview.searchLabel': ['Search overview by title or summary', '按标题或摘要搜索总览'],
   'shell.overview.searchPlaceholder': ['Search', '搜索'],
   'shell.overview.loading': ['Loading conversations…', '正在加载会话…'],
+  'shell.overview.previewConversation': ['Preview conversation', '预览会话'],
+  'shell.overview.runningInBackground': ['Running in background', '后台运行中'],
   'shell.overview.childActivity': ['Sub-conversation · {title}', '子会话 · {title}'],
   'shell.overview.activeDescendantOne': ['1 sub-conversation · 1 active', '1 个子会话 · 1 个活跃'],
   'shell.overview.runningDescendants': ['{count} sub-conversations · {active} active', '{count} 个子会话 · {active} 个活跃'],

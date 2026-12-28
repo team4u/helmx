@@ -12,21 +12,22 @@ import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { buildConversationDescendantModel, conversationItemTitle } from './conversation-item-model.js'
 import { isRunningOverviewDescendant, type OverviewDescendant } from './overview-model.js'
 
-export function OverviewRunningActivity({ rootId, conversation, showProgress }: {
-  rootId: number; conversation: ConversationSummary; showProgress: boolean
+export function OverviewRunningActivity({ rootId, conversation, showProgress, overview }: {
+  rootId: number; conversation: ConversationSummary; showProgress: boolean; overview: boolean
 }) {
   const { t } = useWebLocale()
   const background = useHelmxSelector(state => state.conversationBackground.snapshot.byConversation.get(conversation.id))
   const foreground = isVisibleRun(conversation)
   const child = conversation.id !== rootId
-  const source = child ? t('shell.overview.childActivity', { title: conversationItemTitle(conversation, t) }) : undefined
-  const backgroundText = publicLine(background?.summary) || t('status.running')
+  const source = child && !overview ? t('shell.overview.childActivity', { title: conversationItemTitle(conversation, t) }) : undefined
+  const backgroundLabel = t('shell.overview.runningInBackground')
+  const backgroundText = overview ? backgroundLabel : publicLine(background?.summary) || t('status.running')
   return <>
     {source && <div className="overview-running-source truncate" title={source}>{source}</div>}
     {foreground && showProgress && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_PROGRESS_SLOT}
       conversationId={conversation.id} slotProps={{ conversation }} mode="single" className="overview-card-progress-slot" />}
     {foreground
-      ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" compact />
+      ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" maxLines={overview ? 2 : 1} compact />
       : <span className="overview-running-activity truncate" title={backgroundText}>{backgroundText}</span>}
   </>
 }

@@ -13,6 +13,7 @@ export const OVERVIEW_BATCH_PATCH_CONCURRENCY = 6
 export interface ConversationOpenRequest {
   conversationId: number
   highlightEntryId?: number
+  askId?: string
 }
 
 export interface UnreadResultOpenRequest extends ConversationOpenRequest {

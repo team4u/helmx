@@ -19,6 +19,7 @@ export interface WorkspaceLocationState {
 export interface StoreBootLocation {
   location: WorkspaceLocationState
   needsHomeLanding: boolean
+  bareRoot: boolean
 }
 
 type PersistedModal = Exclude<ActiveModal, null | { kind: 'command-palette' } | { kind: 'shortcuts' } | { kind: 'hub-changelog' }>
@@ -207,7 +208,7 @@ export function readBootLocation(): StoreBootLocation {
   const { path, params } = splitHash(rawHash)
   const target = parseTargetValue(path)
   const location = readLocation(target, params)
-  return { location, needsHomeLanding: !target && !location.activeModal && !location.rightFrame }
+  return { location, needsHomeLanding: !target && !location.activeModal && !location.rightFrame, bareRoot: !path && params.size === 0 }
 }
 
 export function parseLocationHash(rawHash: string): WorkspaceLocationState {

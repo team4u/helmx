@@ -235,7 +235,8 @@ test('按角色和编号查找会话时，孙会话的审批不会接管根行�
   await withOverview(store, async ({ container: overview }) => {
     await actType(overview.querySelector<HTMLInputElement>('.overview-search-box input')!, '#1')
     await actClick(cardById(overview, 1))
-    assert.deepEqual(current(), { kind: 'conversation', conversationId: 1 })
+    assert.equal(document.querySelector('.conversation-preview .text-muted.mono')?.textContent, '#1')
+    assert.equal(current().kind, 'overview')
   })
   await actType(input, '#2')
   await actClick(container.querySelector('[data-conversation-id="2"] .nav-open'))

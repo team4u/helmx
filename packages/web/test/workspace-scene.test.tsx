@@ -471,25 +471,30 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     expectStage(store, 1, false, 'c:2')
   })
 
-  it('lands only after the catalog is ready and skips archived conversations', () => {
+  it.each([
+    ['desktop', 1280, false, '#/c/1'],
+    ['remount', 1280, false, '#/c/1'],
+    ['narrow', 768, false, '#/c/1'],
+    ['archived', 1280, true, '#/a/assistant'],
+    ['mobile archived', 768, true, '#/overview'],
+  ])('lands after the catalog is ready in the %s scene', (mode, width, archived, expected) => {
+    setViewportWidth(1280)
     const load = browserTab()
     const writer = load('#/c/1')
     writer.actions.pinWorkspaceTab('c/1')
     writer.navActions.openRightWorkbench({ tab: 'artifacts' })
     writer.dispose()
-    for (const mode of ['desktop', 'remount', 'narrow', 'archived']) {
-      setViewportWidth(mode === 'narrow' ? 768 : 1280)
-      const archived = mode === 'archived'
-      const store = load('#/', archived ? {
-        conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')],
-      } : undefined)
-      if (mode === 'remount') store.dispose()
-      store.settleHomeLanding()
-      assert.deepEqual(store.getPrimaryTarget(), archived ? { kind: 'agent', profileId: 'assistant' } : { kind: 'conversation', conversationId: 1 }, mode)
-      if (!archived) expectStage(store, 1, mode === 'narrow', 'wb:1:artifacts')
-      if (mode === 'desktop') assert.equal(store.pendingHistoryMode, 'replace')
-      store.dispose()
-    }
+
+    setViewportWidth(width)
+    const store = load('#/', archived ? {
+      conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')],
+    } : undefined)
+    onTestFinished(() => store.dispose())
+    if (mode === 'remount') store.dispose()
+    store.settleHomeLanding(true)
+    assert.deepEqual(store.getPrimaryTarget(), parseLocationHash(expected).primaryTarget)
+    if (!archived) expectStage(store, 1, mode === 'narrow', 'wb:1:artifacts')
+    assert.equal(store.pendingHistoryMode, 'replace')
   })
 
   it.each([390, 1023, 1024, 1320])('back without right= preserves both tabs, selection and closed history at %i px', width => {
