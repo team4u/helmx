@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
 import ts from 'typescript'
+import { hasFlatPluginClient } from '../../../scripts/lib/prune-dist.mjs'
 
 const packagesDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -178,7 +179,9 @@ test('workspace packages and static runtime modules maintain acyclic dependencie
     for (const file of sourceFiles(join(root, 'src'))) {
       const edges: string[] = []
       modules.set(relative(root, file), edges)
-      const isPluginsBrowserClient = manifest.name === '@helmx/plugins' && /\/src\/[^/]+\/client\//.test(file.replaceAll(sep, '/'))
+      const sourcePath = relative(root, file).replaceAll(sep, '/')
+      const isPluginsBrowserClient = manifest.name === '@helmx/plugins' && (/^src\/[^/]+\/client\//.test(sourcePath) ||
+        (/^src\/[^/]+\/[^/]+\.tsx$/.test(sourcePath) && hasFlatPluginClient(dirname(file))))
       for (const { specifier, typeOnly, deferred } of imports(file)) {
         const label = `${relative(packagesDir, file)}: ${specifier}`
         if (isAbsolute(specifier) || specifier.startsWith('file:')) {

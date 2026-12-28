@@ -99,6 +99,9 @@ const flatClientFile = (entry) => entry.isFile() && isFlatPluginClientFile(entry
 /**
  * Mirrors `srcDir` into `destDir` incrementally: copies only new or byte-changed files and removes
  * stale files/directories that no longer exist in `srcDir`.
+ * @param {string} srcDir
+ * @param {string} destDir
+ * @param {(entry: import('node:fs').Dirent) => boolean} [include]
  */
 function syncClientDir(srcDir, destDir, include = () => true) {
   mkdirSync(destDir, { recursive: true });

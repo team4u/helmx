@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
-import { type ConversationEntry, type HelmxHostCoreApi, type ConversationSummary, TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol'
+import { pluginConfigProperties, type ConversationEntry, type HelmxHostCoreApi, type ConversationSummary, TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol'
 import { createFollowUpPlugin, FOLLOW_UP_ACTION_GENERATE, FOLLOW_UP_PLUGIN_ID, type FollowUpResult } from '../src/follow-up.js'
 import { assertRejectsCode, deferred, makeConversationSummary, openPluginHostHarness, waitFor } from './helpers/plugin-test-env.js'
 
@@ -58,8 +58,8 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   assert.equal(h.requests.length, 0)
   await h.configure()
   assert.deepEqual(h.host.get(FOLLOW_UP_PLUGIN_ID)?.publicConfig, { enabled: true, model: MODEL })
-  const cfg = h.host.getConfigSchema(FOLLOW_UP_PLUGIN_ID)
-  assert.equal(cfg?.properties?.['model']?.format, 'model')
+  const cfg = pluginConfigProperties(h.host.getConfigSchema(FOLLOW_UP_PLUGIN_ID))
+  assert.equal(cfg?.model?.format, 'model')
   h.completeWith(() => JSON.stringify([
     'Can I approve the operation?', 'Shall I publish this?', 'Would you delegate this?', 'Should we delete the old entries?',
     'Does SECRET_VALUE affect this?', `What happens with ${'x'.repeat(130)}?`, SUGGESTION,
