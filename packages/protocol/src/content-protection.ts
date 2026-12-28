@@ -1,0 +1,28 @@
+/** Single active provider. The host owns the boundaries, the provider owns policy and volatile state. */
+export const CONTENT_PROTECTION_CAPABILITY_ID = 'helmx.content-protection'
+export interface ContentRequestScope {
+  conversationId?: number
+  taskId?: number
+  attempt?: number
+  provider: string
+  baseUrl?: string
+}
+export interface ContentUse {
+  conversationId: number
+  nodeId: string
+  signal?: AbortSignal
+  target: { kind: 'file'; path: string } | { kind: 'shell'; cwd: string; command: string }
+}
+export interface ContentProtection {
+  /** Capture before persistence. An absent conversation creates no reusable authority. */
+  capture(conversationId: number | undefined, text: string): string
+  /** Project a private copy for just this provider. Call finish before sending, even on a blocked request. */
+  request(scope: ContentRequestScope): { project(text: string): string; finish(): void }
+  /** Resolve only explicitly granted uses. Never insert values into shell source. */
+  authorize(use: ContentUse, references: readonly string[]): Promise<ReadonlyMap<string, string>>
+}
+
+/** Reserved even after disposal. Never execute an orphaned reference as literal data. */
+export function contentReferences(text: string): string[] {
+  return [...new Set(text.match(/\{\{HX_[A-Z0-9_]+_[a-zA-Z0-9-]+\}\}/g))]
+}

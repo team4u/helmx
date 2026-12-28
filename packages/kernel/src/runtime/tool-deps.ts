@@ -10,6 +10,7 @@ import type { ArtifactService } from '../services/artifacts.js'
 import type { ExecutionTargetPort } from './execution-ports.js'
 
 export interface HelmxToolDeps {
+  contentProtection?: () => import('@helmx/protocol').ContentProtection | undefined
   dataDir: string
   defaultCwd: string
   /** Hub URL derived from `HELMX_PORT` (e.g. `http://127.0.0.1:3202`; injectable for tests). */

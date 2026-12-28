@@ -94,6 +94,7 @@ export interface PluginSummary extends Pick<PluginManifestProjection,
   tools: string[]
   managed?: PluginManagedMeta
   clientHashes?: Record<string, string>
+  protectsContent?: true
   publicConfig?: Record<string, unknown>
 }
 

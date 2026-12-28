@@ -705,6 +705,8 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
 }
 
 export interface PluginDefinition {
+  /** Require a working content-protection provider while this plugin is enabled. */
+  protectsContent?: true
   id: string
   name?: LocalizedText
   description?: LocalizedText

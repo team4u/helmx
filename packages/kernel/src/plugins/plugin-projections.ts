@@ -146,6 +146,7 @@ export function buildPluginSummary(
   const summary: PluginSummary = {
     ...redactJsonValue(display, redactText) as typeof display,
     id, enabled, status,
+    ...(state.definition.protectsContent ? { protectsContent: true } : {}),
     ...(state.dependencies.length > 0 ? { dependencies: [...state.dependencies] } : {}),
     hooks: active ? [...state.hooks] : [],
     actions: active ? capabilityRegistry.getActionIds(id) : [],
