@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { DatabaseSync } from 'node:sqlite'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, PROFILE_DETAIL_SECTION_SLOT, type ConversationSummary } from '@helmx/protocol'
+import { ARCHIVED_TAG, HelmxError, PROFILE_DETAIL_SECTION_SLOT, type ConversationListPage, type ConversationSummary } from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
 import { createHubHandler } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -18,6 +18,7 @@ import { CredentialService } from '@helmx/platform'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
+import type { TriggerRunSummary } from '../src/triggers/run-summaries.js'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../src/contracts.js'
 import {
   assertRejectsCode,
@@ -87,7 +88,8 @@ test('triggers1-3 & 12: 默认注册、9 动作 CLI 契约、cron CRUD 与 UI cl
     ['webhook_update', ['webhook', 'update']], ['webhook_delete', ['webhook', 'delete']],
   ]
   const actions = host.listActions().filter((a) => a.pluginId === TRIGGERS)
-  assert.deepEqual(actions.map((a) => a.id).sort(), expected.map(([id]) => id).sort())
+  assert.deepEqual(actions.map((a) => a.id).sort(), [...expected.map(([id]) => id), 'run_summaries'].sort())
+  assert.equal(actions.find(a => a.id === 'run_summaries')?.readOnly, true)
   for (const [id, command] of expected) assert.deepEqual(actions.find((a) => a.id === id)!.cli?.command, command)
 
   for (const [act, inp] of [
@@ -122,6 +124,58 @@ test('triggers1-3 & 12: 默认注册、9 动作 CLI 契约、cron CRUD 与 UI cl
   const slotSpec = ui.find((u) => u.surface === 'plugin.slot')!.spec as { id: string; target: string }
   assert.deepEqual({ id: slotSpec.id, target: slotSpec.target }, { id: 'profile-triggers-section', target: PROFILE_DETAIL_SECTION_SLOT })
   for (const item of ui) assert.equal(/\p{Extended_Pictographic}/u.test(JSON.stringify(item.spec)), false)
+})
+
+test('运行摘要按配置和角色聚合，保留归档错误，并与顶层历史游标顺序一致', async () => {
+  const { kernel } = env.app
+  const tag = 'cron:summary-history'
+  const run = (tags = [tag], parentConversationId?: number) => kernel.conversations.createConversation({ tags, parentConversationId })
+  await invoke('cron_create', { id: 'summary-history', schedule: '0 0 * * *', text: '巡检', enabled: false })
+  const old = await run()
+  env.faux.setResponses([fauxAssistantMessage('error', { stopReason: 'error', errorMessage: 'archived failure' })])
+  await kernel.conversations.submitInput(old.id, 'run')
+  await kernel.conversations.waitForIdle(old.id)
+  await kernel.conversations.updateConversation(old.id, { tags: [tag, ARCHIVED_TAG] })
+  const waiting = await run()
+  const newerIds = [waiting.id]
+  let latest = waiting
+  for (let index = 1; index < 20; index++) {
+    latest = await run()
+    newerIds.unshift(latest.id)
+  }
+  await run([tag], latest.id)
+  await run(['cron:unconfigured-history'])
+  const direct = await run(['cron:summary-direct'])
+  await invoke('cron_create', { id: 'summary-direct', schedule: '0 0 * * *', text: '巡检', targetConversationId: direct.id, enabled: false })
+
+  const askId = 'summary-history-approval'
+  const answer = kernel.asks.createAsk({ id: askId, conversationId: waiting.id, title: 'Proceed?', kind: 'approval', inputSchema: { type: 'object' } })
+  try {
+    await waitFor(() => kernel.conversations.getConversation(waiting.id).pendingAskCount > 0)
+    const summaries = (input: { profileId?: string } = {}) => invoke<{ summaries: TriggerRunSummary[] }>('run_summaries', input).then(result => result.summaries)
+    const scoped = await summaries({ profileId: 'assistant' })
+    assert.deepEqual(scoped.map(entry => [entry.tag, entry.latest.id, entry.alerting]), [[tag, latest.id, 'error']])
+    assert.deepEqual(await summaries({ profileId: 'another-profile' }), [])
+    assert.deepEqual((await summaries()).map(entry => entry.tag).sort(), [tag, 'cron:summary-direct'].sort())
+
+    const input = { tag, level: 'top', sort: 'createdAt', limit: 20 }
+    const list = (cursor?: string) => kernel.plugins.invokeAction('core:conversations', 'list', { ...input, ...(cursor && { cursor }) }) as Promise<ConversationListPage>
+    const first = await list()
+    assert.deepEqual(first.conversations.map(entry => entry.id), newerIds)
+    assert.ok(first.nextCursor)
+    const second = await list(first.nextCursor)
+    assert.deepEqual(second.conversations.map(entry => [entry.id, entry.status, entry.lastError, entry.tags.includes(ARCHIVED_TAG)]), [[old.id, 'error', 'model_error: archived failure', true]])
+    assert.equal(second.nextCursor, undefined)
+
+    await kernel.conversations.updateConversation(old.id, { clearError: true })
+    assert.equal((await summaries({ profileId: 'assistant' }))[0]?.alerting, 'blocked')
+    await invoke('cron_delete', { id: 'summary-history' })
+    assert.deepEqual(await summaries({ profileId: 'assistant' }), [])
+  } finally {
+    await kernel.asks.cancelAsk(askId)
+    await answer
+    await invoke('cron_delete', { id: 'summary-direct' })
+  }
 })
 
 test('triggers4-5: cron_trigger isolated/defang/direct/dedicated/keepLast 完整路由', async () => {

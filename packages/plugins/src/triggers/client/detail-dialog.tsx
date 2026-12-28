@@ -2,20 +2,23 @@
  * Detail dialog for `builtin:triggers` (`TriggerDetailDialog`).
  * Fast Refresh compliant: exports only React components and TypeScript types.
  */
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, ModalDialog, IconButton, KvGrid, List, ListRow, ScreenSection,
+  Badge, Button, Callout, EmptyState, ModalDialog, IconButton, KvGrid, List, ListRow, ScreenSection,
   Stack, StatusLight, Switch, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
 } from '@helmx/ui'
-import { useConversationSummaries, usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationSummaries, usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
 import {
-  formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel, TRIGGER_NOTIFY_COPY,
+  encodeTriggerSelection, formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel, TRIGGER_NOTIFY_COPY,
   type CronJobRow, type TriggerDetailSelection, type WebhookRow,
 } from './models.ts'
 import { TRIGGERS_COPY } from './copy.ts'
 import { TriggerWorkflowRuns } from './workflow-runs.tsx'
 import { workflowRunTarget } from './workflow-data.ts'
+import { useTriggerRunPage } from './run-data.ts'
+
+const isTimingActive = (run: ConversationSummary) => run.status === 'working' || run.status === 'blocked' || run.pendingAskCount > 0
 
 function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
   run: ConversationSummary; nowMs?: number; onPeek: (id: number) => void; onOpen: (id: number) => void
@@ -60,16 +63,44 @@ function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
   )
 }
 
+function TriggerConversationRuns({ tag, manualRevision, onPeek, onOpen }: {
+  tag: string; manualRevision: number; onPeek: (id: number) => void; onOpen: (id: number) => void
+}): ReactNode {
+  const t = usePluginTranslator()
+  const [cursors, setCursors] = useState<string[]>([])
+  const query = useTriggerRunPage(tag, cursors.at(-1), manualRevision)
+  const runs = query.data?.conversations
+  const nextCursor = query.data?.nextCursor
+  const nowMs = useSharedNowMs(runs?.some(isTimingActive) ?? false)
+  return (
+    <ScreenSection title={t(TRIGGERS_COPY.runsSection)}>
+      <PluginQueryState query={query} />
+      {runs?.length ? (
+        <List density="compact" label={t(TRIGGERS_COPY.runsSection)}>
+          {runs.map(run => <TriggerRunRow key={run.id} run={run} nowMs={nowMs} onPeek={onPeek} onOpen={onOpen} />)}
+        </List>
+      ) : runs && !query.error ? <EmptyState compact title={t(TRIGGERS_COPY.runsEmpty)} /> : null}
+      {(cursors.length > 0 || nextCursor !== undefined) && (
+        <Stack direction="horizontal" gap="sm" wrap>
+          <Button size="sm" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>{t(TRIGGERS_COPY.previousPage)}</Button>
+          <Button size="sm" disabled={query.pending || query.error !== undefined || nextCursor === undefined}
+            onClick={() => { if (nextCursor !== undefined) setCursors([...cursors, nextCursor]) }}>{t(TRIGGERS_COPY.nextPage)}</Button>
+        </Stack>
+      )}
+    </ScreenSection>
+  )
+}
+
 export interface TriggerDetailDialogProps {
   cronJob?: CronJobRow; webhook?: WebhookRow
-  runs?: ReadonlyArray<ConversationSummary>; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
+  manualRevision?: number; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
   notice?: string; triggeredRunId?: string; presetLabels?: ReadonlyMap<string, string>
   onToggleCron?: (job: CronJobRow) => void; onEdit?: (target: TriggerDetailSelection) => void
   onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
 export function TriggerDetailDialog({
-  cronJob, webhook, runs = [], inline, busy, pendingKey, error, notice, triggeredRunId, presetLabels,
+  cronJob, webhook, manualRevision = 0, inline, busy, pendingKey, error, notice, triggeredRunId, presetLabels,
   onToggleCron, onEdit, onTrigger, onClose, onRequestDelete,
 }: TriggerDetailDialogProps): ReactNode {
   const ctx = usePluginContext()
@@ -90,8 +121,7 @@ export function TriggerDetailDialog({
   const targetConversationId = trigger?.targetConversationId
   const { byId } = useConversationSummaries(targetConversationId === undefined ? [] : [targetConversationId])
   const targetConversation = targetConversationId === undefined ? undefined : byId.get(targetConversationId)?.summary
-  const ticking = (run: ConversationSummary) => run.status === 'working' || run.status === 'blocked' || run.pendingAskCount > 0
-  const nowMs = useSharedNowMs(targetConversationId === undefined ? runs.some(ticking) : !!targetConversation && ticking(targetConversation))
+  const nowMs = useSharedNowMs(!!targetConversation && isTimingActive(targetConversation))
   const peekConversation = (id: number): void => ctx.openConversationInSplit(id)
   const openConversation = (id: number): void => ctx.openScreen(`conversation:${id}`)
   const deleteTarget: TriggerDetailSelection | undefined = cronJob
@@ -99,6 +129,8 @@ export function TriggerDetailDialog({
     : webhook
       ? { kind: 'webhook', id: webhook.id }
       : undefined
+
+  const runTag = deleteTarget && encodeTriggerSelection(deleteTarget)
 
   return (
     <ModalDialog size="md"
@@ -210,18 +242,8 @@ export function TriggerDetailDialog({
             </Stack>
           )}
         </ScreenSection>
-      ) : (
-        <ScreenSection title={`${t(TRIGGERS_COPY.runsSection)} (${runs.length})`}>
-          {runs.length === 0 ? (
-            <div className="tg-note">{t(TRIGGERS_COPY.runsEmpty)}</div>
-          ) : (
-            <List density="compact" label={t(TRIGGERS_COPY.runsSection)}>
-              {runs.map((run) => (
-                <TriggerRunRow key={run.id} run={run} nowMs={nowMs} onPeek={peekConversation} onOpen={openConversation} />
-              ))}
-            </List>
-          )}
-        </ScreenSection>
+      ) : runTag && (
+        <TriggerConversationRuns key={runTag} tag={runTag} manualRevision={manualRevision} onPeek={peekConversation} onOpen={openConversation} />
       )}
     </ModalDialog>
   )

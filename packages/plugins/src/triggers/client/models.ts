@@ -5,6 +5,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type StatusLightTone } from '@helmx/ui'
 import type { NormalizedTriggerTarget, TriggerKind, TriggerSessionMode, WebhookMeta } from '../contracts.js'
 import type { CronJob } from '../cron/contracts.js'
+import type { AlertingRunStatus } from '../run-summaries.js'
 import { TRIGGERS_COPY, triggerModeIsolated, triggerTargetConversation, triggerTargetProfile } from './copy.ts'
 
 export type { TriggerSessionMode }
@@ -36,32 +37,6 @@ export function formatTriggerTargetSummary(
   }
   const modeLabel = row.mode === 'dedicated' ? resolveLocalizedText(TRIGGERS_COPY.modeDedicated, locale) : triggerModeIsolated(row.keepLast, locale)
   return `${modeLabel} · ${triggerTargetProfile(row.profileId || DEFAULT_TRIGGER_PROFILE_ID, locale)}`
-}
-
-export function indexTriggerRuns(conversations: ReadonlyArray<ConversationSummary>): Map<string, ConversationSummary[]> {
-  const runsByTrigger = new Map<string, ConversationSummary[]>()
-  for (const run of conversations) {
-    if (run.parentConversationId !== undefined) continue
-    for (const tag of new Set(run.tags)) {
-      if (!parseTriggerSelection(tag)) continue
-      const runs = runsByTrigger.get(tag)
-      if (runs) runs.push(run)
-      else runsByTrigger.set(tag, [run])
-    }
-  }
-  for (const runs of runsByTrigger.values()) runs.sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-  return runsByTrigger
-}
-
-export type AlertingRunStatus = 'error' | 'blocked' | 'working'
-export function alertingRunStatus(runs: ReadonlyArray<ConversationSummary>): AlertingRunStatus | undefined {
-  let status: AlertingRunStatus | undefined
-  for (const run of runs) {
-    if (run.status === 'error') return 'error'
-    if (run.status === 'blocked' || run.pendingAskCount > 0) status = 'blocked'
-    else if (run.status === 'working') status ??= 'working'
-  }
-  return status
 }
 
 export const triggerDeleteKey = ({ kind, id }: TriggerDetailSelection): string => `${kind === 'cron' ? 'delete' : 'webhook-delete'}:${id}`

@@ -3042,6 +3042,13 @@
       ]
     },
     {
+      "qualifiedId": "builtin:triggers:run_summaries",
+      "visibility": "public",
+      "inputFields": [
+        "profileId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:triggers:webhook_create",
       "visibility": "public",
       "inputFields": [
