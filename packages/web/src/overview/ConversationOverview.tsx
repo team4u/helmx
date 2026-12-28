@@ -23,7 +23,8 @@ import {
   useAuthConnection, useGroupedUi, useLocationTargets,
   useHelmxSelector, usePluginCatalogReady, usePlugins, useProfilesSlice, useStoreActions,
 } from '../lib/store-context.js'
-import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
+import { DeleteImpactSummary } from '../shell/DeleteImpactSummary.js'
+import { BatchActionBar } from '../ui/BatchActionBar.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { useActivityBackground, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
@@ -489,8 +490,14 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       )}
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
-          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} busy={batch.busy}
-            canSelectMore={batch.haveMissingGroups} knownDescendantCount={batch.selectedDescendants} extraActions={
+          <BatchActionBar className="overview-batch-bar" busy={batch.busy} selectedCount={batch.selectedIds.size}
+            selectableCount={Math.max(batch.selectableIds.length, Number(batch.haveMissingGroups))}
+            isAllSelected={batch.isAllSelected} deleting={batch.deleting} deleteDisabled={batch.deleteDisabled}
+            onExit={batch.exitBatchMode} onToggleSelectAll={batch.toggleSelectAll}
+            confirmOpen={batch.confirmOpen} onConfirmOpenChange={batch.setConfirmOpen}
+            onRequestDelete={batch.requestDeleteConfirm} onConfirmDelete={() => void batch.executeBatchDelete()}
+            deleteConfirmChildren={batch.confirmOpen ? <DeleteImpactSummary mode="batch" targetIds={[...batch.selectedIds]} knownDescendantCount={batch.selectedDescendants} /> : undefined}
+            extraActions={
             <>
               {batch.pinTargets.length > 0 && (
                 <Button size="sm" icon={batch.pin ? 'pin' : 'pin-off'} disabled={batch.busy} pending={batch.patching === 'pin'} onClick={() => void batch.patch('pin')}>
@@ -502,6 +509,11 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
                   {t('shell.overview.markSelectedRead', { count: batch.unread.length })}
                 </Button>
               )}
+              <Button size="sm" pending={batch.archiving} disabled={!batch.archiveCount || batch.busy} onClick={() => void batch.executeBatchArchive()}>
+                {t(isArchivedView
+                  ? batch.archiving ? 'shell.archived.restoring' : 'shell.archived.restoreCount'
+                  : batch.archiving ? 'shell.agents.archiving' : 'shell.agents.archiveCount', { count: batch.archiveCount })}
+              </Button>
             </>
           } />
           {batch.resolving && <LoadingState label={t(isArchivedView ? 'shell.overview.archiveSelectionLoading' : 'shell.overview.selectionLoading')} iconSize={13} />}
@@ -531,7 +543,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           viewed={viewedConversationIds} isSplit={isSplit} onTarget={openTargetRequest} onSplit={openRightConversation}
           scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? directories : [], onSelectProject: handleSelectProject,
             showAutomated: () => applyFilterParam({ source: 'automated' }),
-            searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv }} />
+            searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv,
+            onWindowChange: page.onWindowChange, restored: page.restored, restoring: page.initialLoading }} />
       )}
       {(showMore || moreFocused) && (
         <div ref={moreRef} className="overview-empty">
@@ -540,7 +553,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
             onFocus={() => setMoreFocused(true)}
             onBlur={() => setMoreFocused(false)}
             onClick={() => { if (!loading) load(undefined, true) }}>
-            {error ? t('common.retry') : t(isArchivedView ? 'shell.overview.loadMoreArchived' : 'shell.overview.loadMore', { count: visibleCards.length, total: visibleCount })}
+            {error ? t('common.retry') : t(isArchivedView ? 'shell.overview.loadMoreArchived' : 'shell.overview.loadMore', { count: page.loadedCount, total: visibleCount })}
           </Button>
         </div>
       )}

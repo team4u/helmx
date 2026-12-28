@@ -1,5 +1,4 @@
 import { hasDialogueEntry } from '../conversation/entry-window-model.js'
-import { unreadCompletion } from '../shell/conversation-status-model.js'
 import type { OverviewCard } from './overview-model.js'
 import { isQuiet } from '../lib/quiet-turn.js'
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
@@ -115,19 +114,21 @@ async function runBatchPatch<T extends BatchPatchTarget>(
   }
 }
 
-type ResultCard = Pick<OverviewCard, 'root' | 'childMatch'> & { bucket: OverviewCard['bucket'] | null }
+type ReadTarget = Pick<ConversationSummary, 'id' | 'status' | 'unread' | 'stateChangeSeq'>
+type ResultCard<Root extends ReadTarget> = Pick<OverviewCard, 'childMatch'> & { root: Root; bucket: OverviewCard['bucket'] | null }
+const unreadCompletion = (root: ReadTarget, viewed?: ReadonlySet<number>) => root.status === 'done' && root.unread && !viewed?.has(root.id)
 
 // A tree can still have an unread root while a child runs or waits for an answer.
-export function unreadResultTarget(card: ResultCard, viewed?: ReadonlySet<number>) {
+export function unreadResultTarget<Root extends ReadTarget>(card: ResultCard<Root>, viewed?: ReadonlySet<number>) {
   if (!card.childMatch && card.bucket === 'unread_done' && unreadCompletion(card.root, viewed)) return card.root
 }
 
-export function unreadResultTargets(cards: readonly ResultCard[]) {
+export function unreadResultTargets<Root extends ReadTarget>(cards: readonly ResultCard<Root>[]) {
   return cards.flatMap(card => unreadResultTarget(card) ?? [])
 }
 
 export const markConversationsRead = (
-  conversations: readonly ConversationSummary[],
+  conversations: readonly ReadTarget[],
   checkScope?: (ids: readonly number[]) => string | undefined,
 ): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter(c => unreadCompletion(c)), { unread: false }, checkScope)
 

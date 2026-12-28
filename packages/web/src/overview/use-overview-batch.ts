@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
+import { CoreRpcError } from '@helmx/protocol/browser'
 import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import { errorText } from '../lib/error-text.js'
-import { useStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { isConversationBulkSelectable, resolveShiftRangeIds } from '../shell/sidebar-model.js'
-import { useBulkArchive } from '../shell/use-bulk-archive.js'
+import { isConversationArchivable, isConversationBulkDeletable, resolveShiftRangeIds } from '../shell/sidebar-model.js'
+import { archiveBatchNotice, archiveUndo, patchConversationsArchivedDetailed } from '../shell/archive-ops.js'
+import { useBatchConversationDelete } from '../shell/use-batch-conversation-delete.js'
 import { useConversationScopeCheck } from './use-conversation-grouping.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned, unreadResultTarget } from './overview-actions-model.js'
 import type { usePagedOverview } from './use-paged-overview.js'
-import { OVERVIEW_ROWS_CHANGED, type OverviewSelectionRoot } from './use-overview-pages.js'
+import { OVERVIEW_ROWS_CHANGED } from './use-overview-pages.js'
+import type { OverviewSelectionRoot } from './overview-window.js'
 
 type Patch = 'read' | 'pin'
 type PagedSelection = ReturnType<typeof usePagedOverview>['selection']
@@ -19,25 +21,31 @@ type GroupAdditions = ReadonlyMap<string, readonly OverviewSelectionRoot[]>
 const EMPTY_ADDITIONS: GroupAdditions = new Map()
 
 function selectionGroups(selection: PagedSelection, additions: GroupAdditions) {
-  return selection.sections.filter(section => !section.collapsed).map(({ key, rows }) => {
-    const candidates = new Map(rows.map(({ root, bucket, subtreeRevision, serverDescendantCount }) =>
-      [root.id, { root, bucket, subtreeRevision, descendantCount: serverDescendantCount }]))
+  return selection.sections.filter(section => !section.collapsed).map(({ key }) => {
+    const visited = selection.groups.get(key)
     const loaded = additions.get(key)
-    for (const row of loaded ?? []) {
-      const root = selection.rootOf(row)
-      if (root && !candidates.has(root.id)) candidates.set(root.id, { root, bucket: row.bucket, subtreeRevision: row.subtreeRevision, descendantCount: row.descendantCount })
-    }
-    return { key, candidates: [...candidates.values()], complete: loaded !== undefined || selection.groupComplete(key) }
+    const latest = new Map(visited?.roots.map(row => [row.root.id, row]))
+    const candidates = (loaded ?? visited?.roots ?? []).flatMap(row => {
+      const newer = latest.get(row.root.id)
+      const candidate = newer && newer.seq >= row.seq ? newer : row
+      const root = selection.rootOf(candidate)
+      return root ? [{ ...candidate, root }] : []
+    })
+    return { key, candidates, complete: loaded !== undefined || visited?.complete === true }
   })
 }
 
-const selectableRoots = (group: ReturnType<typeof selectionGroups>[number]): ConversationSummary[] =>
-  group.candidates.map(candidate => candidate.root).filter(isConversationBulkSelectable)
+const selectableRoots = (group: ReturnType<typeof selectionGroups>[number]) =>
+  group.candidates.map(candidate => candidate.root).filter(isConversationBulkDeletable)
 
 export function useOverviewBatch(selection: PagedSelection, archived: boolean, scopeKey?: string) {
   const { t } = useWebLocale()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey)
+  const store = useHelmxExternalStore()
+  const connected = useHelmxSelector(state => state.auth.sseConnected)
+  const canSend = useStableCallback(() => store?.getAuthSlice().sseConnected === true)
+  const [archiving, setArchiving] = useState(false)
   const [patching, setPatching] = useState<Patch>()
   const [resolving, setResolving] = useState(false)
   const [readingGroup, setReadingGroup] = useState<string>()
@@ -49,7 +57,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
   const additions = extra && extra.version === version ? extra.pages : EMPTY_ADDITIONS
   const groups = useMemo(() => selectionGroups(selection, additions), [selection, additions])
   const pool = useMemo(() => groups.flatMap(group => group.candidates.map(candidate => candidate.root)), [groups])
-  const eligibleIds = useMemo(() => new Set(pool.filter(isConversationBulkSelectable).map(root => root.id)), [pool])
+  const eligibleIds = useMemo(() => new Set(pool.filter(isConversationBulkDeletable).map(root => root.id)), [pool])
   const subtreeRevisions = useMemo(() => new Map(groups.flatMap(group => group.candidates.flatMap(({ root, subtreeRevision }) =>
     subtreeRevision === undefined ? [] : [[root.id, subtreeRevision] as const]))), [groups])
   const reportSelectionError = useStableCallback((error: unknown) => {
@@ -66,7 +74,7 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
     const controller = new AbortController()
     preflight.current = controller
     try {
-      const selectedRoots = [...additions.values()].flatMap(roots => roots.filter(({ root }) => selectedIds.has(root.id)))
+      const selectedRoots = groups.flatMap(group => group.candidates.filter(({ root }) => selectedIds.has(root.id)))
       await selection.verifySelection(controller.signal, selectedRoots)
       return !controller.signal.aborted
     } catch (error) {
@@ -76,24 +84,36 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
       if (preflight.current === controller) preflight.current = null
     }
   })
-  const settledPool = useRef<readonly ConversationSummary[]>([])
+  const selectableIds = useMemo(() => [...eligibleIds], [eligibleIds])
+  const settledIds = useRef<readonly number[]>([])
   useIsomorphicLayoutEffect(() => {
-    if (!selection.settling) settledPool.current = pool
-  }, [selection.settling, pool])
+    if (!selection.settling) settledIds.current = selectableIds
+  }, [selection.settling, selectableIds])
   // Retain selection intent across loading. Only the current settled pool can authorize mutations.
-  const batch = useBulkArchive({ renderedRoots: !archived && selection.settling ? settledPool.current : pool, settling: selection.settling,
-    targetArchived: !archived, pushNotice, t, checkScope, checkSelection, selectionVersion: version, subtreeRevisions })
-  const busy = selection.settling || resolving || !!readingGroup || !!patching || batch.deleting || batch.archiving
-  const { selectable, selectedIds, archivable } = batch
+  const batch = useBatchConversationDelete({ selectableIds: !archived && selection.settling ? settledIds.current : selectableIds,
+    expectedArchived: archived, busy: selection.settling || archiving, deleteDisabled: !connected,
+    canSend, pushNotice, t, checkScope, checkSelection, selectionVersion: version, subtreeRevisions })
+  const busy = selection.settling || resolving || !!readingGroup || !!patching || batch.deleting || archiving
+  const { selectable, selectedIds } = batch
+  const archivable = useMemo(() => selectedIds.size ? pool.filter(root => selectedIds.has(root.id) && isConversationArchivable(root)) : [], [pool, selectedIds])
   const selectedDescendants = useMemo(() => groups.reduce((total, group) => total + group.candidates.reduce((count, candidate) =>
     count + (selectedIds.has(candidate.root.id) ? candidate.descendantCount ?? 0 : 0), 0), 0), [groups, selectedIds])
   if (extra && (extra.version !== version || !batch.batchMode)) setExtra(undefined)
   const executeBatchArchive = async () => {
-    if (busy) return
-    setResolving(true)
+    if (busy || !archivable.length) return
+    setArchiving(true)
     try {
-      if (await checkSelection()) await batch.executeBatchArchive()
-    } finally { setResolving(false) }
+      if (!await checkSelection()) return
+      const error = checkScope?.(archivable.map(root => root.id))
+      if (error) { pushNotice({ type: 'notification', level: 'error', title: error }); return }
+      const undoHistory = store?.archiveUndoHistory
+      for (const root of archivable) undoHistory?.track(root)
+      const targetArchived = !archived
+      const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived, { useExpectedStateSeq: true })
+      const undo = succeeded.length ? archiveUndo(succeeded, { targetArchived, undoHistory, getConversation: store?.getConversationSummary, pushNotice, t }) : undefined
+      pushNotice(archiveBatchNotice(targetArchived, outcome, t, undo))
+      batch.exitBatchMode()
+    } finally { setArchiving(false) }
   }
   useIsomorphicLayoutEffect(() => () => {
     selectionRequest.current?.abort()
@@ -191,20 +211,19 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
     } finally { setPatching(undefined) }
   }
 
-  const markGroupRead = async (section: PagedSelection['sections'][number]) => {
+  const markGroupRead = async (groupKey: string) => {
     if (busy || selectionRequest.current) return
     const controller = new AbortController()
     selectionRequest.current = controller
-    setReadingGroup(section.key)
+    setReadingGroup(groupKey)
     try {
-      const unloaded = selection.groupComplete(section.key) ? []
-        : (await selection.readRemaining([section.key], controller.signal)).get(section.key) ?? []
-      await selection.verifySelection(controller.signal, unloaded)
-      const targets = section.rows.flatMap(row => unreadResultTarget(row) ?? [])
-      for (const row of unloaded) {
+      const visited = selection.groups.get(groupKey)
+      const roots = visited?.complete ? visited.roots : (await selection.readRemaining([groupKey], controller.signal)).get(groupKey) ?? []
+      await selection.verifySelection(controller.signal, roots)
+      const targets = roots.flatMap(row => {
         const root = selection.rootOf(row)
-        if (root && unreadResultTarget({ root, bucket: row.bucket })) targets.push(root)
-      }
+        return root ? unreadResultTarget({ root, bucket: row.bucket }) ?? [] : []
+      })
       const outcome = await markConversationsRead(targets, checkScope)
       if (outcome.attempted) pushNotice(markReadBatchNotice(outcome, t))
     } catch (error) {
@@ -215,6 +234,6 @@ export function useOverviewBatch(selection: PagedSelection, archived: boolean, s
     }
   }
 
-  return { ...batch, executeBatchArchive, busy, resolving, readingGroup, markGroupRead, toggleSelect, toggleSelectAll, isAllSelected, haveMissingGroups, groupSelection,
+  return { ...batch, selectableIds, archiveCount: archivable.length, archiving, executeBatchArchive, busy, resolving, readingGroup, markGroupRead, toggleSelect, toggleSelectAll, isAllSelected, haveMissingGroups, groupSelection,
     patching, patch, unread, pin, pinTargets, checkScope, selectedDescendants }
 }

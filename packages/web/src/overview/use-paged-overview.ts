@@ -13,7 +13,15 @@ import {
   archivedOverviewCard, byRecency, overviewGroupFromQuery,
   type ConversationListSection, type OverviewCard, type OverviewFilterState,
 } from './overview-model.js'
-import { useOverviewPages, type OverviewPageQuery, type OverviewSelectionRoot } from './use-overview-pages.js'
+import { useOverviewPages, type OverviewPageQuery } from './use-overview-pages.js'
+import { mutationRoot, overviewCardHeight, type OverviewPosition, type OverviewSelectionRoot } from './overview-window.js'
+
+export interface OverviewGridSlot extends OverviewPosition {
+  key: string | number
+  estimate: number
+  card?: OverviewCard
+  selection?: OverviewSelectionRoot
+}
 
 const EMPTY_COUNTS: ConversationTreeQueryResult['counts'] = { all: 0, running: 0, needs_attention: 0, unread_done: 0, quiet: 0, archived: 0 }
 const EMPTY_OPTIONS: NonNullable<ConversationTreeQueryResult['options']> = {
@@ -101,7 +109,7 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
 
   // SSE invalidates the catalog. The query alone establishes group membership and order.
   const invalidation = useMemo(() => ({}), [conversations, profiles, plugins, directories, badgeValues, background, trackingDocs, pendingAsks, sseConnected])
-  const { result, pages, readRemaining, verifySelection, refresh, ...paging } = useOverviewPages(query, day, invalidation, collapsed)
+  const { result, pages, hotRows, selectionGroups, readRemaining, verifySelection, refresh, ...paging } = useOverviewPages(query, day, invalidation, collapsed)
   const selectionVersion = useMemo(() => ({}), [query, day, result?.rowsRevision, result?.bootId])
   // Options are scoped to the directory, independent of search, bucket and the other filters.
   const [lastOptions, setLastOptions] = useState<{ scope?: string; locale: string; options: typeof EMPTY_OPTIONS }>()
@@ -110,13 +118,13 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
 
   const attentionIds = useMemo(() => {
     const ids = new Set<number>()
-    for (const page of pages.values()) for (const { row } of page.rows) {
+    for (const { row } of hotRows) {
       for (const id of row.attentionIds ?? []) {
         if (id !== row.representative.id && id !== row.activeSource?.id && !byId.has(id)) ids.add(id)
       }
     }
     return ids
-  }, [pages, byId])
+  }, [hotRows, byId])
   const coldAttention = useRetainedConversationSummaries(attentionIds)
   const attentionById = useMemo(() => new Map(coldAttention.summaries.map(summary => [summary.id, summary])), [coldAttention.summaries])
 
@@ -129,10 +137,10 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
     return live && (live.stateChangeSeq > wire.stateChangeSeq || currentSeq >= seq && live.stateChangeSeq === wire.stateChangeSeq) ? live : wire
   }, [canUseLive, byId, currentSeq])
 
-  const sections = useMemo<ConversationListSection[]>(() => {
+  const sections = useMemo<(ConversationListSection & { slots: readonly OverviewGridSlot[] })[]>(() => {
     if (!result) return []
     const loadedRoots = new Map<number, ConversationSummary>()
-    if (canUseLive && !text) for (const page of pages.values()) for (const { row, seq } of page.rows) {
+    if (canUseLive && !text) for (const { row, seq } of hotRows) {
       loadedRoots.set(row.root.id, latest(row.root, seq))
     }
     const membersByRoot = new Map<number, ConversationSummary[]>()
@@ -151,27 +159,45 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
       }
     }
     return result.groups.map(group => {
-      const items = (pages.get(group.key)?.rows ?? []).map(({ row, seq }) => {
-        const localMembers = membersByRoot.get(row.root.id) ?? []
-        const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
-        return projectCard(row, seq, latest, [...localMembers, ...sources], background, profileNames, !!text, !!profileId, t)
-      })
+      const page = pages.get(group.key)
+      const slots: OverviewGridSlot[] = []
+      const items: OverviewCard[] = []
+      for (const segment of page?.segments ?? []) {
+        while (slots.length < segment.start) {
+          const index = slots.length
+          slots.push({ key: `slot:${group.key}:${index}`, groupKey: group.key, index, estimate: overviewCardHeight('quiet', false) })
+        }
+        for (const [offset, slot] of segment.slots.entries()) {
+          const hot = segment.rows?.[offset]
+          let card: OverviewCard | undefined
+          if (hot) {
+            const { row, seq } = hot
+            const localMembers = membersByRoot.get(row.root.id) ?? []
+            const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
+            card = projectCard(row, seq, latest, [...localMembers, ...sources], background, profileNames, !!text, !!profileId, t)
+            items.push(card)
+          }
+          const index = segment.start + offset
+          slots.push({ ...slot, key: `slot:${group.key}:${index}`, groupKey: group.key, index, card })
+        }
+      }
       return {
-        key: group.key, items, count: group.count, unreadRootCount: group.unreadRootCount, rows: items.filter(item => !item.childMatch),
+        key: group.key, items, slots, count: group.count, unreadRootCount: group.unreadRootCount, rows: items.filter(item => !item.childMatch),
         collapsed: group.key !== 'flat' && collapsed.has(group.key), group: overviewGroupFromQuery(group, t),
       }
     })
-  }, [result, pages, conversations, byId, attentionById, latest, canUseLive, background, profileNames, text, profileId, collapsed, t])
+  }, [result, pages, hotRows, conversations, byId, attentionById, latest, canUseLive, background, profileNames, text, profileId, collapsed, t])
   const cards = useMemo(() => sections.flatMap(section => section.items), [sections])
   const rootOf = ({ root: wire, seq }: OverviewSelectionRoot) => {
     if (!boot || store?.isConversationQueryRowObsolete(wire.id, { bootId: boot, seq })) return
-    const root = latest(wire, seq)
+    const live = canUseLive ? byId.get(wire.id) : undefined
+    const root = live && (live.stateChangeSeq > wire.stateChangeSeq || currentSeq >= seq && live.stateChangeSeq === wire.stateChangeSeq) ? mutationRoot(live) : wire
     if (isConversationArchived(root) === (bucket === 'archived')) return root
   }
   return {
     ...paging, sections, cards, options, counts: result?.counts ?? EMPTY_COUNTS, ready: result !== undefined,
     coverage: result?.coverage,
     selection: { version: selectionVersion, sections, collapsed, readRemaining, verifySelection, refresh, rootOf, settling: paging.initialLoading,
-      groupComplete: (key: string) => pages.has(key) && !pages.get(key)?.nextCursor },
+      groups: selectionGroups },
   }
 }
