@@ -9,8 +9,9 @@ import { Button, DockTray, DockTrayRow, formatStopwatchMs } from '@helmx/ui'
 import { useConversationPreview, ConversationActivityLine, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
 import { COPY, STATUS_COPY, statusLabel, traceOpenChildLabel, traceOpenWorkbenchRunLabel, trayAwaitingElapsed, trayCountLabel } from './copy.js'
 import { ProgressBadge } from './ExecutionPrimitives.js'
-import { useConversationsForDiscovery, useT, useWorkflowConversationSummaries, useWorkflowRunsDoc } from './hooks.js'
-import { buildActiveTraySummary, buildExecutionTree, canAttachSubagentByCall, executionConversationIds, executionLightStatus, isActiveNode, type ActiveTrayItem, type ActiveTraySummary } from './models.js'
+import { useWorkflowExecutionConversations } from './execution-conversations.js'
+import { useT, useWorkflowRunsDoc } from './hooks.js'
+import { buildActiveTraySummary, executionLightStatus, type ActiveTrayItem, type ActiveTraySummary } from './models.js'
 
 function ActiveTrayLiveLine({ item, inline = false }: { item: ActiveTrayItem; inline?: boolean }): ReactNode {
   const { t } = useT()
@@ -92,18 +93,14 @@ export function WorkflowActiveTray(props: Partial<ComposerScopeProps>): ReactNod
   const ctx = usePluginContext(), locale = usePluginLocale()
   const conversationId = props.conversation?.id ?? ctx.conversationId
   const { runs } = useWorkflowRunsDoc(conversationId)
-  // A settled workflow can surface again when a recorded node needs input. Keep discovery
-  // for those runs and unbound native children without cold-reading the entire history.
-  const discover = conversationId !== undefined && runs.some(run => canAttachSubagentByCall(run)
-    || run.kind !== 'subagent' && run.status !== 'running' && run.resumedByRunId === undefined
-    && run.nodes?.some(node => node.conversationId !== undefined && node.status !== 'aborted'))
-  const discovery = useConversationsForDiscovery(discover)
-  const ids = useMemo(() => conversationId === undefined || discover ? [] : executionConversationIds(
-    buildExecutionTree({ rootConversationId: conversationId, conversations: [], runs }).filter(isActiveNode),
-  ), [conversationId, discover, runs])
-  const summaries = useWorkflowConversationSummaries(ids)
-  const summary = useMemo(() => conversationId === undefined ? undefined : buildActiveTraySummary({
-    rootConversationId: conversationId, conversations: discover ? discovery : [...summaries.values()], runs,
-  }, locale), [conversationId, discover, discovery, summaries, runs, locale])
+  const { input, byId } = useWorkflowExecutionConversations(conversationId, runs)
+  const summary = useMemo(() => {
+    if (!input) return undefined
+    const result = buildActiveTraySummary(input, locale)
+    const available = (id: number | undefined) => id !== undefined && byId.get(id)?.missing !== true ? id : undefined
+    return { ...result, items: result.items.map(item => ({
+      ...item, conversationId: available(item.conversationId), activityConversationId: available(item.activityConversationId),
+    })) }
+  }, [input, byId, locale])
   return conversationId === undefined || !summary || summary.items.length === 0 ? null : <ActiveTrayInner conversationId={conversationId} summary={summary} />
 }

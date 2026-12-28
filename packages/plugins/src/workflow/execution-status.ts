@@ -4,9 +4,10 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts-types.j
 export type ExecutionStatus = 'blocked' | 'working' | 'aborted' | 'error' | 'done' | 'pending'
 export type ExecutionNodeKind = 'workflow' | 'agent' | 'action'
 export interface ExecutionAggregate { status: ExecutionStatus; total: number; done: number; running: number; blocked: number; error: number; aborted: number }
-export interface ExecutionNode {
+export type ExecutionConversation = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId' | 'createdAt' | 'status' | 'pendingAskCount'>
+export interface ExecutionNode<T extends ExecutionConversation = ConversationSummary> {
   key: string; kind: ExecutionNodeKind; conversationId?: number; run?: WorkflowRunSummary; runNode?: WorkflowNodeState
-  summary?: ConversationSummary; label?: string; status: ExecutionStatus; children: ExecutionNode[]; aggregated: ExecutionAggregate; updatedAt: number; settledAt: number
+  summary?: T; label?: string; status: ExecutionStatus; children: ExecutionNode<T>[]; aggregated: ExecutionAggregate; updatedAt: number; settledAt: number
 }
 
 export interface WorkflowTaskNode extends Omit<ExecutionNode, 'summary' | 'run' | 'children'> {

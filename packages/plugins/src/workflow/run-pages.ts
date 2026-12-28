@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { HelmxError, matchesSearchQuery, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts-types.js'
-import { executionListSortBucket, isActiveExecutionStatus, resolveRunDisplayStatus, type ExecutionNode, type WorkflowTaskNode } from './execution-status.js'
+import { executionListSortBucket, isActiveExecutionStatus, resolveRunDisplayStatus, type ExecutionConversation, type ExecutionNode, type WorkflowTaskNode } from './execution-status.js'
 import { buildExecutionTree, type BuildExecutionTreeInput } from './execution-tree.js'
 
 interface PagePosition { bucket: number; time: number; key: string }
@@ -57,12 +57,14 @@ export function workflowRunMatchesQuery(run: WorkflowRunSummary, query: string):
   ], query)
 }
 
-function taskPosition(node: ExecutionNode): PagePosition {
+type IndexedTask = ExecutionNode<ExecutionConversation>
+
+function taskPosition(node: IndexedTask): PagePosition {
   return { bucket: 0, time: node.settledAt, key: node.key }
 }
 
-function findFocusedTask(tree: ExecutionNode[], runs: readonly WorkflowRunSummary[], runId: string): ExecutionNode | undefined {
-  const contains = (node: ExecutionNode, id: string): boolean => node.run?.id === id || node.children.some(child => contains(child, id))
+function findFocusedTask(tree: IndexedTask[], runs: readonly WorkflowRunSummary[], runId: string): IndexedTask | undefined {
+  const contains = (node: IndexedTask, id: string): boolean => node.run?.id === id || node.children.some(child => contains(child, id))
   const byId = new Map(runs.map(run => [run.id, run]))
   const seen = new Set<string>()
   for (let id: string | undefined = runId; id !== undefined && !seen.has(id); id = byId.get(id)?.resumedByRunId) {
@@ -76,13 +78,16 @@ function findFocusedTask(tree: ExecutionNode[], runs: readonly WorkflowRunSummar
 
 const MAX_TASK_HISTORY_PAGE_BYTES = 1_536 * 1024
 
-export function indexWorkflowTasks(input: BuildExecutionTreeInput) {
+function historyTaskVersion(task: IndexedTask): unknown {
+  return [task.key, task.status, task.run?.id, task.settledAt, task.updatedAt, task.children.map(historyTaskVersion)]
+}
+
+export function indexWorkflowTasks(input: BuildExecutionTreeInput<ExecutionConversation>) {
   const tree = buildExecutionTree(input)
   const history = tree.filter(node => !isActiveExecutionStatus(node.aggregated.status))
   // Active progress does not change the page boundary.
-  const version = runPageFingerprint(tree.map(task => [task.key, task.aggregated.status, task.run?.id,
-    isActiveExecutionStatus(task.aggregated.status) ? undefined : [task.settledAt, task.updatedAt],
-  ]))
+  const version = runPageFingerprint(tree.map(task => isActiveExecutionStatus(task.aggregated.status)
+    ? [task.key, task.aggregated.status, task.run?.id] : historyTaskVersion(task)))
   return { rootConversationId: input.rootConversationId, tree, history, version, runs: input.runs ?? [] }
 }
 
@@ -90,7 +95,7 @@ export function workflowTaskPage(index: ReturnType<typeof indexWorkflowTasks>, l
   const { tree, history, version } = index
   const tasks: WorkflowTaskNode[] = []
   const runs = new Map<string, WorkflowRunSummary>()
-  const encode = ({ summary: _summary, run, runNode, children, ...node }: ExecutionNode, affectedRuns: Map<string, WorkflowRunSummary>): WorkflowTaskNode => {
+  const encode = ({ summary: _summary, run, runNode, children, ...node }: IndexedTask, affectedRuns: Map<string, WorkflowRunSummary>): WorkflowTaskNode => {
     if (run !== undefined && !runs.has(run.id)) affectedRuns.set(run.id, run)
     const nodeIndex = runNode === undefined ? -1 : run?.nodes?.indexOf(runNode) ?? -1
     return {

@@ -1091,7 +1091,7 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
   // P1
   const noopProj = {
     sync: () => {}, upsertRun: () => {}, beginStopping: () => {}, isStopping: () => false, refreshRunsSignal: () => {},
-    markStandaloneRunRead: () => 0, markAllStandaloneRunsRead: () => 0, reprojectOnConversationTreeChange: () => {}, reprojectOnConversationDeleted: () => {},
+    markStandaloneRunRead: () => 0, markAllStandaloneRunsRead: () => 0, upsertConversation: () => {}, reprojectOnConversationDeleted: () => {},
   }
   const makeEngineHost = (getSeq: () => number, abortFn: (id: number, g?: { expectedOwnership?: 'helmx'; expectedStateSeq?: number }) => Promise<void>) =>
     createWorkflowEngineHost({

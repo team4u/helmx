@@ -325,7 +325,14 @@ export function registerWorkflowHooks(
     }
   })
 
-  ctx.host.onEvent('conversation.upsert', () => projection.reprojectOnConversationTreeChange())
+  ctx.host.onEvent('conversation.upsert', ({ conversation }) => {
+    try {
+      // Earlier listeners can await while this conversation changes or disappears.
+      projection.upsertConversation(ctx.host.getConversation(conversation.id))
+    } catch (error) {
+      if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
+    }
+  })
   ctx.host.onEvent('conversation.deleted', (raw) => {
     const deletedId = asDeletedConversationId(raw)
     if (!projection.isStopping() && deletedId !== undefined) {
@@ -339,8 +346,6 @@ export function registerWorkflowHooks(
         .catch((error: unknown) => {
           process.stderr.write(`builtin:workflow: 会话 ${deletedId} 删除后的运行记录清理失败: ${errorMessageOf(error)}\n`)
         })
-      return
     }
-    projection.reprojectOnConversationDeleted(deletedId)
   })
 }

@@ -3131,6 +3131,14 @@
       ]
     },
     {
+      "qualifiedId": "builtin:workflow:child_links",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "pairs"
+      ]
+    },
+    {
       "qualifiedId": "builtin:workflow:complete_workflows",
       "visibility": "ui",
       "inputFields": [

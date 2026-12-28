@@ -14,6 +14,7 @@ import {
   type ConversationDepthCapability,
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
+  type WorkflowRunsSignalDocState,
 } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -37,6 +38,7 @@ import {
   type RunHeader,
 } from '../src/workflow/runs/index.js'
 import { runWorkflow } from '../src/workflow/dsl/index.js'
+import type { WorkflowChildLink, WorkflowTaskScope } from '../src/workflow/task-scope.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { makeConversationSummary } from './helpers/plugin-test-env.js'
 import { openTestService, makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
@@ -62,9 +64,23 @@ const readShard = (host: PluginHost, convId: number) =>
 const readBadges = (host: PluginHost) =>
   host.getPublicDoc('builtin:workflow', 'run-badges').value as { byConversation: Record<string, Record<string, unknown>> }
 const sessionDocEvents = () =>
-  fixture.backend.events.filter((e) => e.type === 'plugin.session_doc.updated').map((e) => e.payload as { doc: { conversationId: number } })
+  fixture.backend.events.filter((e) => e.type === 'plugin.session_doc.updated')
+    .map((e) => e.payload as { doc: { name: string; conversationId: number } })
+    .filter(e => e.doc.name === 'runs')
 const badgeDocEvents = () =>
   fixture.backend.events.filter((e) => e.type === 'plugin.doc.updated' && (e.payload as { doc: { name: string } }).doc.name === 'run-badges')
+
+function projectionConversations(conversations: ConversationSummary[]) {
+  const byId = new Map(conversations.map(conversation => [conversation.id, conversation]))
+  return {
+    listConversations: () => byId.values(),
+    getConversation(id: number) {
+      const conversation = byId.get(id)
+      if (!conversation) throw new HelmxError('not_found', `会话 ${id} 不存在`, 404)
+      return conversation
+    },
+  }
+}
 
 function makeProjectionHandles() {
   let shard: WorkflowRunSessionDocState | undefined
@@ -79,8 +95,147 @@ function makeProjectionHandles() {
     set: (v: WorkflowLocalizedBadgesDocState) => { badges = v },
     update: () => {}, flush: async () => {},
   }
-  return { runsDoc, badgesDoc, getShard: () => shard, getBadges: () => badges }
+  const scopes = new Map<number, WorkflowTaskScope>()
+  const getScope = (id: number) => scopes.get(id) ?? { epoch: 'test-epoch', tasks: 0, links: 0 }
+  const taskScopeDoc: PluginSessionDocHandle<WorkflowTaskScope> = {
+    get: getScope,
+    set: (id, scope) => { scopes.set(id, scope) },
+    update: (id, update) => { scopes.set(id, update(getScope(id))) },
+    delete: id => { scopes.delete(id) },
+    listConversationIds: () => [...scopes.keys()],
+    flush: async () => {},
+  }
+  return { runsDoc, badgesDoc, taskScopeDoc, getShard: () => shard, getBadges: () => badges }
 }
+
+test('任务分片只失效受影响的祖先，精确关联区分同名调用、重绑和删除', async () => {
+  const backend = fixture.backend
+  const upsert = (conversation: ConversationSummary) => {
+    backend.conversations.set(conversation.id, conversation)
+    backend.emit('conversation.upsert', { conversation })
+  }
+  backend.conversations.set(11, makeConv(11, 1))
+  backend.conversations.set(21, { ...makeConv(21, 2), parentToolCallId: 'spawn' })
+  let epoch: string | undefined
+  await fixture.withHost(async host => {
+    const scope = (id: number) => host.getPublicSessionDoc('builtin:workflow', 'task-scope', id).value as WorkflowTaskScope
+    const links = async () => {
+      const result = await host.invokeAction('builtin:workflow', 'child_links', {
+        conversationId: 1, pairs: [{ parentConversationId: 11, parentToolCallId: 'spawn' }],
+      }) as { links: WorkflowChildLink[]; scope: WorkflowTaskScope }
+      assert.deepEqual(result.scope, scope(1))
+      return result.links[0]
+    }
+    const previous = scope(1), other = scope(2)
+    epoch = previous.epoch
+    assert.deepEqual(await links(), { match: 'none' })
+    upsert({ ...backend.conversations.get(21)!, status: 'blocked', pendingAskCount: 1 })
+    assert.deepEqual(scope(1), previous)
+    assert.equal(scope(2).tasks, other.tasks + 1)
+    await runWf(host, 'unrelated-run', 'return 1', { conversationId: 2, wait: true })
+    assert.deepEqual(scope(1), previous)
+
+    const child = { ...makeConv(12, 11), parentToolCallId: 'spawn' }
+    upsert(child)
+    assert.deepEqual(await links(), { match: 'unique', conversationId: 12 })
+    assert.deepEqual([scope(1).tasks, scope(1).links, scope(11).tasks], [previous.tasks + 1, previous.links + 1, 1])
+    upsert({ ...child, id: 13 })
+    assert.deepEqual(await links(), { match: 'multiple' })
+    upsert({ ...child, parentToolCallId: 'resume' })
+    assert.deepEqual(await links(), { match: 'unique', conversationId: 13 })
+    // Moving an intermediate child with no tool call still moves its descendants' links and runs.
+    const { run: nested } = await runWf(host, 'nested-run', 'return 1', { conversationId: 11, wait: true })
+    const ownsNestedRun = (id: number) => readShard(host, id).runs.some(run => run.id === nested.id)
+    assert.equal(ownsNestedRun(1), true)
+    const beforeMove = scope(1), beforeMoveTarget = scope(2)
+    upsert(makeConv(11, 2))
+    assert.equal(scope(1).links, beforeMove.links + 1)
+    assert.equal(scope(2).links, beforeMoveTarget.links + 1)
+    assert.deepEqual([ownsNestedRun(1), ownsNestedRun(2)], [false, true])
+    await assert.rejects(links, (error: unknown) => error instanceof HelmxError && error.code === 'validation_error')
+    upsert(makeConv(11))
+    assert.equal(scope(2).links, beforeMoveTarget.links + 2)
+    assert.equal(ownsNestedRun(2), false)
+    upsert(makeConv(11, 1))
+    assert.equal(ownsNestedRun(1), true)
+    assert.deepEqual(await links(), { match: 'unique', conversationId: 13 })
+
+    const beforeDelete = scope(1)
+    backend.conversations.delete(13)
+    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 13 })
+    assert.deepEqual(await links(), { match: 'none' })
+    assert.deepEqual(scope(1), { ...beforeDelete, tasks: beforeDelete.tasks + 1, links: beforeDelete.links + 1 })
+  })
+  await fixture.withHost(async host => {
+    const next = host.getPublicSessionDoc('builtin:workflow', 'task-scope', 1).value as WorkflowTaskScope
+    assert.notEqual(next.epoch, epoch)
+    const restored = await host.invokeAction('builtin:workflow', 'child_links', {
+      conversationId: 1,
+      pairs: [{ parentConversationId: 11, parentToolCallId: 'spawn' }, { parentConversationId: 11, parentToolCallId: 'resume' }],
+    }) as { links: WorkflowChildLink[]; scope: WorkflowTaskScope }
+    assert.deepEqual(restored, { links: [{ match: 'none' }, { match: 'unique', conversationId: 12 }], scope: next })
+  })
+})
+
+test('独立运行活动和工具关联按已知 ID 读取，投影只在重建时扫描会话', () => {
+  const { runsDoc, badgesDoc, taskScopeDoc } = makeProjectionHandles()
+  const carrier = makeConv(2), child = { ...makeConv(3, 2), parentToolCallId: 'spawn' }
+  const summaries = new Map([[2, carrier], [3, child]])
+  const reads: number[] = []
+  let scans = 0
+  let signal: WorkflowRunsSignalDocState | undefined
+  const projection = createRunsProjection({
+    runsDoc, badgesDoc, taskScopeDoc,
+    runsSignalDoc: { get: () => { throw new Error('unused') }, set: value => { signal = value }, update: () => {}, flush: async () => {} },
+    listRuns: () => [{ id: 'wf_independent', name: 'independent', status: 'running', kind: 'workflow', createdAt: 1, updatedAt: 1,
+      carrierConversationId: 2, nodes: [{ id: 'agent', kind: 'agent', status: 'running', conversationId: 3 }],
+    }],
+    taskNodes: run => run.nodes,
+    listConversations() { scans++; return summaries.values() },
+    getConversation(id) {
+      reads.push(id)
+      const summary = summaries.get(id)
+      if (!summary) throw new HelmxError('not_found', `会话 ${id} 不存在`, 404)
+      return summary
+    },
+  })
+  projection.sync()
+  assert.deepEqual([scans, reads.splice(0), signal?.activityItems[0]?.statusTone], [1, [2, 3], 'working'])
+  summaries.set(3, { ...child, pendingAskCount: 1 })
+  projection.refreshRunsSignal()
+  assert.deepEqual([scans, reads.splice(0), signal?.activityItems[0]?.statusTone], [1, [2, 3], 'blocked'])
+  assert.deepEqual(projection.childLinks(2, [{ parentConversationId: 2, parentToolCallId: 'spawn' }]).links, [{ match: 'unique', conversationId: 3 }])
+  assert.deepEqual([scans, reads.splice(0)], [1, [2]])
+  projection.beginStopping()
+})
+
+test('任务分页复用小索引，大索引按请求释放，超限保留完整分页与深链', () => {
+  const { runsDoc, badgesDoc, taskScopeDoc } = makeProjectionHandles()
+  const runs = Array.from({ length: 300 }, (_, i): WorkflowRunSummary => ({
+    id: `wf_history_${i}`, name: `run ${i}`, kind: 'workflow', conversationId: 2, status: 'completed', createdAt: i + 1, updatedAt: i + 1,
+  }))
+  const taskNodeReads: number[] = []
+  const projection = createRunsProjection({
+    runsDoc, badgesDoc, taskScopeDoc,
+    ...projectionConversations([makeConv(1), makeConv(2)]),
+    listRuns: () => [{ ...runs[0]!, id: 'wf_small', conversationId: 1 }, ...runs],
+    taskNodes(run) { taskNodeReads.push(run.conversationId!); return run.nodes },
+  })
+  projection.sync()
+  projection.taskPage(1, 20)
+  projection.taskPage(1, 20)
+  assert.deepEqual(taskNodeReads.splice(0), [1])
+  const head = projection.taskPage(2, 20, undefined, 'wf_history_0')
+  assert.equal(head.total, runs.length)
+  assert.equal(head.focusedTask?.runId, 'wf_history_0')
+  assert.ok(head.nextCursor)
+  const next = projection.taskPage(2, 20, head.nextCursor)
+  assert.equal(next.version, head.version)
+  assert.equal(next.tasks[0]?.runId, 'wf_history_279')
+  assert.deepEqual(taskNodeReads, Array.from({ length: runs.length * 2 }, () => 2))
+  projection.beginStopping()
+  assert.throws(() => projection.taskPage(1, 20), (error: unknown) => error instanceof HelmxError && error.code === 'workflow_projection_unavailable')
+})
 
 test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输出，内部监听器仍收到终态', async () => {
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: fixture.dataDir, cwd: fixture.dataDir })
@@ -305,8 +460,8 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
   const { dataDir } = fixture
   const service = new WorkflowService({ dataDir, kv: records, autoRecoverOnRestart: false, host })
   const projection = createRunsProjection({
-    runsDoc: handles.runsDoc, badgesDoc: handles.badgesDoc,
-    listRuns: () => service.listRuns(), taskNodes: run => service.taskNodes(run), listConversations: () => [makeConv(1)],
+    runsDoc: handles.runsDoc, badgesDoc: handles.badgesDoc, taskScopeDoc: handles.taskScopeDoc,
+    listRuns: () => service.listRuns(), taskNodes: run => service.taskNodes(run), ...projectionConversations([makeConv(1)]),
   })
   t.onTestFinished(() => service.close())
   const cases: Array<{ id: string; target: AgentExecutionInfo; nodeId: string; write: 'handle' | 'header' | 'detail' | 'restart' }> = [
@@ -427,10 +582,10 @@ test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、
   ]
   const h1 = makeProjectionHandles()
   const p1 = createRunsProjection({
-    runsDoc: h1.runsDoc, badgesDoc: h1.badgesDoc,
+    runsDoc: h1.runsDoc, badgesDoc: h1.badgesDoc, taskScopeDoc: h1.taskScopeDoc,
     listRuns: () => { listRunsCalls += 1; return initialRuns },
     taskNodes: (run) => run.nodes,
-    listConversations: () => [makeConv(1)],
+    ...projectionConversations([makeConv(1)]),
   })
   p1.sync()
   assert.equal(listRunsCalls, 1)
@@ -458,7 +613,7 @@ test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、
   const total = MAX_RUN_BADGE_ENTRIES + 12
   const h2 = makeProjectionHandles()
   createRunsProjection({
-    runsDoc: h2.runsDoc, badgesDoc: h2.badgesDoc,
+    runsDoc: h2.runsDoc, badgesDoc: h2.badgesDoc, taskScopeDoc: h2.taskScopeDoc,
     listRuns: () => [
       { id: 'wf_active_running', name: 'active', conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 },
       ...Array.from({ length: total - 1 }, (_, idx) => ({
@@ -466,7 +621,7 @@ test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、
       })),
     ],
     taskNodes: (run) => run.nodes,
-    listConversations: () => Array.from({ length: total }, (_, idx) => makeConv(idx + 1)),
+    ...projectionConversations(Array.from({ length: total }, (_, idx) => makeConv(idx + 1))),
   }).sync()
   assert.equal(Object.keys(h2.getBadges().byConversation).length, MAX_RUN_BADGE_ENTRIES)
   assert.equal(h2.getBadges().byConversation['1']?.tone, 'accent')
@@ -483,7 +638,7 @@ test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机且
     const runningRun: WorkflowRunSummary = { id: 'wf_sig', name: 'sig', conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 }
     const h = makeProjectionHandles()
     const projection = createRunsProjection({
-      runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
+      runsDoc: h.runsDoc, badgesDoc: h.badgesDoc, taskScopeDoc: h.taskScopeDoc,
       runsSignalDoc: {
         get: () => { throw new Error('unused') },
         set: () => {
@@ -492,7 +647,7 @@ test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机且
         },
         update: () => {}, flush: async () => {},
       },
-      listRuns: () => [runningRun], taskNodes: (run) => run.nodes, listConversations: () => [makeConv(1)],
+      listRuns: () => [runningRun], taskNodes: (run) => run.nodes, ...projectionConversations([makeConv(1)]),
     })
     projection.sync()
     assert.equal(signalWrites, 1)
@@ -598,17 +753,26 @@ test('重启后仍能从压缩历史恢复超过节点摘要上限的子代理�
   assert.ok(compact.nodes?.every(node => node.conversationId !== 21))
   const h = makeProjectionHandles()
   const projection = createRunsProjection({
-    runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
+    runsDoc: h.runsDoc, badgesDoc: h.badgesDoc, taskScopeDoc: h.taskScopeDoc,
     listRuns: () => [...service.listRuns(), { id: 'wf_nested', name: 'Nested', kind: 'subagent', conversationId: 21, status: 'running', createdAt: 1, updatedAt: 2,
       nodes: [{ id: 'nested-task', conversationId: 22, kind: 'agent', status: 'running' }],
     }],
     taskNodes: (run) => service.taskNodes(run),
-    listConversations: () => [makeConv(1), makeConv(21, 1), { ...makeConv(22, 21), status: 'blocked', pendingAskCount: 1 }],
+    ...projectionConversations([makeConv(1), makeConv(21, 1), { ...makeConv(22, 21), status: 'blocked', pendingAskCount: 1 }]),
   })
   projection.sync()
-  const task = projection.taskPage(1, 20).tasks[0]!
+  const before = projection.taskPage(1, 20)
+  const task = before.tasks[0]!
   assert.equal(task.aggregated.status, 'blocked')
   assert.equal(task.children.find(child => child.conversationId === 21)?.children[0]?.conversationId, 22)
+
+  projection.upsertConversation({ ...makeConv(22, 21), title: '已改名', status: 'blocked', pendingAskCount: 2 })
+  assert.deepEqual(projection.taskPage(1, 20).scope, before.scope)
+  projection.upsertConversation({ ...makeConv(22, 21), status: 'working', pendingAskCount: 0 })
+  const after = projection.taskPage(1, 20)
+  assert.equal(after.scope.tasks, before.scope.tasks + 1)
+  assert.equal(after.scope.links, before.scope.links)
+  assert.equal(after.tasks[0]?.aggregated.status, 'working')
 })
 
 test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL timelineCap/actionCap 上限', async () => {
@@ -621,10 +785,10 @@ test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL
 
   const h = makeProjectionHandles()
   createRunsProjection({
-    runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
+    runsDoc: h.runsDoc, badgesDoc: h.badgesDoc, taskScopeDoc: h.taskScopeDoc,
     listRuns: () => Array.from({ length: 100 }, (_, i) => ({ ...giant, id: `wf_huge_${i}`, createdAt: 100 + i, updatedAt: 200 + i })),
     taskNodes: (run) => run.nodes,
-    listConversations: () => [makeConv(1)],
+    ...projectionConversations([makeConv(1)]),
   }).sync()
   assert.ok(Buffer.byteLength(JSON.stringify(h.getShard()), 'utf8') <= MAX_RUNS_SHARD_BYTES)
 

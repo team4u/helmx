@@ -166,6 +166,7 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 | `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `--reference <name>`（对话中审批启动）/ `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点、通知策略与参数，`--notify` 可覆盖本次独立运行的通知策略，`--args` 作为本次输入按 `meta.inputSchema.properties` 合并（仅显式声明且自带 `properties` 的对象递归合并，数组 / 未声明键 / `null` 整体替换，合并后再统一补全 `default` 并校验；原型污染键与非 JSON 值带字段路径 `400` 拒绝），远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
 | `runs` | `helmx workflows runs` | 列出运行记录。支持按会话、独立运行、工作流定义、预设、状态和关键词筛选。用 `--limit <n>` 分页，后续请求可将 `nextCursor` 传给 `--before <cursor>`，或使用 `--offset <n>`。返回匹配总数 `total`。加 `--order display` 可按工作流库的审批、运行和结束时间顺序查看。 |
 | `task_page` | `helmx workflows task-page` | 查询会话执行树的顶层任务。首页带活跃任务，后续用 `--before <cursor>` 查看更早的已结束任务。`--focus-run-id <id>` 可随首页返回目标运行所在任务。 |
+| `child_links` | `helmx workflows child-links --pairs <json>` | 用 `--current` 或 `--conversation-id` 指定任务树。按输入顺序返回每个 `{ parentConversationId, parentToolCallId }` 的候选结果。`none` 表示零候选，`unique` 附子会话 ID，`multiple` 表示有歧义。 |
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态、进度时间线与已脱敏 `args`/`argsRedacted`，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |
 | `steer` | `helmx workflows steer <runId> --text "<指导>"` | 向运行中的后台原生子代理插话纠偏（CAS 守卫） |
