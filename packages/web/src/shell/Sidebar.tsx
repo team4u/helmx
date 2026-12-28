@@ -31,7 +31,7 @@ import {
   type OverlayLayer,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
+import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
@@ -449,10 +449,9 @@ export function Sidebar({
     if (locateRequest && !drawerMode) setLocateOverride(primaryTarget)
     else if (locateOverride && locateOverride !== primaryTarget) setLocateOverride(undefined)
   }, [locateRequest, locateOverride, primaryTarget, drawerMode])
-  const groupScreen = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems)
   const conversationDrawer = drawerMode && drawerOpen && drawerSpace === 'conversations'
-  const isQuickEntrySpace = !showingLocatedConversation && !conversationDrawer && !groupScreen && activeQuickEntry !== null
-  const baseSpace: SidebarSpace | null = showingLocatedConversation || conversationDrawer || groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
+  const isQuickEntrySpace = !showingLocatedConversation && !conversationDrawer && activeQuickEntry !== null
+  const baseSpace: SidebarSpace | null = showingLocatedConversation || conversationDrawer ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
@@ -555,11 +554,11 @@ export function Sidebar({
           onOpenSpace={(nextSpace) => {
             if (nextSpace === 'views') {
               const hasUnpinned = unpinned.length > 0
-              const hasViewDestination = unpinned.some(item => !isConversationGroupScreen(item.target, groupedUi.sidebarItems))
+              setLocateOverride(undefined)
               if (effectiveViewsOverride) {
                 if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); return }
                 setViewPanel(null)
-                if (hasViewDestination && baseSpace !== 'views' && !drawerMode) openSpace('views')
+                if (hasUnpinned && baseSpace !== 'views' && !drawerMode) openSpace('views')
                 return
               }
               if (!hasUnpinned && canonicalScreenEntries.length > 0) {
@@ -567,7 +566,7 @@ export function Sidebar({
                 setViewPanel('manage')
                 return
               }
-              if (conversationDrawer || mobileViewsFallback || groupScreen || (hasUnpinned && !hasViewDestination)) {
+              if (conversationDrawer || mobileViewsFallback) {
                 if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
                 setViewPanel('catalog')
                 return

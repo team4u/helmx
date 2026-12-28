@@ -42,7 +42,7 @@
 .helmx-tab-strip-compact-trigger {
   appearance: none; display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; max-width: 100%;
   height: var(--control-h-sm); margin: 0; padding: 0 8px; border: none; border-radius: var(--control-radius-sm);
-  background: transparent; color: var(--fg); font: inherit; font-size: var(--control-font-sm); font-weight: 500;
+  background: transparent; color: var(--fg); font: inherit; font-size: var(--control-font-sm);
   line-height: 1; text-align: left; white-space: nowrap; cursor: pointer; box-sizing: border-box;
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
@@ -127,7 +127,6 @@
 
 .helmx-tab-strip-panel .helmx-tab-strip-item { border-bottom: 2px solid transparent; }
 .helmx-tab-strip-panel .helmx-tab-strip-item.is-active { color: var(--fg); border-bottom-color: var(--fg); transition: none; }
-.helmx-tab-strip-item.is-active .helmx-tab-strip-trigger { font-weight: 500; }
 .helmx-tab-strip-item.is-active .helmx-tab-strip-icon { color: var(--fg-secondary); }
 
 .helmx-tab-strip-trigger {
