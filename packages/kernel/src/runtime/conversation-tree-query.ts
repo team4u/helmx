@@ -307,16 +307,19 @@ function seek(rows: readonly Candidate[], position: Position, inclusive: boolean
 }
 
 export function prepareConversationTreeQuery(input: ConversationTreeQuery, bootId: string, now: number) {
-  const { bucket = 'all', source = 'human', groupBy = 'status', scope, profileId, nodeId, project, rootsOnly = false,
-    includeDirectoryMatches = true, timeZone = 'UTC', locale = 'en' } = input
+  const { bucket = 'all', source = 'human', groupBy = 'status', scope, profileId, nodeId, project,
+    timeZone = 'UTC', locale = 'en' } = input
+  const recentQuiet = input.recentQuiet ? input.limit ?? 8 : undefined
+  const rootsOnly = input.rootsOnly === true || recentQuiet !== undefined
+  const includeDirectoryMatches = !recentQuiet && input.includeDirectoryMatches !== false
   const viewed = new Set(input.viewedConversationIds)
   const needle = input.q?.trim().toLowerCase() ?? ''
   const date = groupBy === 'date' || input.timeZone !== undefined ? dateGrouping(timeZone, now) : undefined
   const digest = createHash('sha256').update(JSON.stringify([
-    bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale, rootsOnly, includeDirectoryMatches,
+    bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale, rootsOnly, includeDirectoryMatches, recentQuiet,
     groupBy === 'date' ? [timeZone, date!.today] : null, [...viewed].sort((a, b) => a - b),
   ])).digest('base64url')
-  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, rootsOnly, includeDirectoryMatches }
+  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, rootsOnly, includeDirectoryMatches, recentQuiet }
 }
 
 interface QuerySnapshot {
@@ -333,7 +336,7 @@ interface QuerySnapshot {
 export function indexConversationTreeQuery(query: ReturnType<typeof prepareConversationTreeQuery>, snapshot: QuerySnapshot): ConversationTreeIndex {
   const { conversations, profiles, activePlugins, redact } = snapshot
   const { directories, unavailableDirectories } = snapshot.directories
-  const { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, rootsOnly, includeDirectoryMatches } = query
+  const { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, rootsOnly, includeDirectoryMatches, recentQuiet } = query
   const numeric = /^#?\d+$/.test(needle)
   const searchId = numeric ? Number(needle.replace(/^#/, '')) : undefined
   const exactId = numeric && needle.startsWith('#')
@@ -366,6 +369,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const tracking = snapshot.trackingDocs && projectConversationTracking({
     docs: snapshot.trackingDocs, directories: [...directories.values()], byId, scope: trackingScope,
   })
+  const recent: Candidate[] = []
   let rowCount = 0, automatedNeedsAttention = 0
   for (const [root, members] of collectTrees(byId)) {
     const profile = profileCatalog.get(root.profileId)
@@ -407,6 +411,15 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       counts[tree.bucket]++
       if (!archived) counts.all++
       if (bucket !== tree.bucket && (bucket !== 'all' || archived)) return
+      if (recentQuiet !== undefined) {
+        if (tree.bucket !== 'quiet' || tree.tracking === 'open' || root.pinned) return
+        const position: Position = [0, 0, -root.updatedAt, -root.createdAt, -root.id, 0, 0]
+        if (recent.length === recentQuiet && comparePosition(position, recent.at(-1)!.position) >= 0) return
+        recent.push({ ...candidateOf(tree), position })
+        recent.sort((a, b) => comparePosition(a.position, b.position))
+        if (recent.length > recentQuiet) recent.pop()
+        return
+      }
       let group: Omit<Group, 'count'>
       if (source === 'all' && automated) group = { key: 'partition:automated', kind: 'source' }
       else if (flat) group = { key: 'flat', kind: 'flat' }
@@ -434,6 +447,11 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     if (needle && !rootsOnly) for (const child of members) if (child !== root && matches(child)) count(child)
   }
 
+  if (recent.length) {
+    const group: Group = { key: 'bucket:quiet', kind: 'bucket', count: recent.length }
+    sections.set(group.key, { group, candidates: recent })
+    rowCount = recent.length
+  }
   const projectLabels = projectPathLabels(orderedOptions(projects))
   for (const { group, candidates } of sections.values()) {
     candidates.sort((a, b) => comparePosition(a.position, b.position))
@@ -550,7 +568,9 @@ export function readConversationTreeQuery(
   input: ConversationTreeQuery, prepared: ReturnType<typeof prepareConversationTreeQuery>, index: ConversationTreeIndex,
   { bootId, seq, read, redact }: { bootId: string; seq: number; read: ReadConversation; redact: Redact },
 ): ConversationTreeQueryResult {
-  const { groupsOnly, groupKey, limit = CONVERSATION_TREE_DEFAULT_LIMIT, anchorRowId, after, before } = input
+  const { groupsOnly, anchorRowId, after, before } = input
+  const groupKey = prepared.recentQuiet === undefined ? input.groupKey : 'bucket:quiet'
+  const limit = prepared.recentQuiet ?? input.limit ?? CONVERSATION_TREE_DEFAULT_LIMIT
   const { sections, metadata, rowsRevision } = index
   if (input.rowsRevision !== undefined && input.rowsRevision !== rowsRevision) {
     throw new HelmxError('conversation_query_rows_changed', 'The conversation rows changed while reading the view', 409)
