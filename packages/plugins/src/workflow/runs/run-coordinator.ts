@@ -1200,6 +1200,8 @@ export class WorkflowService {
     for (const runId of matching) await this.abort(runId).catch(() => {})
   }
 
+  private readonly guidanceDeliveries = new Map<string, Promise<void>>()
+
   async submitGuidance(runId: string, caller: number | undefined, inputs: readonly string[] | undefined,
     childId: number, requestId: string | undefined, submit: () => Promise<void>) {
     const run = this.core.activeRun(runId)
@@ -1210,12 +1212,15 @@ export class WorkflowService {
     if (header.kind !== 'subagent' || header.execution?.conversationId !== childId) {
       throw new HelmxError('ownership_conflict', '纠偏目标已改变', 409)
     }
+    // The host request key includes the run, child, caller and input. One attempt owns receipt reconciliation.
+    const inflight = this.guidanceDeliveries.get(requestId)
+    if (inflight) return inflight
     const binding = header.workId ? this.core.resolveWork(caller, header.workId, inputs, 'guidance') : undefined
     const revision = binding?.inputRevision ?? binding?.reviewRevision
     const pending = header.pendingGuidance?.find(p => p.childId === childId && p.requestId === requestId)
     const item = pending ?? compactObj({ childId, requestId, inputId, revision })
     // Persist before crossing into the child. Never replay an uncertain submission on restart.
-    return run.pendingExecs.track((async () => {
+    const delivery = run.pendingExecs.track((async () => {
       if (!pending) header.pendingGuidance = [...(header.pendingGuidance ?? []), item]
       this.core.saveLiveHeader(run)
       await this.core.repo.flush()
@@ -1228,6 +1233,7 @@ export class WorkflowService {
       const { admitted } = await this.core.reconcileGuidance(header, run, item)
       if (!admitted) throw failure ?? new HelmxError('steer_not_admitted', '子会话没有有效的纠偏投递回执', 409)
     })())
+    return trackLatest(this.guidanceDeliveries, requestId, delivery)
   }
 
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {

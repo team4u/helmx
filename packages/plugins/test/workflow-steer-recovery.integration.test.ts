@@ -68,16 +68,19 @@ await amend.promise
 const read = () => JSON.parse(kernel.kvStore.get('builtin:workflow', 'runs', runId).valueJson)
 const submit = conversations.submitInputGuarded.bind(conversations)
 const pause = Promise.withResolvers()
-let requestId
+let requestId, attempts = 0
+const concurrent = point === 'queued' && resent
 conversations.submitInputGuarded = async (...args) => {
   requestId = args[2].requestId
   assert.ok(requestId)
   assert.equal(read().pendingGuidance[0].requestId, requestId)
   assert.equal(read().pendingGuidance[0].revision, 2)
+  if (concurrent && ++attempts === 1) throw new Error('first admission refused')
   if (point !== 'before') {
     const admission = await submit(...args)
     if (point === 'queued') {
       assert.equal((await conversations.getConversationSubmission(childId, requestId)).status, 'queued')
+      if (concurrent) return admission
     } else {
       release.resolve()
       await placed.promise
@@ -87,9 +90,17 @@ conversations.submitInputGuarded = async (...args) => {
   pause.resolve()
   return new Promise(() => {})
 }
-const steer = plugins.executeTool('workflow_steer', { runId, text: 'second' }, { conversationId: 1, callId: 'steer' })
-if (confirmed) await steer
-else await Promise.race([pause.promise, steer.then(() => assert.fail('expected interrupted submission'))])
+const steer = () => plugins.invokeAction('builtin:workflow', 'steer', { runId, text: 'second' }, { conversationId: 1 }, { surface: 'run_action' })
+if (concurrent) {
+  const failed = await Promise.allSettled([steer(), steer()])
+  assert.equal(attempts, 1)
+  assert.ok(failed.every(r => r.status === 'rejected' && r.reason.message.includes('first admission refused')))
+  const accepted = await Promise.all([steer(), steer()])
+  assert.equal(attempts, 2)
+  assert.ok(accepted.every(r => r.steered))
+  assert.equal(read().pendingGuidance.length, 1)
+} else if (confirmed) await steer()
+else await Promise.race([pause.promise, steer().then(() => assert.fail('expected interrupted submission'))])
 amended.resolve()
 await conversations.waitForIdle(1)
 if (point === 'reported') {

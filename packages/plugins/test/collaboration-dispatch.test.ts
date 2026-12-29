@@ -2664,6 +2664,11 @@ dispatchTest('修订通知受阻不覆盖工作状态，自动恢复后保留诊
   assert.equal(item.next, 'owner')
   assert.equal(item.summary, edit.text)
   assert.match(item.notification?.error ?? '', /dispatch_target_changed/)
+  const binding = h.host.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl
+  const original = f.sent[0]!.opts.requestId
+  assert.equal(binding.resolve(2, undefined, [original, 'ordinary'])?.inputRevision, 1)
+  assert.equal(binding.resolve(2, workId, [original, 'ordinary'], 'guidance')?.reviewRevision, undefined)
+  assert.equal(binding.resolve(2, workId, ['ordinary'], 'guidance')?.reviewRevision, 2)
   assert.equal(h.coordination.projection()?.[0]?.submissionId, 1)
   await assertRejectsCode(() => h.report(workId, 'done', { revision: 2 }), 'dispatch_target_changed')
   assert.equal(f.sent.length, 1)
@@ -2671,6 +2676,8 @@ dispatchTest('修订通知受阻不覆盖工作状态，自动恢复后保留诊
   await next.upsert(2, { cwd: '/repo' })
   await next.upsert(2, { status: 'idle' })
   assert.equal(f.sent.length, 2)
+  const current = next.host.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl
+  assert.equal(current.resolve(2, undefined, [original, f.sent[1]!.opts.requestId, 'ordinary'])?.inputRevision, 2)
   const recovered = await next.work('update', edit)
   assert.equal(recovered.notification, undefined)
   assert.equal(recovered.next, 'worker')

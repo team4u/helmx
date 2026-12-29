@@ -59,7 +59,11 @@ export function createWorkIndex(
     if (!task) return
     check(task, task.revision, id)
     const inputId = inputs?.at(-1)
-    const inputRevision = revisionOfInput(task, inputId)
+    // A later unrelated input cannot erase the last known revision of this assignment.
+    let inputRevision: number | undefined
+    for (let i = (inputs?.length ?? 0) - 1; i >= 0 && inputRevision === undefined; i--) {
+      inputRevision = revisionOfInput(task, inputs![i])
+    }
     const wake = task.wake
     // A failed amendment can justify reviewing a corrected child, never assigning its result to the amendment.
     const reviewRevision = purpose === 'guidance' && inputId && !inputRevision && requested && wake?.reason === 'amend' && wake.recipient === id &&

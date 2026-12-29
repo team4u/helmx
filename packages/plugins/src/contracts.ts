@@ -640,7 +640,7 @@ export const WORK_ID_INPUT = s.optional(s.string({
 export interface WorkBinding {
   workId: string
   revision: number
-  /** Revision evidenced by the last supplied input. Assignment alone proves no revision. */
+  /** Revision evidenced by the last matching input. Assignment alone proves no revision. */
   inputRevision?: number
   /** Only a confirmed correction to an existing run may use this notification route. */
   reviewRevision?: number
