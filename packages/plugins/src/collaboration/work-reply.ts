@@ -3,12 +3,12 @@ import {
 } from '@helmx/protocol'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { sameScope } from './contracts.js'
-import { latestReport, reportInputKey, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
+import { latestReport, reportInputKey, type Work, type WorkLedger } from './work-ledger.js'
 import { assignedScope } from './dispatch-scope.js'
 import { invalidWork, type createWorkIndex } from './work-index.js'
 
 // Submission IDs are local to the recipient. A batch key proves receipt, never acceptance.
-function reviewInput(task: Dispatch, actor: number, inputs: readonly { id: string }[]) {
+function reviewInput(task: Work, actor: number, inputs: readonly { id: string }[]) {
   const report = latestReport(task)
   if (task.parentWorkId || task.local || report?.delivery !== 'delivered' ||
     report.recipientConversationId !== actor || report.askKey) return
@@ -18,15 +18,15 @@ function reviewInput(task: Dispatch, actor: number, inputs: readonly { id: strin
 }
 
 // Commit the public message with the decision. A resumed turn can finish without replaying any tools.
-export function recordReview(task: Dispatch, actor: number, context: PluginActionContext, message?: string) {
+export function recordReview(task: Work, actor: number, context: PluginActionContext, message?: string) {
   const inputId = reviewInput(task, actor, context.turnInputs ?? [])
   if (!task.userRequested || !context.publishTurnReply) return
   if (!inputId) throw invalidWork('This review does not match the current report and owner')
   task.review = { inputId, ownerVersion: task.takeover?.version ?? 0, ...(message && { message }) }
 }
 
-export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLedger, index: ReturnType<typeof createWorkIndex>, running: () => boolean) {
-  function outcome(task: Dispatch, actor: number, inputId: string) {
+export function registerWorkReplies(ctx: HelmxPluginContext, ledger: WorkLedger, index: ReturnType<typeof createWorkIndex>, running: () => boolean) {
+  function outcome(task: Work, actor: number, inputId: string) {
     const review = task.review
     if (!review || review.inputId !== inputId || review.ownerVersion !== (task.takeover?.version ?? 0) || index.ownerOf(task) !== actor) return
     const change = task.lastCommand?.change
@@ -37,7 +37,7 @@ export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLed
     if (change.operation === 'pause' && task.paused && review.message && !index.view(task).ask) return '已暂停'
   }
 
-  function render(task: Dispatch, status: string) {
+  function render(task: Work, status: string) {
     const target = task.targetConversationId
     const local = sameScope(assignedScope(task), task.scope ?? task.sourceScope)
     const title = local && task.named ? task.title.replace(/[\\`*_{}[\]()<>~|]/g, '\\$&') : '委托工作'
@@ -50,7 +50,7 @@ export function registerWorkReplies(ctx: HelmxPluginContext, ledger: DispatchLed
   function conclusions(actor: number, inputs: QuietReplyInputs) {
     const lines = new Map<string, string>()
     for (const { id, meta } of inputs) {
-      const keys = meta?.renderer === 'collaboration:batch' && Array.isArray(meta.workIds) ? meta.workIds : [meta?.dispatchId]
+      const keys = meta?.renderer === 'collaboration:batch' && Array.isArray(meta.workIds) ? meta.workIds : [meta?.workId]
       for (const key of keys) {
         const task = typeof key === 'string' && ledger.records.get(key)
         if (!task) continue

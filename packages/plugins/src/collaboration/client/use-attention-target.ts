@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { questionLabel, truncateText, type ConversationAttention, type PluginClientHostPort, usePluginClientHost, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
-import type { WorkView } from '../work-view.ts'
+import type { WorkSummary } from '../work-contracts.ts'
 import { useConversationPaths, useText } from './model.ts'
 import { previewConversation } from './topic-model.ts'
 
@@ -10,7 +10,7 @@ export function pendingAsk(host: PluginClientHostPort, id: number, askId: string
 }
 
 /** Subscribe only to the selected request and summary. Reading a card must not retain the peer's history. */
-export function useAttentionTarget(worker: ConversationSummary, target: ConversationAttention['targets'][number] | WorkView['ask'], work: boolean) {
+export function useAttentionTarget(worker: ConversationSummary, target: ConversationAttention['targets'][number] | WorkSummary['ask'], work: boolean) {
   const t = useText()
   const locale = usePluginLocale()
   const translate = usePluginTranslator()

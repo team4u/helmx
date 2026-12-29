@@ -2,18 +2,18 @@ import { isConversationArchived, type ConversationSummary, type HelmxPluginConte
 import { isConsultation } from '../projects/visibility.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
-import type { Dispatch } from './dispatch-ledger.js'
+import type { Work } from './work-ledger.js'
 
-export const assignedOwner = (task: Dispatch) => task.takeover?.conversationId ?? task.sourceConversationId
+export const assignedOwner = (task: Work) => task.takeover?.conversationId ?? task.sourceConversationId
 // A takeover can explicitly choose an independent owner even when the source was scoped.
-export const assignedScope = (task: Dispatch) => task.takeover ? task.takeover.scope : task.scope ?? task.sourceScope
+export const assignedScope = (task: Work) => task.takeover ? task.takeover.scope : task.scope ?? task.sourceScope
 export type DispatchScope = ReturnType<typeof createDispatchScope>
 
 export function createDispatchScope(ctx: HelmxPluginContext) {
   const { host } = ctx
   const exists = (id: number) => !!getConversationOrUndefined(host, id)
   // A scoped conversation can move or its group can disappear while the ledger is offline.
-  function placement(task: Dispatch) {
+  function placement(task: Work) {
     for (const [scope, cid] of [
       [task.scope ?? task.sourceScope, task.sourceConversationId],
       [task.scope ?? task.targetScope, task.targetConversationId],
@@ -22,7 +22,13 @@ export function createDispatchScope(ctx: HelmxPluginContext) {
       if (task.takeover && cid === task.sourceConversationId && cid !== task.targetConversationId) continue
       if (!scope) {
         const other = task.sourceScope ?? task.targetScope
-        if (other && exists(cid) && scopeProvider(ctx, other.pluginId)?.impl.resolve(cid)) return 'moved'
+        const member = getConversationOrUndefined(host, cid)
+        // Dispatch without a directory also pins both endpoints to no project.
+        if (member) {
+          const provider = scopeProvider(ctx, other?.pluginId)?.impl
+          if (provider?.rootScopeId(cid)) return 'moved'
+          if (member.hasGroupMembership || hiddenMembership(ctx, cid)) return 'unavailable'
+        }
         continue
       }
       const provider = scopeProvider(ctx, scope.pluginId)?.impl
@@ -45,11 +51,11 @@ export function createDispatchScope(ctx: HelmxPluginContext) {
     const c = getConversationOrUndefined(host, id)
     return c && resolveOwnerBinding(c)
   }
-  function recipient(task: Dispatch) {
+  function recipient(task: Work) {
     if (!allowed(task)) return
     const binding = ownerBinding(assignedOwner(task))
     if (binding && sameScope(binding.scope, assignedScope(task))) return binding.conversationId
   }
-  const allowed = (task: Dispatch) => placement(task) === 'current'
+  const allowed = (task: Work) => placement(task) === 'current'
   return { exists, placement, ownerBinding, resolveOwnerBinding, recipient, allowed }
 }

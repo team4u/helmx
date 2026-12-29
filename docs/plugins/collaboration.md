@@ -6,7 +6,7 @@
 
 用户、Agent 和普通进程令牌都能指定业务会话。`dispatch` 用 `sourceConversationId` 指定发起方。查询、跟进、咨询、简报和工作管理用 `conversationId` 指定相应会话。可选编号省略时使用当前会话。受限令牌仍须遵守绑定范围，不能接管工作或代为执行外部操作。
 
-例如，助手在 #30 收到修改要求，查得工作由 #12 负责、#18 执行。助手可直接用 `work_update` 指定 `conversationId: 12` 修订，核对返回的新版本。执行通知发往 #18，变更记录的 `actor` 是 #30。登记本地工作时指定登记会话，`report` 和 `work_wait` 指定执行方，验收、取消和 `close_dispatch` 指定当前负责人。`work_publish` 仍须在实际收到回报的审核回合调用。选择业务会话不会转移调用者的审批、目录权限或停止自身执行的限制。
+例如，助手在 #30 收到修改要求，查得工作由 #12 负责、#18 执行。助手可直接用 `work_update` 指定 `conversationId: 12` 修订，核对返回的新版本。执行通知发往 #18，变更记录的 `actor` 是 #30。登记本地工作时指定登记会话，`report` 和 `work_wait` 指定执行方，验收、取消和停止等待回报 指定当前负责人。`work_publish` 仍须在实际收到回报的审核回合调用。选择业务会话不会转移调用者的审批、目录权限或停止自身执行的限制。
 
 ## 在我的助手里协调项目
 
@@ -31,7 +31,7 @@
 
 - **答复**。输入框上方优先显示本会话请求。其他会话的待答和审批以摘要提醒。点击输入框上方的跨会话提醒、「关联」或「会话总览」中的问题，进入提出请求的会话并定位对应表单。另一台设备已处理或原请求已失效时，以原会话的最新状态为准。
 - **跟进**。打开「关联」看当前工作、独立讨论和已带回的结论。点卡片正文可预览关联会话并留言。本会话的本地工作直接打开详情。点「关联」标题旁的「工作记录」，默认查本会话，包括已结束的工作。没有关联卡片时也可以打开。关闭工作记录后，关联面板保留原来的范围和滚动位置。切到「全部会话」可按工作内容、会话标题或 `#编号` 搜索，查看要求、回报和证据。查看不会改变负责人。
-- **改动与停止**。「追加要求」沿用原工作并更新版本。「暂停」先检查并停止可精确归属的执行，保留已有成果和等待条件。「恢复」复核原节点和目录。「取消工作」还会撤回排队的要求并停止后续唤醒。混合输入无法安全中止时，工作显示待核实。项目委托记录里的「结束委托」只停止跟进和撤回未执行的输入，正在运行的回合会继续。
+- **改动与停止**。「追加要求」沿用原工作并更新版本。「暂停」先检查并停止可精确归属的执行，保留已有成果和等待条件。「恢复」复核原节点和目录。「取消工作」还会撤回排队的要求并停止后续唤醒。混合输入无法安全中止时，工作显示待核实。「停止等待回报」撤回排队中的输入，保留正在运行的回合和已启动的执行。
 - **验收**。发起会话最初负责验收。收到回报后，点「查看结果」或「查看结果并验收」核对当前版本、验收条件和证据。当前负责人可以要求补充验证，或对符合要求的回报点「验收通过」。晚到的旧版回报保留在历史里。你交给独立会话的工作经负责人验收后，负责会话会给出一条结果，附执行会话的回看链接。同批工作可以合并答复。
 - **交接**。在工作详情点「交接工作」。原负责人缺失或已归档时，点「指定接管会话」。选择可用的已有会话后，当前详情会列出原负责人、新负责人和执行会话。展开「原始要求、修订与证据」可核对长内容。点一次「确认交接」即提交，执行会话和要求版本保持不变，后续回报交给新负责人，由新负责人验收或取消工作。仅选择目标不会提交。目标改名、转移项目或归档后需要重新选择。工作版本或负责人变化后，请按最新详情重新发起交接。
 
@@ -39,21 +39,25 @@
 
 追加要求、恢复和唤醒时，系统会核对角色、节点和工作目录。会话可以在原目录和自己绑定的受管工作树之间切换。系统通过工作树登记核验原目录与归属。其他目录、角色或节点发生变化时，负责人应先核查目标。委托明确指定的会话模型和思考等级仍受约束。显式指定 `isolation: "worktree"` 的委托只在指定工作树执行。
 
-通知失败时，工作保留原来的执行动态和要求。`work` 与 `dispatches` 的 `notification` 标明当前异常，`dispatches.deliveryIssues` 保留失败次数、诊断和处理结果。目标恢复时系统会重新核对回执。负责人或执行方也可以在工作详情点「重试通知」，或调用 `work_retry_notification`，传入 `workId`、`expectedRevision` 和 `notification.id` 对应的 `notificationId`。重试沿用原投递标识，工作版本不变。执行方已从其他渠道收到并核对新版要求时，当前版本的正式回报可确认此前未送达的修订。旧版回报不会清除新版通知。
+通知失败时，工作保留原来的执行动态和要求。`work` 与 `work_detail` 的 `notification` 标明当前异常，`work_detail` 的 `deliveryIssues` 保留失败次数、诊断和处理结果。目标恢复时系统会重新核对回执。负责人或执行方也可以在工作详情点「重试通知」，或调用 `work_retry_notification`，传入 `workId`、`expectedRevision`、`expectedOwnerVersion` 和 `notification.id` 对应的 `notificationId`。重试沿用原投递标识，工作版本不变。执行方已从其他渠道收到并核对新版要求时，当前版本的正式回报可确认此前未送达的修订。旧版回报不会清除新版通知。
 
 ### 工作如何持续推进
 
-会话保存对话，工作记录跨回合的承诺。一件工作可以暂时没有执行，也可以有多次执行。当前回合就能回答的问题无需登记工作。需要跨回合跟进时，`work_create` 在选定会话登记，`dispatch` 把工作交给独立会话。用 `title` 概括工作，例如「统一会话状态」，用 `text` 保留完整要求。复用会话时，工作标题不会改变会话名称。两者共用同一账本，`workId` 等于 `dispatchId`。`parentWorkId` 记录上下游关系。`work` 从记录、执行、原始请求和回执生成视图，`dispatches` 提供历史明细。自动跟进和手动跟进仍按会话保存。
+会话保存对话，工作记录跨回合的承诺。一件工作可以暂时没有执行，也可以有多次执行。当前回合就能回答的问题无需登记工作。需要跨回合跟进时，`work_create` 在选定会话登记，`dispatch` 把工作交给独立会话。用 `title` 概括工作，例如「统一会话状态」，用 `text` 保留完整要求。复用会话时，工作标题不会改变会话名称。两种方式都生成工作，使用 `workId` 标识。`parentWorkId` 记录上下游关系。自动跟进和手动跟进仍按会话保存。
 
 同一组用户输入重复登记或委托时，请复用原 `requestId`。换用新编号重复提交完全相同的在办请求会收到 `409 work_already_registered` 和已有工作编号。不同输入可以独立安排相同工作。
+
+`work` 返回分页摘要 `WorkSummary`，只含工作概况、当前版本、相关会话、状态、下一步、可用操作和必要的定位信息。`work_detail` 按 `workId` 一次返回 `WorkDetail`，包含同一时点的摘要、原文、变更、全部回报与证据、验收决定、通知异常和工作树标识。详情可以直接打开已结束的工作。只验收与当前 `revision` 和 `reportId` 同时吻合的结果。收到旧版补充时，保留历史证据，当前回报和排序时间不变。
+
+`phase` 有 `active`、`waiting`、`blocked`、`review`、`paused`、`completed`、`cancelled`、`uncertain` 八种取值。停止等待回报后 `phase` 为 `cancelled`，`stoppedWaiting` 为 `true`，`next` 为 `none`。`operations` 表示按当前状态允许的操作。提交时服务端重新核对实际调用方、参与方、项目归属、版本、审批、执行和外部回执。将 `revision`、`ownerVersion` 分别作为 `expectedRevision`、`expectedOwnerVersion` 传入。负责人初始版本为 0。转出再转回也会使原确认失效。
 
 `work` 默认返回相关的未关闭工作。`q` 可以匹配工作标题、原始要求、最新修订摘要、当前回报或关联会话标题。`#编号` 精确匹配发起、执行或当前负责会话。传 `scope: { pluginId, id }` 查询指定项目参与的工作，包含跨项目的发起和接收。`sourceScope`、`targetScope` 分别表示跨项目工作的两端。`range` 可选 `related`、`project` 或 `global`，支持 `workId`、`q`、`phase`、`includeClosed`、`offset` 和 `limit`。`unavailable` 列出无法核验的来源。查询结果中的 `next` 用来区分执行方、负责人、用户、外部事件或无需继续处理。工作动态靠近当前输入提供，历史证据回原会话核对。
 
 | 要做的事 | 调用与约束 |
 | --- | --- |
-| 修订、暂停、恢复、取消、接管 | `work_update` 带 `workId`、`expectedRevision`、`requestId` 和 `operation`。操作分别是 `amend`、`pause`、`resume`、`cancel`、`takeover`。修订必填 `text`。需要交接时，可先用 `work_owner_candidates` 核对可用的顶层会话，包括后台会话。接管时带上当前的 `expectedOwnerConversationId`（无人负责填 `null`）和 `expectedOwnerVersion`，以及接手方的 `conversationId` 与 `expectedOwnerScope`（独立会话填 `null`）。交接只推进 `ownerVersion`，不改变工作要求版本。暂停和取消沿工作关联检查子工作、工作流、子代理和协作组。 |
-| 等待条件 | `work_wait` 带工作标识、版本、请求号和 `wait`。可等待 `at` 指定时刻、`online` 节点上线、`work` 全部依赖验收、`ask` 原请求结算、`message` 用户输入、`attachment` 用户附件，或 `trigger` 对应的 cron 或 webhook 投递。`check` 到点只提醒核查一次。所有时间使用 Unix 毫秒，`timeoutAt` 可选。 |
-| 交付和验收 | `report` 带 `revision` 和结果或阻塞说明。`evidence` 可引用已核实的消息、产物和运行。`work_update` 的 `accept` 必须给出当前 `reportId`。未送达、相关执行未结束或结果未知时不能验收。 |
+| 修订、暂停、恢复、取消、停止等待回报、接管 | `work_update` 带 `workId`、`expectedRevision`、`expectedOwnerVersion`、`requestId` 和 `operation`。操作分别是 `amend`、`pause`、`resume`、`cancel`、`stop_waiting`、`takeover`。修订必填 `text`。需要交接时，可先用 `work_owner_candidates` 核对可用的顶层会话，包括后台会话。接管时带上当前的 `expectedOwnerConversationId`（无人负责填 `null`），以及接手方的 `conversationId` 与 `expectedOwnerScope`（独立会话填 `null`）。交接只推进 `ownerVersion`，不改变工作要求版本。暂停和取消沿工作关联检查子工作、工作流、子代理和协作组。 |
+| 等待条件 | `work_wait` 带 `workId`、`expectedRevision`、`expectedOwnerVersion`、`requestId` 和 `wait`。可等待 `at` 指定时刻、`online` 节点上线、`work` 全部依赖验收、`ask` 原请求结算、`message` 用户输入、`attachment` 用户附件，或 `trigger` 对应的 cron 或 webhook 投递。`check` 到点只提醒核查一次。所有时间使用 Unix 毫秒，`timeoutAt` 可选。 |
+| 交付和验收 | `report` 带 `workId`、`revision` 和结果或阻塞说明。`evidence` 可引用已核实的消息、产物和运行。`work_update` 的 `accept` 必须给出当前 `reportId`。未送达、相关执行未结束或结果未知时不能验收。 |
 | 控制打扰 | 用户发起的独立委托在静默审核中通过验收后，系统按本轮验收记录合并一条结论。`accept` 可附 `userMessage` 写明公开结果。负责人也可用 `work_publish` 指定本批已验收工作，自行撰写最终回复。两种方式共用同一条回复和未读状态。未提供公开标题或交接到其他项目时，自动结论用「委托工作」和执行会话链接标识委托。公开结果在时间线和大纲中单独显示为「工作回报」，单一来源附执行会话号。复制、分叉和耗时都只对应这条结果。 |
 | 审核时继续聊天 | 用户消息进入当前会话的待发送队列，可撤回或编辑。审核结束后按普通对话回答。审核期间无法把消息提升为插话。若审核失败，排队消息在重试期间保留。续跑会重新核验发布请求对应的回报、负责人和审批状态。前台对话仍可正常插话。 |
 | 需要用户处理 | 临时阻塞、自动返工、内部子工作保持静默。确需用户决定时，负责人可在 `work_publish` 中声明 `needsUser: true` 并在最终回复里说明原因和所需操作。若已有待答或审批，沿用原请求。因阻塞需要暂停或最终无法完成时，可在 `pause` 或 `cancel` 中用 `userMessage` 说明原因和下一步。取消不会标为完成。 |
@@ -121,7 +125,7 @@
 
 - `discussion_source` 用 `conversationId`、可选来源位置和 `expectedScope` 核对来源，返回引用、角色和工作环境。此查询不接收草稿正文，不创建会话。
 - `suggest_discussion` 仍为只读提议。打开所选建议时，可额外传顶层 `sourceEntryId` 和 `sourceCallId`。前者须是来源会话的可见条目，后者须匹配讨论建议调用。只传调用编号时，查最近 60 条原生记录和可用的外部执行轨迹。较早的原生建议应同时提供条目编号。无法核实的锚点会报错。发送时原样保留返回的 `reference`，也支持没有锚点的普通来源引用。
-- `topics({conversationId})` 只读返回 `{topics}`，按建立时间倒序列出该顶层会话参与的有效关联。每条记录含 `sourceConversationId`、`targetConversationId`、可选来源锚点、`createdAt`、`scope` 和 `canRemember`。已有结论时，`conclusion` 含 `text`、可选原文 `entryId`、`createdAt` 和本次是否记为约定的 `remembered`。传 `preview: true` 可只取长结论的片段，`conclusion.truncated: true` 表示正文不完整。指定 `peerConversationId` 并省略 `preview`，可读取与该会话关联的完整结论。委托仍用 `dispatches` 查询。
+- `topics({conversationId})` 只读返回 `{topics}`，按建立时间倒序列出该顶层会话参与的有效关联。每条记录含 `sourceConversationId`、`targetConversationId`、可选来源锚点、`createdAt`、`scope` 和 `canRemember`。已有结论时，`conclusion` 含 `text`、可选原文 `entryId`、`createdAt` 和本次是否记为约定的 `remembered`。传 `preview: true` 可只取长结论的片段，`conclusion.truncated: true` 表示正文不完整。指定 `peerConversationId` 并省略 `preview`，可读取与该会话关联的完整结论。工作统一用 `work` 查询。
 - `bring_back` 的 `conversationId` 是讨论方，`sourceConversationId` 是最初的来源。`text` 为确认后的非空文本。带回结论不单设字数上限，仍受通用请求体和存储容量约束。可选 `entryId` 必须指向讨论方的助手回答。`artifact` 传入 `{ id, conversationId }`，只接受该讨论及其执行后代的真实成果。可以从其他会话指定这两个已关联的端点来首次保存或修订结论。`scope` 原样取自 `topics`，独立会话传 `null`。有 `targetScope` 时一并原样传回。只有 `canRemember` 为真时才可选择 `remember: true`。成功后返回更新的关联。
 - 必填 `expectedCreatedAt` 取自当前 `conclusion.createdAt`，首次带回传 `null`。若返回 `discussion_conflict`，请重新查询并核对最新结论。每次编辑提供新的非空 `requestId`，最多 256 字符。网络重试沿用相同标识和参数，返回原提交结果，不覆盖后续编辑。同一讨论会话复用标识提交不同内容会报 `request_id_conflict`。
 
@@ -173,8 +177,8 @@
 - 无论是否跨项目，回报都交给工作负责人。发起会话负责核对证据和验收，接管后由接管会话继续负责。
 - 目标忙时默认排队，也可指定 `steer` 或 `reject`。等待人工审批时拒绝新投递。委托输入到达目标后，目标才可回报具体阻塞或最终结果。系统会核验原文条目属于目标会话。原始要求与回报在时间线上分别显示。查看原文可回到证据所在的消息。
 - 执行方报告阻塞后，负责人负责核查原因和决定下一步。工作详情保留完整回报。待验收、等待外部条件、主动暂停和内部通知异常均不会单独点亮橙灯。需要用户答复、审批或指定接管会话时才提示处理。执行失败仍显示错误，未读完成仍提示查看。
-- 委托和回报都支持 `requestId`。重试时使用原标识和相同参数。回报先保存再投递，收件人忙碌时保留待投递状态。结束委托会撤回尚在排队的输入，已开始的工作仍需在目标会话停止。
-- 收到委托后，目标会话自动加入跟进。用户手动设置的跟进不会因重启而恢复成自动状态。负责人删除或归档时，待交付的回报保留在工作记录里。交接后，确认从未投递的回报会唤醒新负责人。已投递或无法核实是否送达的回报不会重复发送。执行会话删除后，有成果的工作仍可验收，没有成果的工作显示中断。停止动作待核实时可以交接并重试原停止动作。外部操作结果未知时先核对原回执，禁止重新执行。若在协作停用期间移出原项目，恢复后会关闭已失去归属的委托，已保存的结果不会投递给错误的项目。
+- 委托和回报都支持 `requestId`。重试时使用原标识和相同参数。回报先保存再投递，收件人忙碌时保留待投递状态。停止等待回报会撤回尚在排队的输入，已开始的工作会继续。系统先保存停止意图，再撤回输入。中途重启后按原回执继续处理。若回执暂不可查，使用原 `requestId` 和相同参数重试 `stop_waiting`。
+- 收到委托后，目标会话自动加入跟进。用户手动设置的跟进不会因重启而恢复成自动状态。负责人删除或归档时，待交付的回报保留在工作记录里。交接后，确认从未投递的回报会唤醒新负责人。已投递或无法核实是否送达的回报不会重复发送。执行会话删除后，有成果的工作仍可验收，没有成果的工作显示中断。暂停或取消待核实时可以交接并重试原操作。停止等待回报会撤销尚未提交的外部审批。渠道执行期间不能停止。回执未知时可以取消工作或停止等待回报，原回执仍可查证，禁止重新执行。若在协作停用期间移出原项目，恢复后会关闭已失去归属的委托，已保存的结果不会投递给错误的项目。
 
 一次性的执行任务可使用[子代理和工作流](workflow.md)。多人持续协商可以使用 [Swarm](swarm.md)。
 
@@ -194,21 +198,21 @@
 | 待负责人排障 | 执行方已报告障碍。点「查看原因」核对完整说明和负责人。处理后仍可继续回报。 |
 | 待投递、已保存 | 回报已记录。前者还会尝试投递，后者只留存记录。 |
 | 已收到回报、已送达 #编号 | 前者表示本会话已收到结果。后者显示实际收到回报的会话编号。 |
-| 已结束 | 已停止等待这条委托，已开始的工作可能仍在运行。 |
+| 已停止等待回报 | 已撤回排队中的输入，已开始的工作可能仍在运行。 |
 
 同一工作会话可接收多次委托。只有原本独立且仍独立的会话之间，或仍在同一原始范围内的会话之间，才显示实时进度。委托详情将委托的 `submissionId` 与宿主当前回合的唯一输入 `runSubmissionId` 核对，无需加载对方的聊天记录。混合输入、跨范围或目录停用时只显示委托和明确回报。回报行不会跟随工作会话后续的状态、错误或问题变化。
 
-`dispatches` 的 `independent: true` 表示发起时目录已确认双方都是独立会话。`turnEnded: true` 表示委托所在回合已执行完毕，读过会话后仍然保留。完整查询返回的 `ask` 与 `work` 使用同一份待处理请求标识，「关联」中能定位到对应会话的请求。`reports` 中的 `automaticAsk: true` 表示系统根据待答问题生成的阻塞回报。问题解除后若无新回报，委托的 `status` 返回 `pending`，保留原有 `reports`。详情与回报共享同一委托的只读查询。临时 `revision` 文档记录最近 64 次变更，跟进操作和其他委托的更新不会触发逐行重查。断线后若遗漏的变更超出窗口，或插件重新激活，时间线会重新核验。
+`work_detail` 的 `independent: true` 表示发起时目录已确认双方都是独立会话。`turnEnded: true` 表示委托所在回合已执行完毕，读过会话后仍然保留。`submissionId` 只关联当前投递，退出该状态后详情以 `lastSubmissionId` 保留上次投递凭据。完整查询返回的 `ask` 与 `work` 使用同一份待处理请求标识，「关联」中能定位到对应会话的请求。`reports` 中的 `automaticAsk: true` 表示系统根据待答问题生成的阻塞回报。问题解除后若无新回报，工作回到 `active` 状态，保留原有 `reports`。详情与回报共享同一委托的只读查询。临时 `revision` 文档记录最近 64 次变更，跟进操作和其他委托的更新不会触发逐行重查。断线后若遗漏的变更超出窗口，或插件重新激活，时间线会重新核验。
 
 ## 最近回报
 
-在「项目资料」或工作台的「项目」面板中，点击「最近回报」计数按钮，按每页十条翻阅。没有结果时隐藏入口。同一个会话完成多次委托时，每次委托各占一条。阻塞、结束委托和普通回合结束都不会计入。
+在「项目资料」或工作台的「项目」面板中，点击「最近回报」计数按钮，按每页十条翻阅。没有结果时隐藏入口。同一个会话完成多次委托时，每次委托各占一条。阻塞、停止等待回报和普通回合结束都不会计入。
 
 点一条回报可读完整结果和委托内容。「回报待投递」表示仍在等待投递，详情会显示已记录的原因。「回报已保存」表示仅留存记录。「已送达」显示实际收件会话编号。可以打开目标会话，回报附有经核验的 `entryId` 时还可查看原文。仅当委托明确关联的受管工作树仍有效且改动检视可用时，详情才提供「查看改动」。该入口展示关联工作树的当前改动，无法还原回报时的快照。
 
-`builtin:collaboration.dispatches` 默认按委托创建时间倒序返回完整回报历史。传入 `orderBy: "resultAt"` 后，`reports` 只含该委托的最终 `result`，按这条回报的 `createdAt` 降序排列，同一时间按 `dispatchId` 升序排列。未送达的结果也保留。`scope`、`dispatchId`、`sourceConversationId` 和 `targetConversationId` 同时生效。查询会先核验目标会话仍存在且属于委托原有范围，再计算 `total` 并应用 `offset` 和 `limit`。移到其他项目后，原项目和新项目都不会展示这条历史结果。跨项目委托没有共享范围，仅能在项目结果页之外查询。
+`work` 默认优先列出待处理工作。按创建时间倒序查看历史用 `includeClosed: true` 和 `orderBy: "createdAt"`。按最近回报查看用 `orderBy: "resultAt"`，包含待投递和已验收的当前版结果。`scope`、`workId`、`sourceConversationId`、`targetConversationId` 和 `ownerConversationId` 可以组合筛选。系统在计数前核对执行会话和负责人当前的归属。打开项目回报时，向 `work_detail` 传入相同的 `scope`、`targetConversationId`、`workId` 和 `resultOnly: true`。项目失效时当前工作与最近回报查询报 `work_scope_unavailable`。在全局历史或显式指定原项目 `scope` 的历史中仍可查阅原始证据。项目目录插件须可用才能按项目查询。范围无法核验的工作在 `unavailable` 中标出，历史视图不提供修改操作。
 
-`limit: 0` 只查总数。在 `resultAt` 模式下，`preview: true` 将委托内容和回报摘要缩短为最多 100 和 180 个字符。打开详情时用 `dispatchId` 查询全文。连续翻页时，将本页最后一条回报的 `createdAt` 和 `dispatchId` 作为 `afterResult` 传入，省略 `offset`。此时 `total` 表示该位置之后仍符合条件的记录数。这样即使首页有新增回报，也不会挤掉下一页的旧记录。
+`limit: 0` 只查总数。结果按 `reportAt` 降序，同一时间按 `workId` 升序。将最后一项的 `reportAt` 和 `workId` 填入 `afterResult` 的 `createdAt` 和 `workId`，省略 `offset`。此时 `total` 表示游标之后的命中数。
 
 Projects 在首页和工作台复用 `builtin:collaboration/results` 插槽，传入 `scope`、`directoryDoc`、`compact` 和导航回调 `jump(target)`。首页回报弹窗由项目页面的 `dialog` 参数管理。插槽订阅项目目录和协作 `revision`，切换项目时清除选中项和页码。
 
@@ -225,14 +229,15 @@ helmx collaboration list_tracking --tracking open --json
 helmx collaboration activity --conversation-ids '[12,18]' --json
 helmx collaboration artifacts --conversation-ids '[12,18]' --q '设计' --limit 10 --json
 helmx collaboration dispatch --source-conversation-id 12 --target-conversation-id 18 --text '核对设计与实现，回报差异' --request-id review-1 --json
-helmx collaboration dispatches --source-conversation-id 12 --json
-helmx collaboration dispatches --input '{"scope":{"pluginId":"builtin:projects","id":"release"},"orderBy":"resultAt","limit":3}' --json
+helmx collaboration work --range global --source-conversation-id 12 --include-closed --order-by createdAt --json
+helmx collaboration work_detail --range global --work-id "$WORK_ID" --json
+helmx collaboration work --input '{"scope":{"pluginId":"builtin:projects","id":"release"},"orderBy":"resultAt","limit":3}' --json
 helmx collaboration work --conversation-id 12 --range related --json
 helmx collaboration work_create --conversation-id 12 --title '验证移动端' --text '在指定节点上线后复测' --request-id mobile-1 --json
-helmx collaboration work_wait --conversation-id 12 --work-id "$LOCAL_WORK_ID" --expected-revision 1 --wait '{"kind":"online","nodeId":"android"}' --request-id wait-1 --json
-helmx collaboration report --conversation-id 18 --dispatch-id "$DISPATCH_ID" --revision 1 --kind result --summary '已核对，差异见原文' --request-id result-1 --json
-helmx collaboration work_update --conversation-id 12 --work-id "$DISPATCH_ID" --expected-revision 1 --operation accept --report-id "$REPORT_ID" --request-id accept-1 --json
-helmx collaboration close_dispatch --conversation-id 12 --dispatch-id "$PENDING_ID" --expected-revision 1 --json
+helmx collaboration work_wait --conversation-id 12 --work-id "$LOCAL_WORK_ID" --expected-revision 1 --expected-owner-version 0 --wait '{"kind":"online","nodeId":"android"}' --request-id wait-1 --json
+helmx collaboration report --conversation-id 18 --work-id "$WORK_ID" --revision 1 --kind result --summary '已核对，差异见原文' --request-id result-1 --json
+helmx collaboration work_update --conversation-id 12 --work-id "$WORK_ID" --expected-revision 1 --expected-owner-version 0 --operation accept --report-id "$REPORT_ID" --request-id accept-1 --json
+helmx collaboration work_update --conversation-id 12 --work-id "$PENDING_ID" --expected-revision 1 --expected-owner-version 0 --operation stop_waiting --request-id stop-1 --json
 ```
 
 `track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。`tracking_by_ids` 每次读取最多 100 个会话 ID。返回 `tracking: null` 表示顶层会话未跟进，子会话和已删除的会话省略。浏览器按当前显示范围查询已解决状态。查询完整历史时用 `list_tracking` 分页。

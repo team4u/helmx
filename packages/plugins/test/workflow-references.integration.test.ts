@@ -330,7 +330,7 @@ test('工作修订时新引用的工作流跨回合传递审批要求，拒绝�
   kernel.refreshPluginTools()
   const id = await newConversation()
   const local = await kernel.plugins.invokeAction('builtin:collaboration','work_create',{conversationId:id,text:'审查发布流程',title:'发布预检',requestId:'new'}) as {workId:string}
-  faux.setResponses([fauxToolMsg('run_action',{actionId:'builtin:collaboration.work_update',input:{workId:local.workId,expectedRevision:1,operation:'amend',text:'补充工作流预检',requestId:'change'}}),fauxAssistantMessage('已更新')])
+  faux.setResponses([fauxToolMsg('run_action',{actionId:'builtin:collaboration.work_update',input:{workId:local.workId,expectedOwnerVersion: 0, expectedRevision:1,operation:'amend',text:'补充工作流预检',requestId:'change'}}),fauxAssistantMessage('已更新')])
   await conversations.submitInput(id,'请先用选定流程预检。',{references:[alpha]})
   await conversations.waitForIdle(id)
   const binding = kernel.plugins.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl.resolve(id,local.workId)!
@@ -354,10 +354,10 @@ test('用户跨项目分享工作流后，重载协作仍需审批按名称启�
   const source = await newConversation()
   const { id } = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
   faux.setResponses([fauxAssistantMessage('Waiting for launch instructions.')])
-  const { dispatchId: workId, targetConversationId: worker } = await plugins.invokeAction('builtin:collaboration', 'dispatch', {
+  const { workId, targetConversationId: worker } = await plugins.invokeAction('builtin:collaboration', 'dispatch', {
     targetScope: { pluginId: PROJECTS_PLUGIN_ID, id }, requestId: 'share',
     sourceConversationId: source, text: 'Review the workflow', references: [alpha],
-  }, {}, { surface: 'http', authKind: 'user' }) as { dispatchId: string; targetConversationId: number }
+  }, {}, { surface: 'http', authKind: 'user' }) as { workId: string; targetConversationId: number }
   await conversations.waitForIdle(worker)
   await plugins.disable('builtin:collaboration')
   await plugins.enable('builtin:collaboration')

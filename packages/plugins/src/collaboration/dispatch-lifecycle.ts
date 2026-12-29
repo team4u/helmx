@@ -1,19 +1,18 @@
-import { HelmxError, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
+import { type HelmxPluginContext } from '@helmx/protocol'
 import { scopeProvider, type FollowUps } from './contracts.js'
-import { dispatchDiagnostic, type CloseDispatchInput } from './dispatch-actions.js'
-import { active, clearWaitAndPause, clearWake, latestReport, unfinished, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
+import { dispatchDiagnostic } from './dispatch-actions.js'
+import { active, clearWaitAndPause, clearWake, latestReport, unfinished, type Work, type WorkLedger } from './work-ledger.js'
 import type { createReportOutbox } from './dispatch-outbox.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertActive, bindPeer, scopeChanged } from './dispatch-target.js'
-import { memberId, topLevel } from './member.js'
+import { topLevel } from './member.js'
 import type { registerWorkActions } from './work-actions.js'
-import { assertRevision, invalidWork } from './work-index.js'
 import type { registerWorkEffects } from './work-effect.js'
 
 export type DispatchLifecycle = ReturnType<typeof createDispatchLifecycle>
 
-export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: DispatchLedger, deps: {
+export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLedger, deps: {
   followUps: FollowUps
   directory: DispatchScope
   work: ReturnType<typeof registerWorkActions>
@@ -27,25 +26,26 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   const { followUps, directory, work, effects, outbox, background, clearProgress, changed } = deps
   const { exists, placement } = directory
 
-  async function track(task: Dispatch, admitted = false) {
+  async function track(task: Work, admitted = false) {
     const id = task.targetConversationId
     if (!exists(id) || task.local) return
     const previous = followUps.get(id)
-    const state = [...ledger.byTarget.get(id) ?? []].some(t => !t.local && unfinished(t)) ? 'open' : task.state === 'closed' ? null : 'resolved'
+    const open = [...ledger.byTarget.get(id) ?? []].some(t => !t.local && unfinished(t.workId === task.workId ? task : t))
+    const state = open ? 'open' : task.state === 'closed' ? null : 'resolved'
     // Opening is an admission event. Replaying it would undo manual untracking or resolution.
-    const automatic = state === 'open' ? admitted : task.autoTracked && previous === 'open'
+    const automatic = state === 'open' ? admitted : previous === 'open'
     if (automatic && previous !== state) await followUps.set(id, state)
   }
 
-  function orphaned(task: Dispatch) {
-    if (effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)) return false
+  function orphaned(task: Work) {
+    if (effects.uncertain(task.workId) || effects.pending(task.workId)) return false
     // The source needs the original admission record for retries. A reviewer may still
     // publish a quiet turn or inspect receipts after accepting a deleted worker's result.
     if (exists(task.sourceConversationId) || (task.takeover && exists(task.takeover.conversationId))) return false
     return !unfinished(task) || !exists(task.targetConversationId)
   }
 
-  async function removeIf(predicate: (task: Dispatch) => boolean) {
+  async function removeIf(predicate: (task: Work) => boolean) {
     const removed = await ledger.removeIf(predicate)
     if (removed.length) {
       await effects.prune(removed)
@@ -55,48 +55,52 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     }
   }
 
-  async function drain(task: Dispatch) {
+  async function drain(task: Work) {
     if (await outbox.drain(task) && orphaned(task)) await removeIf(t => t === task)
   }
 
-  async function endExecution(task: Dispatch) {
+  async function endExecution(task: Work) {
     clearWake(task)
     clearWaitAndPause(task)
     await ledger.save(task)
     work.waits.refresh()
   }
 
-  async function closeTask(task: Dispatch) {
+  async function closeTask(task: Work, recovering = false) {
     if (task.state === 'closed') return
-    if (task.submissionId) await work.withdraw(task, false)
+    const command = task.stopping?.stopWaiting
+    const next: Work = { ...task, state: 'closed' }
+    try {
+      if (command) await effects.cancelPending(task.workId)
+      if (task.submissionId) await work.withdraw(task, false)
+      // Keep the durable stop intent until the automatic follow-up has been settled.
+      if (command) await track(next)
+    } catch (error) {
+      if (!command) throw error
+      const stopping = { revision: task.revision, stopWaiting: command, error: dispatchDiagnostic(ctx, error) }
+      await ledger.save({ ...task, stopping })
+      changed(task.workId)
+      if (!recovering) throw error
+      return
+    }
+    if (command) {
+      next.lastCommand = command
+      next.stoppedWaiting = true
+      next.updatedAt = Date.now()
+      delete next.stopping
+    }
+    await endExecution(next)
     ledger.unwatch(task)
-    task.state = 'closed'
-    clearProgress(task.dispatchId)
-    await endExecution(task)
-    await track(task)
+    clearProgress(task.workId)
+    if (!command) await track(task)
     await drain(task)
-    changed(task.dispatchId)
+    changed(task.workId)
   }
 
-  async function close({ dispatchId, conversationId, expectedRevision }: CloseDispatchInput, context: PluginActionContext) {
-    const task = ledger.records.get(dispatchId)
-    if (!task) throw new HelmxError('not_found', 'Unknown dispatch', 404)
-    if (directory.recipient(task) !== memberId(conversationId, context)) throw invalidWork('Only the current owner can end follow-up')
-    assertRevision(task, expectedRevision)
-    if (effects.uncertain(dispatchId) || task.local || task.waiting || work.children(task).length) throw invalidWork('Use work_update to resolve related commitments')
-    if (active(task)) {
-      await effects.cancelPending(dispatchId)
-      await closeTask(task)
-    } else if (task.state !== 'closed') throw new HelmxError('dispatch_not_pending', 'This request is not awaiting a report', 409)
-    return { closed: true as const }
-  }
-
-  async function confirm(task: Dispatch) {
+  async function confirm(task: Work) {
     const submission = await ledger.submissionFor(task)
     if (!submission) return false
     if (submission.unplaced) { await closeTask(task); return true }
-    const others = ledger.outstanding(task.targetConversationId)
-    task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
     delete task.attachmentIds
     delete task.creation
@@ -104,16 +108,17 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     delete task.error
     await ledger.save(task)
     deps.onSubmission(task, submission)
-    changed(task.dispatchId)
+    changed(task.workId)
     await track(task, true)
     return true
   }
 
-  async function missingWorker(task: Dispatch) {
+  async function missingWorker(task: Work) {
     ledger.unwatch(task)
-    clearProgress(task.dispatchId)
+    clearProgress(task.workId)
     if (!unfinished(task)) return
-    await effects.cancelPending(task.dispatchId)
+    if (task.stopping?.stopWaiting) return closeTask(task)
+    await effects.cancelPending(task.workId)
     // A pause can never be resumed after deletion. Keep the revision for acceptance
     // (which independently checks live executions), or for an explicit cancellation.
     if (task.stopping?.cancel === false) {
@@ -132,20 +137,20 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   }
 
   async function removeConversation(id: number) {
-    const involved = (t: Dispatch) => t.targetConversationId === id || t.sourceConversationId === id || t.takeover?.conversationId === id
+    const involved = (t: Work) => t.targetConversationId === id || t.sourceConversationId === id || t.takeover?.conversationId === id
     for (const task of [...ledger.records.values()].filter(involved)) {
       if (task.targetConversationId === id) await missingWorker(task)
       if (ledger.outbox.has(task)) await drain(task)
-      if (!orphaned(task)) changed(task.dispatchId)
+      if (!orphaned(task)) changed(task.workId)
     }
     await removeIf(t => involved(t) && orphaned(t))
   }
 
-  async function reconcileMove(task: Dispatch) {
+  async function reconcileMove(task: Work) {
     // An unbound reservation or an unavailable directory cannot prove that the worker moved.
     if (!unfinished(task) || task.creation?.bindingPending || placement(task) !== 'moved') return false
-    await effects.cancelPending(task.dispatchId)
-    if (!task.stopping && !effects.uncertain(task.dispatchId)) await closeTask(task)
+    await effects.cancelPending(task.workId)
+    if (!task.stopping && !effects.uncertain(task.workId)) await closeTask(task)
     else if (ledger.outbox.has(task)) await drain(task)
     return true
   }
@@ -162,7 +167,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     })
   }
 
-  async function recoverBinding(task: Dispatch) {
+  async function recoverBinding(task: Work) {
     const destination = task.scope ?? task.targetScope
     if (destination && !scopeProvider(ctx, destination.pluginId)) return false
     try {
@@ -181,6 +186,11 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   async function reconcile(progress: ReturnType<typeof createDispatchProgress>) {
     await effects.prune()
     for (const task of ledger.records.values()) {
+      // A withdrawn receipt may already be unplaced. Finish its original command before ordinary recovery.
+      if (task.stopping?.stopWaiting) {
+        await closeTask(task, true)
+        continue
+      }
       if (!exists(task.targetConversationId)) {
         await missingWorker(task)
         await reconcileMove(task)
@@ -194,7 +204,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
           task.state = 'failed'
           task.error ??= 'No recorded submission. Retry the original request explicitly.'
           await ledger.save(task)
-          if (!failed) changed(task.dispatchId)
+          if (!failed) changed(task.workId)
           continue
         }
         if (ledger.outbox.has(task)) await track(task)
@@ -209,5 +219,5 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     if (ledger.open.size) changed('')
   }
 
-  return { track, drain, confirm, close, closeTask, removeConversation, afterEffect, reconcile }
+  return { track, drain, confirm, closeTask, removeConversation, afterEffect, reconcile }
 }

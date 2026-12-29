@@ -40,6 +40,10 @@ test('tracking is independent of execution, scoped to top-level conversations an
   assert.deepEqual(await h.act('tracking_by_ids', { conversationIds: [2, 999, 3, 1, 2] }), {
     items: [resolved, { conversationId: 1, tracking: null }],
   })
+  await h.follow.set(1, 'open')
+  await h.act('track', open)
+  await h.follow.set(1, null)
+  assert.equal(h.read(1), 'open')
   for (const action of h.host.listActions().filter(a => a.pluginId === pluginId)) {
     assert.equal(action.visibility, 'public')
     assert.equal(action.readOnly === true, action.id !== 'track')

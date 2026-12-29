@@ -11,7 +11,7 @@ import { deferred, makeConversation } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const scope = { pluginId: 'builtin:projects', id: 'alpha' }
-const task = { revision: 1, ownerConversationId: 1, dispatchId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2, status: 'pending', text: 'Review design', reports: [] }
+const task = { revision: 1, ownerConversationId: 1, workId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2, ownerVersion: 0, title: 'Review design', text: 'Review design', reports: [], unavailable: [], changes: [], deliveryIssues: [] }
 const confirm = () => mustQuery(document.body, '[role="alertdialog"]')
 let History: ComponentType<{
   scope: typeof scope; directoryDoc: string; targetConversationId: number; revision: string; saved: () => void; jump: (target: string) => void
@@ -21,8 +21,8 @@ let Dialog: ComponentType<{ conversationId: number; mobile: boolean; close: () =
 }>
 beforeAll(async () => {
   const client = await loadCollaborationClient('history.tsx')
-  History = client.DispatchHistory as typeof History
-  Dialog = client.DispatchDialog as typeof Dialog
+  History = client.WorkHistory as typeof History
+  Dialog = client.WorkHistoryDialog as typeof Dialog
 })
 beforeEach(() => resetHappyDom())
 
@@ -32,7 +32,7 @@ test('scoped history distinguishes the original sender from the actual recipient
   let ownerConversationId = 1
   const reports = [{ revision: 1, delivery: 'delivered', recipientConversationId: 3, summary: 'Waiting for input' }]
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
-    onAction: (_, action) => action === 'dispatches' ? { total: 1, dispatches: [{ ...task, ownerConversationId, scope, reports, status: 'blocked' }] } : { closed: true },
+    onAction: (_, action) => action === 'work' ? { total: 1, items: [{ ...task, ownerConversationId, scope, ...reports[0], operations: ['stop_waiting'], phase: 'blocked' }] } : task,
   })
   let directory = { byConversation: { 1: scope.id, 2: scope.id } }
   h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? directory : undefined
@@ -42,18 +42,18 @@ test('scoped history distinguishes the original sender from the actual recipient
     await actClick(buttonByText(container, /Review design/))
     assert.deepEqual(jumps, [])
     assert.deepEqual(h.logs.previews, [[1]])
-    await actClick(buttonByText(container, 'Close request'))
+    await actClick(buttonByText(container, 'Stop waiting for report'))
     await actClick(buttonByText(confirm(), 'Cancel'))
     assert.equal(h.logs.actions.length, 1)
-    await actClick(buttonByText(container, 'Close request'))
+    await actClick(buttonByText(container, 'Stop waiting for report'))
     assert.match(confirm().textContent!, /Running work will continue/)
-    await actClick(buttonByText(confirm(), 'Close request'))
+    await actClick(buttonByText(confirm(), 'Stop waiting for report'))
     assert.deepEqual(h.logs.actions, [
-      { pluginId, actionId: 'dispatches', input: { scope, targetConversationId: 2, limit: 10, offset: 0 } },
-      { pluginId, actionId: 'close_dispatch', input: { dispatchId: task.dispatchId, conversationId:1, expectedRevision:1 } },
+      { pluginId, actionId: 'work', input: { scope, targetConversationId: 2, orderBy: 'createdAt', includeClosed: true, limit: 10, offset: 0 } },
+      { pluginId, actionId: 'work_update', input: { workId: task.workId, conversationId: 1, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'stop_waiting', requestId: `stop-${task.workId}-1-0` } },
     ])
     assert.equal(saves, 1)
-    await actClick(buttonByText(container, 'Close request'))
+    await actClick(buttonByText(container, 'Stop waiting for report'))
     ownerConversationId = 3
     await rerender(<History {...props} revision="handoff" />)
     assert.ok(!document.querySelector('[role="alertdialog"]'))
@@ -67,9 +67,10 @@ test('scoped history distinguishes the original sender from the actual recipient
 
 test('a missing sender is not replaced with the recipient, and stored or pending reports do not claim delivery', async () => {
   let delivery = 'stored'
-  const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(2), makeConversation(3)], onAction: () => ({
-    total: 1, dispatches: [{ ...task, scope, status: 'result', reports: [{ revision: 1, reportId: 'b'.repeat(32), kind: 'result', delivery, summary: 'Reviewed' }] }],
-  }) })
+  const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(2), makeConversation(3)], onAction: (_, action) => {
+    const work = { ...task, scope, operations: [], phase: 'review', reportId: 'b'.repeat(32), delivery, summary: 'Reviewed' }
+    return action === 'work' ? { total: 1, items: [work] } : { ...work, reports: [{ ...work, kind: 'result' }] }
+  } })
   const directory = { byConversation: { 1: scope.id, 2: scope.id } }
   h.port.getPluginDocValue = () => directory
   const props = { scope, directoryDoc: 'directory', targetConversationId: 2, saved() {}, jump: () => assert.fail('Cannot redirect to another conversation') }
@@ -97,21 +98,21 @@ const reportId = 'c'.repeat(32)
 const evidence = [{ conversationId: 3, entryId: 25, artifactId: 'audit', runId: 'run-42' }]
 const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet', kind: 'result', delivery: 'delivered', evidence }
 function historyFixture() {
-  const state = { notification: undefined as { id: string; reason: string; error: string } | undefined, phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
+  const state = { notification: undefined as { id: string; reason: string; error: string } | undefined, phase: 'review', ownerVersion: 0, withdrawing: false, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, delay: undefined as Promise<void> | undefined, unavailable: [] as string[] }
   const h: ReturnType<typeof createBuiltinHostHarness> = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
       const { ownerConversationId, ownerVersion, phase, revision, reports } = state
-      const operations = phase === 'completed' ? [] : phase === 'uncertain' ? state.stopping ? ['takeover', 'cancel'] : ['cancel']
+      const operations = state.withdrawing ? ['stop_waiting'] : phase === 'completed' ? [] : phase === 'uncertain' ? state.stopping ? ['takeover', 'cancel'] : ['cancel']
         : ['takeover', 'accept', ...(phase === 'paused' ? ['resume'] : ['amend', 'pause']), 'cancel']
-      const work = { ...task, operations, workId: task.dispatchId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId, ownerVersion,
+      const work = { ...task, operations, workId: task.workId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId, ownerVersion,
         reportId, next: 'owner', updatedAt: 40 }
       if (action === 'work') return { total: input.workId ? 1 : 11, unavailable: state.unavailable, items: input.workId || input.offset ? [work]
         : Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })) }
-      if (action === 'dispatches') {
-        assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
-        return { total: 1, dispatches: [{ ...task, notification: state.notification, operations, ownerConversationId, ownerVersion, revision, phase, reports,
-          changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
+      if (action === 'work_detail') {
+        assert.equal(input.workId, task.workId)
+        return { ...work, notification: state.notification, reports, unavailable: state.unavailable,
+          changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }
       }
       if (action === 'work_owner_candidates') {
         const live = h.store.getLiveState()
@@ -141,7 +142,7 @@ function historyFixture() {
     await actClick(buttonByText(dialog(), /Review design/))
   }
   const view = (conversationId = 1) => {
-    const work = { ...task, title: task.text, workId: task.dispatchId, updatedAt: 40, phase: state.phase, summary: 'Audit' }
+    const work = { ...task, title: task.text, workId: task.workId, updatedAt: 40, phase: state.phase, summary: 'Audit' }
     const items = [...Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })), work]
     return <Dialog conversationId={conversationId} mobile={false} close={() => { state.closed = true }}
       related={{ data: { items, total: items.length, unavailable: [] }, retry: () => assert.fail('Unexpected refresh') }} />
@@ -154,7 +155,7 @@ test('history pages all work, loads one record, keeps old evidence and accepts o
   h.state.reports.push({ ...current, revision: 1, reportId: 'b'.repeat(32), summary: 'Late result', evidence: [] })
   await h.withMount(h.view(), async () => {
     await h.open()
-    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work').map(a => a.input), [{ conversationId: 1, includeClosed: true, workId: task.dispatchId, limit: 1 }])
+    assert.deepEqual(h.logs.actions.map(a => [a.actionId, a.input]), [['work_detail', { conversationId: 1, workId: task.workId }]])
     assert.match(dialog().textContent!, /Awaiting review.*Rev 2.*Owner #1.*Rechecked on tablet.*run-42.*Include tablet.*Earlier rev 1.*Late result/)
     await actClick(buttonByText(dialog(), 'Accept delivery'))
     assert.match(confirm().textContent!, /Rechecked on tablet/)
@@ -162,7 +163,7 @@ test('history pages all work, loads one record, keeps old evidence and accepts o
     await actClick(buttonByText(confirm(), 'Accept delivery'))
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, conversationId: 1, operation: 'accept', expectedRevision: 2, reportId })
+    assert.deepEqual(write, { workId: task.workId, conversationId: 1, operation: 'accept', expectedOwnerVersion: 0, expectedRevision: 2, reportId })
     assert.match(dialog().textContent!, /Completed/)
     assert.doesNotMatch(dialog().textContent!, /Hand off|Assign owner/)
     assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
@@ -191,7 +192,7 @@ test('the worker amends this work once, reusing the request ID on retry and inva
     assert.deepEqual(h.writes()[0], h.writes()[1])
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, conversationId: 2, operation: 'amend', expectedRevision: 2, text: 'Check 320px too' })
+    assert.deepEqual(write, { workId: task.workId, conversationId: 2, operation: 'amend', expectedOwnerVersion: 0, expectedRevision: 2, text: 'Check 320px too' })
     h.state.revision++
     await act(async () => h.publishDoc('revision', { revision: 2 }))
     assert.ok(submit.disabled || !submit.isConnected)
@@ -211,7 +212,19 @@ for (const [operation, label, viewer, phase] of [
     await actClick(buttonByText(confirm(), label))
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, conversationId: viewer, operation, expectedRevision: 2 })
+    assert.deepEqual(write, { workId: task.workId, conversationId: viewer, operation, expectedOwnerVersion: 0, expectedRevision: 2 })
+  })
+})
+
+test('reopened withdrawal retries the same command as project history', async () => {
+  const h = historyFixture()
+  h.state.phase = 'uncertain'
+  h.state.withdrawing = true
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    await choose('Stop waiting for report')
+    await actClick(buttonByText(confirm(), 'Stop waiting for report'))
+    assert.equal(h.writes()[0]?.requestId, `stop-${task.workId}-2-0`)
   })
 })
 
@@ -265,8 +278,8 @@ test('a third conversation can review global work without claiming it, then expl
     await actClick(all)
     assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 3, includeClosed: true, range: 'global', limit: 10, offset: 0 })
     await h.open()
-    assert.deepEqual(h.logs.actions.filter(x => x.actionId === 'work').at(-1)?.input,
-      { conversationId: 3, includeClosed: true, range: 'global', workId: task.dispatchId, limit: 1 })
+    assert.deepEqual(h.logs.actions.at(-1)?.input,
+      { conversationId: 3, range: 'global', workId: task.workId })
     assert.doesNotMatch(dialog().textContent!, /Accept delivery/)
     assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
     await selectOwner('Hand off', /#3 ·/)
@@ -315,7 +328,7 @@ test('handoff explicitly targets an independent assistant, preserves the origina
     assert.deepEqual(h.writes()[1], h.writes()[0])
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, conversationId: 4, operation: 'takeover', expectedOwnerConversationId: 1, expectedRevision: 2, expectedOwnerVersion: 0, expectedOwnerScope: null })
+    assert.deepEqual(write, { workId: task.workId, conversationId: 4, operation: 'takeover', expectedOwnerConversationId: 1, expectedRevision: 2, expectedOwnerVersion: 0, expectedOwnerScope: null })
     assert.match(dialog().textContent!, /Owner #4 · Planning.*Requested by #1 · Worker #2/)
     assert.doesNotMatch(dialog().textContent!, /Accept delivery/)
     assert.deepEqual(h.logs.submissions, [])
@@ -342,7 +355,7 @@ for (const owner of [undefined, 1]) test(`the worker can assign an interrupted j
     await actClick(buttonByText(dialog(), 'Confirm handoff'))
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, operation: 'takeover', expectedRevision: 2, expectedOwnerConversationId: owner ?? null, expectedOwnerVersion: 0, expectedOwnerScope: null, conversationId: 3 })
+    assert.deepEqual(write, { workId: task.workId, operation: 'takeover', expectedRevision: 2, expectedOwnerConversationId: owner ?? null, expectedOwnerVersion: 0, expectedOwnerScope: null, conversationId: 3 })
     assert.deepEqual(h.logs.submissions, [])
   })
 })
@@ -484,7 +497,7 @@ test('retry in work details rechecks only the failed notification and restores t
     assert.match(dialog().textContent!, /Notification pending.*target offline/)
     await actClick(buttonByText(dialog(), 'Retry notification'))
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work_retry_notification').map(a => a.input), [
-      { notificationId, workId: task.dispatchId, conversationId: 1, expectedRevision: 2 },
+      { notificationId, workId: task.workId, conversationId: 1, expectedOwnerVersion: 0, expectedRevision: 2 },
     ])
     assert.doesNotMatch(dialog().textContent!, /Retry notification|target offline/)
     assert.deepEqual(h.writes(), [])
