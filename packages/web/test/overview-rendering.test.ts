@@ -1047,7 +1047,7 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
     ],
   })
   await withOverview(partStore, async ({ container }) => {
-    const longTime = cardById(container, 1)!.querySelector<HTMLElement>('.overview-card-sub-time-long')!
+    const longTime = cardById(container, 1)!.querySelector<HTMLElement>('.overview-card-sub-time')!
     assert.ok(longTime.getAttribute('data-long') === 'true' && /已运行 2m15s/.test(longTime.textContent ?? '') && /此前累计 25\.0s/.test(longTime.getAttribute('title') ?? '') && /长耗时任务/.test(longTime.getAttribute('title') ?? ''))
     assert.ok(cardById(container, 2)?.querySelector('.overview-card-pin') !== null && cardsCount(container) === 2 && container.querySelector('.overview-automation-partition') === null && container.querySelector('.overview-automated-banner') !== null)
 

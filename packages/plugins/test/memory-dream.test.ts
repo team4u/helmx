@@ -56,6 +56,8 @@ import {
 } from '../src/memory/dream.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECTS_PLUGIN_ID, type ProjectContextCapability, type Project } from '../src/projects/contracts.js'
 import { createMemoryPlugin } from '../src/memory.js'
+import { DreamCandidates } from '../src/memory/candidates.js'
+import { MEMORY_ADMISSION, MEMORY_RECALL, MEMORY_REVISION, MEMORY_USAGE_NOTE, PROJECT_USAGE_NOTE } from '../src/memory/guidance.js'
 
 const T0 = Date.parse('2026-01-15T00:00:00Z')
 const ENGINE_DOC_KEY = 'builtin:memory:dream'
@@ -163,6 +165,7 @@ function makeEngineHarness(
     modelTimeoutMs?: number
     reuse?: { dir: string; docs: MemoryDocStore; clock: FakeClock }
     store?: MemoryStore
+    writeCandidates?: (path: string, content: string) => Promise<void>
     portOverrides?: Partial<DreamHostPorts>
   } = {},
 ) {
@@ -173,13 +176,12 @@ function makeEngineHarness(
   let profilesListImpl: () => Promise<Array<{ id: string }>> = async () => [{ id: 'assistant' }]
   const calls: CompleteTextCall[] = []
   const events: Array<{ level: 'error' | 'warning'; title: string; detail: string }> = []
-  const store = options.store ?? new MemoryStore(createProfileFileHost(dir, new ProfileService(dir)))
+  const candidates = new DreamCandidates(join(dir, 'plugins', 'builtin%3Amemory'),
+    options.writeCandidates ?? (async (p, c) => writeFileSync(p, c, 'utf8')), undefined, clock.api)
+  const store = options.store ?? new MemoryStore(createProfileFileHost(dir, new ProfileService(dir)), undefined, candidates)
   const engine = createDreamEngine(
     {
-      dataDir: join(dir, 'plugins', 'builtin%3Amemory'),
-      doc: makeEngineDoc(docs),
-      redact,
-      atomicWriteFile: async (p, c) => { writeFileSync(p, c, 'utf8') },
+      candidates, doc: makeEngineDoc(docs), redact,
       completeText: async (input) => { calls.push(input); return completeTextImpl(input) },
       visitConversations: o => visitTestConversations([makeConversationSummary({ id: 1, profileId: 'assistant' })], o),
       getConversation: id => makeConversationSummary({ id, profileId: 'assistant' }),
@@ -243,12 +245,20 @@ test('dream 纯函数：输出解析/预算/候选选送/噪声剥离/低价值�
   const [a, b, c, d] = [mk('a', 1, 'x'.repeat(1_000)), mk('b', 2, 'y'.repeat(2_500)), mk('c', 3, 'w'.repeat(3_000)), mk('d', 4, 'v'.repeat(4_000))]
   assert.equal(candidatePayloadChars(a), 1_001)
   const chosen = selectCandidatesForDream([a, b, c, d], 5_500)
-  assert.deepEqual(chosen.map((x) => x.id), ['a', 'd'])
+  assert.deepEqual(chosen.map((x) => x.id), ['a', 'b'])
   assert.ok(chosen.reduce((s, x) => s + candidatePayloadChars(x), 0) <= 5_500 && chosen[0]!.collectedAt <= chosen[1]!.collectedAt)
   assert.deepEqual(selectCandidatesForDream([a, b, c, d], 100_000).map((x) => x.id), ['a', 'b', 'c', 'd'])
   assert.deepEqual(selectCandidatesForDream([mk('n1', 7, 'one'), mk('n2', 7, 'two'), mk('n3', 7, 'three')], 100_000).map((x) => x.id), ['n1', 'n2', 'n3'])
-  assert.deepEqual(selectCandidatesForDream([a, mk('huge', 9, 'h'.repeat(30_000))], 5_000).map((x) => x.id), ['huge'])
+  assert.deepEqual(selectCandidatesForDream([a, mk('huge', 0, 'h'.repeat(30_000))], 5_000).map((x) => x.id), ['huge'])
   assert.deepEqual(selectCandidatesForDream([], 20_000), [])
+  const earlier = Array.from({ length: 13 }, (_, i) => mk(`earlier-${i}`, i, 'x'.repeat(1499)))
+  const proposal = mk('proposal', 13, '以后周五发布'.padEnd(499))
+  const cancel = mk('cancel', 14, '别记了')
+  const pair = [proposal, cancel]
+  assert.deepEqual(selectCandidatesForDream([...earlier, ...pair], 20_000), earlier)
+  assert.deepEqual(selectCandidatesForDream(pair, 20_000), pair)
+  assert.deepEqual(selectCandidatesForDream([...earlier, proposal, { ...a, collectedAt: 14, conversationId: 2 }, cancel], 20_000), earlier)
+  assert.deepEqual(selectCandidatesForDream([...earlier, proposal, { ...cancel, conversationId: 2 }], 20_000), [...earlier, proposal])
   assert.deepEqual(pruneCandidatesToCap([mk('t1', 1, 'a'), mk('t2', 2, 'b'), mk('t3', 3, 'c'), mk('t4', 4, 'd')], 3).map((x) => x.id), ['t2', 't3', 't4'])
   assert.deepEqual(pruneCandidatesToCap([mk('t1', 1, 'a'), mk('t2', 2, 'b')], 3).map((x) => x.id), ['t1', 't2'])
 
@@ -323,6 +333,9 @@ test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over
   )
   const compact = buildDreamRepairSystemPrompt(3_090)
   assert.ok(compact.includes(`${safe3090} chars`) && compact.includes('3090 chars') && compact.includes('Index-only topics'))
+  for (const guide of [prompt, compact, buildDreamSystemPrompt(3090, true), buildDreamRepairSystemPrompt(3090, true)]) {
+    assert.ok(guide.includes(MEMORY_ADMISSION) && guide.includes(MEMORY_REVISION))
+  }
 
   const expectInvalid = (raw: string, budget: number, opts?: Parameters<typeof validateDreamModelOutput>[2]) => {
     const res = validateDreamModelOutput(raw, budget, opts)
@@ -452,6 +465,153 @@ test('dream 采集：turn_settled 过滤、脱敏先于截断、去重、代码�
   h.conversations.set(9, coderConv)
   await h.host.runHook('turn_settled', makeSettled(coderConv, '以后都用中文回复我哦'))
   assert.equal(existsSync(dreamDirOf(h.dataDir, 'coder')), false)
+})
+
+test('短纠正和撤回与同轮原话按序送给 Dream，长输入末尾的限定不被截掉', async t => {
+  const h = await makeHarness(t)
+  await h.store.ensureMemory('assistant')
+  const conv = makeConversationSummary({ id: 1 })
+  h.conversations.set(1, conv)
+  const settle = (...texts: string[]) => h.host.runHook('turn_settled', {
+    ...makeSettled(conv, ''), inputs: texts.map((text, i) => ({ id: String(i), origin: 'human' as const, text, createdAt: T0 })),
+  })
+  await settle('以后发布都写中文说明', '别记了')
+  await settle('默认发英文邮件', '仅这次')
+  await settle('这次的处理方式以后照旧' + '背景'.repeat(900), '撤回')
+  await settle('用中文')
+  await settle('不要记')
+  await settle('以后默认用英文')
+  await settle('改成法语')
+  await settle('默认周五发', '改成周六')
+  await settle('好。', '嗯', '谢谢！')
+  const texts = readCandidates(h.dataDir, 'assistant').map(c => c.humanText)
+  assert.deepEqual(texts.slice(0, 2), ['以后发布都写中文说明\n别记了', '默认发英文邮件\n仅这次'])
+  assert.ok(texts[2]!.length <= MAX_CANDIDATE_HUMAN_CHARS && texts[2]!.endsWith('\n撤回'))
+  assert.deepEqual(texts.slice(3), ['用中文', '不要记', '以后默认用英文', '改成法语', '默认周五发\n改成周六'])
+  await dream(h)
+  const { text } = h.controls.completeTextCalls[0]!
+  for (const excerpt of texts) assert.ok(text.includes(excerpt))
+})
+
+test('独立会话只接纳有连续同源前文的省略主语更正，项目讨论或消费后断开', async t => {
+  const h = await projectHarness(t)
+  const profileId = 'assistant'
+  h.directory.get(projectA)!.name = '灯塔'
+  const settle = (text: string, conv = 4) => seedCandidate(h, profileId, text, conv)
+  await settle('我以后周五做周报')
+  await settle('改成周六', 5)
+  await settle('灯塔这个项目每周日发版')
+  await settle('改成周一')
+  await settle('我偏好周日写日记')
+  await settle('改成周三')
+  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['我以后周五做周报', '我偏好周日写日记', '改成周三'])
+  await h.store.ensureMemory(profileId)
+  await dream(h)
+  await settle('改成周四')
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+})
+
+test('显式清空空白主记忆也会关闭此前的候选，保留同轮较新的独立输入', async t => {
+  const h = await makeHarness(t)
+  const profileId = 'assistant'
+  await h.store.ensureMemory(profileId)
+  await seedCandidate(h, profileId, '以前的周报用表格')
+  await act(h, 'set', { profileId, text: '' })
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  await h.clock.advance(1)
+  await h.host.runHook('turn_settled', {
+    ...makeSettled(makeConversationSummary({ id: 1, title: '周报表格' }), '', { assistantText: '已忘记表格要求' }),
+    inputs: [{ ...message('忘记表格要求'), createdAt: T0 }, { ...message('以后摘要先写结论'), createdAt: T0 + 1 }],
+  })
+  const rows = readCandidates(h.dataDir, profileId)
+  assert.deepEqual(rows.map(c => [c.humanText, c.assistantText, c.conversationTitle]), [['以后摘要先写结论', undefined, '']])
+})
+
+test('记忆提交成功但清理队列失败时报告零消费并可重试', async t => {
+  const h = await makeHarness(t)
+  await h.store.ensureMemory('assistant')
+  await seedCandidate(h, 'assistant')
+  const write = h.controls.atomicWriteImpl
+  h.controls.atomicWriteImpl = async (file, text) => {
+    if (file.endsWith('candidates.json')) throw new Error('cannot consume')
+    await write(file, text)
+  }
+  const result = await dream(h)
+  assert.deepEqual([result.applied, result.consumed], [true, 0])
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  assert.ok(h.notifications.some(n => n.body.includes('cannot consume')))
+  h.controls.atomicWriteImpl = write
+  assert.equal((await dream(h)).consumed, 1)
+  assert.deepEqual(readCandidates(h.dataDir, 'assistant'), [])
+})
+
+test('在途整理遇到同一会话撤回或先删后恢复的相同文件时放弃草稿', async t => {
+  const h = await makeHarness(t)
+  const profileId = 'assistant'
+  await act(h, 'set', { profileId, text: '已有约定' })
+  await seedCandidate(h, profileId, '以后默认在周五发布')
+  h.controls.completeTextImpl = async () => {
+    await seedCandidate(h, profileId, '别记了')
+    return JSON.stringify({ memory: '已有约定\n周五发布' })
+  }
+  assert.equal((await dream(h)).conflict, true)
+  assert.equal(await h.store.getMemory(profileId), '已有约定')
+  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['以后默认在周五发布', '别记了'])
+  const topic = { profileId, topic: 'release', text: '发版习惯' }
+  await act(h, 'set', topic)
+  h.controls.completeTextImpl = async () => {
+    await h.host.executeTool('update_memory', { target: topic.topic, mode: 'delete' }, { conversationId: 1 })
+    await act(h, 'set', topic)
+    return JSON.stringify({ memory: '周五发布' })
+  }
+  assert.equal((await dream(h)).conflict, true)
+  assert.equal(await h.store.getMemory(profileId), '已有约定')
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+})
+
+test('主动修订保留新增和追加之前的候选，提交失败恢复候选，替换成功后重启仍阻止旧输入', async t => {
+  const h = await makeHarness(t)
+  const profileId = 'assistant'
+  const current = '每周发布'
+  const next = '每月发布'
+  await act(h, 'set', { profileId, text: current })
+  await seedCandidate(h, profileId, '以后按照每周发布处理')
+  const before = readCandidates(h.dataDir, profileId)
+  await act(h, 'set', { profileId, text: current })
+  await act(h, 'set', { profileId, text: '说明用中文', mode: 'append' })
+  await act(h, 'set', { profileId, topic: 'notes', text: '文档习惯' })
+  await assert.rejects(() => act(h, 'delete', { profileId, topic: 'missing' }), isHelmxErr('not_found'))
+  await assert.rejects(() => act(h, 'set', { profileId, text: '超'.repeat(MAX_MEMORY_CHARS + 1) }), isHelmxErr('memory_limit_exceeded'))
+  assert.deepEqual(readCandidates(h.dataDir, profileId), before)
+  const write = h.controls.atomicWriteImpl
+  h.controls.atomicWriteImpl = async (path, content) => {
+    if (path.endsWith('MEMORY.md')) throw new Error('write denied')
+    await write(path, content)
+  }
+  const configure = () => act(h, 'configure', { profileId, enabled: true, text: next })
+  await assert.rejects(configure, /write denied/)
+  assert.deepEqual(readCandidates(h.dataDir, profileId), before)
+  h.controls.atomicWriteImpl = write
+  await configure()
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  await h.host.dispose()
+  const reopened = await openMemoryHost(t, { dataDir: h.dataDir, docs: h.docs, pluginOptions: { dream: { clock: h.clock.api } } })
+  const settle = (text: string, createdAt: number) => reopened.host.runHook('turn_settled', {
+    ...makeSettled(makeConversationSummary({ id: 1 }), text), inputs: [{ ...message(text), createdAt }],
+  })
+  await settle('之前的每周发布请忘掉', T0)
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  await h.clock.advance(1)
+  await settle('以后使用列表', T0 + 1)
+  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['以后使用列表'])
+  await reopened.host.executeTool('update_memory', { target: 'notes', mode: 'replace', text: '排版风格' }, { conversationId: 1 })
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  assert.equal(await reopened.store.getMemory(profileId), next)
+  assert.equal((await reopened.store.getTopic(profileId, 'notes')).description, '排版风格')
+  const custom = { profileId, topic: 'custom' }
+  await reopened.host.invokeAction('builtin:memory', 'set', { ...custom, description: '格式偏好', text: '列表' })
+  await reopened.host.invokeAction('builtin:memory', 'set', { ...custom, text: '表格' })
+  assert.equal((await reopened.store.getTopic(profileId, 'custom')).description, '格式偏好')
 })
 
 test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标校验/脱敏诊断/腐败文件', async (t) => {
@@ -736,7 +896,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   assert.deepEqual(readCandidates(hTtl.dir, 'assistant').map((c) => c.id), ['fresh'])
   assert.equal(hTtl.calls.length, 0)
 
-  // 3. 发送预算 ~20k 整条新近优先、仅消费已发送
+  // 3. 按时间顺序逐批消费，后续批次不重放早于修订的旧候选
   const hBudget = makeEngineHarness(t)
   await hBudget.store.updateMemory('assistant', '# Memory', 'replace')
   const seeded = Array.from({ length: 30 }, (_, i) => ({
@@ -747,9 +907,9 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   const bRes = (await hBudget.engine.dreamFor('assistant')) as { ran: boolean; applied: boolean; candidateCount: number; sentCount?: number; consumed?: number }
   assert.ok(bRes.ran && bRes.applied && bRes.candidateCount === 30 && bRes.sentCount! < 30 && bRes.consumed === bRes.sentCount)
   const sentMarkers = [...hBudget.calls[0]!.text.matchAll(/候选 (\d+)[：:]/g)].map((m) => Number(m[1]))
-  assert.deepEqual(sentMarkers, Array.from({ length: bRes.sentCount! }, (_, k) => 30 - bRes.sentCount! + k))
+  assert.deepEqual(sentMarkers, Array.from({ length: bRes.sentCount! }, (_, k) => k))
   assert.ok(seeded.filter((c) => sentMarkers.includes(Number(c.id.slice(1)))).reduce((s, c) => s + c.humanText.length + c.conversationTitle.length, 0) <= DREAM_CANDIDATE_SEND_BUDGET_CHARS)
-  assert.deepEqual(readCandidates(hBudget.dir, 'assistant').map((c) => c.id), Array.from({ length: 30 - bRes.sentCount! }, (_, k) => `c${k}`))
+  assert.deepEqual(readCandidates(hBudget.dir, 'assistant').map((c) => c.id), Array.from({ length: 30 - bRes.sentCount! }, (_, k) => `c${bRes.sentCount! + k}`))
 
   // 4. port 无视 signal 时 stop/deadline 有界返回、迟到结果永不写回
   const unhandled: unknown[] = []
@@ -828,11 +988,9 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   const slowWrite = deferred()
   let atomicWrites = 0
   const hConc = makeEngineHarness(t, {
-    portOverrides: {
-      atomicWriteFile: async (p, content) => {
-        if (++atomicWrites === 1) await slowWrite.promise
-        writeFileSync(p, content, 'utf8')
-      },
+    writeCandidates: async (p, content) => {
+      if (++atomicWrites === 1) await slowWrite.promise
+      writeFileSync(p, content, 'utf8')
     },
   })
   const conv = makeConversationSummary({ id: 1, profileId: 'assistant', title: 'conv-1' })
@@ -843,6 +1001,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   await Promise.all([c1, c2])
   await hConc.engine.settle()
   assert.deepEqual(hConc.engine.liveTasks(), [])
+  assert.deepEqual(readCandidates(hConc.dir, 'assistant').map(c => c.humanText), ['记住我喜欢使用 TypeScript 严格模式开发项目', '另外记住测试超时统一显式设置为六十秒'])
 })
 
 // ---------------------------------------------------------------------------
@@ -1489,10 +1648,13 @@ test('项目 Memory 共用 CRUD、配额和工具，原生与 ACP 顶层按来�
   for (const parts of [sections, acp]) {
     const text = parts.map((s) => s.text).join('\n')
     assert.equal(new Set(parts.map((s) => s.id)).size, parts.length)
+    assert.equal(text.split(MEMORY_RECALL).length, 2)
+    assert.ok(text.includes(PROJECT_USAGE_NOTE))
     for (const needle of ['profile memory: assistant', '通用偏好', `project memory: ${projectId}`, '项目约定', '发布约定', 'scope="project"']) assert.ok(text.includes(needle))
     assert.ok(!text.includes('仅按需加载正文'))
   }
-  assert.ok(!acp.some((s) => s.text.includes('update_memory')))
+  assert.ok(sections.some(s => s.text.includes(MEMORY_USAGE_NOTE)))
+  assert.ok(!acp.some((s) => s.text.includes('update_memory') || s.text.includes(MEMORY_ADMISSION)))
   await act(h, 'configure', { profileId: 'assistant', enabled: false })
   assert.ok((await turn()).sections.every((s) => s.id.startsWith('memory.project.')))
   assert.deepEqual(await act(h, 'delete', { projectId, topic: 'release' }), { projectId, topic: 'release', deleted: true })
@@ -1583,6 +1745,28 @@ test('Profile Dream 优先用最近的非项目会话，避开更新的项目 AC
   assert.ok((await dream(h, profileId)).applied)
   assert.deepEqual(h.controls.completeTextCalls.map((call) => call.conversationId), [5])
   assert.equal(await h.store.getMemory(profileId), '简体中文')
+})
+
+test('删除专题隔离同一项目旧候选，晚结算的旧输入无法触发恢复，其他项目和后续新要求照常整理', async t => {
+  const h = await projectHarness(t)
+  const projectId = projectA
+  await act(h, 'set', { projectId, topic: 'release', text: '每周发版' })
+  await seedCandidate(h, 'coder', '以后每周发布新版本', 2)
+  await seedCandidate(h, 'assistant', '另一个项目发布用英文', 3)
+  await act(h, 'delete', { projectId, topic: 'release' })
+  const conv = h.conversations.get(2)!
+  const settle = (text: string, createdAt: number) => h.host.runHook('turn_settled', {
+    ...makeSettled(conv, text), inputs: [{ id: String(createdAt), origin: 'human', text, createdAt }],
+  })
+  await settle('请继续每周发版', T0 - 1)
+  assert.equal((await h.status()).projects[0]!.candidateCount, 0)
+  assert.equal((await h.status(projectB)).projects[0]!.candidateCount, 1)
+  assert.equal((await act<DreamRunSummary>(h, 'dream', { projectId })).reason, 'no_candidates')
+  assert.equal(h.controls.completeTextCalls.length, 0)
+  await h.clock.advance(1)
+  await settle('以后每月发版', T0 + 1)
+  await act(h, 'dream', { projectId })
+  assert.ok(h.controls.completeTextCalls[0]!.text.includes('每月发版') && !h.controls.completeTextCalls[0]!.text.includes('每周'))
 })
 
 test('项目 Dream 固定候选归属，跨角色合并，暂停后仍可手动整理，最近变更含 L1 且不被空跑覆盖', async (t) => {
