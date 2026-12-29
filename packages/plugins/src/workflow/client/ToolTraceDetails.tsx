@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { usePluginContext, WorktreeAction } from '@helmx/plugin-client'
+import { useConversationPreview, usePluginContext, WorktreeAction } from '@helmx/plugin-client'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
 import { Button, Callout, KvGrid, List, ListRow, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, toolNodeProgressLabel, traceOpenChildLabel } from './copy.js'
@@ -19,10 +19,11 @@ interface ToolDetailNavigationProps {
 
 export function ToolDetailNavigation({ childId, runId, useTasks, onClose }: ToolDetailNavigationProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
+  const preview = useConversationPreview()
   return (
     <>
       {childId !== undefined ? (
-        <Button size="sm" onClick={() => { onClose(); ctx.openConversationInSplit(childId) }}>
+        <Button size="sm" onClick={() => { onClose(); preview(childId) }}>
           {traceOpenChildLabel(childId, locale)}
         </Button>
       ) : null}

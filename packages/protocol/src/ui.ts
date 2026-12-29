@@ -122,7 +122,8 @@ export const TOOL_VIEW_PLACEMENTS = ['step', 'log', 'record', 'answer', 'after-a
  * A step participates in the live preview by default. Log entries stay in the expanded
  * process unless they fail. Records and successful answer cards remain visible.
  * Each line source names public top-level fields. The first value of each kind wins.
- * A model and its thinking level are read together. An outcome promotes a completed step.
+ * The first exact titleBy match supplies a label without changing placement.
+ * A model and its thinking level are read together. An outcome overrides the label and promotes a completed step.
  * actionId is plugin-local. Hosts also match action tools and mcp__helmx__ aliases.
  */
 export interface ToolViewSpec extends UiSpecBase, SurfaceFields<'tool.view'> {

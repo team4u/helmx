@@ -57,6 +57,24 @@ test('插件声明行的来源和优先级，宿主只读取公开字段，模�
   assert.equal(render(Object.create(args)).summary, '')
 })
 
+test('工具行标题按声明顺序严格匹配，只有已结算的决定能覆盖标题并提升位置', () => {
+  const view: QualifiedToolView = { pluginId: 'demo', spec: { id: 'job', toolNames: ['job'], title: 'Job', line: [
+    { source: 'meta', titleBy: [{ field: 'mode', equals: 'review', title: 'Review' }], outcome: 'choice' },
+    { source: 'input', titleBy: [{ field: 'publish', equals: false, title: 'Draft' }] },
+  ] } }
+  const render = (input: unknown, presentationMeta?: Record<string, unknown>, isError = false) => {
+    const tool = trace({ toolName: 'job', toolView: view, input, presentationMeta, isError })
+    return [toolLinePresentation(tool, 'en').title, toolPlacement(tool)]
+  }
+  const draft = { publish: false }
+  assert.deepEqual(render(draft), ['Draft', 'step'])
+  assert.deepEqual(render({ publish: 'false' }), ['Job', 'step'])
+  assert.deepEqual(render(Object.create(draft)), ['Job', 'step'])
+  assert.deepEqual(render(draft, { mode: 'review' }), ['Review', 'step'])
+  assert.deepEqual(render(draft, { choice: 'Accepted' }), ['Accepted', 'decision'])
+  assert.deepEqual(render(draft, { choice: 'Accepted' }, true), ['Draft', 'step'])
+})
+
 test('第三方工具字段与原生调用重名也不能触发命令输出、路径、派工摘要或模型徽标', () => {
   const input = { command: 'echo test', path: 'private.txt', file_path: 'private', agentType: 'demo', label: 'hidden',
     title: 'private', targetConversationId: 8, model: 'provider/agent', effort: 'high', query: 'private' }

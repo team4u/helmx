@@ -133,6 +133,22 @@ async function select(index: number, part: string) {
   await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes(part)))
 }
 
+test('checking sources while editing a conclusion previews the original entries and keeps the draft', async () => {
+  const h = fixture([incoming])
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
+    await actClick(buttonByText(container, '带回'))
+    await actType(text(), 'Edited conclusion')
+    await actClick(buttonByText(dialog(), '核对原会话'))
+    assert.ok(!dialog())
+    await actClick(buttonByText(container, '带回'))
+    assert.equal(text().value, 'Edited conclusion')
+    await actClick(buttonByText(dialog(), '查看回答原文'))
+    assert.ok(!dialog())
+    assert.deepEqual(h.logs.previews, [[3, 5], [1, 6]])
+    assert.deepEqual([h.logs.screens, h.logs.splitScreens], [[], []])
+  })
+})
+
 test('a scoped return keeps edits across dismissal and failures, retries with the same ID and links to the original', async () => {
   const h = fixture([incoming])
   h.state.fail = true

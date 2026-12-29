@@ -318,11 +318,11 @@ export const SWITCH_MODEL_APPLIED_COPY = {
 export const toolNodeProgressLabel = (done: number, total: number, l: HelmxLocale = D): string =>
   loc(l, `${done}/${total} completed`, `${done}/${total} 已完成`)
 
-export const traceOpenChildLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open subagent conversation #${id}`, `打开子会话 #${id}`)
+export const traceOpenChildLabel = (id: number, l: HelmxLocale = D) => loc(l, `Preview subagent conversation #${id}`, `预览子会话 #${id}`)
 export const reportNodeCount = (count: number, l: HelmxLocale = D) => loc(l, `${count} ${count === 1 ? 'node' : 'nodes'}`, `${count} 个节点`)
 export const steerSource = (id: number, l: HelmxLocale = D) => loc(l, `From #${id}`, `来自 #${id}`)
-export const traceOpenSourceLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open source conversation #${id}`, `打开来源会话 #${id}`)
-export const traceOpenParentLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open parent conversation #${id}`, `打开父会话 #${id}`)
+export const traceOpenSourceLabel = (id: number, l: HelmxLocale = D) => loc(l, `Preview source conversation #${id}`, `预览来源会话 #${id}`)
+export const traceOpenParentLabel = (id: number, l: HelmxLocale = D) => loc(l, `Preview parent conversation #${id}`, `预览父会话 #${id}`)
 export const traceOpenWorkbenchRunLabel = (runId: string, l: HelmxLocale = D) => loc(l, `Inspect ${runId} in Tasks`, `在任务面板查看 ${runId}`)
 export const reportToggleLabel = (title: string, open: boolean, l: HelmxLocale = D) => (open ? loc(l, `Collapse ${title}`, `收起 ${title}`) : loc(l, `Expand ${title}`, `展开 ${title}`))
 export const traceResumeFallbackLabel = (runId: string, l: HelmxLocale = D) => loc(l, `Resume ${runId}`, `续跑 ${runId}`)

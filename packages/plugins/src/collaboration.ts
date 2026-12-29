@@ -15,6 +15,7 @@ import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './collab
 import { registerBrief } from './collaboration/brief.js'
 import { registerConsult } from './collaboration/consult.js'
 import { registerMessages } from './collaboration/messages.js'
+import { sendView } from './collaboration/send-view.js'
 import { registerEffects } from './collaboration/effects.js'
 import { registerWaits } from './collaboration/waits.js'
 import { registerTopics } from './collaboration/topics.js'
@@ -108,11 +109,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       })
       ctx.ui.toolView({ id: 'brief_assistant', actionId: 'brief_assistant', toolNames: ['collaboration_brief_assistant'], title: { en: 'Brief assistant', 'zh-CN': '向助手汇报' }, line: [{ source: 'input', summary: 'summary' }] })
       ctx.ui.toolView({ id: 'consult', actionId: 'consult', toolNames: ['collaboration_consult'], title: { en: 'Consult', 'zh-CN': '咨询' }, line: [{ source: 'meta', summary: 'text', model: 'model' }, { source: 'input', summary: 'text' }] })
-      ctx.ui.toolView({
-        id: 'send', actionId: 'send', toolNames: ['collaboration_send'], title: { en: 'Send message', 'zh-CN': '发送消息' },
-        line: [{ source: 'input', summary: 'title' }, { source: 'meta', summary: 'targetConversationId' }],
-        detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
-      })
+      ctx.ui.toolView(sendView)
       for (const kind of ['message', 'batch']) {
         ctx.ui.timelineRenderer({
           id: kind, kinds: ['helmx.input'], matchMeta: { renderer: `collaboration:${kind}` },

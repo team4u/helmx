@@ -47,6 +47,9 @@ test('valid specs pass across all early and late UI surfaces', () => {
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid'], client: VALID_CLIENT }],
     ['tool.view', { id: 'v1', toolNames: ['bash'], placement: 'log', line: [{source: 'meta', summary: 'line'}] }],
     ['tool.view', { id: 'v2', toolNames: ['chart'], placement: 'answer', client: VALID_CLIENT }],
+    ['tool.view', { id: 'v4', toolNames: ['job'], line: [{ source: 'input', titleBy: [
+      { field: 'mode', equals: 'run', title: { en: 'Run', 'zh-CN': '运行' } }, { field: 'send', equals: false, title: 'Draft' },
+    ] }] }],
     ['tool.view', { id: 'v3', toolNames: ['suggest'], actionId: 'suggest_discussion', placement: 'after-answer', client: VALID_CLIENT }],
     ['composer.completer', { id: 'cp1', label: 'L', trigger: '@', source: { kind: 'action', actionId: 'list' } }],
     ['composer.completer', { id: 'cp2', label: 'L', trigger: '#', source: { kind: 'doc', name: 'items', itemsField: 'rows' } }],
@@ -115,6 +118,8 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['tool.view', { id: 'v1', toolNames: ['bash'], placement: 'pinned' }, 'placement must be'],
     ...mapBad(['', 'not a key', 'nested.title', '__proto__', 42, null], summary => ['tool.view', { id: 'v1', toolNames: ['job'], line: [{ source: 'meta', summary }] }, 'line requires']),
     ...mapBad([[], [{}], [{ source: 'input' }], [{ source: 'result', summary: 'label' }], [{ source: 'input', model: 'prototype' }], [{ source: 'input', unknown: 'field' }]], line => ['tool.view', { id: 'v1', toolNames: ['job'], line }, 'line requires']),
+    ...mapBad([[], [{ field: '__proto__', equals: 'run', title: 'Run' }], [{ field: 'mode', equals: {}, title: 'Run' }],
+      [{ field: 'mode', equals: 'run', title: { en: ' ' } }]], titleBy => ['tool.view', { id: 'v1', toolNames: ['job'], line: [{ source: 'input', titleBy }] }, 'line requires']),
     ['tool.view', { id: 'v', toolNames: ['job'], line: [{ source: 'input', thinkingLevel: 'level' }] }, 'thinkingLevel requires'],
     ['tool.view', { id: 'v', toolNames: ['job'], line: [{ source: 'input', outcome: 'choice' }] }, 'outcome requires'],
     ['tool.view', { id: 'v', toolNames: ['job'], unexpected: true }, 'unknown tool view field'],
