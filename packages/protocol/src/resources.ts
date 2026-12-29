@@ -15,14 +15,18 @@ export const resourceCoordinate = {
   nodeId: s.string({ pattern: NODE_ID_PATTERN }),
   path: s.string({ minLength: 1, maxLength: 2048, pattern: '^[^\\x00-\\x1f\\x7f]+$' }),
 }
-export const resourceVariants = [
-  s.object({ ...resourceFields, kind: s.literal('workspace'), nodeId: resourceCoordinate.nodeId, cwd: resourceCoordinate.path }),
+const profileResourceVariants = [
   s.object({ ...resourceFields, kind: s.literal('file'), ...resourceCoordinate }),
   s.object({ ...resourceFields, kind: s.literal('reference'), reference: contextReferenceSchema }),
 ] as const
-export type ProfileResource = Infer<(typeof resourceVariants)[number]>
-export const profileResourcesSchema = s.array(s.union(resourceVariants), {
-  maxItems: RESOURCE_MAX_ITEMS, description: 'Workspace, file and reference pointers. Replace the full list or pass [] to clear. Does not change nodeId or cwd.',
+export const resourceVariants = [
+  s.object({ ...resourceFields, kind: s.literal('workspace'), nodeId: resourceCoordinate.nodeId, cwd: resourceCoordinate.path }),
+  ...profileResourceVariants,
+] as const
+export type ResourcePointer = Infer<(typeof resourceVariants)[number]>
+export type ProfileResource = Infer<(typeof profileResourceVariants)[number]>
+export const profileResourcesSchema = s.array(s.union(profileResourceVariants), {
+  maxItems: RESOURCE_MAX_ITEMS, description: 'File and reference pointers. Replace the full list or pass [] to clear.',
 })
 export const resourceReadFields = {
   resourceId: resourceFields.id,

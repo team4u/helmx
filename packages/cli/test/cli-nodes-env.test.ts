@@ -419,8 +419,8 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and no
 
 test('conversations create/update --node, profiles semantic flags/merge, plugins config --set, and api escape hatch', async (t) => {
   const existingProfile = {
-    id: 'worker', name: 'old name', model: 'old/m', nodeId: 'gpu-box', cwd: '/workspace',
-    tags: ['a', 'b'], runtime: { kind: 'herdr', agent: 'agy' }, system: '# full system prompt',
+    id: 'worker', name: 'old name', model: 'old/m',
+    tags: ['a', 'b'], system: '# full system prompt',
   }
   const { dir, hub, json, fail, lastHit, requestBody, writes } = await openMockHubCli(t, {
     'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
@@ -449,15 +449,15 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
 
   // profiles create: semantic flags, --system-file, --input override, empty rejection
   assert.deepEqual(
-    await json(['profiles', 'create', 'worker', '--name', 'Worker', '--model', 'openai/gpt-4o', '--node', 'gpu-box', '--cwd', '/workspace']),
-    { id: 'worker', name: 'Worker', model: 'openai/gpt-4o', nodeId: 'gpu-box', cwd: '/workspace' },
+    await json(['profiles', 'create', 'worker', '--name', 'Worker', '--model', 'openai/gpt-4o', '--thinking', 'high']),
+    { id: 'worker', name: 'Worker', model: 'openai/gpt-4o', thinkingLevel: 'high' },
   )
   const sysFile = path.join(dir, 'SYSTEM.md')
   await fsp.writeFile(sysFile, '# system\nYou are a worker.')
   assert.equal((await json<Record<string, unknown>>(['profiles', 'create', 'worker', '--system-file', sysFile]))['system'], '# system\nYou are a worker.')
   assert.deepEqual(
-    await json(['profiles', 'create', '--input', '{"id":"x","name":"base","model":"old/m","cwd":"/base","extra":1}', '--name', 'override name', '--model', 'new/m']),
-    { id: 'x', name: 'override name', model: 'new/m', cwd: '/base', extra: 1 },
+    await json(['profiles', 'create', '--input', '{"id":"x","name":"base","model":"old/m","tags":["base"]}', '--name', 'override name', '--model', 'new/m']),
+    { id: 'x', name: 'override name', model: 'new/m', tags: ['base'] },
   )
   await fail(['profiles', 'create'], 'missing_update_fields')
 
@@ -467,8 +467,8 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
     [['--input', '{"name":"full replace","model":"m"}'], { name: 'full replace', model: 'm', id: 'worker' }, ['PUT']],
     [['--model', 'anthropic/sonnet'], { ...base, model: 'anthropic/sonnet' }, ['GET', 'PUT']],
     [['--name', 'new name'], { ...base, name: 'new name' }, ['GET', 'PUT']],
-    [['--system', 'new system prompt', '--node', 'laptop'], { ...base, system: 'new system prompt', nodeId: 'laptop' }, ['GET', 'PUT']],
-    [['--input', '{"name":"custom name","cwd":"/new-cwd"}', '--model', 'new/m'], { ...base, name: 'custom name', model: 'new/m', cwd: '/new-cwd' }, ['GET', 'PUT']],
+    [['--system', 'new system prompt', '--restrict-to-cwd'], { ...base, system: 'new system prompt', restrictToCwd: true }, ['GET', 'PUT']],
+    [['--input', '{"name":"custom name","skills":[]}', '--model', 'new/m'], { ...base, name: 'custom name', model: 'new/m', skills: [] }, ['GET', 'PUT']],
   ] as const) {
     const before = hub.hits.length
     const body = await requestBody(['profiles', 'update', 'worker', ...args])

@@ -28,8 +28,9 @@ import { assertModelPresetEnabled, assertStarterModelsEnabled, WriteGuard, type 
 export type { Profile }
 
 const DEFAULT_PROFILE_NAME = 'Personal Assistant'
-const PATCH_DIRECT_KEYS = ['name', 'nodeId', 'cwd', 'tags', 'skills', 'starters', 'resources', 'restrictToCwd', 'system'] as const
+const PATCH_DIRECT_KEYS = ['name', 'tags', 'skills', 'starters', 'resources', 'restrictToCwd', 'system'] as const
 const PATCH_CLEARABLE_KEYS = ['model', 'thinkingLevel'] as const
+const PATCH_KEYS = new Set(['id', 'managedByPlugin', ...PATCH_DIRECT_KEYS, ...PATCH_CLEARABLE_KEYS])
 
 const systemPrompt = (identity: string) => [
   '# System Prompt',
@@ -297,7 +298,11 @@ export class ProfileService {
     if (Object.hasOwn(rawInput, 'managedByPlugin') && rawInput['managedByPlugin'] !== existing.managedByPlugin) {
       throw managedImmutableError(profileId, existing.managedByPlugin)
     }
-    if (!Object.keys(rawInput).some((k) => k !== 'id' && k !== 'managedByPlugin')) {
+    const keys = Object.keys(rawInput)
+    for (const key of keys) {
+      if (!PATCH_KEYS.has(key)) throw new HelmxError('validation_error', `profile '${profileId}' contains unknown field '${key}'`, 400)
+    }
+    if (!keys.some((k) => k !== 'id' && k !== 'managedByPlugin')) {
       throw new HelmxError('validation_error', 'profile update requires at least one updatable field', 400)
     }
     const merged = { ...existing, id: profileId }

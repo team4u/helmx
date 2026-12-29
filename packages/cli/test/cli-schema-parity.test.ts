@@ -107,8 +107,8 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   omniboxSearchQuery: { command: ['omnibox', 'search'], aliases: OMNIBOX_ALIASES, positionals: { q: '<query>' } },
   omniboxSuggestQuery: { command: ['omnibox', 'suggest'], aliases: OMNIBOX_ALIASES },
   conversationListQuery: { command: ['conversations', 'list'], aliases: { profileId: 'profile', parentConversationId: 'parent', nodeId: 'node' } },
-  profileCreate: { command: ['profiles', 'create'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '[id]' }, exempt: PROFILE_EXEMPT },
-  profileUpdate: { command: ['profiles', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '<id>' }, exempt: PROFILE_EXEMPT },
+  profileCreate: { command: ['profiles', 'create'], aliases: { thinkingLevel: 'thinking' }, positionals: { id: '[id]' }, exempt: PROFILE_EXEMPT },
+  profileUpdate: { command: ['profiles', 'update'], aliases: { thinkingLevel: 'thinking' }, positionals: { id: '<id>' }, exempt: PROFILE_EXEMPT },
   skillSave: { command: ['skills', 'save'] },
   templateSave: { command: ['templates', 'save'], aliases: { thinkingLevel: 'thinking' } },
   uiPreferencesPut: { command: ['preferences', 'ui'], aliases: { sidebarViews: 'input', expected: 'input' } },
@@ -210,7 +210,7 @@ test('CLI parity guards: coerceTags, extra positionals, profiles --tags, plugins
 
   const { hub, json, fail, lastHit } = await openMockHubCli(t, {
     'POST /api/profiles': (body) => ({ status: 201, body }),
-    'GET /api/profiles/worker': () => ({ body: { id: 'worker', name: 'Worker', nodeId: 'gpu-box', tags: ['old'], system: '# system' } }),
+    'GET /api/profiles/worker': () => ({ body: { id: 'worker', name: 'Worker', tags: ['old'], system: '# system' } }),
     'PUT /api/profiles/worker': (body) => ({ body }),
     'POST /api/plugins/ext%3Ademo/enable': () => ({ body: [makePluginSummary({ id: 'ext:demo', name: 'Demo', enabled: true })] }),
     'GET /api/plugins/ext%3Ademo/config': () => ({ body: { values: { mode: 'fast' }, schema: {} } }),
@@ -238,7 +238,7 @@ test('CLI parity guards: coerceTags, extra positionals, profiles --tags, plugins
 
   // profiles --tags
   assert.deepEqual(await json(['profiles', 'create', 'tagged', '--tags', 'alpha, beta']), { id: 'tagged', tags: ['alpha', 'beta'] })
-  assert.deepEqual(await json(['profiles', 'update', 'worker', '--tags', '["ops","canary"]']), { id: 'worker', name: 'Worker', nodeId: 'gpu-box', tags: ['ops', 'canary'] })
+  assert.deepEqual(await json(['profiles', 'update', 'worker', '--tags', '["ops","canary"]']), { id: 'worker', name: 'Worker', tags: ['ops', 'canary'] })
   assert.deepEqual((await json<{ tags?: string[] }>(['profiles', 'update', 'worker', '--tags', ''])).tags, [])
   const hitsBeforeBadTag = hub.hits.length
   await fail(['profiles', 'update', 'worker', '--tags', '[bad-json'], 'invalid_flag_value')

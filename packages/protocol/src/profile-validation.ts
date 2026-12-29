@@ -12,7 +12,7 @@ export const DEFAULT_PROFILE_ID = 'assistant'
 const THINKING_LEVELS: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
 const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'autoSend', 'model', 'thinkingLevel', 'modelScope'])
 const ALLOWED_PROFILE_KEYS = new Set([
-  'id', 'name', 'model', 'thinkingLevel', 'nodeId', 'cwd',
+  'id', 'name', 'model', 'thinkingLevel',
   'tags', 'skills', 'starters', 'resources', 'managedByPlugin', 'restrictToCwd', 'system',
 ])
 
@@ -76,10 +76,6 @@ export function validateProfileInput(input: unknown): Profile {
   if (model !== undefined) profile.model = model
   const thinkingLevel = optStr('thinkingLevel', (v) => THINKING_LEVELS.has(v), `thinkingLevel is invalid (valid values: ${[...THINKING_LEVELS].join(' | ')})`)
   if (thinkingLevel !== undefined) profile.thinkingLevel = thinkingLevel
-  const nodeId = optStr('nodeId', (v) => v !== '', 'nodeId must be a non-empty string when present (compute node ID)')
-  if (nodeId !== undefined) profile.nodeId = nodeId
-  const cwd = optStr('cwd', (v) => v !== '', 'cwd must be a non-empty string when present (target platform absolute path)')
-  if (cwd !== undefined) profile.cwd = cwd
 
   if (input['resources'] !== undefined) profile.resources = validateProfileResources(input['resources'])
   if (input['tags'] !== undefined) {

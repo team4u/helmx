@@ -9,8 +9,7 @@ import { assertMatches, openMockHubCli } from './helpers/cli-harness.js'
 
 const EXISTING_WORKER = {
   id: 'worker', name: 'Worker', model: 'faux/model', thinkingLevel: 'medium',
-  nodeId: 'node-a', cwd: '/srv/work', tags: ['ci'],
-  runtime: { kind: 'herdr', agent: 'pi', nodeId: 'node-a', workspace: '/srv/work' },
+  tags: ['ci'],
   skills: ['git-commit', 'herdr'], system: '# SYSTEM',
 }
 
@@ -46,9 +45,9 @@ test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge up
 
   // --input alone skips GET; --input + --skills / --all-skills merges deterministically
   const hitsBeforeSolo = hub.hits.length
-  await json(['profiles', 'update', 'solo', '--input', '{"name":"Solo","nodeId":"node-b","cwd":"/w"}'])
+  await json(['profiles', 'update', 'solo', '--input', '{"name":"Solo","restrictToCwd":true}'])
   assert.equal(hub.hits.slice(hitsBeforeSolo).some((h) => h.method === 'GET'), false)
-  assert.deepEqual(lastHit()?.body, { name: 'Solo', nodeId: 'node-b', cwd: '/w', id: 'solo' })
+  assert.deepEqual(lastHit()?.body, { name: 'Solo', restrictToCwd: true, id: 'solo' })
 
   await json(['profiles', 'update', 'solo', '--input', '{"name":"Solo","skills":["from-input"]}', '--skills', '["git-commit"]'])
   assert.deepEqual((lastHit()?.body as Record<string, unknown>).skills, ['git-commit'])
@@ -60,6 +59,10 @@ test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge up
   await rejectJson(['profiles'], [
     [['create', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
     [['update', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
+    [['create', 'x', '--node', 'local'], 'unknown_flag'],
+    [['update', 'worker', '--cwd', '/w'], 'unknown_flag'],
+    [['create', 'x', '--input', '{"nodeId":"local"}'], 'invalid_flag_value'],
+    [['update', 'worker', '--input', '{"cwd":"/w"}'], 'invalid_flag_value'],
     [['create', 'x', '--skills', '[1,2]'], 'invalid_flag_value'],
     [['create', 'x', '--skills', '["a",1]'], 'invalid_flag_value'],
     [['create', 'x', '--skills', '"git-commit"'], 'invalid_flag_value'],
@@ -76,18 +79,19 @@ test('profiles resources: write, preserve and clear pointers, read by ID and con
   const page = { content: 'line two', totalLines: 2, truncated: false }
   const { json, rejectJson, requestBody } = await openMockHubCli(t, {
     'POST /api/profiles': body => ({ body }),
-    'GET /api/profiles/worker': () => ({ body: { id: 'worker', cwd: '/src', resources } }),
+    'GET /api/profiles/worker': () => ({ body: { id: 'worker', resources } }),
     'PUT /api/profiles/worker': body => ({ body }),
     'GET /api/profiles/worker/resources/docs?conversationId=7&offset=2&limit=1': () => ({ body: page }),
   }, { env: { HELMX_CONVERSATION_ID: '7' } })
   assert.deepEqual(await requestBody(['profiles', 'create', 'worker', '--resources', JSON.stringify(resources)]), { id: 'worker', resources })
-  assert.deepEqual(await requestBody(['profiles', 'update', 'worker', '--name', 'Worker']), { id: 'worker', name: 'Worker', cwd: '/src', resources })
-  assert.deepEqual(await requestBody(['profiles', 'update', 'worker', '--resources', '[]']), { id: 'worker', cwd: '/src', resources: [] })
+  assert.deepEqual(await requestBody(['profiles', 'update', 'worker', '--name', 'Worker']), { id: 'worker', name: 'Worker', resources })
+  assert.deepEqual(await requestBody(['profiles', 'update', 'worker', '--resources', '[]']), { id: 'worker', resources: [] })
   for (const args of [['--current'], ['--conversation', '7']]) {
     assert.deepEqual(await json(['profiles', 'read-resource', 'worker', 'docs', '--offset', '2', '--limit', '1', ...args]), page)
   }
   await rejectJson(['profiles'], [
     [['update', 'worker', '--resources', '[{}]'], 'invalid_flag_value'],
+    [['create', 'worker', '--resources', '[{"kind":"workspace","id":"repo","name":"Repo","nodeId":"local","cwd":"/src"}]'], 'invalid_flag_value'],
     [['read-resource', 'worker', 'docs', '--current', '--conversation', '7'], 'conflicting_flags'],
     [['read-resource', 'worker', 'docs', '--limit', '501'], 'invalid_flag_value'],
   ])

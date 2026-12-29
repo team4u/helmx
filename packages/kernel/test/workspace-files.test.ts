@@ -301,7 +301,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(((await tildeRes.json()) as { error: { code: string } }).error.code, 'not_a_regular_file')
 
     // Process token restricted by profile.restrictToCwd=true; human token still allowed
-    await kernel.profiles.save({ id: 'strict-reader', name: 'Strict Reader', cwd: workspaceDir, restrictToCwd: true })
+    await kernel.profiles.save({ id: 'strict-reader', name: 'Strict Reader', restrictToCwd: true })
     const strictConv = await kernel.conversations.createConversation({ title: 'strict-conv', profileId: 'strict-reader', cwd: workspaceDir })
     const procTok = kernel.processTokens.createProcessToken()
     try {

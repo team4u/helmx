@@ -296,7 +296,7 @@ describe('host public mechanism suite', () => {
     const { runtime, dir: rtDir, faux } = await openTestRuntimeCtx(t, { prefix: 'helmx-host-fork-rt-', buildProvider: createPluginBuildProvider() })
     faux.setResponses([fauxAssistantMessage('recorded passcode ALPHA-99')])
     const realHost = await captureHostApi(runtime.plugins, 'p:fork-real')
-    await runtime.services.profiles.save({ id: 'reviewer', name: 'review', model: 'faux/faux-1', cwd: rtDir })
+    await runtime.services.profiles.save({ id: 'reviewer', name: 'review', model: 'faux/faux-1' })
     const parent = await runtime.conversations.createConversation({ profileId: 'reviewer', cwd: rtDir, title: 'parent conversation' })
     await submitAndWait(runtime.conversations, parent.id, 'please remember passcode ALPHA-99')
     const lastEntryId = Number((await runtime.conversations.getConversationDetail(parent.id)).entries.at(-1)!.id)
@@ -699,7 +699,7 @@ describe('host public mechanism suite', () => {
     let realHost!: HelmxHostApi
     let realChannel!: HumanChannelHandle
     await runtime.plugins.register({ id: 'p:attach-real', definePlugin(ctx) { realHost = ctx.host; realChannel = ctx.humanChannel({ label: 'Attach Test Channel' }) } }, { enabled: true })
-    await runtime.services.profiles.save({ id: 'courier', name: 'courier', model: 'faux/faux-1', cwd: rtDir })
+    await runtime.services.profiles.save({ id: 'courier', name: 'courier', model: 'faux/faux-1' })
     const conv = await convs.createConversation({ profileId: 'courier', cwd: rtDir, title: 'attachment relay' })
     const other = await convs.createConversation({ profileId: 'courier', cwd: rtDir, title: 'sibling conversation' })
 

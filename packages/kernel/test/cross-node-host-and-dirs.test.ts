@@ -23,8 +23,8 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
   await symlink(outsideDir, path.join(workspace, 'escape-link'))
 
   const runtime = await openTestRuntime(t, { dir: dataDir, cwd: workspace, useFaux: false, buildProvider: createPluginBuildProvider() })
-  await runtime.profiles.save({ id: 'restricted-role', name: 'Restricted Role', restrictToCwd: true, cwd: workspace })
-  await runtime.profiles.save({ id: 'open-role', name: 'Open Role', restrictToCwd: false, cwd: workspace })
+  await runtime.profiles.save({ id: 'restricted-role', name: 'Restricted Role', restrictToCwd: true })
+  await runtime.profiles.save({ id: 'open-role', name: 'Open Role', restrictToCwd: false })
   const restrictedConv = await runtime.conversations.createConversation({ profileId: 'restricted-role', cwd: workspace, nodeId: 'local' })
   const openConv = await runtime.conversations.createConversation({ profileId: 'open-role', cwd: workspace, nodeId: 'local' })
 

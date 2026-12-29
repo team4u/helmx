@@ -36,7 +36,7 @@ async function buildProfilePayload(
   const hasSemantic = Object.keys(fields).length > 0 || systemFile !== undefined || flags.has('all-skills')
   if (!hasInput && !hasSemantic) {
     throw new CliError(
-      `no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--node/--cwd/--tags/--system[-file]/--skills/--all-skills/--starters/--resources/--restrict-to-cwd) (profiles ${mode})`,
+      `no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--tags/--system[-file]/--skills/--all-skills/--starters/--resources/--restrict-to-cwd) (profiles ${mode})`,
       'missing_update_fields',
     )
   }
@@ -77,7 +77,6 @@ const mutation = (mode: 'create' | 'update') => ({
   omitFlags: mode === 'create' ? ['managedByPlugin'] : ['managedByPlugin', 'profileId'],
   extraFlags: PROFILE_EXTRA_FLAGS,
   mutuallyExclusive: [['skills', 'all-skills']] as const,
-  skipSchemaValidation: true,
   validateInput: (input: Record<string, unknown>, ctx: CommandContext) => buildProfilePayload(input, ctx, mode),
 })
 
@@ -97,8 +96,6 @@ export const profiles = {
       'id',
       ['name', p => p.name ?? ''],
       ['model', p => p.model ?? ''],
-      ['node', p => p.nodeId ?? 'local'],
-      ['cwd', p => p.cwd ?? ''],
     ]),
   },
 } satisfies OperationCommands

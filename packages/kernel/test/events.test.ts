@@ -264,7 +264,7 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
     publish('node.changed', { node: offline }, { node: offline })
     publish('node.changed', { type: 'node.changed', ...removed }, removed)
 
-    const profile = { id: 'researcher', name: 'Researcher', model: 'openai/gpt-5', thinkingLevel: 'high', nodeId: 'local', cwd: '/w', tags: ['a'], skills: ['git-commit'], restrictToCwd: false }
+    const profile = { id: 'researcher', name: 'Researcher', model: 'openai/gpt-5', thinkingLevel: 'high', tags: ['a'], skills: ['git-commit'], restrictToCwd: false }
     const senior = { ...profile, name: 'Senior' }
     publish('profile.changed', { type: 'profile.changed', profile }, { profile })
     publish('profile.changed', { profile: senior }, { profile: senior })
@@ -312,6 +312,7 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
       ]],
       ['profile.changed', /profile\.changed|invalid_event|removed/, [
         { type: 'profile.changed' }, { profile: { name: 'no id' } }, { profile: { id: 42 } }, { profile: { id: '' } },
+        { profile: { id: 'x', nodeId: 'local' } }, { profile: { id: 'x', cwd: '/w' } },
         { profile: { id: 'x', tags: 'team-a' } }, { profile: { id: 'x', skills: [7] } }, { profile: { id: 'x' }, removed: 'true' }, 'researcher',
       ]],
     ]

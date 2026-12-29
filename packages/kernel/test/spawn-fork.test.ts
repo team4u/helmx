@@ -114,8 +114,9 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
 
   it('same-profile and cross-profile model / effort / cwd inheritance precedence and explicit overrides', async (t) => {
     const dir = join(useTempDir(t, 'helmx-spawn-fork-'), 'inheritance-priority')
-    const [profileDir, parentDir, explicitDir, crossDir] = ['profile-cwd', 'parent-cwd', 'explicit-cwd', 'cross-cwd'].map((d) => join(dir, d))
-    for (const d of [profileDir!, parentDir!, explicitDir!, crossDir!]) mkdirSync(d, { recursive: true })
+    const parentDir = join(dir, 'parent-cwd')
+    const explicitDir = join(dir, 'explicit-cwd')
+    for (const d of [parentDir, explicitDir]) mkdirSync(d, { recursive: true })
 
     const { runtime: kernel, faux } = await openTestRuntimeCtx(t, {
       dir,
@@ -124,8 +125,8 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     })
     faux.setResponses(Array.from({ length: 12 }, () => fauxAssistantMessage('OK')))
 
-    await kernel.services.profiles.save({ id: 'custom-same', name: 'same', model: 'faux/faux-profile', thinkingLevel: 'low', cwd: profileDir })
-    await kernel.services.profiles.save({ id: 'cross-target', name: 'cross', model: 'faux/faux-profile', thinkingLevel: 'low', cwd: crossDir })
+    await kernel.services.profiles.save({ id: 'custom-same', name: 'same', model: 'faux/faux-profile', thinkingLevel: 'low' })
+    await kernel.services.profiles.save({ id: 'cross-target', name: 'cross', model: 'faux/faux-profile', thinkingLevel: 'low' })
     await kernel.services.profiles.save({ id: 'bare-target', name: 'bare' })
 
     const parent = await kernel.conversations.createConversation({ profileId: 'custom-same', cwd: parentDir, model: 'faux/faux-parent' })
@@ -136,7 +137,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     const cases = [
       [{ prompt: 'same default' }, { profileId: 'custom-same', cwd: parentDir, model: 'faux/faux-parent', thinkingLevel: 'high', thinkingLevelOverride: 'high' }],
       [{ prompt: 'same explicit', model: 'faux/faux-explicit', effort: 'medium' as const, cwd: explicitDir }, { profileId: 'custom-same', cwd: explicitDir, model: 'faux/faux-explicit', thinkingLevel: 'medium', thinkingLevelOverride: 'medium' }],
-      [{ prompt: 'cross target', agentType: 'cross-target' }, { profileId: 'cross-target', cwd: crossDir, model: 'faux/faux-profile', thinkingLevel: 'low' }],
+      [{ prompt: 'cross target', agentType: 'cross-target' }, { profileId: 'cross-target', cwd: parentDir, model: 'faux/faux-profile', thinkingLevel: 'low' }],
       [{ prompt: 'cross bare', agentType: 'bare-target' }, { profileId: 'bare-target', cwd: parentDir, model: 'faux/faux-parent', thinkingLevel: 'high' }],
     ] as const
     for (const [req, exp] of cases) {
@@ -156,7 +157,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     })
     faux.setResponses(Array.from({ length: 8 }, () => fauxAssistantMessage('OK')))
 
-    await kernel.services.profiles.save({ id: 'custom-same', name: 'same', model: 'faux/faux-parent', thinkingLevel: 'low', cwd: parentDir })
+    await kernel.services.profiles.save({ id: 'custom-same', name: 'same', model: 'faux/faux-parent', thinkingLevel: 'low' })
     await kernel.models.setModelThinkingDefault('faux/faux-parent', 'medium')
     await kernel.models.setModelThinkingDefault('faux/faux-other', 'high')
 
@@ -302,8 +303,9 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
 
   it('nodeId inheritance precedence and resolveSpawnTarget({ fork: true }) with real online remote nodes', async (t) => {
     const dir = join(useTempDir(t, 'helmx-spawn-fork-'), 'remote-node-priority')
-    const [parentCwd, profileCwd, crossCwd, dParentDir, dProfileDir] = ['parent-cwd', 'profile-cwd', 'cross-cwd', 'daemon-parent', 'daemon-profile'].map((d) => join(dir, d))
-    for (const d of [dir, parentCwd!, profileCwd!, crossCwd!, dParentDir!, dProfileDir!]) mkdirSync(d, { recursive: true })
+    const parentCwd = join(dir, 'parent-cwd')
+    const crossCwd = join(dir, 'cross-cwd')
+    for (const d of [parentCwd, crossCwd]) mkdirSync(d, { recursive: true })
 
     const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir, fauxOptions: reasoningModels('faux-1') })
     faux.setResponses(Array.from({ length: 6 }, () => fauxAssistantMessage('remote reply')))
@@ -315,34 +317,35 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       assert.ok(await d.waitUntilRegistered(), `${nodeId} registered`)
       return d
     }
-    const daemonParent = await startDaemon('node-parent', dParentDir!)
-    const daemonProfile = await startDaemon('node-profile', dProfileDir!)
+    const daemonParent = await startDaemon('node-parent', join(dir, 'daemon-parent'))
+    const daemonTarget = await startDaemon('node-target', join(dir, 'daemon-target'))
     t.onTestFinished(async () => {
       await daemonParent.close().catch(() => {})
-      await daemonProfile.close().catch(() => {})
+      await daemonTarget.close().catch(() => {})
       await hub.close().catch(() => {})
     })
 
     const hostApi = await captureHostApi(kernel.plugins, 'test:remote-resolve-target')
-    await kernel.services.profiles.save({ id: 'same-remote', name: 'same', nodeId: 'node-profile', cwd: profileCwd })
-    await kernel.services.profiles.save({ id: 'cross-remote', name: 'cross', nodeId: 'node-profile', cwd: crossCwd })
+    await kernel.services.profiles.save({ id: 'same-remote', name: 'same' })
+    await kernel.services.profiles.save({ id: 'cross-remote', name: 'cross' })
 
     const parent = await kernel.conversations.createConversation({ profileId: 'same-remote', nodeId: 'node-parent', cwd: parentCwd })
     await submitAndWait(kernel.conversations, parent.id, 'seed remote')
     const pick = createChildPicker(kernel, parent.id)
 
-    assert.deepEqual(await hostApi.resolveSpawnTarget({ parentConversationId: parent.id, fork: true }), { nodeId: 'node-parent', sourceCwd: parentCwd, parentCwd })
-    assert.deepEqual(await hostApi.resolveSpawnTarget({ parentConversationId: parent.id, profileId: 'cross-remote', fork: true }), { nodeId: 'node-profile', sourceCwd: crossCwd, parentCwd })
-    assert.deepEqual(await hostApi.resolveSpawnTarget({ parentConversationId: parent.id, profileId: 'same-remote' }), { nodeId: 'node-profile', sourceCwd: profileCwd, parentCwd })
-    assert.deepEqual(await hostApi.resolveSpawnTarget({ parentConversationId: parent.id, requestNodeId: 'local', fork: true }), { nodeId: 'local', sourceCwd: dir, parentCwd })
-
-    for (const [req, expNode, expCwd] of [
-      [{ prompt: 'same' }, 'node-parent', parentCwd!],
-      [{ prompt: 'cross', agentType: 'cross-remote' }, 'node-profile', crossCwd!],
-      [{ prompt: 'local', nodeId: 'local' }, 'local', dir],
-      [{ prompt: 'explicit-remote', nodeId: 'node-profile' }, 'node-profile', profileCwd!],
-    ] as const) {
-      await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, fork: true, ...req })
+    const targets: [Omit<AgentSpawnRequest, 'parentConversationId'>, string, string][] = [
+      [{ prompt: 'same', fork: true }, 'node-parent', parentCwd],
+      [{ prompt: 'cross', fork: true, agentType: 'cross-remote' }, 'node-parent', parentCwd],
+      [{ prompt: 'fresh', agentType: 'cross-remote' }, 'node-parent', parentCwd],
+      [{ prompt: 'local', fork: true, nodeId: 'local' }, 'local', dir],
+      [{ prompt: 'explicit-remote', fork: true, nodeId: 'node-target', cwd: crossCwd }, 'node-target', crossCwd],
+    ]
+    for (const [req, expNode, expCwd] of targets) {
+      assert.deepEqual(await hostApi.resolveSpawnTarget({
+        parentConversationId: parent.id, profileId: req.agentType, fork: req.fork,
+        requestNodeId: req.nodeId, requestCwd: req.cwd,
+      }), { nodeId: expNode, sourceCwd: expCwd, parentCwd })
+      await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, ...req })
       const child = pick()
       assert.deepEqual([child.nodeId, child.cwd], [expNode, expCwd])
     }
@@ -386,12 +389,16 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       ctx.hook.onAgentSpawn(() => { downstreamHits += 1; return { action: 'continue' } }, { priority: 100 })
     }), { enabled: true })
 
+    await kernel.profiles.save({ id: 'restricted', restrictToCwd: true })
+    await kernel.conversations.updateConversation(emptyConv.id, { profileId: 'restricted' })
     const callsBefore = faux.state.callCount
     for (const [prompt, input, transform, code, status] of [
       ['bad-type', {}, { fork: 'yes' }, 'invalid_hook_result'],
       ['bad-node-type', {}, { nodeId: 123 }, 'invalid_hook_result'],
       ['bad-node-syntax', {}, { nodeId: '../bad' }, 'validation_error', 400],
       ['bad-agent-type-tier', {}, { agentType: 'tier/reviewer' }, 'validation_error', 400],
+      ['outside-directory', { parentConversationId: emptyConv.id }, { cwd: join(dir, '..') }, 'path_outside_workspace', 403],
+      ['cross-node', { parentConversationId: emptyConv.id }, { nodeId: 'remote' }, 'path_outside_workspace', 403],
       ['flip-to-empty', { parentConversationId: emptyConv.id }, { fork: true }, 'fork_empty_history', 409],
       ['flip-to-external-agent', {}, { fork: true, agentType: 'external:agy' }, 'unsupported_runtime', 400],
       ['retarget-empty-parent', { fork: true }, { parentConversationId: emptyConv.id }, 'fork_empty_history', 409],
