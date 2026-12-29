@@ -107,4 +107,4 @@ Helmx 内置 27 个插件，隐私掩码默认关闭，其他插件默认启用�
 
 - [协作行为评测](guides/agent-eval.md) 覆盖 32 个基础场景和补充用例的多轮工具调用、结果和反例。[中文记忆评测](guides/agent-eval.md#中文记忆评测) 检查偏好写入、修订、遗忘与跨会话召回。两者都支持隔离推理和导入轨迹。
 
-- [仓库开发约定](../AGENTS.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档](archive/README.md)
+- [仓库开发约定](../AGENTS.md) · [多工作树本地验证](conventions/verification.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档](archive/README.md)
