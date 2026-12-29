@@ -14,7 +14,7 @@ import { CredentialService, credentialsPath } from '@helmx/platform'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { TRIGGERS_PLUGIN_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG, webhookSecretKey } from '../src/triggers/contracts.js'
 import { STOP_REQUEST_WAIT_MS, WEBHOOK_DEDUP_TTL_MS, WEBHOOK_REPLAY_WINDOW_SECONDS, createWebhookRequestTracker } from '../src/triggers/webhook.js'
-import { MemoryDocStore, MemoryKvStore, assertRejectsCode, createTempDir, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, MemoryKvStore, assertRejectsCode, createTempDir, deferred, makeConversationSummary, useTempDir, visitTestConversations, waitFor } from './helpers/plugin-test-env.js'
 
 const assertCredentialsMode0600 = async (dataDir: string) => {
   if (process.platform === 'win32') return
@@ -61,15 +61,7 @@ async function makeHarness(t: TestContext) {
       if ((conv.ownedBy ?? 'human') === 'human') throw new HelmxError('ownership_conflict', `human owned: ${id}`, 409)
       conversations.delete(id)
     },
-    listConversations(filter?: { profileId?: string; tag?: string; ownedBy?: 'human' | 'helmx'; level?: 'top' | 'all' }) {
-      return [...conversations.values()].filter(
-        (c) =>
-          (filter?.profileId === undefined || c.profileId === filter.profileId) &&
-          (filter?.tag === undefined || c.tags.includes(filter.tag)) &&
-          (filter?.ownedBy === undefined || (c.ownedBy ?? 'human') === filter.ownedBy) &&
-          (filter?.level !== 'top' || c.parentConversationId === undefined),
-      )
-    },
+    visitConversations: (options: Parameters<PluginHostBackend['visitConversations']>[0]) => visitTestConversations(conversations.values(), options),
     getConversation(id: number) {
       const found = conversations.get(id)
       if (!found) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)

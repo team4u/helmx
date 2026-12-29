@@ -105,13 +105,14 @@ export async function readArtifacts(
   ctx: HelmxPluginContext, { offset = 0, limit = 30, q }: Infer<typeof artifactOptions>,
   roots: () => number[], scopeChanged: () => HelmxError,
 ): Promise<ConversationArtifactPage> {
-  const { ids, trees } = collectTrees(ctx, roots())
+  const { ids } = collectTrees(ctx, roots())
+  const titles = new Map<number, string>()
+  for (const id of ids) titles.set(id, ctx.host.redact(ctx.host.getConversation(id).title))
   const needle = q?.trim().toLowerCase()
   const matches = new Map<string, Item>()
-  for (const conversation of trees.flatMap(tree => tree.members)) {
-    const conversationTitle = ctx.host.redact(conversation.title)
-    for (const row of await ctx.host.listArtifacts(conversation.id)) {
-      if (row.conversationId !== conversation.id || row.kind === 'spill' || matches.has(row.id)) continue
+  for (const [sourceId, conversationTitle] of titles) {
+    for (const row of await ctx.host.listArtifacts(sourceId)) {
+      if (row.conversationId !== sourceId || row.kind === 'spill' || matches.has(row.id)) continue
       if (ctx.host.redact(row.id) !== row.id) continue
       const { id, conversationId, kind, size, createdAt } = row
       const artifact = {

@@ -25,7 +25,7 @@ import {
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
 import { isResumableFailedRun } from './execution-status.js'
-import { compareRunPagePositions, runPageFingerprint, selectRunPage, workflowRunMatchesQuery, workflowRunPosition } from './run-pages.js'
+import { compareRunPagePositions, RunConversationStates, runPageFingerprint, selectRunPage, workflowRunMatchesQuery, workflowRunPosition } from './run-pages.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 import { STEER_INPUT_SCHEMA, STEER_OUTPUT_SCHEMA, steerBackgroundSubagent } from './steer.js'
@@ -289,8 +289,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       })
       const resumableStandaloneCount = scoped.filter(r => r.conversationId === undefined && isResumableFailedRun(r)).length
       const runs = trimmedQ ? scoped.filter(r => workflowRunMatchesQuery(r, trimmedQ)) : scoped
-      const conversations = order === 'display' ? new Map(ctx.host.listConversations().map(c => [c.id, c])) : undefined
-      const orderOf = new Map(runs.map(run => [run.id, workflowRunPosition(run, conversations)]))
+      const states = order === 'display' ? new RunConversationStates(ctx.host) : undefined
+      const orderOf = new Map(runs.map(run => [run.id, workflowRunPosition(run, states)]))
       const position = (run: WorkflowRunSummary) => orderOf.get(run.id)!
       runs.sort((a, b) => compareRunPagePositions(position(a), position(b)))
       const total = runs.length

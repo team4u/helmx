@@ -1,6 +1,6 @@
 import { HelmxError, isConversationArchived, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { collectTrees } from '../collaboration/query-scope.js'
-import { projectConversationIdSchema, projectIdSchema } from './contracts.js'
+import { PROJECT_MEMBERSHIP_DOC, projectConversationIdSchema, projectIdSchema } from './contracts.js'
 import type { ProjectStore } from './store.js'
 import { isConsultation } from './visibility.js'
 
@@ -15,26 +15,27 @@ export type ProjectSummary = Infer<typeof projectSummarySchema>
 type ConversationPosition = Pick<ConversationSummary, 'id' | 'updatedAt'>
 const newest = (a: ConversationPosition, b: ConversationPosition) => b.updatedAt - a.updatedAt || a.id - b.id
 
-export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readonly string[], membership: ProjectStore['membership']) {
+export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readonly string[], store: Pick<ProjectStore, 'memberIds' | 'membership'>) {
   const summaries = new Map<string, ProjectSummary>(projectIds.map(projectId => [projectId, { projectId, count: 0, running: 0 }]))
   if (!summaries.size) return []
-  const groups = new Map<number, ProjectSummary>()
-  const { trees } = collectTrees(ctx, root => {
-    const projectId = membership(root.id)?.projectId
-    const summary = projectId === undefined ? undefined : summaries.get(projectId)
-    if (!summary) return false
-    groups.set(root.id, summary)
-    return true
-  })
-  const waiting = new Map<string, ConversationSummary>()
-  for (const { root, members } of trees) {
-    const group = groups.get(root.id)!
+  const waiting = new Map<string, ConversationPosition>()
+  for (const members of collectTrees(ctx, store.memberIds()).trees) {
+    const id = members[0]
+    const projectId = store.membership(id)?.projectId
+    const group = projectId && summaries.get(projectId)
+    if (!group) continue
+    const root = ctx.host.getConversation(id)
+    if (root.parentConversationId !== undefined) continue
     const consultation = isConsultation(root)
     if (!consultation) group.count++
     if (isConversationArchived(root)) continue
-    for (const c of members) {
+    for (const member of members) {
+      const c = member === id ? root : ctx.host.getConversation(member)
       const current = waiting.get(group.projectId)
-      if (c.pendingAskCount > 0 && (!current || newest(c, current) < 0)) waiting.set(group.projectId, c)
+      if (c.pendingAskCount > 0 && (!current || newest(c, current) < 0)) {
+        waiting.set(group.projectId, { id: c.id, updatedAt: c.updatedAt })
+        group.waiting = { id: c.id, title: ctx.host.redact(c.title) }
+      }
       if (!consultation && c.status === 'working') group.running++
     }
     const current = group.recent
@@ -42,7 +43,6 @@ export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readon
       group.recent = { id: root.id, title: ctx.host.redact(root.title), updatedAt: root.updatedAt }
     }
   }
-  for (const [projectId, c] of waiting) summaries.get(projectId)!.waiting = { id: c.id, title: ctx.host.redact(c.title) }
   return [...summaries.values()]
 }
 
@@ -65,20 +65,28 @@ export function registerProjectAttachCandidates(ctx: HelmxPluginContext, store: 
       const project = store.require(projectId)
       if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before attaching conversations`, 409)
       const term = q?.trim().toLowerCase() ?? ''
-      const rows = ctx.host.listConversations({ level: 'top' })
-        .filter(c => !isConsultation(c) && store.membership(c.id)?.projectId !== projectId &&
-          (!after || newest(c, after) > 0))
-        .map(({ id, title, profileId, cwd, updatedAt }) => ({
-          id, title: ctx.host.redact(title), profileId: ctx.host.redact(profileId), cwd: ctx.host.redact(cwd), updatedAt,
-        }))
-        .filter(c => `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(term))
-        .sort(newest)
-      const page = rows.slice(0, pageSize)
-      const last = page.at(-1)
-      return {
-        items: page.map(({ id, title, profileId, cwd }) => ({ id, title, profileId, cwd, projectId: store.membership(id)?.projectId ?? null })),
-        ...(last && rows.length > pageSize && { next: { id: last.id, updatedAt: last.updatedAt } }),
-      }
+      const items: ProjectAttachCandidates['items'] = []
+      let timestamp: number | undefined, start = 0, more = false
+      // The index breaks ties by descending ID. This cursor uses ascending IDs within each timestamp.
+      ctx.host.visitConversations({ level: 'top', sort: 'updatedAt', after: after && { value: after.updatedAt, id: Infinity }, visit(c) {
+        if (more && c.updatedAt !== timestamp) return false
+        if ((after && newest(c, after) <= 0) || isConsultation(c)) return
+        const { id, updatedAt } = c
+        const title = ctx.host.redact(c.title), profileId = ctx.host.redact(c.profileId), cwd = ctx.host.redact(c.cwd)
+        if (term && !`#${id} ${title} ${profileId} ${cwd}`.toLowerCase().includes(term)) return
+        // A missing document rules out membership without hydrating the sessionDoc guard's live summary.
+        const stored = ctx.host.hasStoredSessionDoc(ctx.pluginId, PROJECT_MEMBERSHIP_DOC, id)
+        const current = stored === false ? null : store.membership(id)?.projectId ?? null
+        if (current === projectId) return
+        if (timestamp !== updatedAt) {
+          if (items.length === pageSize) { more = true; return false }
+          timestamp = updatedAt
+          start = items.length
+        }
+        items.splice(start, 0, { id, title, profileId, cwd, projectId: current })
+        if (items.length > pageSize) { items.pop(); more = true }
+      } })
+      return more ? { items, next: { id: items.at(-1)!.id, updatedAt: timestamp! } } : { items }
     },
   })
 }

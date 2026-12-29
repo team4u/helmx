@@ -1,7 +1,7 @@
 /**
  * builtin:triggers（cron + webhook 入站连接器）真实组合层验收测试。
  */
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -18,7 +18,7 @@ import { CredentialService } from '@helmx/platform'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
-import type { TriggerRunSummary } from '../src/triggers/run-summaries.js'
+import { registerTriggerRunSummaries, type TriggerRunSummary } from '../src/triggers/run-summaries.js'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../src/contracts.js'
 import {
   assertRejectsCode,
@@ -26,7 +26,9 @@ import {
   makeConversationSummary,
   makeFauxProvider,
   openMinimalRuntime,
+  openPluginHostHarness,
   useTempDir,
+  visitTestConversations,
   waitFor as baseWaitFor,
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
@@ -124,6 +126,34 @@ test('triggers1-3 & 12: 默认注册、9 动作 CLI 契约、cron CRUD 与 UI cl
   const slotSpec = ui.find((u) => u.surface === 'plugin.slot')!.spec as { id: string; target: string }
   assert.deepEqual({ id: slotSpec.id, target: slotSpec.target }, { id: 'profile-triggers-section', target: PROFILE_DETAIL_SECTION_SLOT })
   for (const item of ui) assert.equal(/\p{Extended_Pictographic}/u.test(JSON.stringify(item.spec)), false)
+})
+
+test('运行摘要只扫描一次，多标签共用状态，全部告警已达最高级后停止', async t => {
+  const tags = ['webhook:hook', 'cron:job']
+  const { host, backend } = await openPluginHostHarness(t, {
+    plugins: [{ id: TRIGGERS, definePlugin(ctx) {
+      registerTriggerRunSummaries(ctx, {
+        cron: () => [{ id: 'job', mode: 'isolated' }, { id: 'workflow', workflowPresetId: 'preset' }],
+        webhook: () => [{ id: 'hook', mode: 'dedicated' }],
+      })
+    } }],
+    seedConversations: [
+      makeConversationSummary({ id: 1, createdAt: 1, tags }),
+      makeConversationSummary({ id: 2, createdAt: 2, tags, status: 'error', lastError: 'failure' }),
+      makeConversationSummary({ id: 3, createdAt: 2, tags: ['webhook:hook'], status: 'working' }),
+      makeConversationSummary({ id: 4, createdAt: 3, tags: ['cron:workflow'] }),
+    ],
+  })
+  const scan = vi.spyOn(backend, 'visitConversations'), read = vi.spyOn(backend, 'getConversation')
+  const query = (profileId: string) => host.invokeAction(TRIGGERS, 'run_summaries', { profileId })
+  assert.deepEqual(await query('other'), { summaries: [] })
+  assert.equal(scan.mock.calls.length, 0)
+  assert.deepEqual(await query('assistant'), { summaries: [
+    { tag: 'cron:job', latest: { id: 2, createdAt: 2, status: 'error', lastError: 'failure' }, alerting: 'error' },
+    { tag: 'webhook:hook', latest: { id: 3, createdAt: 2, status: 'working' }, alerting: 'error' },
+  ] })
+  assert.equal(scan.mock.calls.length, 1)
+  assert.deepEqual(read.mock.calls, [[3], [2]])
 })
 
 test('运行摘要按配置和角色聚合，保留归档错误，并与顶层历史游标顺序一致', async () => {
@@ -325,7 +355,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
   let closing = false, delivered = false
   const conv7 = makeConversationSummary({ id: 7, profileId: 'finance' })
   const dClose = createDeliveryDispatch({
-    host: { listConversations: () => [conv7], getConversation: () => conv7, createConversation: async () => { throw new Error('reuse') }, dispatchTrigger: async () => { delivered = true } },
+    host: { visitConversations: o => visitTestConversations([conv7], o), getConversation: () => conv7, createConversation: async () => { throw new Error('reuse') }, dispatchTrigger: async () => { delivered = true } },
     profiles: { get: () => profGate.promise },
     isClosing: () => closing,
   })
@@ -342,7 +372,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
   let createImpl!: (init: { profileId?: string; tags?: string[]; ownedBy?: 'human' | 'helmx' }) => Promise<ConversationSummary>
   const dFlight = createDeliveryDispatch({
     host: {
-      listConversations: (f) => convs.filter((c) => (!f?.profileId || c.profileId === f.profileId) && (!f?.tag || c.tags.includes(f.tag)) && (!f?.ownedBy || (c.ownedBy ?? 'human') === f.ownedBy) && (f?.level !== 'top' || c.parentConversationId === undefined)),
+      visitConversations: o => visitTestConversations(convs, o),
       getConversation: (id) => { const found = convs.find((c) => c.id === id); if (!found) throw new HelmxError('not_found', 'missing', 404); return found },
       createConversation: (init) => createImpl(init),
       dispatchTrigger: async (ev) => { targets.push(ev.targetConversationId) },

@@ -8,7 +8,7 @@ import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, isJsonObject, type ConversationListFilter, type ConversationSummary,
+  HelmxError, isJsonObject, type HelmxHostApi,
   type ModelCatalog, type PluginDocHandle, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { dreamScopeCheck } from './dream-scope.js'
@@ -68,7 +68,7 @@ export interface DreamStatusView {
   profiles: Array<DreamCounts & { profileId: string }>
 }
 export interface DreamEngineOptions { clock?: DreamClock; modelTimeoutMs?: number }
-export interface DreamHostPorts {
+export interface DreamHostPorts extends Pick<HelmxHostApi, 'visitConversations' | 'getConversation'> {
   dataDir: string
   projects?: ProjectMemory
   doc: PluginDocHandle<DreamDoc>
@@ -77,7 +77,6 @@ export interface DreamHostPorts {
   completeText(input: { conversationId: number; model?: string; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }): Promise<string>
   getDreamModel?(): string | undefined
   listModels?(): Promise<ModelCatalog>
-  listConversations(filter?: ConversationListFilter): ConversationSummary[]
   store: {
     ensureMemory(key: string): Promise<string>
     readMemoryWithHash(key: string): Promise<{ content: string; hash: string }>
@@ -633,15 +632,16 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (candidates.length === 0) return finish('no_candidates', { beforeChars: snapshot.memory.length })
     if (!canRun()) return finish(blockedReason(), baseOpts)
 
-    const conversations = ports
-      .listConversations(projectId ? { level: 'top' } : { profileId: key, level: 'top' })
-      .filter(isTopLevelHumanConversation)
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+    let modelConversationId: number | undefined
     const provider = projects?.provider
-    const modelConv = projectId
-      ? conversations.find((c) => provider?.resolve(c.id)?.id === projectId)
-      : conversations.find((c) => projects?.resolve(c.id) === undefined) ?? conversations[0]
-    if (!modelConv) return finish('no_conversation_for_model', baseOpts)
+    ports.visitConversations({ level: 'top', ownedBy: 'human', sort: 'updatedAt', profileId: projectId ? undefined : key, visit({ id }) {
+      if (!projectId) modelConversationId ??= id
+      if (projectId ? provider?.resolve(id)?.id !== projectId : projects?.resolve(id) !== undefined) return
+      modelConversationId = id
+      return false
+    } })
+    if (modelConversationId === undefined) return finish('no_conversation_for_model', baseOpts)
+    const modelConv = ports.getConversation(modelConversationId)
 
     const sent = selectCandidatesForDream(candidates, DREAM_CANDIDATE_SEND_BUDGET_CHARS)
     const coreBudget = dreamBudgetChars(snapshot.memory.length)

@@ -76,6 +76,30 @@ test('restart preserves durable project records, memberships and memory', async 
   assert.equal(kernel.sessionDocStore.get(pluginId, PROJECT_MEMBERSHIP_DOC, next.id), undefined)
 })
 
+test('插件按索引位置续读并提前停止，标签副本与父子关系相互独立', async t => {
+  const { kernel } = await openMinimalRuntime([createProjectsPlugin()], { t })
+  const { conversations, plugins } = kernel
+  const tag = 'project-index'
+  const first = await conversations.createConversation({ tags: [tag] })
+  const last = await conversations.createConversation({ tags: [tag] })
+  const child = await conversations.createConversation({ parentConversationId: last.id, tags: [tag] })
+  const visited: number[] = []
+  conversations.visitConversations({ level: 'top', tag, sort: 'updatedAt', visit(c) {
+    visited.push(c.id)
+    c.tags.length = 0
+    return false
+  } })
+  assert.deepEqual(visited, [last.id])
+  assert.deepEqual(conversations.getConversation(last.id).tags, [tag])
+  conversations.visitConversations({ level: 'top', tag, sort: 'updatedAt', after: { value: last.updatedAt, id: last.id }, visit(c) { visited.push(c.id) } })
+  assert.deepEqual(visited, [last.id, first.id])
+  const project = await plugins.invokeAction(pluginId, 'create', { name: 'Index' }) as Project
+  await plugins.invokeAction(pluginId, 'attach', { projectId: project.id, conversationId: last.id })
+  const { items } = await plugins.invokeAction(pluginId, 'attach_candidates', { projectId: project.id }) as { items: { id: number }[] }
+  assert.ok(items.some(c => c.id === first.id))
+  assert.ok(!items.some(c => c.id === child.id || c.id === last.id))
+})
+
 test('Projects blocks a membership change while that root is reserved for deletion', async t => {
   const { kernel } = await openMinimalRuntime([createProjectsPlugin()], { t })
   const { plugins } = kernel

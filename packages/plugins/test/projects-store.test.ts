@@ -195,6 +195,34 @@ test('project list aggregates full member trees and attachment search returns bo
   } finally { vi.useRealTimers() }
 })
 
+test('候选页按脱敏文字匹配，满页后只探测下一条命中，跨时间戳和同刻 ID 续读', async t => {
+  const rows = Array.from({ length: 160 }, (_, i) => makeConversationSummary({
+    id: i + 1, updatedAt: i < 49 ? 500 - i : i < 53 ? 300 : 200 - i, title: `hidden-${i}`,
+  }))
+  const seen: string[] = []
+  const { host, backend } = await openPluginHostHarness(t, {
+    plugins: [createProjectsPlugin()], seedConversations: rows,
+    redact(text) {
+      if (text.startsWith('hidden-')) seen.push(text)
+      return text.replace('hidden-', 'masked-')
+    },
+  })
+  const { id: projectId } = await host.invokeAction(pluginId, 'create', { name: 'Scope' }) as Project
+  const page = (q: string, after?: ProjectAttachCandidates['next']) => host.invokeAction(pluginId, 'attach_candidates',
+    { projectId, q, ...(after && { after }) }) as Promise<ProjectAttachCandidates>
+  const list = vi.spyOn(backend, 'listConversations'), read = vi.spyOn(backend, 'getConversation')
+  const first = await page('MASKED-')
+  assert.deepEqual(first.items.map(c => c.id), rows.slice(0, 50).map(c => c.id))
+  assert.deepEqual(first.next, { id: 50, updatedAt: 300 })
+  assert.equal(seen.length, 53)
+  seen.length = 0
+  const second = await page('masked-', first.next)
+  assert.deepEqual(second.items.map(c => c.id), rows.slice(50, 100).map(c => c.id))
+  assert.equal(seen.length, 51)
+  assert.deepEqual(await page('hidden-'), { items: [] })
+  assert.deepEqual([list.mock.calls.length, read.mock.calls.length], [0, 0])
+})
+
 test('a queued project revision tolerates host disposal before the Projects service stops', async t => {
   const stopping = deferred<void>()
   const finish = deferred<void>()

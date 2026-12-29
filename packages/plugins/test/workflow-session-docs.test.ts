@@ -73,7 +73,7 @@ const badgeDocEvents = () =>
 function projectionConversations(conversations: ConversationSummary[]) {
   const byId = new Map(conversations.map(conversation => [conversation.id, conversation]))
   return {
-    listConversations: () => byId.values(),
+    visitChildren(visit: (child: ConversationSummary) => void) { byId.forEach(visit) },
     getConversation(id: number) {
       const conversation = byId.get(id)
       if (!conversation) throw new HelmxError('not_found', `会话 ${id} 不存在`, 404)
@@ -191,7 +191,7 @@ test('独立运行活动和工具关联按已知 ID 读取，投影只在重建�
       carrierConversationId: 2, nodes: [{ id: 'agent', kind: 'agent', status: 'running', conversationId: 3 }],
     }],
     taskNodes: run => run.nodes,
-    listConversations() { scans++; return summaries.values() },
+    visitChildren(visit) { scans++; summaries.forEach(visit) },
     getConversation(id) {
       reads.push(id)
       const summary = summaries.get(id)
@@ -283,6 +283,10 @@ test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无�
 
     const stable = await runWf(host, 'stable', 'return 3', { conversationId: 1, wait: true })
     assert.equal(stable.run.status, 'completed')
+    const list = vi.spyOn(fixture.backend, 'listConversations'), scan = vi.spyOn(fixture.backend, 'visitConversations')
+    const history = await host.invokeAction('builtin:workflow', 'runs', { order: 'display', status: 'completed' }) as { runs: WorkflowRunSummary[] }
+    assert.ok(history.runs.some(r => r.id === stable.run.id))
+    assert.deepEqual([list.mock.calls.length, scan.mock.calls.length], [0, 0])
     const badgeStable = badgeDocEvents().length
     const shardStable = sessionDocEvents().length
     assert.ok(badgeStable > badgeBefore)

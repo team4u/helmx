@@ -19,6 +19,7 @@ import {
   deferred,
   makeConversationSummary,
   makeFauxProvider,
+  visitTestConversations,
   waitFor,
   type Deferred,
 } from './helpers/plugin-test-env.js'
@@ -129,8 +130,6 @@ async function makeHarness(t: TestContext, withoutSessionDocs = false, currentIn
       },
     }),
   })
-  const list = h.backend.listConversations
-  h.backend.listConversations = filter => list(filter).filter(c => !filter?.profileId || c.profileId === filter.profileId)
   return { ...h, clock, controls: backend }
 }
 
@@ -182,7 +181,8 @@ function makeEngineHarness(
       redact,
       atomicWriteFile: async (p, c) => { writeFileSync(p, c, 'utf8') },
       completeText: async (input) => { calls.push(input); return completeTextImpl(input) },
-      listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
+      visitConversations: o => visitTestConversations([makeConversationSummary({ id: 1, profileId: 'assistant' })], o),
+      getConversation: id => makeConversationSummary({ id, profileId: 'assistant' }),
       store,
       profiles: { list: () => profilesListImpl() },
       isMemoryEnabled: () => options.memoryEnabled ?? true,
@@ -1007,7 +1007,7 @@ test('dream 单源回合采集、积满触发/冷却/单飞唯一通知与 agent
     portOverrides: {
       getDreamModel: () => configuredDreamModel,
       listModels: () => listModelsImpl(),
-      listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant', model: 'acp/fake/m1' })],
+      getConversation: id => makeConversationSummary({ id, profileId: 'assistant', model: 'acp/fake/m1' }),
       emitError: () => { throw new Error('should not emit error on agent_turn skip') },
     },
   })

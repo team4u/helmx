@@ -156,19 +156,18 @@ export async function reconcileOrphanConversations(ctx: HelmxPluginContext, grou
     activeCoordinators.add(group.coordinatorConversationId)
     for (const member of group.members) if (member.lifecycle === 'active') activeWorkers.add(member.conversationId)
   }
-  for (const conv of ctx.host.listConversations()) {
-    const hasCoord = conv.tags.includes(COORDINATOR_TAG), hasArchCoord = conv.tags.includes(ARCHIVED_COORDINATOR_TAG)
-    const hasWorker = conv.tags.includes(WORKER_TAG), hasArchWorker = conv.tags.includes(ARCHIVED_WORKER_TAG)
-    if (activeCoordinators.has(conv.id)) {
-      if (!hasCoord || hasArchCoord) await setConversationTags(ctx, conv, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
-    } else if (activeWorkers.has(conv.id)) {
-      if (!hasWorker || hasArchWorker || hasCoord) await setConversationTags(ctx, conv, WORKER_TAG, [ARCHIVED_WORKER_TAG, COORDINATOR_TAG])
-    } else if (hasWorker || (hasCoord && conv.parentConversationId !== undefined)) {
-      await setConversationTags(ctx, conv, ARCHIVED_WORKER_TAG, [WORKER_TAG, COORDINATOR_TAG])
-    } else if (hasCoord && conv.parentConversationId === undefined) {
-      await setConversationTags(ctx, conv, ARCHIVED_COORDINATOR_TAG, [COORDINATOR_TAG])
-    }
-  }
+  const changes: Array<[Pick<ConversationSummary, 'id' | 'tags'>, string, string[]]> = []
+  ctx.host.visitConversations({ visit({ id, tags, parentConversationId }) {
+    const coord = tags.includes(COORDINATOR_TAG), worker = tags.includes(WORKER_TAG)
+    if (activeCoordinators.has(id)) {
+      if (!coord || tags.includes(ARCHIVED_COORDINATOR_TAG)) changes.push([{ id, tags }, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG]])
+    } else if (activeWorkers.has(id)) {
+      if (!worker || coord || tags.includes(ARCHIVED_WORKER_TAG)) changes.push([{ id, tags }, WORKER_TAG, [ARCHIVED_WORKER_TAG, COORDINATOR_TAG]])
+    } else if (worker || (coord && parentConversationId !== undefined)) {
+      changes.push([{ id, tags }, ARCHIVED_WORKER_TAG, [WORKER_TAG, COORDINATOR_TAG]])
+    } else if (coord) changes.push([{ id, tags }, ARCHIVED_COORDINATOR_TAG, [COORDINATOR_TAG]])
+  } })
+  for (const change of changes) await setConversationTags(ctx, ...change)
 }
 
 async function listSwarmHolds(ctx: HelmxPluginContext) {
@@ -186,8 +185,13 @@ async function listSwarmHolds(ctx: HelmxPluginContext) {
 // An empty store cannot authorize relabeling active conversations or reclaiming their worktrees.
 export async function assertSwarmStateAvailable(ctx: HelmxPluginContext, groups: CollabGroupRuntime): Promise<void> {
   for (const _ of groups.listGroups()) return
-  const tagged = ctx.host.listConversations().find(c => c.tags.includes(COORDINATOR_TAG) || c.tags.includes(WORKER_TAG))
-  const resource = tagged ? `会话 #${tagged.id}` : (await listSwarmHolds(ctx))[0]?.id
+  let tagged: string | undefined
+  ctx.host.visitConversations({ visit({ id, tags }) {
+    if (!tags.includes(COORDINATOR_TAG) && !tags.includes(WORKER_TAG)) return
+    tagged = `会话 #${id}`
+    return false
+  } })
+  const resource = tagged ?? (await listSwarmHolds(ctx))[0]?.id
   if (resource) throw new HelmxError('swarm_state_missing', `Swarm 数据库为空，但 ${resource} 仍关联协作组。已停止恢复，请核实数据目录并恢复完整备份。`, 500)
 }
 

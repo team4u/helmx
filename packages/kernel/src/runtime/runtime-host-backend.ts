@@ -71,6 +71,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     createConversation: (init) => conversations.createConversation(init),
     forkConversation: (id, opts) => conversations.forkConversation(id, opts),
     listConversations: (filter) => conversations.listConversations(filter),
+    visitConversations: (options) => conversations.visitConversations(options),
     searchConversations: (query, options) => conversations.search(query, options),
     getConversation: (id) => conversations.getConversation(id),
     isConversationBusy: (id) => conversations.deletingModeOf(id) !== undefined || conversations.isConversationBusy(id),

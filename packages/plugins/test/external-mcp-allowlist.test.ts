@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError,
-  type ActionManifest, type AgentSpawnRequest, type HelmxPluginContext, type PluginActionSpec, type PluginToolSpec, type Profile,
+  type ActionManifest, type AgentSpawnRequest, type ConversationVisit, type HelmxPluginContext, type PluginActionSpec, type PluginToolSpec, type Profile,
 } from '@helmx/protocol'
 import { makeConversationSummary } from '@helmx/test-kit'
 import { MAX_EXTERNAL_MCP_ALLOW_ACTIONS, isBlacklistedExternalMcpAction, synthesizeExternalProfileAllowActions } from '../src/external-mcp-allowlist.js'
@@ -12,7 +12,7 @@ import { registerWorkflowActions } from '../src/workflow/actions.js'
 import { InflightSubagentRegistry } from '../src/workflow/dispatch-core.js'
 import { createWorkflowEngineHost, WorkflowService } from '../src/workflow/runs/index.js'
 import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from '../src/workflow/tools.js'
-import { assertRejectsCode, useTempDir } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, useTempDir, visitTestConversations } from './helpers/plugin-test-env.js'
 
 const makeKv = () => {
   const m = new Map<string, unknown>()
@@ -128,7 +128,7 @@ test('T10 workflow MCP parity actions: native tools, human background default + 
   let mode: 'deferred' | 'capacity_429' | 'immediate' = 'deferred'
 
   const mockHost = {
-    isClosing: false, redact: (s: string) => s, listConversations: () => [...convs.values()],
+    isClosing: false, redact: (s: string) => s, visitConversations: (o: ConversationVisit) => visitTestConversations(convs.values(), o),
     getConversation: (id: number) => { const c = convs.get(id); if (!c) throw new HelmxError('not_found', `conv ${id}`, 404); return c },
     getConversationOwnership: (id: number) => convs.get(id)?.ownedBy ?? 'human',
     createConversation: async () => convs.get(2)!, abortConversationGuarded: async () => ({ aborted: true }),

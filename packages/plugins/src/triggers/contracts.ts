@@ -3,7 +3,7 @@
  */
 import {
   pickDefinedFields, HelmxError, isJsonObject, s, type HelmxPluginContext, type PluginActionSpec, type Schema,
-  type ConversationInit, type ConversationListFilter, type ConversationSummary, type HelmxHostApi,
+  type HelmxHostApi,
 } from '@helmx/protocol'
 import { WORKFLOW_NOTIFY_POLICIES } from '../contracts-types.js'
 import { hasControlChar } from '../shared-helpers.js'
@@ -307,10 +307,7 @@ export const webhookPublicMeta = (meta: WebhookMeta): WebhookMeta => ({
 })
 
 /** Conversation query/mutation port (minimal face of ctx.host consumed by delivery/retention). */
-export interface ConversationLookup {
-  listConversations(filter?: ConversationListFilter): ConversationSummary[]
-  getConversation(id: number): ConversationSummary
-  createConversation(init: ConversationInit): Promise<ConversationSummary>
+export interface ConversationLookup extends Pick<HelmxHostApi, 'visitConversations' | 'getConversation' | 'createConversation'> {
   deleteConversationGuarded?: HelmxHostApi['deleteConversationGuarded']
   markConversationOwnership?: HelmxHostApi['markConversationOwnership']
 }

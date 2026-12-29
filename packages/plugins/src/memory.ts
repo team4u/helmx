@@ -493,7 +493,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         dataDir: ctx.dataDir, doc: dreamDoc, store, projects, isMemoryEnabled: isEnabled,
         redact: (t) => ctx.host.redact(t), atomicWriteFile: (p, c) => ctx.host.atomicWriteFile(p, c),
         completeText: (i) => ctx.host.completeText(i), listModels: () => ctx.host.listModels(),
-        listConversations: (f) => ctx.host.listConversations(f), profiles: { list: async () => ctx.host.profiles.list() },
+        visitConversations: ctx.host.visitConversations, getConversation: ctx.host.getConversation, profiles: ctx.host.profiles,
         getDreamModel: () => { const raw = (ctx.getConfig() as { dreamModel?: unknown }).dreamModel; return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined },
         emitError: reportDream('error'), emitWarning: reportDream('warning'),
       }, options.dream)

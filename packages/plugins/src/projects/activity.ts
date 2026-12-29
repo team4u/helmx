@@ -24,16 +24,9 @@ const searchInput = s.object({
 
 type MemberStore = Pick<ProjectStore, 'require' | 'members'>
 
-function projectRootGroups(ctx: HelmxPluginContext, store: MemberStore, projectId: string, rootId?: number) {
-  store.require(projectId)
-  const members = store.members(projectId).filter(id => rootId === undefined || id === rootId)
-  const consultations = new Set(ctx.host.listConversations({ tag: 'consult', level: 'top', ownedBy: 'helmx' })
-    .filter(isConsultation).map(c => c.id))
-  return { ordinary: members.filter(id => !consultations.has(id)), temporary: members.filter(id => consultations.has(id)) }
-}
-
 export function projectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string) {
-  return projectRootGroups(ctx, store, projectId).ordinary
+  store.require(projectId)
+  return store.members(projectId).filter(id => !isConsultation(ctx.host.getConversation(id)))
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore): void {
@@ -45,15 +38,22 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: activityInput, outputSchema: activityOutput,
       handler(input) {
         const { projectId } = input
-        const { ordinary, temporary } = projectRootGroups(ctx, store, projectId, input.rootId)
-        // An execution descendant can be the one asking for a decision during a consultation.
-        const waiting = temporary.length ? collectTrees(ctx, temporary).trees
-          .filter(tree => tree.members.some(c => c.pendingAskCount > 0)).map(tree => tree.root.id) : []
-        const result = readActivity(ctx, ordinary.concat(waiting), input, conversationId => {
+        store.require(projectId)
+        const selection = collectTrees(ctx, store.members(projectId, input.rootId))
+        let conversationCount = 0
+        selection.trees = selection.trees.filter(members => {
+          const root = ctx.host.getConversation(members[0])
+          if (!isConsultation(root)) { conversationCount++; return true }
+          // A consultation is visible only when it or an execution descendant needs a decision.
+          if (members.some(id => (id === root.id ? root : ctx.host.getConversation(id)).pendingAskCount > 0)) return true
+          for (const id of members) selection.ids.delete(id)
+          return false
+        })
+        const result = readActivity(ctx, selection, input, conversationId => {
           const membership = store.membership(conversationId)
           if (membership?.projectId === projectId) return { membership }
         }, { pluginId: ctx.pluginId, id: projectId })
-        return { ...result, ...(input.rootId === undefined && input.previewLimit !== undefined && { conversationCount: ordinary.length }) }
+        return { ...result, ...(input.rootId === undefined && input.previewLimit !== undefined && { conversationCount }) }
       },
     })
   }

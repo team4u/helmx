@@ -15,16 +15,6 @@ const RUN_SUMMARY = s.object({
 export type TriggerRunSummary = Infer<typeof RUN_SUMMARY>
 export type AlertingRunStatus = NonNullable<TriggerRunSummary['alerting']>
 
-function alertingStatus(runs: readonly ConversationSummary[]): AlertingRunStatus | undefined {
-  let status: AlertingRunStatus | undefined
-  for (const run of runs) {
-    if (run.status === 'error') return 'error'
-    if (run.status === 'blocked' || run.pendingAskCount > 0) status = 'blocked'
-    else if (run.status === 'working') status ??= 'working'
-  }
-  return status
-}
-
 type ConfiguredTrigger = NormalizedTriggerTarget & { id: string }
 
 export function registerTriggerRunSummaries(ctx: HelmxPluginContext, sources: Record<TriggerKind, () => ConfiguredTrigger[]>): void {
@@ -37,26 +27,35 @@ export function registerTriggerRunSummaries(ctx: HelmxPluginContext, sources: Re
     readOnly: true,
     exposeToPrompt: false,
     handler: ({ profileId }) => {
-      const summaries: TriggerRunSummary[] = []
+      const byTag = new Map<string, TriggerRunSummary | undefined>()
       for (const kind of ['cron', 'webhook'] as const) {
         for (const trigger of sources[kind]()) {
           if (trigger.workflowPresetId !== undefined) continue
           if (profileId !== undefined && (trigger.mode === undefined || (trigger.profileId ?? DEFAULT_TRIGGER_PROFILE_ID) !== profileId)) continue
-          const tag = triggerSourceTag(kind, trigger.id)
-          // Use the same tagged roots, including archived runs, as the paged dialog.
-          const runs = ctx.host.listConversations({ tag, level: 'top', sort: 'createdAt' })
-          const latest = runs[0]
-          if (!latest) continue
-          const { id, createdAt, status } = latest
-          const alerting = alertingStatus(runs)
-          summaries.push({
-            tag,
-            latest: { id, createdAt, status, ...pickDefinedFields(latest, 'lastError') },
-            ...(alerting !== undefined && { alerting }),
-          })
+          byTag.set(triggerSourceTag(kind, trigger.id), undefined)
         }
       }
-      return { summaries }
+      // First match in history order is latest. Older (including archived) runs can still raise the alert.
+      let remaining = byTag.size
+      if (remaining) ctx.host.visitConversations({ level: 'top', sort: 'createdAt', visit({ id, tags, createdAt }) {
+        let run: ConversationSummary | undefined
+        for (const tag of tags) {
+          let summary = byTag.get(tag)
+          if (summary?.alerting === 'error' || !byTag.has(tag)) continue
+          run ??= ctx.host.getConversation(id)
+          const { status, pendingAskCount } = run
+          if (!summary) {
+            summary = { tag, latest: { id, createdAt, status, ...pickDefinedFields(run, 'lastError') } }
+            byTag.set(tag, summary)
+          }
+          if (status === 'error') {
+            summary.alerting = 'error'
+            if (--remaining === 0) return false
+          } else if (status === 'blocked' || pendingAskCount > 0) summary.alerting = 'blocked'
+          else if (status === 'working') summary.alerting ??= 'working'
+        }
+      } })
+      return { summaries: [...byTag.values()].filter(summary => summary !== undefined) }
     },
   })
 }

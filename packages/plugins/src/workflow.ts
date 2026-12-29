@@ -277,7 +277,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         taskScopeDoc,
         listRuns: () => workflows.listRuns(),
         taskNodes: (run) => workflows.taskNodes(run),
-        listConversations: () => ctx.host.listConversations(),
+        visitChildren: visit => ctx.host.visitConversations({ parent: id => visit(ctx.host.getConversation(id)) }),
         getConversation: id => ctx.host.getConversation(id),
       })
 
