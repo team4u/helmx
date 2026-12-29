@@ -93,6 +93,7 @@ export {
   type StatusLightTone,
 } from './primitives/status-light-model.js'
 export { Button, IconButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from './primitives/Button.js'
+export { EditorActions, type EditorActionsProps } from './primitives/EditorActions.js'
 export { SplitButton, type SplitButtonProps, type SplitButtonSize, type SplitButtonVariant } from './primitives/SplitButton.js'
 export * from './primitives/InlineTags.js'
 export * from './primitives/ToggleChip.js'
