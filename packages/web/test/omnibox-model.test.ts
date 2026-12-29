@@ -77,6 +77,18 @@ const catalogView = (c: ReturnType<typeof collectOmniboxDomainCatalog>, override
   viewFor({ activeSurface: c.activeSurfaceSpec.surface, ...c, ...overrides })
 
 describe('omnibox-model', () => {
+  test('activity groups show unread results before running tasks with or without search', () => {
+    const groups = ['activity-running', 'activity-needs', 'activity-done'] as const
+    const activityItems = groups.map((group): OmniboxItem => ({
+      id: group, kind: 'conversation', scope: 'activity', group, title: group,
+      searchTerms: { primary: [group] }, intent: { type: 'navigate', target: { kind: 'overview' } },
+    }))
+    for (const query of ['', 'activity']) {
+      const view = viewFor({ scope: 'activity', query, activityItems })
+      assert.deepEqual(view.sections.map(section => section.key), ['activity-needs', 'activity-done', 'activity-running'])
+    }
+  })
+
   test('query prefix parsing, scope cycling, 6-layer Escape, surface protocol sanitization & suggest eligibility', () => {
     for (const [raw, prefixMode, effectiveScope, searchText, exactConversationId] of [
       ['> theme dark', '>', 'commands', 'theme dark', null],

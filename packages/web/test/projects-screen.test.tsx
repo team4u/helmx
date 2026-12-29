@@ -240,7 +240,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   })
   h.port.groupActivity = ({ children, attentionLimit }) => {
     const pending = state.items.filter(i => i.bucket === 'needs_attention')
-    return children({ needsAttention: pending.length, running: 0, attention: pending.slice(0, attentionLimit).map(i => ({
+    return children({ needsAttention: pending.length, unreadDone: state.items.filter(i => i.bucket === 'unread_done').length, running: 0, attention: pending.slice(0, attentionLimit).map(i => ({
       root: h.port.getConversationSummary(i.conversation.id) ?? i.conversation,
       target: makeConversation(i.targetConversationId),
     })) })
@@ -1188,7 +1188,7 @@ test('workbench previews the real request, checks comparison availability on cli
   h.port.workbenchNavigation = () => ({ getSnapshot: () => ({ active: true, canCompare, toggle() {}, openIfEmpty: () => false }), subscribe: () => () => {} })
   h.port.groupActivity = ({ children, attentionLimit }) => {
     assert.equal(attentionLimit, 3)
-    return children({ needsAttention: 1, running: 0, attention: [{ root: review, target: makeConversation(9, { pendingAskCount: 1 }) }] })
+    return children({ needsAttention: 1, unreadDone: 0, running: 0, attention: [{ root: review, target: makeConversation(9, { pendingAskCount: 1 }) }] })
   }
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.match(container.textContent!, /Check testsApproval required/)
@@ -1534,7 +1534,9 @@ test('project activity ranks pending requests across roots before newer errors a
   await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
     await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
       assert.deepEqual(activityRows(container), ['2', '12', '11'])
-      assert.ok(buttonByText(container, 'Needs attention 4') && buttonByText(container, 'Running 2'))
+      assert.match(container.textContent!, /Needs attention 4.*Completed 1.*Running 2/)
+      await click('Completed 1', container)
+      assert.deepEqual(jumps.pop(), [`${allConversations}&bucket=unread_done&source=all`, undefined])
       assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[13]'])
       await act(async () => reply.resolve(jsonOk({ conversations: [lateChild], watermark: { bootId: 'boot', seq: 0 } })))
       assert.deepEqual(activityRows(container), ['2', '14', '12'])
@@ -1581,7 +1583,7 @@ test('project reference preview reads the referenced project and closes before e
   assert.deepEqual(h.logs.actions.map(action => action.actionId), ['get', 'activity'])
   assert.deepEqual(h.store.getPrimaryTarget(), source)
   for (const content of ['First draft', 'Default profile', 'design', 'Workspace node', 'build', '/code',
-    'Needs attention 1', 'Running 0', '2 conversations', 'Recent topics', 'Design', 'Project settings', 'Resources']) {
+    'Needs attention 1', 'Completed 0', 'Running 0', '2 conversations', 'Recent topics', 'Design', 'Project settings', 'Resources']) {
     assert.ok(container.textContent?.includes(content), content)
   }
   assert.ok(container.querySelector('[role="dialog"], input, textarea, [contenteditable], [data-group-composer]') === null)
@@ -1590,11 +1592,13 @@ test('project reference preview reads the referenced project and closes before e
   await click(/Design/, mustQuery(container, '[aria-label="Recent topics"]'))
   assert.deepEqual(h.store.getRightTarget(), { kind: 'conversation', conversationId: 1 })
   assert.deepEqual(h.store.getPrimaryTarget(), source)
+  await click('Completed 0', container)
   await click('Open in workbench', container)
   await click('Project settings', container)
   await click('Open project', container)
   assert.deepEqual(navigation, [
     'close', ['split', 'conversation:1', { tabMode: 'pinned' }],
+    'close', [`${allConversations}&bucket=unread_done&source=all`, { tabMode: 'pinned' }],
     'close', 'workbench',
     'close', ['screen:builtin:projects/projects?projectId=alpha', { tabMode: 'pinned' }],
     'close', [allConversations, { tabMode: 'pinned' }],

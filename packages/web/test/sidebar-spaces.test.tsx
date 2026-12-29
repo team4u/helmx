@@ -223,7 +223,7 @@ test('Sidebar 工作集态势分节、根会话导航、全行命中与非模态
   })
   let closeCount = 0, shellBubble = 0
   await render(store, e(NavBubbleWrap, { onBubble: () => { shellBubble += 1 } }, <Sidebar onClose={() => { closeCount += 1 }} />))
-  assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '进行中', '已完成', '最近'])
+  assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '已完成', '进行中', '最近'])
   assert.ok(!document.body.textContent!.includes('累计'))
 
   const runningItem = findRow('远程重构中')
@@ -232,7 +232,7 @@ test('Sidebar 工作集态势分节、根会话导航、全行命中与非模态
 
   const waitingRoot = findRow('审批主任务')
   assert.ok(waitingRoot.querySelector('.sidebar-overview-meta-warn') && waitingRoot.querySelector('.status-dot-blocked'))
-  assert.deepEqual([...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')].map(row => row.dataset.conversationId), ['10', '20', '30', '40'])
+  assert.deepEqual([...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')].map(row => row.dataset.conversationId), ['10', '30', '20', '40'])
 
   await act(async () => store.actions.setFocusedPanel('split'))
   assert.ok(runningItem.classList.contains('nav-item-split'))

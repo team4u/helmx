@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_ACTIVITY_BUCKETS, CONVERSATION_DTO_SCHEMAS, conversationActivityBucket,
+  CONVERSATION_ACTIVITY_BUCKETS, CONVERSATION_TREE_BUCKETS, CONVERSATION_DTO_SCHEMAS, conversationActivityBucket,
   hasUnreadConversationResult, isConversationArchived, pickDefinedFields, redactJsonValue, s, sameJsonValue, summarizeConversationActivity,
   type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
@@ -103,21 +103,22 @@ export function readActivity<T extends object>(
   const { offset = 0, limit = 100, previewLimit } = input
   const { byConversation, unavailable, service, summarize } = activitySnapshot(ctx, ids)
   type Candidate = Pick<ConversationActivityItem, 'bucket' | 'targetConversationId'> & {
-    id: number; updatedAt: number; members: number[]; fields: T
+    id: number; rank: number; updatedAt: number; members: number[]; fields: T
   }
   const items: Candidate[] = []
   for (const members of trees) {
     const root = ctx.host.getConversation(members[0])
-    if (previewLimit !== undefined && isConversationArchived(root)) continue
+    const archived = isConversationArchived(root)
+    if (previewLimit !== undefined && archived) continue
     const fields = fieldsFor(root.id)
     if (!fields) continue
     const { bucket, targetConversationId, states } = summarize(root, members, scope)
     if (global && isConsultation(root) && !states.some(c => c.pendingAskCount > 0)) continue
     if (global && (bucket === 'idle' || root.ownedBy === 'helmx' && bucket !== 'needs_attention')) continue
-    items.push({ id: root.id, updatedAt: root.updatedAt, members, fields, bucket, targetConversationId })
+    const rank = CONVERSATION_TREE_BUCKETS.indexOf(archived ? 'archived' : bucket)
+    items.push({ id: root.id, rank, updatedAt: root.updatedAt, members, fields, bucket, targetConversationId })
   }
-  items.sort((a, b) => CONVERSATION_ACTIVITY_BUCKETS.indexOf(a.bucket) - CONVERSATION_ACTIVITY_BUCKETS.indexOf(b.bucket)
-    || b.updatedAt - a.updatedAt || b.id - a.id)
+  items.sort((a, b) => a.rank - b.rank || b.updatedAt - a.updatedAt || b.id - a.id)
   // Keep room for other activity even when requests fill an entire preview.
   let attention = 0, other = 0
   const rows = previewLimit === undefined ? items : items.filter(({ bucket }) =>
@@ -138,7 +139,7 @@ export function readActivity<T extends object>(
 export function registerConversationQueries(ctx: HelmxPluginContext): void {
   ctx.action<Infer<typeof inputSchema>, ConversationActivity>({
     id: 'activity', idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Find conversation and execution activity. Global lists unarchived conversations needing attention, running or done and unread, in that order. Pass conversationIds for specific trees including idle ones. Check unavailable sources.',
+    description: 'Find conversation and execution activity. Global lists unarchived conversations needing attention, done and unread, or running, in that order. Pass conversationIds for specific trees including idle ones, with archived roots last. Check unavailable sources.',
     handler: input => readActivity(ctx, collectTrees(ctx, input.range ?? explicitRoots(ctx, input.conversationIds!), input.rootId), input, () => ({})),
   })
   registerConversationArtifacts(ctx)

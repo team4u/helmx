@@ -61,8 +61,8 @@ test('sidebar promotes pinned and active trees and orders idle roots by last upd
   ])
   const ws = buildSidebarGroupedWorkingSet({ cards, t: enT })
   assert.deepEqual(ws.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
-    ['pinned', [2, 1]], ['bucket:needs_attention', [3]], ['bucket:running', [5]],
-    ['bucket:unread_done', [4]], ['bucket:idle', [6, 11, 10, 9, 8, 7]],
+    ['pinned', [2, 1]], ['bucket:needs_attention', [3]], ['bucket:unread_done', [4]],
+    ['bucket:running', [5]], ['bucket:idle', [6, 11, 10, 9, 8, 7]],
   ])
   assert.equal(ws.groups.at(-1)?.label, 'Recent')
   assert.equal(ws.totalRootCount, 11)
@@ -149,7 +149,7 @@ test('pending approvals outrank running and completed trees in overview and side
   assert.ok(pending.every(row => row.hasWaiting && !row.hasError && row.targetConversationId === row.root.id))
   assert.equal(archiveQueryResponse({ q: '#1' }, fixture).counts.needs_attention, 1)
   assert.deepEqual(overview.groups.map(g => [overviewGroupFromQuery(g, enT)?.label, g.count]), [
-    ['Needs attention', 5], ['Running', 1], ['Completed', 1], ['Idle', 3],
+    ['Needs attention', 5], ['Completed', 1], ['Running', 1], ['Idle', 3],
   ])
   const asks = new Map(pendingAsks.map(ask => [ask.conversationId, [ask]]))
   const background = new Map([[7, { active: true, summary: 'Compacting' }]])
@@ -157,8 +157,8 @@ test('pending approvals outrank running and completed trees in overview and side
   const cards = liveCards(conversations, { asks, background })
   const sidebar = buildSidebarGroupedWorkingSet({ cards, t: enT })
   assert.deepEqual(sidebar.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
-    ['bucket:needs_attention', [6, 4, 3, 2, 1]], ['bucket:running', [7]],
-    ['bucket:unread_done', [9]], ['bucket:idle', [10, 8, 5]],
+    ['bucket:needs_attention', [6, 4, 3, 2, 1]], ['bucket:unread_done', [9]],
+    ['bucket:running', [7]], ['bucket:idle', [10, 8, 5]],
   ])
   const idle = { groupKey: 'bucket:idle', limit: 2 }
   const first = archiveQueryResponse(idle, fixture).page!

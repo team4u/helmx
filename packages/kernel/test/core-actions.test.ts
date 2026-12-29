@@ -955,7 +955,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
     const attention = query({})
     assert.deepEqual(attention.groups.map(g => [g.key, g.count]), [
-      ['bucket:needs_attention', 1], ['bucket:running', 2], ['bucket:unread_done', 1], ['bucket:idle', 1],
+      ['bucket:needs_attention', 1], ['bucket:unread_done', 1], ['bucket:running', 2], ['bucket:idle', 1],
     ])
     const card = attention.page?.rows[0]
     assert.equal(card?.root.id, 20)

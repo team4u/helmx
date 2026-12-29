@@ -91,6 +91,7 @@ export type {
 
 export { MarkdownText } from './markdown.js'
 export type { MarkdownTextProps } from './markdown.js'
+export { CONVERSATION_SIGNAL_BUCKETS } from '@helmx/protocol/browser'
 export { GroupActivity, GroupComposer } from './group-composer.js'
 export { ExecutionTaskCard, WorktreeAction, type ExecutionWorktree } from './ui/ExecutionTaskCard.js'
 export { ExecutionRows } from './ui/ExecutionRows.js'

@@ -1,4 +1,5 @@
-import { omitUndefined, splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { CONVERSATION_SIGNAL_BUCKETS, omitUndefined, splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { ACTIVITY_BUCKET_META } from '../shell/activity-model.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { computeFrecencyBonus, indexFrecencyEntries, type FrecencyEntry } from './frecency.js'
@@ -30,7 +31,7 @@ export const OMNIBOX_TAB_GROUP_THRESHOLD = 4
 
 const DEFAULT_SYNC_ORDER: ReadonlyArray<'pages' | 'commands' | 'conversations'> = ['pages', 'commands', 'conversations']
 const DEFAULT_ASYNC_ORDER: ReadonlyArray<'resources' | 'files' | 'messages'> = ['resources', 'files', 'messages']
-const ACTIVITY_GROUPS: ReadonlyArray<'activity-needs' | 'activity-done' | 'activity-running'> = ['activity-needs', 'activity-running', 'activity-done']
+const ACTIVITY_GROUPS = CONVERSATION_SIGNAL_BUCKETS.map(bucket => ACTIVITY_BUCKET_META[bucket].omniboxGroup)
 
 export interface BuildOmniboxViewInput {
   query: string
@@ -279,7 +280,7 @@ function buildActivityBucketSections(
   for (const item of items) {
     const key = item.group === 'activity-needs' || item.group === 'activity-done' || item.group === 'activity-running'
       ? item.group
-      : item.activity?.bucket === 'needs_attention' ? 'activity-needs' : item.activity?.bucket === 'unread_done' ? 'activity-done' : 'activity-running'
+      : ACTIVITY_BUCKET_META[item.activity?.bucket ?? 'running'].omniboxGroup
     byGroup.get(key)!.push(item)
   }
   const out: OmniboxSection[] = []

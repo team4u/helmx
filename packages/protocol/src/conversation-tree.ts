@@ -1,6 +1,8 @@
 import type { ConversationSummary } from './conversation.js'
 
-export const CONVERSATION_ACTIVITY_BUCKETS = ['needs_attention', 'running', 'unread_done', 'idle'] as const
+// Display order only. A running tree still takes precedence over an unread result.
+export const CONVERSATION_ACTIVITY_BUCKETS = ['needs_attention', 'unread_done', 'running', 'idle'] as const
+export const CONVERSATION_SIGNAL_BUCKETS = CONVERSATION_ACTIVITY_BUCKETS.filter(bucket => bucket !== 'idle')
 export const CONVERSATION_TREE_BUCKETS = [...CONVERSATION_ACTIVITY_BUCKETS, 'archived'] as const
 export const CONVERSATION_TREE_DEFAULT_LIMIT = 50
 export const CONVERSATION_TREE_MAX_LIMIT = 100

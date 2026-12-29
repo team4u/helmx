@@ -1,4 +1,4 @@
-import { isConversationRunning, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import { CONVERSATION_SIGNAL_BUCKETS, isConversationRunning, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
@@ -13,7 +13,7 @@ import {
 } from './screen-status-model.js'
 
 export { collectAttentionTrees } from './attention-tree-index.js'
-export type AttentionBucket = 'needs_attention' | 'running' | 'unread_done'
+export type AttentionBucket = (typeof CONVERSATION_SIGNAL_BUCKETS)[number]
 
 export interface GlobalAttentionIndicator {
   needsAttentionCount: number
@@ -142,11 +142,12 @@ export function collectViewedConversationIds(input: {
 }
 
 export function composeSignalCounts(t: WebMessageTranslator, needs: number, unread: number, running: number): string {
-  return [
-    needs > 0 && t('shell.attention.needsCount', { count: needs }),
-    running > 0 && t('shell.attention.runningCount', { count: running }),
-    unread > 0 && t('shell.attention.unreadCount', { count: unread }),
-  ].filter(Boolean).join(' · ')
+  const labels = {
+    needs_attention: needs > 0 && t('shell.attention.needsCount', { count: needs }),
+    unread_done: unread > 0 && t('shell.attention.unreadCount', { count: unread }),
+    running: running > 0 && t('shell.attention.runningCount', { count: running }),
+  }
+  return CONVERSATION_SIGNAL_BUCKETS.map(bucket => labels[bucket]).filter(Boolean).join(' · ')
 }
 
 export const composeAttentionSummary = (indicator: GlobalAttentionIndicator, t: WebMessageTranslator) =>

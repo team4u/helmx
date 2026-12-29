@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_READ_OUTPUT_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s,
+  CONVERSATION_ACTIVITY_BUCKETS, CONVERSATION_READ_OUTPUT_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s,
   type ConversationSearchResponse, type HelmxPluginContext, type Infer, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { activityItemSchema, activityOptions, activityPageSchema, readActivity } from '../collaboration/activity.js'
@@ -31,8 +31,8 @@ export function projectRoots(ctx: HelmxPluginContext, store: MemberStore, projec
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore): void {
   for (const id of ['activity', 'conversations']) {
     ctx.action<Infer<typeof activityInput>, ProjectActivity>({
-      id, description: id === 'activity' ? 'Review project trees in order of needs_attention, running, unread_done and idle.'
-        : 'List project trees in activity order, including idle conversations, reports and the conversation to open.',
+      id, description: id === 'activity' ? `Review project trees in order of ${CONVERSATION_ACTIVITY_BUCKETS.join(', ')}. Archived roots come last.`
+        : 'List project trees in activity order, with archived roots last. Includes reports and the conversation to open.',
       idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: activityInput, outputSchema: activityOutput,
       handler(input) {
         const { projectId } = input

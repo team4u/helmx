@@ -31,7 +31,7 @@ test('queries with explicit roots require a bounded set of existing roots, inclu
   }
 })
 
-test('全局活动按需处理、运行、未读完成排序，包含静默执行并排除已归档和空闲会话', async t => {
+test('全局活动按需处理、未读完成、运行排序，包含静默执行并排除已归档和空闲会话', async t => {
   const { host } = await openPluginHostHarness(t, {
     seedConversations: [
       makeConversationSummary({ id: 1, status: 'done', unread: true }),
@@ -49,9 +49,9 @@ test('全局活动按需处理、运行、未读完成排序，包含静默执�
   const query = (opts = {}) => host.invokeAction(pluginId, 'activity', { range: 'global', ...opts }) as Promise<ConversationActivity>
   const { items, unavailable } = await query()
   assert.deepEqual(items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
-    [8, 'needs_attention', 9], [5, 'running', 5], [1, 'running', 1], [3, 'unread_done', 3],
+    [8, 'needs_attention', 9], [3, 'unread_done', 3], [5, 'running', 5], [1, 'running', 1],
   ])
-  assert.ok(items[2]?.conversation.unread && items[3]?.conversation.unread)
+  assert.ok(items[1]?.conversation.unread && items[3]?.conversation.unread)
   assert.ok(unavailable.includes(WORKFLOW_PLUGIN_ID))
   for (let offset = 0; offset <= items.length; offset++) {
     const page = await query({ limit: 1, offset })
@@ -174,7 +174,7 @@ test('项目、全局和指定查询共享四态顺序、分页和预览', async
       } },
     ],
   })
-  const order = [[3, 'needs_attention'], [1, 'running'], [2, 'unread_done'], [4, 'idle']]
+  const order = [[3, 'needs_attention'], [2, 'unread_done'], [1, 'running'], [4, 'idle']]
   for (const [plugin, options] of [[pluginId, { conversationIds: ids }], [pluginId, { range: 'global' }], [PROJECTS_PLUGIN_ID, { projectId: project.id }]] as const) {
     const query = async (page = {}) => {
       const result = await host.invokeAction(plugin, 'activity', { ...options, ...page }) as ConversationActivity

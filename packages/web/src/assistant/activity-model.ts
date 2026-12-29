@@ -2,14 +2,17 @@ import { unreadResultTarget } from '../overview/overview-actions-model.js'
 import { projectAttentionTree } from '../shell/attention-model.js'
 import { aggregateAttentionTree } from '../shell/attention-tree-index.js'
 import { isQuiet } from '../lib/quiet-turn.js'
-import { isConversationArchived, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
+import { CONVERSATION_ACTIVITY_BUCKETS, isConversationArchived, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { attentionPriority } from '../overview/tree-attention.js'
 import { conversationSubtreeIds, unreadCompletion } from '../shell/conversation-status-model.js'
 
-const priority = { ...attentionPriority, running: 3, done: 4 }
-export type ActivityKind = keyof typeof priority
+export type ActivityKind = keyof typeof attentionPriority | 'running' | 'done'
+const activityRank = (kind: ActivityKind) => CONVERSATION_ACTIVITY_BUCKETS.indexOf(
+  kind === 'done' ? 'unread_done' : kind === 'running' ? 'running' : 'needs_attention',
+)
+const attentionRank = (kind: ActivityKind) => kind === 'running' || kind === 'done' ? 0 : attentionPriority[kind]
 export interface ActivityItem {
   key: string
   kind: ActivityKind
@@ -75,7 +78,8 @@ export function collectChanges({ trees, directories, scope, pending, background,
     if (tree.activeSource) progress(tree.activeSource)
     if (unreadResultTarget(tree, viewed)) add(root, 'done')
   }
-  items.sort((a, b) => priority[a.kind] - priority[b.kind] || Number(b.ask?.kind === 'approval') - Number(a.ask?.kind === 'approval')
+  items.sort((a, b) => activityRank(a.kind) - activityRank(b.kind) || attentionRank(a.kind) - attentionRank(b.kind)
+    || Number(b.ask?.kind === 'approval') - Number(a.ask?.kind === 'approval')
     || b.at - a.at || b.source.id - a.source.id || a.key.localeCompare(b.key))
   return items
 }

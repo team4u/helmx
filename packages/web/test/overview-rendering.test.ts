@@ -78,6 +78,20 @@ test('contributed overview groups, URL scope and bucket totals track directory c
   })
 })
 
+test('固定项目按状态排列，已完成入口只显示该项目的未读结果', async () => {
+  const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', source: 'all' }
+  const store = overviewStore({
+    ...groupDirectoryFixture(), primaryTarget: { kind: 'overview', params },
+    conversations: [conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'done', unread: true }), conv({ id: 4, status: 'done', unread: true })],
+  })
+  await withArchiveOverview(store, async ({ container }) => {
+    assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done', 'bucket:running'])
+    await actClick(statusTab(container, 'Completed'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, bucket: 'unread_done' } })
+    assert.ok(cardsCount(container) === 1 && cardById(container, 4))
+  })
+})
+
 test('固定范围隐藏切换和重复分组，清空搜索、筛选和切换归档保留范围', async () => {
   const params = { fixed: '1', scope: 'groups:demo:teams/roster/a' }
   const store = overviewStore({
@@ -980,7 +994,7 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     assert.equal(sub.querySelector('.overview-running-activity')?.textContent, 'Thinking')
     assert.ok(!sub.textContent?.includes('researching docs'))
     const labels = [...container.querySelectorAll('.overview-toolbar [role="tab"]')].map(b => b.textContent?.trim())
-    for (const [idx, prefix] of ['All', 'Needs attention', 'Running', 'Completed', 'Idle'].entries()) assert.ok(labels[idx]?.startsWith(prefix))
+    for (const [idx, prefix] of ['All', 'Needs attention', 'Completed', 'Running', 'Idle'].entries()) assert.ok(labels[idx]?.startsWith(prefix))
     const sections = [...container.querySelectorAll<HTMLElement>('.overview-section')]
     assert.deepEqual(sectionGroupKeys(container), ['bucket:needs_attention', 'bucket:running', 'bucket:idle'])
     assert.deepEqual(sections.map((s) => s.querySelector('.screen-section-head .helmx-status-light')?.getAttribute('data-tone')), ['blocked', 'working', undefined])

@@ -206,16 +206,16 @@ test('summarizeAttentionTrees, composeAttentionSummary, palette sorting, backgro
   assert.deepEqual(tuple(indicator([conv(1, 'working'), conv(2)], new Set([1]), bg2)), [0, 1, 0, 1, 'working'])
   assert.deepEqual(tuple(indicator([conv(1, 'working'), conv(2)], new Set(), bg2)), [0, 2, 0, 2, 'working'])
 
-  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 1, unreadDoneCount: 3, totalCount: 6, tone: 'failed' }, enT), '2 need attention · 1 running · 3 unread completed')
+  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 1, unreadDoneCount: 3, totalCount: 6, tone: 'failed' }, enT), '2 need attention · 3 unread completed · 1 running')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 0, unreadDoneCount: 3, totalCount: 5, tone: 'failed' }, enT), '2 need attention · 3 unread completed')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 0, totalCount: 0, tone: null }, enT), '')
 
   const palConvs = [conv(1, 'idle', { updatedAt: 9000 }), conv(2, 'done', { unread: true, updatedAt: 8900 }), conv(3, 'working', { updatedAt: 8800 }), conv(4, 'idle', { updatedAt: 8700 }), conv(5, 'blocked', { updatedAt: 8600 }), conv(6, 'error', { updatedAt: 8500 }), conv(7, 'idle', { updatedAt: 8400 })]
   const bg1 = new Map([[1, { active: true, summary: '1 Running' }]] as const)
-  assert.deepEqual(selectRecentConversationsForPalette(palConvs, undefined, 10, bg1).map((c) => c.id), [5, 6, 1, 3, 2, 4, 7])
-  assert.deepEqual(selectRecentConversationsForPalette(palConvs, undefined, 10).map((c) => c.id), [5, 6, 3, 2, 1, 4, 7])
-  assert.deepEqual(selectRecentConversationsForPalette(palConvs, 6, 3, bg1).map((c) => c.id), [5, 1, 3])
-  assert.deepEqual(selectRecentConversationsForPalette([conv(8, 'done', { unread: true, updatedAt: 9900 }), conv(9, 'done', { unread: true, updatedAt: 8000 })], undefined, 10, new Map([[8, { active: true, summary: '1 Running' }]])).map((c) => c.id), [8, 9])
+  assert.deepEqual(selectRecentConversationsForPalette(palConvs, undefined, 10, bg1).map((c) => c.id), [5, 6, 2, 1, 3, 4, 7])
+  assert.deepEqual(selectRecentConversationsForPalette(palConvs, undefined, 10).map((c) => c.id), [5, 6, 2, 3, 1, 4, 7])
+  assert.deepEqual(selectRecentConversationsForPalette(palConvs, 6, 3, bg1).map((c) => c.id), [5, 2, 1])
+  assert.deepEqual(selectRecentConversationsForPalette([conv(8, 'done', { unread: true, updatedAt: 9900 }), conv(9, 'done', { unread: true, updatedAt: 8000 })], undefined, 10, new Map([[8, { active: true, summary: '1 Running' }]])).map((c) => c.id), [9, 8])
   assert.deepEqual(selectRecentConversationsForPalette([conv(10, 'idle', { updatedAt: 1000 }), conv(11, 'done', { ownedBy: 'helmx', unread: true, updatedAt: 9999 }), conv(12, 'working', { ownedBy: 'helmx', updatedAt: 9998 }), conv(13, 'error', { ownedBy: 'helmx', updatedAt: 9500 }), conv(14, 'blocked', { ownedBy: 'helmx', pendingAskCount: 1, updatedAt: 9600 })], undefined, 10).map((c) => c.id), [14, 13, 10])
 
   assert.ok(STATUS_LIGHT_PRIORITY.failed > STATUS_LIGHT_PRIORITY.blocked && STATUS_LIGHT_PRIORITY.blocked > STATUS_LIGHT_PRIORITY.done && STATUS_LIGHT_PRIORITY.done > STATUS_LIGHT_PRIORITY.working && STATUS_LIGHT_PRIORITY.working > STATUS_LIGHT_PRIORITY.background && STATUS_LIGHT_PRIORITY.aborted === 0 && STATUS_LIGHT_PRIORITY.pending === 0 && STATUS_LIGHT_PRIORITY.idle === 0)

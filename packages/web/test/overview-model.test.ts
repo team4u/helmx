@@ -69,7 +69,7 @@ test('关联卡片按状态和创建时间排序，来源单列且保留折叠�
     conv({ id: 1, status: 'blocked' }), conv({ id: 2, status: 'working' }), conv({ id: 3, status: 'done', unread: true }),
     conv({ id: 4, status: 'idle' }), conv({ id: 5, status: 'done', unread: false }),
   ])
-  assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [2, 'running'], [3, 'unread_done'], [5, 'idle'], [4, 'idle']])
+  assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [3, 'unread_done'], [2, 'running'], [5, 'idle'], [4, 'idle']])
   const sections = conversationSections(ordered, enT, {
     sources: new Set([2]), collapsed: new Set(['bucket:idle']),
   })
@@ -217,10 +217,10 @@ test('服务端决定分组和顺序，Web 展示状态、角色和节点名称'
   const conversations = [conv({ id: 1, status: 'blocked' }), conv({ id: 2, profileId: 'coder', nodeId: 'remote-1', status: 'working' }),
     conv({ id: 3, profileId: 'coder', status: 'done', unread: true }), conv({ id: 4 })]
   assert.deepEqual(queryGroups(conversations, {}), [
-    ['bucket:needs_attention', 'Needs attention', [1]], ['bucket:running', 'Running', [2]],
-    ['bucket:unread_done', 'Completed', [3]], ['bucket:idle', 'Idle', [4]],
+    ['bucket:needs_attention', 'Needs attention', [1]], ['bucket:unread_done', 'Completed', [3]],
+    ['bucket:running', 'Running', [2]], ['bucket:idle', 'Idle', [4]],
   ])
-  assert.deepEqual(queryGroups(conversations, { groupBy: 'profile' }), [['profile:assistant', '个人助理', [1, 4]], ['profile:coder', '编码专员', [2, 3]]])
+  assert.deepEqual(queryGroups(conversations, { groupBy: 'profile' }), [['profile:assistant', '个人助理', [1, 4]], ['profile:coder', '编码专员', [3, 2]]])
   assert.deepEqual(queryGroups(conversations, { groupBy: 'node' }), [['node:local', 'Local', [1, 3, 4]], ['node:remote-1', 'remote-1', [2]]])
   assert.deepEqual(queryGroups([], {}), [])
 })
@@ -239,7 +239,7 @@ test('时间观测与错误、未读跳转目标', () => {
     conv({ id: 5, runDurationMs: 0, createdAt: 5000 }), conv({ id: 6, status: 'working', createdAt: 6000 }),
   ])
   const byId = new Map(timedCards.map((c) => [c.root.id, c]))
-  assert.deepEqual(timedCards.map(c => c.root.id), [1, 6, 3, 2, 4, 5])
+  assert.deepEqual(timedCards.map(c => c.root.id), [1, 4, 6, 3, 2, 5])
   for (const [id, exp] of [[1, { waitingMs: 45_000 }], [2, { runningMs: 70_000 }], [3, { runningMs: 15_000 }], [4, { settledRunMs: 125_000 }], [5, {}], [6, {}]] as const) {
     assert.deepEqual(resolveOverviewCardTiming(byId.get(id)!, now), exp)
   }

@@ -181,12 +181,19 @@ export interface GroupAttentionItem {
   target: ConversationSummary
 }
 
+export interface GroupActivityCounts {
+  needsAttention: number
+  unreadDone: number
+  running: number
+  attention: readonly GroupAttentionItem[]
+}
+
 export interface GroupActivityProps {
   groupId: string
   directoryDoc: string
   /** Omit for counts only. Each root contributes at most one actionable conversation. */
   attentionLimit?: number
-  children: (counts: { needsAttention: number; running: number; attention: readonly GroupAttentionItem[] } | undefined) => ReactNode
+  children: (counts: GroupActivityCounts | undefined) => ReactNode
 }
 
 export interface ConversationDraftInput {

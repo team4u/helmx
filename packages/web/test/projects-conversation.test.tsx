@@ -671,12 +671,14 @@ test('archiving a project while the picker is open discards late workspace resul
 test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
   const { store, targets, members } = mobileOverview()
-  Object.assign(members, { 8: 'alpha', 9: 'alpha' })
+  Object.assign(members, { 8: 'alpha', 9: 'alpha', 10: 'alpha', 11: 'alpha', 12: 'alpha' })
   store.updateLive(s => ({ ...s, conversations: [
     ...conversations.map(c => c.id === 3 ? { ...c, status: 'blocked' as const, doing: 'The invoice rules need clarification' } : c),
     makeConversation(5, { parentConversationId: 2, status: 'blocked' }),
     makeConversation(6, { parentConversationId: 2, status: 'working' }), makeConversation(7, { parentConversationId: 4, status: 'blocked' }),
     makeConversation(8, { status: 'working', tags: ['helmx:archived'] }), makeConversation(9, { status: 'working', ownedBy: 'helmx' }),
+    makeConversation(10, { status: 'done', unread: true }), makeConversation(11, { status: 'done', unread: true, ownedBy: 'helmx' }),
+    makeConversation(12, { status: 'done', unread: true, tags: ['helmx:archived'] }),
   ], pluginDocs: { [`${pluginId}/directory`]: { ...directory, revision: 2 } } }))
   await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
     const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
@@ -698,8 +700,11 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
     await actClick(buttonByText(invoice(), 'Review'))
     assert.deepEqual(targets.pop(), ['conversation:3', undefined])
     await actClick(overview)
-    assert.ok(buttonByText(sheet(), 'Running 1'))
+    assert.match(sheet().textContent!, /Needs attention 2.*Completed 1.*Running 1/)
     await actClick(buttonByText(sheet(), 'Needs attention 2'))
+    assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+    await actClick(overview)
+    await actClick(buttonByText(sheet(), 'Completed 1'))
     assert.ok(!document.querySelector('.helmx-mobile-sheet'))
     await actClick(overview)
     await act(async () => store.updateLive(s => ({ ...s,
@@ -710,6 +715,6 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
     await actClick(buttonByText(sheet(), 'Running 2'))
     assert.ok(!document.querySelector('.helmx-mobile-sheet'))
     const url = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1&bucket='
-    assert.deepEqual(targets, [[url + 'needs_attention&source=all', undefined], [url + 'running&source=all', undefined]])
+    assert.deepEqual(targets, [[url + 'needs_attention&source=all', undefined], [url + 'unread_done&source=all', undefined], [url + 'running&source=all', undefined]])
   })
 })

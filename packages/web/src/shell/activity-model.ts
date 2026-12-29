@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_ACTIVITY_BUCKETS, pickDefinedFields,
+  CONVERSATION_SIGNAL_BUCKETS, pickDefinedFields,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -21,7 +21,7 @@ import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenA
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 import { buildStatusSearchAliases } from './workspace-tabs-omnibox.js'
 
-export type GlobalActivityBucket = Exclude<(typeof CONVERSATION_ACTIVITY_BUCKETS)[number], 'idle'>
+export type GlobalActivityBucket = (typeof CONVERSATION_SIGNAL_BUCKETS)[number]
 export type GlobalActivitySourceKind = 'conversation' | 'plugin'
 export type ActiveActivityStatusTone = Exclude<StatusLightTone, 'aborted' | 'pending' | 'idle'>
 
@@ -96,7 +96,6 @@ const DEFAULT_ASSISTANT_LABEL: LocalizedText = { en: 'Personal Assistant', 'zh-C
 const EMPTY_VIEWED_CONVS: ReadonlySet<number> = new Set()
 const EMPTY_VIEWED_SCREENS: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>> = []
 const EMPTY_OPEN_TABS: ReadonlySet<string> = new Set()
-const BUCKET_ORDER = CONVERSATION_ACTIVITY_BUCKETS.filter(bucket => bucket !== 'idle')
 const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'status.error' | 'status.awaitingConfirmation' | 'status.completed' | 'status.running'> = {
   failed: 'status.error',
   blocked: 'status.awaitingConfirmation',
@@ -104,7 +103,7 @@ const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'status.error' | 'status.
   working: 'status.running',
   background: 'status.running',
 }
-const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttention' | 'status.completed' | 'status.running'; omniboxGroup: 'activity-needs' | 'activity-done' | 'activity-running' }> = {
+export const ACTIVITY_BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttention' | 'status.completed' | 'status.running'; omniboxGroup: 'activity-needs' | 'activity-done' | 'activity-running' }> = {
   needs_attention: { labelKey: 'status.needsAttention', omniboxGroup: 'activity-needs' },
   unread_done: { labelKey: 'status.completed', omniboxGroup: 'activity-done' },
   running: { labelKey: 'status.running', omniboxGroup: 'activity-running' },
@@ -250,7 +249,7 @@ export function buildGlobalActivitySummary(
 
   pluginItems.sort((a, b) => ACTIVITY_PRIORITY[b.statusTone] - ACTIVITY_PRIORITY[a.statusTone] || a.id.localeCompare(b.id))
   for (const item of pluginItems) byBucket[item.bucket].push(item)
-  const groups: GlobalActivityGroup[] = BUCKET_ORDER.filter((b) => byBucket[b].length > 0).map((b) => ({ bucket: b, label: t(BUCKET_META[b].labelKey), items: byBucket[b] }))
+  const groups: GlobalActivityGroup[] = CONVERSATION_SIGNAL_BUCKETS.filter((b) => byBucket[b].length > 0).map((b) => ({ bucket: b, label: t(ACTIVITY_BUCKET_META[b].labelKey), items: byBucket[b] }))
   const items = groups.flatMap(group => group.items)
   let highestTone: StatusLightTone | null = null
   for (const item of items) highestTone = higherActivityTone(highestTone, item.statusTone)
@@ -353,7 +352,7 @@ export function buildActivityScopeOmniboxItem(
     id: `activity-scope:${item.id}`,
     kind: item.sourceKind === 'conversation' ? 'conversation' : 'resource',
     scope: 'activity',
-    group: BUCKET_META[item.bucket].omniboxGroup,
+    group: ACTIVITY_BUCKET_META[item.bucket].omniboxGroup,
     ...activityFields(item, { conv }),
     ...(subtitle ? { subtitle } : {}),
     ...(item.metaText ? { metaText: item.metaText } : {}),

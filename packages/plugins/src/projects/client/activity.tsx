@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import {
-  ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationPreview, useConversationSummaries, usePluginDocState,
+  CONVERSATION_SIGNAL_BUCKETS, ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationPreview, useConversationSummaries, usePluginDocState,
   usePluginDoc, usePluginLocale, usePluginQuery, usePluginTranslator,
-  type GroupAttentionItem,
+  type GroupActivityCounts, type GroupAttentionItem,
 } from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary, OpenScreenOptions } from '@helmx/protocol/browser'
 import {
@@ -165,17 +165,15 @@ type ProgressProps = { project: Project; jump: (address: string, options?: OpenS
 type ActivityNavigation = Pick<ProgressProps, 'jump'> & { open: (address: string) => void }
 
 function ActivityCounts({ projectId, counts, open }: {
-  projectId: string; counts: { needsAttention: number; running: number }; open: ActivityNavigation['open']
+  projectId: string; counts: GroupActivityCounts; open: ActivityNavigation['open']
 }) {
-  const t = useText()
-  return <>
-    <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>
-      {t('Needs attention', '需处理')} <span className="tabular-nums">{counts.needsAttention}</span>
+  const labels = bucketLabels(useText())
+  const values = { needs_attention: counts.needsAttention, unread_done: counts.unreadDone, running: counts.running }
+  return CONVERSATION_SIGNAL_BUCKETS.map(bucket => (
+    <Button key={bucket} variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(projectId, bucket))}>
+      {labels[bucket]} <span className="tabular-nums">{values[bucket]}</span>
     </Button>
-    <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(projectId, 'running'))}>
-      {t('Running', '进行中')} <span className="tabular-nums">{counts.running}</span>
-    </Button>
-  </>
+  ))
 }
 
 export function ProjectProgress({ project, jump, open }: ProgressProps & ActivityNavigation) {

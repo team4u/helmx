@@ -41,4 +41,4 @@ Use `builtin:collaboration.bring_back` only on request. Pass discussion `convers
 
 ## Check progress
 
-- `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Activity order is `needs_attention`, `running`, `unread_done`, `idle`. Global activity omits idle trees. Quiet runs count as running. Keep internal text private. Verify authorship at the source. Read text with `read_artifact`.
+- `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Activity order is `needs_attention`, `unread_done`, `running`, `idle`. Explicit queries place archived roots last. Global activity omits idle and archived trees. Quiet runs count as running. Keep internal text private. Verify authorship at the source. Read text with `read_artifact`.
