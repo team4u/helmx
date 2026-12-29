@@ -406,7 +406,7 @@ export async function executeSubagentDispatch(
     assertCanSpawn(execCtx.conversationId)
     const started = await workflows.startBackgroundAgent(
       compactObj({ ...baseSpawnRequest, title: resume === undefined ? label : undefined }),
-      compactObj({ source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background }),
+      compactObj({ source, replayedFrom: prior?.id, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background }),
     )
     if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
     return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)

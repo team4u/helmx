@@ -5,9 +5,10 @@
  */
 import { strict as assert } from 'node:assert'
 import { describe, it, vi, type TestContext } from 'vitest'
-import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
+import { HelmxError, type AgentSpawnRequest, type HelmxPluginContext } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import { assertRejectsCode, createTempDir, deferred, makeConversationSummary, waitFor } from './helpers/plugin-test-env.js'
+import { executeSubagentDispatch, InflightSubagentRegistry } from '../src/workflow/dispatch-core.js'
 import { RUN_SETUP_TIMEOUT_MS } from '../src/workflow/budgets.js'
 import { WorkflowService } from '../src/workflow/runs/index.js'
 import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
@@ -127,6 +128,29 @@ describe('WorkflowService 级联取消', () => {
     await service.abort(root.run.id)
     assert.deepEqual([middle, leaf, sibling, resumed].map(run => service.getRun(run.id).status), ['completed', 'aborted', 'running', 'running'])
     await Promise.all([sibling, resumed].map(run => service.abort(run.id)))
+  })
+
+  it('独立 subagent 续接不继承旧运行的取消边界', async t => {
+    const { service, start, plan, owners, complete, guardedAborts } = setup(t, [[1], [11, 1], [21, 1]])
+    const root = await start(1, 11, 'root')
+    plan.child = 21
+    const middle = await service.startBackgroundAgent({ parentConversationId: 1, prompt: 'middle' }, {
+      source: { conversationId: 1, requestId: 'original', inputId: 'original', upstreamExecutionId: root.run.id },
+    })
+    complete()
+    await service.wait(middle.run.id)
+    const resumed = await executeSubagentDispatch({ host: { redact: (s: string) => s } } as HelmxPluginContext, {
+      workflows: service, assertCanSpawn() {}, inflightSubagents: new InflightSubagentRegistry(),
+      resolveBackground: () => ({ ok: true, background: true }),
+    }, { prompt: 'new', resume: middle.run.id }, {
+      conversationId: 1, callId: 'new-call', source: { conversationId: 1, requestId: 'new', inputId: 'new' },
+    })
+    assert.equal(owners.get(21), resumed.runId)
+    await service.abort(root.run.id, 21, resumed.runId)
+    assert.equal(service.getRun(resumed.runId).status, 'running')
+    assert.deepEqual(guardedAborts, [11])
+    complete()
+    await service.wait(resumed.runId)
   })
 
   it('已结算的中间运行失去归属后，旧上游记录不能跨过接管边界', async (t) => {
