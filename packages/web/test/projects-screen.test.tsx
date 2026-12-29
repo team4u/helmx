@@ -1102,6 +1102,7 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
   onTestFinished(mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 }).restore)
   await h.withMount(<Sheet />, async ({ rerender }) => {
     const closed = () => assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.deepEqual(h.logs.actions.map(action => action.actionId), ['current'])
     await click('Project memory', dialog())
     closed()
     await rerender(<Sheet key="details" />)

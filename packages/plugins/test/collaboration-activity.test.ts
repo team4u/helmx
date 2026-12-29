@@ -190,15 +190,20 @@ test('项目、全局和指定查询共享四态顺序、分页和预览', async
 
 test('projects request only their own reports and keep serving activity after collaboration is disabled', async t => {
   const project = { id: 'alpha', name: 'Alpha', resources: [], createdAt: 1, updatedAt: 1 }
+  let attention = false, reads = 0
+  let kind: 'blocked' | 'result' = 'blocked'
   const { host } = await openPluginHostHarness(t, {
     seedConversations: [makeConversationSummary({ status: 'working', quiet: true, unread: true, doing: 'Private' })],
     plugins: [
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          needsAttention: () => false,
+          needsAttention: () => attention,
           pending: () => false,
-          latest: (_, scope) => scope?.pluginId === PROJECTS_PLUGIN_ID && scope.id === project.id
-            ? { kind: 'blocked', summary: 'alpha', createdAt: 1 } : { kind: 'result', summary: 'other', createdAt: 2 },
+          latest: (_, scope) => {
+            reads++
+            return scope?.pluginId === PROJECTS_PLUGIN_ID && scope.id === project.id
+              ? { kind, summary: 'alpha', createdAt: 1 } : { kind: 'result', summary: 'other', createdAt: 2 }
+          },
         })
         registerConversationQueries(ctx)
       } },
@@ -223,6 +228,14 @@ test('projects request only their own reports and keep serving activity after co
   assert.equal(general.items[0]?.bucket, 'running')
   const global = await host.invokeAction(pluginId, 'activity', { range: 'global' }) as ConversationActivity
   assert.deepEqual(global, general)
+  const preview = () => host.invokeAction(PROJECTS_PLUGIN_ID, 'activity', { projectId: project.id, previewLimit: 3 }) as Promise<ProjectActivity>
+  reads = 0
+  assert.equal((await preview()).items[0]?.report, undefined)
+  assert.equal(reads, 0)
+  attention = true
+  assert.equal((await preview()).items[0]?.report?.summary, 'alpha')
+  kind = 'result'
+  assert.equal((await preview()).items[0]?.report, undefined)
   await host.disable(pluginId)
   const plain = (await query('activity')).items[0]!
   assert.equal(plain.bucket, 'running')

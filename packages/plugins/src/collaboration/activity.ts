@@ -126,8 +126,10 @@ export function readActivity<T extends object>(
     const root = ctx.host.getConversation(id)
     const executions = members.flatMap(member => byConversation.get(member) ?? [])
     const conversation = root.quiet ? pickDefinedFields(root, ...quietFields) as ConversationSummary : root
-    return { ...fields, conversation, bucket, targetConversationId,
-      executions, report: service?.latest(id, scope) }
+    const preview = scope !== undefined && previewLimit !== undefined
+    const report = !preview || bucket === 'needs_attention' ? service?.latest(id, scope) : undefined
+    return { ...fields, conversation, bucket, targetConversationId, executions,
+      report: preview && report?.kind !== 'blocked' ? undefined : report }
   })
   const result = redactJsonValue(page, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as typeof page
   return { items: result, unavailable, total: rows.length }
