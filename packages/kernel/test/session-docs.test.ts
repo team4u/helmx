@@ -273,7 +273,7 @@ test('HelmxStore session doc CRUD, cascade deletion, and restart persistence (re
   await reopened.close()
 })
 
-test('session doc paging crosses document and plugin boundaries and keeps cascades scoped', async t => {
+test('streamed session docs keep plugin and conversation cascades scoped across restarts', async t => {
   const { database, close, reopen } = await openTestStore(t, 'helmx-session-paging-')
   const ids = Array.from({ length: 513 }, (_, i) => i + 1)
   for (const plugin of ['p:a', 'p:ab']) for (const name of ['links', 'notes']) {

@@ -1,4 +1,5 @@
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
+import type { HelmxDatabase } from '../sqlite.js'
 import { compareCodeUnit, HelmxError } from '@helmx/protocol'
 import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocRecord, resetHandoffDigest } from '../../plugins/encrypted-session-doc.js'
 import { mirrorSql, parseStoredJson } from './shared.js'
@@ -109,11 +110,10 @@ export class PluginDocRepo extends ScopedJsonMirrorRepo<readonly [string, string
   }
 }
 
-const SESSION_LOAD_PAGE = 512
 const sessionSql = mirrorSql('helmx_plugin_session_docs', ['plugin_id', 'name', 'conversation_id', 'value', 'updated_at'], [],
   ['plugin_id', 'name', 'conversation_id'])
 const sessionLabel = (pluginId: string, name: string, id: number) => `helmx_plugin_session_docs#${pluginId}:${name}#${id}.value`
-type SessionRow = { plugin_id: string; name: string; conversation_id: number; value: string }
+type SessionRow = [pluginId: string, name: string, id: number, value: string]
 
 // A document definition usually spans many conversations. Group by definition so each row only
 // needs a numeric key and its JSON, and a cascade visits definitions instead of historical rows.
@@ -129,20 +129,10 @@ export class PluginSessionDocRepo {
     doc.set(id, value)
   }
 
-  async load(): Promise<void> {
-    await this.queue.db.transaction(async tx => {
-      const page = ` ORDER BY plugin_id, name, conversation_id LIMIT ${SESSION_LOAD_PAGE}`
-      let rows = await tx.all<SessionRow>(sessionSql.select + page)
-      for (;;) {
-        for (const { plugin_id, name, conversation_id, value } of rows) {
-          parseStoredJson(sessionLabel(plugin_id, name, conversation_id), value)
-          this.index(plugin_id, name, conversation_id, value)
-        }
-        if (rows.length < SESSION_LOAD_PAGE) break
-        const last = rows.at(-1)!
-        rows = await tx.all<SessionRow>(sessionSql.select + ' WHERE (plugin_id, name, conversation_id) > (?, ?, ?)' + page,
-          last.plugin_id, last.name, last.conversation_id)
-      }
+  load(db: HelmxDatabase['db']): Promise<void> {
+    return db.readRows<SessionRow>('SELECT plugin_id, name, conversation_id, value FROM helmx_plugin_session_docs', ([pluginId, name, id, value]) => {
+      parseStoredJson(sessionLabel(pluginId, name, id), value)
+      this.index(pluginId, name, id, value)
     })
   }
 

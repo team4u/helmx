@@ -69,7 +69,8 @@ export class HelmxStore {
   async load(): Promise<void> {
     await this.tombstoneRepo.load()
     await this.convRepo.load(this.db)
-    for (const r of [this.askRepo, this.artifactRepo, this.docRepo, this.sessionDocRepo, this.kvRepo, this.seqRepo]) {
+    await this.sessionDocRepo.load(this.db)
+    for (const r of [this.askRepo, this.artifactRepo, this.docRepo, this.kvRepo, this.seqRepo]) {
       await r.load()
     }
   }

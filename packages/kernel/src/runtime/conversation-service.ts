@@ -264,11 +264,7 @@ export class ConversationService {
     const { store, tracker, runtimeModelOverrides, summaryWithOwnership, hasGroupMembership } = this.ctx
     return {
       get ordered() { return store.scanConvs('createdAt') },
-      parents: (function* () {
-        for (const { id, parentConversationId } of store.scanConvs('id')) {
-          if (parentConversationId !== undefined) yield { id, parentConversationId }
-        }
-      })(),
+      parents: store.scanConversationParents(),
       has: id => store.getConv(id) !== undefined,
       read: summaryWithOwnership,
       hasGroupMembership,

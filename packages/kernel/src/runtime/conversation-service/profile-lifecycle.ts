@@ -416,8 +416,7 @@ export async function resetRuntimeModelOnRunEnd(ctx: ConversationCtx, id: number
 
 function collectDeletionSubtree(ctx: ConversationCtx, id: number): number[] {
   const childrenOf = new Map<number, number[]>()
-  for (const meta of ctx.store.scanConvs('id')) {
-    if (meta.parentConversationId === undefined) continue
+  for (const meta of ctx.store.scanConversationParents()) {
     const list = childrenOf.get(meta.parentConversationId)
     if (list) list.push(meta.id)
     else childrenOf.set(meta.parentConversationId, [meta.id])
@@ -502,8 +501,8 @@ function collectRetainedArtifactIds(ctx: ConversationCtx, excludingId?: number):
   // Only ancestors can be retained after their own conversation disappears. Isolated live
   // roots have no bearing on the reachability of a deleted conversation's artifacts.
   function* parents() {
-    for (const { id, parentConversationId } of ctx.store.scanConvs('id')) {
-      if (id !== excludingId && parentConversationId !== undefined) yield parentConversationId
+    for (const { id, parentConversationId } of ctx.store.scanConversationParents()) {
+      if (id !== excludingId) yield parentConversationId
     }
     for (const [id, source] of ctx.forkSources) {
       if (id !== excludingId && ctx.store.getConv(id)) yield source.conversationId
