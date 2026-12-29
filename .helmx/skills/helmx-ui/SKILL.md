@@ -149,14 +149,10 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE `<Scree
 ## 7. Pre-Delivery Checklist
 
 - [ ] Trace a common task and a settings change on desktop, mobile and in the workbench. Check that shortcuts reach the intended section, related actions stay together, and each extra navigation level serves an independent task.
-
-- [ ] **Zero Emoji** in all UI copy, titles, icons, badges, and empty states.
-- [ ] **Buttons & Tabs**: zero `variant="default"`; max 1 `primary` per focus zone (rightmost); `<TabStrip variant="workspace|panel">` for closable tabs (`useScreenTabHost()` on `workspaceTabs`); `underline` + `<TabsList scrollable>` ONLY for static dividers; `segmented` (`flex-shrink: 0`) for 2–5 modes; `pills` + `<TabCount>` for filters.
-- [ ] **Toolbars and selections**. Use `<ScreenToolbar>` for full screens and `<PaneToolbar>` for compact surfaces. Verify collapse and wrapping per §5. Use `<SelectionAskBar>` with `useSelectionAsk` for read-only selections.
-- [ ] **Timeline & Execution Cards**: single-line status rows use `<TimelineRow>` (`detail={props.detail}`, jumps via `navigation`, `<TimelineRowAction>` in `actions`, no `.trace-row*`); workbench units use `<ExecutionCard>` + `<ModelBadge>` (zero header/tray Abort buttons).
-- [ ] **SDK primitives, input popovers & zero retired classes**: zero native `<select>`, `<input type="search">`, or hand-rolled overlays; every input/composer-attached list popover (inline completion and searchable history/pickers) uses `<CompletionPopoverShell>` + `<PopoverHeader>` + `<PopoverItem icon? badge? meta? trailing?>` + `useListKeyboardNav` (never raw `<PopoverRoot>/<PopoverContent>` or private `.composer-history-*` layout CSS); composer toolbar icon triggers share `size="sm"` with neutral `data-state="open"`; zero retired classes (§6 list); use `<EmptyState compact|prominent>` and `<LoadingState>`.
-- [ ] **Height parity, status & dialogs**: `md (32px)` forms, `sm (28px)` topbars/toolbars/narrow panels, `xs (22px)` row micro-actions / `SelectCard` footers / `.helmx-toolbar-pill`; constant right-side `StatusLight` (6px); `ModalDialog` + `useScreenDialog` per §5 container densities (item 1); `< 560px` panels forbid `CardGrid` and `> 3` `DataTable` columns.
-- [ ] **Keyboard, persistence & CSS hygiene**: 2-token subtle focus rings (zero `focus-ring-erasure`), zero `tabIndex > 0` / nested interactive / unconditional `stopPropagation()` in `onKeyDown` / raw global plugin `keydown`; `ctx.ui.command` + `usePluginCommand`; zero raw `localStorage`/`sessionStorage` (use `usePersistedState` / `<ScreenSection persistKey>`); `:hover` inside `@media (hover: hover)`; semantic tokens, Fast Refresh, SSR safe.
+- [ ] §§1–2. Check icons, focus rings, status alignment and 32/28/22px control parity. Zero Emoji.
+- [ ] §3. Verify the primary action, tabs, selections, completion popovers, empty and loading states against the SDK primitives. Test keyboard navigation and persisted state.
+- [ ] §§4–5. Check toolbar wrapping, narrow panels, dialogs, timeline rows and execution cards. Verify draft retention and focus return.
+- [ ] §6. Check tokens, hover and touch behavior, retired classes, Fast Refresh and SSR.
 - [ ] **Verification**: `helmx plugins doctor <dir> --json` (external) or `pnpm verify` (in-repo).
 
 > Canonical copy-pasteable JSX recipes: see `references/patterns.md` (when reading `.helmx/skills/helmx-ui`) or `load_skill({ skillId: "plugin-dev", path: "references/ui-patterns.md" })` (when reading `plugin-dev` `references/ui-hig.md`).
