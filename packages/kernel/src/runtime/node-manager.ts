@@ -115,15 +115,24 @@ export class NodeManager {
     return info
   }
 
+  private nodeCredentialChanged(nodeId: string): void {
+    const wasOnline = this.envFabric.isOnline(nodeId)
+    this.ports.nodeControl.disconnect(nodeId)
+    if (!wasOnline || !this.eventsBound) {
+      this.ports.events.publish('node.changed', { type: 'node.changed', node: this.byomNodeInfo(nodeId, undefined) })
+    }
+  }
+
+  async bindNodeDigest(nodeId: string, tokenDigest: string) {
+    const changed = await this.ports.nodeCredentials.bindDigest(nodeId, tokenDigest, () => this.nodeCredentialChanged(nodeId))
+    return { nodeId, changed }
+  }
+
   async issueNodeToken(nodeId: string, opts?: { hubUrl?: string }): Promise<NodeIssuedToken & { connectGuide: NodeConnectGuide }> {
     this.ports.nodeCredentials.assertIssuableNodeId(nodeId)
     const explicitHubUrl = opts?.hubUrl !== undefined ? requireHttpUrl(opts.hubUrl, 'hubUrl').trim().replace(/\/+$/, '') : undefined
     return this.ports.nodeCredentials.issueToken(nodeId, ({ token, createdAt }) => {
-      const wasOnline = this.envFabric.isOnline(nodeId)
-      this.ports.nodeControl.disconnect(nodeId)
-      if (!wasOnline || !this.eventsBound) {
-        this.ports.events.publish('node.changed', { type: 'node.changed', node: this.byomNodeInfo(nodeId, undefined) })
-      }
+      this.nodeCredentialChanged(nodeId)
       const hubAccess = this.hubAccessInfo()
       const connectGuide = buildNodeConnectGuide(explicitHubUrl ?? resolveDefaultHubUrl(hubAccess, this.ports.toolDeps.hubUrl), { nodeId, token })
       return { nodeId, token, createdAt, ...(hubAccess !== undefined ? { hubAccess } : {}), connectGuide }

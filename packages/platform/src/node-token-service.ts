@@ -98,16 +98,31 @@ export class NodeTokenService {
     }
   }
 
+  private async commitDigest(nodeId: string, digest: string): Promise<void> {
+    await this.mutateNodeEntry(nodes => ({ ...(nodes ?? {}), [nodeId]: digest }))
+    this.nodeTokenIndex.set(nodeId, digest)
+    this.releaseTokenRedactions(nodeId)
+  }
+
+  async bindDigest(nodeId: string, digest: string, afterChange: () => void): Promise<boolean> {
+    this.assertIssuableNodeId(nodeId)
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new HelmxError('validation_error', 'Invalid node token digest', 400)
+    return this.runTokenMutation(async () => {
+      this.guard.check()
+      if (this.nodeTokenIndex.get(nodeId) === digest) return false
+      await this.commitDigest(nodeId, digest)
+      afterChange()
+      return true
+    })
+  }
+
   async issueToken<T>(nodeId: string, afterCommit: (issued: { token: string; createdAt: number }) => T): Promise<T> {
     this.assertIssuableNodeId(nodeId)
     return this.runTokenMutation(async () => {
       this.guard.check()
       const secret = randomBytes(24).toString('base64url')
       const token = `${nodeId}:${secret}`
-      const digest = sha256Hex(token)
-      await this.mutateNodeEntry((nodes) => ({ ...(nodes ?? {}), [nodeId]: digest }))
-      this.nodeTokenIndex.set(nodeId, digest)
-      this.releaseTokenRedactions(nodeId)
+      await this.commitDigest(nodeId, sha256Hex(token))
       this.tokenRedactionDisposers.set(nodeId, [
         this.options.addRedaction(token),
         this.options.addRedaction(secret),

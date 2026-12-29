@@ -12,7 +12,7 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
 import { runCli } from '../../cli/src/index.js'
-import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
+import { createNodeDaemon, readNodeIdentity, runNodeCli, type NodeDaemon } from '../../node/src/index.js'
 import { cleanupDir, makeTempDir, openHubTestEnv, runTurn, waitFor } from './helpers/hub-test-env.js'
 
 const eventually = (check: () => Promise<boolean> | boolean, message: string) => waitFor(check, { timeoutMs: 5_000, intervalMs: 20, message })
@@ -62,6 +62,39 @@ async function openNodeTestEnv() {
 
 beforeAll(async () => { env = await openNodeTestEnv() })
 afterAll(async () => { await env?.close() })
+
+test('设备准备身份后通过会话 Action 入网，重试不轮换令牌或断开已连接的节点', async () => {
+  const { kernel, hubUrl } = env.hubEnv
+  const device = join(env.nodeDir, 'prepared')
+  const nodeId = 'prepared-device'
+  const prepare = async (target = nodeId, url = hubUrl) => {
+    let out = '', err = ''
+    const code = await runNodeCli(['prepare', target, '--hub', url, '--data-dir', device, '--json'], {
+      out: text => { out += text }, err: text => { err += text },
+    })
+    if (code !== 0) throw new Error(err)
+    return JSON.parse(out) as { nodeId: string; tokenDigest: string }
+  }
+  const input = await prepare()
+  assert.deepEqual(Object.keys(input).sort(), ['nodeId', 'tokenDigest'])
+  await assert.rejects(prepare('other-device'), /already bound/)
+  await assert.rejects(prepare(nodeId, 'https://different.invalid'), /different Hub/)
+  assert.deepEqual(await prepare(), input)
+  const identity = await readNodeIdentity(device)
+  assert.ok(identity && identity.hubUrl === hubUrl && !JSON.stringify(input).includes(identity.token))
+  const issue = () => kernel.plugins.invokeAction('core:nodes', 'issue', input, { conversationId: 1 }, { surface: 'run_action' })
+  assert.deepEqual(await issue(), { nodeId, changed: true })
+  const daemon = await createNodeDaemon({ hubUrl, identity, dataDir: device, log: () => undefined })
+  try {
+    assert.ok(await daemon.waitUntilRegistered(5000))
+    assert.deepEqual(await issue(), { nodeId, changed: false })
+    assert.ok(kernel.envFabric.isOnline(nodeId))
+    assert.ok(!(await readFile(join(env.hubDir, 'config.json'), 'utf8')).includes(identity.token))
+  } finally {
+    await daemon.close()
+    await kernel.nodes.removeNode(nodeId)
+  }
+})
 
 test('角色从本地会话按需读取远端文件，节点断开后同一路径明确失败', async () => {
   const id = 'linked-reader'

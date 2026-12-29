@@ -12,10 +12,10 @@ const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/
 export const SCOPED_PRINCIPAL_RE = /^[A-Za-z0-9@._:/-]{1,128}$/
 export const MAX_SCOPED_ALLOW_ACTIONS = 512
 
-const FORBIDDEN_SCOPED_PLUGINS: ReadonlySet<string> = new Set(['core:credentials', 'credentials', 'builtin:credentials', 'core:auth'])
+const FORBIDDEN_SCOPED_PLUGINS: ReadonlySet<string> = new Set(['core:credentials', 'credentials', 'builtin:credentials'])
 
 export function isPermanentlyForbiddenScopedAction(pluginId: string, actionId: string): boolean {
-  return FORBIDDEN_SCOPED_PLUGINS.has(pluginId) || (pluginId === 'core:asks' && (actionId === 'answer' || actionId === 'cancel'))
+  return FORBIDDEN_SCOPED_PLUGINS.has(pluginId) || (pluginId === 'core:auth' && actionId !== 'status') || (pluginId === 'core:asks' && (actionId === 'answer' || actionId === 'cancel'))
 }
 
 function assertBaseScope(scope: ProcessTokenScope, prefix: string): void {

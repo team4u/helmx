@@ -19,8 +19,9 @@ managedByPlugin: core:host
 
 ## Core Actions & CLI command landscape (all support --json)
 
-### Auth, status & local Hub lifecycle (CLI-only)
-- **CLI-only (`action: false` / host lifecycle)**: `helmx status`, `helmx doctor`, `helmx setup [--password <pwd>]`, `helmx login [--password <pwd>]`.
+### Auth, status & local Hub lifecycle
+- `core:auth.status` returns `configured` for the Hub account and `authenticated` for a verified HTTP bearer on this request. Native tool calls have no bearer, so `authenticated: false` does not indicate a browser logout.
+- For a local lifecycle snapshot run `helmx status`. CLI commands include `helmx doctor`, `helmx setup [--password <pwd>]`, `helmx login [--password <pwd>]`.
 - **Hub daemon/service**: `helmx start [-d] [--channel <tag>] [--port <n>]`, `helmx stop`, `helmx restart`, `helmx update [--check] [--channel <tag>] --json`, `helmx service <install|uninstall|status>`. Run outside active Helmx turns.
 
 ### Conversations
@@ -53,14 +54,15 @@ managedByPlugin: core:host
 
 ### Models and gateways
 - **In-session `run_action` (`core:models.*`, Action-first)**: `core:models.list`, `core:models.providers` (sanitized summaries), `core:models.refresh`, `core:models.test`, `core:models.override_counts` (unarchived conversation override counts, optional `profileId`), `core:models.default_get`, `core:models.default`, `core:models.filter` (disable set).
-- Read the current custom gateways with `core:providers.list` before calling `core:providers.set` with `{ providers: [...] }`. This replaces the entire list and reloads models. Keep keys and tokens out of gateway definitions. `credentials.*` remains CLI-only.
+- Read the current custom gateways with `core:providers.list` before calling `core:providers.set` with `{ providers: [...] }`. This replaces the entire list and reloads models. Keep keys and tokens out of gateway definitions.
+- Manage provider credentials with the managed CLI. `helmx credentials list --json` returns IDs and configured flags. Use `helmx credentials set <id> --json` with secret input on stdin or pass a protected reference as the double-quoted `--value` argument of one command for the privacy plugin to resolve. Never copy a raw key into a tool call. Delete by ID with `helmx credentials delete <id> --json`. Recheck the ID list after a change.
 - **Terminal CLI reference**:
   - `helmx models list [--q <keywords>]` (search by display label, provider or model ID, use `provider/modelId` for selection) / `helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]` / `helmx models providers` / `helmx models refresh [--provider <id>] [--providers <list>] [--force]` / `helmx models test <provider>` / `helmx models override-counts [--profile <id>]` / `helmx models filter [--provider <id> [--disable <modelId>... | --clear]]`
   - `helmx providers list` / `helmx providers set --input <jsonArray>` (zero secrets) / `helmx credentials list` / `helmx credentials set <id> [--value <value>]` / `helmx credentials delete <id>` (CLI-only)
 
 ### Nodes and cross-machine execution
 - **In-session (Action-first)**: load the `nodes` skill for full node inspection, enrollment, upgrade, and forwarding runbooks via `core:nodes.*`.
-- **Terminal CLI reference**: `helmx nodes list` / `helmx nodes endpoints` / `helmx nodes dirs <nodeId> [--path <dir>] [--include-files]` / `helmx nodes issue <nodeId> [--hub <url>]` (CLI-only one-time token) / `helmx nodes remove <nodeId>` / `helmx nodes upgrade <nodeId> [--check]` / `helmx nodes retry-upgrade <nodeId>` / `helmx nodes forward [<nodeId> | --current] <[listenHost:]listenPort> <[targetHost:]targetPort>` (CLI-only foreground listener) / `helmx nodes forwards` / `helmx nodes forward-inspect <forwardId>` / `helmx nodes forward-stop <forwardId>` / `helmx env exec [--node <id>] [--cwd <dir>] [--timeout <ms>] [--stream] [--current] -- <command...>` (CLI-only).
+- **Terminal CLI reference**: `helmx nodes list` / `helmx nodes endpoints` / `helmx nodes dirs <nodeId> [--path <dir>] [--include-files]` / `helmx nodes issue <nodeId> [--hub <url>]` (one-time token display, use `core:nodes.issue` for device-prepared identities) / `helmx nodes remove <nodeId>` / `helmx nodes upgrade <nodeId> [--check]` / `helmx nodes retry-upgrade <nodeId>` / `helmx nodes forward [<nodeId> | --current] <[listenHost:]listenPort> <[targetHost:]targetPort>` (CLI-only foreground listener) / `helmx nodes forwards` / `helmx nodes forward-inspect <forwardId>` / `helmx nodes forward-stop <forwardId>` / `helmx env exec [--node <id>] [--cwd <dir>] [--timeout <ms>] [--stream] [--current] -- <command...>` (CLI-only).
 
 ### Plugins and actions
 - **In-session `run_action` (`core:plugins.*`, Action-first)**: read-only `core:plugins.list`, `core:plugins.config_catalog`, `core:plugins.manifest`, `core:plugins.doc`, `core:plugins.group_memberships`, `core:plugins.config_get`, `core:plugins.doctor`; mutating `core:plugins.config_set`, `core:plugins.enable`, `core:plugins.disable`, `core:plugins.reload`, `core:plugins.rescan`.

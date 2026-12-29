@@ -12,7 +12,7 @@ Use this skill whenever inspecting registered compute nodes (`local` or remote `
 
 Inside Agent turns, ALWAYS call `core:nodes.*` via `run_action({ actionId: "core:nodes.<id>", input })` instead of shelling out to `helmx nodes ...` in `bash`:
 - Inspect exact schemas read-only via `run_action({ actionId: "core:nodes.<id>", describe: true })`.
-- Reserve `bash` strictly for CLI-only node operations without an action: `helmx nodes issue`, `helmx nodes forward`, and `helmx env exec`.
+- Reserve `bash` strictly for CLI-only node operations without an action: `helmx nodes forward` and `helmx env exec`.
 - **Honest failure (never fall back to `local`)**: if a target node is offline (`409 node_offline`) or draining (`node_draining`), report the failure and diagnostics directly instead of substituting the Hub host.
 
 ## Read-Only Node Actions (`core:nodes.*`)
@@ -26,17 +26,18 @@ Inside Agent turns, ALWAYS call `core:nodes.*` via `run_action({ actionId: "core
 
 ## Mutating Node Actions (`core:nodes.*`)
 
+- `core:nodes.issue` (`{ nodeId, tokenDigest }`) registers a device-prepared identity. Use the output of `helmx-node prepare` from the intended machine verbatim. A different digest replaces the old binding and disconnects the previous node. The same digest returns `changed: false` without disconnecting it.
 - `core:nodes.upgrade` (`{ id, targetVersion?, registryUrl? }`) — execute a self-upgrade on an online registered remote node.
 - `core:nodes.auto_upgrade_retry` (`{ id }`) — immediately retry Hub-managed automatic version-follow upgrade for an eligible online remote node (ignores cooldown).
 - `core:nodes.remove` (`{ id }`) — remove a registered remote BYOM node and disconnect it immediately.
 - `core:nodes.forward_stop` (`{ id }`) — stop an active one-shot foreground TCP port-forwarding session (closes Hub listener and node tunnels).
 
-## CLI-Only Operations & Enrollment Runbook
+## Enrollment and CLI operations
 
-1. **Enroll a remote machine (security red line — `nodes.issue` has `action: false`)**:
-   - Inspect reachable URLs via `core:nodes.endpoints`, then issue a one-time join token from a terminal or explicit CLI step:
-     `helmx nodes issue <nodeId> [--hub <url>]` (plaintext `<nodeId>:<secret>` is returned once; omit `--hub` for Hub auto-selection).
-   - On the target machine: install `npm install -g @helmx/node`, then prefer the persistent OS service `helmx-node service install --hub <url> --token <nodeId>:<secret>` (pre-verifies registration without storing plaintext tokens in service unit files and auto-enables Linux user `linger` when permitted) or run standalone `helmx-node start -d --hub <url> --token <nodeId>:<secret>`.
+1. **Enroll a remote machine**
+   - Choose a reachable Hub URL with `core:nodes.endpoints`. On the target device run `helmx-node prepare <nodeId> --hub <url> --json`. The device retains its local token. Only pass the two output fields to `core:nodes.issue`. Never invent a digest or request the device's token. Start with `helmx-node start -d` or `helmx-node service install`, then verify online status with `core:nodes.list`.
+   - For manual enrollment the Web console and `helmx nodes issue <nodeId> [--hub <url>]` display a new token once. Do not combine the two procedures, as issuing a new token replaces the previous binding.
+   - For manual enrollment only, install `npm install -g @helmx/node` on the target machine and start the persistent OS service `helmx-node service install --hub <url> --token <nodeId>:<secret>` (pre-verifies registration without storing plaintext tokens in service unit files and auto-enables Linux user `linger` when permitted) or run standalone `helmx-node start -d --hub <url> --token <nodeId>:<secret>`.
 2. **One-shot foreground TCP forward vs persistent rules**:
    - Ephemeral terminal forward (closes on Ctrl-C): `helmx nodes forward [<nodeId> | --current] <[listenHost:]listenPort> <[targetHost:]targetPort>` (bare `listenPort` binds `127.0.0.1` on the Hub host).
    - For **durable** Hub-managed port forwarding rules that survive Hub restarts, check `<available_skills>` for an installed persistent port forwarding skill instead of leaving foreground processes running. Both share the Hub host's listen ports and must not collide.

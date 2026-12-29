@@ -85,6 +85,8 @@ helmx start
 
 ## 免入站 SSH 的跨机器执行
 
+让 [AI 办理节点接入](docs/getting-started/installation.md#让-ai-办理接入)时，在目标设备运行 `helmx-node prepare <nodeId> --hub <url> --json`，把输出交给 Helmx。令牌留在设备上，登记后运行 `helmx-node service install`。
+
 在 Linux、macOS 或 Windows 机器上安装 `@helmx/node`，并用 Hub 签发的一次性令牌（`helmx nodes issue <nodeId>`）接入：
 
 ```bash

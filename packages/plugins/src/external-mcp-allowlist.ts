@@ -25,7 +25,7 @@ export function isBlacklistedExternalMcpAction(pluginId: string, actionId: strin
   const fullId = `${pluginId}.${actionId}`
   if (
     PERMANENTLY_EXCLUDED_ACTION_IDS.has(fullId) ||
-    pluginId === 'core:credentials' || pluginId === 'credentials' || pluginId === 'builtin:credentials' || pluginId === 'core:auth' ||
+    pluginId === 'core:credentials' || pluginId === 'credentials' || pluginId === 'builtin:credentials' || (pluginId === 'core:auth' && actionId !== 'status') ||
     actionId === 'asks.answer' || actionId === 'asks.cancel' ||
     actionId.startsWith('credentials.') || fullId.includes('.credentials.')
   ) return true
