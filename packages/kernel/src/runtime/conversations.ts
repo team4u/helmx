@@ -596,7 +596,8 @@ export class ConversationTracker {
     const inputs = this.currentRunInputs(id)
     if (!mirror || !isQuietTurn(inputs)) return
     const requests = inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) }))
-    const reply = (hasText && mirror.replyGuard?.(requests)) || fallback(requests)
+    const allowed = mirror.replyGuard?.(requests)
+    const reply = allowed === false ? undefined : allowed && hasText ? true : fallback(requests)
     mirror.replyRequested = Boolean(reply)
     return reply
   }

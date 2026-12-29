@@ -10,10 +10,12 @@ const publication = s.object({ messageIds: s.array(messageId, { minItems: 1, max
 type Publication = Infer<typeof publication> & { inputs: string[] }
 export function registerReview(ctx: HelmxPluginContext, store: MessageStore, directory: MessageDirectory, running: () => boolean) {
   const requests = ctx.sessionDoc<Publication | null>('message-publication', null, { public: false, durable: true })
+  const sameInputs = (request: Publication, inputs: QuietReplyInputs) =>
+    inputs.length === request.inputs.length && inputs.every((input, i) => input.id === request.inputs[i])
   // Recheck the exact consumed inputs even on continuation. A new requirement, an
   // outstanding approval or a handoff can invalidate an earlier publication request.
   function eligible(actor: number, inputs: QuietReplyInputs, request = requests.get(actor)) {
-    if (!request || !running() || inputs.length !== request.inputs.length || inputs.some((i, n) => i.id !== request.inputs[n])) return
+    if (!request || !running() || !sameInputs(request, inputs)) return
     const owners: Envelope[] = []
     for (const id of request.messageIds) {
       const reply = store.records.get(id)
@@ -57,8 +59,9 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
     if (messageIds.length) return { messageIds, inputs: inputs.map(i => i.id) }
   }
   function publicationFor(actor: number, inputs: QuietReplyInputs) {
-    const explicit = eligible(actor, inputs)
-    if (explicit) return explicit
+    // A failed explicit decision must also veto implicit publication after a restart.
+    const explicit = requests.get(actor)
+    if (explicit && sameInputs(explicit, inputs)) return eligible(actor, inputs, explicit)
     const implicit = naturalReply(inputs)
     return implicit && eligible(actor, inputs, implicit)
   }

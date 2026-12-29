@@ -64,6 +64,9 @@ test.each([1, 2])('published report resolves only the referenced results on dema
     assert.deepEqual(h.logs.actions.map(a => a.input), ids.map(messageId => ({ conversationId: 2, messageId })))
     const detail = mustQuery(document, '.helmx-timeline-detail[role="dialog"]')
     assert.equal(detail.textContent?.match(/Verified content/g)?.length, count)
+    assert.doesNotMatch(detail.textContent!, /Recipient #2/)
+    await actClick(buttonByText(detail, 'Source #1'))
+    assert.deepEqual(h.logs.previews, [[1, 14]])
   })
 })
 

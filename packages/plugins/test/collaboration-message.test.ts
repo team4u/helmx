@@ -370,6 +370,11 @@ messageTest('五条独立请求，发起会话忙且重启，空闲后只入队�
   assert.equal(batch.opts.quiet, true)
   assert.equal(batch.opts.meta.renderer, 'collaboration:batch')
   assert.deepEqual(new Set(batch.opts.meta.messageIds as string[]), new Set(ids))
+  f.executions.push({ id: 'batch', kind: 'subagent', title: 'Batch review', status: 'running',
+    source: { conversationId: 1, inputId: batch.opts.requestId, requestId: batch.opts.requestId } })
+  const single = (await next.query({ messageId: ids[0] })).items[0]!
+  assert.equal(single.executions, undefined)
+  f.executions.length = 0
   const results = await next.query({ intent: 'result' })
   assert.equal(results.total, 5)
   assert.ok(results.items.every(r => r.inputId === batch.opts.requestId && r.delivery === 'delivered'))

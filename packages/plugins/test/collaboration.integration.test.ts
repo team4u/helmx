@@ -365,6 +365,32 @@ test('忙时积压的独立结果合并复核，主会话普通对话和最终�
   assert.deepEqual(new Set(report?.replySource?.detail?.ids), new Set(replies.map(m => m.messageId)))
 })
 
+test('合批后显式选择的阻塞被追加取代，不借用另一条结果发布内部说明', async t => {
+  const { source, target, plugins, conversations, visible, call, faux, row } = await reviewFixture(t)
+  faux.setResponses([fauxAssistantMessage('收到')])
+  const other = await plugins.invokeAction(work, 'send', { targetConversationId: target, text: '独立测试', requestId: 'tests' },
+    { conversationId: source }, { surface: 'http', authKind: 'user' }) as MessageReceipt
+  await conversations.waitForIdle(target)
+  const entered = deferred(), release = deferred()
+  let blocked: MessageReceipt
+  faux.setResponses([
+    async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('普通答复') },
+    () => fauxToolMsg('run_action', { actionId: `${work}.publish_reply`, input: { messageIds: [blocked.messageId], needsUser: true } }),
+    fauxToolMsg('collaboration_send', { intent: 'append', replyTo: row.messageId, text: '重新核验', requestId: 'fix' }),
+    fauxAssistantMessage('内部返工说明'), fauxAssistantMessage('内部返工说明'),
+  ])
+  await conversations.submitInput(source, '另一件事')
+  await entered.promise
+  try {
+    blocked = await call<MessageReceipt>('send', { intent: 'blocked', replyTo: row.messageId, text: '需核对', requestId: 'blocked' }, target)
+    await call('send', { intent: 'result', replyTo: other.messageId, text: '测试通过', requestId: 'result' }, target)
+  } finally { release.resolve() }
+  await waitFor(async () => (await call<MessagePage>('messages', { intent: 'append' }, source)).items[0]?.delivery === 'delivered')
+  await conversations.waitForIdle(source)
+  await conversations.waitForIdle(target)
+  assert.deepEqual(await visible(), ['普通答复'])
+})
+
 test.for(['separate', 'batch'] as const)('追加先回复，旧回复迟到时只公开一次新结论 (%s)', async (mode, t) => {
   const { source, target, call, conversations, visible, faux, row } = await reviewFixture(t)
   faux.setResponses([fauxAssistantMessage('收到追加')])

@@ -4,6 +4,7 @@ import { compactOneLine } from '../search-utils.js'
 import { sameScope, scopeProvider, type ConversationReport, type Collaboration } from './contracts.js'
 import { memberId, topLevel } from './member.js'
 import { messagePage, messageQuery, type MessagePage, type MessageQuery } from './message-contracts.js'
+import { inputKey } from './message-delivery.js'
 import type { MessageDirectory } from './message-scope.js'
 import { chronological, diagnostic, isReply, receipt, type Envelope, type MessageStore } from './message-store.js'
 
@@ -25,7 +26,9 @@ function indexExecutions(runs: readonly ConversationExecution[]) {
     if (source.upstreamExecutionId) add(downstream, source.upstreamExecutionId, run)
   }
   return (row: Envelope) => {
-    const direct = row.inputId && byInput.get(`${row.targetConversationId}:${row.inputId}`)
+    // A shared review input identifies the batch, never an individual report's executions.
+    if (!row.inputId || row.inputId !== inputKey(row)) return []
+    const direct = byInput.get(`${row.targetConversationId}:${row.inputId}`)
     if (!direct) return []
     const result = new Map(direct.map(run => [run.id, run]))
     for (const id of result.keys()) for (const child of downstream.get(id) ?? []) result.set(child.id, child)

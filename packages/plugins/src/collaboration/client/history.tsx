@@ -15,6 +15,7 @@ export function MessageDetails({ item, close, refresh, actor }: {
   const [confirm, setConfirm] = useState<'stop_waiting' | 'withdraw' | 'handoff'>()
   const action = usePluginAction({ onSuccess: () => { setConfirm(undefined); refresh() } })
   const { messageId, sourceConversationId: from, targetConversationId: to, sourceEntryId, replyConversationId = from } = item
+  const quietReply = item.intent === 'result' || item.intent === 'blocked'
   const command = { messageId, conversationId: actor }
   const canManage = actor === replyConversationId && item.waiting
   const withdraw = confirm === 'withdraw'
@@ -26,7 +27,9 @@ export function MessageDetails({ item, close, refresh, actor }: {
     {item.error && <Callout tone="warn">{item.error}</Callout>}
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" variant="inline" onClick={() => { close(); preview(from, sourceEntryId) }}>{t(`Source #${from}`, `来源 #${from}`)}</Button>
-      <Button size="sm" variant="inline" onClick={() => { close(); preview(to, item.targetEntryId) }}>{t(`Recipient #${to}`, `收件会话 #${to}`)}</Button>
+      {(!quietReply || actor !== to) && <Button size="sm" variant="inline" onClick={() => { close(); preview(to, quietReply ? undefined : item.targetEntryId) }}>
+        {t(`Recipient #${to}`, `收件会话 #${to}`)}
+      </Button>}
       {item.worktreeId && item.worktreeBoundAt && <PluginSlot name="builtin:collaboration/result-changes" conversationId={to} inline slotProps={{
         worktreeId: item.worktreeId, targetConversationId: to, reportedAt: item.worktreeBoundAt, jump: (target: string) => { close(); jump(target) },
       }} />}
