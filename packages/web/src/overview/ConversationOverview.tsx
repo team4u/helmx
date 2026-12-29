@@ -492,7 +492,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
           <BatchActionBar className="overview-batch-bar" busy={batch.busy} selectedCount={batch.selectedIds.size}
-            selectableCount={Math.max(batch.selectableIds.length, Number(batch.haveMissingGroups))}
+            selectableCount={batch.selectableCount}
             isAllSelected={batch.isAllSelected} deleting={batch.deleting} deleteDisabled={batch.deleteDisabled}
             onExit={batch.exitBatchMode} onToggleSelectAll={batch.toggleSelectAll}
             confirmOpen={batch.confirmOpen} onConfirmOpenChange={batch.setConfirmOpen}

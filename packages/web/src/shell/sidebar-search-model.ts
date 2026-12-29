@@ -1,9 +1,10 @@
 import {
   isConversationArchived, isPlainObject, projectConversationTracking, resolveConversationTreeRootId,
-  type ConversationSummary, type ConversationTreeRow,
+  type ConversationSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { compareSummaries } from '../lib/conversation-index.js'
+import { latestSummary, type QueryRow } from '../lib/store/conversation-query.js'
 import { cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
 import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate, type CardScope } from './attention-model.js'
 import { aggregateAttentionTree } from './attention-tree-index.js'
@@ -103,8 +104,7 @@ function compareSidebarRecency(a: ConversationSummary, b: ConversationSummary) {
   return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id - a.id
 }
 
-export interface SidebarSearchRow { row: ConversationTreeRow; seq: number }
-export interface SidebarSearchResult { seq: number; rows: readonly SidebarSearchRow[]; total: number }
+export interface SidebarSearchResult { seq: number; rows: readonly QueryRow[]; total: number }
 
 export function mergeSidebarSearchCards(input: CardScope & {
   liveCards: readonly OverviewCard[]
@@ -116,11 +116,7 @@ export function mergeSidebarSearchCards(input: CardScope & {
   t: WebMessageTranslator
 }): OverviewCard[] {
   const { liveCards, liveById, liveSeq, result, includeRoot, background, t } = input
-  const latest = (wire: ConversationSummary, seq: number) => {
-    const live = liveById.get(wire.id)
-    return live && (live.stateChangeSeq > wire.stateChangeSeq ||
-      live.stateChangeSeq === wire.stateChangeSeq && liveSeq >= seq) ? live : wire
-  }
+  const latest = (wire: ConversationSummary, seq: number) => latestSummary(wire, seq, liveById.get(wire.id), liveSeq)
   const byRoot = new Map(liveCards.map(card => [card.root.id, card]))
   const cards = new Map<number, OverviewCard>()
   for (const { row, seq } of result.rows) {

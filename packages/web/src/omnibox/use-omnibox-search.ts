@@ -6,7 +6,9 @@ import {
 import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { coreRpc, omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
-import { collectConversationAliases, readConversationAlias, readOmniboxConversationPage, resolvePluginConversationAliases } from './conversation-search.js'
+import { collectConversationAliases, readConversationAlias, resolvePluginConversationAliases } from './conversation-search.js'
+import { useStoreActions } from '../lib/store-context.js'
+import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import { parseOmniboxQuery } from './matcher.js'
 import { isSurfaceSuggestEligible, serializeSurfaceCacheKey } from './surface-protocol.js'
 import type { OmniboxScope } from './types.js'
@@ -302,13 +304,14 @@ interface HistoryRequest {
 }
 
 function useConversationHistoryPage(request: HistoryRequest | undefined, debounceMs: number) {
+  const { queryConversationList } = useStoreActions()
   const [result, setResult] = useState<{ request: HistoryRequest; page?: ConversationListPage; failed?: boolean }>()
   const previous = request && result?.request.q === request.q && result.request.profileId === request.profileId &&
     result.request.bootId === request.bootId && result.request.conversationEvidenceVersion === request.conversationEvidenceVersion
     ? result.page : undefined
   const load = useEffectEvent(async (request: HistoryRequest, signal: AbortSignal) => {
     try {
-      const page = await readConversationHistoryPage(request, previous, signal)
+      const page = await readConversationHistoryPage(queryConversationList, request, previous, signal)
       if (!signal.aborted) setResult({ request, page })
     } catch (error) {
       if (!signal.aborted && !isAbortError(error)) setResult({ request, page: previous, failed: true })
@@ -328,21 +331,23 @@ function useConversationHistoryPage(request: HistoryRequest | undefined, debounc
   }
 }
 
-async function readConversationHistoryPage({ q, profileId, expanded }: HistoryRequest, previous: ConversationListPage | undefined, signal: AbortSignal) {
+async function readConversationHistoryPage(read: HelmxStoreActions['queryConversationList'], { q, profileId, expanded }: HistoryRequest,
+  previous: ConversationListPage | undefined, signal: AbortSignal) {
   const limit = expanded ? OMNIBOX_EXPANDED_REMOTE_LIMIT : CONVERSATION_PAGE_LIMIT
   const input = { q, profileId, withRevision: true, ...(q.length <= MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH ? { fuzzy: true } : {}) }
   if (expanded && previous) {
     if (!previous.nextCursor || previous.conversations.length >= limit) return previous
     if (previous.revision) {
-      const next = await readOmniboxConversationPage({ ...input, cursor: previous.nextCursor, limit: limit - previous.conversations.length }, signal)
+      const next = await read({ ...input, cursor: previous.nextCursor, limit: limit - previous.conversations.length }, signal)
       signal.throwIfAborted()
       if (next.revision === previous.revision) return { ...next, conversations: [...previous.conversations, ...next.conversations] }
     }
   }
-  return readOmniboxConversationPage({ ...input, limit }, signal)
+  return read({ ...input, limit }, signal)
 }
 
 function usePluginConversationAliases(pluginItems: OmniboxPluginHit[], suggestItems: OmniboxPluginHit[], conversationEvidenceVersion: number | undefined) {
+  const { queryConversationList } = useStoreActions()
   const key = useMemo(() => collectConversationAliases([...pluginItems, ...suggestItems]).join('\u0000'), [pluginItems, suggestItems])
   const request = useMemo(() => key ? { key, conversationEvidenceVersion } : undefined, [key, conversationEvidenceVersion])
   const [result, setResult] = useState<{ request: NonNullable<typeof request>; targets: ReadonlyMap<string, string>; failed: boolean }>()
@@ -351,7 +356,7 @@ function usePluginConversationAliases(pluginItems: OmniboxPluginHit[], suggestIt
     const controller = new AbortController()
     const { signal } = controller
     const aliases = request.key.split('\u0000')
-    void Promise.allSettled(aliases.map(alias => readConversationAlias(alias, signal))).then(outcomes => {
+    void Promise.allSettled(aliases.map(alias => readConversationAlias(queryConversationList, alias, signal))).then(outcomes => {
       if (signal.aborted) return
       const targets = new Map<string, string>()
       outcomes.forEach((outcome, index) => {
@@ -360,7 +365,7 @@ function usePluginConversationAliases(pluginItems: OmniboxPluginHit[], suggestIt
       setResult({ request, targets, failed: outcomes.some(outcome => outcome.status === 'rejected') })
     })
     return () => controller.abort()
-  }, [request])
+  }, [request, queryConversationList])
   const current = request && result?.request === request ? result : undefined
   const targets = current?.targets ?? EMPTY_ALIAS_TARGETS
   return {

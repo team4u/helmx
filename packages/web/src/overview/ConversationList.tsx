@@ -21,7 +21,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
-import { isConversationBulkDeletable, isConversationBulkSelectable } from '../shell/sidebar-model.js'
+import { isConversationBulkSelectable } from '../shell/sidebar-model.js'
 import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
@@ -47,9 +47,8 @@ type GridSection = Omit<ConversationListSection, 'items'> & { items: readonly Ov
 const slotKey = (slot: OverviewGridSlot) => slot.key
 const slotLoaded = (slot: OverviewGridSlot) => !!slot.card
 const slotPosition = ({ groupKey, index, id }: OverviewGridSlot): OverviewPosition => ({ groupKey, index, id })
-const batchDisabled = ({ card, selection, id }: OverviewGridSlot) => card
-  ? !!card.childMatch || !isConversationBulkSelectable(card.root)
-  : id !== undefined && (!selection || !isConversationBulkDeletable(selection.root))
+const batchDisabled = ({ card, disabled }: OverviewGridSlot) => card
+  ? !!card.childMatch || !isConversationBulkSelectable(card.root) : !!disabled
 const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewGridSlot, GridSection>) => {
   const heading = first && section.key !== 'flat' ? 42 : 0
   return heading + items.reduce((height, slot) => Math.max(height, slot.estimate), 0)

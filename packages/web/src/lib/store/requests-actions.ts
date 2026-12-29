@@ -2,7 +2,7 @@
  * Async asset, plugin-sync, conversation detail/artifact, and plugin-doc
  * request actions for HelmxExternalStore.
  */
-import { CoreRpcError, type ConversationGroupMembershipRequest, type ConversationTreeQuery, type PublicArtifactMetadata, type ConversationDetail, type ConversationEntry, type NodeInfo, type PluginSummary } from '@helmx/protocol/browser'
+import { CoreRpcError, type ConversationGroupMembershipRequest, type PublicArtifactMetadata, type ConversationDetail, type ConversationEntry, type NodeInfo, type PluginSummary } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import { assetsApi, conversationsApi, coreRpc, pluginsApi } from '../api.js'
 import { errorText } from '../error-text.js'
@@ -23,6 +23,7 @@ import { reconcileSessionDocs } from '../session-docs.js'
 import { artifactWatermark, isConversationStatusActive } from '../sync-watermarks.js'
 import { defaultConversationDetailTurns } from '../types.js'
 import { createConversationSummaryCache } from './conversation-summary-cache.js'
+import { conversationReads } from './conversation-query.js'
 import type { CatalogSlice } from './types.js'
 import { reconcileArtifactList } from './zustand-state.js'
 
@@ -315,7 +316,7 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
     ensurePluginDoc,
     retryPluginDoc: (pluginId: string, name: string) => ensurePluginDoc(pluginId, name, { force: true }),
     readGroupMemberships: (input: ConversationGroupMembershipRequest, signal?: AbortSignal) => coreRpc.call('plugins.group_memberships', input, { signal }),
-    queryConversationTrees: (input: ConversationTreeQuery, signal?: AbortSignal) => coreRpc.call('conversations.query', input, { signal }),
+    ...conversationReads(store),
     getPluginSessionDoc: async (pluginId: string, docName: string, conversationId: number) => (await coreRpc.call('plugins.doc', { pluginId, name: docName, conversationId })).value,
     invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query'; files?: readonly File[]; signal?: AbortSignal }) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId, opts),
   }

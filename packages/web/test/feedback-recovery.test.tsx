@@ -31,8 +31,11 @@ const { withStoreRoot } = await import('./helpers/host-store.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { ToastOverlay } = await import('../src/shell/ToastOverlay.js')
 const { GlobalNotices } = await import('../src/shell/GlobalNotices.js')
-const { ConversationBatchBar } = await import('../src/shell/ConversationBatchBar.js')
-const { useBulkArchive } = await import('../src/shell/use-bulk-archive.js')
+const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+const { useOverviewBatch } = await import('../src/overview/use-overview-batch.js')
+const { usePagedOverview } = await import('../src/overview/use-paged-overview.js')
+const { parseOverviewFilterParams } = await import('../src/overview/overview-model.js')
+const { setOverviewBatchMode, withOverviewStoreRoot } = await import('./helpers/overview-harness.js')
 const { ConversationRowActionsMenu } = await import('../src/ui/ConversationRowActionsMenu.js')
 const { ConversationConfirmDialogs } = await import('../src/conversation/conversation-pane/ConversationConfirmDialogs.js')
 const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
@@ -43,6 +46,14 @@ const { useTimelineEntryActions } = await import('../src/conversation/timeline-a
 
 const e = React.createElement
 const enT = createWebTranslator('en')
+
+function useBatchProbe(archived: boolean) {
+  const input = React.useMemo<Parameters<typeof usePagedOverview>[0]>(() => ({
+    filters: parseOverviewFilterParams({ bucket: archived ? 'archived' : 'all', source: 'all' }), enabled: true,
+    directories: [], collapsed: new Set(), locale: 'en', t: enT, profiles: [], background: new Map(), trackingDocs: {}, viewed: new Set(),
+  }), [archived])
+  return useOverviewBatch(usePagedOverview(input).selection, archived)
+}
 
 afterEach(() => { resetHappyDom(); resetSseClientTimings() })
 
@@ -217,12 +228,9 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
   }, async () => {
     const roots = [makeConversation(1, { tags: ['a'], stateChangeSeq: 1 }), makeConversation(2, { tags: ['b'], stateChangeSeq: 1 }), makeConversation(3, { tags: ['c'], stateChangeSeq: 1 })]
     const store = makeTestStore({ conversations: roots })
-    function BatchHarness() {
-      const batch = useBulkArchive({ renderedRoots: roots, targetArchived: true, pushNotice: store.actions.pushNotice, t: enT })
-      return e(React.Fragment, null, e('button', { type: 'button', className: 'test-select-all', onClick: () => { batch.setBatchMode(true); batch.toggleSelectAll() } }, 'prep'), e(ConversationBatchBar, { batch }), e(ToastOverlay))
-    }
-    await withStoreRoot(store, e(BatchHarness), async ({ host }) => {
-      await actClick(mustQuery<HTMLButtonElement>(host, '.test-select-all'))
+    await withOverviewStoreRoot(store, e(React.Fragment, null, e(ConversationOverview), e(ToastOverlay)), async ({ host }) => {
+      await setOverviewBatchMode(host, true)
+      await actClick(buttonByText(host, 'Select all'))
       await actClick(buttonByText(host, 'Archive (3)')!); await flushMicrotasks()
       assert.equal(calls3.length, 3)
       await setConvs(store, [makeConversation(1, { tags: ['a', ARCHIVED_TAG, 'extra'], stateChangeSeq: 15 }), makeConversation(2, { tags: ['b'], stateChangeSeq: 1 })])
@@ -260,12 +268,14 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
     calls4.length = 0
     const [b1, b2] = [makeConversation(10, { title: 'Batch 10', tags: [], stateChangeSeq: 1 }), makeConversation(11, { title: 'Batch 11', tags: [], stateChangeSeq: 1 })]
     const bStore = makeTestStore({ conversations: [b1, b2] })
-    let batchRes: ReturnType<typeof useBulkArchive> | null = null
-    const Probe = () => { batchRes = useBulkArchive({ renderedRoots: [b1, b2], targetArchived: true, pushNotice: bStore.actions.pushNotice, t: enT }); return null }
-    await withStoreRoot(bStore, e(Probe), async () => {
-      act(() => { batchRes!.toggleBatchMode(); batchRes!.toggleSelect(10); batchRes!.toggleSelect(11) })
-      await act(async () => { await batchRes!.executeBatchArchive() })
-      bStore.updateLive((p) => ({ ...p, conversations: [b1] }))
+    let batch: ReturnType<typeof useBatchProbe>
+    const Probe = () => { batch = useBatchProbe(false); return null }
+    await withOverviewStoreRoot(bStore, e(Probe), async () => {
+      act(() => batch.toggleBatchMode())
+      act(() => batch.toggleSelect(10))
+      act(() => batch.toggleSelect(11))
+      await act(batch.executeBatchArchive)
+      await setConvs(bStore, [b1])
       await act(async () => { await bStore.getNotices().find((n) => n.action !== undefined)!.action!.onAction() })
       assert.deepEqual(calls4.slice(2), [{ id: 10, body: { tags: [], expectedStateSeq: 10 } }])
     })
@@ -277,9 +287,9 @@ test('批量删除确认绑定视图，过期回调不能提交，归档断线�
   const mixed = [makeConversation(1), makeConversation(2, { ownedBy: 'helmx' })]
   const store = makeTestStore({ conversations: roots })
   const requests: Array<{ ids: number[]; expectedArchived?: boolean }> = []
-  let batch: ReturnType<typeof useBulkArchive>
+  let batch: ReturnType<typeof useBatchProbe>
   function Probe({ archived }: { archived: boolean }) {
-    batch = useBulkArchive({ renderedRoots: archived ? roots : mixed, targetArchived: !archived, pushNotice: store.pushNotice, t: enT })
+    batch = useBatchProbe(archived)
     return null
   }
   await withFetchStub(async (_, init) => {
@@ -287,17 +297,23 @@ test('批量删除确认绑定视图，过期回调不能提交，归档断线�
     requests.push(body)
     store.setSseConnected(false)
     return jsonOk({ deleted: body.ids, failures: [] })
-  }, () => withStoreRoot(store, e(Probe, { archived: true }), async ({ rerender }) => {
-    act(() => { batch.toggleBatchMode(); batch.setRangeSelected([1, 2], true) })
+  }, () => withOverviewStoreRoot(store, e(Probe, { archived: true }), async ({ rerender }) => {
+    act(() => batch.toggleBatchMode())
+    act(() => batch.toggleSelect(1001))
+    act(() => batch.toggleSelect(1000))
     act(() => batch.requestDeleteConfirm())
     const stale = batch.executeBatchDelete
+    await setConvs(store, mixed)
     await rerender(e(Probe, { archived: false }))
     assert.ok(!batch.confirmOpen)
+    await act(async () => batch.toggleSelectAll())
     act(() => batch.requestDeleteConfirm())
+    assert.ok(batch.confirmOpen)
     await act(stale)
     assert.equal(requests.length, 0)
+    await setConvs(store, roots)
     await rerender(e(Probe, { archived: true }))
-    act(() => batch.toggleSelectAll())
+    await act(async () => batch.toggleSelectAll())
     act(() => batch.requestDeleteConfirm())
     await act(batch.executeBatchDelete)
     assert.deepEqual(requests.map(r => [r.ids.length, r.expectedArchived]), [[1000, true]])
@@ -307,11 +323,14 @@ test('批量删除确认绑定视图，过期回调不能提交，归档断线�
     assert.match(notice?.body ?? '', /1000 succeeded, 0 failed.*Not sent \(1\)/s)
     await setConvs(store, mixed)
     await rerender(e(Probe, { archived: false }))
+    assert.ok(batch.deleteDisabled)
+    await act(async () => store.setSseConnected(true))
     assert.ok(!batch.deleteDisabled)
-    act(() => { batch.toggleBatchMode(); batch.toggleSelectAll() })
+    act(() => batch.toggleBatchMode())
+    await act(async () => batch.toggleSelectAll())
     act(() => batch.requestDeleteConfirm())
     await act(batch.executeBatchDelete)
-    assert.deepEqual(requests[1], { ids: [1, 2], expectedArchived: false })
+    assert.deepEqual(requests[1], { ids: [1, 2], expectedArchived: false, expectedSubtrees: [{ id: 1, revision: 'empty' }, { id: 2, revision: 'empty' }] })
   }))
 })
 

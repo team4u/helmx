@@ -1,13 +1,5 @@
-import { CoreRpcError, parseNavigationTarget, type ConversationListQuery, type OmniboxPluginHit } from '@helmx/protocol/browser'
-import { coreRpc } from '../lib/api.js'
-
-export async function readOmniboxConversationPage(input: ConversationListQuery, signal: AbortSignal) {
-  const page = await coreRpc.call('conversations.list', input, { signal })
-  if (!Array.isArray(page?.conversations)) {
-    throw new CoreRpcError('invalid_response', 'Expected a conversation list page', 502)
-  }
-  return page
-}
+import { parseNavigationTarget, type ConversationListQuery, type OmniboxPluginHit } from '@helmx/protocol/browser'
+import type { HelmxStoreActions } from '../lib/helmx-store.js'
 
 export function collectConversationAliases(hits: readonly OmniboxPluginHit[]): string[] {
   const aliases = new Set<string>()
@@ -23,13 +15,13 @@ export function collectConversationAliases(hits: readonly OmniboxPluginHit[]): s
   return [...aliases].sort()
 }
 
-export async function readConversationAlias(alias: string, signal: AbortSignal): Promise<string | undefined> {
+export async function readConversationAlias(read: HelmxStoreActions['queryConversationList'], alias: string, signal: AbortSignal): Promise<string | undefined> {
   const target = parseNavigationTarget(alias)
   // Match the live catalog's pinned-first, most recently updated order.
   const first = async (filter: Pick<ConversationListQuery, 'profileId' | 'tag' | 'level'>) => {
-    const pinned = await readOmniboxConversationPage({ ...filter, pinned: true, limit: 1 }, signal)
+    const pinned = await read({ ...filter, pinned: true, limit: 1 }, signal)
     signal.throwIfAborted()
-    return pinned.conversations[0] ?? (await readOmniboxConversationPage({ ...filter, pinned: false, limit: 1 }, signal)).conversations[0]
+    return pinned.conversations[0] ?? (await read({ ...filter, pinned: false, limit: 1 }, signal)).conversations[0]
   }
   const summary = target?.kind === 'conversation_profile'
     ? await first({ profileId: target.profileId, level: 'top' }) ?? await first({ profileId: target.profileId })

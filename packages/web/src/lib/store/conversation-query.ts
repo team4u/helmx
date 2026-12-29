@@ -1,0 +1,114 @@
+import {
+  CoreRpcError, type ConversationListQuery, type ConversationSummary,
+  type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow,
+} from '@helmx/protocol/browser'
+import { coreRpc } from '../api.js'
+import type { HelmxExternalStore } from '../helmx-store.js'
+
+export const ROWS_CHANGED = 'conversation_query_rows_changed'
+export const rowsChanged = () => new CoreRpcError(ROWS_CHANGED, ROWS_CHANGED, 409)
+export type QueryRow = { row: ConversationTreeRow; seq: number }
+export type Catalog = Omit<ConversationTreeQueryResult, 'page' | 'metadataRevision' | 'nextMetadataOffset'>
+
+export function obsoleteRow(store: HelmxExternalStore, { row, seq }: QueryRow, bootId: string) {
+  return [row.rowId, row.root.id, row.targetConversationId, row.representative.id, row.activeSourceId, row.waitingConversationId,
+    ...row.ancestorPath.map(parent => parent.id)].some(id => id !== undefined && store.isConversationQueryRowObsolete(id, { bootId, seq }))
+}
+
+export function latestSummary<T extends Pick<ConversationSummary, 'id' | 'stateChangeSeq'>>(
+  wire: T, seq: number, live: ConversationSummary | undefined, liveSeq: number,
+): T | ConversationSummary {
+  return live && (live.stateChangeSeq > wire.stateChangeSeq || live.stateChangeSeq === wire.stateChangeSeq && liveSeq >= seq) ? live : wire
+}
+
+export function conversationReads(store: HelmxExternalStore) {
+  const key = (operation: string, query: unknown) => JSON.stringify([operation, store.getLiveState().seq, query])
+  return {
+    queryConversationList: async (input: ConversationListQuery, signal: AbortSignal) => {
+      const reply = await store.requests.read(key('list', input), signal, shared => coreRpc.call('conversations.list', input, { signal: shared }))
+      if (!Array.isArray(reply?.conversations)) throw new CoreRpcError('invalid_response', 'Expected a conversation list page', 502)
+      return reply
+    },
+    queryConversationTrees: async (input: ConversationTreeQuery, signal: AbortSignal) => {
+      const reply = await store.requests.read(key('tree', input), signal, shared => coreRpc.call('conversations.query', input, { signal: shared }))
+      if (!reply?.bootId || !Number.isSafeInteger(reply.seq) || !reply.rowsRevision || !reply.counts || !reply.coverage ||
+          !Array.isArray(reply.groups) || reply.page !== null && !Array.isArray(reply.page?.rows)) {
+        throw new CoreRpcError('invalid_response', 'Invalid conversation query response', 502)
+      }
+      const { page, bootId, seq } = reply
+      const current = store.getAuthSlice().kernelBootId
+      if (current && current !== bootId || input.rowsRevision && input.rowsRevision !== reply.rowsRevision) throw rowsChanged()
+      if (page) {
+        const rows = input.selectionOnly ? page.selection : page.rows
+        if (!rows || input.groupKey && page.groupKey !== input.groupKey || new Set(rows.map(row => row.rowId)).size !== rows.length ||
+            page.rows.some(row => obsoleteRow(store, { row, seq }, bootId) || input.rootsOnly &&
+              (row.childMatch || row.rowId !== row.root.id || row.root.parentConversationId !== undefined)) ||
+            page.selection?.some(item => store.isConversationQueryRowObsolete(item.rowId, reply) || item.root &&
+              (item.root.id !== item.rowId || item.root.parentConversationId !== undefined))) throw rowsChanged()
+      }
+      return reply
+    },
+  }
+}
+
+type Read = ReturnType<typeof conversationReads>['queryConversationTrees']
+function sameRows(reply: ConversationTreeQueryResult, expected: Catalog) {
+  return reply.bootId === expected.bootId && reply.rowsRevision === expected.rowsRevision &&
+    (Object.keys(expected.counts) as (keyof Catalog['counts'])[]).every(key => reply.counts[key] === expected.counts[key])
+}
+
+// Keep partial catalogs private until all chunks agree. Preflight can stop after its last selected group.
+export async function readCatalog(read: Read, query: ConversationTreeQuery, signal: AbortSignal, expected?: Catalog, selected?: Map<string, string | undefined>) {
+  const input = { ...query, groupsOnly: true, includeOptions: selected ? false : query.includeOptions, rowsRevision: expected?.rowsRevision }
+  const initial = await read(input, signal)
+  const first = initial.nextMetadataOffset && !selected ? structuredClone(initial) : initial
+  const { groups, options, metadataRevision, coverage } = first
+  if (first.page || !selected && !options) throw new Error('conversation_query_invalid_catalog')
+  const directories = new Map(options?.directories.map(d => [d.key, d]))
+  let result = first
+  let seq = expected?.seq ?? first.seq
+  let offset = 0
+  for (;;) {
+    if (result.seq < seq || result.metadataRevision !== metadataRevision || !sameRows(result, expected ?? first)) throw rowsChanged()
+    seq = result.seq
+    if (selected) for (const group of result.groups) if (selected.has(group.key)) {
+      if (selected.get(group.key) !== group.projectionRevision) throw rowsChanged()
+      selected.delete(group.key)
+    }
+    if (result !== first && options) {
+      const more = result.options
+      if (!more || result.page) throw rowsChanged()
+      groups.push(...result.groups)
+      coverage.unavailableDirectories.push(...result.coverage.unavailableDirectories)
+      options.profiles.push(...more.profiles)
+      options.nodes.push(...more.nodes)
+      options.projects.push(...more.projects)
+      for (const directory of more.directories) {
+        const earlier = directories.get(directory.key)
+        if (earlier) earlier.groups.push(...directory.groups)
+        else directories.set(directory.key, { ...directory, groups: [...directory.groups] })
+      }
+    }
+    const next = result.nextMetadataOffset
+    if (next === undefined || selected?.size === 0) break
+    if (!metadataRevision || next <= offset) throw rowsChanged()
+    offset = next
+    result = await read({ ...input, metadataOffset: offset, metadataRevision, rowsRevision: first.rowsRevision }, signal)
+  }
+  if (selected?.size || !selected && (groups.reduce((n, group) => n + group.count, 0) !== first.counts[query.bucket ?? 'all'] ||
+    new Set(groups.map(group => group.key)).size !== groups.length)) throw rowsChanged()
+  return { ...first, seq, options: options && { ...options, directories: [...directories.values()] } }
+}
+
+export function pageMatches(reply: ConversationTreeQueryResult, expected: Catalog, key: string, start: number, anchored = false) {
+  const group = expected.groups.find(g => g.key === key)
+  const { page } = reply
+  if (!page || !group || !sameRows(reply, expected)) return false
+  const length = (page.selection ?? page.rows).length
+  const end = start + length
+  const actual = reply.groups.find(g => g.key === key)
+  return (anchored || !!actual) && (!actual || actual.kind === group.kind && actual.count === group.count &&
+    actual.unreadRootCount === group.unreadRootCount && actual.projectionRevision === group.projectionRevision) &&
+    page.groupKey === key && page.startIndex === start && length > 0 && end <= group.count &&
+    !!page.nextCursor === (end < group.count) && !!page.previousCursor === (start > 0)
+}

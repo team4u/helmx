@@ -83,9 +83,15 @@ test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 50
 
     const group = current.sections[0]!
     const evicted = group.slots[160]!
-    assert.ok(evicted.selection && !evicted.card)
-    const selected = evicted.selection
+    assert.ok(!evicted.card)
+    assert.ok(!current.selection.groups.get(group.key)?.roots.some(row => row.root.id === evicted.id))
     const signal = new AbortController().signal
+    const start = requests.length
+    const choices = await current.selection.readRemaining([group.key], signal)
+    const selected = choices.get(group.key)!.find(item => item.root.id === evicted.id)!
+    assert.ok(selected)
+    assert.ok(requests.length > start && requests.slice(start).every(query => query.selectionOnly))
+    assert.equal(current.sections[0]!.slots[160]?.card, undefined)
     await current.selection.verifySelection(signal, [selected])
     roots = roots.map(root => root.id === selected.root.id ? { ...root, title: 'Updated cold root', stateChangeSeq: root.stateChangeSeq + 1 } : root)
     await assert.rejects(current.selection.verifySelection(signal, [selected]), { code: 'conversation_query_rows_changed' })

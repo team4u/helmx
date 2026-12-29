@@ -23,6 +23,7 @@ export interface ControlledRequestOptions<T> {
 interface PendingRequest {
   controller: AbortController
   task?: Promise<unknown>
+  readers: number
   onJoin?: () => void
 }
 
@@ -108,6 +109,32 @@ export class StoreRequestManager {
     for (const id of nextVisible) this.prevVisibleConversationIds.add(id)
   }
 
+  // Distinct views can share an in-flight read without owning each other's cancellation.
+  async read<T>(key: string, signal: AbortSignal, fetch: (shared: AbortSignal) => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    if (this.resetting) throw new DOMException('Session reset', 'AbortError')
+    let request = this.pending.get(key)
+    if (!request) {
+      const controller = new AbortController()
+      request = { controller, readers: 0 }
+      this.pending.set(key, request)
+      request.task = fetch(controller.signal).finally(() => {
+        if (this.pending.get(key) === request) this.pending.delete(key)
+      })
+    }
+    request.readers++
+    const release = () => {
+      if (--request.readers === 0 && this.pending.get(key) === request) this.abortRequestKey(key)
+    }
+    signal.addEventListener('abort', release, { once: true })
+    try {
+      const result = await request.task
+      signal.throwIfAborted()
+      request.controller.signal.throwIfAborted()
+      return result as T
+    } finally { signal.removeEventListener('abort', release) }
+  }
+
   runControlled<T>({ key, onStart, onJoin, onError, onSettled, exec }: ControlledRequestOptions<T>): Promise<T | undefined> {
     if (this.resetting) return Promise.resolve(undefined)
     const existing = this.pending.get(key)
@@ -116,7 +143,7 @@ export class StoreRequestManager {
       existing.onJoin?.()
       return task as Promise<T | undefined>
     }
-    const request: PendingRequest = { controller: new AbortController(), onJoin }
+    const request: PendingRequest = { controller: new AbortController(), readers: 0, onJoin }
     const { signal } = request.controller
     const isStale = () => this.pending.get(key) !== request
     // A detail merge may open another page synchronously. Keep ownership until settlement,
