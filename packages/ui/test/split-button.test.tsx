@@ -9,11 +9,39 @@ import { afterEach, test } from 'vitest'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
-import { actClick, actPointer, actRender, assertIncludesAll, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actPointer, actRender, assertIncludesAll, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const { DropdownMenuItem, SplitButton } = await import('../src/index.js')
 afterEach(() => resetHappyDom())
 
+test('触屏轻点结束才打开菜单，取消触摸不展开，选项需要独立点击', async () => {
+  let selections = 0
+  await withMountedRoot(
+    <SplitButton label="Send" mainLabel="Send" triggerLabel="Options" onAction={() => {}}>
+      <DropdownMenuItem onSelect={() => { selections++ }}>Queue</DropdownMenuItem>
+    </SplitButton>,
+    async ({ host }) => {
+      const trigger = mustQuery<HTMLButtonElement>(host, '[aria-haspopup="menu"]')
+      const touch = { pointerType: 'touch', button: 0 }
+      await actPointer(trigger, 'pointerdown', touch)
+      assert.ok(!document.querySelector('[role="menu"]'))
+      await actPointer(trigger, 'pointercancel', touch)
+      assert.ok(!document.querySelector('[role="menu"]'))
+      await actPointer(trigger, 'pointerdown', touch)
+      await actPointer(trigger, 'pointerup', touch)
+      assert.ok(!document.querySelector('[role="menu"]'))
+      await actClick(trigger)
+      const item = mustQuery<HTMLElement>(document.body, '[role="menuitem"]')
+      assert.equal(selections, 0)
+      await actPointer(item, 'pointerdown', touch)
+      await actPointer(item, 'pointerup', touch)
+      await actClick(item)
+      assert.equal(selections, 1)
+      await actKey(trigger, 'Enter')
+      assert.ok(document.querySelector('[role="menu"]'))
+    },
+  )
+})
 test('SplitButton is registered in UI_SHARED_EXPORTS and SSR renders variants/sizes/states', () => {
   assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('SplitButton'))
   const html = renderToString(<>

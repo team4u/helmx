@@ -605,7 +605,14 @@ describe('composer experience upgrades', () => {
         assert.deepEqual([host.querySelectorAll('.composer-quick-trigger-btn').length, host.querySelector('.composer-history-trigger'), host.querySelector('.composer-expand-btn'), plusBtn.title], [0, null, null, 'Attachments and modes'])
         assert.ok(host.querySelector('.composer-mode-badge') === null && ta.placeholder === 'Steer or queue instructions…')
 
-        const menu = await openPlusMenu(plusBtn)
+        await act(async () => { ta.focus() })
+        await actPointerDown(plusBtn, { pointerType: 'touch', button: 0 })
+        assert.ok(!document.querySelector('.composer-plus-menu'))
+        await act(async () => {
+          plusBtn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }))
+        })
+        await actClick(plusBtn)
+        const menu = await findByRole(document.body, 'menu')
         const labels = checkPlusOrder(menu)
         assert.deepEqual([menu.querySelectorAll('.composer-plus-menu-slash-item').length, menu.querySelectorAll('.helmx-kbd').length], [1, 0])
         // Templates are a single entry, never a second long directory next to `/`

@@ -15,11 +15,50 @@ export function DropdownMenuPortal({ children, container, inline = false }: Drop
   return inline || typeof window === 'undefined' ? <>{children}</> : <DropdownMenuPrimitive.Portal container={target}>{children}</DropdownMenuPrimitive.Portal>
 }
 
-export function DropdownMenuRoot({ modal = false, ...props }: DropdownMenuPrimitive.DropdownMenuProps) {
-  return <DropdownMenuPrimitive.Root modal={modal} {...props} />
+const MenuToggleContext = React.createContext<(() => void) | null>(null)
+
+export function DropdownMenuRoot({ modal = false, open, defaultOpen, onOpenChange, ...props }: DropdownMenuPrimitive.DropdownMenuProps) {
+  const [localOpen, setLocalOpen] = React.useState(defaultOpen ?? false)
+  const changeOpen = React.useCallback((next: boolean) => {
+    if (open === undefined) setLocalOpen(next)
+    onOpenChange?.(next)
+  }, [open, onOpenChange])
+  const isOpen = open ?? localOpen
+  const toggle = React.useCallback(() => changeOpen(!isOpen), [changeOpen, isOpen])
+  return (
+    <MenuToggleContext.Provider value={toggle}>
+      <DropdownMenuPrimitive.Root modal={modal} open={isOpen} onOpenChange={changeOpen} {...props} />
+    </MenuToggleContext.Provider>
+  )
 }
 
-export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
+export const DropdownMenuTrigger = React.forwardRef<HTMLButtonElement, DropdownMenuPrimitive.DropdownMenuTriggerProps>(
+  ({ onPointerDown, onPointerCancel, onClick, disabled, ...props }, ref) => {
+    const toggle = React.useContext(MenuToggleContext)
+    const pendingTouch = React.useRef(false)
+    return <DropdownMenuPrimitive.Trigger {...props} ref={ref} disabled={disabled}
+      onPointerDown={event => {
+        pendingTouch.current = false
+        onPointerDown?.(event)
+        if (event.defaultPrevented || disabled || event.pointerType !== 'touch' || event.button !== 0 || event.ctrlKey) return
+        // Radix selects on release over an item. Wait for the tap to finish before keyboard dismissal can move the menu under it.
+        event.preventDefault()
+        pendingTouch.current = true
+      }}
+      onPointerCancel={event => {
+        pendingTouch.current = false
+        onPointerCancel?.(event)
+      }}
+      onClick={event => {
+        const touch = pendingTouch.current
+        pendingTouch.current = false
+        onClick?.(event)
+        if (touch && !disabled && !event.defaultPrevented) toggle?.()
+      }}
+    />
+  },
+)
+DropdownMenuTrigger.displayName = 'DropdownMenuTrigger'
 export const DropdownMenuGroup = DropdownMenuPrimitive.Group
 
 export interface DropdownMenuContentProps extends React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> {
@@ -113,8 +152,8 @@ export const DropdownMenuArrow = React.forwardRef<React.ComponentRef<typeof Drop
 )
 DropdownMenuArrow.displayName = 'DropdownMenuArrow'
 
-export function DropdownMenu({ modal = false, ...props }: DropdownMenuPrimitive.DropdownMenuProps) {
-  return <DropdownMenuPrimitive.Root modal={modal} {...props} />
+export function DropdownMenu(props: DropdownMenuPrimitive.DropdownMenuProps) {
+  return <DropdownMenuRoot {...props} />
 }
 
 DropdownMenu.Root = DropdownMenuRoot
