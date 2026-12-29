@@ -86,6 +86,7 @@ function ProviderEditor({
   const sections = useEditorSections()
   const busy = pending.size > 0 || sections.busy
   const locked = pending.has('saving') || pending.has('deleting') || sections.busy
+  const connectionLocked = locked || pending.has('testing')
   const displayModel = useModelDisplay()
   const catalogModels = availableModels ?? storeModels ?? []
   const [form, setForm] = useState(() => {
@@ -271,7 +272,7 @@ function ProviderEditor({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} closeDisabled={locked} onClose={requestClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
+        open={open} inline={inline} closeWatcher={false} dirty={dirty || sections.dirty} closeDisabled={locked} onClose={requestClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
         onSubmit={() => { void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleExtra={!isNewCustom && (
@@ -315,10 +316,10 @@ function ProviderEditor({
                     <Input id="model-drawer-custom-label" disabled={locked} value={draft.customLabel} onChange={(e) => patchDraft({ customLabel: e.target.value })} placeholder={t('models.custom.labelPlaceholder')} autoComplete="off" />
                   </Field>
                   <Field label={t('models.custom.protocolLabel')} htmlFor="model-drawer-custom-protocol">
-                    <Select id="model-drawer-custom-protocol" disabled={locked} value={draft.customProtocol} inline={inline} options={[{ value: 'openai', label: t('models.custom.protocolOpenai') }, { value: 'anthropic', label: t('models.custom.protocolAnthropic') }]} onChange={(e) => patchDraft({ customProtocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })} />
+                    <Select id="model-drawer-custom-protocol" disabled={connectionLocked} value={draft.customProtocol} inline={inline} options={[{ value: 'openai', label: t('models.custom.protocolOpenai') }, { value: 'anthropic', label: t('models.custom.protocolAnthropic') }]} onChange={(e) => patchDraft({ customProtocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })} />
                   </Field>
                   <Field label={t('models.custom.modelsLabel')} htmlFor="model-drawer-custom-models" hint={t('models.custom.modelsHint')} error={visibleFieldErrors.customModelsText} required>
-                    <Textarea id="model-drawer-custom-models" mono disabled={locked} invalid={Boolean(visibleFieldErrors.customModelsText)} rows={4} value={draft.customModelsText} onChange={(e) => patchDraft({ customModelsText: e.target.value })} placeholder={t('models.custom.modelsPlaceholder')} />
+                    <Textarea id="model-drawer-custom-models" mono disabled={connectionLocked} invalid={Boolean(visibleFieldErrors.customModelsText)} rows={4} value={draft.customModelsText} onChange={(e) => patchDraft({ customModelsText: e.target.value })} placeholder={t('models.custom.modelsPlaceholder')} />
                   </Field>
                 </Stack>
               </Card>
@@ -334,12 +335,12 @@ function ProviderEditor({
                   </Field>
                 ) : (
                   <Field label={t('models.apiKey')} htmlFor="model-drawer-api-key" hint={t(apiKeyHasOuterWhitespace ? 'models.errors.apiKeyWhitespaceTrimHint' : 'models.apiKey.secretHint')} error={visibleFieldErrors.apiKey}>
-                    <Input id="model-drawer-api-key" type="password" disabled={locked} invalid={Boolean(visibleFieldErrors.apiKey)} value={draft.apiKey} onChange={(e) => patchDraft({ apiKey: e.target.value })} autoComplete="off" placeholder={t(!isNewCustom && provider?.configured ? 'models.apiKey.placeholderConfigured' : 'models.apiKey.placeholderEnter')} />
+                    <Input id="model-drawer-api-key" type="password" disabled={connectionLocked} invalid={Boolean(visibleFieldErrors.apiKey)} value={draft.apiKey} onChange={(e) => patchDraft({ apiKey: e.target.value })} autoComplete="off" placeholder={t(!isNewCustom && provider?.configured ? 'models.apiKey.placeholderConfigured' : 'models.apiKey.placeholderEnter')} />
                   </Field>
                 )}
                 <Field label={t('models.endpoint')} htmlFor={endpointEditable ? 'model-drawer-base-url' : false} hint={endpointEditable ? t('models.endpoint.hintCustom') : provider?.pluginId ? t('models.endpoint.hintPlugin', { pluginId: provider.pluginId }) : t('models.endpoint.hintBuiltIn')} error={visibleFieldErrors.baseUrl} required={endpointEditable}>
                   {endpointEditable ? (
-                    <Input id="model-drawer-base-url" mono disabled={locked} invalid={Boolean(visibleFieldErrors.baseUrl)} value={draft.baseUrl} onChange={(e) => patchDraft({ baseUrl: e.target.value })} placeholder={provider?.baseUrl || (provider?.type === 'local' ? 'http://127.0.0.1:11434' : t('models.endpoint.defaultUrlPlaceholder'))} />
+                    <Input id="model-drawer-base-url" mono disabled={connectionLocked} invalid={Boolean(visibleFieldErrors.baseUrl)} value={draft.baseUrl} onChange={(e) => patchDraft({ baseUrl: e.target.value })} placeholder={provider?.baseUrl || (provider?.type === 'local' ? 'http://127.0.0.1:11434' : t('models.endpoint.defaultUrlPlaceholder'))} />
                   ) : (
                     <div className="provider-readonly-value mono break-word selectable" title={t('models.endpoint.readOnlyTitle')}>{provider?.baseUrl || '—'}</div>
                   )}

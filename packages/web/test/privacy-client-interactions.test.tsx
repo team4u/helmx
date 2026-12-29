@@ -172,6 +172,22 @@ test('privacy drafts survive failed and successful refreshes, cancel restores cu
   })
 })
 
+test('concurrent privacy changes to the same list never silently overwrite a saved rule', async () => {
+  let config = makeConfig({ words: ['A'] })
+  const host = createBuiltinHostHarness({ pluginId: PLUGIN_ID, onAction: () => ({ config, revision: 'rev' }) })
+  await host.withMount(e(PrivacySettings), async ({ container }) => {
+    const words = textarea(container, 'Sensitive words')
+    await actType(words, 'A\nC')
+    config = makeConfig({ words: ['A', 'B'] })
+    await actClick(button(container, 'Save'))
+    assert.equal(host.logs.actions.filter(item => item.actionId === 'save').length, 0)
+    assert.match(getByRole(container, 'alert').textContent ?? '', /changed/)
+    assert.equal(words.value, 'A\nC')
+    await actClick(button(container, 'Cancel'))
+    assert.equal(words.value, 'A\nB')
+  })
+})
+
 test('plugin details guard the privacy panel and keep its save shortcut separate from the schema form', async () => {
   const { PluginDetailDialog } = await import('../src/plugins/PluginDetailDialog.js')
   const plugin = makePlugin({ id: PLUGIN_ID, enabled: true, clientHashes: { 'index.tsx': 'seeded' } })
@@ -197,7 +213,11 @@ test('plugin details guard the privacy panel and keep its save shortcut separate
       assert.equal(closes, 0)
       await actClick(button(container, 'Keep editing'))
       assert.equal(words.value, 'draft')
-      await actType(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')!, 'other draft')
+      const note = container.querySelector<HTMLInputElement>('input[aria-label="Note"]')!
+      await actType(note, 'other draft')
+      await actKey(note, 'Enter', { ctrlKey: true })
+      assert.equal(schemaWrites, 0)
+      assert.match(container.textContent!, /Save or cancel the changes below/)
       await actKey(words, 'Enter', { ctrlKey: true })
       assert.ok(close.disabled)
       assert.equal(schemaWrites, 0)

@@ -71,13 +71,28 @@ export async function getConfig(callAction: PluginClientContext['callAction'], s
   return readConfig(await callPrivacy(callAction, 'get', {}, signal))
 }
 
+export function hasPrivacyConflict(latest: Config, original: Config, draft: Config): boolean {
+  const changed = (base: unknown, local: unknown, remote: unknown) => local !== base && remote !== base && local !== remote
+  if (KINDS.some(kind => changed(original.actions[kind], draft.actions[kind], latest.actions[kind]))) return true
+  if (RULE_LISTS.some(key => !sameEntries(original[key], draft[key]) && !sameEntries(original[key], latest[key]) && !sameEntries(draft[key], latest[key]))) return true
+  const ids = new Set([...original.skipProviders, ...original.maskProviders, ...draft.skipProviders, ...draft.maskProviders])
+  return [...ids].some(id => changed(providerMode(original, id), providerMode(draft, id), providerMode(latest, id)))
+}
+
+export class PrivacyConflict extends Error {
+  constructor(readonly latest: Config) { super('Privacy settings changed') }
+}
+
 // Both editors share a read/modify/write queue because save replaces the whole config.
 let lastSave: Promise<void> = Promise.resolve()
-export function saveConfig(callAction: PluginClientContext['callAction'], update: (latest: Config) => Config): Promise<Config> {
+export function saveConfig(callAction: PluginClientContext['callAction'], original: Config, update: (latest: Config) => Config): Promise<Config> {
   const save = lastSave.then(async () => {
     const snapshot = await callPrivacy(callAction, 'get', {})
     if (!isRecord(snapshot) || typeof snapshot['revision'] !== 'string') throw new Error('Invalid privacy revision')
-    return readConfig(await callPrivacy(callAction, 'save', { config: update(readConfig(snapshot)), revision: snapshot['revision'] }))
+    const latest = readConfig(snapshot)
+    const config = update(latest)
+    if (hasPrivacyConflict(latest, original, config)) throw new PrivacyConflict(latest)
+    return readConfig(await callPrivacy(callAction, 'save', { config, revision: snapshot['revision'] }))
   })
   lastSave = save.then(() => undefined, () => undefined)
   return save

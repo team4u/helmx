@@ -43,7 +43,7 @@ export function TemplateDetailDialog({ template, isNew = false, open, onClose, i
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} closeDisabled={disabled} onClose={editor.requestClose} initialFocus="first-field" title={titleText}
+        open={open} inline={inline} closeWatcher={false} dirty={editor.isDirty} closeDisabled={disabled} onClose={editor.requestClose} initialFocus="first-field" title={titleText}
         onSubmit={submit}
         meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}
         aria-label={titleText} closeLabel={t('common.close')}

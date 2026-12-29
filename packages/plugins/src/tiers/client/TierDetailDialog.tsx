@@ -42,7 +42,7 @@ export function TierDetailDialog({
 
   return <>
     <ModalDialog size="md"
-      open={open} onClose={requestClose} closeDisabled={busy} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
+      open={open} dirty={dirty} onClose={requestClose} closeDisabled={busy} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
       onSubmit={!missingTarget && canSave ? onSave : undefined}
       className="tiers-dialog-shell" bodyClassName="tiers-dialog"
       title={

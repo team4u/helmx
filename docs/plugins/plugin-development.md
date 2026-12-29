@@ -282,7 +282,7 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 5. **单层 `<Screen toolbar>` 与响应式详情弹窗**。筛选和搜索放到 `<ScreenToolbar>`，创建按钮放到 `<Screen actions>`。业务详情与表单使用 `<ModalDialog>`，桌面居中，手机端自动从底部打开。复杂表单选 `size="lg"`。阅读预览用 `allowFullscreen` 支持原位全屏与还原，用 `mobilePreview` 支持手机上快速收起和恢复。文件、产物等可独立打开的内容可提供「在工作台打开」。通过 `useScreenDialog` 同步 Hash。管理目录留在 `<Screen>`。
 6. **5 种舞台原型与工作台自适应**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。右侧工作台 `workbenchPanel` 可按信息密度声明 `layout: 'padded' | 'full-bleed'`、`preferredWidth: 'compact' | 'wide'`（宽面板默认 50% 分栏，配合 `@container` 随容器宽度自适应布局，无需另建独立弹窗），并可通过可选 `purpose: 'workspace-changes'` 显式声明宿主可发现的语义能力。
 
-外部插件可直接从 `@helmx/ui` 导入 `EditorActions`。`<EditorActions onSave={save} />` 默认只显示本地化的「保存」。传 `saving` 表示提交中，传 `saveDisabled` 表示当前内容不可提交。需要取消、删除时再传 `onCancel`、`remove`。普通表单用 `onSave="submit"` 交给表单的 `onSubmit`。独立设置页在 `Screen` 末尾放置带 `sticky` 的操作栏。只保存某个分区时就近放置，可用 `saveLabel` 标明范围。插件负责校验、删除确认和写入。未修改时禁用保存。提交中通过 `closeDisabled` 防止误关。保存失败时保留输入。外部刷新只更新未编辑字段。多组配置各用一个 `Card variant="subtle"`，标题旁放分区操作。短表单直接用 `Stack gap="md"` 和 `Field`，标签在控件上方。
+外部插件可直接从 `@helmx/ui` 导入 `EditorActions`。`<EditorActions onSave={save} />` 默认只显示本地化的「保存」。传 `saving` 表示提交中，传 `saveDisabled` 表示当前内容不可提交。需要取消、删除时再传 `onCancel`、`remove`。普通表单用 `onSave="submit"` 交给表单的 `onSubmit`。独立设置页在 `Screen` 末尾放置带 `sticky` 的操作栏。只保存某个分区时就近放置，可用 `saveLabel` 标明范围。插件负责校验、删除确认和写入。未修改时禁用保存。有草稿的弹窗传 `dirty` 并在 `onClose` 中确认放弃。提交中通过 `closeDisabled` 防止误关。保存失败时保留输入。外部刷新只更新未编辑字段。多组配置各用一个 `Card variant="subtle"`，标题旁放分区操作。短表单直接用 `Stack gap="md"` 和 `Field`，标签在控件上方。
 
 ### 完整微应用前端示例（`Screen` + `ModalDialog`）
 

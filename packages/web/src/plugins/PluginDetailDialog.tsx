@@ -67,10 +67,14 @@ export function PluginDetailDialog({
     if (dirty) setPendingExit(() => leave)
     else leave()
   }
+  const requestReload = (run: () => void) => {
+    if (busy) return
+    if (panels.dirty || configState === 'dirty') requestExit(run)
+    else run()
+  }
   const togglePlugin = (target: PluginSummary) => {
     const toggle = () => void ops.handleToggle(target, !target.enabled)
-    if (target.enabled && panels.dirty) requestExit(toggle)
-    else toggle()
+    requestReload(toggle)
   }
   const pluginScreens = pluginDrawerScreens(plugin, groupedUi)
   const primaryScreen = pluginScreens[0] ?? null
@@ -93,7 +97,7 @@ export function PluginDetailDialog({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} onClose={() => requestExit(onClose)} closeDisabled={busy} title={pluginTitle}
+        open={open} inline={inline} closeWatcher={false} dirty={dirty} onClose={() => requestExit(onClose)} closeDisabled={busy} title={pluginTitle}
         onSubmit={() => { if (!busy) configSubmitRef.current?.() }}
         titleExtra={
           <>
@@ -166,7 +170,7 @@ export function PluginDetailDialog({
                 )}
                 {activeConfig ? (
                   <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline}
-                    submitRef={configSubmitRef} onSaved={configLoader.reload} onEditStateChange={setConfigState} />
+                    writesBlocked={panels.busy || panels.dirty} submitRef={configSubmitRef} onSaved={configLoader.reload} onEditStateChange={setConfigState} />
                 ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
               </Card>
             )}
@@ -176,7 +180,7 @@ export function PluginDetailDialog({
               const showTitle = settingsPanels.length > 1 || label !== pluginTitle
               return (
                 <ScreenSection key={`${plugin.id}/${spec.id}`} data-search-anchor={`panel:${plugin.id}/${spec.id}`}
-                  title={showTitle ? label : undefined} rule={showTitle} aria-label={label} onKeyDown={isolateSubmit}>
+                  title={showTitle ? label : undefined} inert={configState === 'busy' || ops.actionBusy || diagnostics.reloading} rule={showTitle} aria-label={label} onKeyDown={isolateSubmit}>
                   <PluginUiView pluginId={plugin.id} spec={spec} slotProps={{ registerEditSection: panels.registerEditSection }} label={t('plugins.drawer.settingsPanelLabel', { id: spec.id })} />
                 </ScreenSection>
               )
@@ -198,7 +202,7 @@ export function PluginDetailDialog({
                         </Stack>
                         {ops.editingSource && (
                           <Stack direction="vertical" gap="xs" className="plugin-package-source-editor">
-                            <PluginSourceInput value={ops.sourceDraft} onChange={(sourceDraft) => ops.patch({ sourceDraft })} onSubmit={() => void ops.handleUpdatePackage()} disabled={busy || ops.actionBusy} placeholder={t('plugins.package.newSourcePlaceholder')} ariaLabel={t('plugins.package.changeSource')} t={t} />
+                            <PluginSourceInput value={ops.sourceDraft} onChange={(sourceDraft) => ops.patch({ sourceDraft })} onSubmit={() => requestReload(() => void ops.handleUpdatePackage())} disabled={busy || ops.actionBusy} placeholder={t('plugins.package.newSourcePlaceholder')} ariaLabel={t('plugins.package.changeSource')} t={t} />
                           </Stack>
                         )}
                       </Stack>
@@ -209,7 +213,7 @@ export function PluginDetailDialog({
                 ]} />
                 <Stack direction="horizontal" gap="sm" align="center" wrap className="plugin-package-actions">
                   <Button size="sm" icon={<HelmxIcon name="refresh-cw" size={12} className={updating ? 'spin' : undefined} />}
-                    disabled={busy || ops.actionBusy || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => void ops.handleUpdatePackage()}>
+                    disabled={busy || ops.actionBusy || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => requestReload(() => void ops.handleUpdatePackage())}>
                     {t(updating ? 'plugins.package.updating' : 'plugins.package.updatePlugin')}
                   </Button>
                   <Button variant="danger" size="sm" icon="trash-2" disabled={busy || ops.actionBusy} onClick={() => ops.patch({ confirmRemoveOpen: true })}>
@@ -228,7 +232,7 @@ export function PluginDetailDialog({
                   <ul className="plugin-inuse-list flex-col-xs text-sm">{ops.inUseConfirm.usages.map((u) => <li key={`${u.kind}/${u.id}`} title={`${u.kind}/${u.id}`}>{u.label}</li>)}</ul>
                   <Stack direction="horizontal" gap="sm" align="center" justify="end" className="plugin-inuse-actions">
                     <Button variant="ghost" size="sm" onClick={() => ops.patch({ inUseConfirm: null })}>{t('common.cancel')}</Button>
-                    <Button variant="danger" size="sm" icon="square" disabled={busy || ops.actionBusy} onClick={() => void ops.handleForceDisable()}>{t('plugins.drawer.forceDisable')}</Button>
+                    <Button variant="danger" size="sm" icon="square" disabled={busy || ops.actionBusy} onClick={() => requestReload(() => void ops.handleForceDisable())}>{t('plugins.drawer.forceDisable')}</Button>
                   </Stack>
                 </div>
               </Callout>
@@ -272,7 +276,7 @@ export function PluginDetailDialog({
               <Stack direction="vertical" gap="sm">
                 <Stack direction="horizontal" gap="xs" align="center" wrap>
                   <Button size="sm" variant="secondary" icon="play" disabled={diagnostics.testing} onClick={() => void diagnostics.runQuickTest()}>{t(diagnostics.testing ? 'plugins.diagnostics.runningQuickTest' : 'plugins.diagnostics.runQuickTest')}</Button>
-                  {isExternalPlugin && <Button size="sm" variant="secondary" icon="rotate-cw" disabled={busy || diagnostics.reloading || toggling} onClick={() => void diagnostics.handleReloadPlugin()}>{t(diagnostics.reloading ? 'plugins.diagnostics.reloadingPlugin' : 'plugins.diagnostics.reloadPlugin')}</Button>}
+                  {isExternalPlugin && <Button size="sm" variant="secondary" icon="rotate-cw" disabled={busy || diagnostics.reloading || toggling} onClick={() => requestReload(() => void diagnostics.handleReloadPlugin())}>{t(diagnostics.reloading ? 'plugins.diagnostics.reloadingPlugin' : 'plugins.diagnostics.reloadPlugin')}</Button>}
                 </Stack>
                 <HelperText>{t(isExternalPlugin ? 'plugins.diagnostics.quickTestDesc' : 'plugins.diagnostics.builtinDoctorNote')}</HelperText>
                 {diagnostics.testError && <StatusCallout tone="err" selectable>{diagnostics.testError}</StatusCallout>}

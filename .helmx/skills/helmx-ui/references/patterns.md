@@ -287,7 +287,7 @@ export function TierFormDialog({
 
   return (
     <ModalDialog
-      size="lg" closeWatcher={false} closeDisabled={saving}
+      size="lg" closeWatcher={false} dirty={dirty} closeDisabled={saving}
       initialFocus="first-field" onSubmit={canSave ? onSave : undefined}
       open={open}
       onClose={onClose}

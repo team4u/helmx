@@ -204,6 +204,16 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
       }
       const parsed = parseLocationHash(window.location.hash)
       if (!isSameLocationState(parsed, store.lastSyncedLocation)) {
+        // Browser Back has already moved the history cursor. Restore the editor entry before
+        // asking the top layer to close, so cancelling leaves the draft and URL together.
+        const editor = !store.lastSyncedLocation.activeModal && Array.from(document.querySelectorAll<HTMLElement>('[data-editor-guard]'))
+          .findLast(el => !el.closest('[hidden], [inert]'))
+        if (editor) {
+          store.pendingHistoryMode = 'push'
+          flushLatestLocation()
+          if (editor.dataset.editorGuard === 'dirty') HelmxUi.dispatchCloseWatcherEscape(editor)
+          return
+        }
         store.navActions.applyExternalLocation(parsed)
         // A navigation redirected to the already-visible editor has no location change effect.
         if (store.pendingHistoryMode === 'replace') flushLatestLocation()

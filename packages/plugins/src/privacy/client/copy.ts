@@ -45,6 +45,7 @@ export const C = {
   loading: copy('Loading privacy rules…', '正在加载隐私规则…'),
   previewing: copy('Evaluating…', '正在检测…'),
   loadFailed: copy('Could not load privacy rules.', '无法加载隐私规则。'),
+  conflict: copy('These rules changed elsewhere. Copy your edits, then cancel to load the latest rules.', '同一项规则已在别处修改。请先复制草稿，再点取消载入最新规则。'),
   saveFailed: copy('Could not save privacy rules. Check the rules and try again.', '无法保存隐私规则。请检查规则后重试。'),
   previewFailed: copy('Could not evaluate the sample. Check the rules and try again.', '无法检测样例。请检查规则后重试。'),
   historyFailed: copy('Could not load the privacy receipt.', '无法加载隐私回执。'),

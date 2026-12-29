@@ -3,12 +3,12 @@ import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { Button, Card, EditorActions, ErrorText, LoadingState, Stack, isImeComposingEvent } from '@helmx/ui'
 import { C } from './copy.js'
 import type { EditorSectionProps } from '@helmx/protocol/browser'
-import { getConfig, saveConfig } from './model.js'
+import { getConfig, PrivacyConflict, saveConfig } from './model.js'
 import type { Config } from './types.js'
 
 export interface ConfigEditorState {
   config: Config
-  status: 'idle' | 'saving' | 'saved' | 'error'
+  status: 'idle' | 'saving' | 'saved' | 'error' | 'conflict'
   save: (update: (latest: Config) => Config) => Promise<boolean>
   clearStatus: () => void
 }
@@ -36,19 +36,23 @@ export function ConfigEditor({ children }: { children: (state: ConfigEditorState
   }, [callAction, retry])
 
   async function save(update: (latest: Config) => Config) {
-    if (saving.current) return false
+    if (saving.current || !config) return false
     saving.current = true
     setStatus('saving')
     try {
-      const saved = await saveConfig(callAction, update)
+      const saved = await saveConfig(callAction, config, update)
       // A refresh started before the write may still return the previous policy.
       read.current?.abort()
       setLoadFailed(false)
       setConfig(saved)
       setStatus('saved')
       return true
-    } catch {
-      setStatus('error')
+    } catch (error) {
+      if (error instanceof PrivacyConflict) {
+        read.current?.abort()
+        setConfig(error.latest)
+        setStatus('conflict')
+      } else setStatus('error')
       return false
     } finally {
       saving.current = false
@@ -72,12 +76,13 @@ export function PrivacyError({ message, retry }: { message: string; retry: () =>
   )
 }
 
-export function ConfigSection({ label, status, dirty, disabled, onSave, onCancel, children, registerEditSection }: EditorSectionProps & {
-  label?: string; status: ConfigEditorState['status']; dirty: boolean; disabled?: boolean
+export function ConfigSection({ label, status, dirty, disabled, conflict, onSave, onCancel, children, registerEditSection }: EditorSectionProps & {
+  label?: string; status: ConfigEditorState['status']; dirty: boolean; disabled?: boolean; conflict?: boolean
   onSave: () => void; onCancel: () => void; children: ReactNode
 }) {
   const t = usePluginTranslator()
   const saving = status === 'saving'
+  const blocked = disabled || conflict || status === 'conflict'
   useEffect(() => {
     if (saving || dirty) return registerEditSection?.(saving ? 'busy' : 'dirty')
   }, [saving, dirty, registerEditSection])
@@ -85,13 +90,14 @@ export function ConfigSection({ label, status, dirty, disabled, onSave, onCancel
     <Card variant="subtle" onKeyDown={event => {
       if (event.defaultPrevented || event.key !== 'Enter' || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey || isImeComposingEvent(event)) return
       event.preventDefault()
-      if (dirty && !disabled && !saving) onSave()
+      if (dirty && !blocked && !saving) onSave()
     }}>
       <Stack gap="sm">
         {children}
-        <EditorActions saveLabel={label ?? t(C.save)} saving={saving} saveDisabled={disabled || !dirty} onSave={onSave}
-          onCancel={dirty || status === 'error' ? onCancel : undefined} cancelLabel={t(C.cancel)}
+        <EditorActions saveLabel={label ?? t(C.save)} saving={saving} saveDisabled={blocked || !dirty} onSave={onSave}
+          onCancel={dirty || blocked || status === 'error' ? onCancel : undefined} cancelLabel={t(C.cancel)}
           leading={<>
+            {(conflict || status === 'conflict') && <ErrorText live>{t(C.conflict)}</ErrorText>}
             {status === 'error' && <ErrorText live>{t(C.saveFailed)}</ErrorText>}
             {status === 'saved' && !dirty && <span role="status" className="text-xs text-muted">{t(C.saved)}</span>}
           </>} />

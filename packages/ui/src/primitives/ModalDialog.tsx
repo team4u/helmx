@@ -37,6 +37,8 @@ export interface ModalDialogProps extends Omit<ModalShellProps, 'close'>,
   mobilePreview?: boolean
   suspended?: boolean
   onSuspendedChange?: (suspended: boolean) => void
+  /** Route browser dismissal through the dialog's own discard flow. */
+  dirty?: boolean
   closeDisabled?: boolean
   closeLabel?: string
   inline?: boolean
@@ -132,6 +134,13 @@ function OpenModal(props: ModalDialogProps) {
   const t = useUiTranslator()
   const { onClose, closeDisabled, inline, closeWatcher, title, description, size = 'md' } = props
   const contentRef = useRef<HTMLDivElement>(null)
+  const guard = closeDisabled ? 'busy' : props.dirty ? 'dirty' : undefined
+  useIsomorphicLayoutEffect(() => {
+    if (!guard) return
+    const prevent = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', prevent)
+    return () => window.removeEventListener('beforeunload', prevent)
+  }, [guard])
   const resumeRef = useRef<HTMLButtonElement>(null)
   const target = useContext(PreviewTarget)
   // An enclosing modal would make the resume control unreachable.
@@ -168,6 +177,7 @@ function OpenModal(props: ModalDialogProps) {
           <DialogContent
             ref={contentRef}
             aria-modal="true"
+            data-editor-guard={guard}
             {...modalContentProps(props, fullscreen ? 'fullscreen' : size, contentRef, sheet)}
             onScrollCapture={props.allowFullscreen || props.mobilePreview ? (event) => {
               const el = event.target

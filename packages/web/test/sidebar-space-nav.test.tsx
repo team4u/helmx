@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { act } from 'react'
+import { act, createElement, type ReactNode } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { withLiveStore } from './helpers/live-store-harness.js'
 import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
@@ -60,7 +60,7 @@ function navigation(store: () => HelmxStoreValue) {
   }
 }
 
-async function withSpaceApp(hash: string, fn: (app: ReturnType<typeof navigation>) => Promise<void>, ui = BASE_UI) {
+async function withSpaceApp(hash: string, fn: (app: ReturnType<typeof navigation>) => Promise<void>, ui = BASE_UI, children?: ReactNode) {
   clearWindowUiStateStorage()
   window.history.replaceState(null, '', hash)
   await withFetchJson([
@@ -70,8 +70,21 @@ async function withSpaceApp(hash: string, fn: (app: ReturnType<typeof navigation
   ], () => withLiveStore(async ({ store }) => {
     await flushMacrotask(25)
     await fn(navigation(store))
-  }), { fallback: [] })
+  }, { children }), { fallback: [] })
 }
+
+test('浏览器后退交给有草稿的编辑弹窗处理，继续编辑保留原地址', async () => {
+  const { ModalDialog } = await import('@helmx/ui')
+  let requests = 0
+  const editor = createElement(ModalDialog, { open: true, title: 'Edit', dirty: true, closeWatcher: false, onClose: () => { requests++ }, children: 'Draft' })
+  await withSpaceApp('#/settings/profiles', async app => {
+    await app.openTarget({ kind: 'profiles', profileId: 'assistant' })
+    await app.step(() => window.history.back())
+    assert.equal(requests, 1)
+    assert.equal(app.snap().target, 'settings/profiles/assistant')
+    assert.equal(app.snap().hash, '#/settings/profiles/assistant')
+  }, BASE_UI, editor)
+})
 
 test('空间导航：深链恢复、固定标签跨空间 MRU 恢复、关闭不复活、预览槽隔离与浏览器前进/后退', async () => {
   await withSpaceApp('#/c/1', async (app) => {

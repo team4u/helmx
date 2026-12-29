@@ -444,7 +444,7 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
     <>
       <ModalDialog size="lg"
         open={open} onClose={() => requestClose('dialog')} inline={inline} closeWatcher={false} initialFocus="first-field"
-        closeDisabled={write.pending}
+        dirty={dirty} closeDisabled={write.pending}
         onSubmit={draft ? () => { if (canSave) void handleSave() } : undefined}
         onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); requestClose('editor') } }}
         title={draft === null ? t(TERMINAL_COPY.managePresets) : draft.isNew ? t(TERMINAL_COPY.newPreset) : baseline?.name || t(TERMINAL_COPY.editPreset)}

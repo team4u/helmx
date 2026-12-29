@@ -5,7 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { PluginClientContext as ClientContext, ProfileDetailSlotProps, ToolDetailProps } from '@helmx/protocol'
 import * as HelmxPluginClient from '@helmx/plugin-client'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { deferred, makePlugin, makeSpyHost } from './helpers/fixtures.js'
 import { createBuiltinHostHarness, loadBuiltinExports } from './helpers/builtin-clients.js'
 
@@ -425,6 +425,10 @@ describe('memory-client-interactions', () => {
       const topicTa = await ensureSourceTextarea(ui.host, 'Topic memory')
       assert.ok(topicTa.value === '# Ports\n- Hub 3202' && /\/ 8000 chars/.test(ui.host.textContent!))
 
+      const summary = mustQuery<HTMLInputElement>(ui.host, 'input[aria-label="Summary (shown in topic index)"]')
+      await actType(summary, 'New summary')
+      await actKey(summary, 'Enter', { ctrlKey: true })
+      assert.equal(topicsStore.get('ports')?.description, 'New summary')
       await actType(topicTa, '# Ports\n- Hub 3202\n- Web 3201')
       await selectTarget(ui.host, 'MEMORY.md')
       assert.equal(await editorValue(ui.host), '# Core\n- Unsaved core draft')

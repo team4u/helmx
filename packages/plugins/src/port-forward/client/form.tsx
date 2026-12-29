@@ -55,7 +55,7 @@ export function PortForwardRuleDialog({
 
   return <>
     <ModalDialog size="lg"
-      open={open} closeDisabled={busy}
+      open={open} dirty={dirty} closeDisabled={busy}
       onClose={requestClose}
       inline={inline}
       closeWatcher={false}

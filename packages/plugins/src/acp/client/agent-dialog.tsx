@@ -226,7 +226,7 @@ export function AcpAgentDialog({
 
   return <>
     <ModalDialog size="lg"
-      open={open} closeDisabled={busy}
+      open={open} dirty={dirty || !!manualModelId} closeDisabled={busy}
       onClose={requestClose}
       inline={inline}
       closeWatcher={false}

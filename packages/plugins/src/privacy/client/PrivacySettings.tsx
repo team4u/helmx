@@ -4,7 +4,7 @@ import { usePluginTranslator } from '@helmx/plugin-client'
 import { Badge, Card, ErrorText, Field, HelperText, ScreenSection, Select, Stack, Textarea } from '@helmx/ui'
 import { ConfigEditor, ConfigSection, type ConfigEditorState } from './ConfigEditor.js'
 import { ACTION_LABEL, C, KIND_LABEL, LIST_LABEL } from './copy.js'
-import { ACTIONS, applySettingsDraft, CONFIG_LISTS, DEFAULT_ACTION, KINDS, PROVIDER_LISTS, RULE_LISTS, sameEntries, type ConfigList } from './model.js'
+import { ACTIONS, applySettingsDraft, CONFIG_LISTS, DEFAULT_ACTION, hasPrivacyConflict, KINDS, PROVIDER_LISTS, RULE_LISTS, sameEntries, type ConfigList } from './model.js'
 import { PrivacyPreview } from './PrivacyPreview.js'
 import type { Action, Config } from './types.js'
 
@@ -15,6 +15,7 @@ export function PrivacySettings({ registerEditSection }: EditorSectionProps) {
 function SettingsForm({ config, status, save, clearStatus, registerEditSection }: ConfigEditorState & EditorSectionProps) {
   const t = usePluginTranslator()
   const [baseline, setBaseline] = useState(config)
+  const [conflict, setConflict] = useState(false)
   const [actions, setActions] = useState<Config['actions']>()
   const [listText, setListText] = useState<Partial<Record<ConfigList, string>>>({})
   const draft = useMemo(() => {
@@ -34,6 +35,7 @@ function SettingsForm({ config, status, save, clearStatus, registerEditSection }
   const saving = status === 'saving'
 
   if (baseline !== config) {
+    if (hasPrivacyConflict(config, baseline, draft)) setConflict(true)
     const merged = applySettingsDraft(config, baseline, draft)
     const text = { ...listText }
     for (const key of RULE_LISTS) {
@@ -64,6 +66,7 @@ function SettingsForm({ config, status, save, clearStatus, registerEditSection }
   )
 
   function resetDraft() {
+    setConflict(false)
     setActions(undefined)
     setListText({})
   }
@@ -75,7 +78,7 @@ function SettingsForm({ config, status, save, clearStatus, registerEditSection }
 
   return (
     <Stack gap="md">
-      <ConfigSection registerEditSection={registerEditSection} status={status} dirty={dirty} disabled={providerConflict} onSave={() => void saveDraft()}
+      <ConfigSection registerEditSection={registerEditSection} status={status} dirty={dirty} disabled={providerConflict} conflict={conflict && dirty} onSave={() => void saveDraft()}
         onCancel={() => { clearStatus(); resetDraft() }}>
         <ScreenSection title={t(C.actions)} titleExtra={actionsDirty && unsaved} collapsible rule>
           <Stack gap="md">

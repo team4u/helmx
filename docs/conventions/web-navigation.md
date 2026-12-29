@@ -84,7 +84,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 **文件和产物**。会话、输入框和全局搜索默认打开预览弹窗。工作台内打开文件时复用预览标签。文件与产物预览提供「在工作台打开」，文件链接的 `Shift+单击` 和全局搜索的 `Mod+Enter` 也可直接固定。弹窗与工作台共用 `DocumentTarget` 和 `PreviewShell`，`file` 与 `artifact` 的身份按 `rightStageFrameKey` 判断。跟随文档内链接和前进后退时，只替换阅读正文，保留前台弹窗及全屏状态。已收起的文档保留各自的实例。确认会话删除后清理对应的预览，目录暂未包含该会话时保留预览。新的打开请求会取消旧文件校验，返回结果还要核对来源窗格、会话和执行环境。关闭回到来源，转入工作台时跳过临时预览路径并传递阅读状态。HTML 预览离屏、被弹窗遮挡或隐藏时撤销脚本运行授权。工作台在内联和覆盖布局间移动前也要撤权，避免移动 iframe 导致脚本再次执行。恢复阅读时保持静态，需用户再次明确运行。
 
-设置中心通过 `useCenterDialogNavigation` 读取当前面板目标，插件通过 `useScreenDialog` 读写所属 Screen 参数。调用方保留原有路径、参数和值，并为 URL 驱动的弹窗传 `closeWatcher={false}`，让浏览器负责历史回退。
+设置中心通过 `useCenterDialogNavigation` 读取当前面板目标，插件通过 `useScreenDialog` 读写所属 Screen 参数。调用方保留原有路径、参数和值，并为 URL 驱动的弹窗传 `closeWatcher={false}`。有未保存修改的 `ModalDialog` 传 `dirty`，提交中传 `closeDisabled`。浏览器后退时 `HelmxStoreProvider` 会保留编辑地址，未保存的弹窗沿用 Esc 的关闭和放弃确认流程。弹窗负责实现 `onClose` 中的确认。
 
 ## 3. 新建对话待命态（Agent Standby）与首发落库
 

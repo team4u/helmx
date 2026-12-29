@@ -169,7 +169,7 @@ function PresetForm({ preset, missing, initialDraft, savedWorkflows, inline, onC
   return (
     <>
       <ModalDialog size="lg"
-        open inline={inline} closeWatcher={false} initialFocus="first-field" onClose={requestClose} closeDisabled={busy} className="wf-lib-dialog"
+        open inline={inline} closeWatcher={false} initialFocus="first-field" onClose={requestClose} dirty={dirty} closeDisabled={busy} className="wf-lib-dialog"
         onSubmit={canSave ? handleSave : undefined}
         title={isCreate ? t(COPY.presetsNewTitle) : preset.name}
         titleExtra={!isCreate ? (

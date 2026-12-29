@@ -184,7 +184,7 @@ function VaultManagerWindow({
   if (mode === 'link') {
     return <>
       <ModalDialog size="md"
-        open onClose={requestClose} closeDisabled={busy} inline={inline} title={t(NOTES_COPY.linkVaultDrawerTitle)} initialFocus="first-field"
+        open onClose={requestClose} dirty={!!dirty} closeDisabled={busy} inline={inline} title={t(NOTES_COPY.linkVaultDrawerTitle)} initialFocus="first-field"
         onSubmit={() => void submitLink()}
         footer={
           <EditorActions
@@ -229,7 +229,7 @@ function VaultManagerWindow({
   return (
     <>
       <ModalDialog size="md"
-        open onClose={requestClose} closeDisabled={busy} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
+        open onClose={requestClose} dirty={!!dirty} closeDisabled={busy} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
         onSubmit={canRename && renameTarget ? () => void submitRename(renameTarget) : undefined}
         onEscapeKeyDown={(event) => { if (renaming !== null) { event.preventDefault(); cancelRename() } }}
         footer={

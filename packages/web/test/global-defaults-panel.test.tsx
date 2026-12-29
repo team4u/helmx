@@ -58,8 +58,8 @@ async function mountDefaultsPanel(savedMap: Record<string, string>, options: Mou
         if (body.modelThinkingLevel === '') delete levels[String(body.modelThinking)]
         else levels[String(body.modelThinking)] = String(body.modelThinkingLevel)
       }
-      savedDefaults.defaultModel = typeof body.model === 'string' ? body.model : ''
-      savedDefaults.defaultThinkingLevel = typeof body.thinkingLevel === 'string' ? body.thinkingLevel : ''
+      if (typeof body.model === 'string') savedDefaults.defaultModel = body.model
+      if (typeof body.thinkingLevel === 'string') savedDefaults.defaultThinkingLevel = body.thinkingLevel
       return jsonOk(defaultSavePayload({ defaultModel: savedDefaults.defaultModel, defaultThinkingLevel: savedDefaults.defaultThinkingLevel, modelThinkingLevels: { ...levels } }))
     }
     if (path === '/api/models/override-counts') return jsonOk({ sessionOverrideCount: 7, tempOverrideCount: 2 })
@@ -121,7 +121,7 @@ test('GlobalDefaultsPanel: per-model rows, validation block, precedence, tier cl
     await actClick(panel.container.querySelector<HTMLButtonElement>('.model-defaults-row button[aria-label="Remove this entry"]')!)
     assert.ok(panel.container.querySelector('#model-defaults-permodel-0') === null)
     await actClick(findSaveBtn(panel.container))
-    assert.deepEqual(panel.putBodies, [{ model: '', thinkingLevel: '', compactionModel: '', compactionThinkingLevel: '', modelThinkingLevels: {} }])
+    assert.deepEqual(panel.putBodies, [{ modelThinkingLevels: {} }])
   })
 
   await withDefaultsPanel({}, {}, async (panel) => {
@@ -156,7 +156,7 @@ test('GlobalDefaultsPanel: per-model rows, validation block, precedence, tier cl
     await pickModelOption(defBtn, 'tier/scout')
     assert.ok(defBtn.textContent?.includes('tier/scout') && defBtn.textContent?.includes('· max'))
     await actClick(findSaveBtn(panel.container))
-    assert.deepEqual([panel.putBodies.length, panel.putBodies[0]?.model, panel.putBodies[0]?.thinkingLevel], [1, 'tier/scout', ''])
+    assert.deepEqual(panel.putBodies, [{ model: 'tier/scout', thinkingLevel: '' }])
     assert.match(status(), /thinking level: max/)
   })
 
@@ -247,9 +247,9 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
 })
 
 test('GlobalDefaultsPanel: sticky actions survive filtering, drafts survive navigation and cancel uses the latest defaults', async () => {
+  const defaults = { defaultModel: 'openai/gpt-4o-mini', defaultThinkingLevel: 'medium', defaultCompactionModel: '', modelThinkingLevels: {} }
   const store = makeTestStore({
-    locale: 'en', models: CATALOG_MODELS,
-    modelDefaults: { defaultModel: 'openai/gpt-4o-mini', defaultThinkingLevel: 'medium', defaultCompactionModel: '', modelThinkingLevels: {} },
+    locale: 'en', models: CATALOG_MODELS, modelDefaults: defaults,
     profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', model: 'anthropic/claude-3-7-sonnet', defaultModel: 'anthropic/claude-3-7-sonnet' }],
     conversations: [],
   })
@@ -266,8 +266,13 @@ test('GlobalDefaultsPanel: sticky actions survive filtering, drafts survive navi
     assert.ok(body.lastElementChild?.matches('.helmx-editor-actions[data-sticky]'))
     assert.equal(body.querySelectorAll('.model-defaults-panel > .helmx-card-subtle').length, 3)
     assert.ok(findSaveBtn(container).disabled)
-    await actClick(buttonByText(container, 'Add')!)
+    await actClick(buttonByText(container, /^Add$/)!)
     assert.ok(findSaveBtn(container).disabled)
+    const catalog = store as unknown as { patchCatalog(p: unknown): void }
+    await act(() => catalog.patchCatalog({ modelDefaults: { ...defaults, modelThinkingLevels: { 'openai/gpt-4o-mini': 'low' } } }))
+    assert.equal(container.querySelectorAll('.model-defaults-row').length, 2)
+    assert.ok(findSaveBtn(container).disabled)
+    await act(() => catalog.patchCatalog({ modelDefaults: defaults }))
     await actClick(buttonByText(container, 'Cancel')!)
     assert.ok(!container.querySelector('.model-defaults-row'))
     await pickModelOption(container.querySelector<HTMLButtonElement>('#model-defaults-model')!, 'claude-3-7-sonnet')

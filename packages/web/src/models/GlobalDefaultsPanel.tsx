@@ -51,7 +51,13 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
   const baseline = useMemo(() => toDraft(defaultModelInfo), [defaultModelInfo])
   const conversation = edits.conversation ?? baseline.conversation
   const compaction = edits.compaction ?? baseline.compaction
-  const rows = edits.rows ?? baseline.rows
+  const rowsBase = JSON.stringify(baseline.rows)
+  // An empty Add row is a local placeholder. It must not freeze the server's list.
+  const rows = useMemo(() => {
+    if (!edits.rows) return baseline.rows
+    if (edits.rowsBase !== undefined) return edits.rows
+    return [...baseline.rows, ...edits.rows.map((row, index) => ({ ...row, key: baseline.rows.length + index }))]
+  }, [baseline, edits])
   const invalidRowIndices = useMemo(() => findInvalidModelThinkingRowIndices(rows), [rows])
   const changedRows = useMemo(() => {
     const selected = rows.filter(row => row.model)
@@ -60,11 +66,22 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
   }, [rows, invalidRowIndices, baseline, defaultModelInfo])
   const changedConversation = !sameChoice(conversation, baseline.conversation)
   const changedCompaction = !sameChoice(compaction, baseline.compaction)
+  const staleRows = changedRows && edits.rowsBase !== undefined && edits.rowsBase !== rowsBase
   const keepRows = changedRows || rows.some(row => !row.model)
   const dirty = changedRows || changedConversation || changedCompaction
   const hasDraft = dirty || keepRows
   const cancel = useStableCallback(() => { clearEdits(); setSaveError(null) })
-  const patch = (next: DefaultsEdits) => { setSaveError(null); setEdits({ ...edits, ...next }) }
+  const patch = (next: DefaultsEdits) => {
+    setSaveError(null)
+    if (next.rows) {
+      const filled = next.rows.filter(row => row.model)
+      if (filled.length === baseline.rows.length && filled.every((row, i) => sameChoice(row, baseline.rows[i]!))) {
+        next.rows = next.rows.filter(row => !row.model)
+        next.rowsBase = undefined
+      } else next.rowsBase = edits.rowsBase ?? rowsBase
+    }
+    setEdits({ ...edits, ...next })
+  }
   const updateRow = (key: number, next: ModelThinkingRow) => patch({ rows: rows.map(row => row.key === key ? { key, ...next } : row) })
 
   useEffect(() => {
@@ -75,6 +92,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
       conversation: changedConversation ? edits.conversation : undefined,
       compaction: changedCompaction ? edits.compaction : undefined,
       rows: keepRows ? edits.rows : undefined,
+      rowsBase: keepRows ? edits.rowsBase : undefined,
     })
   }, [saving, edits, changedConversation, changedCompaction, keepRows, hasDraft, cancel, setEdits])
 
@@ -90,7 +108,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
 
   const getSnapshot = useStableCallback(() => JSON.stringify(baseline))
   const handleSave = () => {
-    if (!dirty || saving) return
+    if (!dirty || saving || staleRows) return
     const issue = reviewModelThinkingRows(rows)
     if (issue) {
       if (!sec.perModel) onResetSearch?.()
@@ -100,7 +118,11 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
     setSaveError(null)
     return execute('save', async (isCurrent) => {
       const snapshot = getSnapshot()
-      const saved = await assetsApi.setDefaultModel(conversation.model, conversation.level, compaction.model, compaction.level, undefined, modelThinkingLevelsFromRows(rows))
+      const saved = await assetsApi.setDefaultModel(
+        changedConversation ? conversation.model : undefined, changedConversation ? conversation.level : undefined,
+        changedCompaction ? compaction.model : undefined, changedCompaction ? compaction.level : undefined,
+        undefined, changedRows ? modelThinkingLevelsFromRows(rows) : undefined,
+      )
       if (!isCurrent()) return
       const savedSnapshot = JSON.stringify(toDraft(saved))
       const superseded = () => ![snapshot, savedSnapshot].includes(getSnapshot())
@@ -171,9 +193,9 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
           </Card>
         )}
       </Stack>
-      <EditorActions sticky saving={saving} saveDisabled={!dirty} onSave={handleSave} saveLabel={t(saving ? 'models.saving' : 'common.save')}
+      <EditorActions sticky saving={saving} saveDisabled={!dirty || staleRows} onSave={handleSave} saveLabel={t(saving ? 'models.saving' : 'common.save')}
         onCancel={hasDraft ? cancel : undefined} cancelLabel={t('common.cancel')}
-        leading={saveError && <StatusCallout tone="err" breakWord remediation={resolveModelErrorRemediation(saveError, t)} onRetry={handleSave} retryLabel={t('common.retry')} retryDisabled={!dirty || saving}>{saveError}</StatusCallout>} />
+        leading={staleRows ? <StatusCallout tone="warn">{t('models.defaults.changedExternally')}</StatusCallout> : saveError && <StatusCallout tone="err" breakWord remediation={resolveModelErrorRemediation(saveError, t)} onRetry={handleSave} retryLabel={t('common.retry')} retryDisabled={!dirty || saving}>{saveError}</StatusCallout>} />
     </>
   )
 }

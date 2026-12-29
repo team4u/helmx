@@ -10,12 +10,14 @@ export interface DefaultsEdits {
   conversation?: ModelThinkingRow
   compaction?: ModelThinkingRow
   rows?: Array<ModelThinkingRow & { key: number }>
+  rowsBase?: string
 }
 
 export function parseDefaultsEdits(value: unknown): DefaultsEdits | undefined {
   const isChoice = (v: unknown): v is ModelThinkingRow => isRecord(v) && typeof v.model === 'string' && typeof v.level === 'string'
   if (!isRecord(value)) return
-  const { conversation, compaction, rows } = value
+  const { conversation, compaction, rows, rowsBase } = value
+  if (rowsBase !== undefined && typeof rowsBase !== 'string') return
   if (conversation !== undefined && !isChoice(conversation)) return
   if (compaction !== undefined && !isChoice(compaction)) return
   if (rows !== undefined) {
@@ -26,7 +28,7 @@ export function parseDefaultsEdits(value: unknown): DefaultsEdits | undefined {
       previous = row.key
     }
   }
-  return { conversation, compaction, rows }
+  return { conversation, compaction, rows, rowsBase }
 }
 
 export type ModelThinkingRowIssue = { kind: 'missingLevel'; model: string } | { kind: 'duplicate'; model: string }

@@ -94,7 +94,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
 
   return <>
     <ModalDialog
-      open size="md" inline={inline} closeWatcher={false} closeDisabled={actions.pending} onClose={requestClose}
+      open size="md" inline={inline} closeWatcher={false} dirty={dirty} closeDisabled={actions.pending} onClose={requestClose}
       title={title} aria-label={title} description={creating ? undefined : t(C.edit)}
       closeLabel={t(C.close)} initialFocus="first-field" onSubmit={submit}
       footer={

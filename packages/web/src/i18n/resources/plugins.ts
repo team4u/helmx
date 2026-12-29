@@ -134,6 +134,7 @@ export const pluginsMessages = defineMessages({
   'plugins.config.resetDefaultTitle': ['Reset to default', '重置为默认值'],
   'plugins.config.clear': ['Clear', '清除'],
   'plugins.config.modelUnset': ['No model selected', '未选择模型'],
+  'plugins.config.finishPanel': ['Save or cancel the changes below before updating this configuration.', '请先保存或取消下方分区的修改，再更新此配置。'],
   'plugins.config.savedNotice': ['Saved configuration for {name}', '已保存「{name}」的配置'],
   'plugins.config.resetNotice': ['Restored {field} to its default', '「{field}」已恢复默认值'],
   'plugins.config.clearedNotice': ['Cleared {field}', '已清除「{field}」'],

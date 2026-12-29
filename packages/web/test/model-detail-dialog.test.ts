@@ -206,6 +206,7 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
     const chip = container.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
     await actType(apiKeyInput, 'unsaved-secret-123'); await actType(urlInput, 'http://127.0.0.1:9009/v1'); await actClick(chip)
     await actClick(buttonByText(container, 'Test connection')!)
+    assert.ok(apiKeyInput.disabled && urlInput.disabled)
     await rerender(drawerEl({ provider: makeCustom(true), onTestConnection: () => firstTest.promise }))
     assert.deepEqual([apiKeyInput.value, urlInput.value, chip.getAttribute('aria-checked')], ['unsaved-secret-123', 'http://127.0.0.1:9009/v1', 'false'])
 

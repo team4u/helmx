@@ -23,6 +23,7 @@ export type PluginEditState = 'idle' | 'dirty' | 'busy'
 export interface PluginConfigFormProps {
   pluginId: string; pluginName?: string; config: PluginConfigResponse; locale: HelmxLocale
   onSaved: () => void | Promise<void>; inline?: boolean; submitRef?: React.MutableRefObject<(() => void) | null>
+  writesBlocked?: boolean
   onEditStateChange?: (state: PluginEditState) => void
 }
 
@@ -41,7 +42,7 @@ function countFields(fields: readonly SchemaFormFieldSpec[]): number {
   return fields.reduce((count, field) => count + 1 + countFields(field.fields ?? []), 0)
 }
 
-export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved, inline = false, submitRef, onEditStateChange }: PluginConfigFormProps): React.JSX.Element {
+export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved, inline = false, submitRef, onEditStateChange, writesBlocked }: PluginConfigFormProps): React.JSX.Element {
   const t = useMemo(() => createWebTranslator(locale), [locale])
   const focusRequest = useOptionalSearchFocusAnchor()
   const [feedback, setFeedback] = useState<{ message: string; tone: UiNoticeLevel; body?: string } | null>(null)
@@ -151,7 +152,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     })
 
   const save = () => {
-    if (writes.isBusy() || !hasChanges) return
+    if (writesBlocked || writes.isBusy() || !hasChanges) return
     setRequestError(null)
     setSubmitAttempted(true)
     if (validation.firstError !== undefined) {
@@ -224,7 +225,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
             </span>
           ),
           actions: resetPath ? (
-            <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={writing} onClick={() => {
+            <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={writing || writesBlocked} onClick={() => {
               const resetBoth = resetModel && resetLevel
               const paths = resetBoth ? [resetPath, levelPath] : [resetPath]
               void writePatch(buildResetFieldPayload(resetPath, resetBoth ? field.thinkingLevelField : undefined), { field, paths })
@@ -255,10 +256,11 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
         </Stack>
       )}
       {requestError ? (
-        <StatusCallout tone="err" selectable onRetry={requestError.retry} retryLabel={t('common.retry')} retryDisabled={writing}>{requestError.message}</StatusCallout>
+        <StatusCallout tone="err" selectable onRetry={requestError.retry} retryLabel={t('common.retry')} retryDisabled={writing || writesBlocked}>{requestError.message}</StatusCallout>
       ) : submitAttempted && validation.firstError !== undefined && <StatusCallout tone="err" selectable>{validation.firstError}</StatusCallout>}
       {feedback && <StatusCallout tone={feedback.tone === 'success' ? 'ok' : feedback.tone === 'error' ? 'err' : feedback.tone === 'warning' ? 'warn' : 'info'} role={feedback.tone === 'error' ? 'alert' : 'status'} breakWord>{feedback.message}{feedback.body ? ` ${feedback.body}` : ''}</StatusCallout>}
-      <EditorActions busy={writing} saving={savePending} saveDisabled={!hasChanges} onSave={save} saveLabel={t('common.save')}
+      {writesBlocked && <HelperText>{t('plugins.config.finishPanel')}</HelperText>}
+      <EditorActions busy={writing} saving={savePending} saveDisabled={writesBlocked || !hasChanges} onSave={save} saveLabel={t('common.save')}
         onCancel={hasChanges || requestError ? cancel : undefined} cancelLabel={t('common.cancel')} />
     </Stack>
   )

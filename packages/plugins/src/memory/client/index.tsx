@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Reac
 import type { ProfileDetailSlotProps } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, Card, ConfirmDialog, EditorActions, ErrorText, Field, HelmxIcon, HelperText, IconButton, Input,
-  LoadingState, MarkdownEditor, ScreenSection, Select, Stack, Switch, useKeepAliveCleanup, type SelectOption,
+  LoadingState, MarkdownEditor, ScreenSection, Select, Stack, Switch, isImeComposingEvent, useKeepAliveCleanup, type SelectOption,
 } from '@helmx/ui'
 import { formatErrorMessage, usePluginContext, usePluginLocale, usePluginTranslator, useScreenParams } from '@helmx/plugin-client'
 import {
@@ -89,13 +89,14 @@ function MemoryCreateTopicForm(props: {
   useEffect(() => { slugInputRef.current?.focus({ preventScroll: true }) }, [])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.defaultPrevented || event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return
+    if (event.defaultPrevented || isImeComposingEvent(event)) return
     if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       if (busy === null) { event.preventDefault(); event.stopPropagation(); onCancel() }
       return
     }
-    if (event.key === 'Enter' && !event.altKey && !event.shiftKey && event.metaKey !== event.ctrlKey && canCreate) {
-      event.preventDefault(); event.stopPropagation(); onCreate()
+    if (event.key === 'Enter' && !event.altKey && !event.shiftKey && event.metaKey !== event.ctrlKey) {
+      event.preventDefault()
+      if (canCreate) onCreate()
     }
   }
 
@@ -147,7 +148,11 @@ function MemoryEditorBody(props: {
   })
 
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" onKeyDown={event => {
+      if (event.defaultPrevented || event.key !== 'Enter' || event.altKey || event.shiftKey || event.ctrlKey === event.metaKey || isImeComposingEvent(event)) return
+      event.preventDefault()
+      if (!locked && activeDirty) onSave()
+    }}>
       <Stack direction="horizontal" align="center" gap="sm" className="memory-target-bar">
         <div className="memory-target-select">
           <Select size="sm" aria-label={t(C.targetSelectLabel)} value={view.activeTarget} options={targetOptions} searchable={targetOptions.length > 6} disabled={locked} onChange={(ev) => onTargetChange(ev.target.value)} />

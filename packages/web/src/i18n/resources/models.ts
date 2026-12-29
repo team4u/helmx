@@ -210,7 +210,7 @@ export const modelsMessages = defineMessages({
   'models.defaults.inheritGlobalTag': ['Follows global default', '继承全局默认'],
   'models.defaults.profileSummaryCount': ['{overridden} of {total} profiles pinned', '{overridden}/{total} 个角色独立指定'],
   'models.defaults.activeCount': ['{count} conversations', '{count} 个会话中生效'],
-  'models.defaults.changedExternally': ['Defaults changed during the save. Review your draft or cancel to load the latest settings.', '保存期间默认设置已更新。请核对草稿，或取消修改以载入最新设置。'],
+  'models.defaults.changedExternally': ['Defaults changed elsewhere. Review your draft or cancel to load the latest settings.', '默认设置已在别处更新。请核对草稿，或取消修改以载入最新设置。'],
   'models.override.layerGlobal': ['Global', '全局'],
   'models.override.layerProfile': ['Profile', '角色'],
   'models.override.layerSession': ['Session', '会话'],

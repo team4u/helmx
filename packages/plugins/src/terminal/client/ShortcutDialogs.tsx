@@ -429,7 +429,7 @@ function ShortcutForm({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} onClose={() => requestClose('dialog')} inline={inline} closeWatcher={false} closeDisabled={saving}
+        open={open} onClose={() => requestClose('dialog')} inline={inline} closeWatcher={false} dirty={macroDirty || !!keybar} closeDisabled={saving}
         title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
         initialFocus={isEditing ? 'first-field' : 'container'}
         onSubmit={isEditing && canSaveMacro ? () => void handleSaveEditor() : activeTab === 'keybar' ? saveKeybar : undefined}

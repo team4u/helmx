@@ -50,7 +50,7 @@ function SaveTemplateDialog(props: {
 
   return <>
     <ModalDialog
-      open inline={props.inline} onClose={requestClose} size="md" initialFocus="first-field" onSubmit={submit}
+      open inline={props.inline} dirty={!!(form.name || form.id || form.description)} onClose={requestClose} size="md" initialFocus="first-field" onSubmit={submit}
       title={t(C.templateSaveTitle)} description={tiersTemplateCountSummary(Object.keys(tiers).length, locale)}
       closeDisabled={props.pending} closeLabel={t(C.close)}
       footer={
