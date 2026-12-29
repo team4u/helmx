@@ -16,7 +16,7 @@
  * Exit codes: 0 success; non-zero child exit code on failure; 2 on CLI usage errors.
  */
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { nativeTscBin, nativeTscVersion } from './typecheck.mjs';
 import path from 'node:path';
 import { generateUiHig } from './generate-ui-hig.mjs';
 import { hashDirectoryInto, hashFileInto, isRealDirectory, isRegularFile } from './lib/fs-hash.mjs';
@@ -32,8 +32,7 @@ import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import { pruneStalePluginDistDirs } from '../packages/plugins/scripts/clean-dist.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
-const require = createRequire(import.meta.url);
-const defaultTscBin = require.resolve('typescript/bin/tsc');
+const BACKEND_CACHE_ENTRIES = 6;
 
 const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub', 'cli'];
 const TYPECHECK_BACKEND_PACKAGES = ALL_BACKEND_PACKAGES.filter(pkg => pkg !== 'cli');
@@ -54,10 +53,9 @@ function tsBuildInfoPathForPackage(repoRoot, pkg) {
  * @returns {string}
  */
 export function computeBackendTscFingerprint(repoRoot, plan) {
-  const ts = require('typescript');
   const hash = createHash('sha256');
   hash.update(`backend-tsc-cas:${BACKEND_TSC_CAS_SCHEMA}\0`);
-  hash.update(`ts:${ts.version}\0mode:${plan.mode}\0pkgs:${plan.cleanPackages.join(',')}\0`);
+  hash.update(`ts:${nativeTscVersion}\0mode:${plan.mode}\0pkgs:${plan.cleanPackages.join(',')}\0`);
   hashFileInto(hash, 'tsconfig.base.json', path.join(repoRoot, 'tsconfig.base.json'));
   hashFileInto(hash, 'tsconfig.build.json', path.join(repoRoot, 'tsconfig.build.json'));
   hashFileInto(hash, 'pnpm-lock.yaml', path.join(repoRoot, 'pnpm-lock.yaml'));
@@ -141,7 +139,7 @@ export function saveBackendTscToCas(repoRoot, plan, opts = {}) {
     namespace: 'tsc-backend',
     key: `${plan.mode}-${fingerprint}`,
     dirs,
-    maxEntries: 6,
+    maxEntries: BACKEND_CACHE_ENTRIES,
     collectOptions: { ignoredDirNames: BACKEND_DIST_IGNORED_DIRS },
   });
   if (ok) {
@@ -153,7 +151,7 @@ export function saveBackendTscToCas(repoRoot, plan, opts = {}) {
           namespace: 'tsc-backend-buildinfo',
           key: `${pkg}-${fingerprint}`,
           srcFile: bi,
-          maxEntries: 48,
+          maxEntries: BACKEND_CACHE_ENTRIES * ALL_BACKEND_PACKAGES.length,
         });
       }
     }
@@ -216,7 +214,7 @@ export function parseBuildArgs(argv = [], env = process.env) {
 export function planBuildStages(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
   const execPath = options.execPath ?? process.execPath;
-  const tscBin = options.tscBin ?? defaultTscBin;
+  const tscBin = options.tscBin ?? nativeTscBin;
   const mode = options.mode ?? 'full';
   const force = options.force === true;
   const quiet = options.quiet === true;

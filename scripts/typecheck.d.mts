@@ -1,3 +1,6 @@
+export declare const nativeTscBin: string
+export declare const nativeTscVersion: string
+
 export interface TypecheckTarget {
   label: string
   project: string

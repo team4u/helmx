@@ -26,7 +26,6 @@ import { resolveLocalTestFilter } from './lib/verify-scope.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
-const defaultTscBin = require.resolve('typescript/bin/tsc');
 const defaultOxlintBin = path.join(path.dirname(require.resolve('oxlint/package.json')), 'bin', 'oxlint');
 
 export function verifyUsageText() {
@@ -78,7 +77,7 @@ export function planVerifyStages(options = {}) {
   const script = (file) => path.join(repoRoot, 'scripts', file);
   return {
     force, skipTests, quiet,
-    buildPlan: planBuildStages({ repoRoot, execPath, tscBin: options.tscBin ?? defaultTscBin, mode: 'full', force, quiet }),
+    buildPlan: planBuildStages({ repoRoot, execPath, tscBin: options.tscBin, mode: 'full', force, quiet }),
     lintCommand: { cmd: execPath, args: [oxlintBin], label: 'lint' },
     hygieneCommand: { cmd: execPath, args: [script('check-test-hygiene.mjs')], label: 'check:hygiene' },
     testsCommand: skipTests ? null : { cmd: execPath, args: [script('test-suites.mjs'), 'all', '--use-dist'], label: 'test:all' },

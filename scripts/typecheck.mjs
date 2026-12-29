@@ -37,12 +37,12 @@ import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
-// Both releases publish a `tsc` bin. Keep the native CLI private to this checker so
-// package scripts and the build keep using the workspace compiler and its JS API.
+// Resolve the native CLI separately so tooling that imports the TypeScript JS API keeps it.
 const nativeRequire = createRequire(require.resolve('@helmx/typecheck/package.json'));
 const nativePackage = nativeRequire.resolve('typescript-native/package.json');
 const nativeTsc = nativeRequire('typescript-native/package.json');
-const nativeTscBin = path.resolve(path.dirname(nativePackage), nativeTsc.bin.tsc);
+export const nativeTscBin = path.resolve(path.dirname(nativePackage), nativeTsc.bin.tsc);
+export const nativeTscVersion = nativeTsc.version;
 
 const CACHE_VERSION = 3;
 const DEFAULT_CACHE_REL = path.join('node_modules', '.cache', 'tsc', 'typecheck-fingerprints.json');
