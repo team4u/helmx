@@ -318,6 +318,19 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.deepEqual(search.hits.map((hit) => [hit.conversationId, hit.title, hit.ownedBy]), [[id, updated.title, 'helmx']])
   })
 
+  it('rolls back the root and its initial membership if binding the creation receipt fails', async t => {
+    const { store, database, close, reopen } = await openTestStore(t, 'helmx-root-rollback-', { onError: () => {} })
+    await database.db.run("INSERT INTO helmx_conversation_requests(request_key, fingerprint, input_id) VALUES ('r', 'f', 'i')")
+    failNextWrite(database, 'UPDATE helmx_conversation_requests SET conversation_id')
+    store.upsertConv(conv(8), 'r', { pluginId: 'test:teams', name: 'member', json: '{"group":"a"}' })
+    await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed', 500)
+    await close()
+    const restored = await reopen()
+    assert.equal(restored.store.getConv(8), undefined)
+    assert.equal(restored.store.getPluginSessionDoc('test:teams', 'member', 8), undefined)
+    assert.ok(await restored.database.db.get("SELECT 1 FROM helmx_conversation_requests WHERE request_key = 'r' AND conversation_id IS NULL"))
+  })
+
   it('rolls back the whole deletion when the final session document purge fails', async (t) => {
     const { store, database, close, reopen } = await openTestStore(t, 'helmx-delete-rollback-', { onError: () => {} })
     store.upsertConv(conv(1))
