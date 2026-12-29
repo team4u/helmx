@@ -87,6 +87,25 @@ test('SDK paging follows row cursors and group slices in both directions, then r
   }))
 })
 
+test('picker keeps forward and back cursors while unrelated cards in the group are updating', async () => {
+  const store = makeTestStore()
+  const rows = [1, 2, 3].map(id => makeConversation(id, { createdAt: id, status: 'working' }))
+  let page!: ReturnType<typeof useConversationQuery>
+  function Probe() { page = useConversationQuery({ limit: 1 }); return null }
+  let seq = 1
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
+    rows[0] = { ...rows[0]!, stateChangeSeq: ++seq }
+    return archiveQueryFixture(store, json as ConversationTreeQuery, rows)
+  } }, () => withStoreRoot(store, <Probe />, async () => {
+    assert.equal(page.rows?.[0]?.root.id, 3)
+    await act(async () => page.next!())
+    assert.equal(page.rows?.[0]?.root.id, 2)
+    await act(async () => page.previous!())
+    assert.equal(page.rows?.[0]?.root.id, 3)
+    assert.equal(seq, 4)
+  }))
+})
+
 test('SDK ignores a stale initial card, then keeps observing updates after automatic recovery', async () => {
   const store = makeTestStore()
   let page!: ReturnType<typeof useConversationQuery>

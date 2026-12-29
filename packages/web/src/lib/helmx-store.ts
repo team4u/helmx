@@ -151,6 +151,8 @@ export class HelmxExternalStore {
   sseCursor: SseCursor | null = null
   private conversationSnapshot?: { cursor: SseCursor; completeIds?: ReadonlySet<number> }
   private readonly conversationDeletions = new Map<number, number>()
+  // In-flight edits can outlive both their editor and the bounded query tombstone cache.
+  private readonly draftChecks = new Map<number, WeakRef<() => boolean>>()
   private conversationQueryFloor = -1
   private conversationQueryEvidenceVersion = 0
 
@@ -168,12 +170,16 @@ export class HelmxExternalStore {
       cursor: { bootId, seq },
       ...(complete && { completeIds: new Set(summaries.map(summary => summary.id)) }),
     }
+    for (const [id, check] of this.draftChecks) {
+      if (!check.deref() || this.conversationSnapshot.completeIds?.has(id) === false) this.draftChecks.delete(id)
+    }
     this.archiveUndoHistory.observeSnapshot(this.conversationSnapshot.completeIds)
     this.conversationQueryEvidenceVersion++
   }
 
   observeConversationDeletion(id: number, seq: number): void {
     this.requestActions.conversationSummaries.observeFrame(id, seq, true)
+    this.draftChecks.delete(id)
     this.archiveUndoHistory.forget(id)
     const deletedAt = Math.max(seq, this.conversationDeletions.get(id) ?? -1)
     this.conversationDeletions.delete(id)
@@ -203,9 +209,13 @@ export class HelmxExternalStore {
   }
 
   conversationDeletionCheck(id: number): () => boolean {
-    const snapshot = this.conversationSnapshot?.cursor
-    return () => this.isConversationKnownDeleted(id) || (this.conversationSnapshot?.cursor !== snapshot &&
-      this.conversationSnapshot?.completeIds?.has(id) === false && !this.getConversationSummary(id))
+    if (this.isConversationKnownDeleted(id)) return () => true
+    const active = this.draftChecks.get(id)?.deref()
+    if (active) return active
+    for (const [key, ref] of this.draftChecks) if (!ref.deref()) this.draftChecks.delete(key)
+    const deleted = (): boolean => this.draftChecks.get(id)?.deref() !== deleted
+    this.draftChecks.set(id, new WeakRef(deleted))
+    return deleted
   }
 
   isConversationKnownDeleted(id: number): boolean {
@@ -302,6 +312,7 @@ export class HelmxExternalStore {
   /** @internal */ isDisposed = (): boolean => this.disposed
   collectConversationSnapshotTargets(live = this.getLiveState()): Set<number> {
     const ids = this.workspaceTabs.collectRetainedConversationIds()
+    for (const [id, check] of this.draftChecks) if (check.deref()) ids.add(id)
     for (const id of this.detailListenerCounts.keys()) ids.add(id)
     for (const id of this.artifactListenerCounts.keys()) ids.add(id)
     for (const id of getComposerDirtySummary().conversationIds) ids.add(id)
@@ -741,6 +752,7 @@ export class HelmxExternalStore {
     this.uiState.clearAll()
     this.sseCursor = null
     this.conversationSnapshot = undefined
+    this.draftChecks.clear()
     this.resetConversationDeletionEvidence()
     this.conversationQueryEvidenceVersion++
     resetStandbyDrafts()

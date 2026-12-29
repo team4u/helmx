@@ -111,7 +111,7 @@ function receive(state: State, request: Request, reply: ConversationTreeQueryRes
   const groupKey = request.groupKey ?? page?.groupKey
   const start = request.start ?? page?.startIndex
   if (!state.result || !page || groupKey === undefined || start === undefined) return restart(state, request.invalidation, anchor)
-  if (!pageMatches(reply, state.result, groupKey, start, !!request.restore)) {
+  if (!pageMatches(reply, state.result, groupKey, start, singlePage ? 'replace' : request.restore ? 'anchor' : 'append')) {
     const actual = reply.groups.find(g => g.key === groupKey)
     if (!state.restarted && !request.restore && actual && state.result.groups.find(g => g.key === groupKey)?.projectionRevision !== actual.projectionRevision) {
       return { ...state, restarted: true, pending: { invalidation: request.invalidation } }

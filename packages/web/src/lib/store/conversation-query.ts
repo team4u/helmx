@@ -115,15 +115,16 @@ export async function readCatalog(read: Read, query: ConversationTreeQuery, sign
   return { ...first, seq, options: options && { ...options, directories: [...directories.values()] } }
 }
 
-export function pageMatches(reply: ConversationTreeQueryResult, expected: Catalog, key: string, start: number, anchored = false) {
+export function pageMatches(reply: ConversationTreeQueryResult, expected: Catalog, key: string, start: number, mode: 'append' | 'anchor' | 'replace' = 'append') {
   const group = expected.groups.find(g => g.key === key)
   const { page } = reply
   if (!page || !group || !sameRows(reply, expected)) return false
   const length = (page.selection ?? page.rows).length
   const end = start + length
   const actual = reply.groups.find(g => g.key === key)
-  return (anchored || !!actual) && (!actual || actual.kind === group.kind && actual.count === group.count &&
-    actual.unreadRootCount === group.unreadRootCount && actual.projectionRevision === group.projectionRevision) &&
+  // Replacing an entire page can adopt newer card data without mixing projections.
+  return (mode === 'anchor' || !!actual) && (!actual || actual.kind === group.kind && actual.count === group.count &&
+    (mode === 'replace' || actual.unreadRootCount === group.unreadRootCount && actual.projectionRevision === group.projectionRevision)) &&
     page.groupKey === key && page.startIndex === start && length > 0 && end <= group.count &&
     !!page.nextCursor === (end < group.count) && !!page.previousCursor === (start > 0)
 }

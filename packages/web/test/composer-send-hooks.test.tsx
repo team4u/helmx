@@ -921,7 +921,7 @@ test.each(['composer', 'timeline'] as const)('withdrawal in %s pins group before
   assert.equal(h.api().text, 'queued')
 })
 
-test.each(['logout', 'delete'])('a late timeline withdrawal cannot recreate a draft after %s', async reason => {
+test.each(['logout', 'delete', 'evicted tombstone', 'new boot'])('a late timeline withdrawal cannot recreate a draft after %s', async reason => {
   const h = await mount()
   const gate = deferred<Awaited<ReturnType<typeof conversationsApi.withdraw>>>()
   conversationsApi.withdraw = () => gate.promise
@@ -933,6 +933,9 @@ test.each(['logout', 'delete'])('a late timeline withdrawal cannot recreate a dr
   else {
     h.store.updateLive(state => applyEventFrame({ ...state, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 1 } }))
     h.store.observeConversationDeletion(1, 1)
+    if (reason === 'evicted tombstone') for (let id = 2; id < 5000; id++) h.store.observeConversationDeletion(id, id)
+    if (reason === 'new boot') h.store.observeConversationSnapshot({ bootId: 'new', seq: 1, conversationCoverage: 'sparse' }, [])
+    assert.equal(h.store.isConversationKnownDeleted(1), reason === 'delete')
   }
   gate.resolve({ status: 'withdrawn' })
   await pending
