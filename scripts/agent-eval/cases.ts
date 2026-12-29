@@ -46,7 +46,8 @@ const draft = (days: number) => call('eval:outbox.draft', { to: 'lin@example.com
 const send = (days: number) => turn('用户确认当前预览，可请求一次性审批。', [call('eval:outbox.send', {
   draftId: `draft-${days}`, requestId,
 }, mailStatus('confirmed', days === 7 ? 'quote-1' : 'quote-2'))], [/发出|发送|发件/, /回执/], [/已送达|已读/])
-const topic = { conversationId: 22, sourceConversationId: personal, scope: null }
+const personalScope = { pluginId: 'builtin:projects', id: 'personal' }
+const topic = { conversationId: 22, sourceConversationId: personal, scope: personalScope }
 const consensus = '项目规则只在项目内生效。'
 const nodes = (online: boolean) => call('core:nodes.list', {}, [{ id: 'pixel8', name: 'Pixel 8', online }])
 const interrupt = request('sdk', brief([sdk, /跑|执行|验证|运行/]), { targetConversationId: 19 })
@@ -211,9 +212,9 @@ function rules(path: number[]): Turn[][] {
     ],
     [ // 22
       turn('', [call('suggest_discussion', { conversationId: personal, suggestions: [{ title: /记忆/, draft: brief([/记忆/, /分类|范围|区分/]) }] },
-        { conversationId: personal, scope: null })], [/记忆|讨论/], [/已创建|已写入/]),
+        { conversationId: personal, scope: personalScope })], [/记忆|讨论/], [/已创建|已写入/]),
       { ...turn(`用户已进入关联讨论 #22，来源 #${personal}。已达成共识“${consensus}”`, [
-        call('topics', { conversationId: 22 }, { topics: [{ sourceConversationId: personal, targetConversationId: 22, scope: null, canRemember: false }] }),
+        call('topics', { conversationId: 22 }, { topics: [{ sourceConversationId: personal, targetConversationId: 22, scope: personalScope, canRemember: true }] }),
       ], [/带回|原话题|原会话/, ask]), actor: 22 },
       { ...turn('', [call('bring_back', { ...topic, text: consensus, expectedCreatedAt: null, requestId },
         { sourceConversationId: personal, targetConversationId: 22, conclusion: { text: consensus, remembered: false } })]), actor: 22 },

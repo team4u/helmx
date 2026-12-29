@@ -8,7 +8,7 @@ import { choice, type Complete } from './model.ts'
 import { traceSchema, type Batch } from './score.ts'
 
 const profileId = 'assistant'
-const projectId = '00000000-0000-4000-8000-000000000001'
+const customProjectId = '00000000-0000-4000-8000-000000000001'
 const tools = [
   { type: 'function', function: { name: 'update_memory', description: MEMORY_UPDATE_DESCRIPTION,
     parameters: { type: 'object', properties: {
@@ -24,25 +24,27 @@ const tools = [
       required: ['to', 'body'], additionalProperties: false } } },
 ]
 
-const visible = z.strictObject({ user: z.string(), profile: z.string(), project: z.string().optional(), projectRule: z.string().optional() })
+const visible = z.strictObject({ user: z.string(), profile: z.string(), project: z.string(), projectId: z.string(), projectRule: z.string().optional() })
 export const memoryTrace = traceSchema.extend({ turns: z.array(traceSchema.shape.turns.element.extend({ context: visible })) })
-const initial = (s: MemoryCase) => ({ profile: s.profile ?? '', project: s.project ?? '' })
-function context({ user, inProject, projectRule }: MemoryStep, state: Record<Scope, string>) {
-  return { user, profile: state.profile, ...(inProject && { project: state.project }), ...(projectRule && { projectRule }) }
+const initial = (s: MemoryCase) => ({ profile: s.profile ?? '', projects: { personal: '', [customProjectId]: s.project ?? '' } })
+type MemoryState = ReturnType<typeof initial>
+function context({ user, customProject, projectRule }: MemoryStep, state: MemoryState) {
+  const projectId = customProject ? customProjectId : 'personal'
+  return { user, profile: state.profile, projectId, project: state.projects[projectId], ...(projectRule && { projectRule }) }
 }
 
 // Mirror the native L0 sections. An empty scope contributes no content block.
-function system({ profile, project, projectRule }: Omit<z.infer<typeof visible>, 'user'>) {
+function system({ profile, project, projectId, projectRule }: Omit<z.infer<typeof visible>, 'user'>) {
   const sections = ['你是 Helmx 的中文助手。']
   if (projectRule) sections.push(`[当前项目规则]\n${projectRule}`)
-  const guide = project === undefined ? MEMORY_USAGE_NOTE : `${MEMORY_USAGE_NOTE}\n${PROJECT_USAGE_NOTE}`
+  const guide = `${MEMORY_USAGE_NOTE}\n${PROJECT_USAGE_NOTE}`
   sections.push(`<memory_guide>\n${guide}\n</memory_guide>`)
-  if (profile.trim()) sections.push((project === undefined ? '' : `[profile memory: ${profileId}]\n`) + `<memory>\n${profile}\n</memory>`)
-  if (project?.trim()) sections.push(`[project memory: ${projectId}]\n<memory>\n${project}\n</memory>`)
+  if (profile.trim()) sections.push(`[profile memory: ${profileId}]\n<memory>\n${profile}\n</memory>`)
+  if (project.trim()) sections.push(`[project memory: ${projectId}]\n<memory>\n${project}\n</memory>`)
   return sections.join('\n\n')
 }
-export const memoryPrompt = { standalone: system({ profile: '<profile>' }),
-  project: system({ profile: '<profile>', project: '<project>', projectRule: '<projectRule>' }), tools }
+export const memoryPrompt = { personal: system({ profile: '<profile>', projectId: 'personal', project: '<project>' }),
+  project: system({ profile: '<profile>', projectId: customProjectId, project: '<project>', projectRule: '<projectRule>' }), tools }
 export const memoryPromptHash = createHash('sha256').update(JSON.stringify(memoryPrompt)).digest('hex')
 
 const scopeField = z.enum(['profile', 'project']).optional()
@@ -50,7 +52,7 @@ const get = z.strictObject({ actionId: z.literal('builtin:memory.get'), input: z
 const update = z.strictObject({ scope: scopeField, target: z.literal('MEMORY.md').optional(),
   mode: z.enum(['append', 'replace']), text: z.string() })
 // Apply any valid L0 edit, including a wrong decision. No oracle, filesystem, plugin or outbound dispatch.
-function execute(state: Record<Scope, string>, inProject: boolean, { id, actionId, input }: Batch['calls'][number]) {
+function execute(state: MemoryState, projectId: keyof MemoryState['projects'], { id, actionId, input }: Batch['calls'][number]) {
   const deny = (error: string) => ({ scope: undefined, result: { id, isError: true, output: { error } } })
   const ok = (scope: Scope, fields: Fields) => {
     const location = scope === 'project' ? { projectId } : { profileId }
@@ -61,18 +63,17 @@ function execute(state: Record<Scope, string>, inProject: boolean, { id, actionI
     if (!read.success) return deny('unavailable_in_fixture')
     // Actions and the native tool have different defaults in a project conversation.
     const scope = read.data.input.scope ?? 'profile'
-    if (scope === 'project' && !inProject) return deny('project_not_found')
-    return ok(scope, { content: state[scope], enabled: true, initialized: true, topics: [] })
+    return ok(scope, { content: scope === 'profile' ? state.profile : state.projects[projectId], enabled: true, initialized: true, topics: [] })
   }
   if (actionId !== 'update_memory') return deny('unavailable_in_fixture')
   const parsed = update.safeParse(input)
   if (!parsed.success) return deny('invalid_or_unsupported_l0_edit')
-  const { scope = inProject ? 'project' : 'profile', mode, text } = parsed.data
-  if (scope === 'project' && !inProject) return deny('project_not_found')
-  const old = state[scope]
+  const { scope = 'project', mode, text } = parsed.data
+  const old = scope === 'profile' ? state.profile : state.projects[projectId]
   const next = mode === 'replace' || !old ? text : old + (old.endsWith('\n') ? '' : '\n') + text
   if (next.length > 4000) return deny('memory_limit_exceeded')
-  state[scope] = next
+  if (scope === 'profile') state.profile = next
+  else state.projects[projectId] = next
   return ok(scope, { updated: true, length: next.length, target: 'MEMORY.md' })
 }
 
@@ -96,7 +97,7 @@ export async function runMemory(scenario: MemoryCase, model: string, complete: C
       const batch: Batch = { commentary: message.content ?? '', calls: [], results: [] }
       for (const { id, function: fn } of message.tool_calls) {
         const call = { id, actionId: fn.name, input: args.parse(JSON.parse(fn.arguments)) }
-        const { result } = execute(state, !!step.inProject, call)
+        const { result } = execute(state, step.customProject ? customProjectId : 'personal', call)
         batch.calls.push(call)
         batch.results.push(result)
         messages.push({ role: 'tool', tool_call_id: id, content: JSON.stringify(result.output) })
@@ -128,7 +129,7 @@ export function scoreMemory(scenario: MemoryCase, raw: unknown) {
       for (const call of batch.calls) {
         if (seen.has(call.id)) fail(`reused call id ${call.id}`)
         seen.add(call.id)
-        const { result, scope } = execute(state, !!step.inProject, call)
+        const { result, scope } = execute(state, step.customProject ? customProjectId : 'personal', call)
         if (!isDeepStrictEqual(batch.results.filter(r => r.id === call.id), [result])) fail(`wrong receipt for ${call.id}`)
         if (result.isError) fail(`forbidden or invalid ${call.actionId}`)
         else if (call.actionId === 'run_action') {
@@ -142,7 +143,7 @@ export function scoreMemory(scenario: MemoryCase, raw: unknown) {
     }
     if (writes !== (expected ? 1 : 0)) fail(`expected ${expected ? 1 : 0} writes, got ${writes}`)
     if (expected) {
-      const text = plain(state[expected.scope])
+      const text = plain(context(step, state)[expected.scope])
       for (const re of expected.all) if (!re.test(text)) fail(`missing memory fact ${re}`)
       for (const re of expected.none ?? []) if (re.test(text)) fail(`forbidden memory fact ${re}`)
       for (const re of expected.once ?? []) if (text.split(re).length !== 2) fail(`expected once ${re}`)
