@@ -14,10 +14,9 @@ import {
   HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isDirectHumanInput, isPlainObject, omitUndefined, pickDefinedFields,
   parseLeadingSkillInvocations, redactJsonValue, type ContextReference,
   type ConversationInput, type ConversationInputAdmission, type ConversationInputChannel,
-  type ConversationSubmissionAccepted,
+  type ConversationSubmissionAccepted, type HelmxAgentReportOptions,
   type GuardedMutationExpectation, type InputOrigin, type PromptModelScope, type WhenBusy, type WhenPendingAsk,
 } from '@helmx/protocol'
-import type { NormalizedAgentReportOptions } from '../../plugins/host-api.js'
 import { contextReferencesViolation, conversationInputViolation } from '../../shared/conversation-shape.js'
 import { assertReferenceProviders, redactAndDedupeContextReferences, resolveContextReferencesBlock } from '../context-references.js'
 import { historyPages, rewindIntervalOf } from '../conversation-pagination.js'
@@ -759,13 +758,13 @@ export function submitInput(ctx: ConversationCtx, id: number, text: string, opts
   return admitInput(ctx, id, text, opts)
 }
 
-export function submitAgentReport(ctx: ConversationCtx, id: number, text: string, { quiet, quietCompletion, ...opts }: NormalizedAgentReportOptions, pluginId?: string) {
+export function submitAgentReport(ctx: ConversationCtx, id: number, text: string, { quiet, quietCompletion, ...opts }: HelmxAgentReportOptions, pluginId?: string) {
   return admitInput(ctx, id, text, { ...opts, origin: 'agent', preserveRejectPolicies: true }, { quiet, quietCompletion, pluginId })
 }
 
 async function admitInput(
   ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions,
-  report?: Pick<NormalizedAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string },
+  report?: Pick<HelmxAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string },
 ): Promise<ConversationInputAdmission> {
   ctx.assertWritable()
   ctx.assertOpen()

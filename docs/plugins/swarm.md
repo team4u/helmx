@@ -64,9 +64,10 @@ flowchart LR
 - **消息类型与 `#seq` 引用**：支持 `brief`、`handoff`、`review`、`comment`、`blocker`、`done`（`stall` 为系统保留类型，手动发帖报 `400 validation_error`）。发帖正文上限为 `32,768` 个 UTF-16 码元和 `96 KiB` UTF-8 字节，派工 brief 和切模提示也受 `96 KiB` 字节上限约束。序列化黑板记录上限为 `240 KiB`，目标和引用各至多 200 项。`refs: [seq]` 与正文 `#seq` 引用历史记录。带 worktree 的成员发 `handoff` 或 `done` 时自动附带 `worktreeSnapshot`（`worktreeId`、`branch`、`commitsAhead`、`dirtyCount`、`additions`、`deletions`、`changedFilesPreview`）。
 - **对等寻址、花名册可见性与无抄送纪律**：`to` 填 `'coordinator'`、活跃成员名（可选前导 `@`）或 `'all'`（主控和组外操作者可用，组内成员用 `'all'` 报 `403 swarm_broadcast_forbidden`）；未知或已归档目标报 `404 swarm_unknown_target`。当 `wake: true` 时，剔除发帖者自身后若无活跃可唤醒目标，直接返回 `409 swarm_no_active_targets` 防止静默掉棒；当 `wake: false` 且指向活跃同伴时，工具回执会显式提醒本次未唤醒目标以防误发被动消息。成员唤醒信封 `<swarm_board_wakeup>` 自动附带当前活跃同伴花名册（`Active peers`），主控汇报 `<swarm_board_report>` 与 `board_status` 同步展示空闲/待命成员（`standby`）。因为 `wake` 作用于整个 `to` 列表（`comment` 默认 `false`，其余默认 `true`），**对等交接只点名下一跳责任人，严禁把 `coordinator` 或旁观者写进 `to` 做 CC**。
 - **成员唤醒 CAS 水位重试（v0.8.0）**：唤醒成员（及静默退出补发提醒）统一经 `ctx.host.submitInputGuarded` 投递，并携带 `{ expectedOwnership: 'helmx', expectedStateSeq: summary.stateChangeSeq }`；遇到并发状态推进触发 `state_seq_conflict` 时，自动重新读取状态并最多重试 `2` 次（`MAX_STATE_SEQ_CONFLICT_RETRIES = 2`），不轻易丢单或误判失败。
-- **主控汇报投递（`deliverAgentReport`）**：主控 `<swarm_board_report>` 汇总经 50ms 微批窗口合并，通过 `ctx.host.deliverAgentReport(..., { whenBusy: 'followUp' })` 投递：
+- **主控汇报投递（`deliverAgentReport`）**：主控 `<swarm_board_report>` 汇总经 50ms 微批窗口合并，通过 `ctx.host.deliverAgentReport` 投递，主控普通回合忙时默认插话。成员唤醒仍等成员空闲后合并投递。
   - `blocker` 与 `stall` 无论 `to` 或 `wake` 如何，均强制立即上报主控；
   - 寻址含 `coordinator` 且 `wake: true` 的非 `done` 消息（`handoff` / `review` / `brief` / 显式唤醒 `comment`）立即触发主控汇报冲刷，不阻塞发帖成员同回合继续工作；
+  - 主控有待答审批时暂存汇报，审批解除后重新投递。混合批次中先投递阻塞等已就绪的消息，记录尚未结算的 `done` 序号，重启后按回执恢复。
   - 寻址含 `coordinator` 且 `wake: true` 的 `done` 仅等待发帖成员自身回合结束即上报主控（不必等其他慢成员，主控可先着手审阅或合入切片；若当时仍有活跃成员且后者随后被动结束，全组空闲时自动补发 `idleCatchup` 汇报）。
 
 ### 3. 工作台深度协同、时间线与 Diff 直达

@@ -1112,7 +1112,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
       host: {
         deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string; whenBusy?: string; origin?: unknown; meta?: { renderer?: string } }) => {
           events.push(`deliverAgentReport:${id}:${opts?.requestId ?? ''}`)
-          assert.deepEqual([opts?.origin, opts?.whenBusy, opts?.meta?.renderer], [undefined, 'followUp', 'swarm:board-report'])
+          assert.deepEqual([opts?.origin, opts?.whenBusy, opts?.meta?.renderer], [undefined, undefined, 'swarm:board-report'])
           if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) return
           submittedCoords.push({ id, requestId: opts?.requestId, text })
           if (opts?.requestId !== undefined) submissions.set(subKey(id, opts.requestId), { id: `sub-${submittedCoords.length}`, requestId: opts.requestId, status: 'done' })
@@ -1941,6 +1941,67 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
 })
 
+test('busy workers coalesce wake requests and receive the unread range once after settlement', async () => {
+  const member = makeMember()
+  const group = makeGroup({ members: [member] })
+  const worker = { status: 'working', completionSeq: 1 }
+  const posts: BoardPost[] = []
+  const received: string[] = []
+  const { dispatcher } = makeHealingHarness(group, new Map([[member.conversationId, worker]]), posts, {
+    host: { submitInputGuarded: async (_id: number, text: string) => { received.push(text) } },
+  })
+  for (const seq of [1, 2]) {
+    posts.push(makePost(seq))
+    group.headSeq = member.pendingWakeupSeq = seq
+    await dispatcher.deliverWorkerWakeup(group.id, member.name)
+  }
+  assert.equal(received.length, 0)
+  worker.status = 'idle'
+  worker.completionSeq++
+  await dispatcher.deliverWorkerWakeup(group.id, member.name, { fromTurnSettled: true })
+  await dispatcher.deliverWorkerWakeup(group.id, member.name)
+  assert.equal(received.length, 1)
+  assert.match(received[0]!, /Task #1.*Task #2/s)
+  assert.equal(member.readCursorSeq, 2)
+})
+
+test('approval release flushes blockers while unfinished done posts survive restart for a later report', async t => {
+  const dir = useTempDir(t, 'helmx-swarm-partial-')
+  const member = makeMember({ isolation: 'inherit', worktreeId: undefined, lastPostSeq: 1 })
+  const group = makeGroup({ members: [member], headSeq: 2, coordinatorPendingSeq: 2 })
+  writeGroupFixture(dir, group, [
+    makePost(1, { from: member.name, to: ['coordinator'], kind: 'done' }),
+    makePost(2, { from: 'system', to: ['coordinator'], kind: 'blocker' }),
+  ])
+  const worker = makeMockConvSummary(member.conversationId, dir, { status: 'working' })
+  const coord = makeMockConvSummary(1, dir, { status: 'blocked', pendingAskCount: 1 })
+  const received: number[][] = []
+  const open = async () => {
+    const { runtime } = makeMockCollabRuntime(t, dir, {
+      readConv: id => id === 1 ? coord : worker,
+      host: { deliverAgentReport: async (_id: number, _text: string, opts: { meta: { posts: BoardPost[] } }) => {
+        received.push(opts.meta.posts.map(p => p.seq))
+      } },
+    })
+    await runtime.loadAllFromDisk()
+    await runtime.reconcileRecoveredGroups()
+    return runtime
+  }
+  const first = await open()
+  assert.deepEqual(received, [])
+  Object.assign(coord, { status: 'idle', pendingAskCount: 0 })
+  first.onConversationUpsert(1)
+  await waitFor(() => first.liveTaskLabels().length === 0)
+  assert.deepEqual(received, [[2]])
+  assert.equal(first.getGroup(group.id)?.coordinatorNotifiedSeq, 0)
+  await first.stopAndClear()
+  Object.assign(worker, { status: 'done', completionSeq: 1 })
+  const second = await open()
+  assert.deepEqual(received, [[2], [1]])
+  assert.equal(second.getGroup(group.id)?.coordinatorNotifiedSeq, 2)
+  assert.equal(second.getGroup(group.id)?.partialReport, undefined)
+})
+
 test('recovery delivers a pending swarm report with the group source and advances the watermark once', async t => {
   const dir = useTempDir(t, 'helmx-swarm-report-')
   const source = { conversationId: 1, inputId: 'request', requestId: 'request' }
@@ -2032,18 +2093,34 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
   await runtime.stopAndClear()
 })
 
-test.each([
-  { kind: 'wakeup', classifyBeforeClaim: false }, { kind: 'nudge', classifyBeforeClaim: false },
-  { kind: 'report', classifyBeforeClaim: false }, { kind: 'report', classifyBeforeClaim: true },
-] as const)('startup reconciles around online $kind delivery (classification already started: $classifyBeforeClaim)', async ({ kind, classifyBeforeClaim }) => {
+test.each(['queued', 'unanswered', 'uncommitted'])('recovery classifies a %s report before admitting a newer range', async status => {
+  const group = makeGroup({ headSeq: 2, coordinatorPendingSeq: 2, members: [],
+    inflightReport: { requestId: 'swarm-report:grp_test_1:1-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 2, hadActiveWorkers: false } })
+  const posts = [1, 2].map(seq => makePost(seq, { from: 'system', kind: 'blocker', to: ['coordinator'] }))
+  const entered = deferred<void>(), release = deferred<void>()
+  const submitted: string[] = []
+  const { dispatcher, healing } = makeHealingHarness(group, new Map([[1, { status: 'working', completionSeq: 2 }]]), posts, { host: {
+    getConversationSubmission: async () => { entered.resolve(); await release.promise; return status === 'uncommitted' ? undefined : { status } },
+    deliverAgentReport: async (_id: number, _text: string, opts: { requestId: string }) => { submitted.push(opts.requestId) },
+  } })
+  const recovery = healing.prepareGroupRecovery(group.id)
+  await entered.promise
+  try {
+    await dispatcher.flushCoordinatorReport(group.id)
+    assert.deepEqual(submitted, [])
+    assert.equal(group.inflightReport?.toSeq, 1)
+  } finally { release.resolve(); await recovery }
+  await healing.reconcileSingleRecoveredGroup(group.id)
+  assert.deepEqual(submitted, [`swarm-report:${group.id}:${status === 'queued' ? 2 : 1}-2`])
+  assert.equal(group.coordinatorNotifiedSeq, 2)
+})
+
+test.each(['wakeup', 'nudge', 'report'] as const)('startup reconciles around online %s delivery', async kind => {
   const groupId = 'grp_live_delivery'
   const member = makeMember({ readCursorSeq: kind === 'nudge' ? 1 : 0, pendingWakeupSeq: 1, lastWakeTaskSeq: 1 })
   const group = makeGroup({
     id: groupId, headSeq: 1, members: kind === 'report' ? [] : [member], coordinatorPendingSeq: kind === 'report' ? 1 : 0,
   })
-  if (classifyBeforeClaim) {
-    group.inflightReport = { requestId: `swarm-report:${groupId}:1-1`, fromSeq: 1, toSeq: 1, baseCompletionSeq: 2, hadActiveWorkers: false }
-  }
   const posts = [kind === 'report'
     ? makePost(1, { groupId, from: 'system', kind: 'blocker', to: ['coordinator'] })
     : makePost(1, { groupId })]
@@ -2053,7 +2130,6 @@ test.each([
   const entered = deferred<string>()
   const release = deferred<void>()
   const ledgerRead = deferred<'ledger-read'>()
-  const finishClassification = deferred<void>()
   const submissions = new Set<string>()
   const submit = async (_id: number, _text: string, { requestId }: { requestId: string }) => {
     entered.resolve(requestId)
@@ -2065,13 +2141,10 @@ test.each([
     deliverAgentReport: submit,
     getConversationSubmission: async (_id: number, requestId: string) => {
       ledgerRead.resolve('ledger-read')
-      if (classifyBeforeClaim) await finishClassification.promise
       return submissions.has(requestId) ? { status: 'queued' } : undefined
     },
   } })
   const startRecovery = () => kind === 'report' ? healing.prepareGroupRecovery(groupId) : healing.reconcileSingleRecoveredGroup(groupId)
-  const earlyRecovery = classifyBeforeClaim ? startRecovery() : undefined
-  if (earlyRecovery) await Promise.race([ledgerRead.promise, earlyRecovery.then(() => { throw new Error('expected to classify the persisted intent') })])
   const online = kind === 'report' ? dispatcher.flushCoordinatorReport(groupId)
     : kind === 'wakeup' ? dispatcher.deliverWorkerWakeup(groupId, member.name)
     : healing.onMemberTurnSettled({
@@ -2080,12 +2153,9 @@ test.each([
       })
   const requestId = await Promise.race([entered.promise, online.then(() => { throw new Error('expected an online delivery') })])
   const intent = () => kind === 'report' ? group.inflightReport : kind === 'wakeup' ? member.inflightWakeup : member.inflightNudge
-  const recover = earlyRecovery ?? startRecovery()
+  const recover = startRecovery()
   try {
-    if (earlyRecovery) {
-      finishClassification.resolve()
-      await recover
-    } else assert.equal(await Promise.race([recover.then(() => 'recovered'), ledgerRead.promise]), 'recovered')
+    assert.equal(await Promise.race([recover.then(() => 'recovered'), ledgerRead.promise]), 'recovered')
     assert.equal(intent()?.requestId, requestId)
     assert.deepEqual([...submissions], [])
   } finally {

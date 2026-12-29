@@ -25,7 +25,7 @@ New automated conversations start in the default project and use its default wor
 
 - **`mode: "isolated"` (default)**: creates a fresh automated conversation per run under `profileId` (default `assistant`) and automatically prunes older settled runs beyond `keepLast` (default `10`, range `1..100`; active, blocked, and errored runs are never auto-deleted).
 - **`mode: "dedicated"`**: reuses one persistent automated conversation dedicated to that trigger (`whenBusy: "followUp"`), ideal for stateful monitoring that remembers prior checks.
-- **`targetConversationId: <id>`**: mutually exclusive with `mode` / `profileId` / `keepLast`; delivers into an explicit existing conversation with `whenBusy: "followUp"` (never interrupts an active turn with `steer`; fails loudly if deleted).
+- **`targetConversationId: <id>`**: mutually exclusive with `mode` / `profileId` / `keepLast`; delivers directly to the existing conversation, steering an active public turn at its next step boundary. Delivery fails if the target was deleted.
 
 For requested project alerts, specify the user-designated return address as `replyToConversationId` alongside `targetConversationId`. Submit the target alone to remove the address. Webhook text cannot set this field.
 

@@ -61,7 +61,9 @@ test('同一输入换请求号重复派给忙碌的会话，只排队一次且�
     await entered.promise
     await conversations.submitInput(source, '交给构建会话核对')
     await conversations.waitForIdle(source)
-    assert.equal((await call<MessagePage>('messages', {}, source)).total, 1)
+    const requests = await call<MessagePage>('messages', {}, source)
+    assert.equal(requests.total, 1)
+    assert.equal((await conversations.readQueuedInput(target, requests.items[0]!.submissionId!))?.mode, 'steer')
     assert.equal(conversations.getConversation(target).status, 'working')
     const rows = (await conversations.getConversationDetail(source)).entries.filter(e => e.kind === 'pi.tool-result')
     assert.deepEqual(rows.map(e => !!(e.model?.[0] as { isError?: boolean }).isError), [false, false, true])
@@ -90,7 +92,11 @@ test('同轮消费原请求和插话后，关联仍能定位实际运行和待�
   try {
     const original = await call<MessageReceipt>('send', { targetConversationId: target, requestId: 'first', text: 'review' }, source)
     await entered.promise
-    await call('send', { replyTo: original.messageId, intent: 'append', requestId: 'more', text: 'check mobile', whenBusy: 'steer' }, source)
+    const more = await call<MessageReceipt>('send', { replyTo: original.messageId, intent: 'append', requestId: 'more', text: 'check mobile' }, source)
+    assert.equal((await conversations.readQueuedInput(target, more.submissionId!))?.mode, 'steer')
+    const later = await call<MessageReceipt>('send', { targetConversationId: target, requestId: 'later', text: 'more checks', whenBusy: 'followUp' }, source)
+    assert.equal((await conversations.readQueuedInput(target, later.submissionId!))?.mode, 'followUp')
+    await call('withdraw', { messageId: later.messageId }, source)
     release.resolve()
     await consumed.promise
     assert.deepEqual((await read())?.map(row => [row.rootMessageId, row.activity]), [[original.messageId, 'running']])
@@ -278,6 +284,149 @@ async function reviewFixture(t: TestContext) {
   }
   return { ...env, visible, reply, row }
 }
+
+test.for(['result', 'blocked'] as const)('当前派工回合消费 %s 插话，旧事项单独静默验收，重试与 ack 不重复唤醒', async (intent, t) => {
+  const { source, target, call, conversations, plugins, faux, row: old, visible } = await reviewFixture(t)
+  const entered = deferred(), release = deferred()
+  const turns: string[][] = []
+  await plugins.register({ id: 'test:consumed', definePlugin(ctx) {
+    ctx.hook.onTurnSettled(({ conversation, inputs }) => {
+      if (conversation.id === source) turns.push(inputs.map(i => i.id))
+    })
+  } })
+  const hold = async () => {
+    entered.resolve()
+    await release.promise
+    return fauxToolMsg('run_action', { actionId: `${work}.messages`, input: { conversationId: source } })
+  }
+  const next = (role?: string) => role === 'toolResult' ? hold() : fauxAssistantMessage('收到新要求')
+  faux.setResponses([
+    fauxToolMsg('collaboration_send', { targetConversationId: target, text: '核对本轮发布', requestId: 'release' }),
+    ctx => next(ctx.messages.at(-1)?.role), ctx => next(ctx.messages.at(-1)?.role),
+    fauxAssistantMessage('本轮答复'), fauxAssistantMessage('旧事项结论'),
+  ])
+  let current!: MessageReceipt
+  let previous!: MessageReceipt
+  try {
+    await conversations.submitInput(source, '请派工核对发布', { requestId: 'release-source' })
+    await entered.promise
+    await conversations.waitForIdle(target)
+    const [request] = (await call<MessagePage>('messages', { intent: 'request' }, source)).items
+    assert.ok(request && request.messageId !== old.messageId)
+    previous = await call<MessageReceipt>('send', { intent: 'result', replyTo: old.messageId, text: '旧事项证据', requestId: 'older' }, target)
+    assert.equal(previous.delivery, 'pending')
+    const reply = (intent: string) => call<MessageReceipt>('send', { intent, replyTo: request.messageId, text: '本轮证据', requestId: intent }, target)
+    assert.equal((await reply('ack')).delivery, 'stored')
+    const [first, retry] = await Promise.all([reply(intent), reply(intent)])
+    assert.deepEqual(first, retry)
+    current = first
+    assert.equal(current.delivery, 'queued')
+    const queued = await conversations.readQueuedInput(source, current.submissionId!)
+    assert.equal(queued?.mode, 'steer')
+    assert.equal(queued.input.origin, 'agent')
+    assert.match(queued.input.text, /本轮证据/)
+    assert.doesNotMatch(queued.input.text, /旧事项证据|Quiet review|publish_reply/)
+    const recipient = await conversations.createConversation({})
+    await assertRejectsCode(() => call('handoff', { messageId: request.messageId, expectedReplyConversationId: source,
+      expectedHandoffVersion: 0, targetConversationId: recipient.id, targetScope: null }, source), 'message_conflict')
+    await assertRejectsCode(() => plugins.invokeAction(work, 'publish_reply', { messageIds: [current.messageId], needsUser: true },
+      { conversationId: source }, { surface: 'run_action' }), 'message_conflict')
+  } finally { release.resolve() }
+  await waitFor(async () => (await visible()).length === 2)
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await visible(), ['本轮答复', '旧事项结论'])
+  const detail = await conversations.getConversationDetail(source)
+  const inputs = detail.entries.filter(e => e.kind === 'helmx.input').map(e => e.data as ConversationInput)
+  assert.deepEqual(turns, [['release-source', current.inputId], [inputs.at(-1)?.id]])
+  assert.deepEqual(inputs.slice(-2).map(i => i.quiet), [undefined, true])
+  assert.deepEqual(detail.entries.at(-1)?.replySource?.detail?.ids, [previous.messageId])
+  const placed = (await call<MessagePage>('messages', { messageId: current.messageId }, source)).items[0]!
+  assert.equal(placed.delivery, 'delivered')
+  assert.equal(placed.submissionId, current.submissionId)
+})
+
+test('两端审批解除后只合批当前回合的回复，未绑定回合的请求仍单独复核', async t => {
+  const { source, target, call, conversations, plugins, faux, kernel: { asks } } = await fixture(t)
+  const entered = deferred(), release = deferred()
+  faux.setResponses([async () => {
+    entered.resolve()
+    await release.promise
+    return fauxToolMsg('run_action', { actionId: `${work}.messages`, input: { conversationId: source } })
+  }, ...Array.from({ length: 3 }, () => fauxAssistantMessage('已收件')), fauxAssistantMessage('本轮完成'), fauxAssistantMessage('单独复核')])
+  const request = async (requestId: string, surface: 'http' | 'run_action') => {
+    const row = await plugins.invokeAction(work, 'send', { targetConversationId: target, requestId, text: requestId },
+      { conversationId: source }, { surface }) as MessageReceipt
+    await conversations.waitForIdle(target)
+    return row.messageId
+  }
+  const results = async () => (await call<MessagePage>('messages', { intent: 'result' }, source)).items
+  const approval = (conversationId: number) => asks.createAsk({ id: `approve-${conversationId}`, conversationId, kind: 'approval',
+    title: 'Proceed?', inputSchema: { type: 'object', properties: {} } })
+  try {
+    await conversations.submitInput(source, '并行检查')
+    await entered.promise
+    const ids = [await request('first', 'run_action'), await request('independent', 'http'), await request('second', 'run_action')]
+    const approvals = [approval(source), approval(target)]
+    await waitFor(() => asks.listAsks('pending').length === 2)
+    const replies = await Promise.all(ids.map(replyTo => call<MessageReceipt>('send', {
+      intent: 'result', replyTo, requestId: replyTo, text: replyTo,
+    }, target)))
+    assert.ok(replies.every(r => r.delivery === 'pending'))
+    await asks.cancelAsk(`approve-${source}`, 'cancelled')
+    await call('retry', { messageId: replies[0]!.messageId }, target)
+    assert.ok((await results()).every(r => r.delivery === 'pending'))
+    await asks.cancelAsk(`approve-${target}`, 'cancelled')
+    await Promise.all(approvals)
+    await waitFor(async () => (await results()).filter(r => r.delivery === 'queued').length === 2)
+    const batch = await results()
+    assert.equal(batch.find(r => r.replyTo === ids[1])?.delivery, 'pending')
+    const queued = batch.filter(r => r.delivery === 'queued')
+    assert.equal(queued[0]!.submissionId, queued[1]!.submissionId)
+    const input = await conversations.readQueuedInput(source, queued[0]!.submissionId!)
+    assert.equal(input?.mode, 'steer')
+    assert.ok(!input.input.text.includes(ids[1]!))
+    for (const row of queued) assert.ok(input.input.text.includes(row.messageId))
+  } finally { release.resolve() }
+  await waitFor(async () => (await results()).every(r => r.delivery === 'delivered'))
+  await conversations.waitForIdle(source)
+  const inputs = (await conversations.getConversationDetail(source)).entries.filter(e => e.kind === 'helmx.input')
+  assert.deepEqual(inputs.map(e => (e.data as ConversationInput).quiet), [undefined, undefined, true])
+})
+
+test('插话在输入钩子期间失去来源回合，原消息改为静默验收且只受理一次', async t => {
+  const { source, target, conversations, plugins, call, faux } = await fixture(t)
+  const entered = deferred(), release = deferred()
+  const attempts: string[] = []
+  await plugins.register({ id: 'test:turn-boundary', definePlugin(ctx) {
+    ctx.hook.onInput(async ({ input }) => {
+      if (input.meta?.intent !== 'result') return
+      attempts.push(input.whenBusy ?? 'default')
+      if (input.whenBusy === undefined) {
+        release.resolve()
+        await waitFor(() => conversations.getConversation(source).status !== 'working')
+      }
+    })
+  } })
+  faux.setResponses([async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('派工结束') },
+    fauxAssistantMessage('收到'), fauxAssistantMessage('核实完成')])
+  try {
+    await conversations.submitInput(source, '检查')
+    await entered.promise
+    const request = await plugins.invokeAction(work, 'send', { targetConversationId: target, requestId: 'check', text: '检查' },
+      { conversationId: source }, { surface: 'run_action' }) as MessageReceipt
+    await conversations.waitForIdle(target)
+    const report = await call<MessageReceipt>('send', { replyTo: request.messageId, intent: 'result', requestId: 'done', text: '通过' }, target)
+    assert.equal(report.delivery, 'pending')
+    await waitFor(async () => (await call<MessagePage>('messages', { messageId: report.messageId }, source)).items[0]?.delivery === 'delivered')
+    await conversations.waitForIdle(source)
+    assert.deepEqual(attempts, ['default', 'reject'])
+    const entries = (await conversations.getConversationDetail(source)).entries
+    const inputs = entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).id === report.inputId)
+    assert.equal(inputs.length, 1)
+    assert.equal((inputs[0]!.data as ConversationInput).quiet, true)
+    assert.deepEqual(entries.at(-1)?.replySource?.detail?.ids, [report.messageId])
+  } finally { release.resolve() }
+})
 
 test('派工回合发送汇报时记录任务、模型和截至发送的用时', async t => {
   const { source, target, plugins, conversations, call, faux } = await fixture(t)

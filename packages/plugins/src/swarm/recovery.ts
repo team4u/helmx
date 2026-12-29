@@ -78,7 +78,13 @@ export function advanceWakeCursor(member: GroupMemberState, toSeq: number, actio
 }
 
 export function completeCoordinatorReport(group: CollabGroupRecord, intent: InflightReportIntent): void {
-  if (!intent.requestId.startsWith('swarm-report-idle:')) group.coordinatorNotifiedSeq = Math.max(group.coordinatorNotifiedSeq, intent.toSeq)
+  if (intent.partialReport) {
+    group.partialReport = intent.partialReport
+    group.coordinatorNotifiedSeq = intent.partialReport.deferredDone[0]! - 1
+  } else if (!intent.requestId.startsWith('swarm-report-idle:')) {
+    delete group.partialReport
+    group.coordinatorNotifiedSeq = Math.max(group.coordinatorNotifiedSeq, intent.toSeq)
+  }
   if (intent.hadActiveWorkers) group.lastReportHadActiveWorkers = true
   else delete group.lastReportHadActiveWorkers
   delete group.inflightReport

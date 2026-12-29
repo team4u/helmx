@@ -154,7 +154,7 @@ test('regeneration sends only the reviewed original source and static diagnostic
   assert.deepEqual(h.sends, [])
   const send = buttonByText(dialog, 'Send request')
   await dom.actRender(() => { send.click(); send.click() })
-  assert.deepEqual(h.sends, [{ conversationId: 19, whenBusy: 'followUp', text: preview }])
+  assert.deepEqual(h.sends, [{ conversationId: 19, text: preview }])
   assert.ok(!document.querySelector('[role="dialog"]'))
   await h.render('root = Card([NotAvailable("Bearer abcdefghijklmnop")])')
   assert.doesNotMatch(h.text, /Request regeneration/)

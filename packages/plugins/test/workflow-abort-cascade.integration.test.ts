@@ -264,7 +264,7 @@ test('多级后台：中段会话 abort 级联取消子树 run，深层 runs/bad
   await until(() => readShard(env, childD).some((r) => r.id === l2.run.id), 'D 分片含二级 run')
 })
 
-test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队列且可 continue 落盘恢复', async () => {
+test('并行子代理各自插话，父会话在消费前中止仍保留两条汇报并可继续恢复', async () => {
   const env = sharedEnv
   resetCase(env, 'hang')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'keep-report-on-abort' })).id
@@ -288,15 +288,18 @@ test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队�
         void parentSecondGate.promise.then(() => { opts?.signal?.removeEventListener('abort', onAbort); resolve(fauxAssistantMessage('released')) })
       })
     }
-    return fauxToolMsg('subagent', { prompt: 'KEEP-CHILD 后台任务', background: true }, { id: 'call-bg-keep' })
+    return fauxAssistantMessage(['A', 'B'].map(label =>
+      fauxToolCall('subagent', { prompt: `KEEP-CHILD ${label}`, label }, { id: `call-bg-keep-${label}` }),
+    ), { stopReason: 'toolUse' })
   }))
 
   try {
-    await env.kernel.conversations.submitInput(rootId, '派后台子代理')
+    await env.kernel.conversations.submitInput(rootId, '派后台子代理', { requestId: 'parallel-children' })
     await parentSecondRound.promise
     childGate.resolve()
     const liveOf = () => (env.kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === rootId)
-    await until(() => (liveOf()?.queuedInputs ?? []).some((q) => q.origin === 'agent'), '子代理汇报入队')
+    await until(() => liveOf()?.queuedInputs?.length === 2, '两条子代理汇报入队')
+    assert.deepEqual(liveOf()?.queuedInputs?.map(q => q.mode), ['steer', 'steer'])
 
     await env.kernel.conversations.abortConversation(rootId)
     await env.kernel.conversations.waitForIdle(rootId).catch(() => {})
@@ -306,10 +309,18 @@ test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队�
     afterAbortMode = true
     await env.kernel.conversations.continueConversation(rootId)
     await env.kernel.conversations.waitForIdle(rootId)
-    const report = (await env.kernel.conversations.getConversationDetail(rootId, { limit: 50 })).entries.find(
-      (e) => e.kind === 'helmx.input' && (e.data as { origin?: string } | undefined)?.origin === 'agent',
-    )
-    assert.equal((report?.data as { meta?: { renderer?: string } } | undefined)?.meta?.renderer, 'workflow:background-report')
+    const reports = (await env.kernel.conversations.getConversationDetail(rootId, { limit: 50 })).entries.flatMap(e => {
+      if (e.kind !== 'helmx.input') return []
+      const { origin, meta } = e.data as { origin: string; meta?: { renderer?: string; source?: { requestId: string }; backgroundRunId?: string } }
+      return origin === 'agent' ? [meta] : []
+    })
+    assert.equal(reports.length, 2)
+    for (const report of reports) {
+      assert.equal(report?.renderer, 'workflow:background-report')
+      assert.equal(report.source?.requestId, 'parallel-children')
+      assert.ok(report.backgroundRunId)
+    }
+    assert.notEqual(reports[0]?.backgroundRunId, reports[1]?.backgroundRunId)
   } finally {
     childGate.resolve(); parentSecondGate.resolve()
   }

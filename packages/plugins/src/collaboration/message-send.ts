@@ -229,6 +229,12 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       sourceScope, ...(context.conversationId && context.conversationId !== id && { sentByConversationId: context.conversationId }),
       ...(context.files?.length && { needsFiles: true }), options: pickDefinedFields(input, 'workspaceId', 'isolation', 'requiredWorktreeId', 'whenBusy', 'nextTurnModel', 'nextTurnThinkingLevel', 'thinkingLevel', 'attachments'),
     }
+    // Pin the originating submission once. A later turn in the same conversation is a different audience.
+    if (requireReply && sourceInput?.conversationId === id && sourceInput.requestId && !draft.sentByConversationId &&
+        source.status === 'working' && !source.quiet && source.runSubmissionIds?.length) {
+      const original = await host.getConversationSubmission(id, sourceInput.requestId)
+      if (original?.status === 'placed' && source.runSubmissionIds.includes(original.id)) draft.sourceSubmissionId = original.id
+    }
     if (reply && request && target) {
       if (!request.replyScope) throw scopeChanged()
       if (input.targetScope && !sameScope(input.targetScope, request.replyScope)) throw scopeChanged()

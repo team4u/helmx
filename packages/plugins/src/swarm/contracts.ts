@@ -191,7 +191,8 @@ const inflightSeqRangeProps = {
   requestId: nonEmptyStr(), fromSeq: posInt(), toSeq: posInt(), baseCompletionSeq: nonNegInt(), attempt: s.optional(nonNegInt()),
 }
 const inflightWakeupSchema = s.object(inflightSeqRangeProps)
-const inflightReportSchema = s.object({ ...inflightSeqRangeProps, hadActiveWorkers: s.boolean() })
+const partialReport = s.optional(s.object({ throughSeq: posInt(), deferredDone: s.array(posInt(), { minItems: 1 }) }))
+const inflightReportSchema = s.object({ ...inflightSeqRangeProps, hadActiveWorkers: s.boolean(), partialReport })
 const inflightNudgeSchema = s.object({
   requestId: nonEmptyStr(), taskSeq: posInt(), baseCompletionSeq: nonNegInt(), attempt: s.optional(nonNegInt()),
 })
@@ -232,7 +233,7 @@ const collabGroupRecordSchema = s.object({
   title: nonEmptyStr(), objective: s.optional(s.string()), coordinatorConversationId: posInt(),
   createKey: s.optional(nonEmptyStr()), status: s.enum(['active', 'closed'] as const),
   members: s.array(memberStateSchema), headSeq: nonNegInt(), archivedMemberCount: s.optional(nonNegInt()),
-  coordinatorNotifiedSeq: nonNegInt(), coordinatorPendingSeq: nonNegInt(),
+  coordinatorNotifiedSeq: nonNegInt(), coordinatorPendingSeq: nonNegInt(), partialReport,
   inflightReport: s.optional(inflightReportSchema), reportRecovery: s.optional(unansweredRecoverySchema),
   lastReportHadActiveWorkers: s.optional(s.boolean()), lastStallWatermark: s.optional(s.string()),
   peerHopsSinceCoordinator: s.optional(nonNegInt()), coordinatorDetached: s.optional(s.boolean()),
@@ -397,6 +398,12 @@ export function assertCollabGroupRecord(value: unknown): CollabGroupRecord {
   const rec = value as CollabGroupRecord
   if (rec.inflightReport && rec.inflightReport.fromSeq > rec.inflightReport.toSeq) {
     throw swarmError('swarm_doc_corrupt', '协作组元数据损坏：inflightReport seq 范围非法', 500)
+  }
+  for (const batch of [rec.partialReport, rec.inflightReport?.partialReport]) {
+    if (batch && (batch.throughSeq > rec.coordinatorPendingSeq || batch.deferredDone.some((seq, i) =>
+      seq > batch.throughSeq || seq <= (batch.deferredDone[i - 1] ?? rec.coordinatorNotifiedSeq)))) {
+      throw swarmError('swarm_doc_corrupt', '协作组元数据损坏：待结算的完成消息序号非法', 500)
+    }
   }
   assertUnique(rec.members, (m) => m.name, (name) => `协作组元数据损坏：重复成员名 '${name}'`)
   for (const m of rec.members) {

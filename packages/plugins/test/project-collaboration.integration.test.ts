@@ -128,6 +128,27 @@ test('跨项目消息可从两端和全局查看，个人助手可直接查指�
   await assertRejectsCode(() => read({ range: 'global', scope: b.scope }), 'validation_error')
 })
 
+test('项目通知默认插话，重试复用原始回执', async t => {
+  const { assistant, member, conversations, ask, call, faux } = await setup(t)
+  const { conversationId, scope } = await member('Export')
+  const sourceEntryId = await ask(conversationId, 'Notify on failure', 'Export failed', [assistant])
+  const brief = () => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
+    assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
+  }, conversationId)
+  const entered = deferred(), release = deferred()
+  faux.setResponses([async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('Working') },
+    fauxAssistantMessage('Acknowledged')])
+  try {
+    await conversations.submitInput(assistant, 'Check the export')
+    await entered.promise
+    const alert = await brief()
+    assert.equal((await conversations.readQueuedInput(assistant, alert.submissionId))?.mode, 'steer')
+    assert.deepEqual(await brief(), { ...alert, replayed: true })
+  } finally { release.resolve() }
+  await conversations.waitForIdle(assistant)
+  assert.equal((await conversations.getConversationDetail(assistant)).entries.filter(e => e.kind === 'helmx.input').length, 2)
+})
+
 test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输入或重复改投', async t => {
   const { assistant, member, conversations, ask, call, faux, plugins } = await setup(t)
   const next = (await conversations.createConversation({ title: 'New recipient' })).id

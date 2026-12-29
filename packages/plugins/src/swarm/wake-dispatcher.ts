@@ -64,9 +64,17 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     })
   }
 
+  // A blocker can overtake an unfinished worker's done post. Revisit only those gaps and new posts.
+  function* pendingPosts(group: CollabGroupRecord, descending = false) {
+    const partial = group.partialReport
+    if (partial && !descending) yield* ports.scanPosts(group.id, { seqs: partial.deferredDone })
+    yield* ports.scanPosts(group.id, { sinceSeq: partial?.throughSeq ?? group.coordinatorNotifiedSeq, beforeSeq: group.coordinatorPendingSeq + 1, descending })
+    if (partial && descending) yield* ports.scanPosts(group.id, { seqs: partial.deferredDone, descending })
+  }
+
   const canFlushPendingReport = (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey): boolean =>
     !isPendingReportExhausted(group) && shouldFlushCoordinatorReport({
-      group, posts: ports.scanPosts(group.id, { sinceSeq: group.coordinatorNotifiedSeq, beforeSeq: group.coordinatorPendingSeq + 1, descending: true }),
+      group, posts: pendingPosts(group, true),
       busyMemberNames: ports.getBusyActiveMemberNames(group, excludeMemberKey),
     })
 
@@ -203,7 +211,8 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   const executeCoordinatorReportFlush = async (groupId: string, excludeMemberKey?: MemberRuntimeKey): Promise<void> => {
     if (!ports.isAlive()) return
     const coord = ports.getCoordinator(), group = ports.getGroup(groupId)
-    if (!group || group.status !== 'active' || group.coordinatorDetached) return
+    // Recovery must classify a persisted submission before a newer range can claim its cursor.
+    if (!group || group.status !== 'active' || group.coordinatorDetached || group.inflightReport) return
 
     const hasPending = group.coordinatorPendingSeq > group.coordinatorNotifiedSeq
     const canFlushPending = hasPending && canFlushPendingReport(group, excludeMemberKey)
@@ -213,16 +222,33 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
 
     const coordSummary = coord.readConversationOrUndefined(group.coordinatorConversationId)
     if (!coordSummary) { await ports.updateGroupMeta(groupId, (d) => { d.coordinatorDetached = true; d.updatedAt = Date.now() }); return }
-    const prevCompletion = lastCoordReportCompletionSeq.get(groupId)
-    if (isStatusActiveRun(coordSummary.status) || (prevCompletion !== undefined && coordSummary.completionSeq <= prevCompletion)) return
+    // Completion guards stall detection. Distinct report ranges can steer the same turn.
+    if (coordSummary.status === 'blocked') return
 
-    const fromSeq = anchor?.seq ?? group.coordinatorNotifiedSeq + 1
     const toSeq = anchor ? group.headSeq : group.coordinatorPendingSeq
-    const selected = summarizeDelivery(ports.scanPosts(groupId, { sinceSeq: fromSeq - 1, beforeSeq: toSeq + 1 }), (p) => p.from !== 'coordinator', anchor?.seq, true)
-    if (selected.count === 0) {
-      if (canFlushPending) await ports.updateGroupMeta(groupId, (d) => { d.coordinatorNotifiedSeq = Math.max(d.coordinatorNotifiedSeq, toSeq); delete d.reportRecovery })
+    const posts = anchor ? ports.scanPosts(groupId, { sinceSeq: anchor.seq - 1, beforeSeq: toSeq + 1 }) : pendingPosts(group)
+    const busy = ports.getBusyActiveMemberNames(group, excludeMemberKey)
+    const deferredDone: number[] = []
+    let firstReady: number | undefined
+    const selected = summarizeDelivery(posts, (p) => {
+      if (p.from === 'coordinator') return false
+      if (p.kind === 'done' && p.wake && p.resolvedTargets.includes('coordinator') && busy.has(p.from)) {
+        deferredDone.push(p.seq)
+        return false
+      }
+      firstReady ??= p.seq
+      return true
+    }, anchor?.seq, true)
+    if (firstReady === undefined) {
+      if (canFlushPending && !deferredDone.length) await ports.updateGroupMeta(groupId, (d) => {
+        d.coordinatorNotifiedSeq = Math.max(d.coordinatorNotifiedSeq, toSeq)
+        delete d.partialReport
+        delete d.reportRecovery
+      })
       return
     }
+    // Partial batches can share an end cursor. The first delivered post identifies a distinct batch.
+    const fromSeq = group.partialReport || deferredDone.length ? firstReady : anchor?.seq ?? group.coordinatorNotifiedSeq + 1
     const baseRequestId = anchor
       ? `swarm-report-idle:${groupId}:${group.headSeq}:${coordSummary.completionSeq}`
       : `swarm-report:${groupId}:${fromSeq}-${toSeq}`
@@ -239,17 +265,18 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const envelope = formatCoordinatorReportEnvelope({ group, posts: selected.posts, postCount: selected.count, fromSeq, toSeq, preferredSeq: selected.preferredSeq, activeWorkingMembers, idleMembers, maxWorkersPerGroup: cfg.maxWorkersPerGroup })
     const baseCompletionSeq = coordSummary.completionSeq, hadActiveWorkers = activeWorkingMembers.length > 0
 
-    const intent = { requestId, fromSeq, toSeq, baseCompletionSeq, hadActiveWorkers, ...(attempt > 0 ? { attempt } : {}) }
+    const intent = { requestId, fromSeq, toSeq, baseCompletionSeq, hadActiveWorkers, ...(attempt > 0 ? { attempt } : {}),
+      ...(deferredDone.length && { partialReport: { throughSeq: toSeq, deferredDone } }) }
     using delivery = claim(requestId)
     if (!delivery || !await ports.updateGroupMeta(groupId, (d) => {
-      if (d.status !== 'active' || d.coordinatorDetached) return false
+      if (d.status !== 'active' || d.coordinatorDetached || d.inflightReport) return false
       d.inflightReport = intent
     })) return
     lastCoordReportCompletionSeq.set(groupId, baseCompletionSeq)
 
     try {
       await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
-        whenBusy: 'followUp', requestId,
+        requestId, whenPendingAsk: 'reject',
         assertBeforeCommit() {
           const live = ports.getGroup(groupId)
           if (live?.status !== 'active' || live.coordinatorDetached || live.inflightReport?.requestId !== requestId) {
@@ -263,13 +290,18 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
         },
       })
     } catch (err) {
+      const waiting = err instanceof HelmxError && err.code === 'ask_pending'
       const teardown = isLifecycleTeardownError(err) || (err instanceof HelmxError && err.code === 'swarm_report_superseded')
       if (lastCoordReportCompletionSeq.get(groupId) === baseCompletionSeq) lastCoordReportCompletionSeq.delete(groupId)
       await ports.updateGroupMeta(groupId, (d) => {
         if (d.inflightReport?.requestId !== requestId) return false
         delete d.inflightReport
-        if (!teardown && attempt > 0) d.reportRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
+        if (!teardown && !waiting && attempt > 0) d.reportRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
       }).catch(() => {})
+      if (waiting) {
+        if (coord.readConversationOrUndefined(group.coordinatorConversationId)?.pendingAskCount === 0) void scheduleCoordinatorReport(groupId, 0)
+        return
+      }
       if (!teardown) coord.reportError(`协作组 ${groupId} 主控汇总投递失败`, err)
       return
     }

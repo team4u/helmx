@@ -408,7 +408,7 @@ describe('host public mechanism suite', () => {
     await runtime.conversations.submitInput(id, 'question')
     await human.started
     assert.equal(host.getConversation(id).quietCompletion, undefined)
-    await host.deliverAgentReport(id, 'recheck', { ...report, requestId: 'queued' })
+    await host.deliverAgentReport(id, 'recheck', { ...report, requestId: 'queued', whenBusy: 'followUp' })
     const queued = await host.getConversationSubmission(id, 'queued')
     assert.ok(queued && queued.status === 'queued')
     assert.partialDeepStrictEqual(await runtime.conversations.readQueuedInput(id, queued.id), { mode: 'followUp', input: { quietCompletion: true } })
@@ -660,7 +660,7 @@ describe('host public mechanism suite', () => {
     await pending
   })
 
-  test('busy reports can reject or keep the default followUp and retries reuse the queued submission', async (t) => {
+  test('busy reports steer by default, preserve explicit rejection and reuse the submission on retry', async (t) => {
     const { runtime, faux } = await openTestRuntimeCtx(t)
     const host = await captureHostApi(runtime.plugins, 'test:report-busy')
     const { id } = await host.createConversation({ title: 'busy' })
@@ -679,7 +679,7 @@ describe('host public mechanism suite', () => {
     const queued = await host.getConversationSubmission(id, options.requestId)
     assert.ok(queued && queued.status === 'queued')
     const input = await runtime.conversations.readQueuedInput(id, queued.id)
-    assert.deepEqual([input?.mode, input?.input.origin, input?.input.text], ['followUp', 'agent', 'queued'])
+    assert.deepEqual([input?.mode, input?.input.origin, input?.input.text], ['steer', 'agent', 'queued'])
     await host.deliverAgentReport(id, 'retry', { ...options, expectedStateSeq: 0, whenBusy: 'reject' })
     assert.deepEqual(await host.getConversationSubmission(id, options.requestId), queued)
     faux.appendResponses([fauxAssistantMessage('report received')])

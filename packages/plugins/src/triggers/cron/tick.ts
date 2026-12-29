@@ -45,7 +45,6 @@ export function buildCronEnvelope(job: CronJob, fireAt: number): TriggerPayload 
     source: `cron:${job.id}`,
     requestId: `${triggerRequestPrefix('cron', job.id)}${randomUUID()}`,
     text: job.text,
-    whenBusy: 'followUp',
     createdAt: fireAt,
   }
 }

@@ -228,7 +228,7 @@ test('visual diagnostics and source copy independently. Only confirmation target
   assert.deepEqual(sends, [])
   await click('Request regeneration')
   await click('Send request', document)
-  assert.deepEqual(sends, [{ conversationId: 12, text: preview, whenBusy: 'followUp' }])
+  assert.deepEqual(sends, [{ conversationId: 12, text: preview }])
   for (const props of [{ readOnlyPreview: true }, { conversationId: 13 }, { streaming: true }, { code: '<p>token="private"</p><script>' }]) {
     await render(<VisualCodeBlock language="visual" code={invalid} conversationId={12} {...props} />)
     assert.doesNotMatch(container.textContent!, /Request regeneration/)
@@ -264,7 +264,7 @@ test('layout feedback uses only the current reading and original source, with ex
   assert.ok(preview.includes(code) && preview.includes('280 × 330') && !preview.includes('private preview content'))
   assert.deepEqual(sends, [])
   await click('Send request', document)
-  assert.deepEqual(sends, [{ conversationId: 12, text: preview, whenBusy: 'followUp' }])
+  assert.deepEqual(sends, [{ conversationId: 12, text: preview }])
   await React.act(async () => measure({ ...reading, smallText: 0 }))
   assert.doesNotMatch(document.body.textContent!, /Request regeneration/)
   await React.act(async () => fail())

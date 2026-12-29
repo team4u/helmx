@@ -120,7 +120,7 @@ export function assertAvailable(target: ConversationSummary, rejectBusy: boolean
 }
 
 type PeerReport = Omit<HelmxAgentReportOptions, 'whenPendingAsk' | 'expectedStateSeq'> &
-  Required<Pick<HelmxAgentReportOptions, 'whenBusy' | 'assertBeforeCommit'>>
+  Required<Pick<HelmxAgentReportOptions, 'assertBeforeCommit'>>
 type Recipient = Pick<ConversationSummary, 'id' | 'stateChangeSeq'>
 
 // Bind the commit guard and the receipt lookup to the same recipient snapshot.
