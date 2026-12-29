@@ -363,7 +363,7 @@ test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('d
   try {
     let resultMessages = ''
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, v1),
+      () => fauxToolMsg(PLAN_TOOL_SAVE, { ...v1, expectedVersion: 0 }),
       propose('Review the first draft'),
       (ctx) => { resultMessages = JSON.stringify(ctx.messages); return fauxAssistantMessage('Ready to review the revision.') },
     ])
@@ -779,7 +779,9 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
       distillPrompt = ctx.messages.map((m) => (m.role === 'user' && typeof m.content === 'string' ? m.content : '')).join('\n')
       return fauxAssistantMessage(`## Goal\nFinish the cache fix.\n\n## Corrections\nThe TTL decision [conversation:${src.id}#${assistantIds[0]}] was replaced by an LRU [conversation:${src.id}#${assistantIds[1]}].`)
     }])
-    const prepared = await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF_DRAFT, { conversationId: src.id, args: '@reviewer Finish the cache fix' }) as PlanHandoffDraft
+    const prepared = await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF_DRAFT,
+      { conversationId: src.id, args: '@reviewer Finish the cache fix' }, { conversationId: 1 }, { surface: 'run_action' }) as PlanHandoffDraft
+    assert.equal(prepared.sourceConversationId, src.id)
     assert.equal(kernel.conversations.listConversations({}).length, countBefore)
     assert.equal(prepared.kind, 'goal')
     assert.deepEqual({ profileId: prepared.profileId, profileName: prepared.profileName, goal: prepared.goal, title: prepared.title, nodeId: prepared.nodeId }, {
