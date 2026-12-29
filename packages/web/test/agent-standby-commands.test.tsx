@@ -349,6 +349,40 @@ describe('agent-standby-commands', () => {
     assert.ok(!tabs.includes(`agent:draft:${alphaKey}`))
   })
 
+  test('confirmed project move keeps the draft ID and local files, rejects stale review and never overwrites another draft', async () => {
+    seedTeams()
+    const env = { nodeId: 'remote-1', cwd: '/base' }
+    const beta = { pluginId: 'team', id: 'beta' }
+    let action: ComposerToolbarSlotProps['carryDraft']
+    function MoveProbe(props: ComposerToolbarSlotProps) {
+      action = props.carryDraft
+      return null
+    }
+    seedPluginClientModule('team', 'index.tsx', { MoveProbe })
+    state.plugins = [makePlugin({ id: 'team', enabled: true, clientHashes: { 'index.tsx': 'seeded' } })]
+    state.ui.push({ pluginId: 'team', surface: 'plugin.slot', spec: {
+      id: 'move', target: COMPOSER_TOOLBAR_SLOT, client: { module: 'index.tsx', export: 'MoveProbe' },
+    } })
+    const store = await mountStandbyPane({ ...alphaTarget, ...env })
+    const id = draftIdOf(store.getPrimaryTarget())
+    const other = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope: beta })
+    typeText(textarea(), 'moving')
+    await waitForCondition(() => !!action)
+    const previous = action!
+    const file = new File(['data'], 'document.txt')
+    await dispatchFileInput([file])
+    act(() => previous.move(beta, env))
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id })
+    act(() => { updateStandbyDraft(other, { text: 'existing' }) })
+    assert.equal(action?.files, 1)
+    act(() => action!.move(beta, env))
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id, draftScope: beta })
+    assert.ok(getStandbyDraft(id).localFiles[0]?.file === file)
+    assert.equal(textarea().value, 'moving')
+    assert.equal(getStandbyDraft(other).text, 'existing')
+    assert.deepEqual(state.createCalls, [])
+  })
+
   test('scoped profile switch, occupied target and environment reset keep the scope and preserve other drafts', async () => {
     seedTeams()
     const draftScope = { pluginId: 'team', id: 'alpha' }
