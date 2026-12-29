@@ -297,7 +297,6 @@ export class TerminalActor {
   subscribeOutput(fn: (lines: readonly string[]) => void): () => void { this.#outputListeners.add(fn); return () => this.#outputListeners.delete(fn) }
 
   async captureVisibleScreenLines(): Promise<string[]> {
-    if (this.#disposed || this.#pipe === undefined) return []
     return (await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }))).lines
   }
 
@@ -675,16 +674,35 @@ export class TerminalActor {
     })
   }
 
-  async triggerRedraw(client?: ClientAttachment): Promise<void> {
-    if (!this.#pipe) return
+  async syncViewport(operation: 'redraw' | 'resync' | { cols: number; rows: number }) {
+    if (!this.#pipe) throw new HelmxError('terminal_not_attached', `Terminal '${this.id}' is detached`, 409)
+    if (typeof operation === 'object') {
+      this.#timers.cancel('resize')
+      await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(operation.cols, operation.rows))
+    } else if (operation === 'redraw') await this.#redrawPane()
+    const meta = this.#applyPaneGeometry(await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(this.#paneTarget())))
+    if (!meta) throw new HelmxError('terminal_metadata_invalid', 'Cannot determine live terminal geometry', 502)
+    const result = { cols: meta.cols, rows: meta.rows, alternateScreen: meta.alternateOn }
+    // Browser dimensions belong to the next focus/resize event. Replaying them here would undo an explicit resize.
+    this.#rehydrateAllClients(false)
+    if (operation !== 'resync') return result
+    return { ...result, content: (await this.captureVisibleScreenLines()).join('\n') }
+  }
+
+  async #redrawPane(): Promise<void> {
     const node = this.#provider.getNodeInfo(this.#session.nodeId)
     if (this.#hasDirectNonShellRoot && this.#panePid !== undefined && node?.online && node.platform !== 'win32') {
       await this.#provider.exec(this.#session.nodeId, 'kill', ['-CONT', String(this.#panePid)], { timeoutMs: 3_000, detachable: true }).catch(() => undefined)
       if (this.#disposed || !this.#pipe) return
     }
     const cols = this.#cols, rows = this.#rows
-    if (cols > 11) await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols - 1, rows)).catch(() => undefined)
-    await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols, rows)).catch(() => undefined)
+    if (cols > 11) await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols - 1, rows))
+    await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols, rows))
+  }
+
+  async triggerRedraw(client?: ClientAttachment): Promise<void> {
+    if (!this.#pipe) return
+    await this.#redrawPane()
     if (client && this.#clients.has(client.id)) this.#beginClientHydration(client)
     else this.#rehydrateAllClients()
   }
@@ -742,7 +760,7 @@ export class TerminalActor {
     }
   }
 
-  #beginClientHydration(client: ClientAttachment): void {
+  #beginClientHydration(client: ClientAttachment, applyClientSize = true): void {
     const pipe = this.#pipe
     if (!pipe || !this.#clients.has(client.id)) return
     this.#releaseClientHydration(client)
@@ -753,7 +771,7 @@ export class TerminalActor {
     const target = this.#paneTarget()
     void (async () => {
       try {
-        if (client.cols !== undefined && client.rows !== undefined && (client.focused || this.#focusedClientCount() === 0)) {
+        if (applyClientSize && client.cols !== undefined && client.rows !== undefined && (client.focused || this.#focusedClientCount() === 0)) {
           const tc = clampCols(client.cols), tr = clampRows(client.rows)
           if (tc !== this.#cols || tr !== this.#rows) {
             this.#timers.cancel('resize')
@@ -853,7 +871,7 @@ export class TerminalActor {
   }
 
   #paneTarget(): string { return this.#paneId ?? this.#session.tmuxSessionName }
-  #rehydrateAllClients(): void { for (const c of this.#clients.values()) this.#beginClientHydration(c) }
+  #rehydrateAllClients(applyClientSize = true): void { for (const c of this.#clients.values()) this.#beginClientHydration(c, applyClientSize) }
   #syncFocusedCount(): void { this.#stateMachine.setFocusedClients(this.#focusedClientCount()) }
   #focusedClientCount(): number { let n = 0; for (const c of this.#clients.values()) if (c.focused) n += 1; return n }
 

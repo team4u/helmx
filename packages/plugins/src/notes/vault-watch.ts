@@ -11,9 +11,11 @@ import { createNotesVaultSync } from './vault-sync.js'
 const MAX_PATHS = 256
 const MAX_FRAME_BYTES = 64 * 1024
 const WATCH_OPTIONS = { path: '', recursive: true, exclude: { hidden: true, names: [...NOTES_IGNORED_DIR_NAMES] } }
+type VaultChange = { paths: string[]; tree: boolean; overflow: boolean }
 interface VaultFeed {
   target: ResolvedVaultTarget
   clients: Set<PluginChannelConnection>
+  waiters: Set<{ resolve(change: VaultChange): void; reject(error: unknown): void }>
   controller: AbortController
   watcher?: ScopedFileWatcher
   ready?: string
@@ -54,6 +56,20 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       conn.close(error ? 1011 : 1001, error ? 'watch_failed' : 'vault_closed')
     }
     feed.clients.clear()
+    for (const waiter of feed.waiters) waiter.reject(error ?? new HelmxError('vault_changed', 'Vault watch closed', 409, { vault: id }))
+    feed.waiters.clear()
+  }
+
+  function releaseIfIdle(feed: VaultFeed) {
+    if (!feed.clients.size && !feed.waiters.size) close(feed)
+  }
+
+  function notify(feed: VaultFeed, change: VaultChange) {
+    const frame = JSON.stringify({ type: 'changed', ...change })
+    const bounded = Buffer.byteLength(frame) > MAX_FRAME_BYTES ? { paths: [], tree: true, overflow: true } : change
+    const message = bounded === change ? frame : JSON.stringify({ type: 'changed', ...bounded })
+    for (const waiter of feed.waiters) waiter.resolve(bounded)
+    for (const conn of feed.clients) send(conn, message)
   }
 
   function schedule(feed: VaultFeed) {
@@ -66,10 +82,7 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       feed.overflow = false
       feed.running = sync.sync(feed.target, paths, feed.controller.signal).then(delta => {
         if (feed.controller.signal.aborted || (paths && !delta.paths.length && !delta.tree)) return
-        const frame = JSON.stringify({ type: 'changed', ...delta, overflow: paths === null })
-        const message = Buffer.byteLength(frame) > MAX_FRAME_BYTES
-          ? JSON.stringify({ type: 'changed', paths: [], tree: true, overflow: true }) : frame
-        for (const conn of feed.clients) send(conn, message)
+        notify(feed, { ...delta, overflow: paths === null })
       }).catch(err => close(feed, err)).finally(() => { feed.running = undefined; schedule(feed) })
     }, 100)
   }
@@ -95,10 +108,26 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     if (signal.aborted) return watcher.stop()
     // Establish coverage before taking the initial snapshot. Hints received
     // during the scan are drained after ready, including same-mtime writes.
-    await sync.sync(feed.target, null, signal)
+    const initial = await sync.sync(feed.target, null, signal)
     if (signal.aborted) return
     feed.ready = JSON.stringify({ type: 'ready', mode: watcher.mode })
     for (const conn of feed.clients) send(conn, feed.ready)
+    // The initial scan may already have consumed a write made while the watch was opening.
+    const paths = initial.paths.filter(path => feed.dirty.has(path))
+    if (paths.length) notify(feed, { paths, tree: true, overflow: feed.overflow })
+  }
+
+  function acquire(target: ResolvedVaultTarget): VaultFeed {
+    if (stopped) throw new HelmxError('watch_stopped', 'Vault watch service is stopped', 409)
+    const prior = feeds.get(target.id)
+    if (prior) {
+      if (prior.target.nodeId === target.nodeId && prior.target.vaultDir === target.vaultDir) return prior
+      close(prior)
+    }
+    const feed: VaultFeed = { target, controller: new AbortController(), clients: new Set(), waiters: new Set(), dirty: new Set(), overflow: false }
+    feeds.set(target.id, feed)
+    feed.running = open(feed).catch(err => close(feed, err)).finally(() => { feed.running = undefined; schedule(feed) })
+    return feed
   }
 
   ctx.channel<{ vault: string }>({
@@ -115,24 +144,15 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       let current: VaultFeed | undefined
       conn.onClose(() => {
         detached = true
-        if (current && current.clients.delete(conn) && !current.clients.size) close(current)
+        if (current && current.clients.delete(conn)) releaseIfIdle(current)
       })
       conn.onMessage(() => conn.close(1008, 'read_only'))
       try {
         const target = await registry.resolveVaultTarget(vault)
         if (detached || stopped) { conn.close(1001, 'stopped'); return }
-        const prior = feeds.get(vault)
-        if (prior && (prior.target.nodeId !== target.nodeId || prior.target.vaultDir !== target.vaultDir)) close(prior)
-        current = feeds.get(vault)
-        if (!current) {
-          const feed: VaultFeed = { target, controller: new AbortController(), clients: new Set([conn]), dirty: new Set(), overflow: false }
-          current = feed
-          feeds.set(vault, feed)
-          feed.running = open(feed).catch(err => close(feed, err)).finally(() => { feed.running = undefined; schedule(feed) })
-        } else {
-          current.clients.add(conn)
-          if (current.ready) send(conn, current.ready)
-        }
+        current = acquire(target)
+        current.clients.add(conn)
+        if (current.ready) send(conn, current.ready)
       } catch (err) {
         if (detached) return
         send(conn, JSON.stringify({ type: 'failed', code: err instanceof HelmxError ? err.code : 'watch_failed', message: ctx.host.redact(String(err)) }))
@@ -148,9 +168,31 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       for (const feed of feeds.values()) close(feed)
       await Promise.all(closing)
     },
-    release(id: string) {
+    async wait(target: ResolvedVaultTarget, timeoutMs = 30_000, signal?: AbortSignal) {
+      if (signal?.aborted) throw new HelmxError('aborted', 'Vault watch cancelled', 499)
+      let cleanup: () => void
+      const feed = acquire(target)
+      const change = await new Promise<VaultChange | undefined>((resolve, reject) => {
+        const abort = () => reject(new HelmxError('aborted', 'Vault watch cancelled', 499))
+        const waiter = { resolve, reject }
+        feed.waiters.add(waiter)
+        const timer = setTimeout(() => resolve(undefined), timeoutMs)
+        signal?.addEventListener('abort', abort, { once: true })
+        cleanup = () => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', abort)
+          feed.waiters.delete(waiter)
+          releaseIfIdle(feed)
+        }
+      }).finally(() => cleanup())
+      return {
+        vault: target.id, nodeId: target.nodeId, status: change ? 'changed' as const : 'timeout' as const,
+        ...(change ?? { paths: [], tree: false, overflow: false }),
+      }
+    },
+    release(id: string, error?: HelmxError) {
       const feed = feeds.get(id)
-      if (feed) close(feed)
+      if (feed) close(feed, error)
       else sync.release(id)
     },
     publish(id: string, paths: readonly string[]) {
@@ -167,7 +209,7 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       const result = sync.snapshot(target, folder)
       const feed = feeds.get(target.id)
       if (feed?.ready && delta.tree) {
-        for (const conn of feed.clients) send(conn, JSON.stringify({ type: 'changed', tree: true, overflow: true, paths: [] }))
+        notify(feed, { tree: true, overflow: true, paths: [] })
       }
       if (!result) throw new HelmxError('vault_changed', 'Notes Vault changed during refresh', 409)
       return result

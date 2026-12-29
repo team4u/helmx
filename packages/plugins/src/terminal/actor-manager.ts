@@ -773,6 +773,19 @@ export class TerminalManager {
     })
   }
 
+  async syncViewport(input: { id: string; expectedGeneration?: number } & ({ operation: 'redraw' | 'resync' } | { cols: number; rows: number }), scope?: TerminalScopeGuardContext) {
+    return this.#withOpenSession(input, scope, async session => {
+      if (!this.#opts.provider.getNodeInfo(session.nodeId)?.online) {
+        throw new HelmxError('node_offline', `Compute node '${session.nodeId}' is offline`, 409, { id: session.id, nodeId: session.nodeId })
+      }
+      const actor = this.#ensureActor(session)
+      if (!actor.isPipeAttached) await actor.attach()
+      const viewport = await actor.syncViewport('operation' in input ? input.operation : input)
+      if ('content' in viewport) viewport.content = this.#redactText(viewport.content)
+      return { id: session.id, generation: session.generation, ...viewport }
+    })
+  }
+
   async clear(input: { id: string }, scope?: TerminalScopeGuardContext): Promise<TerminalClearResult> {
     return this.#withOpenSession(input, scope, async (session) => {
       if (!this.#opts.provider.getNodeInfo(session.nodeId)?.online) {

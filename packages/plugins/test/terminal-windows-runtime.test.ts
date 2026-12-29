@@ -423,7 +423,14 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       const created = await manager.create(winWork)
       const pipe = lastPipe()!
       pipe.writtenCommands.length = 0
-      const res = await manager.clear({ id: created.item.id })
+      const id = created.item.id
+      const resized = await manager.syncViewport({ id, cols: 120, rows: 32 })
+      assert.deepEqual([resized.cols, resized.rows], [120, 32])
+      await manager.syncViewport({ id, operation: 'redraw' })
+      await manager.syncViewport({ id, operation: 'resync' })
+      assert.deepEqual(pipe.commands('refresh-client -C'), ['refresh-client -C 120,32', 'refresh-client -C 119,32', 'refresh-client -C 120,32'])
+      assert.equal(pipe.commands('send-keys').length, 0)
+      const res = await manager.clear({ id })
       assert.deepEqual([res.clearedHistory, res.alternateScreen], [true, false])
       assert.equal(pipe.writtenCommands.some((l) => l.includes('clear-history')), false)
       assert.equal(pipe.writtenCommands.includes('send-keys -t %1 C-l'), true)

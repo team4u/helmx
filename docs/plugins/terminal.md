@@ -139,7 +139,7 @@ helmx terminal workspaces --limit 20 --json
 
 ## 动作、通道与 CLI 速查
 
-本插件不注册模型工具，共暴露 **22 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
+本插件不注册模型工具，共暴露 **26 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
 
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
@@ -163,6 +163,10 @@ helmx terminal workspaces --limit 20 --json
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
 | `preferences_get` | `helmx terminal preferences` | 是 | 获取服务端同步的快捷宏列表与移动端工具栏配置 |
 | `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步，`delay` 步骤可省略 `value`，支持 `processes` 进程作用域（留空为公共快捷键）与 `target: 'terminal' \| 'sendbox'`）与移动端工具栏顺序（上限 `32` 项）；支持全量 `keybindings` 覆盖或互斥的增量 `upsertKeybindings` / `removeKeybindingIds`（删除时联动清理 `mobileToolbarIds` 中的 `kb:<id>`）；`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
+| `upload_attachment` | `helmx terminal upload-attachment --id <id> [--artifact-id <id> [--conversation-id <id>]] [--source-path <path>] [--filename <name>]` | 否 | `artifactId` 与 `sourcePath` 二选一。前者读取有权访问的产物，可指定所属会话。后者读取终端节点工作目录内的相对路径，使用 `/` 分隔，最大 50 MiB。与 Web 上传共用文件名清洗、存储和关闭清理。调用会话或终端绑定会话任一受限时，核验工作区后落在 `.helmx/terminal-attachments/`。只返回节点、受管路径与元数据，发送路径需另调 `send` |
+| `resize` | `helmx terminal resize --id <id> --cols <n> --rows <n> [--expected-generation <n>]` | 否 | 请求 10–500 列、4–200 行，回读实际尺寸。后续聚焦的 Web 视口可再次调整 |
+| `redraw` | `helmx terminal redraw --id <id> [--expected-generation <n>]` | 否 | 重绘并保留历史，POSIX 下会尝试唤醒直接启动的非 Shell 根进程 |
+| `resync` | `helmx terminal resync --id <id> [--expected-generation <n>]` | 否 | 必要时重新附着，发起已连接视图的快照刷新并返回脱敏后的实时可见文本 `content`。三种视口动作均返回 `generation`、`cols`、`rows`、`alternateScreen`，离线时拒绝操作 |
 | `clear` | `helmx terminal clear --id <id>` | 否 | 清空正常缓冲区的终端画面与历史回滚（POSIX 走 `tmux` 控制模式 `clear-history`，Windows 走 `psmux` CLI `exec clear-history`；`alternateScreen` 模式下仅重绘不抹除历史） |
 | `prune_exited` | `helmx terminal prune-exited [--node-id <id>] [--only-clean]` | 否 | 按作用域批量关闭已退出终端并销毁隔离 `tmux` 会话（`--only-clean` 仅清理 `exitCode === 0`） |
 
