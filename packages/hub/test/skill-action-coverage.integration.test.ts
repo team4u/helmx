@@ -33,7 +33,7 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:workflow.mark_read': 'Human unread-clear control for standalone workflow runs',
 }
 
-const CORE_HOST_DELEGATED_DOMAINS = new Set(['core:models', 'core:plugins', 'core:asks', 'core:skills', 'core:templates', 'core:preferences'])
+const CORE_HOST_DELEGATED_DOMAINS = new Set(['core:providers', 'core:omnibox', 'core:models', 'core:plugins', 'core:asks', 'core:skills', 'core:templates', 'core:preferences'])
 
 let env: HubTestEnv
 beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-skill-action-coverage-' }) })
@@ -126,6 +126,34 @@ test('all declared core actions and built-in business actions are available to a
   const upSchema = liveById.get('builtin:notes.update_vault')?.inputSchema as { required?: string[]; properties?: Record<string, unknown> }
   assert.deepEqual(upSchema.required, ['id', 'label'])
   assert.ok('model' in ((liveById.get('builtin:notes.capture_conversation')?.inputSchema?.properties ?? {}) as Record<string, unknown>))
+})
+
+test('explicit session targets select the same data from Web and run_action without changing the caller', async () => {
+  const { conversations, plugins } = env.kernel
+  const caller = await conversations.createConversation()
+  const target = await conversations.createConversation()
+  const agent = { surface: 'run_action' } as const
+  const web = { surface: 'http', authKind: 'user' } as const
+  const input = { conversationId: target.id }
+  const context = { conversationId: caller.id }
+  await plugins.invokeAction('builtin:plan', 'set_mode', { ...input, mode: 'planning' }, context, agent)
+  try {
+    await plugins.invokeAction('builtin:plan', 'update_draft', {
+      ...input, title: 'Target', markdown: 'Draft for target', expectedVersion: 0,
+    }, context, agent)
+    for (const [plugin, action] of [
+      ['builtin:plan', 'get'], ['builtin:steps', 'get'],
+      ['builtin:context-receipt', 'get'], ['builtin:context-receipt', 'history'],
+    ] as const) {
+      assert.deepEqual(await plugins.invokeAction(plugin, action, input, context, agent),
+        await plugins.invokeAction(plugin, action, input, {}, web), `${plugin}.${action}`)
+    }
+    const own = await plugins.invokeAction('builtin:plan', 'get', {}, context, agent)
+    assert.deepEqual(own, await plugins.invokeAction('builtin:plan', 'get', { conversationId: caller.id }, {}, web))
+    assert.notDeepEqual(own, await plugins.invokeAction('builtin:plan', 'get', input, {}, web))
+  } finally {
+    await plugins.invokeAction('builtin:plan', 'set_mode', { ...input, mode: 'normal' }, {}, web)
+  }
 })
 
 test('byte budgets & zero-spill runtime: managed skills bounded; unfiltered discover & oversized references never spill', async () => {
