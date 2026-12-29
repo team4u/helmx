@@ -9,23 +9,24 @@ export function ConversationCard({ conversationId, bucket, ...props }: Component
 }) {
   return <TriageCard className={`overview-card overview-card-${bucket}`}
     tone={bucket === 'needs_attention' ? 'attention' : 'default'}
-    quiet={bucket === 'quiet' || bucket === 'archived'} headClassName="overview-card-head"
+    quiet={bucket === 'idle' || bucket === 'archived'} headClassName="overview-card-head"
     triggerClassName="overview-card-open" titleClassName="overview-card-title" statusSlotClassName="overview-card-status-slot"
     leading={<span className="overview-card-id mono tabular-nums">#{conversationId}</span>}
     actionsClassName="overview-card-actions" attentionClassName="overview-card-attention"
     subtitleClassName="overview-card-sub" contextClassName="overview-card-context" {...props} />
 }
 
-const sectionTone: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
-  needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
+const sectionTone: Partial<Record<OverviewCardBucket, StatusLightTone>> = {
+  needs_attention: 'blocked', running: 'working', unread_done: 'done',
 }
 
 export function ConversationSection({ bucket, leading, className, ...props }: ComponentProps<typeof ScreenSection> & {
   bucket?: OverviewCardBucket
 }) {
+  const tone = bucket && sectionTone[bucket]
   return <ScreenSection collapsible rule
     className={`overview-section${bucket ? ` overview-section-bucket overview-section-${bucket}` : ''}${className ? ` ${className}` : ''}`}
-    leading={bucket && bucket !== 'archived' ? <StatusLight tone={sectionTone[bucket]} size="sm" decorative /> : leading}
+    leading={tone ? <StatusLight tone={tone} size="sm" decorative /> : leading}
     {...props} />
 }
 

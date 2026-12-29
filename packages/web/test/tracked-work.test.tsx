@@ -233,11 +233,10 @@ test('a multi-input turn stays in the same status group in overview, sidebar, re
       const t = store.ttInternal
       const tree = selectAttentionTrees(state).find(tree => tree.root.id === 2)!
       const cards = [cardFromTree(tree, state.conversationBackground.snapshot.byConversation, page!.rows[0]!.profileLabel, t)]
-      const tracking = new Map([[2, 'open' as const]])
-      assert.equal(buildSidebarGroupedWorkingSet({ cards, t, tracking }).groups[0]?.key, expected)
+      assert.equal(buildSidebarGroupedWorkingSet({ cards, t }).groups[0]?.key, expected)
       const card = mustQuery(dialog(), '[data-conversation-id="2"]')
       assert.equal(card.closest('section')?.dataset.section, expected)
-      assert.equal(!!card.querySelector('.conv-activity-line'), expected === 'bucket:running')
+      assert.equal(!!card.querySelector('.conv-activity-line'), expected === 'bucket:running' && !tree.root.quiet)
       assert.equal(!!card.querySelector('.status-dot-working'), expected === 'bucket:running')
       assert.equal(buttonByText(card, /Quote/).textContent!.includes('Live build'), matched)
     }
@@ -250,9 +249,9 @@ test('a multi-input turn stays in the same status group in overview, sidebar, re
     act(() => update('working', 91))
     check('bucket:running')
     act(() => update('working', undefined, true))
-    check('bucket:following')
+    check('bucket:running')
     act(() => update('idle'))
-    check('bucket:following')
+    check('bucket:idle')
   })
 })
 
@@ -292,7 +291,7 @@ test('mobile changes show live work phases alongside one copy of the existing ru
     assert.ok(!dialog().querySelector('form.ask-dock'))
     assert.match(dialog().textContent!, /Send quote/)
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 4)
-    assert.deepEqual(Array.from(dialog().querySelectorAll('.screen-section-toggle'), el => el.textContent), ['Needs attention2', 'Running1', 'Following1'])
+    assert.deepEqual(Array.from(dialog().querySelectorAll('.screen-section-toggle'), el => el.textContent), ['Needs attention2', 'Running1', 'Idle1'])
     assert.match(dialog().textContent!, /Guide.*Awaiting review/)
     assert.match(dialog().textContent!, /Device.*Blocked/)
     assert.ok(!dialog().querySelector('.overview-card-unread-actions, .overview-mark-all-read-btn'))
@@ -354,7 +353,7 @@ test('work without an explicit owner never falls back to the source, and a delet
   })
 })
 
-test('open work without execution and external waits stay in follow-up, quiet progress never becomes a work update', async () => {
+test('external waits remain idle and quiet execution shows running without a work update', async () => {
   const active = { ...quote, phase: 'active', ask: undefined, submissionId: 21 }
   const waiting = { ...bill, phase: 'waiting', ask: undefined }
   const store = setup([active, waiting])
@@ -366,17 +365,17 @@ test('open work without execution and external waits stay in follow-up, quiet pr
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
     const headings = () => Array.from(dialog().querySelectorAll('.screen-section-toggle'), el => el.textContent)
-    assert.deepEqual(headings(), ['Following2'])
+    assert.deepEqual(headings(), ['Idle2'])
     assert.doesNotMatch(dialog().textContent!, /In progress/)
     act(() => update(true))
-    assert.deepEqual(headings(), ['Following2'])
+    assert.deepEqual(headings(), ['Running1', 'Idle1'])
     assert.doesNotMatch(dialog().textContent!, /In progress|Internal review/)
     act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'working', runSubmissionId: 21, doing: 'Visible run' }), makeConversation(5)] })))
-    assert.deepEqual(headings(), ['Running1', 'Following1'])
+    assert.deepEqual(headings(), ['Running1', 'Idle1'])
     assert.match(dialog().textContent!, /Quote.*Visible run/)
     act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: true }), makeConversation(5)] })))
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 2)
-    assert.deepEqual(headings(), ['Unread completed1', 'Following1'])
+    assert.deepEqual(headings(), ['Completed1', 'Idle1'])
   })
 })
 
@@ -485,7 +484,7 @@ test('ordinary unread results keep their preview, anchor and receipt apart from 
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 6)
-    assert.match(dialog().textContent!, /Unread completed1.*Ordinary reply.*Blocked.*Awaiting review.*Needs verification/)
+    assert.match(dialog().textContent!, /Completed1.*Ordinary reply.*Blocked.*Awaiting review.*Needs verification/)
     for (const row of work) {
       const trigger = buttonByText(dialog(), new RegExp(row.title))
       await actClick(trigger)
@@ -495,7 +494,7 @@ test('ordinary unread results keep their preview, anchor and receipt apart from 
       act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
         'tasks/live': { byConversation: { 2: 'open' }, work: [row] },
       } })))
-      assert.match(dialog().textContent!, /Unread completed1.*Ordinary reply.*Item/)
+      assert.match(dialog().textContent!, /Completed1.*Ordinary reply.*Item/)
       assert.doesNotMatch(buttonByText(dialog(), new RegExp(row.title)).textContent!, /Ordinary reply/)
     }
     assert.equal(store.getConversationSummary(2)?.unread, true)
@@ -537,7 +536,7 @@ test('an expanded review stays on its work when a later unrelated completion arr
     await actClick(buttonByText(dialog(), /Quoted price/))
     assert.ok(buttonByText(dialog(), 'View result'))
     act(() => complete(41, 'Different job'))
-    assert.match(dialog().textContent!, /Unread completed1.*Different job/)
+    assert.match(dialog().textContent!, /Completed1.*Different job/)
     const expanded = mustQuery(dialog(), '[aria-pressed="true"]').closest('[role="listitem"]')!
     assert.match(expanded.textContent!, /Quote/)
     assert.doesNotMatch(expanded.textContent!, /Different job|View original/)
