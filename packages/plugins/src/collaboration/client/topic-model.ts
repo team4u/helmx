@@ -13,15 +13,6 @@ function destination(scope: DiscussionTopic['targetScope'], target: number, memb
   return members.directory.groups.find(g => g.id === scope.id && !g.archived)
 }
 
-// A new owner can be outside the worker’s scope even on a same-project dispatch.
-function restricted(current: ConversationSummary | undefined, peer: ConversationSummary, members?: Membership) {
-  if (!current || !members) return true
-  const { groups } = members.directory
-  const group = members.get(current.id)
-  if (group === undefined || group !== members.get(peer.id)) return true
-  if (group ? !groups.some(g => g.id === group && !g.archived) : current.hasGroupMembership || peer.hasGroupMembership) return true
-}
-
 export function branches(rows: readonly DiscussionTopic[], id: number, members: Membership | undefined, get: (id: number) => ConversationSummary | undefined): Branch<DiscussionTopic>[] {
   const result: Branch<DiscussionTopic>[] = []
   const self = get(id)
@@ -32,13 +23,10 @@ export function branches(rows: readonly DiscussionTopic[], id: number, members: 
     const peerId = incoming ? source : target
     const peer = get(peerId)
     if (peer?.id !== peerId || peer.parentConversationId !== undefined) continue
-    const project = destination(relation.targetScope, target, members)
-    if (relation.targetScope && !project) continue
-    if (scope && !destination(scope, source, members)) continue
+    const project = destination(relation.targetScope ?? scope, target, members)
+    if (!project || !destination(scope, source, members)) continue
     if (!self || isConversationArchived(self) || isConversationArchived(peer)) continue
-    if (members ? members.get(source) !== (scope?.id ?? null) || members.get(target) !== ((relation.targetScope ?? scope)?.id ?? null)
-      : self.hasGroupMembership || peer.hasGroupMembership) continue
-    result.push({ relation, peer, incoming, project: project?.label, restricted: restricted(self, peer, members) })
+    result.push({ relation, peer, incoming, project: relation.targetScope && project.label, restricted: project.id !== scope.id ? true : undefined })
   }
   return result
 }
@@ -63,5 +51,5 @@ export function matchesAnchor(topic: DiscussionTopic, entries?: readonly number[
 }
 
 export function topicKey(topic: DiscussionTopic) {
-  return JSON.stringify([topic.sourceConversationId, topic.targetConversationId, topic.scope?.pluginId, topic.scope?.id, topic.targetScope?.pluginId, topic.targetScope?.id, topic.createdAt])
+  return JSON.stringify([topic.sourceConversationId, topic.targetConversationId, topic.scope.pluginId, topic.scope.id, topic.targetScope?.pluginId, topic.targetScope?.id, topic.createdAt])
 }

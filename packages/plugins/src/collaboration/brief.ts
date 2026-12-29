@@ -1,9 +1,9 @@
 import {
-  CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER, HelmxError, isConversationArchived, isJsonObject, s, type HelmxPluginContext, type Infer,
+  CORE_CONVERSATION_REF_PROVIDER, HelmxError, isConversationArchived, isJsonObject, s, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { isPersonalAssistant } from '../assistant.js'
 import { readEntry } from './anchors.js'
-import { cid, hiddenMembership, scopeProvider, scopeSchema } from './contracts.js'
+import { cid, scopeProvider, scopeSchema } from './contracts.js'
 import { assertSameRequest, keyOf } from './message-store.js'
 import { assertOnline, deliverWithReceipt } from './message-target.js'
 import { memberId, topLevel } from './member.js'
@@ -23,17 +23,18 @@ export function registerBrief(ctx: HelmxPluginContext) {
   const destinations = ctx.sessionDoc<Record<string, { target: number; fingerprint: string }>>('brief-destinations', {})
   ctx.action<Infer<typeof inputSchema>, Infer<typeof outputSchema>>({
     id: 'brief_assistant', scope: { topLevelOnly: true }, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Relay a requested project alert to the independent assistant conversation referenced by the user or configured as replyToConversationId on the trigger. Never infer a destination from recent activity. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
+    description: 'Relay a requested project alert to the default project’s assistant conversation referenced by the user or configured as replyToConversationId on the trigger. Never infer a destination from recent activity. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
     async handler(input, context) {
       const { scope, assistantConversationId: target, sourceEntryId } = input
       const source = memberId(input.conversationId, context)
-      const provider = scopeProvider(ctx, scope.pluginId)?.impl
-      if (!provider) throw changed()
+      const owner = scopeProvider(ctx, scope.pluginId)
+      if (!owner) throw changed()
+      const { impl: provider } = owner
+      const { defaultScopeId } = provider
       function check() {
-        const group = scopeProvider(ctx, scope.pluginId)?.impl.resolve(source)
+        const group = provider.resolve(source)
         if (provider !== scopeProvider(ctx, scope.pluginId)?.impl || !group || group.id !== scope.id || group.archived ||
-          source === target || !isPersonalAssistant(host, target) || hiddenMembership(ctx, target) ||
-          scopeProvider(ctx)?.impl.resolve(target) || isConversationArchived(topLevel(ctx, source))) throw changed()
+          source === target || !isPersonalAssistant(host, target) || provider.rootScopeId(target) !== defaultScopeId || isConversationArchived(topLevel(ctx, source))) throw changed()
         return topLevel(ctx, target)
       }
       check()
@@ -78,7 +79,7 @@ export function registerBrief(ctx: HelmxPluginContext) {
           ].join('\n'), {
             requestId, whenBusy: 'followUp',
             assertBeforeCommit: () => { check() },
-            meta: { renderer: 'collaboration:brief', summary, sourceConversationId: source, sourceEntryId, scope, [CORE_CONVERSATION_GROUPS]: { scopeId: null } },
+            meta: { renderer: 'collaboration:brief', summary, sourceConversationId: source, sourceEntryId, scope, [scope.pluginId]: { scopeId: defaultScopeId } },
           })
         }
         if (!receipt || receipt.unplaced) throw new HelmxError('brief_not_admitted', 'No active receipt for this event. Verify the recipient before retrying.', 409)

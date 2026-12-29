@@ -17,7 +17,7 @@ type Props = {
   retained?: ConversationSelectionSlotProps['retained']
   mobile?: boolean
   conversationId: number
-  expectedScope?: DraftScope | null
+  expectedScope?: DraftScope
   sourceIssue?: string
   entryId?: number
   callId?: string
@@ -28,7 +28,7 @@ type Props = {
   close: (navigate?: boolean) => void
 }
 
-type Choice = { scope: DraftScope | null; recipient?: number }
+type Choice = { scope: DraftScope; recipient?: number }
 type Candidate = ConversationSummary | ConversationTreeCardConversation
 
 const availableRoot = (c: Candidate) => c.parentConversationId === undefined && !isConversationArchived(c)
@@ -46,19 +46,19 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const directory = usePluginDocState<Directory | null>(binding?.doc ?? 'scope-directory', binding?.pluginId)
   const data = binding && directory.status === 'ready' ? directory.data : undefined
   const sourceMembership = useDirectoryMembership(binding?.pluginId, binding?.doc, data ?? undefined, [conversationId])
-  const sourceId = binding ? sourceMembership.get(conversationId) : null
-  const ready = registry.status === 'ready' && sourceId !== undefined
+  const sourceId = sourceMembership.get(conversationId)
+  const ready = registry.status === 'ready' && !!binding && !!sourceId
   // The menu has no composer snapshot. Capture its source once the directory is ready.
   const [scope, freeze] = useState(expectedScope)
-  if (ready && scope === undefined) freeze(sourceId && binding ? { pluginId: binding.pluginId, id: sourceId } : null)
+  if (ready && scope === undefined) freeze({ pluginId: binding.pluginId, id: sourceId })
   const [selection, select] = useState<Choice>()
-  const choice = selection ?? { scope: targetScope ?? scope ?? null, recipient: targetConversationId }
+  const choice = selection ?? { scope: targetScope ?? scope, recipient: targetConversationId }
   const { recipient } = choice
   const projects = data?.groups.filter(g => !g.archived) ?? []
   const project = projects.find(g => g.id === choice.scope?.id)
   const groupBy = binding && project && choice.scope?.pluginId === binding.pluginId ? `groups:${binding.pluginId}/${binding.doc}` as const : undefined
   const page = useConversationQuery(!ready || scope === undefined || targetConversationId ? undefined
-    : !choice.scope ? { scope: 'independent' } : groupBy && project ? { groupBy, scope: `${groupBy}/${project.id}` } : undefined, data?.revision)
+    : groupBy && project ? { groupBy, scope: `${groupBy}/${project.id}` } : undefined, data?.revision)
   // A scoped page supplies display cards. Only the named or selected peer needs a separate, live identity check.
   const pinned = targetConversationId ?? recipient
   const ids = ready && pinned ? [pinned] : []
@@ -69,8 +69,8 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const pinnedState = pinned ? summaries.byId.get(pinned) : undefined
   const waiting = !sourceState?.summary && !sourceState?.missing || !!recipient && (!pinnedState?.summary && !pinnedState?.missing || destinationMembership.pending)
   const canVerify = ready && scope !== undefined && !waiting && !(recipient && destinationMembership.error)
-  const matches = (c: Candidate) => c.id !== conversationId && availableRoot(c) && (choice.scope ? !!groupBy : !c.hasGroupMembership)
-  const authorized = (id: number) => !binding || destinationMembership.get(id) === (choice.scope?.id ?? null)
+  const matches = (c: Candidate) => c.id !== conversationId && availableRoot(c) && !!groupBy
+  const authorized = (id: number) => !!choice.scope && destinationMembership.get(id) === choice.scope.id
   const peers: Candidate[] = (page.rows ?? []).map(row => row.root).filter(c => c.id !== pinned && matches(c)
     && (data?.membership === 'session' || authorized(c.id)))
   const summary = pinnedState?.summary
@@ -79,13 +79,12 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   peers.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || b.id - a.id)
   const existing = recipient === pinned ? verifiedPeer : undefined
   const stale = t('Destination changed. Choose again.', '目标会话已变更，请重新选择。')
-  const invalidSource = !source || (scope?.id ?? null) !== sourceId || (!scope && source.hasGroupMembership)
-    || (scope && (scope.pluginId !== binding?.pluginId || !projects.some(p => p.id === scope.id)))
+  const invalidSource = !source || !scope || scope.id !== sourceId || scope.pluginId !== binding?.pluginId || !projects.some(p => p.id === scope.id)
   const statusOfSource = sourceMembership.status(conversationId)
   const unavailable = statusOfSource === 'missing' || statusOfSource === 'child' || (canVerify && invalidSource)
-    || (binding && directory.status === 'ready' && !data)
+    || (registry.status === 'ready' && !binding) || (binding && directory.status === 'ready' && !data)
   const issue = sourceIssue || (unavailable ? t('Source unavailable or moved.', '来源会话不可用或归属已变更。')
-    : !canVerify ? undefined : choice.scope && !groupBy ? t('Project unavailable.', '目标项目不可用。')
+    : !canVerify ? undefined : !groupBy ? t('Project unavailable.', '目标项目不可用。')
     : recipient && !existing ? stale : undefined)
   const [target, setTarget] = useState<number>()
   const [view, setView] = useState<'chat' | 'artifacts'>('chat')
@@ -112,14 +111,14 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const mismatch = t('Could not verify the discussion source.', '无法核实讨论来源。')
   if (query.ready && query.data && valid(query.data)) verify(query.data)
   const verified = result && valid(result)
-  const defaultsChanged = result && !recipient && (result.profileId !== (project?.profileId ?? (route.targetScope ? undefined : source?.profileId))
+  const defaultsChanged = result && !recipient && (result.profileId !== (project?.profileId ?? binding?.defaultProfileId)
     || result.nodeId !== project?.nodeId || result.cwd !== project?.cwd)
   const problem = issue || (!canVerify ? undefined : (query.ready || result) && !verified ? mismatch
     : defaultsChanged ? t('Defaults changed. Reopen the draft.', '默认设置已变更，请重新打开草稿。') : undefined)
   const [error, setError] = useState<string>()
   const handoff = useRef<{ text: string; references: readonly ContextReference[] } | undefined>(undefined)
   const open = usePluginAction<DiscussionSource>({ onSuccess: next => {
-    if (!canVerify || problem || !valid(next) || next.reference.id !== result?.reference.id || !recipient || !handoff.current) {
+    if (!canVerify || problem || !valid(next) || next.reference.id !== result?.reference.id || !recipient || !choice.scope || !handoff.current) {
       setError(stale)
       return
     }
@@ -135,7 +134,6 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
     open.clearError()
   }
   const locations = projects.map(g => ({ value: g.id, label: g.label }))
-  const current = t('Independent', '独立会话')
   const again = t('Choose again', '重新选择')
   const go = t('Open conversation', '打开会话')
   const summaryError = [...summaries.byId.values()].find(state => state.loadError)?.loadError
@@ -146,9 +144,8 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
     retained?.model && t('model override', '临时模型设置')].filter(Boolean).join(t(', ', '、'))
   const excerpts = quotes.map((ref, i) => ref.quote && route.targetScope
     ? selectionReference(ref.quote.text, { id: `selection-${i + 1}`, label: t('Selected text', '选中原文') }) : ref)
-  return <Draft onAccepted={setTarget} initial={verified && canVerify && !defaultsChanged ? {
-    destinationKey: JSON.stringify(route), profileId: existing?.profileId ?? result.profileId, draftScope: choice.scope ?? undefined,
-    nodeId: recipient ? undefined : result.nodeId, cwd: recipient ? undefined : result.cwd,
+  return <Draft onAccepted={setTarget} initial={verified && canVerify && !problem && choice.scope ? {
+    destinationKey: JSON.stringify(route), profileId: existing?.profileId ?? result.profileId, draftScope: choice.scope,
     // The source title can be the selected message itself. Keep the link independent of quote removal.
     text, references: [quotes.length ? { ...result.reference, label: `#${conversationId}` } : result.reference, ...excerpts],
   } : undefined}>
@@ -161,15 +158,15 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
       return <ConversationPreview mobile={mobile} title={peer?.title || title} conversationId={target}
         closeDisabled={sending || open.pending} onClose={close} view={view} onViewChange={setView}
         draft={<Stack gap="sm">
-          {ready && <Stack direction="horizontal" gap="sm" wrap>
-            {(locations.length > 0 || choice.scope) && <Select className="flex-1" searchable aria-label={t('Location', '位置')}
-              value={choice.scope ? project?.id ?? '' : ''} placeholder={choice.scope ? again : current} disabled={locked || !!targetScope}
-              options={scope ? locations : [{ value: '', label: current }, ...locations]}
-              onChange={e => change({ scope: e.target.value && binding ? { pluginId: binding.pluginId, id: e.target.value } : null })} />}
+          {ready && choice.scope && <Stack direction="horizontal" gap="sm" wrap>
+            {locations.length > 1 && <Select className="flex-1" searchable aria-label={t('Location', '位置')}
+              value={project?.id ?? ''} placeholder={again} disabled={locked || !!targetScope}
+              options={locations}
+              onChange={e => change({ scope: { pluginId: binding.pluginId, id: e.target.value } })} />}
             <Select className="flex-1" searchable aria-label={t('Conversation', '会话')} disabled={locked}
               value={recipient ? existing ? String(recipient) : '' : 'new'} placeholder={waiting ? t('Loading…', '加载中…') : again}
               options={[{ value: 'new', label: t('New conversation', '新建会话') }, ...peers.map(c => ({ value: String(c.id), label: `${c.title} #${c.id}` }))]}
-              onChange={e => change({ scope: choice.scope, recipient: e.target.value === 'new' ? undefined : Number(e.target.value) })} />
+              onChange={e => choice.scope && change({ scope: choice.scope, recipient: e.target.value === 'new' ? undefined : Number(e.target.value) })} />
           </Stack>}
           {(page.error || page.pending) && <PluginQueryState query={page} />}
           {(page.previous || page.next) && <Stack direction="horizontal" gap="sm">

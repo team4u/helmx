@@ -8,7 +8,7 @@ import type { MessageDirectory } from './message-scope.js'
 const continuation = s.object({
   pinned: s.boolean(), cursor: s.optional(s.string({ minLength: 1, maxLength: 256 })), revision: s.string({ minLength: 1, maxLength: 128 }),
 })
-const candidate = s.object({ id: cid, title: s.string(), profileId: s.string(), scope: s.nullable(scopeSchema), projectLabel: s.optional(s.string()) })
+const candidate = s.object({ id: cid, title: s.string(), profileId: s.string(), scope: scopeSchema, projectLabel: s.string() })
 const input = s.object({
   currentOwnerId: s.optional(cid),
   candidateId: s.optional(cid),
@@ -27,7 +27,7 @@ export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerB
   async function readDirectory() {
     const epoch = generation
     const provider = scopeProvider(ctx)
-    if (!provider) return { revision: epoch }
+    if (!provider) throw new HelmxError('message_scope_unavailable', 'Project directory unavailable', 409)
     const { pluginId, impl } = provider
     const doc = await ctx.host.invokeAction('core:plugins', 'doc', { pluginId, name: impl.directoryDoc }) as PublicPluginDoc
     const directory = doc.value as ProjectDirectory
@@ -40,8 +40,7 @@ export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerB
     if (id === currentOwnerId) return
     const binding = resolveOwnerBinding(conversation)
     if (!binding) return
-    const scope = binding.scope ?? null
-    if (!scope) return { id, title, profileId, scope }
+    const { scope } = binding
     const group = groups.get(scope.id)
     if (scope.pluginId !== snapshot.pluginId || !group || group.archived) return
     return { id, title, profileId, scope, projectLabel: group.label }
@@ -50,7 +49,7 @@ export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerB
   async function readPage({ currentOwnerId, candidateId, q, after, limit = 30 }: Infer<typeof input>, signal?: AbortSignal): Promise<HandoffCandidatePage | undefined> {
     signal?.throwIfAborted()
     const directory = await readDirectory()
-    const groups = new Map(directory.directory?.groups.map(group => [group.id, group]))
+    const groups = new Map(directory.directory.groups.map(group => [group.id, group]))
     const term = q?.trim().toLowerCase()
     const items: HandoffCandidatePage['items'] = []
     if (candidateId !== undefined) {
@@ -72,10 +71,7 @@ export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerB
       for (const conversation of page.conversations) {
         const row = project(conversation, directory, groups, currentOwnerId)
         if (!row) continue
-        if (term) {
-          const labels = row.scope ? [row.projectLabel] : ['Independent', '独立会话']
-          if (!labels.some(label => [`#${row.id}`, row.title, row.profileId, label].filter(Boolean).join(' · ').toLowerCase().includes(term))) continue
-        }
+        if (term && ![`#${row.id}`, row.title, row.profileId, row.projectLabel].filter(Boolean).join(' · ').toLowerCase().includes(term)) continue
         items.push(row)
       }
       const next = page.nextCursor ? { pinned, cursor: page.nextCursor, revision } : pinned ? { pinned: false, revision } : undefined

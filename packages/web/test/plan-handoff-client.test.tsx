@@ -52,7 +52,7 @@ const HANDOFF_CMD: QualifiedCommand = {
 const toolbarHost = (...ids: number[]) => planHost(Object.fromEntries(ids.map(id => [id, { mode: 'normal', awaitingApproval: false }])))
 
 const GOAL_DRAFT = {
-  sourceConversationId: 10, profileId: 'reviewer', profileName: 'Reviewer', nodeId: 'local', cwd: '/repo', kind: 'goal',
+  sourceConversationId: 10, scope: { pluginId: 'builtin:projects', id: 'personal' }, profileId: 'reviewer', profileName: 'Reviewer', nodeId: 'local', cwd: '/repo', kind: 'goal',
   goal: 'fix the login bug', title: 'Handoff: fix the login bug',
   draft: '# Briefing\n\nThe login redirect drops the session cookie.\n\nSource: conversation:10#5',
   sources: [{ entryId: 5, role: 'user' }, { entryId: 9, role: 'assistant' }],
@@ -60,7 +60,7 @@ const GOAL_DRAFT = {
 const HANDOFF_RESULT = { conversationId: 99, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', sourceConversationId: 10 }
 /** Goal-less plan handoff: deterministic, submits directly with the resolved target pinned. */
 const PLAN_DIRECT = { ...GOAL_DRAFT, kind: 'plan', goal: '', draft: '', sources: [] }
-const PINNED_INPUT = { conversationId: 10, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo' }
+const PINNED_INPUT = { conversationId: 10, profileId: 'reviewer', expectedScope: GOAL_DRAFT.scope, expectedNodeId: 'local', expectedCwd: '/repo' }
 /** Real host action failure shape (`CoreRpcError` from `coreRpc.invokeAction`). */
 const TARGET_CHANGED_ERROR = new CoreRpcError(
   'handoff_target_changed',
@@ -436,7 +436,7 @@ describe('plan-handoff-client', () => {
       await actClick(buttonByText(regenerated, /Confirm handoff/))
       await waitForCondition(() => spy.actionCalls.length === 4)
       assert.deepEqual(spy.actionCalls[3]?.input, {
-        conversationId: 10, profileId: 'reviewer', expectedNodeId: 'remote', expectedCwd: '/other-workspace',
+        conversationId: 10, profileId: 'reviewer', expectedScope: GOAL_DRAFT.scope, expectedNodeId: 'remote', expectedCwd: '/other-workspace',
         draft: '# Regenerated briefing\n\nRe-based on the moved target.', title: 'Handoff: moved target',
       })
       await waitClosed()

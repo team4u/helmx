@@ -600,8 +600,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     let modelConversationId: number | undefined
     const provider = projects?.provider
     ports.visitConversations({ level: 'top', ownedBy: 'human', sort: 'updatedAt', profileId: projectId ? undefined : key, visit({ id }) {
-      if (!projectId) modelConversationId ??= id
-      if (projectId ? provider?.resolve(id)?.id !== projectId : projects?.resolve(id) !== undefined) return
+      if (projectId && provider?.resolve(id)?.id !== projectId) return
       modelConversationId = id
       return false
     } })
@@ -751,17 +750,17 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (scheduler.isStopping() || !isTopLevelHumanConversation(conv)) return
     // A skipped turn breaks the link. Never attach an ambiguous change to an older,
     // unrelated preference just because the intervening project turn was excluded.
-    const links = projects?.priorProfileCandidate
-    const prior = links?.get(conv.id)
-    if (prior) links?.delete(conv.id)
+    if (!projects) throw new HelmxError('project_context_unavailable', 'Project context is unavailable', 409)
+    const links = projects.priorCandidate
+    const prior = links.get(conv.id)
+    if (prior) links.delete(conv.id)
     if (payload.outcome !== 'completed') return
     // Freeze ownership before any await. Unknown membership must never default to the Profile.
-    const projectId = projects?.resolve(conv.id)
-    if (projectId === null || (!projectId && conv.hasGroupMembership)) return
+    const projectId = projects.resolve(conv.id)
     // One candidate combines every steer and a shared reply. Check the whole turn before
     // discarding noise or truncating excerpts, including references on an empty steer.
     if (payload.inputs.some(i => i.origin !== 'human') || referencesOtherProject(payload.inputs, projectId)) return
-    const key = projectId ? projectKey(projectId) : conv.profileId
+    const key = projectKey(projectId)
     if (!ports.isMemoryEnabled(key)) return
     const inputs = payload.inputs.map(i => ({ text: stripExcerptNoise(i.text), createdAt: i.createdAt }))
       .filter(i => !looksLikeLowValueHumanInput(i.text))
@@ -774,10 +773,10 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
 
     const now = scheduler.clock.now()
     const id = randomUUID()
-    if (!projectId) links?.set(conv.id, id)
+    links.set(conv.id, id)
     const task = collectionQueue.run(key, async () => {
       try {
-        if (projectId && projects && !projects.read(projectId).initialized) {
+        if (!projects.read(projectId).initialized) {
           await ports.store.ensureMemory(key)
           projects.update(projectId, { initialized: true })
         }
@@ -786,7 +785,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           const eligible = discardThrough === undefined ? inputs : inputs.filter(i => i.createdAt > discardThrough)
           if (!eligible.length) return undefined
           const fresh = cur.filter(c => isFresh(c, now))
-          if (!projectId && isContextualEdit(eligible[0]!.text) && !fresh.some(c => c.id === prior && c.conversationId === conv.id)) return undefined
+          if (isContextualEdit(eligible[0]!.text) && !fresh.some(c => c.id === prior && c.conversationId === conv.id)) return undefined
           // The shared reply and title can restate an earlier, forgotten input.
           const mixed = discardThrough !== undefined && payload.inputs.some(i => i.createdAt <= discardThrough)
           const humanText = eligible.map(i => i.text).join('\n')
@@ -799,7 +798,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           // A → B → A is a revision. Deduplicating against the entire backlog loses the last word.
           const last = fresh.at(-1)
           if (last?.conversationId === conv.id && last.humanText === candidate.humanText && last.assistantText === candidate.assistantText) {
-            if (links?.get(conv.id) === id) links.set(conv.id, last.id)
+            if (links.get(conv.id) === id) links.set(conv.id, last.id)
             return undefined
           }
           return pruneCandidatesToCap([...fresh, candidate])

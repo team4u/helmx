@@ -22,9 +22,9 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   const project = (id: string, input: object) => plugins.invokeAction(projects, id, input) as Promise<Project>
   async function member(name: string) {
     const { id } = await project('create', { name, instructions: `${name}-rules` })
-    const conversationId = await create(name)
-    await project('attach', { projectId: id, conversationId })
-    return { scope: { pluginId: projects, id }, conversationId }
+    const scope = { pluginId: projects, id }
+    const { id: conversationId } = await conversations.createConversation({ title: name, scope })
+    return { scope, conversationId }
   }
   const assistant = await create('Personal')
   const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(collaboration, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
@@ -59,6 +59,22 @@ test('咨询使用目标项目资料和消息凭据，隔离提问方历史，�
   assert.doesNotMatch(prompt, /Unrelated private detail|Personal answer/)
   assert.deepEqual((await conversations.getConversationDetail(id)).entries, before.entries)
   assert.equal((await call<{ total: number }>('messages', { range: 'global' })).total, 0)
+})
+
+test('省略咨询目标时沿用来源项目，已有目标采用其实际目录', async t => {
+  const { call, member, conversations, dataDir, faux } = await setup(t)
+  const { scope, conversationId } = await member('Compiler')
+  const cwd = join(dataDir, 'review')
+  await mkdir(cwd)
+  const receiver = await conversations.createConversation({ scope, cwd })
+  faux.setResponses([fauxAssistantMessage('First'), fauxAssistantMessage('Next')])
+  type Answer = { targetScope: typeof scope; cwd: string }
+  const own = await call<Answer>('consult', { requestId: 'own', text: 'Check the project' }, conversationId)
+  assert.deepEqual(own.targetScope, scope)
+  const addressed = await call<Answer>('consult', { requestId: 'peer', text: 'Check the directory', targetConversationId: receiver.id })
+  assert.deepEqual(addressed.targetScope, scope)
+  assert.equal(addressed.cwd, cwd)
+  assert.equal(conversations.getConversation(receiver.id).lastEntryId, receiver.lastEntryId)
 })
 
 test('咨询拒绝失效项目、自己和错配成员，项目在回答前变更则丢弃过期意见', async t => {
@@ -113,7 +129,7 @@ test('跨项目消息可从两端和全局查看，个人助手可直接查指�
 })
 
 test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输入或重复改投', async t => {
-  const { assistant, member, project, conversations, ask, call, faux, plugins } = await setup(t)
+  const { assistant, member, conversations, ask, call, faux, plugins } = await setup(t)
   const next = (await conversations.createConversation({ title: 'New recipient' })).id
   const { conversationId: id, scope } = await member('Studio')
   const sourceEntryId = await ask(id, 'Notify my assistant when the export fails', 'The export failed', [assistant])
@@ -144,8 +160,9 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   const inputs = (await conversations.getConversationDetail(assistant)).entries.filter(e => e.kind === 'helmx.input')
   assert.equal(inputs.length, 1)
   assert.equal((inputs[0]!.data as { origin: string }).origin, 'agent')
-  const other = (await conversations.createConversation({ title: 'Other' })).id
-  await project('attach', { projectId: scope.id, conversationId: other })
+  const other = (await conversations.createConversation({ title: 'Other', scope })).id
+  const wrongRecipient = await ask(id, 'Notify the project assistant', 'Ready', [other])
+  await assertRejectsCode(() => call('brief_assistant', { assistantConversationId: other, scope, sourceEntryId: wrongRecipient, summary: 'Ready' }, id), 'brief_route_changed')
   const otherEntry = await ask(other, 'Notify me', 'Ready', [assistant])
   faux.setResponses([fauxAssistantMessage('Checked')])
   await brief(other, otherEntry)
@@ -338,7 +355,7 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
 })
 
 test('咨询无法绕过来源或指定会话的计划模式，拒绝伪装成只读查询', async t => {
-  const { kernel: { plugins, conversations } } = await openMinimalRuntime([createCollaborationPlugin(), createPlanPlugin()], { t })
+  const { kernel: { plugins, conversations } } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createPlanPlugin()], { t })
   const { id: source } = await conversations.createConversation()
   const { id: target } = await conversations.createConversation()
   const input = { requestId: 'planning', targetConversationId: target, text: 'Read' }

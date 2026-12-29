@@ -2,19 +2,19 @@ import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type ConversationInput, type HelmxPluginContext, type PluginActionContext, type PluginKvHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
-import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
+import { listAllKvEntries } from '../shared-helpers.js'
 import { COLLABORATION_PLUGIN_ID, discussionBase } from '../collaboration/contracts.js'
-import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
+import { DEFAULT_PROJECT_ID, PROJECT_DIRECTORY_DOC } from '../projects/navigation.js'
 import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
 // Profile IDs cannot contain ':'. Never use the composite key as a path component.
 const PREFIX = 'project:'
-export const PROJECT_ID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+export const PROJECT_ID_PATTERN = `^(?:${DEFAULT_PROJECT_ID}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$`
 const validId = new RegExp(PROJECT_ID_PATTERN)
 export function projectKey(id: string): string {
-  if (!validId.test(id)) throw new HelmxError('validation_error', 'Expected a project UUID', 400)
+  if (!validId.test(id)) throw new HelmxError('validation_error', 'Expected a valid project ID', 400)
   return PREFIX + id
 }
 export const projectIdOf = (key: string): string | undefined => key.startsWith(PREFIX) ? key.slice(PREFIX.length) : undefined
@@ -89,10 +89,10 @@ export class ProjectMemory {
   private rows?: PluginKvHandle<ProjectState>
   private names?: Array<{ id: string; name: RegExp }>
   private readonly projectInputs: PluginSessionDocHandle<Array<{ id: string; scoped: boolean; foreign: boolean }>>
-  readonly priorProfileCandidate: PluginSessionDocHandle<string | null>
+  readonly priorCandidate: PluginSessionDocHandle<string | null>
   constructor(private readonly ctx: HelmxPluginContext) {
     this.projectInputs = ctx.sessionDoc('project-inputs', [], { durable: false })
-    this.priorProfileCandidate = ctx.sessionDoc<string | null>('prior-profile-candidate', null, { durable: false })
+    this.priorCandidate = ctx.sessionDoc<string | null>('prior-candidate', null, { durable: false })
     ctx.host.onEvent('plugin.doc.updated', ({ doc }) => {
       if (doc.pluginId === PROJECTS_PLUGIN_ID && doc.name === PROJECT_DIRECTORY_DOC) this.names = undefined
     })
@@ -111,15 +111,15 @@ export class ProjectMemory {
   }
 
   mentionsOtherProject(text: string, projectId?: string): boolean {
-    return this.patterns?.some(p => p.id !== projectId && (text.includes(p.id) || p.name.test(text))) ?? false
+    return this.patterns?.some(p => p.id !== projectId && (p.name.test(text) || (p.id !== DEFAULT_PROJECT_ID && text.includes(p.id)))) ?? false
   }
 
   // Only before_turn sees the original text. Bind the veto to those input IDs so an edit
   // omitting the project name is still checked, without retaining any message content.
-  observeInputs(conversationId: number, inputs: readonly ConversationInput[], projectId?: string | null) {
+  observeInputs(conversationId: number, inputs: readonly ConversationInput[], projectId: string) {
     this.projectInputs.set(conversationId, inputs.map(i => ({
       id: i.id, scoped: outsideScope(i.text, undefined, this, 'input'),
-      foreign: !!projectId && outsideScope(i.text, projectId, this),
+      foreign: outsideScope(i.text, projectId, this),
     })))
   }
 
@@ -161,29 +161,16 @@ export class ProjectMemory {
   private get state() { return this.rows ??= this.ctx.kv<ProjectState>('projects') }
   get provider() { return this.ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === PROJECTS_PLUGIN_ID)?.impl }
 
-  // A host without Projects is profile-only. A disabled provider cannot establish non-membership.
-  resolve(conversationId: number): string | undefined | null {
-    const provider = this.provider
-    if (provider) return provider.resolve(conversationId)?.id
-    // When the owner is disabled, only a confirmed absence permits automatic Profile writes.
-    if (!this.ctx.host.listPlugins().some((p) => p.id === PROJECTS_PLUGIN_ID)) return undefined
-    // A fork created during downtime can still contain a member's history. Do not infer a project ID.
-    const seen = new Set<number>()
-    let id: number | undefined = conversationId
-    while (id !== undefined) {
-      if (seen.has(id) || this.ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, id) !== false) return null
-      seen.add(id)
-      const source = getConversationOrUndefined(this.ctx.host, id)
-      if (!source) return null
-      id = source.parentConversationId ?? source.forkedFrom?.conversationId
-    }
-    return undefined
+  resolve(conversationId: number): string {
+    const project = this.provider?.resolve(conversationId)
+    if (!project) throw new HelmxError('project_context_unavailable', 'Cannot resolve project membership', 409, { conversationId })
+    return project.id
   }
 
-  require(id?: string | null): string {
+  require(id: string): string {
     const provider = this.provider
     if (!provider) throw new HelmxError('project_context_unavailable', 'Project context is unavailable', 409)
-    if (!id || !provider.get(id)) throw new HelmxError('project_not_found', 'Project does not exist or this conversation has no project', 404, { projectId: id })
+    if (!provider.get(id)) throw new HelmxError('project_not_found', 'Project does not exist', 404, { projectId: id })
     return projectKey(id)
   }
 

@@ -1,7 +1,7 @@
 import { isConversationArchived, type ConversationSummary, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
 import { isConsultation } from '../projects/visibility.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
-import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
+import { rootBinding, sameScope, scopeProvider } from './contracts.js'
 import type { Envelope, MessageStore } from './message-store.js'
 
 export type MessageDirectory = ReturnType<typeof createMessageDirectory>
@@ -17,11 +17,9 @@ export function createMessageDirectory(ctx: HelmxPluginContext, snapshot?: Conve
   function resolveOwnerBinding(c: ConversationSummary) {
     if (isConsultation(c) || c.parentConversationId !== undefined || isConversationArchived(c)) return
     const { id } = c
-    const provider = scopeProvider(ctx)
-    const group = provider?.impl.resolve(id)
-    if (group?.archived || (!group && (c.hasGroupMembership || hiddenMembership(ctx, id)))) return
-    if (provider?.impl.rootScopeId(id) !== group?.id || (group && !provider?.impl.get(group.id))) return
-    return { conversationId: id, ...(provider && group && { scope: { pluginId: provider.pluginId, id: group.id } }) }
+    const binding = rootBinding(ctx, id)
+    if (!binding || binding.group.archived || !binding.provider.impl.get(binding.group.id)) return
+    return { conversationId: id, scope: binding.scope }
   }
   function placement(id: number, scope?: DraftScope) {
     const previous = placements?.get(id)
@@ -35,10 +33,8 @@ export function createMessageDirectory(ctx: HelmxPluginContext, snapshot?: Conve
     if (!c) return 'deleted'
     const provider = scopeProvider(ctx, scope?.pluginId)
     if (c.parentConversationId !== undefined || isConsultation(c)) return 'moved'
-    if (scope && !provider) return 'unavailable'
-    const group = provider?.impl.rootScopeId(id)
-    if (!group && !provider && (c.hasGroupMembership || hiddenMembership(ctx, id))) return 'unavailable'
-    if (group !== scope?.id || (group && !provider?.impl.get(group))) return 'moved'
+    if (!scope || !provider) return 'unavailable'
+    if (provider.impl.rootScopeId(id) !== scope.id || !provider.impl.get(scope.id)) return 'moved'
     return 'current'
   }
   function allowed(id: number, scope?: DraftScope) {

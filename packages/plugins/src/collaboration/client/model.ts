@@ -38,6 +38,6 @@ export function useText() {
   return (en: string, zh: string) => locale === 'zh-CN' ? zh : en
 }
 
-export function sameScope(a?: DraftScope | null, b?: DraftScope | null) {
+export function sameScope(a?: DraftScope, b?: DraftScope) {
   return a?.pluginId === b?.pluginId && a?.id === b?.id
 }

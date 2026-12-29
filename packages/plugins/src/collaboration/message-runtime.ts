@@ -7,7 +7,6 @@ import { scopeChanged } from './message-target.js'
 
 export function createMessageRuntime(ctx: HelmxPluginContext) {
   const { host } = ctx
-  // Keep a single message writer even when the scope owner is disabled or reloaded.
   const writes = createScopeWriter('message_write_reentrant', 'Cannot change messages from a hook invoked by their own write')
   const scopeReplaced = Symbol('scope replaced while waiting')
   async function exclusive<T>(fn: () => Promise<T>, recovery = false): Promise<T> {
@@ -18,7 +17,8 @@ export function createMessageRuntime(ctx: HelmxPluginContext) {
         if (provider !== scopeProvider(ctx)?.impl) return scopeReplaced
         return fn()
       })
-      const result = await (provider ? provider.exclusive(run) : run())
+      if (!provider) throw scopeChanged()
+      const result = await provider.exclusive(run)
       if (result !== scopeReplaced) return result
       // Reacquire the new owner's lock only for a recovery job that has not started.
       if (!recovery || host.isClosing) throw scopeChanged()
