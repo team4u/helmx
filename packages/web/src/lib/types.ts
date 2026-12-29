@@ -48,19 +48,24 @@ export type ResolvedTarget =
   | { kind: 'nodes'; nodeId?: string }
   | { kind: 'models'; providerId?: string; tab?: ModelsCenterTab }
 
+export type DocumentTarget =
+  | { kind: 'artifact'; artifactId: string; conversationId?: number }
+  | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
+
+export function isDocumentTarget(target: ActiveModal | RightStageFrame): target is DocumentTarget {
+  return target?.kind === 'file' || target?.kind === 'artifact'
+}
+
 export type ActiveModal =
   | { kind: 'command-palette'; splitMode?: boolean; initialScope?: OmniboxScope }
   | { kind: 'shortcuts' }
   | { kind: 'hub-changelog'; from?: string }
-  | { kind: 'artifact-preview'; artifactId: string; conversationId?: number }
-  | { kind: 'workspace-file'; conversationId: number; path: string; startLine?: number; endLine?: number }
+  | DocumentTarget
   | { kind: 'skill-preview'; skillId: string; conversationId?: number }
   | null
 
 export const modalConversationId = (modal: ActiveModal): number | undefined =>
-  modal && (modal.kind === 'artifact-preview' || modal.kind === 'workspace-file' || modal.kind === 'skill-preview')
-    ? modal.conversationId
-    : undefined
+  modal && 'conversationId' in modal ? modal.conversationId : undefined
 
 export interface QualifiedUiSpec<T> { pluginId: string; spec: T }
 

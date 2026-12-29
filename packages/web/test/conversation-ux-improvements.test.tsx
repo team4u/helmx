@@ -213,11 +213,11 @@ describe('WebUI conversation UX improvements', () => {
         await actClick(pathLinks[0])
         await flushMicrotasks()
         assert.deepEqual([store.getSnapshot().activeModal, store.getSnapshot().rightStage.tabs, store.getSnapshot().rightStage.previewKey],
-          [{ kind: 'workspace-file', conversationId: 1, path: 'src/app.ts', startLine: 11 }, [], undefined])
+          [{ kind: 'file', conversationId: 1, path: 'src/app.ts', startLine: 11 }, [], undefined])
         await actClick(pathLinks[2])
         await flushMicrotasks()
         assert.deepEqual([store.getSnapshot().activeModal, store.getSnapshot().rightStage.tabs, store.getSnapshot().rightStage.previewKey],
-          [{ kind: 'workspace-file', conversationId: 1, path: 'src/index.ts', startLine: 42 }, [], undefined])
+          [{ kind: 'file', conversationId: 1, path: 'src/index.ts', startLine: 42 }, [], undefined])
       })
     })
   })

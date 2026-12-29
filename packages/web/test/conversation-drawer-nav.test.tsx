@@ -76,7 +76,7 @@ describe('conversation-right-stage-nav', () => {
 
     mockViewportWidth(false)
     await act(async () => storeHandle!.openFilePreview({ conversationId: 1, path: 'src/narrow.ts', startLine: 3 }))
-    assert.deepEqual(observed?.modal, { kind: 'workspace-file', conversationId: 1, path: 'src/narrow.ts', startLine: 3 })
+    assert.deepEqual(observed?.modal, { kind: 'file', conversationId: 1, path: 'src/narrow.ts', startLine: 3 })
     await act(async () => storeHandle!.setActiveModal(null))
   })
 

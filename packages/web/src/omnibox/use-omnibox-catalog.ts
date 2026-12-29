@@ -337,10 +337,7 @@ export function useOmniboxCatalog({
     if (intent.type === 'workspace-file') {
       skipCloseAutoFocusRef.current = forceSplit
       close()
-      void openWorkspaceFileVerified(
-        { conversationId: intent.conversationId, path: intent.path, ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}), ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}), ...(forceSplit ? { mode: 'pinned' as const } : {}) },
-        { openFilePreview: actions.openFilePreview, pushNotice: actions.pushNotice, t, getConversationSummary: externalStore?.getConversationSummary },
-      )
+      void openWorkspaceFileVerified(externalStore!, { ...intent, mode: forceSplit ? 'pinned' : undefined })
       return
     }
     if (intent.type === 'plugin-action') {

@@ -104,7 +104,7 @@ test('设置中心与右侧会话、产物弹窗独立编码', () => {
   ] as const) {
     const composed = formatLocationHash(primary(target, {
       rightFrame: { kind: 'conversation', conversationId: id },
-      activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
+      activeModal: { kind: 'artifact', artifactId: 'a1' },
     }))
     assert.ok(composed.startsWith(`${hash}?`))
     const query = new URLSearchParams(composed.slice(hash.length + 1))
@@ -214,7 +214,7 @@ test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解
   const combo: WorkspaceLocationState = {
     primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
     rightFrame: { kind: 'conversation', conversationId: 11 },
-    activeModal: { kind: 'artifact-preview', artifactId: 'art-1', conversationId: 42 },
+    activeModal: { kind: 'artifact', artifactId: 'art-1', conversationId: 42 },
   }
   const comboHash = formatLocationHash(combo)
   const q = new URLSearchParams(comboHash.slice(comboHash.indexOf('?') + 1))
@@ -239,10 +239,10 @@ test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解
     conv(1, { rightFrame: { kind: 'file', conversationId: 11, path: 'README.md' } }),
     conv(1, { rightFrame: { kind: 'artifact', artifactId: 'art-9' } }),
     conv(1, { rightFrame: { kind: 'artifact', artifactId: 'art/with:slash', conversationId: 42 } }),
-    conv(1, { activeModal: { kind: 'artifact-preview', artifactId: 'art-9' } }),
-    conv(1, { activeModal: { kind: 'artifact-preview', artifactId: 'art-9', conversationId: 42 } }),
-    conv(1, { activeModal: { kind: 'workspace-file', conversationId: 1, path: 'README.md', startLine: 3, endLine: 5 } }),
-    conv(1, { rightFrame: { kind: 'conversation', conversationId: 11 }, activeModal: { kind: 'workspace-file', conversationId: 11, path: 'src/app.ts', startLine: 10 } }),
+    conv(1, { activeModal: { kind: 'artifact', artifactId: 'art-9' } }),
+    conv(1, { activeModal: { kind: 'artifact', artifactId: 'art-9', conversationId: 42 } }),
+    conv(1, { activeModal: { kind: 'file', conversationId: 1, path: 'README.md', startLine: 3, endLine: 5 } }),
+    conv(1, { rightFrame: { kind: 'conversation', conversationId: 11 }, activeModal: { kind: 'file', conversationId: 11, path: 'src/app.ts', startLine: 10 } }),
     primary({ kind: 'skills', nodeId: 'code2' }, { rightFrame: { kind: 'skills', skillId: 'detail', nodeId: 'remote-1' } }),
   ]
   for (const s of states) assert.equal(isSameLocationState(roundtrip(s), s), true, JSON.stringify(s))
@@ -250,7 +250,7 @@ test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解
   // 特殊字符分段编码往返
   for (const id of ['builtin:herdr', 'hello world', '中文', 'a/b', 'a%2Fb', 'a+b&c=d?#e', '%E0%A4%A']) {
     const t = { kind: 'screen' as const, pluginId: id, screenId: id }
-    const s1 = primary(t, { rightFrame: { kind: 'artifact', artifactId: id, conversationId: 11 }, activeModal: { kind: 'artifact-preview', artifactId: id } })
+    const s1 = primary(t, { rightFrame: { kind: 'artifact', artifactId: id, conversationId: 11 }, activeModal: { kind: 'artifact', artifactId: id } })
     assert.deepEqual(roundtrip(s1), s1, id)
     const s2 = primary(t, { rightFrame: t })
     assert.deepEqual(roundtrip(s2), s2, `right ${id}`)
@@ -277,21 +277,21 @@ test('modal 深链：artifact-preview、workspace-file、skill-preview 与非法
     assert.equal(parseLocationHash(`#/c/1?modal=${bad}`).activeModal, null, bad)
     assert.equal(parseLocationHash(`#/c/1?modal=${bad}&id=42`).activeModal, null, bad)
   }
-  assert.deepEqual(parseLocationHash('#/c/1?modal=artifact&id=art-123&conv=42').activeModal, { kind: 'artifact-preview', artifactId: 'art-123', conversationId: 42 })
+  assert.deepEqual(parseLocationHash('#/c/1?modal=artifact&id=art-123&conv=42').activeModal, { kind: 'artifact', artifactId: 'art-123', conversationId: 42 })
   assert.equal(parseLocationHash('#/c/1?modal=artifact').activeModal, null)
   assert.equal(parseLocationHash('#/c/1?modal=artifact&id=').activeModal, null)
-  assert.deepEqual(parseLocationHash('#/c/1?modal=artifact&id=a1&conv=abc').activeModal, { kind: 'artifact-preview', artifactId: 'a1' })
+  assert.deepEqual(parseLocationHash('#/c/1?modal=artifact&id=a1&conv=abc').activeModal, { kind: 'artifact', artifactId: 'a1' })
 
   // workspace-file
-  const fileState = conv(7, { activeModal: { kind: 'workspace-file', conversationId: 7, path: 'src/conversation/MarkdownView.tsx', startLine: 12, endLine: 34 } })
+  const fileState = conv(7, { activeModal: { kind: 'file', conversationId: 7, path: 'src/conversation/MarkdownView.tsx', startLine: 12, endLine: 34 } })
   assert.equal(formatLocationHash(fileState), '#/c/7?modal=file&conv=7&path=src%2Fconversation%2FMarkdownView.tsx&line=12-34')
   const fileStates = [
     fileState,
-    conv(7, { activeModal: { kind: 'workspace-file', conversationId: 7, path: 'README.md', startLine: 5 } }),
-    conv(7, { activeModal: { kind: 'workspace-file', conversationId: 7, path: 'docs/guide.md' } }),
-    conv(7, { activeModal: { kind: 'workspace-file', conversationId: 7, path: '/etc/nginx/nginx.conf', startLine: 10 } }),
-    conv(7, { activeModal: { kind: 'workspace-file', conversationId: 7, path: '~/.config/app.toml' } }),
-    conv(7, { activeModal: { kind: 'workspace-file', conversationId: 7, path: 'C:\\Users\\me\\config.toml' } }),
+    conv(7, { activeModal: { kind: 'file', conversationId: 7, path: 'README.md', startLine: 5 } }),
+    conv(7, { activeModal: { kind: 'file', conversationId: 7, path: 'docs/guide.md' } }),
+    conv(7, { activeModal: { kind: 'file', conversationId: 7, path: '/etc/nginx/nginx.conf', startLine: 10 } }),
+    conv(7, { activeModal: { kind: 'file', conversationId: 7, path: '~/.config/app.toml' } }),
+    conv(7, { activeModal: { kind: 'file', conversationId: 7, path: 'C:\\Users\\me\\config.toml' } }),
   ]
   for (const s of fileStates) assert.deepEqual(roundtrip(s), s)
   for (const bad of [
@@ -300,7 +300,7 @@ test('modal 深链：artifact-preview、workspace-file、skill-preview 与非法
   ]) {
     assert.equal(parseLocationHash(bad).activeModal, null, bad)
   }
-  assert.deepEqual(parseLocationHash('#/c/7?modal=file&conv=7&path=README.md&line=abc').activeModal, { kind: 'workspace-file', conversationId: 7, path: 'README.md' })
+  assert.deepEqual(parseLocationHash('#/c/7?modal=file&conv=7&path=README.md&line=abc').activeModal, { kind: 'file', conversationId: 7, path: 'README.md' })
   assert.deepEqual([
     isSameLocationState(fileState, roundtrip(fileState)), isSameLocationState(fileState, fileStates[1]!),
     shouldPushLocationHistory(fileState, fileStates[1]!), shouldPushLocationHistory(fileState, roundtrip(fileState)),
@@ -396,11 +396,11 @@ test('isSameLocationState / isSameResolvedTarget / shouldPushLocationHistory 规
   const wbA = conv(1, { rightFrame: { kind: 'workbench', tab: 'artifacts' } })
   const wbB = conv(1, { rightFrame: { kind: 'workbench', tab: 'plugin:example/queue' } })
   const rConv = conv(1, { rightFrame: { kind: 'conversation', conversationId: 11 } })
-  const art1 = conv(1, { activeModal: { kind: 'artifact-preview', artifactId: 'a1' } })
-  const art2 = conv(1, { activeModal: { kind: 'artifact-preview', artifactId: 'a2' } })
-  const art1c1 = conv(1, { activeModal: { kind: 'artifact-preview', artifactId: 'a1', conversationId: 1 } })
-  const art1c2 = conv(1, { activeModal: { kind: 'artifact-preview', artifactId: 'a1', conversationId: 2 } })
-  const wsFile = conv(1, { activeModal: { kind: 'workspace-file', conversationId: 1, path: 'README.md' } })
+  const art1 = conv(1, { activeModal: { kind: 'artifact', artifactId: 'a1' } })
+  const art2 = conv(1, { activeModal: { kind: 'artifact', artifactId: 'a2' } })
+  const art1c1 = conv(1, { activeModal: { kind: 'artifact', artifactId: 'a1', conversationId: 1 } })
+  const art1c2 = conv(1, { activeModal: { kind: 'artifact', artifactId: 'a1', conversationId: 2 } })
+  const wsFile = conv(1, { activeModal: { kind: 'file', conversationId: 1, path: 'README.md' } })
 
   // isSameLocationState
   const eqCases: Array<[WorkspaceLocationState, WorkspaceLocationState, boolean]> = [

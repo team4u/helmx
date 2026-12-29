@@ -1,12 +1,25 @@
 import { createContext } from 'react'
-import type { ZoomPanOffset } from '@helmx/ui'
+import { isElementVisibleInDocument, type ZoomPanOffset } from '@helmx/ui'
 import { parseMarkdownViewport, type MarkdownViewport } from '@helmx/plugin-client'
-import type { RightStageTabMode } from './right-stage-model.js'
-import type { ActiveModal } from './types.js'
+import { rightStageFrameKey, type RightStageTabMode } from './right-stage-model.js'
+import type { DocumentTarget, FocusedPanel } from './types.js'
+import { collectVisibleFocusRegions } from '../shell/shortcuts-model.js'
 
 export const PreviewModeContext = createContext<RightStageTabMode | undefined>(undefined)
 export const PreviewOwnerContext = createContext<string | undefined>(undefined)
 export type PreviewModifiers = Pick<MouseEvent, 'shiftKey' | 'ctrlKey' | 'metaKey'> & { currentTarget?: EventTarget | null }
+
+export function returnPreviewFocus(event: Event, origin?: HTMLElement | null, destination?: FocusedPanel) {
+  const active = document.activeElement
+  if (destination || active?.closest('.composer-textarea')) event.preventDefault()
+  if (active && active !== document.body && isElementVisibleInDocument(active, { checkInert: true })) return
+  const target = destination ? collectVisibleFocusRegions().find(region => region.kind === destination)?.element : origin
+  if (target && isElementVisibleInDocument(target, { checkInert: true, checkVisibilityStyle: true })) {
+    event.preventDefault()
+    target.focus({ preventScroll: true })
+  }
+}
+
 export interface PreviewOpenIntent {
   mode?: RightStageTabMode
   source?: HTMLElement
@@ -20,21 +33,8 @@ export function previewIntent(event?: PreviewModifiers, defaultMode?: RightStage
   return { ...(mode ? { mode } : {}), ...(source ? { source } : {}) }
 }
 
-export interface FilePreviewRequest extends PreviewOpenIntent {
-  conversationId: number
-  path: string
-  startLine?: number
-  endLine?: number
-}
-
-export type DocumentModal = Extract<ActiveModal, { kind: 'artifact-preview' | 'workspace-file' }>
-export function isDocumentModal(modal: ActiveModal): modal is DocumentModal {
-  return modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file'
-}
-
-export interface ArtifactPreviewRequest extends PreviewOpenIntent {
-  artifactId: string
-  conversationId?: number
+export type FilePreviewRequest = PreviewOpenIntent & Omit<Extract<DocumentTarget, { kind: 'file' }>, 'kind'>
+export type ArtifactPreviewRequest = PreviewOpenIntent & Omit<Extract<DocumentTarget, { kind: 'artifact' }>, 'kind'> & {
   siblings?: readonly string[]
 }
 
@@ -67,18 +67,18 @@ const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFi
 
 type PreviewNavigation = { position: PreviewPosition } | { line: number }
 
-export function previewKey(doc: DocumentModal): string {
-  return doc.kind === 'workspace-file'
-    ? JSON.stringify([doc.conversationId, doc.path, doc.startLine, doc.endLine])
-    : JSON.stringify([doc.conversationId, doc.artifactId])
+export function previewKey(doc: DocumentTarget): string {
+  const key = rightStageFrameKey(doc)
+  return JSON.stringify(doc.kind === 'file' ? [key, doc.startLine, doc.endLine] : [key, doc.conversationId])
 }
 
-export function previewSurfaceKey(doc: DocumentModal, owner?: string): string {
+export function previewSurfaceKey(doc: DocumentTarget, owner?: string): string {
   return JSON.stringify([owner ?? null, previewKey(doc)])
 }
 
 /** Transient view data only. Target identity and navigation remain in the URL store. */
 export class PreviewMemory {
+  verifying?: AbortController
   origin: HTMLElement | null = null
   onPromote: (() => void) | undefined
   handingOff = false
@@ -99,19 +99,20 @@ export class PreviewMemory {
     map.set(key, value)
   }
 
-  prepare(doc: DocumentModal, request: FilePreviewRequest | ArtifactPreviewRequest, owner?: string) {
+  prepare(doc: DocumentTarget, request: FilePreviewRequest | ArtifactPreviewRequest, owner?: string) {
+    this.verifying?.abort()
     const key = previewSurfaceKey(doc, owner)
     const siblings = 'siblings' in request ? request.siblings : undefined
     if (siblings && siblings.length > 1) this.remember(this.groups, key, siblings)
     else this.groups.delete(key)
     if (request.position) this.remember(this.requests, key, { position: request.position })
-    else if (doc.kind === 'workspace-file' && doc.startLine !== undefined) this.remember(this.requests, key, { line: doc.startLine })
+    else if (doc.kind === 'file' && doc.startLine !== undefined) this.remember(this.requests, key, { line: doc.startLine })
     else this.requests.delete(key)
     this.publish()
   }
   group(key: string) { return this.groups.get(key) }
-  locate(doc: DocumentModal, owner?: string) {
-    if (doc.kind !== 'workspace-file' || doc.startLine === undefined) return
+  locate(doc: DocumentTarget, owner?: string) {
+    if (doc.kind !== 'file' || doc.startLine === undefined) return
     this.remember(this.requests, previewSurfaceKey(doc, owner), { line: doc.startLine })
     this.publish()
   }
@@ -122,6 +123,7 @@ export class PreviewMemory {
     return request
   }
   clear() {
+    this.verifying?.abort()
     this.origin = null
     this.onPromote = undefined
     this.handingOff = false

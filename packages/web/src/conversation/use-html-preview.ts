@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
-import { useIsomorphicLayoutEffect, useTopOverlayContent, useVisibleSubscription } from '@helmx/ui'
+import { useVisibleSubscription } from '@helmx/ui'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -27,15 +27,15 @@ interface PageState {
   error?: string
 }
 
-export function useHtmlPreview(preview: PreviewControllerState, active: boolean) {
+export function useHtmlPreview(preview: PreviewControllerState, active: boolean, targetRef?: PreviewControllerState['modalBodyRef']) {
   const { document: doc, state, html: type, text } = preview
   // ZIP entries own their paths. Late artifact metadata must not reopen the archive at index.html.
   const name = type === 'zip' ? '' : preview.name
-  const workspacePath = state.phase === 'loaded' && 'workspacePath' in state && state.insideCwd ? state.workspacePath : undefined
-  const resolvedPath = 'resolvedPath' in preview ? preview.resolvedPath : undefined
+  const workspacePath = state.phase === 'loaded' && state.insideCwd ? state.workspacePath : undefined
+  const resolvedPath = preview.resolvedPath
   const conversationId = doc.conversationId
   const blob = type && state.phase === 'loaded' ? state.blob : undefined
-  const line = doc.kind === 'workspace-file' && doc.startLine !== undefined ? `${doc.startLine}:${doc.endLine ?? ''}` : undefined
+  const line = doc.kind === 'file' && doc.startLine !== undefined ? `${doc.startLine}:${doc.endLine ?? ''}` : undefined
   const input = useMemo(() => {
     if (!type || !blob || (type === 'html' && text === null)) return
     return { type, blob, name, text, workspacePath, resolvedPath, conversationId, line }
@@ -44,12 +44,6 @@ export function useHtmlPreview(preview: PreviewControllerState, active: boolean)
   const [path, setPath] = useState('')
   const [result, setResult] = useState<PageState>()
   const [approved, setApproved] = useState<HtmlPage>()
-  const overlay = useTopOverlayContent()
-  const body = preview.modalBodyRef
-  useIsomorphicLayoutEffect(() => {
-    // A modal can cover a reader without unmounting it. Resuming never implies script consent.
-    if (approved && overlay && !overlay.contains(body.current)) setApproved(undefined)
-  }, [approved, overlay, body])
   const [width, setWidth] = useState(0)
   const [revision, setRevision] = useState(0)
   const [previous, setPrevious] = useState(input)
@@ -92,7 +86,7 @@ export function useHtmlPreview(preview: PreviewControllerState, active: boolean)
       if (!signal.aborted) setResult({ path, error: errorText(error) })
     })
   }, [input, bundle, path, rich, revision])
-  useVisibleSubscription({ active: !!input && active, subscribe })
+  useVisibleSubscription({ active: !!input && active, targetRef, subscribe })
   const current = result?.path === path ? result : undefined
   const page = current?.page
   const pages = useMemo(() => bundle ? [...new Set([...bundle.pages, path, ...(page?.links.values() ?? [])])] : [], [bundle, path, page])
@@ -107,10 +101,10 @@ export function useHtmlPreview(preview: PreviewControllerState, active: boolean)
   })
   if (!input) return
   // A click authorizes exactly one prepared document, including its resolved scripts.
-  const running = !!page && approved === page
+  const running = active && rich && !!page && approved === page
   return {
     page, path, pages, setPath, running, width, setWidth, error: current?.error,
-    active: active && rich, onNavigate, onError,
+    active: active && rich, onNavigate, onError, revoke: () => setApproved(undefined),
     invalidArchive: !bundle && type === 'zip' && !!current?.error,
     toggleRunning() {
       if (current?.error) setResult({ ...current, error: undefined })

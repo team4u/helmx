@@ -221,7 +221,7 @@ describe('use-version-watcher', () => {
 
     // Modal & draft+modal combinations
     h = await startProd()
-    await bootUpgrade(h, () => htmlOf(NEW_ENTRY), { activeModal: { kind: 'artifact-preview', artifactId: 'art-1', conversationId: 1 } })
+    await bootUpgrade(h, () => htmlOf(NEW_ENTRY), { activeModal: { kind: 'artifact', artifactId: 'art-1', conversationId: 1 } })
     assert.ok(h.view().deferReason === 'modal' && h.reloads() === 0)
     h.renderStore('boot-2', { activeModal: null }); await flush()
     assert.ok(h.view().deferReason === null && h.reloads() === 1)

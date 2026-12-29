@@ -95,8 +95,8 @@ const modalCalls: Array<{ kind: string; artifactId?: string }> = []
 const store = makeTestStore({
   actionOverrides: {
     setActiveModal: (m) => { if (m) modalCalls.push({ kind: m.kind, artifactId: 'artifactId' in m ? m.artifactId : undefined }) },
-    openArtifactPreview: (o) => { modalCalls.push({ kind: 'artifact-preview', artifactId: o.artifactId }) },
-    openFilePreview: () => { modalCalls.push({ kind: 'workspace-file' }) },
+    openArtifactPreview: (o) => { modalCalls.push({ kind: 'artifact', artifactId: o.artifactId }) },
+    openFilePreview: () => { modalCalls.push({ kind: 'file' }) },
   },
 })
 
@@ -187,7 +187,7 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
     assert.equal(artBtn.title, 'art-edit-1')
     assert.equal(artBtn.classList.contains('btn-inline'), true)
     await actClick(artBtn)
-    assert.deepEqual(modalCalls[0], { kind: 'artifact-preview', artifactId: 'art-edit-1' })
+    assert.deepEqual(modalCalls[0], { kind: 'artifact', artifactId: 'art-edit-1' })
 
     // server truncation + expand/collapse
     const rows = Array.from({ length: 40 }, (_, i) => i % 2 === 0 ? { kind: 'remove', oldLine: i + 1, text: `old ${i}` } : { kind: 'add', newLine: i, text: `new ${i}` })

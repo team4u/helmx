@@ -11,6 +11,7 @@ import { screenDocumentQuery } from './screen-document-key.js'
 import { targetToWorkspaceTabKey, workspaceContentKey, type ScreenCatalog } from './target-path-model.js'
 import { normalizeTabMru } from './tab-mru.js'
 import {
+  isDocumentTarget, type DocumentTarget,
   isPrototypeParamKey,
   isSameResolvedTarget,
   SCREEN_PARAM_KEY_PATTERN,
@@ -34,8 +35,7 @@ export type RightStageScreenFrame = Extract<ResolvedTarget, { kind: 'screen' }> 
 
 export type RightStageFrame =
   | { kind: 'workbench'; conversationId?: number; tab: string; params?: Record<string, string> }
-  | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
-  | { kind: 'artifact'; artifactId: string; conversationId?: number }
+  | DocumentTarget
   | RightStageScreenFrame
   | Exclude<ResolvedTarget, { kind: 'screen' }>
 
@@ -444,10 +444,6 @@ export function collectRightStageConversationFrameIds(stage: RightStageState): n
   return [...ids]
 }
 
-export type RightStagePreviewFrame = Extract<RightStageFrame, { kind: 'file' | 'artifact' }>
-export const isRightStagePreview = (frame: RightStageFrame): frame is RightStagePreviewFrame =>
-  frame.kind === 'file' || frame.kind === 'artifact'
-
 export interface RightStageWindow {
   readonly id: number
   readonly ownerKey: string
@@ -475,7 +471,7 @@ export function computeRightStageWindows({ stage, ownerKey, open, previous, dirt
     windows.push(entry?.frame === frame ? entry : { id: entry?.id ?? nextId(), ownerKey, frameKey, frame })
   }
   const active = live.get(stage.activeKey)
-  if (active && (open || !isRightStagePreview(active))) {
+  if (active && (open || !isDocumentTarget(active))) {
     selectLive(stage.activeKey, active, previous.find(entry => entry.ownerKey === ownerKey && entry.frameKey === stage.activeKey))
   }
   for (const entry of previous) {
@@ -483,7 +479,7 @@ export function computeRightStageWindows({ stage, ownerKey, open, previous, dirt
     if (entry.ownerKey === ownerKey) {
       const frame = live.get(entry.frameKey)
       if (frame) selectLive(entry.frameKey, frame, entry)
-    } else if (isRightStagePreview(entry.frame)) {
+    } else if (isDocumentTarget(entry.frame)) {
       const frame = getParkedStage(entry.ownerKey)?.tabs.find(frame => rightStageFrameKey(frame) === entry.frameKey)
       if (frame) windows.push(frame === entry.frame ? entry : { ...entry, frame })
     }
@@ -492,7 +488,7 @@ export function computeRightStageWindows({ stage, ownerKey, open, previous, dirt
     if (reserved + windows.length >= MAX_RIGHT_STAGE_KEEPALIVE_FRAMES) break
     const frame = live.get(key)!
     // Restoring a layout can bring back many tabs that have yet to be viewed.
-    if (!isRightStagePreview(frame)) selectLive(key, frame)
+    if (!isDocumentTarget(frame)) selectLive(key, frame)
   }
   return windows
 }

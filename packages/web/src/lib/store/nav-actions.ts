@@ -2,7 +2,7 @@
  * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  */
-import type { ConversationSummary, SnapshotConversationCoverage } from '@helmx/protocol/browser'
+import { pickDefinedFields, type ConversationSummary, type SnapshotConversationCoverage } from '@helmx/protocol/browser'
 import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
 import { topicForNavigation } from '../../conversation/agent-standby/standby-drafts.js'
@@ -11,7 +11,7 @@ import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/sh
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest } from '../preview-model.js'
+import { previewKey, type ArtifactPreviewRequest, type FilePreviewRequest } from '../preview-model.js'
 import { activeTargetForPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
@@ -37,7 +37,7 @@ import {
   type RightStageState,
 } from '../right-stage-model.js'
 import { applyRouteParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, standbyFallbackTarget } from '../space-navigation.js'
-import { conversationEntryHighlight, isInlineRightStageViewport, isNarrowViewportForSplit, isSameResolvedTarget, modalConversationId, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
+import { isDocumentTarget, type DocumentTarget, conversationEntryHighlight, isInlineRightStageViewport, isNarrowViewportForSplit, isSameResolvedTarget, modalConversationId, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { locateWorkspaceContent } from '../workspace-transition.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
@@ -128,7 +128,7 @@ export function createStoreNavActions(
   }
 
   const closeSourceDetail = (source: Element | null): void => {
-    source?.dispatchEvent(new Event('helmx:hand-off-preview', { bubbles: true }))
+    source?.dispatchEvent(new CustomEvent('helmx:hand-off-preview', { bubbles: true, detail: 'workbench' }))
   }
   const handOffDocument = (): void => {
     store.previews.handingOff = true
@@ -150,7 +150,7 @@ export function createStoreNavActions(
   // layout in the same publication instead of reopening a stale right stage.
   function presentFrame(frame: RightStageFrame, mode: 'pinned' | 'preview', focus = true, patch?: NavigationChange, promote?: () => void) {
     store.runInBatch(() => {
-      const dismiss = isDocumentModal(store.getActiveModal())
+      const dismiss = isDocumentTarget(store.getActiveModal())
       if (dismiss) handOffDocument()
       else promote?.()
       const nav = store.getNavSlice()
@@ -160,12 +160,12 @@ export function createStoreNavActions(
     })
   }
 
-  const openPreview = (modal: DocumentModal, frame: RightStageFrame, request: FilePreviewRequest | ArtifactPreviewRequest): void => {
+  const openPreview = (modal: DocumentTarget, request: FilePreviewRequest | ArtifactPreviewRequest): void => {
     const { mode, source, onPromote } = request
     const nav = store.getNavSlice()
     if (mode === undefined) {
       store.previews.prepare(modal, request)
-      if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
+      if (!isDocumentTarget(nav.activeModal) && typeof document !== 'undefined') {
         const active = source?.isConnected ? source : document.activeElement
         store.previews.origin = active instanceof HTMLElement && active !== document.body ? active : null
         store.previews.handingOff = false
@@ -175,7 +175,7 @@ export function createStoreNavActions(
       return
     }
     store.runInBatch(() => {
-      presentFrame(frame, mode, true, undefined, onPromote ?? (() => {
+      presentFrame(modal, mode, true, undefined, onPromote ?? (() => {
         if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
       }))
       store.previews.prepare(modal, request, store.getRightStageOwnerKey())
@@ -285,20 +285,12 @@ export function createStoreNavActions(
 
     closeRightStage: opts => tabs.close('split', store.getRightStage().tabs.map(rightStageFrameKey), opts),
 
-    openFilePreview: (opts) => {
-      const range = { ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) }
-      openPreview(
-        { kind: 'workspace-file', conversationId: opts.conversationId, path: opts.path, ...range },
-        { kind: 'file', conversationId: opts.conversationId, path: opts.path, ...range },
-        opts,
-      )
-    },
-
-    openArtifactPreview: (opts) => {
-      const conv = opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}
-      const modal = { kind: 'artifact-preview' as const, artifactId: opts.artifactId, ...conv }
-      openPreview(modal, { kind: 'artifact', artifactId: opts.artifactId, ...conv }, opts)
-    },
+    openFilePreview: opts => openPreview({
+      kind: 'file', conversationId: opts.conversationId, path: opts.path, ...pickDefinedFields(opts, 'startLine', 'endLine'),
+    }, opts),
+    openArtifactPreview: opts => openPreview({
+      kind: 'artifact', artifactId: opts.artifactId, ...pickDefinedFields(opts, 'conversationId'),
+    }, opts),
 
     setRightMaximized: (maximized) => {
       const nav = store.getNavSlice()
@@ -443,13 +435,13 @@ export function createStoreNavActions(
         store.lastSyncedLocation = parsed
         tabs.openPrimary(parsed.primaryTarget, { focus: false, external: parsed })
         const modal = parsed.activeModal
-        if (modal?.kind === 'workspace-file' && (oldModal?.kind !== 'workspace-file' || previewKey(oldModal) !== previewKey(modal))) {
+        if (modal?.kind === 'file' && (oldModal?.kind !== 'file' || previewKey(oldModal) !== previewKey(modal))) {
           store.previews.locate(modal)
         }
         const frame = parsed.rightFrame
         const owner = store.getRightStageOwnerKey()
         if (frame?.kind === 'file' && (!oldRight || owner !== oldOwner || !isSameRightStageFrame(oldRight, frame))) {
-          store.previews.locate({ ...frame, kind: 'workspace-file' }, owner)
+          store.previews.locate(frame, owner)
         }
       })
     },

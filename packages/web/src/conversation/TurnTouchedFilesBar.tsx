@@ -10,7 +10,9 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useActiveModal, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
+import { isDocumentTarget } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
+import { PreviewSequence } from './PreviewSequence.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { checkEditToolResult } from './edit-diff-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
@@ -160,6 +162,7 @@ export function TurnTouchedFilesBar({
   const listReturnKeyRef = useRef<string | null>(null)
   const listReturnRowRef = useRef<HTMLButtonElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
+  const [minimized, setMinimized] = useState(false)
   const fileHandoffRef = useRef<{ top: number; left: number } | null>(null)
   const suspendedRef = useRef(false)
   const handoffFocusRef = useRef(false)
@@ -180,7 +183,7 @@ export function TurnTouchedFilesBar({
   const viewerFile = position?.file
   const canReturnToList = viewer !== null && viewerFile !== undefined && !isSingle && viewer.fromList
   // Unmount the local focus scope while the host displays the full file. Keep the selected Diff and reading position for the return.
-  const suspended = viewer !== null && (activeModal?.kind === 'workspace-file' || activeModal?.kind === 'artifact-preview')
+  const suspended = viewer !== null && !minimized && isDocumentTarget(activeModal)
   suspendedRef.current = suspended
   useIsomorphicLayoutEffect(() => {
     const body = viewerBodyRef.current
@@ -207,8 +210,6 @@ export function TurnTouchedFilesBar({
   const viewChangesLabel = t('conv.turn.viewInChanges')
   const openFileLabel = t('conv.turn.openFullFile')
   const backToListLabel = t('conv.turn.backToModifiedFiles')
-  const prevFileLabel = t('conv.turn.prevFile')
-  const nextFileLabel = t('conv.turn.nextFile')
   const modifiedFilesTitle = t('conv.turn.modifiedFilesTitle', { count: agg.fileCount })
 
   const openTouched = (file: TurnTouchedFile, intent: PreviewOpenIntent) => {
@@ -225,6 +226,7 @@ export function TurnTouchedFilesBar({
     handoffFocusRef.current = false
     listReturnKeyRef.current = null
     setFullscreen(false)
+    setMinimized(false)
     setViewer({ fileKey, fromList: fileKey === null, variant: isMobile || isCompactTimelineContainer(wrapRef.current) ? 'sheet' : 'modal' })
   }
   const stepViewerFile = (direction: -1 | 1) => {
@@ -359,11 +361,7 @@ export function TurnTouchedFilesBar({
     </ul>
   ) : null
   const pagerNode = position !== null && position.count > 1 ? (
-    <>
-      <IconButton variant="ghost" size="sm" icon="chevron-left" label={prevFileLabel} aria-disabled={position.index <= 1} onClick={() => stepViewerFile(-1)} />
-      <span className="turn-touched-viewer-pos mono tabular-nums" aria-live="polite" title={t('conv.turn.filePosition', { index: position.index, count: position.count })}>{position.index}/{position.count}</span>
-      <IconButton variant="ghost" size="sm" icon="chevron-right" label={nextFileLabel} aria-disabled={position.index >= position.count} onClick={() => stepViewerFile(1)} />
-    </>
+    <PreviewSequence files index={position.index - 1} count={position.count} move={stepViewerFile} />
   ) : null
   const compact = viewer?.variant === 'sheet'
   const viewerActions = viewerFile || (changesTabId && turnEntryId) ? <>
@@ -490,6 +488,7 @@ export function TurnTouchedFilesBar({
           open
           onClose={() => closeViewer(false)}
           {...viewerEvents}
+          mobilePreview suspended={minimized} onSuspendedChange={setMinimized}
           allowFullscreen fullscreen={fullscreen} onFullscreenChange={setFullscreen}
           size="lg"
           flushBody

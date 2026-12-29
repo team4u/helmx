@@ -261,8 +261,7 @@ function PathSuffix({ path, conversationId, startLine }: { path?: string; conver
   )
   if (path === undefined) return null
   if (!fileRef) return <>{' · '}<span className="mono">{path}</span></>
-  const effectiveStartLine = startLine ?? fileRef.startLine
-  const isOpening = openingKey === workspaceFileRequestKey({ conversationId: fileRef.conversationId, path: fileRef.path })
+  const isOpening = openingKey === workspaceFileRequestKey(fileRef)
   return (
     <>
       {' · '}
@@ -271,7 +270,7 @@ function PathSuffix({ path, conversationId, startLine }: { path?: string; conver
         className="helmx-prose-link trace-path-link"
         aria-busy={isOpening || undefined}
         title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
-        onClick={(event) => void openFile({ ...previewIntent(event), conversationId: fileRef.conversationId, path: fileRef.path, ...(effectiveStartLine !== undefined ? { startLine: effectiveStartLine } : {}), ...(effectiveStartLine === startLine ? {} : fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}) })}
+        onClick={event => void openFile({ ...fileRef, ...previewIntent(event), ...(startLine !== undefined && { startLine, endLine: undefined }) })}
       >
         {path}
       </button>

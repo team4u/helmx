@@ -1,24 +1,50 @@
-import { useCallback } from 'react'
+import { useCallback, useContext, type DragEvent } from 'react'
 import { selectionReference, selectionSizeIssue } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useStoreActions } from '../lib/store-context.js'
+import { usePrimaryTarget, useStoreActions } from '../lib/store-context.js'
+import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
+import { useConversationLineage } from '../lib/store/use-retained-conversation-summaries.js'
+import type { PreviewControllerState } from './preview-blob-hooks.js'
 import { dispatchComposerInsert, type ComposerInsertPayload } from './composer-inserts.js'
-import { formatPreviewDisplayRange, type PreviewLineRange, type PreviewSelectionSnapshot } from './preview-selection-model.js'
+import {
+  buildAuthorizedWorkspaceReference, buildOutsideWorkspacePathReference, buildArtifactTextReference,
+  isArtifactLineageAuthorized, writeArtifactDragData, writeContextRefDragData,
+  formatPreviewDisplayRange, type PreviewLineRange, type PreviewSelectionSnapshot,
+} from './preview-selection-model.js'
 
 interface PreviewReference extends Pick<ComposerInsertPayload, 'attachments' | 'references'> {
   fallback?: string
   outsideCwd?: boolean
 }
 
-export function usePreviewComposer({ conversationId, onClose, reference, title, artifactId, sourceConversationId, range }: {
-  conversationId?: number
-  onClose?: () => void
-  reference: (start?: number, end?: number) => PreviewReference
-  title: string
-  artifactId?: string
-  sourceConversationId?: number
-  range?: PreviewLineRange
-}) {
+export function usePreviewComposer(preview: PreviewControllerState, range?: PreviewLineRange, onClose?: () => void) {
+  const { document: doc, meta, insideCwd, name } = preview
+  const primary = usePrimaryTarget()
+  const paneId = useContext(PaneShortcutContext)
+  const file = doc.kind === 'file'
+  const artifactId = file ? undefined : doc.artifactId
+  const title = file ? doc.path : name
+  const sourceConversationId = meta?.conversationId ?? doc.conversationId
+  const conversationId = file ? doc.conversationId : !paneId && primary.kind === 'conversation'
+    ? primary.conversationId : doc.conversationId ?? meta?.conversationId
+  const lineage = useConversationLineage(file ? undefined : conversationId)
+  const reference = useCallback((startLine?: number, endLine?: number): PreviewReference => {
+    if (artifactId === undefined) {
+      const ref = buildAuthorizedWorkspaceReference({ path: title, insideCwd, startLine, endLine })
+      return ref ? { references: [ref] } : { outsideCwd: true, fallback: buildOutsideWorkspacePathReference(title, startLine, endLine) }
+    }
+    if (meta && conversationId !== undefined && isArtifactLineageAuthorized(lineage, conversationId, meta.conversationId)) {
+      return { attachments: [{ artifactId: meta.id, name: meta.name, mimeType: meta.mimeType, size: meta.size, sourceConversationId: meta.conversationId }] }
+    }
+    return { fallback: buildArtifactTextReference(artifactId, title) }
+  }, [artifactId, title, insideCwd, meta, conversationId, lineage])
+  const onDragStartSource = (event: DragEvent<HTMLElement>) => {
+    if (meta) writeArtifactDragData(event.dataTransfer, { artifactId: meta.id, name: meta.name, mimeType: meta.mimeType, size: meta.size, conversationId: meta.conversationId })
+    else {
+      const ref = reference(range?.start, range?.end).references?.[0]
+      if (ref) writeContextRefDragData(event.dataTransfer, ref, buildOutsideWorkspacePathReference(title, range?.start, range?.end).trim())
+    }
+  }
   const { t, locale } = useWebLocale()
   const { openTarget, pushNotice } = useStoreActions()
   // Highlighted lines can be unrelated to the actual DOM selection.
@@ -47,5 +73,8 @@ export function usePreviewComposer({ conversationId, onClose, reference, title, 
     onClose?.()
   }, [conversationId, onClose, reference, quote, range, openTarget, pushNotice, t, locale])
   const onReferenceToComposer = useCallback(() => insert(), [insert])
-  return conversationId === undefined ? {} : { onReferenceToComposer, onAskSelection: insert, selectionReference: quote }
+  return {
+    onDragStartSource: insideCwd || meta ? onDragStartSource : undefined,
+    ...(conversationId === undefined || conversationId <= 0 ? {} : { onReferenceToComposer, onAskSelection: insert, selectionReference: quote }),
+  }
 }

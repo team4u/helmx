@@ -1,7 +1,7 @@
 // After pnpm build: node packages/web/test/browser/topic-drafts.mjs [--reuse] [--only desktop|mobile|workbench]
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { once } from 'node:events'
+import { performanceProbe } from './performance-probe.mjs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -24,37 +24,6 @@ const output = await mkdtemp(join(home, 'topic-evidence-'))
 const webDistDir = fileURLToPath(new URL('../../dist', import.meta.url))
 const report = { reuse, revision: (await run('git', ['rev-parse', 'HEAD'])).stdout.trim(), scenarios: [] }
 console.log('Evidence', output)
-
-// Attach only to the page opened by this agent-browser session. Read cumulative counters without tracing.
-async function performanceProbe(browser, origin, mobile) {
-  const endpoint = new URL(await browser('get', 'cdp-url'))
-  const pages = await (await fetch(`http://${endpoint.host}/json/list`)).json()
-  const page = pages.find(p => p.type === 'page' && new URL(p.url).origin === origin)
-  assert.ok(page, 'Missing isolated Hub page')
-  const socket = new WebSocket(page.webSocketDebuggerUrl)
-  await once(socket, 'open', { signal: AbortSignal.timeout(5000) })
-  let id = 0
-  async function call(method, params = {}) {
-    socket.send(JSON.stringify({ id: ++id, method, params }))
-    const signal = AbortSignal.timeout(5000)
-    while (true) {
-      const [event] = await once(socket, 'message', { signal })
-      const response = JSON.parse(event.data)
-      if (response.id !== id) continue
-      assert.ifError(response.error)
-      return response.result
-    }
-  }
-  if (mobile) await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
-  await call('Performance.enable')
-  return {
-    close: () => socket.close(),
-    async read() {
-      const { metrics } = await call('Performance.getMetrics')
-      return Object.fromEntries(metrics.map(m => [m.name, m.value]))
-    },
-  }
-}
 
 async function scenario(layout) {
   const mobile = layout === 'mobile'

@@ -286,8 +286,8 @@ export class HelmxExternalStore {
     })
     if (!restored) {
       const { activeModal, rightFrame } = bootLocation
-      if (activeModal?.kind === 'workspace-file') this.previews.locate(activeModal)
-      if (rightFrame?.kind === 'file') this.previews.locate({ ...rightFrame, kind: 'workspace-file' }, this.getRightStageOwnerKey())
+      if (activeModal?.kind === 'file') this.previews.locate(activeModal)
+      if (rightFrame?.kind === 'file') this.previews.locate(rightFrame, this.getRightStageOwnerKey())
     }
     this.lastSyncedLocation = this.zustand.getState().locationState
     this.requests.onDetailLoadCleared = (id) => { if (!this.disposed) this.updateLive((s) => clearPendingEntries(s, id)) }
