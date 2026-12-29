@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
-  DirectoryPickerModal, formatErrorMessage,
+  DirectoryPickerModal, WorkspaceSelect, formatErrorMessage,
   useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
-  Badge, Button, Callout, Card, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
+  Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
   LoadingState, ModalDialog, ScreenSection, Select, Stack,
 } from '@helmx/ui'
 import type { ProjectSettingsState } from './use-project-settings.ts'
@@ -197,8 +197,8 @@ interface ResourceGroupProps {
   project: Project; onNavigate?: () => void; dialog?: UseScreenDialogResult; disabled?: boolean
 }
 
-function ResourceGroup<R extends ProjectResource>({ project, dialog, disabled, workspaces, resources, children }: ResourceGroupProps & {
-  workspaces?: boolean; resources: R[]; children: (resource: R, edit: React.ReactNode) => React.ReactNode
+function ResourceGroup<R extends ProjectResource>({ project, dialog, disabled, workspaces, resources, children, controls }: ResourceGroupProps & {
+  workspaces?: boolean; controls?: React.ReactNode; resources: R[]; children: (resource: R, edit: React.ReactNode) => React.ReactNode
 }) {
   const t = useText()
   const label = workspaces ? t('Working directories', '工作目录') : t('Reference materials', '参考资料')
@@ -209,27 +209,23 @@ function ResourceGroup<R extends ProjectResource>({ project, dialog, disabled, w
   const actions = editable && <Button size="sm" icon="plus" aria-label={add} disabled={disabled || full}
     onClick={() => dialog.openItem(workspaces ? 'add-workspace' : 'add-resource')}
     title={full ? t('Limit of 64 resources', '最多添加 64 项资料') : add}>{t('Add', '添加')}</Button>
-  const content = resources.length ? <List label={label} density="compact">{resources.map(r => children(r, editable &&
-    <IconButton size="xs" icon="pencil" disabled={disabled} label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => dialog.openItem(`edit-${r.id}`)} />))}</List>
-    : <EmptyState compact title={workspaces ? t('No working directories', '还没有工作目录') : t('No reference materials', '还没有参考资料')} />
-  if (!dialog) return <ScreenSection title={label} count={resources.length} rule>{content}</ScreenSection>
-  const heading = <>{label} <span className="text-muted tabular-nums">{resources.length}</span></>
-  return workspaces ? <Stack gap="sm">
-    <Stack direction="horizontal" justify="between" align="center"><span className="helmx-field-label">{heading}</span>{actions}</Stack>
-    {content}
-  </Stack> : <Card variant="subtle" title={heading} actions={actions}>{content}</Card>
+  return <ScreenSection title={label} count={resources.length} actions={actions} rule={!dialog}>
+    {controls}
+    {resources.length > 0 && <List label={label} density="compact">{resources.map(r => children(r, editable &&
+      <IconButton size="xs" icon="pencil" disabled={disabled} label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => dialog.openItem(`edit-${r.id}`)} />))}</List>}
+  </ScreenSection>
 }
 
 export function ProjectDirectories({ setDefault, ...props }: ResourceGroupProps & { setDefault?: (id: string) => void }) {
   const t = useText()
   const { project, dialog, disabled, onNavigate } = props
-  return <ResourceGroup {...props} workspaces resources={project.resources.filter(r => r.kind === 'workspace')}>
-    {(r, edit) => <DirectoryRow key={r.id} project={project} resource={r} quick={!dialog} onNavigate={onNavigate}
-      edit={edit && <>
-        {setDefault && <IconButton size="xs" icon="star" disabled={disabled || r.id === project.defaultWorkspaceId}
-          label={t(`Set ${r.name} as default`, `将「${r.name}」设为默认`)} onClick={() => setDefault(r.id)} />}
-        {edit}
-      </>} />}
+  const resources = project.resources.filter(r => r.kind === 'workspace')
+  const controls = setDefault && resources.length > 0 && <Field label={t('Default working directory', '默认工作目录')}>
+    <WorkspaceSelect value={project.defaultWorkspaceId ?? ''} workspaces={resources} disabled={disabled} onChange={setDefault}
+      unsetLabel={t('Use system default', '使用系统默认环境')} />
+  </Field>
+  return <ResourceGroup {...props} workspaces resources={resources} controls={controls}>
+    {(r, edit) => <DirectoryRow key={r.id} project={project} resource={r} quick={!dialog} onNavigate={onNavigate} edit={edit} />}
   </ResourceGroup>
 }
 

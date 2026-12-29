@@ -43,7 +43,7 @@ import CornerUpLeft from 'lucide-react/icons/corner-up-left'
 import Cpu from 'lucide-react/icons/cpu'
 import Delete from 'lucide-react/icons/delete'
 import Download from 'lucide-react/icons/download'
-import Edit3 from 'lucide-react/icons/edit-3'
+import Pencil from 'lucide-react/icons/pencil'
 import Eraser from 'lucide-react/icons/eraser'
 import ExternalLink from 'lucide-react/icons/external-link'
 import Eye from 'lucide-react/icons/eye'
@@ -70,6 +70,7 @@ import Heading3 from 'lucide-react/icons/heading-3'
 import History from 'lucide-react/icons/history'
 import Home from 'lucide-react/icons/home'
 import Inbox from 'lucide-react/icons/inbox'
+import ImageIcon from 'lucide-react/icons/image'
 import Info from 'lucide-react/icons/info'
 import Italic from 'lucide-react/icons/italic'
 import Key from 'lucide-react/icons/key'
@@ -164,7 +165,7 @@ const ICON_MAP = {
   send: Send, sliders: Sliders, 'chevron-right': ChevronRight, 'chevron-left': ChevronLeft,
   'chevron-down': ChevronDown, 'chevron-up': ChevronUp, 'chevrons-up-down': ChevronsUpDown,
   columns: Columns2, 'panel-right': PanelRight, 'panel-right-close': PanelRightClose, 'panel-right-open': PanelRightOpen,
-  copy: Copy, edit: Edit3, 'edit-3': Edit3, workflow: Workflow, wrench: Wrench, zap: Zap,
+  copy: Copy, pencil: Pencil, edit: Pencil, 'edit-3': Pencil, image: ImageIcon, workflow: Workflow, wrench: Wrench, zap: Zap,
   key: Key, keyboard: Keyboard, 'at-sign': AtSign, lock: Lock, layers: Layers, loader: Loader2,
   activity: Activity, bell: Bell, 'bell-off': BellOff, sun: Sun, moon: Moon, monitor: Monitor, system: Monitor,
   more: MoreHorizontal, 'more-horizontal': MoreHorizontal, minus: Minus, delete: Delete,

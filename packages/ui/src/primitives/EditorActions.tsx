@@ -4,7 +4,7 @@ import { useUiTranslator } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 
 export interface EditorActionsProps {
-  onSave: (() => void) | 'submit'
+  onSave?: (() => void) | 'submit'
   saveLabel?: string
   saveDisabled?: boolean
   saving?: boolean
@@ -23,10 +23,10 @@ export function EditorActions({ onSave, saveLabel, saveDisabled, saving, busy, o
   return <div className="helmx-editor-actions" data-sticky={sticky || undefined}>
     {remove && <Button variant="danger" size="sm" icon="trash-2" disabled={locked} pending={remove.pending} onClick={remove.onClick}>{remove.label}</Button>}
     {leading}
-    <div className="helmx-editor-submit">
+    {(onSave || onCancel) && <div className="helmx-editor-submit">
       {onCancel && <Button variant="ghost" size="sm" disabled={locked} onClick={onCancel}>{cancelLabel ?? t(uiCopy.cancel)}</Button>}
-      <Button variant="primary" size="sm" icon="check" disabled={locked || saveDisabled} pending={saving}
-        type={onSave === 'submit' ? 'submit' : 'button'} onClick={onSave === 'submit' ? undefined : onSave}>{saveLabel ?? t(uiCopy.save)}</Button>
-    </div>
+      {onSave && <Button variant="primary" size="sm" icon="check" disabled={locked || saveDisabled} pending={saving}
+        type={onSave === 'submit' ? 'submit' : 'button'} onClick={onSave === 'submit' ? undefined : onSave}>{saveLabel ?? t(uiCopy.save)}</Button>}
+    </div>}
   </div>
 }

@@ -224,6 +224,8 @@ test('EditorActions defaults to a single localized save and locks the whole grou
     await actClick(buttons()[0])
     await actClick(buttons()[1])
     assert.deepEqual(calls, ['save', 'delete', 'cancel'])
+    await rerender(render({ onSave: undefined, remove }))
+    assert.deepEqual(buttons().map(b => b.textContent), ['删除'])
     for (const state of [{ saving: true }, { remove: { ...remove, pending: true } }, { busy: true }]) {
       await rerender(render({ ...full, ...state }))
       assert.ok(buttons().every(b => b.disabled))

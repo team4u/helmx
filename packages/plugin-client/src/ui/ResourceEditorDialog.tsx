@@ -101,7 +101,7 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
   useKeepAliveCleanup(() => onDirtyChange?.(false))
   const [discard, setDiscard] = useState(false)
   const close = () => dirty ? setDiscard(true) : onClose()
-  const remove = t('Remove resource', '移除资料')
+  const remove = t('Remove', '移除')
   return <ModalDialog open dirty={dirty} closeWatcher={closeWatcher} initialFocus="first-field" onClose={close} closeDisabled={pending}
     title={item?.name ?? (allowWorkspace === 'only' ? t('Add working directory', '添加工作目录') : t('Add resource', '添加资料'))} onSubmit={valid ? submit : undefined}
     footer={<EditorActions saving={pending} saveDisabled={!valid} onSave={submit} saveLabel={submitLabel ?? t('Save', '保存')}
@@ -146,8 +146,8 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
     <ConfirmDialog danger open={discard} onOpenChange={setDiscard} title={t('Discard resource edits?', '放弃资料修改？')}
       description={t('Unsaved changes to this resource will be lost.', '此资料的未保存修改将丢失。')}
       confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')} onConfirm={onClose} />
-    {item && !readOnly && <ConfirmDialog danger open={removing} onOpenChange={setRemoving} title={remove}
-      description={removeDescription ?? t('The source will be kept.', '原始资料会保留。')} confirmText={t('Remove', '移除')} cancelText={t('Cancel', '取消')}
+    {item && !readOnly && <ConfirmDialog danger open={removing} onOpenChange={setRemoving} title={t(`Remove “${item.name}”?`, `移除「${item.name}」？`)}
+      description={removeDescription ?? t('The source will be kept.', '原始资料会保留。')} confirmText={remove} cancelText={t('Cancel', '取消')}
       onConfirm={() => { setRemoving(false); onChange(others) }} />}
   </ModalDialog>
 }

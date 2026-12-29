@@ -150,7 +150,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
 
       await rerender(profileDrawerEl({ ...saved[0]!, resources: resources.slice(1) }))
       await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
-      await actClick(buttonByText(resourceDialog(), 'Remove resource'))
+      await actClick(buttonByText(resourceDialog(), /^Remove$/))
       await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
       await rerender(profileDrawerEl({ ...saved[0]!, resources: resources }))
       await actClick(buttonByText(host, /^Save$/))
@@ -206,7 +206,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
         await actType(resourceDialog().querySelector('input'), 'Handbook')
         await actClick(buttonByText(resourceDialog(), 'Apply'))
         await actClick(host.querySelector('button[aria-label="Edit Docs"]'))
-        await actClick(buttonByText(resourceDialog(), 'Remove resource'))
+        await actClick(buttonByText(resourceDialog(), /^Remove$/))
         await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
         assert.equal(saved.length, 0)
         await rerender(profileDrawerEl({ ...profile, resources: [] }))

@@ -225,7 +225,7 @@ export function ProjectMemorySection({ projectId, disabled = false, onDirtyChang
   return id ? <MemorySection key={id} scope={{ projectId: id }} disabled={disabled} onDirtyChange={onDirtyChange} /> : null
 }
 
-function ProjectMemoryBlock({ titleExtra, count, children, dream }: { titleExtra: ReactNode; count: ReactNode; children: ReactNode; dream: ReactNode }) {
+function ProjectMemoryBlock({ titleExtra, count, children, dream, toggle }: { titleExtra: ReactNode; count: ReactNode; children: ReactNode; dream: ReactNode; toggle: ReactNode }) {
   const t = usePluginTranslator()
   const route = useScreenParams()
   const target = route?.params.section === 'memory'
@@ -238,10 +238,8 @@ function ProjectMemoryBlock({ titleExtra, count, children, dream }: { titleExtra
     route.setParams({ section: undefined }, { push: false })
   }, [target, route, open])
   return <>
-    <Card variant="subtle" ref={anchor}>
-      <ScreenSection className="memory-project" collapsible open={open} onOpenChange={setOpen}
-        title={t(C.projectTitle)} count={count} titleExtra={titleExtra}>{children}</ScreenSection>
-    </Card>
+    <ScreenSection ref={anchor} className="memory-project" collapsible open={open} onOpenChange={setOpen}
+      title={t(C.projectTitle)} count={count} actions={toggle} titleExtra={titleExtra}>{children}</ScreenSection>
     {open && dream}
   </>
 }
@@ -516,11 +514,10 @@ function MemorySection({ scope, disabled, onDirtyChange, registerEditSection }: 
   return (
     <Stack gap="md">
       {projectId ? <>
-        <ProjectMemoryBlock count={count} dream={dream}
+        <ProjectMemoryBlock count={count} dream={dream} toggle={toggle}
           titleExtra={<>
             {dirty && <Badge tone="warn">{t(C.projectDirty)}</Badge>}
             {view.enabled && <ProjectDreamSummary view={view} />}
-            {toggle && <span className="memory-project-toggle">{toggle}</span>}
           </>}>
           {notice}
           {view.enabled !== null && editor}

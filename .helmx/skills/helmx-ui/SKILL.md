@@ -30,7 +30,7 @@ Side-by-side controls in the same row MUST share the same height tier (`tokens.c
 
 ### Editor actions
 
-Use `<EditorActions onSave={save} />` from `@helmx/ui` for explicit saves. Default to “Save”. Qualify independent sections only when scope is unclear. Use `sticky` at the end of a settings `Screen`, `footer` in dialogs, and inline placement for sections. Keep immediate switches and task actions separate. Compact row edits may use `xs` icons in cancel/save order. See patterns §3.
+Use `<EditorActions onSave={save} />` from `@helmx/ui` for explicit saves. Use bare verbs for buttons and menus when the object is clear (Save, Delete, Archive, Restore). Name the object only to disambiguate actions or save scopes. Keep targets clear in confirmations and accessible labels. Use `sticky` at the end of a settings `Screen`, `footer` in dialogs, and inline placement for sections. Keep immediate switches and task actions separate. Compact row edits may use `xs` icons in cancel/save order. See patterns §3.
 
 ### 5-Variant `Button` and `IconButton`
 
@@ -89,7 +89,7 @@ Choose strictly by placement and cardinality. `TabsVariant` is `'underline' | 's
 
 1. Default to everyday work. Give each object one visible Settings destination. Deep-link to sections and merge redundant shortcuts.
 2. Try the existing surface first. Edit one object in `ModalDialog`, group settings on one `Screen`, and keep local controls inline. Use separate screens for independent search or bulk management and tabs for independent work.
-3. Use `Stack gap="md"` with `Field` labels above controls. Group by user goal in `Card variant="subtle"`. Use `ScreenSection` for lists or disclosure. Avoid nested cards.
+3. Use `Stack gap="md"` with `Field` labels above controls. Group fields in `Card variant="subtle"` when needed. Use peer `ScreenSection`s with `count` and `actions` for pages mixing forms, lists and disclosure. Avoid nested cards.
 4. Keep add, edit, remove and default selection together. Put Add at the right of the group title. Keep separate save scopes independent.
 5. Show frequent controls first. Collapse long, infrequent options. Retain drafts and flag unsaved changes. Confirm irreversible actions at the bottom.
 6. Keep order across desktop, mobile and workbench. Disable unchanged saves and conflicting actions during writes. Preserve edits on errors and refresh. Pass `dirty` to `ModalDialog` and confirm discard in `onClose`, or retain drafts. Set `closeDisabled` during writes.

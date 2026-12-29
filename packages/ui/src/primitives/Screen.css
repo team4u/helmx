@@ -80,6 +80,8 @@
 .screen-section-content:not([hidden]) { display: flex; flex-direction: column; gap: inherit; }
 .screen-section-title { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .screen-section-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.screen-section-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-inline-start: auto; min-width: 0; }
+.screen-section-title:has(> .screen-section-actions) .screen-section-title-text { flex-shrink: 0; max-width: 65%; }
 .screen-section-title > .screen-subtitle,
 .screen-section-head > .screen-subtitle { display: inline-flex; align-items: center; }
 .screen-section-toggle {

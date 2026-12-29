@@ -15,7 +15,7 @@ export function WorkspaceSelect({ workspaces, value, onChange, disabled, unsetLa
   const nodes = useHostNodes()
   const options = workspaces.map(w => {
     const issue = requireOnline && nodeIssue(nodes, w.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en)
-    return { value: w.id, label: `${w.name} · ${issue || w.nodeId} · ${w.cwd}`, disabled: !!issue }
+    return { value: w.id, label: w.name, meta: `${issue || w.nodeId} · ${w.cwd}`, disabled: !!issue }
   })
   return <Select value={value} searchable disabled={disabled || !workspaces.length} className={className} size={size}
     aria-label={label} placeholder={label} popoverClassName="helmx-select-popover-wide"

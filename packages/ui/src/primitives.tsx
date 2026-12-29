@@ -361,6 +361,8 @@ export function Screen(props: ScreenProps): ReactNode {
 }
 
 export interface ScreenSectionProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
+  ref?: React.Ref<HTMLElement>
+  actions?: ReactNode
   title?: ReactNode
   titleExtra?: ReactNode
   leading?: ReactNode
@@ -379,7 +381,7 @@ export interface ScreenSectionProps extends Omit<HTMLAttributes<HTMLElement>, 't
 }
 
 export function ScreenSection({
-  title, titleExtra, leading, count, collapsible = false, open, defaultOpen = true, onOpenChange,
+  title, titleExtra, leading, count, actions, collapsible = false, open, defaultOpen = true, onOpenChange,
   persistKey, persistTier, rule = false, headingId, className, titleClassName, toggleClassName, children, ...rest
 }: ScreenSectionProps): ReactNode {
   const generatedId = useId()
@@ -406,6 +408,7 @@ export function ScreenSection({
     <>
       {hasRenderable(titleExtra) && <span className="screen-subtitle">{titleExtra}</span>}
       {rule && <span className="screen-section-rule" aria-hidden="true" />}
+      {hasRenderable(actions) && <div className="screen-section-actions">{actions}</div>}
     </>
   )
 
@@ -441,7 +444,7 @@ export function ScreenSection({
     )
   }
 
-  const showStaticHeader = hasRenderable(leading) || hasRenderable(title) || hasRenderable(count) || hasRenderable(titleExtra) || rule
+  const showStaticHeader = hasRenderable(leading) || hasRenderable(title) || hasRenderable(count) || hasRenderable(titleExtra) || hasRenderable(actions) || rule
   return (
     <section
       className={joinClass('screen-section', className)}

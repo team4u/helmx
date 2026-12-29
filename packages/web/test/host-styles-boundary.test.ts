@@ -4,6 +4,9 @@ import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
 import ts from 'typescript'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { HelmxIcon } from '@helmx/ui'
 import {
   collectClassTokensInDir,
   collectDefinedCssClasses,
@@ -100,6 +103,35 @@ test('样式边界：@helmx/ui、Web 宿主、SDK 与内置插件客户端内全
   for (const [name, reason] of Object.entries(RUNTIME_CSS_VAR_ALLOWLIST)) {
     assert.ok(reason.trim().length > 0 && referenced.has(name), `runtime var allowlist drift: ${name}`)
   }
+})
+
+test('Web、共享组件与内置插件的静态图标名都能渲染对应图标', () => {
+  const names = new Map<string, string>()
+  const dirs = [UI_SRC_DIR, SDK_SRC_DIR, join(__dirname, '../src'), join(REPO_PACKAGES_DIR, 'plugins/src')]
+  for (const file of dirs.flatMap(dir => listSourceFiles(dir))) {
+    const source = readFileSync(file, 'utf8')
+    if (!source.includes('icon') && !source.includes('Icon')) continue
+    const sf = parseTsSource(ts, file, source)
+    const check = (value: ts.Node): void => {
+      if (ts.isConditionalExpression(value)) { check(value.whenTrue); check(value.whenFalse) }
+      if (ts.isStringLiteralLike(value) && value.text) names.set(value.text, file)
+    }
+    const visit = (node: ts.Node): void => {
+      if (ts.isJsxAttribute(node) && node.initializer) {
+        const key = node.name.getText(sf)
+        if (key === 'icon' || key === 'prefixIcon' || (key === 'name' && node.parent.parent.tagName.getText(sf) === 'HelmxIcon')) {
+          const value = ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer
+          if (value) check(value)
+        }
+      } else if (ts.isPropertyAssignment(node) && node.name.getText(sf) === 'icon') check(node.initializer)
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+  const render = (name: string) => renderToStaticMarkup(createElement(HelmxIcon, { name }))
+  const fallback = render('circle')
+  assert.ok(names.has('pencil') && names.has('image'))
+  for (const [name, file] of names) if (name !== 'circle') assert.notEqual(render(name), fallback, `${file}: ${name}`)
 })
 
 test('输入区浮层契约：ComposerPopover 仅经 CompletionPopoverShell 构建，零裸 Popover 壳与历史独立样式', () => {

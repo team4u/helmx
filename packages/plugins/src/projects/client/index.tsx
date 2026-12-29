@@ -71,6 +71,7 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
   const title = t('Project settings', '项目设置')
   const returnLabel = t('View all conversations', '查看全部会话')
   const term = q.trim()
+  const canManage = directory?.defaultGroupId && project && project.id !== directory.defaultGroupId
   return <Screen layout="contained" className="screen-form" title={title} tabTitle={project ? `${project.name} · ${title}` : title} icon="settings" tabDirty={dirty}
     onBeforeTabClose={dirty || pending ? () => {
       if (!pending) setDiscard('close')
@@ -94,11 +95,11 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
       {project && form && <ProjectSettings project={project} form={form} dialog={dialog} />}
       {project && <PluginSlot name="memory" slotProps={{ projectId, disabled: archived || action.pendingKey === 'delete' || action.pendingKey === 'archive', onDirtyChange: setMemoryDirty }} />}
       {project && <ProjectReferences project={project} directory={directory} dialog={dialog} disabled={form?.disabled} />}
-      {project && directory?.defaultGroupId && project.id !== directory.defaultGroupId && <ProjectManagement project={project}
-        directory={directory} dirty={dirty} disabled={!query.ready || pending} action={action} accept={settings.accept} deleted={() => exit(false)} />}
     </Stack>
-    {project && (!archived || settings.dirty) && <EditorActions sticky busy={pending} saving={action.pendingKey === 'update'}
-      saveDisabled={!settings.canSave} onSave={settings.save}
+    {project && (canManage || !archived || settings.dirty) && <EditorActions sticky busy={pending} saving={action.pendingKey === 'update'}
+      leading={canManage && <ProjectManagement project={project} directory={directory} dirty={dirty}
+        disabled={!query.ready || pending} action={action} accept={settings.accept} deleted={() => exit(false)} />}
+      saveDisabled={!settings.canSave} onSave={archived ? undefined : settings.save}
       onCancel={settings.dirty ? () => setDiscard('settings') : undefined} />}
     {project && <ProjectResourceDialogs project={project} directory={directory} dialog={dialog}
       resourceAction={settings.resourceAction} resourcesSaved={settings.resourcesSaved} onDirtyChange={setResourceDirty} />}

@@ -404,7 +404,10 @@ describe('plan-client-interactions', () => {
 
         await actClick(buttonByText(host, /^Edit$/))
         const form = mustQuery<HTMLFormElement>(host, 'form.plan-editor')
-        assert.equal(dirtyStates.at(-1), true)
+        assert.equal(dirtyStates.at(-1), false)
+        assert.ok(buttonByText(form, /^Save$/).disabled)
+        await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+        assert.equal(spy.actionCalls.length, 1)
 
         await act(async () => harness.setDocValue(30, {
           mode: 'planning', awaitingApproval: false,
@@ -422,6 +425,10 @@ describe('plan-client-interactions', () => {
         assert.equal(mdArea.value, '# Latest v5 body')
 
         await actType(titleInput, 'Human Edited Title')
+        assert.equal(dirtyStates.at(-1), true)
+        await actClick(buttonByText(form, /^Cancel$/))
+        await actClick(buttonByText(mustQuery(document, '[role="alertdialog"]'), /^Cancel$/))
+        assert.equal(titleInput.value, 'Human Edited Title')
         await actType(mdArea, '# Edited by human')
         assert.equal(form.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled, false)
         await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))

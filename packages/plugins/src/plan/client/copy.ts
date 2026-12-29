@@ -45,8 +45,8 @@ export const PLAN_COPY = {
   draftEmptyMarkdown: { en: 'Plan draft body is empty.', 'zh-CN': '计划草稿内容为空。' },
   copyDraft: { en: 'Copy plan', 'zh-CN': '复制计划' },
   editDraft: { en: 'Edit', 'zh-CN': '编辑' },
-  saveDraft: { en: 'Save', 'zh-CN': '保存' },
-  cancelEdit: { en: 'Cancel', 'zh-CN': '取消' },
+  discardTitle: { en: 'Discard unsaved changes?', 'zh-CN': '放弃未保存的修改？' },
+  discard: { en: 'Discard', 'zh-CN': '放弃修改' },
   editTitleLabel: { en: 'Plan title', 'zh-CN': '计划标题' },
   editMarkdownLabel: { en: 'Plan markdown', 'zh-CN': '计划内容' },
   loadLatestDraft: { en: 'Load latest', 'zh-CN': '加载最新版' },
@@ -147,8 +147,8 @@ export const planUpdatedLabel = (formattedTimestamp: string, locale: HelmxLocale
 
 export const planStaleDraftWarning = (latestVersion: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   isZh(locale)
-    ? `草稿已在外部更新至 v${latestVersion}，直接保存将触发版本冲突。`
-    : `Draft updated externally to v${latestVersion}. Saving may conflict.`
+    ? `草稿已在其他位置更新至 v${latestVersion}。请载入最新版后再编辑。`
+    : `Draft updated elsewhere to v${latestVersion}. Load the latest version before editing.`
 
 export const planActionFailedNotice = (actionLabel: string, message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   isZh(locale) ? `${actionLabel}失败：${message}` : `${actionLabel} failed: ${message}`

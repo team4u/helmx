@@ -73,8 +73,8 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 | 独立设置 | `Screen` 内单列滚动，按用户任务分组 | `EditorActions sticky` 位于内容末尾，取消恢复已保存值 |
 | 局部设置 | 放在所属对象或面板内 | 独立提交时在分区末尾保存，即时开关省去操作栏 |
 
-- **字段与分组**。短表单用 `Stack gap="md"`。多组配置各用一个 `Card variant="subtle"`，避免卡片套卡片。标签在控件上方，复用 `Field` 的 `hint`、`error` 和 `HelperText`。列表或按需展开的内容用 `ScreenSection`，收起保留草稿并提示未保存状态。窄屏优先单列，控件组允许换行。
-- **操作**。列表顶栏用 `plus` 新建，分区标题右侧用 `plus` 添加。条目右侧编辑用 `pencil`。设置、更多、关闭分别用 `settings`、`more-horizontal`、`x`。操作栏左侧放 `trash-2` 删除，右侧依次为取消和 `check` 保存。默认文案「保存」，多个独立范围容易混淆时才补充对象名。省略无用操作。归档、删除放到底部，不可逆操作用 `ConfirmDialog danger` 确认。
+- **字段与分组**。短表单用 `Stack gap="md"`。多组配置需要视觉分隔时用 `Card variant="subtle"`。表单、列表和折叠区混排的设置页可统一使用同级 `ScreenSection`，用 `count` 显示数量，`actions` 放右侧操作，避免卡片套卡片。标签在控件上方，复用 `Field` 的 `hint`、`error` 和 `HelperText`。列表或按需展开的内容用 `ScreenSection`，收起保留草稿并提示未保存状态。窄屏优先单列，控件组允许换行。
+- **操作**。列表顶栏用 `plus` 新建，分区标题右侧用 `plus` 添加。条目右侧编辑用 `pencil`。设置、更多、关闭分别用 `settings`、`more-horizontal`、`x`。操作栏左侧放 `trash-2` 删除，右侧依次为取消和 `check` 保存。中英文按钮和菜单在当前对象明确时只写动词，如「删除」「归档」「恢复」「保存」。多个操作对象或独立保存范围容易混淆时才补充对象名。确认框标题或正文写清对象和影响，图标按钮保留可区分的无障碍名称。省略无用操作。归档、删除放到底部，不可逆操作用 `ConfirmDialog danger` 确认。
 - **状态**。未修改时禁用保存，快捷键与点击共用校验。提交中阻止重复提交和冲突操作。成功后只清除已提交的修改并简短反馈，失败时保留输入并就近显示错误。刷新不能覆盖草稿。关闭前确认放弃或保留草稿。运行、安装、阅读和自动保存延续各自的任务语义。
 
 - **唯一主工具栏与紧凑二级工具条分工**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏（`<ScreenToolbar>` 仅用于全屏 `<Screen toolbar>` 的左筛右搜条），禁止在内容区再次叠放冗余页面级标题条。所有二级区域、阅读器、预览面、弹窗工具条（`<ModalDialog toolbar>`）与工作台面板统一使用 `@helmx/ui` 的 **`<PaneToolbar start meta actions surface? border? density? label? />`**，禁止各页面手写平行工具条样式或 JS `ResizeObserver`。

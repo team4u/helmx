@@ -44,6 +44,7 @@ export interface ConfirmDialogProps {
   title: string
   description?: string
   confirmText?: string
+  confirmDisabled?: boolean
   cancelText?: string
   danger?: boolean
   pending?: boolean
@@ -61,6 +62,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmText,
+  confirmDisabled,
   cancelText,
   danger = false,
   pending = false,
@@ -107,8 +109,8 @@ export function ConfirmDialog({
                     <Button
                       variant={danger ? 'danger' : 'primary'}
                       size="sm"
-                      pending={pending}
-                      onClick={() => { if (!pending) onConfirm() }}
+                      pending={pending} disabled={confirmDisabled}
+                      onClick={() => { if (!pending && !confirmDisabled) onConfirm() }}
                     >
                       {confirmText ?? t(uiCopy.confirm)}
                     </Button>

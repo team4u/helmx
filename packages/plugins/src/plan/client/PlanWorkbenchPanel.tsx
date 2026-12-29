@@ -5,7 +5,7 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Card, CopyButton, EditorActions, EmptyState, ErrorText, Field, HelmxIcon, Input, KvGrid,
+  Badge, Button, Callout, Card, ConfirmDialog, CopyButton, EditorActions, EmptyState, ErrorText, Field, HelmxIcon, Input, KvGrid,
   LoadingState, MarkdownEditor, PaneToolbar, ScreenSection, SegmentedControl, Stack,
   formatCompactTimestamp, resolveLocalizedText, usePersistedState, type HelmxLocale,
 } from '@helmx/ui'
@@ -16,10 +16,10 @@ import {
 } from './copy.ts'
 import { computePlanDraftDiff, type PlanDraftDiffResult } from './diff.ts'
 import { isPlanEligibleConversation } from './models.ts'
-import type { PlanApprovedInfo } from './types.ts'
+import type { PlanApprovedInfo, PlanDraftSummary } from './types.ts'
 import { usePlanConversationToggle } from './use-plan-toggle.ts'
 
-interface EditingDraftState { baseVersion: number; title: string; markdown: string }
+interface EditingDraftState { base: PlanDraftSummary; title: string; markdown: string }
 type PlanViewMode = 'preview' | 'diff'
 const parsePersistedPlanViewMode = (raw: unknown): PlanViewMode | undefined => (raw === 'preview' || raw === 'diff' ? raw : undefined)
 const parsePersistedOpen = (raw: unknown): boolean | undefined => (typeof raw === 'boolean' ? raw : undefined)
@@ -117,28 +117,30 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
   })
 
   const isEditing = editing !== null
-  useEffect(() => { onDirtyChange?.(isEditing) }, [onDirtyChange, isEditing])
+  const [discard, setDiscard] = useState<'cancel' | 'reload'>()
+  const dirty = !!editing && (editing.title.trim() !== editing.base.title || editing.markdown !== editing.base.markdown)
+  useEffect(() => { onDirtyChange?.(dirty) }, [onDirtyChange, dirty])
   useEffect(() => {
     if (isEditing) titleInputRef.current?.focus({ preventScroll: true })
   }, [isEditing])
 
   const saveDraftAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionUpdateDraft) })
 
+  const { draft, previousDraft, approved } = effectiveView
+  const stale = editing && editing.base.version !== draft?.version
+  const canSave = dirty && !stale && !saveDraftAction.pending && !!editing?.title.trim() && !!editing.markdown.trim()
   const handleSaveDraft = (): void => {
-    if (!editing || saveDraftAction.pending) return
-    const trimmedTitle = editing.title.trim()
-    if (!trimmedTitle || !editing.markdown.trim()) return
+    if (!editing || !canSave) return
     const baseDoc = captureBaseDoc()
     void saveDraftAction.run(
       'update_draft',
-      { conversationId, title: trimmedTitle, markdown: editing.markdown, expectedVersion: editing.baseVersion },
+      { conversationId, title: editing.title.trim(), markdown: editing.markdown, expectedVersion: editing.base.version },
       { conversationId, onSuccess: (raw) => { applyViewOverride(baseDoc, raw); setEditing(null) } },
     )
   }
 
   const isPlanning = effectiveView.mode === 'planning'
   const modeTone = effectiveView.awaitingApproval ? 'warn' : isPlanning ? 'accent' : 'neutral'
-  const { draft, previousDraft, approved } = effectiveView
   const hasLoadedView = docView !== undefined || hasActionOverride
 
   useEffect(() => {
@@ -146,7 +148,8 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
   }, [editing, hasLoadedView, previousDraft, viewMode, clearViewMode])
 
   const diffResult = useMemo(() => (draft && previousDraft ? computePlanDraftDiff(previousDraft, draft) : null), [draft, previousDraft])
-  const startEditing = (): void => { if (draft) setEditing({ baseVersion: draft.version, title: draft.title, markdown: draft.markdown }) }
+  const startEditing = (): void => { if (draft) setEditing({ base: draft, title: draft.title, markdown: draft.markdown }) }
+  const cancel = () => { if (dirty) setDiscard('cancel'); else setEditing(null) }
 
   return (
     <Stack gap="md" className="plan-workbench">
@@ -198,15 +201,15 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
                   onKeyDown={(e) => {
                     if (e.defaultPrevented || e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
                     if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !saveDraftAction.pending) {
-                      e.preventDefault(); e.stopPropagation(); setEditing(null)
+                      e.preventDefault(); e.stopPropagation(); cancel()
                     }
                   }}
                 >
-                  {draft.version !== editing.baseVersion ? (
+                  {stale ? (
                     <Callout tone="warn">
                       <Stack gap="xs">
                         <span>{planStaleDraftWarning(draft.version, locale)}</span>
-                        <div><Button type="button" size="xs" variant="secondary" icon="rotate-cw" onClick={startEditing}>{t(PLAN_COPY.loadLatestDraft)}</Button></div>
+                        <div><Button type="button" size="xs" variant="secondary" icon="rotate-cw" disabled={saveDraftAction.pending} onClick={() => dirty ? setDiscard('reload') : startEditing()}>{t(PLAN_COPY.loadLatestDraft)}</Button></div>
                       </Stack>
                     </Callout>
                   ) : null}
@@ -221,9 +224,10 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
                       onChange={(nextMarkdown) => setEditing((prev) => (prev ? { ...prev, markdown: nextMarkdown } : null))}
                     />
                   </Field>
-                  <EditorActions onCancel={() => setEditing(null)} cancelLabel={t(PLAN_COPY.cancelEdit)}
-                    onSave="submit" saveLabel={t(PLAN_COPY.saveDraft)} saving={saveDraftAction.pending}
-                    saveDisabled={!editing.title.trim() || !editing.markdown.trim()} />
+                  <EditorActions onCancel={cancel} onSave="submit" saving={saveDraftAction.pending} saveDisabled={!canSave} />
+                  <ConfirmDialog open={!!discard} danger title={t(PLAN_COPY.discardTitle)} confirmText={t(PLAN_COPY.discard)}
+                    onOpenChange={open => { if (!open) setDiscard(undefined) }}
+                    onConfirm={() => { if (discard === 'reload') startEditing(); else setEditing(null) }} />
                 </form>
               ) : (
                 <>

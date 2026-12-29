@@ -29,10 +29,6 @@
 .memory-project > .screen-section-head > .screen-subtitle {
   display: contents;
 }
-.memory-project-toggle {
-  display: inline-flex;
-  margin-left: auto;
-}
 .memory-project-dream {
   flex: 1 1 180px;
   min-width: 0;
