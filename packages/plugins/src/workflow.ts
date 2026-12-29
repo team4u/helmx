@@ -18,7 +18,7 @@ import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.
 import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID,
-  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
+  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, assertCanDispatch,
   DEFAULT_MAX_SUBAGENT_DEPTH,
   DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
   HARD_MAX_SUBAGENT_DEPTH,
@@ -28,7 +28,7 @@ import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
-  resolveWorkBinding, workIdentity, workReportOptions,
+  assertIndependentBrief, sameSource,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
@@ -253,16 +253,15 @@ export function createWorkflowPlugin(): PluginDefinition {
         depthDoc,
         configuredMaxSubagentDepth: readMaxSubagentDepth,
         externalDepthSources: () => ctx.consume<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID),
-        externalSpawnGuards: () => ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID),
+      })
+      ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
+        assertCanSpawn: (id, inherited) => registry.spawnParent(id, undefined, inherited),
       })
       const backgroundPolicy = createBackgroundPolicy({ getConversationOwnership: (id) => ctx.host.getConversationOwnership(id) })
       const backgroundReporter = createBackgroundReporter({
         getConversation: (id) => ctx.host.getConversation(id),
         emitEvent: (type, payload) => ctx.host.emitEvent(type, payload),
-        async deliverAgentReport(conversationId, text, opts) {
-          const route = workReportOptions(ctx, conversationId, opts.meta)
-          if (route) await ctx.host.deliverAgentReport(conversationId, text, { ...opts, ...route })
-        },
+        deliverAgentReport: (id, text, opts) => ctx.host.deliverAgentReport(id, text, opts),
         isConversationCancelling: (id) => workflows.isConversationCancelling(id),
         listActiveRuns: () => workflows.listActiveRuns(),
       })
@@ -277,17 +276,24 @@ export function createWorkflowPlugin(): PluginDefinition {
         getConversation: id => ctx.host.getConversation(id),
       })
 
+      // A journal may name a child that has since been resumed by a different run.
+      const assertRunOwner = (id: number, runId: string | undefined) => {
+        if (!runId || depthDoc.get(id)?.runId !== runId) throw new HelmxError('ownership_conflict', '子会话执行归属已改变', 409, { id, runId })
+      }
       const workflows = new WorkflowService({
         dataDir: ctx.dataDir,
         kv: runsKv,
+        ownsChild: (id, runId) => registry.ownerOf(id) === runId && ctx.host.getConversationOwnership(id) === 'helmx',
+        spawnParent: registry.spawnParent,
         presetsKv,
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
-        resolveWork: (id, requested, inputs) => resolveWorkBinding(ctx, id, requested, inputs),
+        getConversationSubmission: (id, requestId) => ctx.host.getConversationSubmission(id, requestId),
+        assertIndependentBrief: (id, source, prompt) => assertIndependentBrief(ctx, id, source, prompt),
         async confirmLaunch(launch) {
           const args = await confirmWorkflowLaunch(ctx, launch)
-          registry.assertCanSpawn(launch.target.id)
+          assertCanDispatch(ctx, launch.target.id, launch.callerConversationId)
           return args
         },
         redact: (text) => ctx.host.redact(text),
@@ -321,7 +327,10 @@ export function createWorkflowPlugin(): PluginDefinition {
               }
             },
             getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
-            abortConversationGuarded: (id, guard) => ctx.host.abortConversationGuarded(id, guard),
+            abortConversationGuarded: (id, guard, runId) => {
+              assertRunOwner(id, runId)
+              return ctx.host.abortConversationGuarded(id, guard)
+            },
             emitEvent: (type: string, payload: unknown, options?: { broadcast?: boolean }) => ctx.host.emitEvent(type, payload, options),
             runGate: (cmd, options) => ctx.host.runGate(cmd, options),
             get isClosing() {
@@ -329,7 +338,22 @@ export function createWorkflowPlugin(): PluginDefinition {
             },
           },
           projection,
-          deliverBackgroundReport: (run, info) => backgroundReporter.deliver(run, info),
+          async deliverBackgroundReport(run, info) {
+            // A direct resume by child ID can take ownership without replaying the old run.
+            const child = info.execution?.conversationId
+            const superseded = () => {
+              const owner = child === undefined ? undefined : registry.ownerOf(child)
+              return (owner !== undefined && owner !== run.id) || workflows.hasSuccessor(run.id)
+            }
+            if (superseded()) return
+            try {
+              await backgroundReporter.deliver(run, info, () => {
+                if (superseded()) throw new HelmxError('run_superseded', '运行已被续接', 409)
+              })
+            } catch (error) {
+              if (!(error instanceof HelmxError && error.code === 'run_superseded')) throw error
+            }
+          },
         }),
       })
 
@@ -380,7 +404,7 @@ export function createWorkflowPlugin(): PluginDefinition {
 
       const sharedDispatchDeps = {
         workflows,
-        assertCanSpawn: (id: number) => registry.assertCanSpawn(id),
+        assertCanSpawn: (id: number) => assertCanDispatch(ctx, id),
         resolveBackground: (id: number, explicit: boolean | undefined) => backgroundPolicy.resolveBackground(id, explicit),
         inflightSubagents: new InflightSubagentRegistry(),
       }
@@ -388,18 +412,24 @@ export function createWorkflowPlugin(): PluginDefinition {
       ctx.provide<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID, workflows.automation)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         activityDocs: [WORKFLOW_ACTIVITY_DOC],
+        parentExecutionId(id) {
+          const owner = registry.ownerOf(id)
+          return owner && workflows.findRunHeader(owner)?.status === 'running' ? owner : undefined
+        },
+        hasBrief: (id, source, brief) => workflows.listActiveSubagentRuns(id).some(run =>
+          sameSource(source, run.source) && !run.spec.label && !run.spec.resume && run.spec.prompt.trim() === brief),
         active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
           conversationId, execution: {
             kind: header.kind, id: header.id, title: header.name, status: 'running',
             target: `${WORKFLOW_LIBRARY_TARGET}?tab=runs&run=${encodeURIComponent(header.id)}`,
-            ...workIdentity(header), childConversationIds,
+            ...(header.source && { source: header.source }), childConversationIds,
           },
         })),
-        abortWork: (workId, revision) => workflows.abortWork(workId, revision),
-        ownsRun(workId, revision, runId, conversationId) {
+        lookup(parent, runId, child) {
           const header = workflows.findRunHeader(runId)
-          return header !== undefined && header.workId === workId && header.revision === revision &&
-            (conversationId === undefined || header.conversationId === conversationId || childIdsOfHeader(header).includes(conversationId))
+          if (header?.conversationId !== parent || (child !== undefined && !childIdsOfHeader(header).includes(child))) return
+          const { kind, status, source, guidance } = header
+          return { kind, status, source, guidance }
         },
       })
       const dispatch = roleDispatchTools({
@@ -428,7 +458,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         }),
       )
       registerWorkflowReferences(ctx, workflows)
-      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection })
+      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection, assertRunOwner })
       registerWorkflowUi(ctx)
     },
   }

@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
+import { EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { useProfilesSlice } from '../lib/store-context.js'
 import { useExpandedCards } from '../shell/use-collapsible-groups.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { ConversationSection } from '../overview/ConversationCard.js'
-import { ConversationList, ConversationRequests } from '../overview/ConversationList.js'
+import { ConversationList } from '../overview/ConversationList.js'
 import { conversationItemTitle, conversationSections } from '../overview/overview-model.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
-import { trackingWithHistory, useTrackingHistory } from '../overview/use-tracking-history.js'
 import { ActivityEntry } from './ActivityEntry.js'
 import { useActivityCopy } from './activity-copy.js'
 import { relatedConversations, type RelatedDetails, type useRelationOutlets } from './related-conversations.js'
@@ -30,8 +28,8 @@ function usePreviewIds(ids: number[]) {
 }
 
 function requests(card: RelatedDetails) {
-  return card.requests.map(({ ask, work, source, project, root }) => ({ ask, isCurrent: work?.isCurrent,
-    context: [...new Set([project, root.id !== source.id && source.title, work?.title])].filter(Boolean).join(' / ') }))
+  return card.requests.map(({ ask, source, project, root }) => ({ ask,
+    context: [...new Set([project, root.id !== source.id && source.title])].filter(Boolean).join(' / ') }))
 }
 
 interface Actions {
@@ -41,18 +39,18 @@ interface Actions {
   attach: ReturnType<typeof useRelationOutlets>['attach']
 }
 
-function ChangeDetails({ card, actions, previews, resolved = false }: { card: RelatedDetails; actions: Actions; previews: ReadonlySet<number>; resolved?: boolean }) {
+function ChangeDetails({ card, actions }: { card: RelatedDetails; actions: Actions }) {
   const { root, items } = card
   const { t } = useWebLocale()
   const title = conversationItemTitle(root, t)
   const { attach, onLeave, expanded, onExpand } = actions
-  const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node, resolved), [attach, root.id, resolved])
+  const outlet = useCallback((node: HTMLDivElement | null) => attach(root.id, node), [attach, root.id])
   return <>
     {!!items.length && <List className="assistant-list" label={title}>
       <VirtualRows count={items.length}
         getKey={i => items[i]!.key} estimateSize={() => 54} anchorKey={String(root.id)} renderRow={i => {
           const item = items[i]!
-          return <ActivityEntry item={item} preview={previews.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
+          return <ActivityEntry item={item} expanded={expanded === item.key} onLeave={onLeave}
             onToggle={() => onExpand(expanded === item.key ? null : item.key)} />
         }} />
     </List>}
@@ -76,48 +74,39 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   const names = useMemo(() => new Map(profiles.map(p => [p.id, p.name ?? p.id])), [profiles])
   const model = useMemo(() => relatedConversations(items, relations, t, sources, names, include, currentId),
     [items, relations, t, sources, names, include, currentId])
-  const { local, details } = model
-  const { resolved, error, retry } = useTrackingHistory(sources.trackingDocs,
-    model.cards.flatMap(({ root }) => details.get(root.id)?.visible && root.parentConversationId === undefined ? [root.id] : []))
+  const { details } = model
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
   const expandedCards = useExpandedCards('related-expanded-cards')
   const sections = useMemo(() => conversationSections(model.cards, t, { sources: model.sources, collapsed: collapsed ?? new Set() }), [model, t, collapsed])
-  const resolvedCards = useMemo(() => new Set(model.cards.filter(({ root, bucket }) => bucket === 'idle' &&
-    trackingWithHistory(model.tracking.get(root.id), resolved, root.id) === 'resolved').map(({ root }) => root.id)), [model, resolved])
   const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => details.get(c.root.id)?.result).map(c => c.root.id)).slice(0, 4))
   const toggle = (key: string) => setCollapsed(new Set(sections.filter(section => section.key === key ? !section.collapsed : section.collapsed).map(section => section.key)))
   const open = (id: number, entry?: number) => {
     actions.onLeave()
     host.openTarget(`conversation:${id}${entry ? `?entry=${entry}` : ''}`)
   }
-  if (showEmpty && !sections.length && !local) return <EmptyState compact title={copy.quiet} />
+  if (showEmpty && !sections.length) return <EmptyState compact title={copy.quiet} />
   return <ConversationRowMenuHost roots={model.cards.filter(card => details.get(card.root.id)?.visible).map(card => card.root)}>
-    {error && <EmptyState compact title={t('shell.overview.trackingUnavailable')} action={<Button size="sm" onClick={retry}>{t('common.retry')}</Button>} />}
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ ...expandedCards, resolvedTracking: resolved, viewerId: sources.scope?.id, directories: sources.directories, receipt: id => {
+      embedded={{ ...expandedCards, viewerId: sources.scope?.id, directories: sources.directories, receipt: id => {
         const card = details.get(id)
         return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
       }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
         supplement: ({ root }) => {
           const card = details.get(root.id)!
           const result = card.result
-          const preview = result && card.visible && !card.resultShown && (!result.work || card.resultInWork)
+          const preview = result && card.visible && !card.resultShown
           return {
-            restricted: !card.visible, work: result?.work, workLabel: card.visible ? sources.workLabels.get(root.id) : undefined,
+            restricted: !card.visible,
             previewResult: !!preview && previews.has(root.id),
             actions: <>
               {card.related && <CardActions id={root.id} attach={actions.attachActions} />}
               <IconButton size="sm" variant="ghost" icon="arrow-up-right" tabIndex={-1} label={`${copy.open} · #${root.id}`} onClick={() => open(root.id)} />
             </>,
             requests: requests(card),
-            content: <ChangeDetails card={card} actions={actions} previews={previews} resolved={resolvedCards.has(root.id)} />,
+            content: <ChangeDetails card={card} actions={actions} />,
           }
         } }} />
-    {local && <ConversationSection title={copy.localWork} className={sections.length ? 'overview-section-next' : undefined}>
-      {!!local.requests.length && <ConversationRequests asks={requests(local)} focus={actions.pinned} leave={actions.onLeave} />}
-      <ChangeDetails card={local} actions={actions} previews={previews} />
-    </ConversationSection>}
   </ConversationRowMenuHost>
 }

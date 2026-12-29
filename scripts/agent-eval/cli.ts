@@ -50,7 +50,8 @@ export async function evalCli<S extends { id: string; name: string; steps: unkno
       if (!errors.length) passed++
       for (const error of errors) console.log(`  ${error}`)
     }
-    console.log(`${values.import ? 'import (unverified origin)' : 'local endpoint (fixture tools)'} ${passed}/${traces.length} paths`)
+    const rate = (100 * passed / traces.length).toFixed(2)
+    console.log(`${values.import ? 'import (unverified origin)' : 'local endpoint (fixture tools)'} ${passed}/${traces.length} paths (${rate}%)`)
     if (passed < traces.length) process.exitCode = 1
   }
 }

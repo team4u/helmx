@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { act } from 'react'
 import { HelmxError, isPluginSummaryActive, type ConversationSummary, type ConversationTreeQuery } from '@helmx/protocol'
-import { conversationTreeBackground, conversationTreeDirectories, conversationTreeFixture, conversationTreeTrackingDocs, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
+import { conversationTreeBackground, conversationTreeDirectories, conversationTreeFixture, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
 import { actPointerDown } from './dom-interactions.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, withFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './fetch-stub.js'
@@ -125,11 +125,10 @@ export function archiveQueryResponse(input: ConversationTreeQuery, { conversatio
     },
   }
   const directories = conversationTreeDirectories(host, input.locale ?? 'en', redact)
-  const trackingDocs = conversationTreeTrackingDocs(host)
   const pendingAskConversationIds = new Set(pendingAsks.filter(ask => ask.status === 'pending').map(ask => ask.conversationId))
   const prepared = prepareConversationTreeQuery(input, bootId, Date.now())
   const index = indexConversationTreeQuery(prepared, {
-    conversations: conversationTreeFixture(conversations), profiles, directories, activePlugins, trackingDocs, pendingAskConversationIds, redact,
+    conversations: conversationTreeFixture(conversations), profiles, directories, activePlugins, pendingAskConversationIds, redact,
     pluginBackground: conversationTreeBackground(host),
   })
   const byId = new Map(conversations.map(conv => [conv.id, conv]))

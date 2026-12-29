@@ -2,7 +2,8 @@
  * builtin:workflow 模型工具注册：subagent 与 SubagentWorkflow。
  */
 import { errorMessageOf, safeResultText, type AgentExecutionInfo, type HelmxPluginContext, type PluginToolContext } from '@helmx/protocol'
-import { turnInputIds } from '../contracts.js'
+import { turnSource } from '../contracts.js'
+import { launchReferences } from './references.js'
 import { readConversationModelSpec } from './runs/index.js'
 import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
@@ -55,15 +56,8 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
   ctx.tool<Record<string, unknown>>({
     name: SUBAGENT_TOOL_NAME,
     replay: 'safe',
-    promptGuidelines: [
-      DIRECT_WORK_GUIDELINE,
-      BACKGROUND_DELEGATION_GUIDELINE,
-      'Use subagent for one self-contained subtask that returns a single result (for an isolated code change, pass isolation: "worktree" and give the child non-overlapping ownership); never use subagent for a full-conversation handoff to another profile (load the relevant handoff skill via load_skill instead); use SubagentWorkflow only when a fixed graph genuinely needs parallel branches, staged gates, reusable saved runs, or checkpoint replay; use a peer collaboration board when available for open-ended multi-round peer collaboration.',
-    ],
-    description:
-      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed graphs that truly need parallelism, gates, reuse, or replay). ' +
-      'Omit background by default: human conversations start in the background and return a started handle (not a completed result) with automatic settlement delivery, while automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true. ' +
-      'Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
+    promptGuidelines: [DIRECT_WORK_GUIDELINE, BACKGROUND_DELEGATION_GUIDELINE],
+    description: 'Delegate one self-contained subtask. Use distinct labels for intentional parallel copies. Steer via builtin:workflow.steer.',
     inputSchema: subagentInputSchema,
     structuredOutputSchema: subagentOutputSchema,
     presentationMetaSchema: subagentPresentationMetaSchema,
@@ -74,7 +68,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
       try {
         const payload = await executeSubagentDispatch(ctx, deps, args, {
           conversationId: context.conversationId,
-          inputIds: turnInputIds(context),
+          source: turnSource(ctx, context),
           callId: context.callId,
           signal: context.signal,
           onResolved(info) {
@@ -111,20 +105,14 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
   ctx.tool<Record<string, unknown>>({
     name: SUBAGENT_WORKFLOW_TOOL_NAME,
     replay: 'safe',
-    promptGuidelines: [
-      DIRECT_WORK_GUIDELINE,
-      BACKGROUND_DELEGATION_GUIDELINE,
-      'Reserve SubagentWorkflow for a fixed graph that genuinely needs parallel branches, staged gates, reusable saved runs, or checkpoint replay; a fixed sequence of steps alone is not a reason — do the steps in the current turn. Not for a single self-contained subtask (subagent) or open-ended peer negotiation (peer collaboration board when available). Read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
-    ],
-    description:
-      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront and genuinely needs parallelism, gates, reuse, or checkpoint replay (not merely a fixed sequence of steps). Provide exactly one of script, scriptPath, name, reference (request approval for an @ workflow), or skill ({ skillId, path }) (or only resumeFromRunId to replay). ' +
-      'Omit background by default: human conversations start in the background and return a started handle (not a completed result) with automatic settlement delivery, while automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true.',
+    promptGuidelines: [DIRECT_WORK_GUIDELINE, BACKGROUND_DELEGATION_GUIDELINE],
+    description: 'Run a fixed JS graph with parallel branches, gates, reuse or replay. Choose one source or resumeFromRunId. DSL guide in workflow skill.',
     inputSchema: workflowToolInputSchema,
     structuredOutputSchema: workflowOutputSchema,
     presentationMetaSchema: workflowPresentationMetaSchema,
     async execute(args, context) {
       try {
-        const payload = await executeWorkflowGraphDispatch(deps, args, { ...context, inputIds: turnInputIds(context) })
+        const payload = await executeWorkflowGraphDispatch(deps, args, { ...context, source: turnSource(ctx, context), turnReferences: launchReferences(context) })
         const { summary: run, background } = payload
         return {
           output: toolOutput(background ? payload : run, background ? run.status : undefined),

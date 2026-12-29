@@ -15,7 +15,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { HelmxError, validateOrThrow, type ToolViewSpec } from '@helmx/protocol'
-import { sleep, waitFor } from '@helmx/test-kit'
+import { deferred, sleep, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
 import {
@@ -27,7 +27,7 @@ import {
   BOARD_STATE_DOC_NAME, COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
   type BoardPost, type BoardStateDoc, type BoardViewDoc, type CollabGroupRecord, type SwarmIndexDoc,
 } from '../src/swarm.js'
-import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type ConversationActivityCapability, type WorkBindingCapability } from '../src/contracts.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
 
 type Kernel = SwarmTestEnv['kernel']
@@ -91,37 +91,52 @@ async function registerFakeRemoteNode(kernel: Kernel, fabric: Fabric, nodeId: st
 describe('builtin:swarm lifecycle, activation & index governance', { concurrent: true }, () => {
   const gitTemplate = swarmGitTemplate()
 
-  test('Work-scoped swarm closure retains verifiable coordinator and archived worker ownership', async t => {
-    const env = await openSwarmEnv(useTempDir(t, 'swarm-work-'), gitTemplate)
-    t.onTestFinished(() => env.close())
-    const { plugins } = env.kernel
-    const workId = 'd'.repeat(32)
+  test('关闭换组后丢弃已进入输入钩子的旧组汇报', async t => {
+    const env = await openSwarmEnv(useTempDir(t, 'swarm-replaced-'), gitTemplate)
+    const release = deferred<void>()
+    let paused = false
+    t.onTestFinished(() => { release.resolve(); return env.close() })
     const { id } = await env.createCoord()
-    await assertRejectsCode(() => env.createGroup(id, 'unbound', { workId }), 'work_binding_unavailable')
-    await plugins.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
-      ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
-      settlement: () => 'direct',
-        resolve: (conversationId, requested) => conversationId === id && requested === workId ? { workId, revision: 4 } : undefined,
+    const { groupId } = await env.createGroup(id, 'first')
+    await env.kernel.plugins.register({ id: 'test:pause-report', definePlugin(ctx) {
+      ctx.hook.onInput(async ({ conversationId, input }) => {
+        if (conversationId === id && input.meta?.groupId === groupId) { paused = true; await release.promise }
       })
     } })
+    env.faux.setResponses([fauxAssistantMessage('noted')])
+    const { workerConversationId } = await env.dispatchWorker({ name: 'alpha', prompt: 'finish', wake: false }, id)
+    const post = env.invoke('board_post', { groupId, to: ['coordinator'], kind: 'done', body: 'finished' }, workerConversationId)
+    await waitFor(() => paused)
+    await env.closeGroup({ groupId }, id)
+    assert.notEqual((await env.createGroup(id, 'next')).groupId, groupId)
+    release.resolve()
+    await post
+    await env.waitSwarmSettled()
+    await env.waitIdle(id)
+    assert.equal(env.kernel.conversations.getConversation(id).completionSeq, 0)
+  })
+
+  test('Swarm closure retains verifiable coordinator and archived worker ownership', async t => {
+    const env = await openSwarmEnv(useTempDir(t, 'swarm-lookup-'), gitTemplate)
+    t.onTestFinished(() => env.close())
+    const { plugins } = env.kernel
+    const { id } = await env.createCoord()
     const activity = plugins.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
       .find(p => p.pluginId === SWARM_PLUGIN_ID)!.impl
-    const create = () => execDerivedTool<{ groupId: string }>(env.kernel, 'swarm_create_group', { title: 'Review', workId }, { conversationId: id, callId: 'same' })
+    const create = () => execDerivedTool<{ groupId: string }>(env.kernel, 'swarm_create_group', { title: 'Review' }, { conversationId: id, callId: 'same' })
     const { groupId } = (await create()).structuredOutput
     assert.equal((await create()).structuredOutput.groupId, groupId)
     const { workerConversationId } = await env.dispatchWorker({ name: 'reader', prompt: 'review', wake: false }, id)
-    const active = () => activity.active(new Set([id])).map(({ execution: r }) => [r.workId, r.revision, r.id, r.childConversationIds])
-    await activity.abortWork!(workId, 3)
-    assert.deepEqual(active(), [[workId, 4, groupId, [workerConversationId]]])
-    await activity.abortWork!(workId, 4)
+    const active = () => activity.active(new Set([id])).map(({ execution: r }) => [r.id, r.childConversationIds])
+    assert.deepEqual(active(), [[groupId, [workerConversationId]]])
+    assert.equal(activity.lookup!(id, groupId, workerConversationId)?.status, 'idle')
+    await env.closeGroup({ groupId }, id)
     assert.deepEqual(active(), [])
     await assertRejectsCode(create, 'swarm_group_closed')
-    const { group } = await env.boardStatus(groupId)
-    assert.deepEqual([group.workId, group.revision, group.status], [workId, 4, 'closed'])
-    assert.equal(activity.ownsRun!(workId, 4, groupId), true)
-    assert.equal(activity.ownsRun!(workId, 3, groupId), false)
-    assert.equal(activity.ownsRun!(workId, 4, groupId, workerConversationId), true)
-    assert.equal(activity.ownsRun!(workId, 4, groupId, workerConversationId + 1), false)
+    assert.equal(activity.lookup!(id, groupId)?.status, 'closed')
+    assert.equal(activity.lookup!(workerConversationId, groupId), undefined)
+    assert.equal(activity.lookup!(id, groupId, workerConversationId)?.status, 'closed')
+    assert.equal(activity.lookup!(id, groupId, workerConversationId + 1), undefined)
   })
 
   test('显式跨会话建组、派工与结单，保留真实发帖人、受限主体和自操作保护', async t => {
@@ -281,8 +296,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(await firstInputText(kernel, coord.id), '/skill:swarm 重构鉴权模块并交叉验收')
       assertToolSet(
         turnMeta!.toolNames,
-        ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write'],
-        ['swarm_create_group', 'swarm_update_group', 'subagent', 'SubagentWorkflow'],
+        ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'subagent', 'SubagentWorkflow', 'bash', 'edit', 'write'],
+        ['swarm_create_group', 'swarm_update_group'],
       )
       const coordSec = turnMeta!.sectionsById['swarm.active_group'] ?? ''
       for (const re of [/^<active_swarm_group id="[^"]+" role="coordinator" maxWorkers="12">/, /load_skill\(\{ skillId: "swarm" \}\)/, /your own managed worktree/, /swarm_dispatch_worker/]) {
@@ -361,54 +376,35 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await env.closeGroup({ groupId }, coord.id)
     })
 
-    test('swarm-int22: active coordinator single-track guard rejects same-turn concurrent subagent & direct workflow.run without orphan worktrees, then restores tools on close_group', async (t) => {
+    test('same-turn group creation and independent child dispatch preserve board membership', async () => {
       const env = getEnv()
-      const { kernel } = env
-      const coord = await env.createCoord('Single Track Guard')
-      let groupId: string | undefined
-      t.onTestFinished(async () => {
-        if (groupId !== undefined) await closeGroupSettlingWorktrees(kernel, { groupId, conversationId: coord.id, abortRunning: true, force: true }).catch(() => {})
+      const { kernel, faux } = env
+      const coord = await env.createCoord('Parallel')
+      let next: string[] = []
+      setSwarmRoleResponses(faux, {
+        other: [fauxAssistantMessage([
+          fauxToolCall('swarm_create_group', { title: 'Parallel' }, { id: 'call_cg' }),
+          fauxToolCall('subagent', { prompt: 'Read independently', background: false }, { id: 'call_sa' }),
+        ], { stopReason: 'toolUse' }), fauxAssistantMessage('Independent result')],
+        coordinator: [ctx => {
+          next = captureRequestMeta(ctx.messages as never).toolNames
+          assert.ok(JSON.stringify(ctx.messages).includes('Independent result'))
+          return fauxAssistantMessage('Received')
+        }],
       })
-
-      const nextBeatTools: string[] = []
-      env.faux.setResponses([
-        fauxAssistantMessage([
-          fauxToolCall('swarm_create_group', { title: 'Single Track Squad' }, { id: 'call_cg' }),
-          fauxToolCall('subagent', { prompt: 'Sneaky worktree probe', isolation: 'worktree', label: 'sneaky-probe' }, { id: 'call_sa' }),
-        ], { stopReason: 'toolUse' }),
-        (ctx) => { nextBeatTools.push(...captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).toolNames); return fauxAssistantMessage('Staying on Swarm track.') },
-      ])
-      await kernel.conversations.submitInput(coord.id, 'Start single track squad')
+      await kernel.conversations.submitInput(coord.id, 'Start in parallel')
       await env.waitIdle(coord.id)
-
-      const groupsRes = await env.invoke<{ groups: Array<{ groupId: string }> }>('list_groups', { status: 'active', coordinatorConversationId: coord.id })
-      assert.equal(groupsRes.groups.length, 1)
-      groupId = groupsRes.groups[0]!.groupId
-
-      assert.ok(JSON.stringify((await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })).entries).includes('已有活跃 Swarm 协作组'))
-      assert.equal(kernel.conversations.listConversations({ parentConversationId: coord.id }).length, 0)
-      assert.deepEqual((await env.worktreeInvoke<{ worktrees: Array<{ status: string }> }>('list_worktrees')).worktrees.filter((w) => w.status === 'active'), [])
-      assertToolSet(nextBeatTools, ['swarm_dispatch_worker'], ['subagent', 'SubagentWorkflow'])
-
-      const wfErr = await assertRejectsCode(
-        () => kernel.plugins.invokeAction(WORKFLOW_ID, 'run', { script: 'export const meta = { name: "blocked", description: "d" }\nreturn 1' }, { conversationId: coord.id }),
-        'swarm_coordinator_active', 409,
-      )
-      assert.equal((wfErr.details as Record<string, unknown> | undefined)?.['groupId'], groupId)
-
+      const groupId = activeGroupOf(kernel, coord.id)!.id
+      assertToolSet(next, ['swarm_dispatch_worker', 'subagent', 'SubagentWorkflow'], ['swarm_create_group'])
+      assert.deepEqual((await env.boardStatus(groupId)).members, [])
+      const { workerConversationId } = await env.dispatchWorker({ name: 'reviewer', prompt: 'Review later', wake: false }, coord.id)
+      await assertRejectsCode(() => kernel.plugins.invokeAction(WORKFLOW_ID, 'subagent', {
+        prompt: 'Resume member', resume: String(workerConversationId), background: false,
+      }, { conversationId: coord.id }), 'swarm_member_managed')
+      await assertRejectsCode(() => env.invoke('dispatch_worker', { groupId, name: 'nested', prompt: 'nested' }, workerConversationId), 'subagent_depth_exceeded')
       await env.closeGroup({ groupId }, coord.id)
-      groupId = undefined
-
-      let restoredTools: string[] = []
-      env.faux.setResponses([
-        (ctx) => { restoredTools = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).toolNames; return fauxToolMsg('subagent', { prompt: 'Quick read-only check', label: 'post-close-check', background: false }) },
-        fauxAssistantMessage('Post-close subagent check completed.'),
-        fauxAssistantMessage('All done after close.'),
-      ])
-      await kernel.conversations.submitInput(coord.id, 'Run a quick post-close check')
-      await env.waitIdle(coord.id)
-      assertToolSet(restoredTools, ['subagent', 'SubagentWorkflow', 'swarm_create_group'], [])
-      assert.ok(JSON.stringify((await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })).entries).includes('Post-close subagent check completed.'))
+      const { meta } = await submitAndCapture(env, coord.id, 'Continue chatting')
+      assertToolSet(meta.toolNames, ['subagent', 'SubagentWorkflow', 'swarm_create_group'], ['swarm_dispatch_worker', 'swarm_board_post'])
     })
 
     test('swarm-int16: all 10 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
@@ -767,8 +763,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     assert.equal(preCapture[0]!.sectionsById['swarm.active_group'], undefined)
     assertToolSet(
       preCapture[1]!.toolNames,
-      ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group', 'bash', 'edit', 'write'],
-      ['swarm_create_group', 'swarm_update_group', 'subagent', 'SubagentWorkflow'],
+      ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group', 'subagent', 'SubagentWorkflow', 'bash', 'edit', 'write'],
+      ['swarm_create_group', 'swarm_update_group'],
     )
     const sectionInitial = preCapture[1]!.sectionsById['swarm.active_group']
     assert.ok(typeof sectionInitial === 'string' && sectionInitial.includes('<active_swarm_group'))

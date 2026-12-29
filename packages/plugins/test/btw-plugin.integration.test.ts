@@ -231,7 +231,7 @@ test('keepOpen independent prefix, keep promotion, dismiss FTS5 cleanup, CLI bus
   assert.ok(ui.some((u) => u.surface === 'timeline.renderer' && (u.spec as { id?: string }).id === BTW_JOIN_RENDERER_ID))
 })
 
-test('provider declarations protect direct tools, action aliases, discovery and work mutations across a live fork', async () => {
+test('provider declarations protect direct tools, action aliases, discovery and collaboration mutations across a live fork', async () => {
   const { kernel, faux, turnContexts } = env
   const { plugins, conversations } = kernel
   const pluginId = 'test:btw-policy'
@@ -279,7 +279,7 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   const context = { conversationId }
   const receipt = () => turnContexts.findLast(c => c.conversationId === conversationId)!
   for (const name of ['read', 'write', 'run_action', 'test_hold', 'other_inspect']) assert.ok(receipt().toolNames.includes(name), name)
-  for (const name of ['other_delegate', 'other_dialog', 'other_reset', 'ask_user', 'update_steps', 'subagent', 'SubagentWorkflow', 'swarm_create_group', 'collaboration_dispatch', 'collaboration_report', 'collaboration_suggest_discussion']) {
+  for (const name of ['other_delegate', 'other_dialog', 'other_reset', 'ask_user', 'update_steps', 'subagent', 'SubagentWorkflow', 'swarm_create_group', 'collaboration_send', 'collaboration_suggest_discussion']) {
     assert.ok(!receipt().toolNames.includes(name), name)
   }
   assert.doesNotMatch(prompt, /Forbidden dispatch guideline|test:btw-policy.schedule|<available_profiles>|collaboration.guidance|prompt.tools.ask_user|update_steps/)
@@ -302,9 +302,10 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   }
   const invoke = (owner: string, action: string, input: object) => plugins.invokeAction(owner, action, input, context, { surface: 'run_action' })
   for (const [owner, action, input] of [
-    ['builtin:collaboration', 'work_create', { title: 'No work', text: 'probe', requestId: 'probe' }],
-    ['builtin:collaboration', 'work_wait', { workId: 'a'.repeat(32), expectedOwnerVersion: 0, expectedRevision: 1, wait: { kind: 'message' }, requestId: 'probe' }],
-    ['builtin:collaboration', 'dispatch', { text: 'probe' }],
+    ['builtin:collaboration', 'send', { text: 'probe', requestId: 'probe' }],
+    ['builtin:collaboration', 'send', { intent: 'result', replyTo: 'a'.repeat(32), text: 'probe', requestId: 'reply' }],
+    ['builtin:collaboration', 'wait', { wait: { kind: 'message' }, requestId: 'probe' }],
+    ['builtin:collaboration', 'stop_waiting', { messageId: 'a'.repeat(32) }],
     ['builtin:workflow', 'run_graph', { script: 'return 1' }],
     ['builtin:workflow', 'subagent', { prompt: 'probe' }],
     ['builtin:plan', 'set_mode', { mode: 'planning' }],
@@ -312,7 +313,7 @@ test('provider declarations protect direct tools, action aliases, discovery and 
     [BTW_PLUGIN_ID, 'keep', {}],
   ] as const) await assertRejectsCode(() => invoke(owner, action, input), 'action_read_only_violation', 403)
   // Explicit source IDs can also arrive without a model caller (e.g. from the Web).
-  await assertRejectsCode(() => plugins.invokeAction('builtin:collaboration', 'dispatch', { sourceConversationId: conversationId, text: 'probe' }), 'btw_spawn_forbidden', 409)
+  await assertRejectsCode(() => plugins.invokeAction('builtin:collaboration', 'send', { sourceConversationId: conversationId, text: 'probe', requestId: 'explicit' }), 'btw_spawn_forbidden', 409)
   await assertRejectsCode(() => plugins.invokeAction('builtin:workflow', 'run_graph', { conversationId, script: 'return 1' }), 'btw_spawn_forbidden', 409)
   const actions = plugins.listActions(conversationId).map(a => `${a.pluginId}.${a.id}`)
   for (const name of ['get', 'search']) assert.ok(actions.includes(`builtin:memory.${name}`))
@@ -324,9 +325,9 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   await invoke('builtin:notes', 'grep', { path: note.path, query: 'two' })
   for (const id of ['read', 'edit']) assert.ok(!actions.includes(`builtin:notes.${id}`))
   for (const name of ['list', 'catalog', 'read']) assert.ok(actions.includes(`core:skills.${name}`))
-  for (const name of ['work', 'work_effects']) assert.ok(actions.includes(`builtin:collaboration.${name}`))
-  for (const name of ['work_create', 'work_wait', 'work_publish', 'work_effect', 'work_update']) assert.ok(!actions.includes(`builtin:collaboration.${name}`))
-  for (const [owner, action] of [['collaboration', 'work'], ['workflow', 'list'], ['swarm', 'list_groups'], ['plan', 'get'], ['steps', 'get']] as const) {
+  for (const name of ['messages', 'waits', 'effects']) assert.ok(actions.includes(`builtin:collaboration.${name}`))
+  for (const name of ['send', 'stop_waiting', 'withdraw', 'retry', 'handoff', 'takeover', 'publish_reply', 'wait', 'wait_cancel', 'effect', 'effect_cancel', 'effect_check']) assert.ok(!actions.includes(`builtin:collaboration.${name}`))
+  for (const [owner, action] of [['collaboration', 'messages'], ['workflow', 'list'], ['swarm', 'list_groups'], ['plan', 'get'], ['steps', 'get']] as const) {
     await invoke(`builtin:${owner}`, action, {})
   }
   await plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: parent.id, mode: 'planning' })
@@ -362,7 +363,7 @@ test('local Plan Mode in a cross-profile side thread cannot advertise or execute
     references: [{ provider: 'builtin:mentions', id: `profile:${parent.profileId}`, label: `@${parent.profileId}` }],
   })).btwConversationId!
   assert.match(mention, /Dispatch is unavailable in this conversation/)
-  assert.doesNotMatch(mention, /collaboration_dispatch|swarm_dispatch_worker|SubagentWorkflow/)
+  assert.doesNotMatch(mention, /collaboration_send|swarm_dispatch_worker|SubagentWorkflow/)
   await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: id, mode: 'planning' })
   await seedTurn(kernel, id, 'Plan here')
   assert.match(prompt, /<plan_mode>/)

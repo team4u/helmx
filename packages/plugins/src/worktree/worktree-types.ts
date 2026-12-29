@@ -50,8 +50,7 @@ export interface CleanupInput extends WorktreeRecordSelector {
   force?: boolean
   /** 仅在目标节点不支持进程占用扫描（path_usage_not_supported）时显式承担风险放行；不会跳过 Linux 扫描或任何其他检查。 */
   allowUnverifiedUsage?: boolean
-  /** 仅内部动作上下文注入的调用方插件 ID（由宿主盖章提供，不暴露在公开 Schema）。 */
-  callerPluginId?: string
+  expectedHold?: { pluginId: string; holdId: string }
   signal?: AbortSignal
 }
 

@@ -1,0 +1,120 @@
+import { HelmxError, omitUndefined, type ConversationSubmissionInfo, type HelmxPluginContext } from '@helmx/protocol'
+import { isAwaitingAnswer } from '../conversation-state.js'
+import { compactOneLine } from '../search-utils.js'
+import type { MessageDirectory } from './message-scope.js'
+import { conflict, diagnostic, isReply, keyOf, route, type Envelope, type MessageStore } from './message-store.js'
+import { assertOnline, deliverToPeer, scopeChanged } from './message-target.js'
+
+export const inputKey = (row: Envelope) => `collaboration:message:${row.messageId}`
+const review = 'Quiet review. Check requirements and evidence with builtin:collaboration.messages. Correct privately with append. For a verified result, give one user-facing final answer directly. Keep private work out of that answer. For a concrete user decision on a blocker use builtin:collaboration.publish_reply with messageIds and needsUser=true. Never repeat an existing ask or quote internal reports.'
+function body(row: Envelope) {
+  const actor = row.sentByConversationId ? `#${row.sentByConversationId} on behalf of #${row.sourceConversationId}` : `#${row.sourceConversationId}`
+  const guidance = row.requireReply ? `Reply via collaboration_send with replyTo=${row.messageId}, intent=result and verified evidence, or intent=blocked for a concrete obstacle.` : 'No reply required.'
+  return `[${row.intent} from ${actor}, message ${row.messageId}${row.replyTo ? ` re ${row.replyTo}` : ''}]\n${row.text}\n\n${isReply(row) ? review : guidance}`
+}
+
+export type Delivery = ReturnType<typeof createDelivery>
+export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, directory: MessageDirectory) {
+  const { host } = ctx
+  const lookup = (row: Envelope) => row.inputId && directory.get(row.targetConversationId) ? host.getConversationSubmission(row.targetConversationId, row.inputId) : undefined
+  async function confirm(row: Envelope, sub?: ConversationSubmissionInfo) {
+    const submission = sub ?? await lookup(row)
+    if (!submission) return false
+    const delivery = submission.unplaced ? 'withdrawn' : submission.status === 'queued' ? 'queued' : 'delivered'
+    const ended = !submission.unplaced && (submission.status === 'done' || submission.status === 'unanswered')
+    if (row.delivery === delivery && (!ended || row.endedAt) && !row.error) return true
+    row.delivery = delivery
+    row.submissionId = submission.id
+    if (ended) row.endedAt ??= Date.now()
+    delete row.error
+    delete row.options
+    delete row.creation
+    await store.save(row)
+    return true
+  }
+  async function submit(rows: Envelope[], check: () => void) {
+    const row = rows[0]!
+    const id = row.targetConversationId
+    const quiet = isReply(row)
+    const target = host.getConversation(id)
+    assertOnline(ctx, target.nodeId ?? 'local')
+    const batch = rows.length > 1
+    const messageIds = rows.map(r => r.messageId)
+    const requestId = batch ? `collaboration:batch:${keyOf(id, messageIds)}` : inputKey(row)
+    const meta = batch ? { renderer: 'collaboration:batch', messageIds } : { renderer: 'collaboration:message', ...route(row) }
+    const text = batch ? `${review}\n${JSON.stringify(rows.map(r => ({ ...route(r), text: compactOneLine(r.text, 300) })))}` : body(row)
+    for (const item of rows) {
+      item.inputId = requestId
+      item.delivery = 'pending'
+      delete item.error
+    }
+    // The exact batch membership must survive a crash between admission and the receipt read.
+    await store.save(...rows)
+    const checkCommit = (): undefined => { check() }
+    checkCommit()
+    try {
+      await deliverToPeer(host, target, text, {
+        ...omitUndefined({ attachments: row.attachments, references: row.references, model: row.options?.nextTurnModel, thinkingLevel: row.options?.nextTurnThinkingLevel }),
+        requestId, meta, ...(quiet && { quiet: true }), whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'followUp',
+        ...(!row.creation && { preserveTitle: true }), assertBeforeCommit: checkCommit,
+      })
+    } catch (error) {
+      const admitted = await lookup(row)
+      if (!admitted) throw error
+      for (const item of rows) await confirm(item, admitted)
+      return
+    }
+    const sub = await lookup(row)
+    if (!sub) throw conflict(`Missing receipt for ${requestId}`)
+    for (const item of rows) await confirm(item, sub)
+  }
+  function eligible(row: Envelope) {
+    const request = store.resolve(row.replyTo!)
+    return request.replyConversationId === row.targetConversationId && request.handoffVersion === row.replyVersion && !request.stoppedWaiting
+  }
+  async function flush(id: number) {
+    const pending: Envelope[] = []
+    for (const row of store.incoming(id)) {
+      if (!isReply(row) || row.delivery !== 'pending' || row.needsFiles || row.options?.attachments?.length && !row.attachments) continue
+      try {
+        if (row.inputId && await confirm(row)) continue
+        if (!eligible(row) || store.answer(store.resolve(row.replyTo!)) !== row) { row.delivery = 'stored'; await store.save(row); continue }
+        // Copies and references belong to this recipient. A new recipient needs a fresh, explicitly addressed reply.
+        if ((row.attachments?.length || row.references?.length) && !directory.get(id)) {
+          row.delivery = 'stored'
+          row.error = 'Recipient deleted. Delivery cannot be confirmed and shared materials cannot be redirected.'
+          await store.save(row)
+          continue
+        }
+        if (!directory.allowed(id, row.targetScope) || !directory.visible(row)) throw scopeChanged()
+        const target = host.getConversation(id)
+        const sender = directory.get(row.sourceConversationId)
+        if (target.status === 'working' || isAwaitingAnswer(target) || (sender && isAwaitingAnswer(sender))) continue
+        if (row.attachments?.length || row.references?.length) {
+          if (!pending.length) pending.push(row)
+          break
+        }
+        pending.push(row)
+        if (pending.length === 16) break
+      } catch (error) {
+        const reason = diagnostic(ctx, error)
+        if (row.error !== reason) { row.error = reason; await store.save(row) }
+      }
+    }
+    if (!pending.length) return
+    try {
+      await submit(pending, () => {
+        for (const row of pending) {
+          if (!eligible(row) || !directory.allowed(id, row.targetScope) || !directory.visible(row)) throw scopeChanged()
+          const sender = directory.get(row.sourceConversationId)
+          if (sender && isAwaitingAnswer(sender)) throw new HelmxError('ask_pending', 'Await the existing approval', 409)
+        }
+      })
+    } catch (error) {
+      if (error instanceof HelmxError && ['conversation_busy', 'ask_pending'].includes(error.code)) return
+      for (const row of pending) row.error = diagnostic(ctx, error)
+      await store.save(...pending)
+    }
+  }
+  return { confirm, submit, flush, lookup }
+}

@@ -12,7 +12,7 @@ import type { validateBoundaryValue } from './boundary-core.js'
 
 export interface WorkerRuntimeDeps {
   parentPort: MessagePort
-  workerData: { body: string; argsJson?: string; itemCap: number; nestedCap: number }
+  workerData: { body: string; argsJson?: string; itemCap: number; nestedCap: number; depth: number }
   vm: typeof vmModule
   AsyncLocalStorage: typeof AsyncLocalStorage
   checkJsonBudget: (value: unknown, limit: number, fail: () => never) => void
@@ -281,7 +281,7 @@ export function runWorkflowWorker(deps: WorkerRuntimeDeps, cfg: WorkerRuntimeCon
     const invokeAction = async (actionId: unknown, input: unknown, opts: unknown, withMeta: boolean) => {
       if (input !== undefined) checkBoundary(input, `action('${String(actionId)}') input`, false)
       checkOpts(opts, withMeta ? 'action.withMeta() opts' : 'action() opts')
-      return toRealmValue(await callScoped('action', opts, { actionId, input, ...(withMeta ? { withMeta: true } : {}) }))
+      return toRealmValue(await callScoped('action', opts, { actionId, input, depth, ...(withMeta ? { withMeta: true } : {}) }))
     }
 
     const agent = Object.assign((prompt: unknown, opts?: unknown) => invokeAgent(prompt, opts, false, false), {
@@ -376,7 +376,7 @@ export function runWorkflowWorker(deps: WorkerRuntimeDeps, cfg: WorkerRuntimeCon
       })
 
   async function main(): Promise<void> {
-    const root = makeScope(undefined, 0, 'root')
+    const root = makeScope(undefined, workerData.depth, 'root')
     const sandbox: Record<string, unknown> = { ...root.bindings, parallel, pipeline }
     const ctx = vm.createContext(sandbox, { name: 'workflow', codeGeneration: { strings: false, wasm: false } })
     const helpers = vm.runInContext(

@@ -2,7 +2,6 @@ import { createKeyedMutex } from '@helmx/env-io'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
-import { resolveWorkBinding, workIdentity } from '../contracts.js'
 import { createSwarmAdmission } from './admission.js'
 import {
   assertCollabGroupRecord, groupClosedError, groupNotFoundError, isLifecycleTeardownError, swarmError,
@@ -113,14 +112,11 @@ export function createGroupRepository(
       }
       const now = Date.now(), id = `grp_${now.toString(36)}_${randomUUID().replaceAll('-', '').slice(0, 8)}`
       const record: CollabGroupRecord = {
-        id, title: title.trim(), coordinatorConversationId: coordinatorId,
+        id, title: title.trim(), coordinatorConversationId: coordinatorId, ...(input.source && { source: input.source }),
         status: 'active', members: [], headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: now, updatedAt: now,
         ...(objective?.trim() ? { objective: objective.trim() } : {}), ...(createKey !== undefined ? { createKey } : {}),
       }
-      const saved = await runLocked(id, async () => {
-        const binding = resolveWorkBinding(ctx, coordinatorId, input.workId, input.inputIds)
-        return save({ ...record, ...workIdentity(binding) })
-      }, 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
+      const saved = await runLocked(id, async () => save(record), 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
       onCreated(saved)
       return saved
     }))

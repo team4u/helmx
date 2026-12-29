@@ -79,12 +79,6 @@ export function findScopedOverviewGroup(
   }
 }
 
-export type TrackedGroupMemberships = ReadonlyMap<object, ReadonlyMap<number, string | null>>
-
-export function withTrackedGroupMemberships(directory: ConversationDirectory, tracked?: TrackedGroupMemberships) {
-  return withDirectoryMembers(directory, directory.membership && tracked?.get(directory.membership.snapshot))
-}
-
 export function withDirectoryMembers(directory: ConversationDirectory, values: ReadonlyMap<number, string | null> | undefined): ConversationDirectory {
   if (!directory.membership || !values) return directory
   return { ...directory, membership: { ...directory.membership, values }, byConversation: {

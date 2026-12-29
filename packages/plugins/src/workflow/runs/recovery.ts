@@ -318,7 +318,7 @@ export class StartupRecoveryCoordinator {
   private recovered = false
   private initPromise?: Promise<void>
   private plannedItems: RecoveryPlanItem[] = []
-  private readonly pendingSettlementChildIds = new Set<number>()
+  private readonly pendingSettlementChildIds = new Map<number, string>()
   private pendingOutboxNotifies: Array<{ header: RunHeader; settledDuringRecovery: boolean }> = []
 
   constructor(
@@ -355,8 +355,8 @@ export class StartupRecoveryCoordinator {
     throw new HelmxError('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', 409)
   }
 
-  private async abortChild(id: number) {
-    try { await this.core.host.abortConversationGuarded(id) }
+  private async abortChild(id: number, runId: string) {
+    try { await this.core.host.abortConversationGuarded(id, undefined, runId) }
     catch (error) {
       if (error instanceof HelmxError && (error.code === 'not_found' || error.code === 'ownership_conflict')) return error.code
       throw error
@@ -369,9 +369,9 @@ export class StartupRecoveryCoordinator {
     const { host, repo } = this.core
     const autoRecover = this.core.isAutoRecoverOnRestart()
     const plan: RecoveryPlanItem[] = []
-    const abortChildIds = new Set<number>()
+    const abortChildIds = new Map<number, string>()
     const addFail = (header: RunHeader, code: string, reason: string, childIds: number[], unreadableDetail?: true): void => {
-      for (const id of childIds) abortChildIds.add(id)
+      for (const id of childIds) abortChildIds.set(id, header.id)
       plan.push(compactObj({ kind: 'fail_and_abort' as const, header, code, reason, unreadableDetail }))
     }
 
@@ -381,7 +381,7 @@ export class StartupRecoveryCoordinator {
     for (const header of candidates) {
       const childIds = childIdsOfHeader(header)
       if (header.phase === 'cleanup_pending') {
-        for (const id of childIds) abortChildIds.add(id)
+        for (const id of childIds) abortChildIds.set(id, header.id)
         plan.push({ kind: 'cleanup_only', header })
         continue
       }
@@ -423,12 +423,12 @@ export class StartupRecoveryCoordinator {
       plan.push({ kind: 'reattach', header })
     }
 
-    for (const id of abortChildIds) {
-      const skipped = await this.abortChild(id)
+    for (const [id, runId] of abortChildIds) {
+      const skipped = await this.abortChild(id, runId)
       if (skipped) process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${skipped})\n`)
     }
 
-    for (const id of abortChildIds) this.pendingSettlementChildIds.add(id)
+    for (const [id, runId] of abortChildIds) this.pendingSettlementChildIds.set(id, runId)
     this.plannedItems = plan
     this.recoveryPrepared = true
   }
@@ -531,12 +531,16 @@ export class StartupRecoveryCoordinator {
         const reattachHorizons: Promise<void>[] = []
 
         for (const header of repo.listHeaders()) {
-          if (header.phase === 'settled') this.queueSettlement(header)
+          if (header.phase === 'settled') {
+            if (header.kind === 'subagent' && header.pendingGuidance) await this.core.reconcileGuidance(header)
+            this.queueSettlement(header)
+          }
         }
 
         for (const planned of this.plannedItems) {
           this.core.assertNotClosed()
           const { header } = planned
+          await this.core.reconcileGuidance(header)
           if (planned.kind === 'cleanup_only') {
             header.phase = 'settled'
             header.updatedAt = Date.now()
@@ -549,7 +553,6 @@ export class StartupRecoveryCoordinator {
           if (planned.kind === 'fail_and_abort') next = planned
           else {
             try {
-              if (header.conversationId !== undefined) this.core.assertWorkCurrent(header.conversationId, header)
               next = this.readRecoverySource(header)
             } catch (error) {
               if (!(error instanceof HelmxError)) throw error
@@ -558,8 +561,8 @@ export class StartupRecoveryCoordinator {
                 unreadableDetail: isUnreadableDetail(error) ? true : undefined,
               }
               for (const id of childIdsOfHeader(header)) {
-                this.pendingSettlementChildIds.add(id)
-                await this.abortChild(id)
+                this.pendingSettlementChildIds.set(id, header.id)
+                await this.abortChild(id, header.id)
               }
             }
           }
@@ -612,9 +615,9 @@ export class StartupRecoveryCoordinator {
   }
 
   async awaitPreparedChildrenSettled(): Promise<void> {
-    for (const id of [...this.pendingSettlementChildIds]) {
+    for (const [id, runId] of this.pendingSettlementChildIds) {
       try {
-        await this.abortChild(id)
+        await this.abortChild(id, runId)
         this.pendingSettlementChildIds.delete(id)
       } catch (error) {
         writeRedactedStderr(this.core.redact, `workflow reconcile: guarded abort conversation ${id} failed`, error)

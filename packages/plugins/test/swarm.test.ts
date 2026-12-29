@@ -23,7 +23,6 @@ import {
 } from '../src/swarm.js'
 import { checkCoordinatorEligibility, registerSwarmActions } from '../src/swarm/actions.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
-import { WORK_BINDING_CAPABILITY_ID } from '../src/contracts.js'
 import { createGroupHandlers } from '../src/swarm/actions-group.js'
 import { createWorkerHandlers } from '../src/swarm/actions-worker.js'
 import { registerSwarmHooks } from '../src/swarm/hooks.js'
@@ -175,13 +174,12 @@ test('swarm-unit3: board state, alerts, and byte-constant <active_swarm_group> s
     /^<active_swarm_group id="grp_test_1" role="coordinator">/,
     /load_skill\(\{ skillId: "swarm" \}\)/,
     /"\/skill:swarm"/,
-    /delegate only through swarm_dispatch_worker/,
-    /Prefer workers for time-consuming work/,
+    /Use swarm_dispatch_worker for board roles/,
+    /Independent assignments/,
     /make small edits, resolve conflicts and run necessary integration checks/,
     /your own managed worktree/,
     /Avoid editing the same files concurrently/,
     /self-contained briefs/,
-    /swarm_switch_worker_model \/ swarm_abort_worker/,
     /<\/active_swarm_group>$/,
   ]) assert.match(coordSec, re)
 
@@ -566,7 +564,7 @@ test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=
   }
   const { fakeCtx } = makeFakeSwarmCtx({
     hook: { onInput: (fn: InputFn) => { onInputHandler = fn }, onBeforeTurn: (fn: BeforeTurnFn) => { onBeforeTurnHandler = fn } },
-    host: { listPlugins: () => [pluginSummary] },
+    host: { listPlugins: () => [pluginSummary], listActions: () => [] },
   })
   const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
   registerSwarmHooks(fakeCtx, {
@@ -862,7 +860,7 @@ test('orphan cleanup protects pending dispatch and rechecks live members after e
         id: name, status: 'active', hold: { pluginId: SWARM_PLUGIN_ID, holdId: `${group.id}:${name}` },
       })) }
       attempts.push(`${action}:${input.worktreeId}`)
-      if (input.worktreeId === 'missing' && action === 'cleanup_worktree') {
+      if (input.worktreeId === 'missing' && action === 'cleanup_held_worktree') {
         await runtime.addMemberWithBrief(group.id, makeMember({ name: 'committed', worktreeId: 'committed' }), 'waiting', { wake: false })
         throw new HelmxError('worktree_missing', 'already removed', 409)
       }
@@ -873,7 +871,7 @@ test('orphan cleanup protects pending dispatch and rechecks live members after e
   const pending = guard.start(group, 'pending', undefined, coordinator.getConfig, () => gate.promise)
   try {
     await runtime.reconcileRecoveredGroups()
-    assert.deepEqual(attempts, ['cleanup_worktree:missing', 'release_worktree_hold:missing'])
+    assert.deepEqual(attempts, ['cleanup_held_worktree:missing', 'release_worktree_hold:missing'])
   } finally {
     gate.reject(new Error('stop dispatch'))
     await assert.rejects(pending, /stop dispatch/)
@@ -1230,7 +1228,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
     events.indexOf('getSub:40:swarm-report:grp_order:1-1'),
     events.indexOf('action:release_worktree_hold:local:/wt/deleted-active'),
     events.indexOf('action:list_worktrees:'),
-    events.indexOf('action:cleanup_worktree:local:/wt/orphan'),
+    events.indexOf('action:cleanup_held_worktree:local:/wt/orphan'),
     events.findIndex((e) => e.startsWith('deliverAgentReport:40:')),
   ]
   assert.ok(iSub >= 0 && iRel > iSub && iList > iRel && iClean > iList && iSend > iClean, events.join(' | '))
@@ -1406,57 +1404,19 @@ test('swarm-unit20: dispatch_worker passes ownedBy=helmx atomically (no post-cre
   assert.deepEqual([createCalls[2]![0]['ownedBy'], createCalls[2]![0]['model'], updateCalls.length], ['helmx', 'faux/fast', 2])
 })
 
-test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in before_turn and blocks agent_spawn with 409 swarm_coordinator_active', async () => {
-  type BeforeTurnFn = (turn: { conversation: { id: number; profileId: string; tags: string[] }; sections: Array<{ id: string; text: string }>; tools: Array<{ name: string }> }) => Promise<{ action: string; value?: { tools: Array<{ name: string }>; sections: Array<{ id: string; text: string }> } } | undefined>
-  type AgentSpawnFn = (request: { parentConversationId: number; prompt: string; reattach?: { conversationId: number } }) => unknown
-  let onBeforeTurn: BeforeTurnFn | undefined
-  let onAgentSpawn: AgentSpawnFn | undefined
-  let spawnPriority: number | undefined
-  let active = true
-
-  const { fakeCtx } = makeFakeSwarmCtx({
-    consume: (capId: string) =>
-      capId === 'helmx.dispatch-tools'
-        ? [{ pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } }, { pluginId: SWARM_PLUGIN_ID, impl: { toolNames: ['swarm_dispatch_worker'] } }]
-        : capId === 'helmx.planning-orchestration-tools'
-          ? [{ pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow', 'workflow_steer'] } }, { pluginId: SWARM_PLUGIN_ID, impl: { toolNames: ['swarm_create_group', 'swarm_dispatch_worker', 'swarm_board_post'] } }]
-          : [],
-    hook: {
-      onBeforeTurn: (fn: BeforeTurnFn) => { onBeforeTurn = fn },
-      onAgentSpawn: (fn: AgentSpawnFn, opts?: { priority?: number }) => { onAgentSpawn = fn; spawnPriority = opts?.priority },
-    },
-  })
-  const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
+test('swarm-unit21: independent children can reattach while member execution remains board-managed', () => {
+  let spawn!: (request: { parentConversationId: number; resume?: string; reattach?: { conversationId: number } }) => unknown
+  const { fakeCtx } = makeFakeSwarmCtx({ hook: { onAgentSpawn: (fn: typeof spawn) => { spawn = fn } } })
   registerSwarmHooks(fakeCtx, {
-    isActive: () => active, getConfig: () => resolveSwarmConfig({}),
-    readConversationOrUndefined: (id: number) => ({ id, title: 'T', profileId: 'assistant', tags: [], parentConversationId: undefined }),
-    groups: { findActiveGroupByCoordinator: (id: number) => (id === 1 ? activeGroup : undefined), findGroupByParticipant: (id: number) => (id === 1 ? { group: activeGroup, role: 'coordinator' } : undefined) },
-    settlingWorkers: new Set<number>(),
+    isActive: () => true, groups: { findWorkerMember: (id: number) => id === 11 ? makeMember({ conversationId: id }) : undefined },
   } as never)
-  assert.equal(spawnPriority, 350)
-
-  const coordTurn = await onBeforeTurn!({
-    conversation: { id: 1, profileId: 'assistant', tags: [COORDINATOR_TAG] }, sections: [],
-    tools: ['read', 'bash', 'subagent', 'SubagentWorkflow', 'workflow_steer', 'swarm_create_group', 'swarm_dispatch_worker'].map((name) => ({ name })),
-  })
-  assert.equal(coordTurn?.action, 'transform')
-  assert.deepEqual(coordTurn?.value?.tools.map((t) => t.name), ['read', 'bash', 'swarm_dispatch_worker'])
-  assert.ok((coordTurn?.value?.sections.find((s) => s.id === 'swarm.active_group')?.text ?? '').includes('Never mix in external subagents or workflows'))
-
-  assert.equal(await onBeforeTurn!({ conversation: { id: 2, profileId: 'assistant', tags: [] }, sections: [], tools: ['read', 'subagent', 'SubagentWorkflow', 'swarm_create_group'].map((name) => ({ name })) }), undefined)
-
-  assert.throws(
-    () => onAgentSpawn!({ parentConversationId: 1, prompt: 'sneaky subagent' }),
-    (err: unknown) => {
-      const d = err instanceof HelmxError ? (err.details as Record<string, unknown> | undefined) : undefined
-      return err instanceof HelmxError && err.code === 'swarm_coordinator_active' && err.status === 409 && d?.['groupId'] === 'grp_active_1' && d?.['conversationId'] === 1
-    },
-  )
-  assert.deepEqual(onAgentSpawn!({ parentConversationId: 1, prompt: 'reattach', reattach: { conversationId: 99 } }), { action: 'continue' })
-  assert.deepEqual(onAgentSpawn!({ parentConversationId: 2, prompt: 'normal' }), { action: 'continue' })
-  assert.deepEqual(onAgentSpawn!({ parentConversationId: 10, prompt: 'nested' }), { action: 'continue' })
-  active = false
-  assert.deepEqual(onAgentSpawn!({ parentConversationId: 1, prompt: 'inactive' }), { action: 'continue' })
+  for (const child of [11, 99]) {
+    for (const target of [{ reattach: { conversationId: child } }, { resume: String(child) }]) {
+      const launch = () => spawn({ parentConversationId: 1, ...target })
+      if (child === 11) assertThrowsCode(launch, 'swarm_member_managed')
+      else assert.deepEqual(launch(), { action: 'continue' })
+    }
+  }
 })
 
 test('swarm-unit22: dispatch replay keeps the original model and effort after switching or archiving a worker', async () => {
@@ -1981,31 +1941,20 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
 })
 
-test('bound coordinator report keeps its watermark until a single active work provider authorizes delivery', async t => {
-  const dir = useTempDir(t, 'helmx-swarm-bound-report-')
-  const workId = 'a'.repeat(32)
-  const group = makeGroup({ workId, revision: 2, headSeq: 1, coordinatorPendingSeq: 1, members: [] })
+test('recovery delivers a pending swarm report with the group source and advances the watermark once', async t => {
+  const dir = useTempDir(t, 'helmx-swarm-report-')
+  const source = { conversationId: 1, inputId: 'request', requestId: 'request' }
+  const group = makeGroup({ source, headSeq: 1, coordinatorPendingSeq: 1, members: [] })
   writeGroupFixture(dir, group, [makePost(1, { from: 'author', to: ['coordinator'], kind: 'done' })])
-  const sent: Array<{ quiet?: boolean }> = []
-  let providers = 0, current = false
-  const settlement = (id: number, key: string, revision: number) => {
-    assert.deepEqual([id, key, revision], [group.coordinatorConversationId, workId, 2])
-    return current ? 'internal' : 'retain'
-  }
+  const sent: unknown[] = []
   const { runtime } = makeMockCollabRuntime(t, dir, {
-    consume: id => id === WORK_BINDING_CAPABILITY_ID ? Array.from({ length: providers }, () => ({ impl: { settlement } })) : [],
-    host: { deliverAgentReport: async (_id: number, _text: string, opts: { quiet?: boolean }) => { sent.push(opts) } },
+    host: { deliverAgentReport: async (_id: number, _text: string, opts: { meta: { source?: unknown } }) => { sent.push(opts.meta.source) } },
   })
   await runtime.loadAllFromDisk()
-  for (providers of [0, 2, 1]) {
-    await runtime.reconcileRecoveredGroups()
-    assert.deepEqual([sent.length, runtime.getGroup(group.id)?.coordinatorNotifiedSeq], [0, 0])
-  }
-  current = true
   await runtime.reconcileRecoveredGroups()
   await runtime.reconcileRecoveredGroups()
-  assert.deepEqual([sent.length, runtime.getGroup(group.id)?.coordinatorNotifiedSeq], [1, 1])
-  assert.equal(sent[0]?.quiet, true)
+  assert.deepEqual(sent, [source])
+  assert.equal(runtime.getGroup(group.id)?.coordinatorNotifiedSeq, 1)
 })
 
 test('large persisted unread ranges deliver bounded wake and report receipts, with exact history and stable cursors', async (t) => {

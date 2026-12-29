@@ -37,9 +37,12 @@ function assertWorktreeUnoccupied(
   store: WorktreeStore,
   redact: (text: string) => string,
   record: ManagedWorktreeRecord,
-  callerPluginId?: string,
+  expectedHold?: CleanupInput['expectedHold'],
 ): void {
-  const selfHeld = callerPluginId !== undefined && record.hold?.pluginId === callerPluginId
+  if (expectedHold && (record.hold?.pluginId !== expectedHold.pluginId || record.hold.holdId !== expectedHold.holdId)) {
+    throw new HelmxError('worktree_in_use', '工作树持有锁已改变，拒绝清理', 409, { worktreeId: record.id })
+  }
+  const selfHeld = expectedHold !== undefined
   const held =
     record.status === 'active' && record.hold !== undefined && !selfHeld
       ? record
@@ -72,7 +75,7 @@ function assertWorktreeUnoccupied(
       : store.isPathInUse(
           record.nodeId,
           record.path,
-          callerPluginId !== undefined ? { ignoreRecordHold: { recordId: record.id, pluginId: callerPluginId } } : undefined,
+          expectedHold ? { ignoreRecordHold: { recordId: record.id, pluginId: expectedHold.pluginId } } : undefined,
         )
   if (inUse) {
     throw new HelmxError('worktree_in_use', `worktree '${record.path}'（节点 ${record.nodeId}）仍被引用，拒绝清理`, 409, {
@@ -251,7 +254,7 @@ async function forceClearMissingRegistration(
   return withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
     const fresh = store.requireById(record.id)
     if (fresh.status === 'removed') return cleanupResult(record, { removed: false, branchDeleted: fresh.branchDeleted === true })
-    assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
+    assertWorktreeUnoccupied(deps, store, redact, fresh, input.expectedHold)
     const pruned = await pruneWorktreeRegistrations(deps, fresh.nodeId, authority.mainPath, input.signal)
     const branch = input.deleteBranch && !fresh.branchDeleted
       ? await deleteBranchAgainstAuthority(deps, fresh, authority, input)
@@ -290,6 +293,8 @@ export async function cleanupWorktree(
     const record = store.requireById(initial.id)
     if (record.status === 'removed') {
       if (!input.deleteBranch || record.branchDeleted) return cleanupResult(record, { removed: false, branchDeleted: record.branchDeleted === true })
+      // Removal releases the hold. Its former owner cannot use it to delete a branch later.
+      if (input.expectedHold) assertWorktreeUnoccupied(deps, store, redact, record, input.expectedHold)
       const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
       return withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
         const del = await deleteBranchAgainstAuthority(deps, record, authority, input)
@@ -304,7 +309,7 @@ export async function cleanupWorktree(
       })
     }
 
-    assertWorktreeUnoccupied(deps, store, redact, record, input.callerPluginId)
+    assertWorktreeUnoccupied(deps, store, redact, record, input.expectedHold)
 
     if (!(await dirExistsOnNode(deps, record.nodeId, record.path))) {
       if (input.force !== true) {
@@ -322,7 +327,7 @@ export async function cleanupWorktree(
     return withRepoLock(record.nodeId, canonicalCommonDir, async () => {
       const fresh = store.requireById(record.id)
       if (fresh.status === 'removed') return cleanupResult(record, { removed: false, branchDeleted: fresh.branchDeleted === true })
-      assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
+      assertWorktreeUnoccupied(deps, store, redact, fresh, input.expectedHold)
 
       const locked = await verifyAuthorityOwnership(deps, redact, fresh, commonDir, input.signal)
 

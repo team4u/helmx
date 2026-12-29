@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto'
-import { CONVERSATION_TREE_BUCKETS, type ConversationTracking, type ConversationTreeQueryResult } from '@helmx/protocol'
+import { CONVERSATION_TREE_BUCKETS, type ConversationTreeQueryResult } from '@helmx/protocol'
 
 export type Position = readonly [bucket: number, unpinned: number, ...keys: number[]]
 export function comparePosition(a: Position, b: Position): number {
@@ -8,7 +8,6 @@ export function comparePosition(a: Position, b: Position): number {
 }
 
 type Group = ConversationTreeQueryResult['groups'][number]
-const followStates = [undefined, 'open', 'resolved'] as const
 
 // Bound temporary strings without retaining one native hash context per project.
 export function extendRevision(previous: string, part: string) {
@@ -25,16 +24,15 @@ export class ConversationTreeRows {
   private projection = ''
   private lastRoot?: number
 
-  constructor(group: Omit<Group, 'count'>, public first: Position, private readonly width: 2 | 4) {
+  constructor(group: Omit<Group, 'count'>, public first: Position, private readonly width: 1 | 3) {
     this.group = { ...group, count: 0 }
   }
 
-  append(position: Position, rootId: number, tracking: ConversationTracking | undefined, projection: string,
-    childId?: number, background?: boolean) {
+  append(position: Position, rootId: number, projection: string, childId?: number, background?: boolean) {
     const partition = position[0] * 2 + position[1]
     const entries = this.partitions[partition] ??= []
-    entries.push(childId ?? rootId, followStates.indexOf(tracking))
-    if (this.width === 4) entries.push(rootId, Number(!!background))
+    entries.push(childId ?? rootId)
+    if (this.width === 3) entries.push(rootId, Number(!!background))
     if (comparePosition(position, this.first) < 0) this.first = position
     this.group.count++
     if (!childId && CONVERSATION_TREE_BUCKETS[position[0]] === 'unread_done') {
@@ -70,9 +68,9 @@ export class ConversationTreeRows {
       if (!entries) continue
       if (offset >= entries.length) { offset -= entries.length; continue }
       const rowId = entries[offset]!
-      return { rowId, rootId: this.width === 4 ? entries[offset + 2]! : rowId,
-        bucket: CONVERSATION_TREE_BUCKETS[Math.floor(partition / 2)]!, tracking: followStates[entries[offset + 1]!],
-        childBackgroundActive: this.width === 4 && entries[offset + 3] ? true as const : undefined }
+      return { rowId, rootId: this.width === 3 ? entries[offset + 1]! : rowId,
+        bucket: CONVERSATION_TREE_BUCKETS[Math.floor(partition / 2)]!,
+        childBackgroundActive: this.width === 3 && entries[offset + 2] ? true as const : undefined }
     }
     throw new RangeError(`Conversation row ${index} outside index`)
   }

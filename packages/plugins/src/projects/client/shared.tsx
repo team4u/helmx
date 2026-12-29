@@ -22,15 +22,14 @@ export function ProjectPickerDialog({ mobile, title, pending, close, children }:
   </ModalDialog>
 }
 
-export function ProjectPager({ offset, size, change, ...page }: {
-  offset: number; size: number; change: (next: number) => void
-} & ({ total: number } | { more: boolean })) {
+export function ProjectPager({ offset, size, more, change }: {
+  offset: number; size: number; more: boolean; change: (next: number) => void
+}) {
   const t = useText()
-  const more = 'more' in page ? page.more : offset + size < page.total
   if (!offset && !more) return null
   return <Stack direction="horizontal" justify="center" align="center">
     <IconButton size="sm" label={t('Previous page', '上一页')} icon="chevron-left" disabled={!offset} onClick={() => change(offset - size)} />
-    <span className="tabular-nums">{offset / size + 1}{'total' in page && ` / ${Math.ceil(page.total / size)}`}</span>
+    <span className="tabular-nums">{offset / size + 1}</span>
     <IconButton size="sm" label={t('Next page', '下一页')} icon="chevron-right" disabled={!more} onClick={() => change(offset + size)} />
   </Stack>
 }

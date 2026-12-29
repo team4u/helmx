@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type ConversationSummary, type PluginSummary, type Profile } from '@helmx/protocol/browser'
+import { type ConversationSummary, type PluginSummary, type Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { readSavedComposerDraft, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
@@ -16,7 +16,7 @@ import {
   beginStandbySend, clearStandbyDraft, getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/agent-standby/standby-drafts.js'
 import { changeSummary } from '../src/lib/conversation-index.js'
-import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
+import { applySnapshot } from '../src/lib/live-state.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
@@ -85,7 +85,7 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { makeAsk, makeConversation, makePlugin } from './helpers/fixtures.js'
 import {
   HelmxExternalStoreContext,
   clearWindowUiStateStorage,
@@ -1518,24 +1518,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual(store.getRightTarget(), convT(1))
   })
 
-  test('both tab strips prioritize actionable work over live execution and retain native failures', async () => {
-    const pluginId = 'ext:tasks'
+  test('both tab strips prioritize pending approvals over live execution and retain native failures', async () => {
     const first = makeConv(1, { status: 'done', unread: true })
     const second = makeConv(2, { status: 'idle' })
     const store = chatStore([1, 2, 3])
     store.updateLive(s => applySnapshot(s, {
-      bootId: 'test', seq: 0, pendingAsks: [], conversations: [first, second, makeConv(3)], plugins: [mkPlugin(pluginId)],
-      ui: [{ pluginId, surface: 'plugin.slot', spec: { id: 'state', target: OVERVIEW_CARD_META_SLOT,
-        trackingDoc: 'work', client: { module: 'work.tsx', export: 'Status' } } }],
-      pluginDocs: [{ pluginId, name: 'work', value: { byConversation: {} } }],
+      bootId: 'test', seq: 0, pendingAsks: [], conversations: [first, second, makeConv(3)], plugins: [], ui: [], pluginDocs: [],
     }))
     store.actions.openTarget(convT(3))
     store.actions.openTarget(convT(2), { split: true })
-    const update = (...phases: string[]) => actDo(() => store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: {
-      type: 'plugin.doc.updated', doc: { pluginId, name: 'work', value: { byConversation: {}, work: phases.map((phase, i) => ({
-        ...(phase === 'assign' && { requiresUser: true }), phase: phase === 'assign' ? 'blocked' : phase, sourceConversationId: 3, ownerConversationId: 3, targetConversationId: i + 1, workId: `w${i}`, title: 'Task', updatedAt: 1,
-      })) } },
-    } })))
+    const update = (...ids: number[]) => actDo(() => store.updateLive(s => ({ ...s,
+      pendingAsks: ids.map(conversationId => makeAsk({ conversationId, id: `approval-${conversationId}` })),
+    })))
     function OpenTabs() {
       const { items } = useTaskSections('open', [], [], [])
       return <output>{items.find(item => item.key === 'right:c:2')?.statusTone}</output>
@@ -1545,26 +1539,23 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const blocked = () => [light('c/1', 'blocked'), light('c:2', 'blocked')]
       assert.ok(light('c/1', 'done'))
       assert.deepEqual(blocked(), [undefined, undefined])
-      await update('blocked', 'uncertain')
-      assert.deepEqual(blocked(), [undefined, undefined])
-      assert.ok(light('c/1', 'done'))
-      await update('assign', 'assign')
-      assert.deepEqual(blocked(), ['Needs attention', 'Needs attention'])
+      await update(1, 2)
+      assert.deepEqual(blocked(), ['Awaiting confirmation', 'Awaiting confirmation'])
       assert.equal(host.querySelector('output')?.textContent, 'blocked')
-      await update('assign', 'review')
-      assert.deepEqual(blocked(), ['Needs attention', undefined])
+      await update(1)
+      assert.deepEqual(blocked(), ['Awaiting confirmation', undefined])
       assert.equal(host.querySelector('output')?.textContent, '')
-      await update('review', 'assign')
+      await update(2)
       assert.ok(light('c/1', 'done'))
-      assert.deepEqual(blocked(), [undefined, 'Needs attention'])
-      await update('assign', 'assign')
+      assert.deepEqual(blocked(), [undefined, 'Awaiting confirmation'])
+      await update(1, 2)
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [{ ...first, status: 'working' }, { ...second, status: 'error' }, makeConv(3)] })))
       assert.ok(light('c/1', 'blocked') && light('c:2', 'failed'))
-      await update('review', 'assign')
+      await update(2)
       assert.ok(light('c/1', 'working') && light('c:2', 'failed'))
-      await update('assign', 'assign')
+      await update(1, 2)
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [first, second, makeConv(3)] })))
-      assert.deepEqual(blocked(), ['Needs attention', 'Needs attention'])
+      assert.deepEqual(blocked(), ['Awaiting confirmation', 'Awaiting confirmation'])
       await update()
       assert.deepEqual(blocked(), [undefined, undefined])
       assert.ok(light('c/1', 'done'))

@@ -15,7 +15,7 @@ import {
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import { findScopedOverviewGroup } from '../overview/conversation-groups.js'
-import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import type { PendingRequests, ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
 import { extractScreenTitleParamBasename, resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
 import { formatPreviewDisplayRange } from './preview-selection-model.js'
@@ -140,10 +140,10 @@ export function resolveRightFrameParentInfo(frame: RightStageFrame | undefined, 
 }
 
 export function buildRightStageTabStripItems({
-  rightStage, conversations, background, trackedAttention, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, pluginDocs, locale, t,
+  rightStage, conversations, background, pendingAsks, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, pluginDocs, locale, t,
 }: {
   rightStage: RightStageState; conversations: ReadonlyArray<ConversationSummary>; background?: ConversationBackgroundIndex
-  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
+  pendingAsks?: PendingRequests
   activeConversationDetailTitle?: string; primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>; dirtyTabKeys?: ReadonlySet<string>; dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'> & Partial<Pick<GroupedUiSpecs, 'sidebarItems'>>
@@ -160,7 +160,7 @@ export function buildRightStageTabStripItems({
     })
     const label = dynamicMeta?.title?.trim() || baseLabel
     const status = frame.kind === 'conversation'
-      ? resolveConversationTabStatus(conversations.find((c) => c.id === frame.conversationId), isActive, background, conversations, t, trackedAttention)
+      ? resolveConversationTabStatus(conversations.find((c) => c.id === frame.conversationId), isActive, background, conversations, t, pendingAsks)
       : undefined
     const parentInfo = resolveRightFrameParentInfo(frame, conversations)
     const rawTitle = resolveRightFrameTitle({ frame, label })

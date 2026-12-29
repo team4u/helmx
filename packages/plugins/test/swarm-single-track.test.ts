@@ -430,8 +430,7 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: swarm provides worker session_
       const blocks = await buildFor(c.cid, c.mcp, c.readOnly)
       assert.deepEqual([blocks.length, blocks[0]!.scope, blocks[0]!.priority], [1, c.scope, 80])
       if (c.cid === 10) {
-        assert.match(blocks[0]!.text, /delegate only through/)
-        assert.match(blocks[0]!.text, /make small edits, resolve conflicts and run necessary integration checks/)
+        assert.match(blocks[0]!.text, /Independent assignments/)
         assert.match(blocks[0]!.text, /your own managed worktree/)
         assert.match(blocks[0]!.text, /Avoid editing the same files concurrently/)
       }

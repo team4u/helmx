@@ -3,7 +3,6 @@
 export * from './conversation.js'
 export * from './conversation-tree.js'
 export * from './conversation-working-set.js'
-export * from './conversation-tracking.js'
 export * from './conversation-group-memberships.js'
 export * from './project-path.js'
 export type { ConversationTreeBucket, ConversationTreeCardConversation, ConversationTreeQuery, ConversationTreeQueryResult, ConversationTreeRow } from './conversation-tree-schemas.js'

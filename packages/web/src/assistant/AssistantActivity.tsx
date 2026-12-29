@@ -1,29 +1,36 @@
 import { useContext, useMemo, useRef, useState } from 'react'
-import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, SegmentedControl, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
+import { Badge, Button, EmptyState, LoadingState, ModalDialog, SegmentedControl, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
-import { ConversationPreview, PluginSlot } from '@helmx/plugin-client'
+import { ConversationPreview, PluginSlot, useConversationSummaries } from '@helmx/plugin-client'
 import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
-import { useConversationSummary, useHelmxExternalStore } from '../lib/store-context.js'
+import { useHelmxExternalStore } from '../lib/store-context.js'
 import { conversationRootFilter, conversationScopeKey } from '../overview/conversation-groups.js'
-import { ConversationSection } from '../overview/ConversationCard.js'
 import { RelatedConversations } from './RelatedConversations.js'
 import { useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
-import { useActivity, type Activity } from './use-activity.js'
+import { useActivity } from './use-activity.js'
 import './assistant-activity.css'
 
 function isPending(item: ActivityItem) {
   return item.ask?.status === 'pending'
 }
 
-function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: ConversationActivity; close: () => void }) {
+function ChangesDialog({ conversationId, close }: { conversationId?: number; close: () => void }) {
+  const { relations: registered, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
+  // Idle peers can have fallen out of the live working set. Retain their summaries only while the dialog is open.
+  const peerIds = registered.map(row => row.conversationId)
+  const { byId, reload } = useConversationSummaries(peerIds)
+  const peers = useMemo(() => Array.from(byId.values()).flatMap(row => row.summary ?? []), [byId])
+  const peerError = Array.from(byId.values()).find(row => row.loadError)?.loadError
+  const loading = peerIds.some(id => !byId.has(id))
+  const sources = useConversationActivity(conversationId, peers)
   const { scope } = sources
   const conversation = scope?.conversation
-  const { relations: registered, outlets, registerChanges, attach, cardActions, resolvedCards, attachActions } = useRelationOutlets()
+  const broad = useActivity(sources)
   const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
   const [range, setRange] = useState<'related' | 'wide'>('related')
   const selectable = !!conversation && (sources.global || !!scope.project)
@@ -31,8 +38,11 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const relations = useMemo(() => {
     if (sources.directoryIssue || !conversation) return []
     const include = conversationRootFilter(scope?.project, sources.directories)
-    return registered.filter(row => row.restricted || !include || include({ id: row.conversationId }))
-  }, [registered, scope?.project, sources.directories, sources.directoryIssue, conversation])
+    return registered.filter(row => {
+      const peer = sources.byRoot.get(row.conversationId)?.root
+      return peer && (row.restricted || !include || include(peer))
+    })
+  }, [registered, scope?.project, sources.directories, sources.directoryIssue, sources.byRoot, conversation])
   const relatedIds = useMemo(() => new Set(relations.filter(row => !row.restricted).map(row => row.conversationId)), [relations])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq
     ? [[row.conversationId, row.completionSeq] as const] : [])), [relations, sources.byRoot])
@@ -42,7 +52,7 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const right = store?.getNavSlice().rightTarget
   const primary = store?.getNavSlice().primaryTarget
   const [previewId, setPreviewId] = useState<number>()
-  const preview = useConversationSummary(previewId)
+  const preview = previewId === undefined ? undefined : sources.byRoot.get(previewId)?.root ?? store?.getConversationSummary(previewId)
   const show = (id: number) => {
     const visible = primary?.kind === 'conversation' && primary.conversationId === id || right?.kind === 'conversation' && right.conversationId === id
     if (visible || id === conversation?.id || store?.getConversationDraftPanel(id)) {
@@ -58,12 +68,12 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const { t } = useWebLocale()
   const copy = useActivityCopy()
-  const { items, unavailable, directoryIssue } = activity
+  const { items, directoryIssue } = activity
   const project = wide ? activity.scope?.project : scope?.project
   const scopeKey = project ? conversationScopeKey(project.directory, project.group?.id) : !wide && sources.directories.length ? 'independent' : undefined
   const visibleRelations = useMemo(() => {
     if (!wide) return relations
-    // Attach work to the wide list without adding peers outside that list or pinning its source.
+    // Attach relations to the wide list without adding peers outside that list or pinning its source.
     const ids = new Set(include?.map(c => c.id))
     return relations.filter(row => !row.restricted && ids.has(row.conversationId)).map(row => ({ ...row, source: undefined }))
   }, [relations, wide, include])
@@ -98,22 +108,13 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     {tabs}
     {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
       slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
-        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, resolvedCards, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
+        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
-    {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
+    {peerError && <EmptyState compact title={peerError} action={<Button size="sm" onClick={reload}>{t('common.retry')}</Button>} />}
+    {(loading || directoryIssue?.status === 'loading') && !items.length && <LoadingState />}
     <RelatedConversations key={wide ? 'wide' : 'related'} items={items} scopeKey={scopeKey} currentId={wide ? undefined : conversation?.id}
-      showEmpty={!directoryIssue && !unavailable.length} relations={visibleRelations} sources={sources} include={include}
+      showEmpty={!directoryIssue && !loading && !peerError} relations={visibleRelations} sources={sources} include={include}
       actions={{ attachActions, onLeave: close, onPreview: show, expanded, pinned, onExpand: setExpanded, attach }} />
-    {!!unavailable.length && <ConversationSection title={copy.unavailable} count={unavailable.length} className="overview-section-next">
-      <List label={copy.unavailable} density="compact">
-        <VirtualRows count={unavailable.length} getKey={i => unavailable[i]!.key} estimateSize={() => 60} anchorKey={copy.unavailable}
-          renderRow={i => {
-            const row = unavailable[i]!
-            return <ListRow title={row.title} description={`${row.workId} · #${row.targetConversationId}`}
-              trailing={<Badge tone="warn">{row.phase === 'blocked' ? copy.interrupted : copy.phases[row.phase]}</Badge>} />
-          }} />
-      </List>
-    </ConversationSection>}
   </div>
   return <>
     <ModalDialog open sheet={mobile} onClose={close} title={title}
@@ -126,11 +127,11 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
 type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number> }
 export function ChangesButton({ conversationId, related }: { conversationId?: number; related?: Related }) {
   const shared = useContext(ConversationActivityContext)
-  return shared && shared.scope?.id === conversationId ? <Changes sources={shared} related={related} /> : <StandaloneChanges conversationId={conversationId} />
+  return shared && shared.scope?.id === conversationId ? <Changes sources={shared} related={related} /> : <StandaloneChanges conversationId={conversationId} related={related} />
 }
 
-function StandaloneChanges({ conversationId }: { conversationId?: number }) {
-  return <Changes sources={useConversationActivity(conversationId)} />
+function StandaloneChanges({ conversationId, related }: { conversationId?: number; related?: Related }) {
+  return <Changes sources={useConversationActivity(conversationId)} related={related} />
 }
 
 function Changes({ sources, related }: { sources: ConversationActivity; related?: Related }) {
@@ -149,6 +150,6 @@ function Changes({ sources, related }: { sources: ConversationActivity; related?
       <span className="pane-action-label">{copy.changes}</span>
       {count > 0 && <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>}
     </Button>
-    {open && <ChangesDialog key={conversationId} broad={activity} sources={sources} close={() => setOpen(false)} />}
+    {open && <ChangesDialog key={conversationId} conversationId={conversationId} close={() => setOpen(false)} />}
   </>
 }

@@ -36,8 +36,8 @@ flowchart LR
 | 分组 | 插件 ID | 名称 | 核心职责与关键能力 | 深度文档 |
 | :--- | :--- | :--- | :--- | :--- |
 | 协作与编排 | `builtin:plan` | 计划模式 | 只读调研、结构化澄清问答、计划草拟与 `AskDoc` 审批、产物归档与可选新上下文/模型/跨角色交接（含独立 `/handoff`）；`CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 在规划期拦截非幂等写动作 | [plan](plan.md) |
-| 协作与编排 | `builtin:collaboration` | 会话协作 | 临时咨询、项目事件通知、独立讨论、跟进、跨会话委托、等待恢复、原地答复、交付验收与外部操作回执 | [collaboration](collaboration.md) |
-| 协作与编排 | `builtin:projects` | 项目 | 项目引用、项目会话总览、会话对照、资料与成果、共享记忆、最近回报 | [projects](projects.md) |
+| 协作与编排 | `builtin:collaboration` | 会话协作 | 临时咨询、项目事件通知、独立讨论、跨会话通信、等待恢复、指定消息回复、结果复核与外部操作回执 | [collaboration](collaboration.md) |
+| 协作与编排 | `builtin:projects` | 项目 | 项目引用、项目会话总览、会话对照、项目资料、共享记忆 | [projects](projects.md) |
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 当前会话经 `worktree_attach_current` / `worktree_detach_current` 原地取得 / 释放隔离 Git Worktree（不派子代理）；经 `agent_spawn` around 钩子为子代理分配、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
@@ -156,7 +156,7 @@ sequenceDiagram
 | [Swarm](swarm.md) | 黑板序号范围、续催任务序号、在途请求号 | 按回执推进相应水位。未答复时最多换后缀重试一次。被动留言与待命简报留到下次唤醒一起送达。 |
 | [Workflow](../workflows/journaling-recovery.md) | 运行检查点和日志决定能否重放。`notifiedAt` 单独记录结算通知确认。 | 未确认的父会话汇报沿用运行请求号。独立运行按通知策略处理。补发通知无需重跑已完成步骤。 |
 | [Consult](collaboration.md) | 来源会话、请求号、问题指纹和临时会话回执 | 只接续原提交。断开等待保留执行，保存终态后回收临时会话。 |
-| [Work](collaboration.md) | 工作版本、负责人版本、原收件人与单条或批次请求号 | 批量回报按项核对。停止等待先确认撤回结果，保留已开始的执行。未知[外部操作](work-effects.md)只查证原回执。 |
+| [会话消息](collaboration.md) | 来源消息、回复引用、实际执行和投递回执 | 依据原始回执核对投递，停止等待保留执行。未知[外部操作](work-effects.md)只查原回执。 |
 
 Swarm 主控汇总和 Workflow 父会话汇报在投递时核对 Work 归属。未绑定的执行可直接汇报。绑定后由唯一的工作服务决定直接汇报、静默投递或仅保留证据。服务停用或归属不明时不唤醒。插件各自持有在途请求集合，停用和重启不依赖共享队列。
 

@@ -459,16 +459,16 @@ export function RightStageShell({
 
   const screenDynamicMetaByKey = useRightTabMeta()
   const dirtyTabKeySet = useMemo(() => new Set([...screenDynamicMetaByKey].filter(([, meta]) => meta.dirty === true).map(([key]) => key)), [screenDynamicMetaByKey])
-  const trackedAttention = useHelmxSelector(s => s.workspaceTabs.trackedAttention)
+  const pendingAsks = useHelmxSelector(s => s.pendingAsksByConv)
   const directoryDocKeys = useMemo(() => rightStage.tabs.some(frame => frame.kind === 'overview' && frame.params?.fixed === '1')
     ? groupedUi.sidebarItems.flatMap(({ pluginId, spec }) => spec.conversationGroups ? [`${pluginId}/${spec.conversationGroups.doc}`] : []) : [],
   [rightStage.tabs, groupedUi.sidebarItems])
   const pluginDocs = usePluginDocsSubset(directoryDocKeys)
   const tabItems = useMemo(() => buildRightStageTabStripItems({
-    rightStage, conversations, trackedAttention, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
+    rightStage, conversations, pendingAsks, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
     primaryConversationId: activeConversationId, artifactNames,
     dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t,
-  }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t])
+  }), [rightStage, conversations, pendingAsks, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t])
 
   // Tab order belongs to the strip. Moving a panel ancestor also reloads any live iframe below it.
   const auxiliary = useMemo(() => {

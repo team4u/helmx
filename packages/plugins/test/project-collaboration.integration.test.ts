@@ -3,8 +3,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
-import type { WorkSummary } from '../src/collaboration/work-contracts.js'
+import { COLLABORATION_PLUGIN_ID as collaboration, createCollaborationPlugin } from '../src/collaboration.js'
+import type { MessagePage } from '../src/collaboration/message-contracts.js'
 import { createPlanPlugin } from '../src/plan.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
@@ -27,7 +27,7 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
     return { scope: { pluginId: projects, id }, conversationId }
   }
   const assistant = await create('Personal')
-  const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(work, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
+  const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(collaboration, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
   async function ask(id: number, text: string, answer: string, recipients: number[] = []) {
     faux.setResponses([fauxAssistantMessage(answer)])
     await conversations.submitInput(id, text, { references: recipients.map(id => ({ provider: 'core:conversation', id: String(id), label: `#${id}` })) })
@@ -37,7 +37,7 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   return { assistant, member, project, call, ask, close, conversations, plugins, faux, dataDir, triggers: kernel.triggers }
 }
 
-test('咨询使用目标项目资料和消息凭据，隔离提问方历史，不写入目标会话或创建工作', async t => {
+test('咨询使用目标项目资料和消息凭据，隔离提问方历史，不写入目标会话或发送协作消息', async t => {
   const { assistant, member, plugins, call, ask, conversations, faux } = await setup(t)
   const { conversationId: id, scope } = await member('Compiler')
   await plugins.invokeAction('builtin:memory', 'set', { projectId: scope.id, text: 'Prefer native targets' })
@@ -58,7 +58,7 @@ test('咨询使用目标项目资料和消息凭据，隔离提问方历史，�
   assert.doesNotMatch(prompt, /Build on Linux/)
   assert.doesNotMatch(prompt, /Unrelated private detail|Personal answer/)
   assert.deepEqual((await conversations.getConversationDetail(id)).entries, before.entries)
-  assert.equal((await call<{ total: number }>('work', { range: 'global' })).total, 0)
+  assert.equal((await call<{ total: number }>('messages', { range: 'global' })).total, 0)
 })
 
 test('咨询拒绝失效项目、自己和错配成员，项目在回答前变更则丢弃过期意见', async t => {
@@ -78,26 +78,37 @@ test('咨询拒绝失效项目、自己和错配成员，项目在回答前变�
   await assertRejectsCode(() => consult({ targetConversationId: b.conversationId, requestId: 'archived' }), 'consult_unavailable')
 })
 
-test('跨项目同一项工作可从两端和全局查看，个人助手可直接查指定项目，不能越过责任人验收', async t => {
-  const { member, call, conversations, faux } = await setup(t)
+test('跨项目消息可从两端和全局查看，个人助手可直接查指定项目，不能替发送方停止等待', async t => {
+  const { member, call, conversations, faux, plugins } = await setup(t)
   const a = await member('Editor')
   const b = await member('Printer')
   faux.setResponses([fauxAssistantMessage('Checking')])
-  const { workId } = await call<{workId: string}>('dispatch', {
+  const { messageId } = await call<{ messageId: string }>('send', {
     targetConversationId: b.conversationId, targetScope: b.scope, text: 'Check output', requestId: 'printer',
   }, a.conversationId)
   await conversations.waitForIdle(b.conversationId)
-  const read = (input: object, id?: number) => call<{ items: WorkSummary[] }>('work', input, id)
+  const read = (input: object, id?: number) => call<MessagePage>('messages', input, id)
   for (const page of [await read({ range: 'global' }), await read({ scope: b.scope }), await read({ range: 'project' }, a.conversationId), await read({ range: 'project' }, b.conversationId)]) {
     assert.equal(page.items.length, 1)
     const item = page.items[0]!
-    assert.equal(item.workId, workId)
+    assert.equal(item.messageId, messageId)
     assert.deepEqual(item.sourceScope, a.scope)
     assert.deepEqual(item.targetScope, b.scope)
-    assert.equal(item.ownerConversationId, a.conversationId)
+    assert.equal(item.sourceConversationId, a.conversationId)
+    assert.equal(item.targetConversationId, b.conversationId)
+    assert.equal(item.replyConversationId, a.conversationId)
+    assert.equal(item.waiting, true)
   }
   assert.deepEqual((await read({})).items, [])
-  await assertRejectsCode(() => call('work_update', { workId, expectedOwnerVersion: 0, expectedRevision: 1, requestId: 'accept', operation: 'accept' }), 'conversation_scope_violation')
+  const fromAgent = await plugins.invokeAction(collaboration, 'messages', { range: 'global' }, { conversationId: a.conversationId }, { surface: 'run_action' }) as MessagePage
+  assert.equal(fromAgent.items[0]?.messageId, messageId)
+  const scoped = (input: object) => plugins.invokeAction(collaboration, 'messages', input, { conversationId: a.conversationId },
+    { surface: 'http', authKind: 'process', callerPrincipal: 'plugin:test:restricted' })
+  await assertRejectsCode(() => scoped({ range: 'global' }), 'forbidden', 403)
+  await assertRejectsCode(() => scoped({ scope: b.scope }), 'forbidden', 403)
+  await assertRejectsCode(() => call('stop_waiting', { messageId }), 'conversation_scope_violation', 403)
+  await assertRejectsCode(() => call('send', { replyTo: messageId, intent: 'result', text: 'Forged', requestId: 'forged' }), 'conversation_scope_violation', 403)
+  assert.equal((await read({ messageId }, a.conversationId)).items[0]?.waiting, true)
   await assertRejectsCode(() => read({ range: 'global', scope: b.scope }), 'validation_error')
 })
 
@@ -109,7 +120,7 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   const brief = (source = id, entry = sourceEntryId) => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
     assistantConversationId: assistant, scope, summary: 'Export failed', sourceEntryId: entry,
   }, source)
-  await assertRejectsCode(() => plugins.invokeAction(work, 'brief_assistant', {
+  await assertRejectsCode(() => plugins.invokeAction(collaboration, 'brief_assistant', {
     assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
   }, { conversationId: id }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }), 'brief_source_invalid')
   await assertRejectsCode(() => call('brief_assistant', {
@@ -121,10 +132,10 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   }
   faux.setResponses([fauxAssistantMessage('I will check the export.')])
   const alert = { conversationId: id, assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed' }
-  const first = await plugins.invokeAction(work, 'brief_assistant', alert, { conversationId: next }, { surface: 'run_action' }) as Awaited<ReturnType<typeof brief>>
+  const first = await plugins.invokeAction(collaboration, 'brief_assistant', alert, { conversationId: next }, { surface: 'run_action' }) as Awaited<ReturnType<typeof brief>>
   await conversations.waitForIdle(assistant)
   assert.ok(!first.replayed)
-  const prior = await plugins.invokeAction(work, 'brief_assistant', alert, { conversationId: next }, { surface: 'http', authKind: 'process' }) as Awaited<ReturnType<typeof brief>>
+  const prior = await plugins.invokeAction(collaboration, 'brief_assistant', alert, { conversationId: next }, { surface: 'http', authKind: 'process' }) as Awaited<ReturnType<typeof brief>>
   assert.ok(prior.replayed)
   assert.equal(first.submissionId, prior.submissionId)
   await assertRejectsCode(() => call('brief_assistant', {
@@ -144,8 +155,8 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   await conversations.waitForIdle(id)
   const forwarded = (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!
   await assertRejectsCode(() => brief(id, forwarded.id), 'brief_source_invalid')
-  await plugins.disable(work)
-  await plugins.enable(work)
+  await plugins.disable(collaboration)
+  await plugins.enable(collaboration)
   await assertRejectsCode(() => call('brief_assistant', { assistantConversationId: next, scope, sourceEntryId, summary: 'Again' }, id), 'brief_route_changed')
   assert.ok((await brief()).replayed)
 })
@@ -282,7 +293,7 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
   const ready = deferred(), finish = deferred()
   faux.setResponses([async () => { ready.resolve(); await finish.promise; return fauxAssistantMessage('Late reply') }])
   const controller = new AbortController()
-  const pending = plugins.invokeAction(work, 'consult', input, { conversationId: assistant, signal: controller.signal })
+  const pending = plugins.invokeAction(collaboration, 'consult', input, { conversationId: assistant, signal: controller.signal })
   try {
     await ready.promise
     controller.abort()
@@ -301,11 +312,11 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
       () => conversations.deleteConversation(id),
     ]) await assertRejectsCode(change, 'conversation_managed_by_plugin')
     await assertRejectsCode(() => call('consult', input, id), 'consult_cycle')
-    await assertRejectsCode(() => call('work_create', { title: 'Do later', text: 'Do later', requestId: 'local' }, id), 'consult_transient')
-    await assertRejectsCode(() => call('dispatch', { targetConversationId: id, text: 'Do later', requestId: 'to-temp' }), 'consult_transient')
-    await assertRejectsCode(() => call('dispatch', { text: 'Do later', requestId: 'from-temp' }, id), 'consult_transient')
-    await assertRejectsCode(() => plugins.disable(work, { force: true }), 'plugin_has_live_tasks')
-    await assertRejectsCode(() => plugins.invokeAction(work, 'consult_cancel', selected, { conversationId: id }, { surface: 'run_action' }), 'self_mutation_forbidden')
+    await assertRejectsCode(() => call('send', { targetConversationId: assistant, text: 'Do later', requestId: 'to-assistant' }, id), 'consult_transient')
+    await assertRejectsCode(() => call('send', { targetConversationId: id, text: 'Do later', requestId: 'to-temp' }), 'consult_transient')
+    await assertRejectsCode(() => call('send', { text: 'Do later', requestId: 'from-temp' }, id), 'consult_transient')
+    await assertRejectsCode(() => plugins.disable(collaboration, { force: true }), 'plugin_has_live_tasks')
+    await assertRejectsCode(() => plugins.invokeAction(collaboration, 'consult_cancel', selected, { conversationId: id }, { surface: 'run_action' }), 'self_mutation_forbidden')
     const abort = call<{ status: string }>('consult_cancel', selected, remote)
     finish.resolve()
     assert.equal((await abort).status, 'cancelled')
@@ -316,12 +327,12 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
   const advice = await call('consult', second)
   await close()
   const { kernel } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t, dataDir })
-  const replay = (value: object) => kernel.plugins.invokeAction(work, 'consult', value, { conversationId: assistant })
+  const replay = (value: object) => kernel.plugins.invokeAction(collaboration, 'consult', value, { conversationId: assistant })
   assert.deepEqual(await replay(second), advice)
   await assertRejectsCode(() => replay(input), 'consult_cancelled')
   await kernel.conversations.deleteConversation(assistant)
   await waitFor(async () => {
-    try { await kernel.plugins.invokeAction(work, 'consult_status', request, { conversationId: assistant }); return false }
+    try { await kernel.plugins.invokeAction(collaboration, 'consult_status', request, { conversationId: assistant }); return false }
     catch (e) { return (e as {code: string}).code === 'not_found' }
   })
 })
@@ -331,8 +342,8 @@ test('咨询无法绕过来源或指定会话的计划模式，拒绝伪装成�
   const { id: source } = await conversations.createConversation()
   const { id: target } = await conversations.createConversation()
   const input = { requestId: 'planning', targetConversationId: target, text: 'Read' }
-  const invoke = () => plugins.invokeAction(work, 'consult', input, { conversationId: source }, { surface: 'run_action' })
-  await assertRejectsCode(() => plugins.invokeAction(work, 'consult', input, { conversationId: source }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only')
+  const invoke = () => plugins.invokeAction(collaboration, 'consult', input, { conversationId: source }, { surface: 'run_action' })
+  await assertRejectsCode(() => plugins.invokeAction(collaboration, 'consult', input, { conversationId: source }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only')
   for (const id of [source, target]) {
     await plugins.invokeAction('builtin:plan', 'set_mode', { conversationId: id, mode: 'planning' })
     await assertRejectsCode(invoke, 'action_read_only_violation')
@@ -358,7 +369,7 @@ test('咨询生成中关闭 Hub 后只接续原投递，保留独立历史并回
   const visible: string[] = []
   const off = a.kernel.events.subscribeTransientLive(frame => { if (frame.live.text) visible.push(frame.live.text) })
   a.faux.setResponses([fauxAssistantMessage('Streaming an unfinished answer when the Hub shuts down')])
-  const initial = a.kernel.plugins.invokeAction(work, 'consult', input, { conversationId: id }).catch(e => e)
+  const initial = a.kernel.plugins.invokeAction(collaboration, 'consult', input, { conversationId: id }).catch(e => e)
   await live.promise
   off()
   assert.deepEqual(visible, [])
@@ -370,7 +381,7 @@ test('咨询生成中关闭 Hub 后只接续原投递，保留独立历史并回
   const b = await openMinimalRuntime(plugins(), { t, dataDir: a.dataDir, autoStart: false, autoResume: true })
   b.faux.setResponses([fauxAssistantMessage('Answer after restart')])
   await b.kernel.start()
-  const result = await b.kernel.plugins.invokeAction(work, 'consult', input, { conversationId: id }) as { answer: string }
+  const result = await b.kernel.plugins.invokeAction(collaboration, 'consult', input, { conversationId: id }) as { answer: string }
   assert.equal(result.answer, 'Answer after restart')
   assert.equal(b.faux.state.callCount, 1)
   assert.equal(b.kernel.conversations.listConversations({ tag: 'consult' }).length, 0)

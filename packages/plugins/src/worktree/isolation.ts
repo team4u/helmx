@@ -135,7 +135,7 @@ export class WorktreeIsolation {
     signal?: AbortSignal,
   ): Promise<Awaited<ReturnType<WorktreeAllocator['cleanup']>>> {
     const record = this.allocator.findActive(input)
-    if (record !== undefined && (record.hold === undefined || (input.callerPluginId !== undefined && record.hold.pluginId === input.callerPluginId))) {
+    if (record !== undefined && (record.hold === undefined || (record.hold.pluginId === input.expectedHold?.pluginId && record.hold.holdId === input.expectedHold.holdId))) {
       this.store.assertNoUnknownExecution(record.nodeId, record.path)
     }
     return this.allocator.cleanup({ ...input, signal })

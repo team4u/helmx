@@ -60,7 +60,7 @@ test('parentToolCallId 经受信 context 注入 run（运行期精准命中、�
   // 4) service.run 无受信 context 时无 parentToolCallId，传 context 时记录
   const { service } = makeWorkflowServiceEnv(t, undefined, undefined, { prefix: 'helmx-wf-nolink-' })
   assert.equal((await service.run({ conversationId: 1, script: FAST_SCRIPT })).parentToolCallId, undefined)
-  const linked = await service.run({ conversationId: 1, script: FAST_SCRIPT }, { parentToolCallId: 'call-internal-9' })
+  const linked = await service.run({ conversationId: 1, script: FAST_SCRIPT, label: 'Parallel probe' }, { parentToolCallId: 'call-internal-9' })
   assert.equal(linked.parentToolCallId, 'call-internal-9')
   await service.wait(linked.id)
 })

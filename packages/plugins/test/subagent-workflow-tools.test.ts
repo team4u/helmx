@@ -62,7 +62,7 @@ function captureTools(opts: {
     tool(spec: RegisteredTool) { tools.set(spec.name, spec) },
   } as unknown as HelmxPluginContext
   registerWorkflowTools(ctx, {
-    workflows: { isHostClosing: () => false, isAutoRecoverOnRestart: () => false, resolveWork: () => undefined, findRunByParentToolCall: () => undefined, ...opts.workflows } as never,
+    workflows: { isHostClosing: () => false, isAutoRecoverOnRestart: () => false, findRunByParentToolCall: () => undefined, ...opts.workflows } as never,
     assertCanSpawn: () => {},
     resolveBackground: opts.resolveBackground ?? ((_c, explicit) => ({ ok: true, background: explicit === true })),
     inflightSubagents: new InflightSubagentRegistry(),
@@ -293,9 +293,19 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     const execution = { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', meta: { 'builtin:worktree': { worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21', repoRoot: '/repo', baseCommit: 'abc1234' } } } }
     const runRecord = { id: 'wf_sub_1', name: 'subagent', conversationId: 1, kind: 'subagent' as const, status: 'running' as const, createdAt: 1, updatedAt: 2, result: largeResult }
     let syncOutcome: { ok: true; value: string } | { ok: false; error: string } = { ok: true, value: largeResult }
+    let background = false
     const subTool = captureTools({
-      workflows: { findRunByParentToolCall: () => undefined, startBackgroundAgent: async () => ({ run: runRecord, execution }), getRun: () => runRecord, loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }) },
-      host: { getConversation: () => ({ model: 'example/reviewer', thinkingLevel: 'high' }), spawnAgent: async (req: AgentSpawnRequest) => { req.onResolved?.(execution); if (!syncOutcome.ok) throw new Error(syncOutcome.error); return syncOutcome.value } },
+      workflows: {
+        startBackgroundAgent: async (req: AgentSpawnRequest, opts: { notifyParentOnSettle: boolean }) => {
+          background = opts.notifyParentOnSettle
+          req.onResolved?.(execution)
+          if (!syncOutcome.ok) throw new Error(syncOutcome.error)
+          return { run: runRecord, execution }
+        },
+        getRun: () => background ? runRecord : { ...runRecord, status: 'completed' },
+        loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'settled', execution }, detail: { id: runRecord.id } }),
+      },
+      host: { getConversation: () => ({ model: 'example/reviewer', thinkingLevel: 'high' }) },
     }).get('subagent')!
     assert.ok(subTool.structuredOutputSchema && subTool.presentationMetaSchema)
 
@@ -355,7 +365,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     validateOrThrow(wfTool.presentationMetaSchema, bg.presentationMeta, 'workflow.bg.presentationMeta')
     assertBackgroundNotice(bg)
 
-    const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
+    const replayRun = { ...hugeRun, kind: 'workflow' as const, id: 'wf_done_1', status: 'completed' as const }
     const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as PresentedResult
     assertCompletedNotice(replay)
 
@@ -385,26 +395,10 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
   it('派工指引静态契约与真实请求投影（人类 vs 自动化会话、swarm 与 workflow 同门槛）', async (t) => {
     const tools = captureTools()
     const subG = tools.get('subagent')!.promptGuidelines ?? [], wfG = tools.get('SubagentWorkflow')!.promptGuidelines ?? []
-    const jSub = subG.join(' | '), jWf = wfG.join(' | ')
-    assert.ok(subG.some((g) => g.startsWith('Work directly in the current turn') && g.includes('do not delegate just because a task is large, multi-step, or splittable')))
-    assert.ok(jSub.includes('user explicitly asks for delegation or multi-agent collaboration') && jSub.includes('isolated worktree or branch') && jSub.includes('workspace requirement, not a delegation reason') && !jSub.includes('must land in an isolated worktree or branch (pass isolation'))
-    assert.ok(jSub.includes('only in human conversations') && jSub.includes('ownedBy="human"') && jSub.includes('ownedBy="helmx"') && jSub.includes('run subagent calls synchronously'))
-    assert.ok(subG.some((g) => g.includes('one self-contained subtask') && g.includes('SubagentWorkflow') && g.includes('peer collaboration board')))
-    assert.ok(wfG.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('fixed sequence of steps alone is not a reason')) && wfG.some((g) => g.toLowerCase().includes('not for a single self-contained subtask')) && wfG.some((g) => g.startsWith('Work directly in the current turn')))
-    for (const [g, j] of [[subG, jSub], [wfG, jWf]] as const) {
-      assert.equal(j.includes('Never pass background: true') || j.includes('Omit by default'), false)
-      assert.ok(g.includes(BACKGROUND_DELEGATION_GUIDELINE))
-      assert.ok(j.includes('end your turn') && j.includes('wakes an idle conversation') && j.includes('Never keep a turn open by polling or blocking'))
-    }
-    for (const name of ['subagent', 'SubagentWorkflow']) {
-      const desc = tools.get(name)!.description
-      assert.ok(
-        desc.includes('started handle (not a completed result)') &&
-          desc.includes('automatic settlement delivery') &&
-          desc.includes('automated sessions run synchronously'),
-        `${name} 描述须说明用途及后台启动句柄与同步执行语义`,
-      )
-    }
+    assert.deepEqual(subG, wfG)
+    assert.ok(subG.includes(BACKGROUND_DELEGATION_GUIDELINE))
+    assert.match(tools.get('subagent')!.description, /one self-contained subtask/)
+    assert.match(tools.get('SubagentWorkflow')!.description, /fixed JS graph/)
 
     const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-dispatch-projection-', extraPlugins: [createWorktreePlugin(), createSwarmPlugin()], autoStart: true })
     const captures: Array<{ toolNames: string[]; sectionsById: Record<string, string> }> = []
@@ -438,8 +432,16 @@ describe('subagent 并发重复派工护栏', () => {
   it('同步与后台路径重复派工拦截（含嵌套 schema 键序差异）、不同 label / 同 callId 重放放行、完成后解除拦截', async () => {
     const gates: Array<() => void> = []; let spawnCount = 0
     const syncSub = captureTools({
-      workflows: { findRunByParentToolCall: () => undefined, listActiveSubagentRuns: () => [] },
-      host: { spawnAgent: async () => { spawnCount++; await new Promise<void>((r) => gates.push(r)); return `done-${spawnCount}` } },
+      workflows: {
+        listActiveSubagentRuns: () => [],
+        startBackgroundAgent: async () => {
+          const id = `sync-${++spawnCount}`
+          await new Promise<void>((r) => gates.push(r))
+          return { run: { id } }
+        },
+        getRun: (id: string) => ({ id, status: 'completed', result: `done-${id}` }),
+        loadRunHeaderAndDetail: (id: string) => ({ header: { id, kind: 'subagent' }, detail: { id } }),
+      },
       resolveBackground: (_c, explicit) => ({ ok: true, background: explicit !== false }),
     }).get('subagent')!
 
@@ -509,7 +511,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
   }) {
     const bgCalls: AgentSpawnRequest[] = [], owner = opts.ownership ?? 'human'
     const subagent = captureTools({
-      host: { getConversationOwnership: () => owner, spawnAgent: async () => 'sync-resumed' },
+      host: { getConversationOwnership: () => owner },
       resolveBackground: (_c, explicit) => (explicit === true && owner !== 'human' ? { ok: false, reason: 'background_not_allowed', message: 'not allowed' } : { ok: true, background: explicit ?? owner === 'human' }),
       workflows: {
         findRunByParentToolCall: (cid: number, id: string) => opts.byParentCall?.[`${cid}:${id}`],

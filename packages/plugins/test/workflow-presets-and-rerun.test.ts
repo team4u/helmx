@@ -39,6 +39,25 @@ class PresetPluginBackend extends WorkflowPluginBackendStub {
 const openPluginHost = (t: TestContext, prefix: string) =>
   workflowPluginFixture(t, prefix, new PresetPluginBackend({ initialConversations: [] })).open()
 
+test('同一消息下不同标签的相同工作流并行，续跑关联旧请求，全新重跑使用新请求', async t => {
+  const svc = openTestService(t)
+  const source = { conversationId: 1, requestId: 'first', inputId: 'first' }
+  const start = (label: string) => svc.run({ conversationId: 1, label,
+    script: 'export const meta = { name: "test", description: "test" }\nawait sleep(60000)',
+  }, { source })
+  const [first, second] = await Promise.all([start('left'), start('right')])
+  await assertRejectsCode(() => start('left'), 'duplicate_workflow_call')
+  await svc.abort(first.id)
+  assert.equal(svc.getRun(second.id).status, 'running')
+  const next = { conversationId: 1, requestId: 'next', inputId: 'next' }
+  const resumed = await svc.run({ resumeFromRunId: first.id }, { source: next })
+  assert.deepEqual(resumed.source, { ...source, inputId: 'next', upstreamExecutionId: first.id })
+  const fresh = await svc.run({ rerunFromRunId: first.id }, { source: next })
+  assert.deepEqual(fresh.source, next)
+  assert.equal(fresh.replayedFrom, undefined)
+  await Promise.all([second, resumed, fresh].map(run => svc.abort(run.id)))
+})
+
 test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严格隔离的 lastRun 聚合', async (t) => {
   const dataDir = createTempDir(t, 'helmx-wf-presets-crud-')
   const runsKv = createMemoryKvStore<RunHeader>()

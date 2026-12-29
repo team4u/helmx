@@ -201,7 +201,7 @@ export async function reconcileOrphanWorktreeHolds(
       m.name === name && m.lifecycle === 'active' && m.worktreeId === wt.id))) continue
     if (holdId === '') { logDiagnostic(`跳过空 holdId 的孤儿 worktree '${wt.id}'`); continue }
     try {
-      await cleanupManagedWorktree(ctx, wt.id)
+      await cleanupManagedWorktree(ctx, wt.id, holdId)
       logDiagnostic(`已回收孤儿 worktree '${wt.id}' (holdId=${holdId})`)
     } catch (err) {
       if (isUsageUnverifiableWorktreeError(err) || (err instanceof HelmxError && (err.code === 'worktree_dirty' || err.code === 'worktree_missing'))) {

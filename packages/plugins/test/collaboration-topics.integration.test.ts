@@ -112,7 +112,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   assert.deepEqual(topic, { ...anchor, targetConversationId: target, sourceConversationId: source, createdAt: topic.createdAt, canRemember: false, scope: null })
   await send((await offer()).reference)
   assert.deepEqual(await topics(target), [topic])
-  assert.deepEqual(await plugins.invokeAction(work, 'work', { range: 'global', includeClosed: true }), { total: 0, items: [], unavailable: [] })
+  assert.deepEqual(await plugins.invokeAction(work, 'messages', { range: 'global' }), { total: 0, items: [], unavailable: [] })
   assert.deepEqual(await plugins.invokeAction(work, 'topics', { conversationId: target }, { conversationId: source }), { topics: [topic] })
   await assertRejectsCode(() => bring({ conversationId: source, sourceConversationId: target }, source), 'discussion_not_found')
   await assertRejectsCode(() => bring({ conversationId: source }, source), 'discussion_not_found')

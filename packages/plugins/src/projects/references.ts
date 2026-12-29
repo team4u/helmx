@@ -29,7 +29,7 @@ function summary(ctx: HelmxPluginContext, { id, name, description }: Project) {
 }
 
 const queries = { get: '详情', activity: '进展', search: '检索', artifacts: '产物' }
-const collaboration = { consult: '咨询', dispatch: '委派' }
+const collaboration = { consult: '咨询', send: '发送消息' }
 
 type TurnAccess = { tools: readonly { name: string }[] } | { mcp: ExternalAgentContextMcpInfo; readOnly: boolean }
 

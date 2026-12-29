@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import { OVERVIEW_CARD_META_SLOT, RECENT_CONVERSATION_ROOTS, type ConversationSummary, type HelmxEvent } from '@helmx/protocol/browser'
+import { RECENT_CONVERSATION_ROOTS, type ConversationSummary, type HelmxEvent } from '@helmx/protocol/browser'
 import { applyEventFrame, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { makeAsk, makeConversation, makeEntry, makeProfile, makeSnapshot } from './helpers/fixtures.js'
 import { groupDirectoryFixture } from './helpers/overview-harness.js'
@@ -111,7 +111,7 @@ test('稀疏快照、工作集外的删除与恢复及无回放重连均可推�
   assert.equal(version(), initial + 6)
 })
 
-test('按插件贡献追踪冷会话徽标、跟进和分组目录，忽略其他文档', () => {
+test('按插件贡献追踪冷会话徽标和分组目录，忽略其他文档', () => {
   const fixture = groupDirectoryFixture()
   const pluginId = fixture.plugins[0]!.id
   const { store, send, version } = setup(fixture)
@@ -119,8 +119,6 @@ test('按插件贡献追踪冷会话徽标、跟进和分组目录，忽略其�
   store.updateLive(live => ({ ...live, uiContributions: [...live.uiContributions,
     { pluginId, surface: 'workbench.panel', spec: { id: 'runs', label: 'Runs', scope: { conversationIds: [900] },
       badge: { doc: 'badges', byConversationField: 'byConversation' } } },
-    { pluginId, surface: 'plugin.slot', spec: { id: 'tracking', target: OVERVIEW_CARD_META_SLOT,
-      trackingDoc: 'work', client: { module: 'index.tsx', export: 'Badge' } } },
   ] }))
   assert.equal(version(), initial + 1)
   const doc = (name: string, value: unknown) => send({ type: 'plugin.doc.updated', doc: { pluginId, name, value } })
@@ -128,12 +126,11 @@ test('按插件贡献追踪冷会话徽标、跟进和分组目录，忽略其�
   assert.equal(version(), initial + 1)
   doc('badges', { byConversation: { 900: { tone: 'accent', count: 1 } } })
   assert.equal(store.getConversationBackgroundSlice().badgeDocs.length, 0)
-  doc('work', { byConversation: { 900: 'open' } })
   doc('roster', { revision: 3, groups: [], membership: 'session' })
-  assert.equal(version(), initial + 4)
+  assert.equal(version(), initial + 3)
   store.patchCatalog({ profiles: [makeProfile()] })
   store.actions.syncPlugins([])
-  assert.equal(version(), initial + 6)
-  store.updateLive(live => ({ ...live, pluginDocs: { [`${pluginId}/work`]: {} } }))
-  assert.equal(version(), initial + 6)
+  assert.equal(version(), initial + 5)
+  store.updateLive(live => ({ ...live, pluginDocs: { [`${pluginId}/badges`]: {} } }))
+  assert.equal(version(), initial + 5)
 })

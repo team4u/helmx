@@ -22,10 +22,9 @@ import {
   type Schema,
 } from '@helmx/protocol'
 import {
-  WORK_ID_PATTERN,
+  EXECUTION_SOURCE_SCHEMA, HARD_MAX_SUBAGENT_DEPTH, sameInput, type ExecutionSource,
   WORKFLOW_NOTIFY_SCHEMA,
   type WorkflowTrigger,
-  workIdentity,
   isWorkflowNonResumableCode,
   extractWorktreeExecutionMeta,
   worktreeExecutionMeta,
@@ -38,6 +37,7 @@ import {
 import { encodeBoundedJson, MAX_DETAIL_BYTES } from '../budgets.js'
 import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
+import { MAX_WORKFLOW_NESTING_DEPTH } from '../dsl/worker-source.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import { RunDetailStore, validSnapshotCoordinates } from './run-detail-store.js'
@@ -341,9 +341,27 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['kind'] === 'subagent' ? !isPosInt(r['conversationId']) : r['conversationId'] !== undefined && !isPosInt(r['conversationId'])) {
     fail('conversationId invalid')
   }
-  if (r['workId'] !== undefined || r['revision'] !== undefined) {
-    if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
+  if (r['dispatchKey'] !== undefined && (r['kind'] !== 'workflow' || typeof r['dispatchKey'] !== 'string' || !/^[a-f0-9]{64}$/.test(r['dispatchKey']))) fail('dispatch key invalid')
+  if (r['source'] !== undefined) validateOrThrow(EXECUTION_SOURCE_SCHEMA, r['source'], `workflow run ${key} source invalid`, 'workflow_record_corrupt', 500, { runId: key })
+  const validGuidance = (g: unknown) => r['kind'] === 'subagent' && isPlainObject(g) && isNonEmptyStr(g['inputId'])
+  if (r['guidance'] !== undefined || r['guidanceSubmissionId'] !== undefined) {
+    if (!validGuidance(r['guidance']) || !isPosInt(r['guidanceSubmissionId'])) fail('guidance invalid')
   }
+  const pending = r['pendingGuidance']
+  const execution = r['execution']
+  if (pending !== undefined && (!Array.isArray(pending) || !pending.length || !isPlainObject(execution) ||
+    pending.some(g => !validGuidance(g) || !isPosInt(g.childId) || g.childId !== execution['conversationId'] || !isNonEmptyStr(g.requestId)))) {
+    fail('pending guidance invalid')
+  }
+  const parent = r['spawnParent']
+  if (parent !== undefined && (!isPlainObject(parent) || !isPosInt(parent.depth) || !isPosInt(parent.maxSubagentDepth) ||
+    Number(parent.depth) >= Number(parent.maxSubagentDepth) || Number(parent.maxSubagentDepth) > HARD_MAX_SUBAGENT_DEPTH)) fail('spawn parent invalid')
+  const nesting = r['nesting']
+  if (nesting !== undefined && (r['kind'] !== 'workflow' || !isPlainObject(nesting) || typeof nesting.depth !== 'number' ||
+    !Number.isInteger(nesting.depth) || nesting.depth < 0 || nesting.depth > MAX_WORKFLOW_NESTING_DEPTH ||
+    !Array.isArray(nesting.scripts) || !nesting.scripts.length || nesting.scripts.length > nesting.depth + 1 ||
+    nesting.scripts.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) ||
+    new Set(nesting.scripts).size !== nesting.scripts.length)) fail('workflow nesting invalid')
   if (r['callerConversationId'] !== undefined && !isPosInt(r['callerConversationId'])) fail('callerConversationId invalid')
   if (r['carrierConversationId'] !== undefined && !isPosInt(r['carrierConversationId'])) fail('carrierConversationId invalid')
   if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) fail('nodeId invalid')
@@ -553,9 +571,13 @@ export class RunRepository {
     this.hydrated = true
   }
 
-  listHeaders(): RunHeader[] {
+  headerValues(): Iterable<RunHeader> {
     this.ensureHydrated()
-    return [...this.headers.values()].sort((a, b) => b.createdAt - a.createdAt)
+    return this.headers.values()
+  }
+
+  listHeaders(): RunHeader[] {
+    return [...this.headerValues()].sort((a, b) => b.createdAt - a.createdAt)
   }
 
   findActiveCron(id: string, live: ReadonlyMap<string, ActiveRun>): string | undefined {
@@ -595,12 +617,12 @@ export class RunRepository {
     return this.takenOverBy.get(runId)
   }
 
-  findByParentToolCall(conversationId: number, parentToolCallId: string): RunHeader | undefined {
+  findByParentToolCall(conversationId: number, parentToolCallId: string, source?: ExecutionSource): RunHeader | undefined {
     if (parentToolCallId === '') return undefined
     this.ensureHydrated()
     let match: RunHeader | undefined
     for (const header of this.headers.values()) {
-      if (header.conversationId === conversationId && header.parentToolCallId === parentToolCallId) {
+      if (header.conversationId === conversationId && header.parentToolCallId === parentToolCallId && sameInput(header.source, source)) {
         if (match === undefined || header.createdAt > match.createdAt) match = header
       }
     }
@@ -810,7 +832,7 @@ export class RunRepository {
       isInterrupted && resumable === false && resumedByRunId === undefined ? header.nonResumableCode : undefined
     const wf = header.kind === 'workflow' ? header : undefined
     return compactObj({
-      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, ...workIdentity(header),
+      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, source: header.source, guidance: header.guidance,
       runtime: wf?.runtime, savedName: wf?.savedName, presetId: wf?.presetId, presetName: wf?.presetName,
       notify: wf?.notify,
       trigger: wf?.trigger === undefined ? undefined : { ...wf.trigger },

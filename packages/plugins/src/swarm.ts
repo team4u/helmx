@@ -13,18 +13,19 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, workIdentity, type ConversationActivityCapability,
-  CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, sameSource, type ConversationActivityCapability,
+  CONVERSATION_DEPTH_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
-  type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
+  type ConversationDepthCapability, type ExternalMcpExtraActionsCapability,
   type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
   ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME, DEFAULT_SWARM_CONFIG, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
-  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, isStatusActiveRun, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
-  type BoardBadgesDoc, type BoardStateDoc, type MemberRuntimeKey,
+  asConversationUpsertEvent, assertIndexDoc, isStatusActiveRun, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
+  type BoardBadgesDoc, type BoardStateDoc, type CollabGroupRecord, type MemberRuntimeKey,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
+import { findMemberBrief } from './swarm/board-router.js'
 import { assertSwarmStateAvailable } from './swarm/recovery.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
@@ -130,7 +131,7 @@ export function createSwarmPlugin(): PluginDefinition {
         groups: groupsRuntime, settlingWorkers,
       }
 
-      const { closeGroup } = registerSwarmActions(ctx, coordinator, dispatchGuard)
+      registerSwarmActions(ctx, coordinator, dispatchGuard)
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         resolve({ reference, conversation, maxBytes, signal }) {
           return Promise.resolve(
@@ -145,25 +146,32 @@ export function createSwarmPlugin(): PluginDefinition {
           )
         },
       })
+      const groupStatus = ({ members, id }: CollabGroupRecord) => members.some(m =>
+        m.lifecycle === 'active' && isWorkerBusy(coordinator, m, undefined, id)) ? 'running' : 'idle'
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         activityDocs: [BOARD_STATE_DOC_NAME],
-        ownsRun(workId, revision, runId, conversationId) {
-          const group = groupsRuntime.getGroup(runId)
-          return group !== undefined && group.workId === workId && group.revision === revision &&
-            (conversationId === undefined || group.coordinatorConversationId === conversationId || groupsRuntime.findMember(group, conversationId) !== undefined)
+        parentExecutionId(id) {
+          const participant = groupsRuntime.findGroupByParticipant(id)
+          return participant?.role === 'worker' ? participant.group.id : undefined
         },
-        async abortWork(workId, revision) {
-          const matches = [...groupsRuntime.activeGroups()].filter(group => group.workId === workId && group.revision === revision)
-          await Promise.all(matches.map(group => closeGroup({ groupId: group.id, abortRunning: true, keepWorktree: true }, group.coordinatorConversationId)))
+        hasBrief(id, source, brief) {
+          const group = groupsRuntime.findActiveGroupByCoordinator(id)
+          if (!group) return false
+          return dispatchGuard.hasBrief(group.id, source, brief) || group.members.some(member =>
+            member.lifecycle === 'active' && sameSource(member.source, source) && findMemberBrief(groupsRuntime.scanPosts, group, member)?.body.trim() === brief)
+        },
+        lookup(parent, id, child) {
+          const group = groupsRuntime.getGroup(id)
+          if (group?.coordinatorConversationId !== parent || (child !== undefined && !groupsRuntime.findMember(group, child))) return
+          return { kind: 'swarm', status: group.status === 'closed' ? 'closed' : groupStatus(group), source: group.source }
         },
         active: (ids) => [...groupsRuntime.activeGroups()].flatMap(group => {
           const { id, title, coordinatorConversationId, members } = group
           if (!ids.has(coordinatorConversationId)) return []
           const workers = members.filter(m => m.lifecycle === 'active')
-          const busy = workers.some(m => isWorkerBusy(coordinator, m, undefined, id))
           return [{ conversationId: coordinatorConversationId, execution: {
-            ...workIdentity(group), childConversationIds: workers.map(m => m.conversationId),
-            kind: 'swarm', id, title, status: busy ? 'running' : 'idle', target: `conversation:${coordinatorConversationId}`,
+            ...(group.source && { source: group.source }), childConversationIds: workers.map(m => m.conversationId),
+            kind: 'swarm', id, title, status: groupStatus(group), target: `conversation:${coordinatorConversationId}`,
           } }]
         }),
       })
@@ -175,14 +183,9 @@ export function createSwarmPlugin(): PluginDefinition {
         depthOf(conversationId) {
           if (!isActive()) return undefined
           const found = groupsRuntime.findWorkerMember(conversationId)
-          return found ? { depth: 1, ...(found.member.forked === true ? { leaf: true } : {}) } : undefined
-        },
-      })
-      ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
-        assertCanSpawn(conversationId) {
-          if (!isActive()) return
-          const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(conversationId)
-          if (activeCoordGroup) throw coordinatorActiveSpawnError(conversationId, activeCoordGroup.id)
+          if (!found) return undefined
+          const { spawnParent, forked } = found.member
+          return { depth: (spawnParent?.depth ?? 0) + 1, maxSubagentDepth: spawnParent?.maxSubagentDepth, ...(forked && { leaf: true }) }
         },
       })
       ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {

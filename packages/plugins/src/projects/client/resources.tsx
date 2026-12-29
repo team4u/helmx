@@ -14,7 +14,6 @@ import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts
 import { isConsultation } from '../visibility.js'
 import type { NoteScopeChoice, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
 import { projectResourcesTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
-import { ProjectArtifacts } from './artifacts.tsx'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
 type ReadableResource = Extract<ProjectResource, { kind: 'file' | 'reference' }>
@@ -272,7 +271,6 @@ export function ProjectQuickResources({ project, onNavigate }: { project: Projec
   return <Stack gap="sm">
     <ProjectResourceLinks open={() => manage()} />
     <ResourceRows plugins={plugins} quick project={project} directory={directory} preview={manage} onNavigate={onNavigate} />
-    <ProjectArtifacts compact mode={onNavigate ? 'modal' : 'preview'} projectId={project.id} onNavigate={onNavigate && (navigate => { onNavigate(); navigate() })} />
   </Stack>
 }
 

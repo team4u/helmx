@@ -54,6 +54,39 @@ describe('后台 workflow run 通知与恢复', () => {
     await checkOnRestart({ dataDir, host, kv }, () => checkDelivery(notify), fail ? 2 : 1)
   })
 
+  it('结算后崩溃补发先对账，按子会话提交顺序确认，排队、已撤回及无回执的输入均不计入纠偏记录', async (t) => {
+    const kv = createMemoryKvStore<RunHeader>()
+    const host = makeHost()
+    const id = 'wf_guidance_outbox'
+    const requests = ['newer', 'older', 'queued', 'withdrawn', 'missing']
+    kv.set(id, {
+      id, kind: 'subagent', name: 'review', conversationId: 1, status: 'completed', phase: 'settled',
+      createdAt: 1, updatedAt: 2, notifyParentOnSettle: true, execution: { conversationId: 42 },
+      pendingGuidance: requests.map((requestId, i) => ({ childId: 42, requestId, inputId: `parent-${i}` })),
+    })
+    const queried: string[] = []
+    await checkOnRestart({
+      dataDir: createTempDir(t, 'wf-guidance-outbox-'), host, kv,
+      async getConversationSubmission(childId, requestId) {
+        assert.equal(childId, 42)
+        queried.push(requestId)
+        switch (requestId) {
+          case 'newer': return { requestId, id: 12, status: 'done' }
+          case 'older': return { requestId, id: 11, status: 'placed' }
+          case 'queued': return { requestId, id: 13, status: 'queued' }
+          case 'withdrawn': return { requestId, id: 14, status: 'unanswered', unplaced: true }
+        }
+      },
+    }, () => {
+      assert.deepEqual(queried, requests)
+      assert.deepEqual(host.settledCalls.map(c => c.summary.guidance), [{ inputId: 'parent-0' }])
+      const header = readHeader(kv, id)
+      assert.ok(header.kind === 'subagent' && header.notifiedAt)
+      assert.equal(header.pendingGuidance, undefined)
+      assert.equal(header.guidanceSubmissionId, 12)
+    }, 2)
+  })
+
   it('静默预设在会话中启动时仍向父会话汇报结果', async (t) => {
     const host = makeHost()
     const service = openTestService(t, { host })
@@ -247,14 +280,43 @@ it('prepareRecovery 屏障：意外错误上抛可重试恢复；ownership_confl
   assert.deepEqual(host2.guardedAborts, [31, 32])
 })
 
-it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 steer；working+runtimeModelOverride 降级 followUp', async () => {
+it('纠偏通知隔离不同父请求与追加输入，无来源的纠偏也排队送达', async () => {
+  const source = { conversationId: 1, requestId: 'original', inputId: 'first' }
+  const guidance = { inputId: 'second' }
+  const base = {
+    name: 'peer', conversationId: 1, kind: 'subagent' as const, status: 'running' as const, createdAt: 1, updatedAt: 2,
+    source, guidance,
+  }
+  const reporter = createBackgroundReporter({
+    getConversation: () => ({ status: 'working' }), emitEvent: () => {}, isConversationCancelling: () => false,
+    listActiveRuns: () => [
+      { ...base, id: 'same' }, { ...base, id: 'different-correction', guidance: { inputId: 'third' } },
+      { ...base, id: 'different-source', source: { ...source, requestId: 'other' } },
+      { ...base, id: 'no-source', source: undefined, guidance: { inputId: 'ordinary' } },
+      { ...base, id: 'unknown', source: undefined, guidance: undefined },
+    ],
+    async deliverAgentReport(_id, text, opts) {
+      const { runId, otherRunningTasks, guidance: delivered } = JSON.parse(text.split('\n').slice(1).join('\n'))
+      assert.deepEqual(otherRunningTasks.map((task: { runId: string }) => task.runId),
+        runId === 'guided' ? ['same'] : runId === 'corrected' ? ['no-source'] : [])
+      assert.equal(opts.whenBusy, runId === 'unknown-run' ? 'steer' : 'followUp')
+      if (runId === 'guided') assert.deepEqual(delivered, guidance)
+    },
+  })
+  await reporter.deliver({ ...base, status: 'completed', id: 'guided' }, { parentConversationId: 1 })
+  const ordinary = { id: 'unknown-run', name: 'ordinary', status: 'completed' as const, conversationId: 1, createdAt: 1, updatedAt: 2 }
+  await reporter.deliver({ ...ordinary, kind: 'subagent', id: 'corrected', guidance: { inputId: 'ordinary' } }, { parentConversationId: 1 })
+  await reporter.deliver(ordinary, { parentConversationId: 1 })
+})
+
+it('createBackgroundReporter 契约矩阵与忙时策略：完成或失败正常汇报，已取消或已接管的旧结果不唤醒', async () => {
   const submits: Array<{ conversationId: number; text: string; opts: { whenBusy?: string; requestId: string; meta: Record<string, unknown> } }> = []
   const reporter = createBackgroundReporter({
     getConversation: () => ({ status: 'idle' }), emitEvent: () => {}, isConversationCancelling: () => false, listActiveRuns: () => [],
     deliverAgentReport: async (conversationId, text, opts) => { submits.push({ conversationId, text, opts }) },
   })
   const kinds = ['subagent', 'workflow'] as const
-  const statuses = ['completed', 'failed', 'aborted'] as const
+  const statuses = ['completed', 'failed'] as const
   for (const kind of kinds) {
     for (const status of statuses) {
       const runId = `wf_matrix_${kind}_${status}`
@@ -264,7 +326,7 @@ it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 ste
       }))
       await reporter.deliver({
         id: runId, name: 'matrix', conversationId: 1, kind, status, createdAt: 1, settledAt: 1001, updatedAt: 9999, nodes,
-        ...(status === 'completed' ? { result: { done: true } } : { error: status === 'failed' ? 'boom' : 'aborted by operator' }),
+        ...(status === 'completed' ? { result: { done: true } } : { error: 'boom' }),
       }, { parentConversationId: 1, ...(subagent ? { agentType: 'worker', settledModel: { model: 'openai/gpt-5', thinkingLevel: 'high' } } : {}) })
       const call = submits.at(-1)!
       const report = JSON.parse(call.text.slice(call.text.indexOf('\n') + 1)) as { runId: string; name: string; status: string }
@@ -282,7 +344,12 @@ it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 ste
       assert.ok(call.text.includes(`"${runId}"`))
     }
   }
-  assert.equal(submits.length, 6)
+  for (const kind of kinds) {
+    const run = { id: 'old', kind, name: 'old', conversationId: 1, createdAt: 1, updatedAt: 2 }
+    await reporter.deliver({ ...run, status: 'aborted' }, { parentConversationId: 1 })
+    await reporter.deliver({ ...run, status: 'failed', resumedByRunId: 'new' }, { parentConversationId: 1 })
+  }
+  assert.equal(submits.length, 4)
 
   const execution = { nodeId: 'remote', executionId: 'ext-1' }
   await reporter.deliver({

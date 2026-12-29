@@ -4,6 +4,7 @@
  * timeoutMs control, guarded abort with state_seq_conflict retry, and subagent title derivation.
  */
 import { normalizeThinkingLevel } from '../../shared-helpers.js'
+import { withActionOrigin } from '../action-origin.js'
 import { watchTask } from '../../task-lifetime.js'
 import {
   ENV_EXEC_MAX_TIMEOUT_MS,
@@ -207,7 +208,7 @@ export async function invokeEngineAction(
   run: ActiveRun,
   actionId: string,
   input: unknown,
-  context: { index: number; signal?: AbortSignal },
+  context: Parameters<WorkflowHost['invokeAction']>[2],
 ): Promise<{ pluginId: string; actionId: string; result: unknown }> {
   const resolved = resolveActionId(host, actionId)
   if (resolved.builtin === 'env.exec') {
@@ -240,12 +241,13 @@ export async function invokeEngineAction(
     }
     return { pluginId: 'env', actionId: 'exec', result: { ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut } }
   }
-  const result = await host.invokeAction(
-    resolved.pluginId,
-    resolved.actionId,
-    input,
-    compactObj({ conversationId: actionCaller(run), signal: context.signal }),
-  )
+  const conversationId = actionCaller(run)
+  const nesting = run.header.kind === 'workflow' ? run.header.nesting : undefined
+  const result = await withActionOrigin({
+    source: { ...(run.header.source ?? compactObj({ conversationId })), upstreamExecutionId: run.runId },
+    spawnParent: run.header.spawnParent,
+    nesting: { depth: context.depth, scripts: nesting?.scripts ?? [] },
+  }, () => host.invokeAction(resolved.pluginId, resolved.actionId, input, compactObj({ conversationId, signal: context.signal })))
   return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }
 }
 
@@ -258,11 +260,11 @@ type EngineHostPorts = Pick<
   | 'listActions'
   | 'getConversation'
   | 'getConversationOwnership'
-  | 'abortConversationGuarded'
   | 'emitEvent'
   | 'runGate'
   | 'isClosing'
 > &
+  { abortConversationGuarded(id: number, guard: Parameters<HelmxHostApi['abortConversationGuarded']>[1], runId?: string): Promise<void> } &
   Partial<Pick<HelmxHostApi, 'createConversation' | 'executionEnv'>> &
   Pick<WorkflowServiceHost, 'hasProfile' | 'isProfileRestrictedToCwd' | 'isNodeOnline' | 'readSkillFile'>
 
@@ -309,15 +311,10 @@ export function createWorkflowEngineHost(deps: {
   ) => Promise<void>
 }): WorkflowServiceHost {
   const { host, projection } = deps
-  const attemptGuardedAbort = async (id: number): Promise<void> => {
-    let guard: { expectedOwnership?: 'helmx'; expectedStateSeq?: number } = {}
-    try {
-      const ownership = host.getConversationOwnership(id)
-      guard = ownership === 'human' ? {} : { expectedOwnership: ownership, expectedStateSeq: host.getConversation(id).stateChangeSeq }
-    } catch (error) {
-      if (error instanceof HelmxError && error.code === 'not_found') return
-    }
-    await host.abortConversationGuarded(id, guard)
+  const attemptGuardedAbort = async (id: number, runId?: string): Promise<void> => {
+    const child = host.getConversation(id)
+    if (host.getConversationOwnership(id) !== 'helmx') throw new HelmxError('ownership_conflict', '目标不属于受管执行', 409)
+    await host.abortConversationGuarded(id, { expectedOwnership: 'helmx', expectedStateSeq: child.stateChangeSeq }, runId)
   }
   const emitStandaloneNotice = async (kind: 'launch' | 'settlement', summary: WorkflowRunSummary, notice: NotificationEvent | null): Promise<boolean> => {
     if (notice === null) return true
@@ -344,18 +341,18 @@ export function createWorkflowEngineHost(deps: {
     createConversation: host.createConversation !== undefined ? (init: Parameters<NonNullable<WorkflowServiceHost['createConversation']>>[0]) => host.createConversation!(init) : undefined,
     hasProfile: host.hasProfile !== undefined ? (id: string) => host.hasProfile!(id) : undefined,
     isProfileRestrictedToCwd: host.isProfileRestrictedToCwd !== undefined ? (id: string) => host.isProfileRestrictedToCwd!(id) : undefined,
-    abortConversationGuarded: async (id, lateChild) => {
+    abortConversationGuarded: async (id, lateChild, runId) => {
       if (lateChild) {
         // A stale callback cannot authorize a second abort against a newer turn.
         const child = host.getConversation(id)
         if (child.parentConversationId !== lateChild.parentConversationId || host.getConversationOwnership(id) !== 'helmx') return
-        return host.abortConversationGuarded(id, { expectedOwnership: 'helmx', expectedStateSeq: child.stateChangeSeq })
+        return host.abortConversationGuarded(id, { expectedOwnership: 'helmx', expectedStateSeq: child.stateChangeSeq }, runId)
       }
       try {
-        await attemptGuardedAbort(id)
+        await attemptGuardedAbort(id, runId)
       } catch (error) {
         if (error instanceof HelmxError && error.code === 'state_seq_conflict') {
-          await attemptGuardedAbort(id)
+          await attemptGuardedAbort(id, runId)
           return
         }
         throw error
@@ -410,7 +407,7 @@ export function abortChildConversation(
 ): Promise<void> {
   if (host.isHostClosing?.() === true) return Promise.resolve()
   const pending = host
-    .abortConversationGuarded(conversationId, lateChild)
+    .abortConversationGuarded(conversationId, lateChild, run.runId)
     .catch((error: unknown) => {
       process.stderr.write(`workflow ${run.runId}: guarded abort conversation ${conversationId} rejected: ${errorMessageOf(error)}\n`)
     })
@@ -444,7 +441,7 @@ export function buildEngineHost(
         }
       }
       const target = run.conversationId === undefined ? header : effectiveParent ?? {}
-      const loaded = await core.resolveSource(ref, run.conversationId, target, { signal: run.abort.signal })
+      const loaded = await core.resolveSource(ref, run.conversationId, target, { signal: run.abort.signal, nested: true })
       return compactObj({ ok: true as const, script: loaded.script, path: loaded.scriptPath })
     } catch (error) {
       return { ok: false, message: errorMessageOf(error) }

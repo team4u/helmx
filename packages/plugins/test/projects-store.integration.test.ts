@@ -9,7 +9,7 @@ import {
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_MEMBERSHIP_DOC, PROJECT_DIRECTORY_DOC, type ProjectDirectory, type Project,
 } from '../src/projects/contracts.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
-import type { DispatchReceipt, ReportOutput } from '../src/collaboration/dispatch-actions.js'
+import type { MessagePage, MessageReceipt } from '../src/collaboration/message-contracts.js'
 import { createNotesPlugin } from '../src/notes.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import type { DiscussionDestination } from '../src/collaboration/discussion.js'
@@ -282,44 +282,51 @@ test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方�
   git.cloneTo(repo)
   const { kernel, faux } = await openMinimalRuntime([createWorktreePlugin(), createCollaborationPlugin(), createProjectsPlugin()], { t, cwd: repo })
   const { plugins, conversations } = kernel
-  const work = <T>(name: string, args: object, conversationId: number) => plugins.invokeAction(collaboration, name, args, { conversationId }) as Promise<T>
+  const collaborate = <T>(name: string, args: object, conversationId: number) => plugins.invokeAction(collaboration, name, args, { conversationId }) as Promise<T>
   const act = <T>(name: string, args: object, conversationId?: number) => plugins.invokeAction(pluginId, name, args, { conversationId }) as Promise<T>
-  const { id: projectId } = await act<Project>('create', { name: 'Work', resources: [{ id: 'repo', kind: 'workspace', name: 'Source', nodeId: 'local', cwd: repo }] })
+  const { id: projectId } = await act<Project>('create', { name: 'Release', resources: [{ id: 'repo', kind: 'workspace', name: 'Source', nodeId: 'local', cwd: repo }] })
   const source = await conversations.createConversation({ title: 'Requester' })
   const next = await conversations.createConversation({ title: 'Other member' })
   for (const { id } of [source, next]) await act('attach', { projectId, conversationId: id })
   faux.setResponses([fauxAssistantMessage('Started')])
-  const input = { workspaceId: 'repo', text: 'Check the release.', isolation: 'worktree', requestId: 'dispatch-test' }
-  const delegated = await work<DispatchReceipt>('dispatch', input, source.id)
-  const { workId, targetConversationId: peerId } = delegated
+  const input = { workspaceId: 'repo', text: 'Check the release.', isolation: 'worktree', requestId: 'send-test' }
+  const delegated = await collaborate<MessageReceipt>('send', input, source.id)
+  const { messageId, targetConversationId: peerId } = delegated
   await conversations.waitForIdle(peerId)
-  assert.deepEqual(await work('dispatch', input, source.id), delegated)
+  assert.deepEqual(await collaborate('send', input, source.id), delegated)
   const peer = conversations.getConversation(peerId)
   assert.ok(delegated.worktreeId && peer.cwd !== repo && peer.status !== 'error')
+  await assertRejectsCode(() => act('detach', { projectId, conversationId: peerId }), 'project_conversation_busy', 409)
+  assert.equal(conversations.getConversation(peerId).cwd, peer.cwd)
   assert.equal(peer.parentConversationId, undefined)
   assert.equal(peer.ownedBy, 'human')
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, null)
-  await work('track', { conversationId: peerId, tracking: 'open' }, peerId)
-  const report = { revision: 1, workId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
+  const reply = { replyTo: messageId, intent: 'result', text: 'Verified release', requestId: 'result-test' }
   faux.setResponses([fauxAssistantMessage('Read')])
-  const receipt = await work<ReportOutput>('report', report, peerId)
+  const receipt = await collaborate<MessageReceipt>('send', reply, peerId)
   await conversations.waitForIdle(source.id)
-  assert.deepEqual(await work('report', report, peerId), receipt)
+  assert.deepEqual(await collaborate('send', reply, peerId), receipt)
   assert.equal(conversations.getConversation(next.id).completionSeq, 0)
   assert.equal(receipt.delivery, 'delivered')
-  assert.equal(receipt.recipientConversationId, source.id)
-  await plugins.invokeAction(collaboration, 'work_update', { workId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedOwnerVersion: 0, expectedRevision:1 }, {conversationId:source.id})
+  assert.equal(receipt.targetConversationId, source.id)
+  assert.equal(receipt.replyTo, messageId)
+  const page = await collaborate<MessagePage>('messages', { messageId }, source.id)
+  assert.equal(page.items[0]?.replyMessageId, receipt.messageId)
+  assert.equal(page.items[0]?.waiting, false)
   const [entry, ...duplicates] = (await conversations.getConversationDetail(source.id)).entries.filter(e => e.kind === 'helmx.input')
   assert.equal(duplicates.length, 0)
-  const data = entry!.data as { origin: string; meta: { renderer: string }; text: string }
+  const data = entry!.data as { origin: string; meta: { renderer: string; messageId: string; replyTo: string }; text: string }
+  assert.equal(data.meta.messageId, receipt.messageId)
+  assert.equal(data.meta.replyTo, messageId)
   assert.equal(data.origin, 'agent')
-  assert.equal(data.meta.renderer, 'collaboration:report')
+  assert.equal(data.meta.renderer, 'collaboration:message')
   assert.match(data.text, /Verified release/)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'open')
-  await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
+  const detached = await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', {
+    cleanup: true, deleteBranch: true,
+  }, { conversationId: peerId }) as { worktreeRetained: boolean }
+  assert.equal(detached.worktreeRetained, false)
 })
 
-test('独立分叉在首条输入前取得项目归属，跟进与后续移动各自独立，归档时拒绝且无残留', async t => {
+test('独立分叉在首条输入前取得项目归属，后续移动各自独立，归档时拒绝且无残留', async t => {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
   const { plugins, conversations } = kernel
   const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
@@ -327,7 +334,6 @@ test('独立分叉在首条输入前取得项目归属，跟进与后续移动�
   const { id } = await conversations.createConversation({ title: 'Source' })
   const source = { projectId, conversationId: id }
   await act('attach', source)
-  await plugins.invokeAction(collaboration, 'track', { conversationId: id, tracking: 'open' })
   faux.setResponses([fauxAssistantMessage('Accepted.')])
   await conversations.submitInput(id, '项目的发布流程。')
   await conversations.waitForIdle(id)
@@ -335,8 +341,6 @@ test('独立分叉在首条输入前取得项目归属，跟进与后续移动�
   const membership = (conversationId: number) => plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, conversationId).value as { projectId: string } | null
   assert.equal(fork.parentConversationId, undefined)
   assert.equal(membership(fork.id)?.projectId, projectId)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', fork.id).value, null)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', id).value, 'open')
   const update = await plugins.executeTool('update_memory', { mode: 'replace', text: 'Project-only fact' }, { conversationId: fork.id }) as { presentationMeta: { projectId: string } }
   assert.equal(update.presentationMeta.projectId, projectId)
   const child = await conversations.forkConversation(id, { parentConversationId: id })
@@ -390,20 +394,20 @@ test('结算完成前不能移动归属，停用 Projects 时独立会话仍能�
   assert.equal(result.profiles[0]?.candidateCount, 1)
 })
 
-test('真实排队委托主动撤回与解除跟进均不开始新回合，输入钩子重入写入明确拒绝', async t => {
+test('排队消息可停止等待并撤回，撤回后不开始新回合，输入钩子重入写入明确拒绝', async t => {
   let nested = false
   const hook: PluginDefinition = { id: 'test:recursive', definePlugin(ctx) {
     ctx.hook.onInput(async ({ conversationId, input }) => {
-      if (input.meta?.renderer !== 'collaboration:dispatch') return
+      if (input.meta?.renderer !== 'collaboration:message') return
       await assertRejectsCode(() => ctx.host.invokeAction(pluginId, 'detach', {
-        projectId: (input.meta?.scope as { id: string }).id, conversationId,
+        projectId, conversationId,
       }), 'project_write_reentrant', 409)
       nested = true
     })
   } }
   const { kernel, faux } = await openMinimalRuntime([hook, createCollaborationPlugin(), createProjectsPlugin()], { t })
   const { plugins, conversations } = kernel
-  const work = <T>(name: string, args: object) => plugins.invokeAction(collaboration, name, args) as Promise<T>
+  const collaborate = <T>(name: string, args: object) => plugins.invokeAction(collaboration, name, args) as Promise<T>
   const act = <T>(name: string, args: object) => plugins.invokeAction(pluginId, name, args) as Promise<T>
   const { id: projectId } = await act<Project>('create', { name: 'Queue' })
   const { id: sourceConversationId } = await conversations.createConversation({ title: 'Source' })
@@ -414,26 +418,37 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
   await conversations.submitInput(targetConversationId, 'hold')
   await started.promise
   try {
-    const input = { sourceConversationId, targetConversationId, text: 'Handle this later' }
-    const first = await work<DispatchReceipt>('dispatch', input)
-    assert.ok(nested)
-    const submission = await conversations.getConversationSubmission(targetConversationId, `collaboration:dispatch:${first.workId}`)
+    const input = { sourceConversationId, targetConversationId, text: 'Handle this later', whenBusy: 'followUp' }
+    const send = (requestId: string) => collaborate<MessageReceipt>('send', { ...input, requestId })
+    const first = await send('manual')
+    assert.ok(nested && first.inputId)
+    const submission = await conversations.getConversationSubmission(targetConversationId, first.inputId)
     assert.ok(submission?.status === 'queued')
-    await assertRejectsCode(() => work('report', { revision: 1, conversationId: targetConversationId, workId: first.workId,
-      summary: 'Too soon', kind: 'result' }), 'dispatch_not_placed', 409)
+    assert.equal(submission.id, first.submissionId)
+    await assertRejectsCode(() => collaborate('send', { sourceConversationId: targetConversationId, replyTo: first.messageId,
+      text: 'Too soon', intent: 'result', requestId: 'early' }), 'message_conflict', 409)
     await conversations.withdrawQueuedInput(targetConversationId, { submissionId: submission.id })
     const withdrawn = await conversations.getConversationSubmission(targetConversationId, submission.requestId)
     assert.ok(withdrawn?.unplaced)
-    const second = await work<DispatchReceipt>('dispatch', input)
-    await work('work_update', { operation: 'stop_waiting', requestId: 'stop-waiting', workId: second.workId, conversationId: sourceConversationId, expectedOwnerVersion: 0, expectedRevision: 1 })
-    const third = await work<DispatchReceipt>('dispatch', input)
-    const update = {workId:third.workId, conversationId: sourceConversationId}
-    await work('work_update',{...update,requestId:'fix',operation:'amend',expectedOwnerVersion: 0, expectedRevision:1,text:'Check the other platform too'})
-    await work('work_update',{...update,requestId:'stop',operation:'cancel',expectedOwnerVersion: 0, expectedRevision:2})
-    assert.ok((await conversations.getConversationSubmission(targetConversationId,`collaboration:dispatch:${third.workId}`))?.unplaced)
+    const second = await send('stop')
+    const command = { messageId: second.messageId, conversationId: sourceConversationId }
+    const stopped = await collaborate<MessageReceipt>('stop_waiting', command)
+    assert.equal(stopped.stoppedWaiting, true)
+    assert.equal(stopped.delivery, 'queued')
+    assert.ok(stopped.inputId)
+    assert.equal((await conversations.getConversationSubmission(targetConversationId, stopped.inputId))?.status, 'queued')
+    await collaborate('withdraw', command)
+    const third = await send('withdraw')
+    assert.ok(third.inputId)
+    const cancelled = await collaborate<MessageReceipt>('withdraw', { messageId: third.messageId, conversationId: sourceConversationId })
+    assert.equal(cancelled.delivery, 'withdrawn')
+    assert.ok((await conversations.getConversationSubmission(targetConversationId, third.inputId))?.unplaced)
   } finally { release.resolve() }
   await conversations.waitForIdle(targetConversationId)
-  await waitFor(async () => (await work<{ items: { phase: string }[] }>('work', { range: 'global', includeClosed: true, targetConversationId })).items.every(d => d.phase === 'cancelled'))
+  await waitFor(async () => {
+    const { items } = await collaborate<MessagePage>('messages', { range: 'global', targetConversationId })
+    return items.length === 3 && items.every(item => item.delivery === 'withdrawn' && !item.waiting)
+  })
   await act('detach', { projectId, conversationId: targetConversationId })
   assert.equal(conversations.getConversation(targetConversationId).completionSeq, 1)
 })
@@ -544,7 +559,7 @@ test('项目引用整库或空目录只保存一个范围，按需列举、搜�
 test('a discussion proposal is an inert timeline entry, scoped to its source and an optional peer', async t => {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t })
   const { plugins, conversations } = kernel
-  const work = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(collaboration, action, input) as Promise<T>
+  const collaborate = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(collaboration, action, input) as Promise<T>
   const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
   const { id: projectId } = await act<Project>('create', { name: 'Client', defaultWorkspaceId: 'web', resources: [
     { id: 'web', kind: 'workspace', name: 'Browser', nodeId: 'local', cwd: '/web' },
@@ -582,19 +597,19 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   assert.equal(next.reference.label, 'Planning')
   assert.deepEqual([next.profileId, next.nodeId, next.cwd], ['assistant', 'local', '/web'])
   assert.deepEqual(next.suggestions, [topic])
-  const batch = await work<DiscussionDestination>('suggest_discussion', proposed)
+  const batch = await collaborate<DiscussionDestination>('suggest_discussion', proposed)
   assert.deepEqual(batch.suggestions, proposed.suggestions)
   assert.deepEqual(batch.reference, next.reference)
   assert.deepEqual(conversations.listConversations().map(c => c.id), before)
   assert.deepEqual(conversations.getConversation(targetConversationId), peerBefore)
   assert.deepEqual(directory(), original)
-  assert.deepEqual(await work('work', { range: 'global', includeClosed: true, sourceConversationId: id }), { total: 0, items: [], unavailable: [] })
+  assert.deepEqual(await collaborate('messages', { range: 'global', sourceConversationId: id }), { total: 0, items: [], unavailable: [] })
   assert.deepEqual(((await commands(other.id)) as DiscussionDestination).suggestions, [topic])
   await assertRejectsCode(() => commands(child.id), 'conversation_scope_violation')
   const remote = await plugins.invokeAction(collaboration, 'suggest_discussion', { ...suggestion, conversationId: targetConversationId },
     { conversationId: id }, { surface: 'run_action' }) as DiscussionDestination
   assert.equal(remote.reference.target, `conversation:${targetConversationId}`)
-  const offer = (payload: object) => work<DiscussionDestination>('suggest_discussion', { conversationId: id, ...payload })
+  const offer = (payload: object) => collaborate<DiscussionDestination>('suggest_discussion', { conversationId: id, ...payload })
   const propose = (patch: object) => offer({ suggestions: [topic, { ...topic, ...patch }] })
   for (const patch of [{ draft: ' /clear' }, { title: '  ' }, { targetConversationId: id }, { unknown: true }, { draft: 'a'.repeat(2001) }]) {
     await assertRejectsCode(() => propose(patch), 'validation_error')
@@ -622,13 +637,13 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
 
 test('discussion references bind both conversations to the original project and survive a safe retry', async t => {
   const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t })
-  const work = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(collaboration, action, input) as Promise<T>
+  const collaborate = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(collaboration, action, input) as Promise<T>
   const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
   const { id: projectId } = await act<Project>('create', { name: 'Design' })
   const other = await act<Project>('create', { name: 'Elsewhere' })
   const { id } = await conversations.createConversation({ title: 'a'.repeat(179) + ' b' })
   await act('attach', { projectId, conversationId: id })
-  const { reference } = await work<DiscussionDestination>('suggest_discussion', { conversationId: id, suggestions: [{ title: 'Focus', draft: 'What should receive focus?' }] })
+  const { reference } = await collaborate<DiscussionDestination>('suggest_discussion', { conversationId: id, suggestions: [{ title: 'Focus', draft: 'What should receive focus?' }] })
   assert.equal(reference.label, 'a'.repeat(179))
   const draft = { meta: { [pluginId]: { scopeId: projectId } }, references: [reference] }
   const receiver = await conversations.createConversation({})
@@ -660,8 +675,8 @@ test('a disabled profile owner cannot supply a project default', async t => {
   await assertRejectsCode(change, 'profile_inactive', 400)
 })
 
-test('两个项目直接派工，首轮只使用目标项目上下文，重启后复用原目标并回报发起方', async t => {
-  const dataDir = useTempDir(t, 'helmx-project-dispatch-')
+test('跨项目发送请求，首轮只使用目标项目上下文，重启后复用原目标并回复发起方', async t => {
+  const dataDir = useTempDir(t, 'helmx-project-send-')
   const senderDir = join(dataDir, 'sender-checkout'), receiverDir = join(dataDir, 'receiver-checkout')
   await Promise.all([mkdir(senderDir), mkdir(receiverDir)])
   const boot = () => openMinimalRuntime([createProjectsPlugin(), createCollaborationPlugin(), createMemoryPlugin()], { t, dataDir })
@@ -686,12 +701,13 @@ test('两个项目直接派工，首轮只使用目标项目上下文，重启�
   let prompt = ''
   first.faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('Started.') }])
   const input = { sourceConversationId, targetScope: { pluginId, id: receiver.id }, text: 'Check the release', requestId: 'release' }
-  const delegated = await plugins.invokeAction(collaboration, 'dispatch', input) as DispatchReceipt
-  const { targetConversationId, workId } = delegated
+  const delegated = await plugins.invokeAction(collaboration, 'send', input) as MessageReceipt
+  const { targetConversationId, messageId } = delegated
   await conversations.waitForIdle(targetConversationId)
-  assert.equal(delegated.scope, undefined)
-  assert.equal(delegated.revision, 1)
-  assert.equal(delegated.next, 'worker')
+  assert.deepEqual(delegated.sourceScope, { pluginId, id: sender.id })
+  assert.deepEqual(delegated.targetScope, input.targetScope)
+  assert.equal(delegated.requireReply, true)
+  assert.equal(delegated.rootMessageId, messageId)
   const target = conversations.getConversation(targetConversationId)
   assert.equal(target.parentConversationId, undefined)
   assert.equal(target.profileId, 'reviewer')
@@ -704,20 +720,25 @@ test('两个项目直接派工，首轮只使用目标项目上下文，重启�
   await assertRejectsCode(() => project('detach', { projectId: receiver.id, conversationId: targetConversationId }), 'project_conversation_busy')
   await first.close()
   const { kernel, faux } = await boot()
-  const again = () => kernel.plugins.invokeAction(collaboration, 'dispatch', input)
+  const again = () => kernel.plugins.invokeAction(collaboration, 'send', input)
   assert.deepEqual(await again(), delegated)
   assert.equal(kernel.conversations.getConversation(targetConversationId).completionSeq, 1)
   faux.setResponses([fauxAssistantMessage('Reviewed.')])
-  const receipt = await kernel.plugins.invokeAction(collaboration, 'report', {
-    revision: 1, workId, kind: 'result', summary: 'Verified', conversationId: targetConversationId,
-  }) as ReportOutput
-  assert.equal(receipt.recipientConversationId, sourceConversationId)
+  const receipt = await kernel.plugins.invokeAction(collaboration, 'send', {
+    replyTo: messageId, intent: 'result', text: 'Verified', sourceConversationId: targetConversationId, requestId: 'verified',
+  }) as MessageReceipt
+  assert.deepEqual(receipt.sourceScope, input.targetScope)
+  assert.deepEqual(receipt.targetScope, delegated.sourceScope)
+  assert.equal(receipt.targetConversationId, sourceConversationId)
   await kernel.conversations.waitForIdle(sourceConversationId)
   assert.equal(kernel.conversations.getConversation(other.id).completionSeq, 0)
-  assert.deepEqual(await again(), { ...delegated, next: 'owner' })
+  assert.deepEqual(await again(), delegated)
+  const thread = await kernel.plugins.invokeAction(collaboration, 'messages', { conversationId: sourceConversationId, rootMessageId: messageId }) as MessagePage
+  assert.equal(thread.total, 2)
+  assert.equal(thread.items.find(item => item.messageId === messageId)?.replyMessageId, receipt.messageId)
   await kernel.plugins.disable(pluginId)
-  await assertRejectsCode(again, 'dispatch_scope_changed')
-  await assertRejectsCode(() => kernel.plugins.invokeAction(collaboration, 'dispatch', { sourceConversationId, text: 'private' }), 'dispatch_scope_changed')
+  await assertRejectsCode(again, 'message_scope_changed')
+  await assertRejectsCode(() => kernel.plugins.invokeAction(collaboration, 'send', { sourceConversationId, text: 'private', requestId: 'private' }), 'message_scope_changed')
 })
 
 test('目标项目未设置默认角色和工作区时使用顶层会话默认值，不继承发起方角色或目录', async t => {
@@ -728,23 +749,23 @@ test('目标项目未设置默认角色和工作区时使用顶层会话默认�
   await profiles.save({ id: 'sender', name: 'Sender', cwd: sourceCwd })
   const source = await conversations.createConversation({ profileId: 'sender' })
   const project = await plugins.invokeAction(pluginId, 'create', { name: 'Empty' }) as Project
-  const request = { sourceConversationId: source.id, targetScope: { pluginId, id: project.id }, text: 'Review' }
+  const request = { sourceConversationId: source.id, targetScope: { pluginId, id: project.id }, text: 'Review', requestId: 'review' }
   faux.setResponses([fauxAssistantMessage('Started')])
-  const { targetConversationId } = await plugins.invokeAction(collaboration, 'dispatch', request) as DispatchReceipt
+  const { targetConversationId } = await plugins.invokeAction(collaboration, 'send', request) as MessageReceipt
   await conversations.waitForIdle(targetConversationId)
   const target = conversations.getConversation(targetConversationId)
   assert.equal(target.cwd, cwd)
   assert.equal(target.profileId, 'assistant')
   assert.equal((plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, target.id).value as { projectId: string }).projectId, project.id)
   faux.setResponses([fauxAssistantMessage('Received')])
-  const additional = await plugins.invokeAction(collaboration, 'dispatch', { ...request, text: 'Additional work' }) as DispatchReceipt
+  const additional = await plugins.invokeAction(collaboration, 'send', { ...request, text: 'Additional review', requestId: 'additional' }) as MessageReceipt
   assert.notEqual(additional.targetConversationId, target.id)
   await conversations.waitForIdle(additional.targetConversationId)
   assert.equal(conversations.getConversation(target.id).completionSeq, 1)
 })
 
-test('人工委托仍以 agent 投递，停用时删除目标后重启不能重派', async t => {
-  const dataDir = useTempDir(t, 'helmx-retired-dispatch-')
+test('人工发送仍以 agent 投递，停用时删除目标后只回复一次阻塞消息，重启不能改投', async t => {
+  const dataDir = useTempDir(t, 'helmx-retired-send-')
   const boot = () => openMinimalRuntime([createProjectsPlugin(), createCollaborationPlugin()], { t, dataDir })
   const first = await boot()
   const { plugins, conversations } = first.kernel
@@ -756,15 +777,22 @@ test('人工委托仍以 agent 投递，停用时删除目标后重启不能重�
   const input = { text: 'Review', sourceConversationId: source.id, targetConversationId: target.id, targetScope: { pluginId, id: projectId }, requestId: 'review' }
   const caller = { surface: 'http', authKind: 'user' } as const
   first.faux.setResponses([fauxAssistantMessage('Received')])
-  await plugins.invokeAction(collaboration, 'dispatch', input, {}, caller)
+  const original = await plugins.invokeAction(collaboration, 'send', input, {}, caller) as MessageReceipt
   await conversations.waitForIdle(target.id)
   const entry = (await conversations.getConversationDetail(target.id)).entries.find(e => e.kind === 'helmx.input')
   assert.equal((entry?.data as { origin: string }).origin, 'agent')
   await plugins.disable(collaboration)
   await conversations.deleteConversation(target.id)
+  first.faux.setResponses([fauxAssistantMessage('Acknowledged deletion.')])
   await plugins.enable(collaboration)
+  await conversations.waitForIdle(source.id)
   await first.close()
   const { kernel } = await boot()
-  await assertRejectsCode(() => kernel.plugins.invokeAction(collaboration, 'dispatch', input, {}, caller), 'dispatch_closed', 409)
+  assert.deepEqual(await kernel.plugins.invokeAction(collaboration, 'send', input, {}, caller), original)
+  const replies = await kernel.plugins.invokeAction(collaboration, 'messages', {
+    conversationId: source.id, replyTo: original.messageId,
+  }) as MessagePage
+  assert.deepEqual(replies.items.map(item => [item.intent, item.automatic, item.targetConversationId]), [['blocked', true, source.id]])
+  await assertRejectsCode(() => kernel.plugins.invokeAction(collaboration, 'send', { ...input, targetConversationId: next.id }, {}, caller), 'request_id_conflict', 409)
   assert.equal(kernel.conversations.getConversation(next.id).lastEntryId, next.lastEntryId)
 })

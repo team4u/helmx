@@ -7,10 +7,11 @@ import { conversationEnvironment } from '../conversation-state.js'
 import { lastAssistantText, truncate } from '../entry-text.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, projectIdSchema, type ProjectContextCapability } from '../projects/contracts.js'
 import { cid, hiddenMembership, sameScope, scopeProvider, scopeSchema } from './contracts.js'
-import { keyOf } from './work-ledger.js'
-import { assertCanDispatch, resolvePeer } from './dispatch-target.js'
+import { keyOf } from './message-store.js'
+import { assertCanDispatch } from '../contracts.js'
+import { resolvePeer } from './message-target.js'
 import { topLevel } from './member.js'
-import { changeId } from './work-contracts.js'
+import { changeId } from './message-contracts.js'
 
 export const receiptFields = { conversationId: s.optional(cid), requestId: changeId }
 const material = s.object({

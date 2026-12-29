@@ -169,7 +169,7 @@ export function buildGlobalActivitySummary(
     const statusTone = conversationTone(bucket, agg.hasError)!
     const isViewed = unviewedTreeTone(agg, background, viewedConvs) === null
     const maxUpdatedAt = members.reduce((latest, member) => member.updatedAt > latest ? member.updatedAt : latest, root.updatedAt)
-    const detail = agg.workLabel ?? composeHonestTreeSummary({ ...agg, t })
+    const detail = composeHonestTreeSummary({ ...agg, t })
     const target: ResolvedTarget = { kind: 'conversation', conversationId: agg.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
     const erroredIds = agg.hasError ? members.filter((m) => m.status === 'error').map((m) => m.id) : []
@@ -179,7 +179,7 @@ export function buildGlobalActivitySummary(
       sourceKind: 'conversation',
       bucket,
       statusTone,
-      statusLabel: t(agg.trackedAttention ? 'status.needsAttention' : TONE_LABEL_KEY[statusTone]),
+      statusLabel: t(TONE_LABEL_KEY[statusTone]),
       title: root.title.trim() || t('conv.labelWithId', { id: root.id }),
       icon: 'message-square',
       sourceLabel: resolveProfileSourceLabel(root.profileId, profiles, locale),

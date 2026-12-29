@@ -27,7 +27,7 @@
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果（面板头不重复面板名，只留真实数字徽章与「工作流库」/ 批量恢复动作；运行卡默认折叠，失败或中止的运行在卡头直接露出原因，展开后由详情错误提示承接；详情只在运行自身状态与子树有效状态不同时才显示「状态」行）；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理从任务行预览完整会话并可在其中停止，多步工作流与外部运行时在展开详情底部或运行弹窗底部经二次确认中止）。
 - **对话中的工作流引用**。在输入框任意位置输入 `@` 并选择「工作流」分组，或直接按名称和描述搜索。可在同一条消息里附多个定义。「绑定新会话」将同样的引用放进待命草稿，首次发送时才创建会话。可以引用定义来提问、比较或讨论修改。助手会看到名称、描述、用途与参数 Schema，源码通过 `builtin:workflow.get` 按需读取。
-- **对话中的运行确认**。请求运行引用的定义时，助手可以预填已知参数。`run`、`run_graph` 和 `SubagentWorkflow` 共用启动确认。引擎解析执行目标和相对日期，AskDoc 按定义的参数 Schema 展示默认值和预填值。你可以补充必填项或修改参数，再选择「确认并运行」。服务端校验提交的最终值。校验失败时可在原卡片修正。批准只授权这一次启动。取消、拒绝、超时或请求中断会结束待确认请求。审批期间定义内容或执行环境改变时，需要重新申请。获批启动后，断点恢复沿用已确认的源码与参数快照。当前回合里的引用按实际启动的定义匹配，发起较早消息里的引用可传 `reference` 字段。工作流库独立运行、预设、自动化编排和 DSL 嵌套沿用原入口。
+- **对话中的运行确认**。请求运行引用的定义时，助手可以预填已知参数。`run`、`run_graph` 和 `SubagentWorkflow` 共用启动确认。引擎解析执行目标和相对日期，AskDoc 按定义的参数 Schema 展示默认值和预填值。你可以补充必填项或修改参数，再选择「确认并运行」。服务端校验提交的最终值。校验失败时可在原卡片修正。批准只授权这一次启动。取消、拒绝、超时或请求中断会结束待确认请求。审批期间定义内容或执行环境改变时，需要重新申请。获批启动后，断点恢复沿用已确认的源码与参数快照。当前回合里的引用按实际启动的定义匹配，包括其他会话转发的引用。转发本身不授予执行权限。运行较早消息里的引用可传 `reference` 字段。工作流库独立运行、预设、自动化编排和 DSL 嵌套沿用原入口。
 - 工作台将等待审批的任务排在最前，其次是运行中的任务，两组均按创建时间倒序。已结束任务按结束时间倒序，首屏最多显示最近 20 条已结束的顶层任务，点击「加载更多」继续查看。卡片保留子任务和续跑关系，数量徽章显示总数。
 - **工作流库**。从侧边栏打开「工作流库」，可查看工作流定义、快捷预设和运行记录。快捷预设跨设备同步执行目标、参数、日期规则与运行通知。点击行尾按钮或在全局搜索中按 `Alt+Enter` 可直接运行。设置了 `confirmBeforeRun` 的预设会先请求确认。打开定义可填写本次参数。启动后表单自动关闭。
 - **运行记录**。定义和预设的历史记录每页显示 20 条。可以搜索历史、查看实时步骤与结果、处理审批、中止、全新重跑、断点重放，或把结果带进对话。入口指示灯在运行时显示蓝色，等待审批时显示黄色。
@@ -79,16 +79,19 @@ helmx workflows resume-failed --standalone
 - **派工门槛（每回合投影到 `prompt.tools.guidelines`）**：`subagent` / `SubagentWorkflow` 与 `builtin:swarm` 共用「默认在当前回合直接完成」的同一套指引；只有用户明确要求委派或协作、独立子任务明显并行、需要独立上下文（盲审、避免撑爆本会话）才委派。需要隔离工作树 / 分支是工作区要求而非委派理由：当前会话应自己取得受管工作树（[`builtin:worktree`](worktree.md) 的 `worktree_attach_current`，可用时）而不是为了拿工作树派子代理；`isolation: 'worktree'` 只在已经决定委派时为子代理分配隔离树。
 - **`subagent`（单子代理派生）**：
   - 支持 `agentType`（Profile ID 或插件外部运行时 `<namespace>:<kind>`，不得填 `tier/<id>` 或具体模型）、`model` / `effort`（支持 `tier/<id>` 或 `provider/model`）、`nodeId`（显式 `'local'` 切回 Hub 本机，远端节点需兼容 `cwd`，与 `resume` 互斥）、`cwd`、`fork`（从父会话上下文分叉，与 `resume` 互斥）、`isolation: 'worktree'`（经 `agent_spawn` 交 [`builtin:worktree`](worktree.md) 分配）、`schema`、`gate`（退出码非 0 判失败）、`attachments`（产物 ID 数组）、`maxSubagentDepth` 及 `resume`（凭 `runId`、`execution.conversationId` 或 `executionId` 续接已结束子代理；对仍运行中的子代理或工作流调用 `resume` 会被显式拒绝，仅在 `notifyParentOnSettle === true` 时如实说明将自动结算汇报，并按归属/运行时能力按需引导 `workflow_steer`）。
-  - **并发相同调用防护（`InflightSubagentRegistry`）**：同一父会话内若已存在语义完全相同的在途 `subagent` 调用或活跃后台子代理运行（`subagentCallSignature` 覆盖 `prompt`、`label`、`agentType`、`nodeId`、`cwd`、`isolation`、`fork`、`resume`、`model`、`effort`、`gate`、`maxSubagentDepth`、`schema`、`attachments`，排除 `callId`、`requestId`、`agentId` 与 `background`），第二次调用立即被拒绝（`duplicate_subagent_call`）。需要并行多份副本时，传入不同的 `label` 即可区分。
+  - **并发相同调用防护（`InflightSubagentRegistry`）**：同一父会话、同一来源下若已存在语义完全相同的在途 `subagent` 调用或活跃后台子代理运行（`subagentCallSignature` 覆盖 `prompt`、`label`、`agentType`、`nodeId`、`cwd`、`isolation`、`fork`、`resume`、`model`、`effort`、`gate`、`maxSubagentDepth`、`schema`、`attachments`，排除 `callId`、`requestId`、`agentId` 与 `background`），第二次调用立即被拒绝（`duplicate_subagent_call`）。需要并行多份副本时，传入不同的 `label` 即可区分。
 - **`SubagentWorkflow`（确定性 JS DSL 编排）**：
   - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 [技能来源优先级](../guides/profiles-skills-memory.md#2-技能来源优先级与目录继承)直接读取，Agent 无需复读脚本源码），或传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验），新启动支持 `dateRules`。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
 - **后台策略与汇报投递（`deliverAgentReport`）**：
-  - 默认策略按**目标父会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
+  - 默认策略按**目标父会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（有消息来源的结果或临时切模期间使用 `whenBusy: 'followUp'` 排队送达，避免晚到结果混入当前请求。其余忙态使用 `steer`；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
   - **派工后按需结束回合，禁止阻塞等待**：策略单一来源集中在 `packages/plugins/src/dispatch-guidelines.ts`——每回合注入 `prompt.tools.guidelines` 的 `BACKGROUND_DELEGATION_GUIDELINE` 定义后台行为规则（可继续独立工作；当后续推进依赖后台结果时简告用户并结束回合，由宿主自动投递结果并唤醒空闲会话；禁止通过轮询或阻塞把当前回合挂住），后台 `running` 句柄附带的 `BACKGROUND_STARTED_INSTRUCTION` 仅简洁重申当前状态与下一步动作；工具/参数描述与运行中拒绝消息各自聚焦用途、约束与诚实的通知语义，不在多个位置重复拷贝长段机制说明。
-  - 同步 `subagent` 直走内核 `ctx.host.spawnAgent` 按 `(parentConversationId, parentToolCallId)` 幂等重连，不写 `WorkflowRun` 磁盘账本；后台 `subagent` 与 `SubagentWorkflow` 均由账本持久化跟踪。
+  - 从会话消息启动的同步和后台子代理、工作流均持久化到现有运行账本。`runs`、`inspect` 和后台结果保留 `source`，包括发起会话 `conversationId`、初始请求 `requestId`、本次输入 `inputId` 和可确认的上游执行 `upstreamExecutionId`。同一会话续接时保留原始请求并关联上一运行。直接调用同步子代理同样登记运行编号，没有宿主消息时不推测消息归属。`rerunFromRunId` 使用新请求的来源，`resumeFromRunId` 保留续接关系。
+  - 从当前会话消息调用 `workflow.run`，异步执行完成或失败时向本会话投递一次结果。指定 `wait: true` 时直接返回结果。后台汇报按运行 ID 去重。中止的运行、已被续跑接管的旧运行和已被其他运行接管的原生子会话不再补发旧结果，仍可通过 `inspect` 查看。其他请求的到来不会取消原运行的汇报。
+  - 同一来源的重复调用会被拒绝。不同步骤、不同请求可以独立执行。有意并行执行相同规格的副本时使用不同 `label`。用 `runId` 定位结果或停止指定运行。子会话被后续运行复用后，旧运行不能再向它插话、切换模型或中止它。
 - **`workflow_steer`（动态在途纠偏）**：
   - 用 `runId` 指定运行中的原生后台子代理，允许跨会话插话。消息记录调用会话和实际父会话。DSL 多节点工作流及外部执行不支持插话。
   - 目标必须属于运行的子树、归属 `helmx` 且未进入级联取消。`ctx.host.submitInputGuarded` 在提交时原子复核归属与 `expectedStateSeq`。`steered: true` 表示投递成功。
+  - 父会话的追加要求沿用同一个 `runId`。原始 `source` 保持不变。结算时按子会话提交顺序核对回执，`guidance.inputId` 记录最后一条实际进入子会话的父会话输入。排队中、已撤回或没有回执的输入不会覆盖它。重启只对账，避免重复发送指令。
 - **`workflow_switch_model`（运行中热切换 / 原地重启切模）**：
   - 通过 `switch_model` 动作的 `exposeAsTool` 开放给有权编排的会话（叶子/`helmx` 会话在 `before_turn` 自动剥离，并在 `helmx.planning-orchestration-tools` 声明）；
   - 支持对单个后台子代理或指定 `nodeId` 的工作流原生 `agent()` 节点切换 `model`（`provider/model` 或 `tier/<id>`）与 `effort`；默认 `restart: false` 走运行中热切（`appliedMode: 'live'`，不中断在途工具，下一次 LLM 请求生效；若节点存在待审批 `AskDoc`，原子拒报 `409 ask_pending`）；仅单子代理运行支持 `restart: true`（在**同一个 `runId` 下原地中止当前回合、换模型并重启新回合**，完整保留 worktree hold 且不发假中止汇报；多步 DSL 工作流传 `restart: true` 显式报 `400` 拒绝）。
@@ -135,7 +138,8 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 - **技能中心**通过 `SKILL_CATALOG_SLOT` 和 `SKILL_BADGE_SLOT` 显示 `workflows/` 中的脚本数量和文件分组。停用工作流插件后，这些脚本仍可作为普通参考文件阅读。
 - **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。委派门槛、后台默认与「盲审」指引单一来源在 `SKILL.md`，`subagents.md` 只保留选项级细节：盲审用独立上下文（不 `fork`）加只含最小证据的自包含简报（diff 或提交区间、带退出码的失败命令与裁剪输出、约束），`fork` 继承父会话框架与盲点、不算盲审；确定性约束（测试、类型、lint）走 `gate` 而非按规范类别加审查 Agent。
 - **前端 5 个贡献面**：
-  - 子代理汇报、工作流汇报和子代理收到的纠偏各占一条独立消息。单行显示类型和任务名或来源会话，失败、中止和损坏也保持单行。点击打开详情，可查看和复制原文、阅读 Markdown 结果或错误诊断，并按可用资源打开来源会话、子会话、工作台、工作树或外部执行。
+  - 子代理汇报、工作流汇报和子代理收到的纠偏各占一条独立消息。单行显示类型和任务名或来源会话，失败和损坏也保持单行。点击打开详情，可查看和复制原文、阅读 Markdown 结果或错误诊断，并按可用资源打开来源会话、子会话、工作台、工作树或外部执行。
+    - 汇报的 `meta.backgroundRunId` 标识实际运行，`meta.source` 和 `meta.guidance` 分别记录启动与追加输入的来源。消息端可以通过 `helmx.conversation-activity` 的 `lookup(parentId, runId, childId?)` 核对父会话、运行和可选的子会话，查询在途或已结算的状态与来源。
     - 汇报从 `meta.report` 读取结算快照。单子代理显示结算时记录的模型、有效思考强度和执行耗时。工作流显示节点总数和从创建到结算的耗时。缺失的事实留空，续跑和后续切模都不会改写已送达的汇报。模型收到的消息正文保持原样。
   - `subagent` 和 `SubagentWorkflow` 各占一条普通执行记录。异步派工获接纳后即显示成功，耗时只计算本次调用。后台执行的状态和耗时可在活动托盘、工作台和按需打开的详情中查看。详情保留子会话、工作台和工作树检视入口。`workflow_switch_model` 同样使用可折叠的普通工具行，展示模型、目标会话和生效方式。详情提供子会话和运行记录入口。
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
@@ -179,9 +183,9 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 ### 从会话选择执行目标和历史范围
 
 - `run` 启动新运行、`save` 读取脚本时默认使用当前会话。传 `conversationId` 可选其他会话。传 `standalone: true` 或任一 `nodeId`、`cwd`、`profileId` 可独立执行，不能同时传 `conversationId`。例如 `run_action({ actionId: "builtin:workflow.run", input: { name: "report", standalone: true, nodeId: "build", cwd: "/srv/report", profileId: "ops" } })`。使用自带环境的预设时传 `standalone: true`。需要引用审批的启动必须绑定会话。
-- `subagent`、`run_graph`、`task_page` 和 `child_links` 通过 `conversationId` 选父会话，省略时使用当前会话。跨会话操作不会将调用方的回合输入 ID 绑定到目标工作。后台结果汇报给目标父会话。引用审批留在调用会话，审批卡标出目标会话和环境。脚本的插件动作沿用发起会话身份，`env.exec`、脚本读取和派工使用运行目标。
+- `subagent`、`run_graph`、`task_page` 和 `child_links` 通过 `conversationId` 选父会话，省略时使用当前会话。跨会话操作的 `source.conversationId` 保留实际调用方。后台结果汇报给目标父会话。引用审批留在调用会话，审批卡标出目标会话和环境。脚本的插件动作沿用发起会话身份，`env.exec`、脚本读取和派工使用运行目标。
 - `runs` 和 `resume_failed` 默认限当前会话。可显式选择 `conversationId`、`standalone: true` 或 `all: true`。无调用会话时，查询默认全局，批量恢复须明确范围。`resume_failed` 按创建时间恢复并返回逐项跳过原因。通过 `runId` 检视、中止、纠偏和切模可以跨会话。重跑与续跑沿用原会话归属。
-- 受限主体按绑定会话校验。`restrictToCwd` 会阻止改用其他执行环境。派生深度、活跃协作组和 Plan 守卫继续生效。不能中止包含自身的运行或重启自身，不能自批。
+- 受限主体按绑定会话校验。`restrictToCwd` 会阻止改用其他执行环境。派生深度、编组成员边界和 Plan 守卫继续生效。不能中止包含自身的运行或重启自身，不能自批。
 
 ### 相对日期规则
 

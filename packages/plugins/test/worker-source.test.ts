@@ -29,7 +29,7 @@ function runWorkerRaw(
   return new Promise((resolve, reject) => {
     const worker = new Worker(WORKER_SOURCE, {
       eval: true,
-      workerData: { body, argsJson: opts.args === undefined ? undefined : JSON.stringify(opts.args), itemCap: 4096, nestedCap: opts.nestedCap ?? 256 },
+      workerData: { body, depth: 0, argsJson: opts.args === undefined ? undefined : JSON.stringify(opts.args), itemCap: 4096, nestedCap: opts.nestedCap ?? 256 },
     })
     const outcome: WorkerOutcome = { status: 'error', agentCalls: [], workflowRefs: [] }
     let settled = false

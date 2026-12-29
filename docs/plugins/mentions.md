@@ -22,7 +22,7 @@
 请用只读视角审查当前分支的并发安全边界，重点检查文件锁与超时取消路径。
 ```
 
-3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据、执行位置与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），点名只指定角色。单次分析可用 `subagent`，固定流程内的代理步骤用 `SubagentWorkflow`，二者使用 `agentType`。持续协同用 `swarm_dispatch_worker`，独立委托新建会话用 `collaboration_dispatch`，二者使用 `profileId`。已有会话按编号选择，沿用该会话角色。提问不授权正式委托。
+3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据、执行位置与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），点名只指定角色。单次分析可用 `subagent`，固定流程内的代理步骤用 `SubagentWorkflow`，二者使用 `agentType`。持续协同用 `swarm_dispatch_worker`，独立委托新建会话用 `collaboration_send`，二者使用 `profileId`。已有会话按编号选择，沿用该会话角色。提问不授权正式委托。
 
 ### 2. 在输入框中 `@` 引用工作区文件
 

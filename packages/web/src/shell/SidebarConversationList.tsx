@@ -33,14 +33,14 @@ import {
   useModelDisplay,
   usePersistedState,
 } from '@helmx/ui'
-import { conversationTrackingCandidates, isConversationArchived, isConversationRunning, parseNavigationTarget, type ConversationDetail, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived, isConversationRunning, parseNavigationTarget, type ConversationDetail, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
 import { useLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { conversationIndex } from '../lib/conversation-index.js'
-import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   SIDEBAR_RECENT_LIMIT,
   buildConversationTreeItemModel,
@@ -63,8 +63,6 @@ import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gest
 import { conversationScopeKey, conversationRootFilter, resolveConversationScope, projectOf } from '../overview/conversation-groups.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
 import { useConversationGrouping, useDirectoryMembers } from '../overview/use-conversation-grouping.js'
-import { trackingSources, useConversationTracking } from '../overview/use-conversation-tracking.js'
-import { trackingWithHistory, useTrackingHistory } from '../overview/use-tracking-history.js'
 import { SidebarFilterChips } from './SidebarFilterChips.js'
 import { useConversationFilters, useSidebarFilterPanel } from './use-conversation-filters.js'
 import { useSidebarPosition } from './use-sidebar-position.js'
@@ -282,13 +280,11 @@ function SidebarHoverPreviewContent({
 }
 
 const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
-  card, tracking, workLabel, viewedConversationIds, active, split, navClassSuffix,
+  card, viewedConversationIds, active, split, navClassSuffix,
   ctx, project, profileAmbiguous = false,
   renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
-  tracking?: 'open' | 'resolved'
-  workLabel?: string
   viewedConversationIds: ReadonlySet<number>
   active: boolean
   split: boolean
@@ -407,10 +403,6 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
   const trailingParts: ReactNode[] = []
   let statusSummaryText = ''
   if (card.bucket === 'needs_attention') {
-    if (!card.hasWaiting && !card.hasError) {
-      statusSummaryText = workLabel ?? t('status.needsAttention')
-      leadingParts.push(<span key="attention" className="sidebar-overview-meta-warn">{statusSummaryText}</span>)
-    }
     if (card.hasWaiting) {
       statusSummaryText = t('shell.overview.waitingForYou')
       leadingParts.push(<ElapsedTimer key="attention" since={waitingSince} prefixLabel={t('shell.overview.waitingForYou')} className="sidebar-overview-meta-warn tabular-nums" />)
@@ -427,8 +419,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={summary}>{summary}</span>)
     }
   } else {
-    if (workLabel) leadingParts.push(<span key="work">{workLabel}</span>)
-    statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('status.completed') : t('status.idle'))
+    statusSummaryText = card.bucket === 'unread_done' ? t('status.completed') : t('status.idle')
   }
 
   const showUpdatedTime = (card.bucket === 'idle' || card.bucket === 'unread_done') && card.root.updatedAt > 0
@@ -492,12 +483,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
           headClassName="sidebar-overview-head"
           titleSlot={titleSlot}
           title={inlineProfile ? <><span className="truncate">{titleText}</span>{inlineProfile}</> : titleText}
-          titleLeading={<>
-            {tracking && <span className="sidebar-tracking" title={t(tracking === 'open' ? 'shell.sidebar.following' : 'shell.sidebar.resolved')}>
-              <HelmxIcon name={tracking === 'open' ? 'bookmark-plus' : 'check-circle'} size={12} />
-            </span>}
-            {card.root.pinned && <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />}
-          </>}
+          titleLeading={card.root.pinned && <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />}
           triggerClassName="nav-item-main nav-open sidebar-overview-open"
           titleClassName={inlineProfile ? 'nav-item-label sidebar-inline-profile' : 'nav-item-label'}
           triggerProps={{
@@ -569,9 +555,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const liveTrees = useHelmxSelector(selectAttentionTrees)
   const query = limitOverviewSearch(search.trim())
   const searchActive = !!(query || profileId)
-  const trackingKeys = useMemo(() => [...trackingSources(store.groupedUi.pluginSlots, store.plugins).keys()], [store.groupedUi.pluginSlots, store.plugins])
-  const trackingDocs = usePluginDocsSubset(trackingKeys)
-  const trackedIds = useMemo(() => new Set(conversationTrackingCandidates(Object.values(trackingDocs))), [trackingDocs])
   const remoteSearch = useSidebarConversationSearch({
     q: query || undefined, profileId: profileId || undefined, scope: activeScope || undefined,
     locale: store.locale, blocked: !!scopeIssue,
@@ -624,25 +607,18 @@ export function SidebarConversationList({ store, background, viewedConversationI
     if (renamingId !== null) ids.add(renamingId)
     return ids
   }, [primary, store.rightTarget, requestedId, renamingId])
-  const discoveryIds = useMemo(() => new Set([...retainedIds, ...trackedIds]), [retainedIds, trackedIds])
-  const retainedSummaries = useRetainedConversationSummaries(discoveryIds, 'parents')
+  const retainedSummaries = useRetainedConversationSummaries(retainedIds, 'parents')
   const retainedById = useMemo(() => conversationIndex(retainedSummaries.summaries), [retainedSummaries.summaries])
   const coldRetained = useMemo(() => retainedSummaries.summaries.filter(c => !liveById.has(c.id)), [retainedSummaries.summaries, liveById])
   const trees = useMemo(() => mergeSidebarTrees(liveTrees, coldRetained, retainedById, background), [liveTrees, coldRetained, retainedById, background])
   const queryIds = useMemo(() => new Set(remoteSearch.result?.rows.map(({ row }) => row.root.id)), [remoteSearch.result])
-  const queryRoots = useMemo(() => {
-    const roots = new Map(coldRetained.map(c => [c.id, c]))
-    for (const { row } of remoteSearch.result?.rows ?? []) if (!liveById.has(row.root.id)) roots.set(row.root.id, row.root)
-    return roots.size ? roots : undefined
-  }, [coldRetained, remoteSearch.result, liveById])
-  const membershipIds = useMemo(() => [...trees.map(tree => tree.root.id), ...queryIds, ...trackedIds], [trees, queryIds, trackedIds])
+  const membershipIds = useMemo(() => [...trees.map(tree => tree.root.id), ...queryIds], [trees, queryIds])
   const membership = useDirectoryMembers(catalog, membershipIds)
   const directories = membership.directories
   const resolvedScope = useMemo(() => resolveConversationScope(directories, activeScope), [directories, activeScope])
   const includeRoot = useMemo(() => activeScope && !scopeIssue
     ? conversationRootFilter(resolvedScope, activeScope === 'independent' ? directories : undefined) : catalogFilter,
     [activeScope, scopeIssue, resolvedScope, directories, catalogFilter])
-  const { tracking, attention, failures, workLabels } = useConversationTracking(directories, resolvedScope, queryRoots)
   const { profileLabels, hiddenProfileIds } = useMemo(() => {
     const enabled = collectEnabledPluginIds(store.plugins)
     return {
@@ -667,22 +643,22 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }
   const baseCards = useMemo(() => buildSidebarLiveCards({
     trees, background, profileLabels, hiddenProfileIds, viewed: effectiveViewedIds,
-    heldUnreadIds, retainedIds, queryIds, includeRoot, attention, failures, asks, t,
+    heldUnreadIds, retainedIds, queryIds, includeRoot, asks, t,
   }), [trees, background, profileLabels, hiddenProfileIds, effectiveViewedIds, heldUnreadIds,
-    retainedIds, queryIds, includeRoot, attention, failures, asks, t])
+    retainedIds, queryIds, includeRoot, asks, t])
   const allCards = useMemo(() => includeRoot ? baseCards.filter(card => includeRoot(card.root)) : baseCards, [baseCards, includeRoot])
   const searchCards = useMemo(() => {
     if (!remoteSearch.result) return searchActive ? [] : allCards
     const cards = projectViewedOverviewCards(mergeSidebarSearchCards({
       liveCards: allCards, retained: retainedById,
-      result: remoteSearch.result, includeRoot, background, attention, failures, asks, t,
+      result: remoteSearch.result, includeRoot, background, asks, t,
     }), effectiveViewedIds)
     if (!remoteSearch.recent) return cards
     const byRoot = new Map(allCards.map(card => [card.root.id, card]))
     for (const card of cards) byRoot.set(card.root.id, card)
     return [...byRoot.values()].sort(compareOverviewCards)
   }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, retainedById,
-    includeRoot, background, attention, failures, asks, t, effectiveViewedIds])
+    includeRoot, background, asks, t, effectiveViewedIds])
   const rowProject = (id: number) => {
     if (activeScope) return
     const owner = projectOf(directories, id)
@@ -738,7 +714,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     return { entries, renderedRoots, workingIds }
   }, [cardGroups, activeCollapsedKeys])
-  const { resolved } = useTrackingHistory(trackingDocs, workingIds)
   useEffect(() => { setSidebarWorkingSet(workingIds) }, [workingIds, setSidebarWorkingSet])
   useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
   const listWindow = useSidebarWindow(entries, rovingContainerRef, SIDEBAR_WORKING_SET_ROVING_SELECTOR)
@@ -935,8 +910,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
       <SidebarWorkingSetRootRow
         key={card.root.id}
         card={card}
-        tracking={trackingWithHistory(tracking.get(card.root.id), resolved, card.root.id)}
-        workLabel={workLabels.get(card.root.id)}
         viewedConversationIds={card.root.unread ? effectiveViewedIds : EMPTY_VIEWED_IDS}
         active={rootPresence.active}
         split={rootPresence.splitSecondary}

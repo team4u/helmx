@@ -27,16 +27,10 @@ import type { WorkflowServiceHost } from './types.js'
 const MAX_SCRIPT_READ_BYTES = MAX_SCRIPT_LENGTH * 4
 const WINDOWS_DRIVE_RELATIVE = /^[A-Za-z]:($|[^\\/])/
 
-export const WORKFLOW_SKILL_SOURCE_SCHEMA = s.object(
-  {
-    skillId: s.string({ minLength: 1, description: 'Skill ID visible to the current conversation/profile or Hub' }),
-    path: s.string({
-      minLength: 1,
-      description: 'Relative path to the companion script inside the skill bundle (e.g. workflows/review.js)',
-    }),
-  },
-  { description: 'Load a companion workflow script directly from a Skill bundle' },
-)
+export const WORKFLOW_SKILL_SOURCE_SCHEMA = s.object({
+  skillId: s.string({ minLength: 1 }),
+  path: s.string({ minLength: 1, description: 'Script path relative to the skill' }),
+})
 
 export function validateWorkflowSkillRef(raw: unknown): WorkflowSkillRef {
   if (!isPlainObject(raw)) throw new HelmxError('validation_error', 'skill 必须是 { skillId, path } 对象', 400)

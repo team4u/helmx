@@ -162,7 +162,7 @@ export interface WorkflowHost {
   invokeAction(
     actionId: string,
     input: unknown,
-    context: { index: number; signal?: AbortSignal },
+    context: { index: number; signal?: AbortSignal; depth: number },
   ): Promise<{ pluginId: string; actionId: string; result: unknown }>
   runNodeScript?(
     request: WorkflowNodeScriptCallRequest,
@@ -185,6 +185,7 @@ export interface RunRuntimeCaps {
 }
 
 export interface RunWorkflowOptions extends Partial<RunRuntimeCaps> {
+  nestingDepth?: number
   runId?: string
   script: string
   args?: unknown
@@ -235,6 +236,7 @@ export interface WorkerAgentCallPayload extends WorkerScopedPayloadBase {
 }
 
 export interface WorkerActionCallPayload extends WorkerScopedPayloadBase {
+  depth: number
   actionId: unknown
   input: unknown
   opts: unknown

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type ConversationSummary, type ConversationTreeQuery, type Profile } from '@helmx/protocol'
+import { type ConversationSummary, type ConversationTreeQuery, type Profile } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { ROW_LONG_PRESS_DELAY_MS, ROW_TOUCH_CLICK_SUPPRESS_MS } from '../src/shell/sidebar-gesture-model.js'
 import {
@@ -17,7 +17,7 @@ import {
 import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { jsonOk, stubFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { deferred, makePlugin, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
 import { archiveQueryFixture, cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
@@ -175,23 +175,16 @@ test('侧栏按项目、角色和关键词叠加筛选根会话', async () => {
   })
 })
 
-test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工作台和定位', async () => {
-  const cold = conv({ id: 42, title: 'Cold release', profileId: 'coder', createdAt: 10, updatedAt: 10 })
+test('侧栏通过服务端搜索快照外的根会话，保留审批、工作台和定位', async () => {
+  const cold = conv({ id: 42, title: 'Cold release', profileId: 'coder', pendingAskCount: 1, createdAt: 10, updatedAt: 10 })
   const warm = conv({ id: 1, title: 'Warm release mentions #42' })
   const other = conv({ id: 2, profileId: 'coder', title: 'Other project' })
-  const plugin = makePlugin({ id: 'ext:tracking-fixture' })
   const project = groupDirectoryFixture()
   const roster = project.pluginDocs['demo:teams/roster']
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 }, kernelBootId: 'sidebar-boot' })
-  const snapshot = makeSnapshot({ bootId: 'sidebar-boot', conversationCoverage: 'sparse', conversations: [warm, other], plugins: [...project.plugins, plugin],
-    ui: [...project.uiContributions, { pluginId: plugin.id, surface: 'plugin.slot', spec: {
-      id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'index', client: { module: 'index.tsx', export: 'Badge' },
-    } }], pluginDocs: [
+  const snapshot = makeSnapshot({ bootId: 'sidebar-boot', conversationCoverage: 'sparse', conversations: [warm, other], plugins: project.plugins,
+    ui: project.uiContributions, pluginDocs: [
       { pluginId: project.plugins[0]!.id, name: 'roster', value: { ...roster, byConversation: { ...roster.byConversation, 42: 'a' } } },
-      { pluginId: plugin.id, name: 'index', value: { byConversation: { 42: 'open' }, work: [
-        { workId: 'release', sourceConversationId: 1, targetConversationId: 42, title: 'Release', phase: 'review', updatedAt: 1,
-          requiresUser: true, scope: { id: 'a', pluginId: project.plugins[0]!.id } },
-      ] } },
     ],
   })
   store.observeConversationSnapshot(snapshot, snapshot.conversations)
@@ -221,7 +214,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
   }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
   try {
     const container = await renderList(store)
-    assert.deepEqual(rootIds(container), [42, 2, 1])
+    assert.deepEqual(rootIds(container), [2, 1])
     await openFilters(container)
     const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
     await actType(input, 'warm')
@@ -236,7 +229,6 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
     await flushMicrotasks()
     assert.deepEqual(store.getSidebarWorkingSet(), [42])
     assert.ok(container.querySelector('[data-conversation-id="42"] .status-dot-blocked'))
-    assert.ok(container.querySelector('[data-conversation-id="42"] .sidebar-tracking'))
     assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort(), [1, 2])
     const request = stub.calls.find(call => (call.json as ConversationTreeQuery | undefined)?.q === '#42')?.json as ConversationTreeQuery
     assert.deepEqual([request.rootsOnly, request.source, request.bucket, request.includeDirectoryMatches], [true, 'human', 'all', false])
@@ -488,30 +480,24 @@ test('定位冷会话在点查归属完成后才决定是否清除项目筛选',
   } finally { reads.restore() }
 })
 
-test('稀疏快照按项目读取最近八个空闲根，显示手动标记并保留定位目标', async () => {
+test('稀疏快照按项目读取最近八个空闲根，保留置顶和定位目标', async () => {
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']
   const outside = Array.from({ length: 8 }, (_, index) => conv({ id: index + 1, updatedAt: 1_000 + index }))
   const scoped = Array.from({ length: 10 }, (_, index) => conv({ id: index + 20, createdAt: index + 1, updatedAt: 100 - index }))
   const pinned = conv({ id: 40, pinned: true })
-  const followed = conv({ id: 41 })
   const child = conv({ id: 42, parentConversationId: 29, title: 'Cold child' })
   const archived = conv({ id: 43, tags: [ARCHIVED_TAG], updatedAt: 700 })
-  const tracker = makePlugin({ id: 'ext:sidebar-recent' })
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, kernelBootId: 'recent-boot' })
   const snapshot = makeSnapshot({ bootId: 'recent-boot', conversationCoverage: 'sparse', conversations: [...outside, pinned],
-    plugins: [...fixture.plugins, tracker],
-    ui: [...fixture.uiContributions, { pluginId: tracker.id, surface: 'plugin.slot', spec: {
-      id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'index', client: { module: 'index.tsx', export: 'Badge' },
-    } }], pluginDocs: [
+    plugins: fixture.plugins, ui: fixture.uiContributions, pluginDocs: [
       { pluginId: fixture.plugins[0]!.id, name: 'roster', value: { ...directory,
-        byConversation: Object.fromEntries([...scoped, pinned, followed, child, archived].map(c => [c.id, 'a'])) } },
-      { pluginId: tracker.id, name: 'index', value: { byConversation: { [followed.id]: 'open', 22: 'resolved' } } },
+        byConversation: Object.fromEntries([...scoped, pinned, child, archived].map(c => [c.id, 'a'])) } },
     ],
   })
   store.observeConversationSnapshot(snapshot, snapshot.conversations)
   store.updateLive(prev => applySnapshot(prev, snapshot))
-  const server = [...snapshot.conversations, ...scoped, followed, child, archived]
+  const server = [...snapshot.conversations, ...scoped, child, archived]
   queryReply = ({ json }) => archiveQueryFixture(store, json as ConversationTreeQuery, server)
   const fetchBeforeRetained = globalThis.fetch
   const retained = stubFetchJson({
@@ -524,27 +510,25 @@ test('稀疏快照按项目读取最近八个空闲根，显示手动标记并�
   }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBeforeRetained(input, init) })
   try {
     const container = await renderList(store)
-    assert.deepEqual(rootIds(container), [40, 41, 8, 7, 6, 5, 4, 3, 2])
+    assert.deepEqual(rootIds(container), [40, 8, 7, 6, 5, 4, 3, 2, 1])
     assert.equal(stub.calls.length, 0)
     await filterByProject(container, 'Alpha')
-    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26])
-    assert.ok(container.querySelector('[data-group-key="bucket:idle"] [data-conversation-id="41"] .sidebar-tracking'))
-    assert.ok(container.querySelector('[data-conversation-id="22"] .sidebar-tracking'))
+    assert.deepEqual(rootIds(container), [40, 20, 21, 22, 23, 24, 25, 26, 27])
     assert.deepEqual(stub.calls[0]?.json, { scope: 'groups:demo:teams/roster/a', locale: 'en', rootsOnly: true, recentIdle: true, limit: 8 })
     await requestLocate(child.id)
     await waitForCondition(() => !!container.querySelector('[data-conversation-id="29"][data-located="true"]'))
-    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 29])
+    assert.deepEqual(rootIds(container), [40, 20, 21, 22, 23, 24, 25, 26, 27, 29])
     assert.ok(document.activeElement === container.querySelector('[data-conversation-id="29"] .nav-open'))
     assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 40])
     const retainedIds = retained.calls.flatMap(call => JSON.parse(new URLSearchParams(call.search).get('conversationIds') ?? '[]') as number[])
-    assert.deepEqual(retainedIds, [41, 42, 29])
+    assert.deepEqual(retainedIds, [42, 29])
 
     const liveChild = conv({ id: 44, parentConversationId: 28, ownedBy: 'helmx' })
     await act(() => store.updateLive(prev => applyEventFrame(prev, { seq: prev.seq + 1, event: { type: 'conversation.upsert', conversation: liveChild } })))
     assert.ok(!rootIds(container).includes(liveChild.id))
     await requestLocate(liveChild.id)
     await waitForCondition(() => document.activeElement === container.querySelector('[data-conversation-id="28"] .nav-open'))
-    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 28])
+    assert.deepEqual(rootIds(container), [40, 20, 21, 22, 23, 24, 25, 26, 27, 28])
   } finally { retained.restore() }
 })
 

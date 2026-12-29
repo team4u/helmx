@@ -7,7 +7,6 @@ import { assertPrebuiltEntryIntegrity, materializePrebuiltBundle, readPrebuiltCl
 import {
   errorMessageOf,
   HelmxError,
-  OVERVIEW_CARD_META_SLOT,
   UI_CLIENT_REF_FIELDS,
   UI_SURFACES,
   assertModuleRefShape,
@@ -182,10 +181,8 @@ export class UiRegistry {
   }
 
   usesConversationActivityDoc(pluginId: string, name: string): boolean {
-    return this.ui.get(pluginId)?.some(({ surface, spec }) => isPlainObject(spec) && (
-      surface === 'plugin.slot' && spec.target === OVERVIEW_CARD_META_SLOT && spec.trackingDoc === name ||
-      surface === 'workbench.panel' && isPlainObject(spec.badge) && Boolean(spec.badge.byConversationField) && spec.badge.doc === name
-    )) === true;
+    return this.ui.get(pluginId)?.some(({ surface, spec }) => surface === 'workbench.panel' && isPlainObject(spec) &&
+      isPlainObject(spec.badge) && Boolean(spec.badge.byConversationField) && spec.badge.doc === name) === true;
   }
 
   listUi(activePluginIds?: Iterable<string>): PluginUiContribution[] {

@@ -30,7 +30,7 @@ export const conversationTreeQuerySchema = s.object({
   metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
   metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
   rootsOnly: s.optional(s.boolean({ description: 'Match only roots and keep their tree activity on each row.' })),
-  recentIdle: s.optional(s.literal(true, { description: 'Return a single updatedAt-ordered page of unpinned idle human roots in scope, regardless of follow-up marks.' })),
+  recentIdle: s.optional(s.literal(true, { description: 'Return a single updatedAt-ordered page of unpinned idle human roots in scope.' })),
   includeDirectoryMatches: s.optional(s.boolean({ description: 'Match text against linked directory labels, nodes and paths. Defaults to true.' })),
   rowsRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Require the rows and sort keys to match a previous response.' })),
   groupKey: s.optional(groupKey),
@@ -92,8 +92,6 @@ const row = s.object({
   hasError: field.bool, hasWaiting: field.bool, compacting: field.bool,
   attentionIds: s.optional(s.array(POS)),
   backgroundActive: s.optional(s.literal(true)), childBackgroundActive: s.optional(s.literal(true)),
-  tracking: s.optional(s.enum(['open', 'resolved'] as const)),
-  trackedAttention: s.optional(s.literal(true)), trackedFailure: s.optional(s.literal(true)),
   activeDescendantCount: COUNT,
 })
 const option = s.object({ id: field.nonEmpty, label: field.str })
@@ -105,7 +103,7 @@ const group = s.object({
 export const conversationTreeQueryResultSchema = s.object({
   bootId: field.nonEmpty, seq: COUNT, rowsRevision: field.nonEmpty,
   coverage: s.object({
-    activity: s.literal('native'), tracking: s.enum(['public', 'unavailable'] as const),
+    activity: s.literal('native'),
     unavailableDirectories: s.array(field.nonEmpty),
   }),
   counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, idle: COUNT, archived: COUNT }),

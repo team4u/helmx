@@ -16,7 +16,6 @@ import {
   parseWorkflowSpawnMeta,
   type ConversationDepthCapability,
   type ConversationDepthFact,
-  type ConversationSpawnGuardCapability,
 } from '../contracts.js'
 import {
   asDeletedConversationId,
@@ -25,6 +24,7 @@ import {
   ignoreConversationNotFound,
 } from '../shared-helpers.js'
 import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './actions.js'
+import type { SpawnParent } from './action-origin.js'
 import type { RunsProjection } from './projection.js'
 import type { WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
@@ -42,6 +42,8 @@ export interface ManagedSubagentEntry {
 
 export interface ManagedSubagentRegistry {
   hydrate(): void
+  ownerOf(id: number): string | undefined
+  spawnParent(target?: number, caller?: number, upstream?: SpawnParent): SpawnParent | undefined
   depthFactsOf(conversationId: number): { managed: boolean; depth: number; maxSubagentDepth: number; forked: boolean }
   registerManagedSubagent(
     conversationId: number,
@@ -52,10 +54,11 @@ export interface ManagedSubagentRegistry {
       parentConversationId: number
       maxSubagentDepth: number
       ceilingExplicit: boolean
+      inherited: boolean
       forked?: boolean
     },
   ): void
-  assertCanSpawn(conversationId: number): void
+  assertReattach(conversationId: number, parentId: number, runId?: string): void
   pruneConversation(conversationId: number): void
 }
 
@@ -94,6 +97,7 @@ function validateExternalDepthFact(conversationId: number, pluginId: string, fac
     !Number.isInteger(fact.depth) ||
     fact.depth < 1 ||
     fact.depth > HARD_MAX_SUBAGENT_DEPTH ||
+    (fact.maxSubagentDepth !== undefined && (!Number.isInteger(fact.maxSubagentDepth) || fact.maxSubagentDepth < fact.depth || fact.maxSubagentDepth > HARD_MAX_SUBAGENT_DEPTH)) ||
     (fact.leaf !== undefined && typeof fact.leaf !== 'boolean')
   ) {
     throw new HelmxError('subagent_record_invalid', `插件 ${pluginId} 返回的会话 ${conversationId} 深度事实无效`, 500, {
@@ -108,7 +112,6 @@ export function createManagedSubagentRegistry(deps: {
   depthDoc: PluginSessionDocHandle<ManagedSubagentEntry | null>
   configuredMaxSubagentDepth: () => number
   externalDepthSources?: () => ReadonlyArray<ProvidedCapability<ConversationDepthCapability>>
-  externalSpawnGuards?: () => ReadonlyArray<ProvidedCapability<ConversationSpawnGuardCapability>>
 }): ManagedSubagentRegistry {
   const { depthDoc } = deps
   const entries = new Map<number, ManagedSubagentEntry>()
@@ -128,6 +131,7 @@ export function createManagedSubagentRegistry(deps: {
       let matched = false
       let depth = 0
       let isLeaf = false
+      let ceiling: number | undefined
       for (const provider of deps.externalDepthSources()) {
         const raw = provider.impl?.depthOf?.(conversationId)
         if (raw === undefined) continue
@@ -135,9 +139,10 @@ export function createManagedSubagentRegistry(deps: {
         matched = true
         if (validated.depth > depth) depth = validated.depth
         if (validated.leaf === true) isLeaf = true
+        if (validated.maxSubagentDepth !== undefined) ceiling = Math.min(ceiling ?? HARD_MAX_SUBAGENT_DEPTH, validated.maxSubagentDepth)
       }
       if (matched) {
-        return { managed: true, depth, maxSubagentDepth: isLeaf ? depth : Math.max(depth, deps.configuredMaxSubagentDepth()), forked: false }
+        return { managed: true, depth, maxSubagentDepth: isLeaf ? depth : Math.max(depth, ceiling ?? deps.configuredMaxSubagentDepth()), forked: false }
       }
     }
     return { managed: false, depth: 0, maxSubagentDepth: deps.configuredMaxSubagentDepth(), forked: false }
@@ -155,15 +160,35 @@ export function createManagedSubagentRegistry(deps: {
       }
     },
     depthFactsOf,
+    ownerOf: id => entries.get(id)?.runId,
+    spawnParent(target, caller, upstream) {
+      let inherited = upstream
+      for (const id of new Set([target, caller])) {
+        if (id === undefined) continue
+        const facts = depthFactsOf(id)
+        if (!facts.managed) continue
+        inherited = {
+          depth: Math.max(inherited?.depth ?? 0, facts.depth),
+          maxSubagentDepth: Math.min(inherited?.maxSubagentDepth ?? HARD_MAX_SUBAGENT_DEPTH, facts.maxSubagentDepth),
+        }
+        if (inherited.depth >= inherited.maxSubagentDepth) throw depthExceededError(inherited.depth, inherited.maxSubagentDepth, id)
+      }
+      return inherited
+    },
     registerManagedSubagent(conversationId, meta) {
       const existing = entries.get(conversationId)
+      const depth = Math.max(existing?.depth ?? 0, meta.depth)
+      let ceiling = meta.maxSubagentDepth
+      if (existing && !meta.ceilingExplicit) {
+        ceiling = meta.inherited ? Math.min(existing.maxSubagentDepth, ceiling) : existing.maxSubagentDepth
+      }
       const next: ManagedSubagentEntry = compactObj({
         ...(existing ?? {}),
         agentType: meta.agentType ?? existing?.agentType,
-        runId: meta.runId ?? existing?.runId,
-        depth: existing?.depth ?? meta.depth,
+        runId: meta.runId,
+        depth,
         parentConversationId: existing?.parentConversationId ?? meta.parentConversationId,
-        maxSubagentDepth: meta.ceilingExplicit ? meta.maxSubagentDepth : (existing?.maxSubagentDepth ?? meta.maxSubagentDepth),
+        maxSubagentDepth: Math.max(depth, ceiling),
         createdAt: existing?.createdAt ?? Date.now(),
         forked: existing?.forked === true || meta.forked === true ? true : undefined,
       })
@@ -172,11 +197,10 @@ export function createManagedSubagentRegistry(deps: {
       depthDoc.set(conversationId, next)
       flushDepth(conversationId, '登记')
     },
-    assertCanSpawn(conversationId) {
-      for (const provider of deps.externalSpawnGuards?.() ?? []) provider.impl?.assertCanSpawn?.(conversationId)
-      const facts = depthFactsOf(conversationId)
-      if (facts.managed && facts.depth + 1 > facts.maxSubagentDepth) {
-        throw depthExceededError(facts.depth, facts.maxSubagentDepth, conversationId)
+    assertReattach(conversationId, parentId, runId) {
+      const entry = entries.get(conversationId)
+      if (entry && (entry.runId !== runId || entry.parentConversationId !== parentId)) {
+        throw new HelmxError('ownership_conflict', '子会话已由其他运行接管，拒绝恢复旧执行', 409, { conversationId, runId })
       }
     },
     pruneConversation(conversationId) {
@@ -214,15 +238,15 @@ export function registerWorkflowHooks(
   ctx.hook.onAgentSpawn(
     async (request, next) => {
       const spawnMeta = parseWorkflowSpawnMeta(request.meta)
-      const parentFacts = registry.depthFactsOf(request.parentConversationId)
+      if (request.reattach?.conversationId) registry.assertReattach(request.reattach.conversationId, request.parentConversationId, spawnMeta.runId)
+      const upstream = spawnMeta.runId ? workflows.spawnParentOf(spawnMeta.runId) : undefined
+      const inherited = registry.spawnParent(request.parentConversationId, undefined, upstream)
+      const parentFacts = inherited ?? registry.depthFactsOf(request.parentConversationId)
       const childDepth = parentFacts.depth + 1
-      if (parentFacts.managed && childDepth > parentFacts.maxSubagentDepth) {
-        throw depthExceededError(parentFacts.depth, parentFacts.maxSubagentDepth, request.parentConversationId)
-      }
       const isFork = request.fork === true
       const explicitCeiling = spawnMeta.maxSubagentDepth
       const childCeiling = explicitCeiling ?? (isFork ? childDepth : parentFacts.maxSubagentDepth)
-      if (childCeiling < childDepth || (parentFacts.managed && childCeiling > parentFacts.maxSubagentDepth)) {
+      if (childCeiling < childDepth || (inherited && childCeiling > inherited.maxSubagentDepth)) {
         throw new HelmxError(
           'validation_error',
           `maxSubagentDepth 必须至少为目标层级 ${childDepth}，受管子代理不能提高继承的上限 ${parentFacts.maxSubagentDepth}`,
@@ -231,9 +255,12 @@ export function registerWorkflowHooks(
         )
       }
       const original = request.onResolved
+      // A graph can outlive this spawn and another run can take over its child.
+      let finished = false
       await next({
         ...request,
         onResolved: (info) => {
+          if (finished) return
           if (info.conversationId !== undefined) {
             registry.registerManagedSubagent(
               info.conversationId,
@@ -244,13 +271,14 @@ export function registerWorkflowHooks(
                 parentConversationId: request.parentConversationId,
                 maxSubagentDepth: childCeiling,
                 ceilingExplicit: explicitCeiling !== undefined,
+                inherited: inherited !== undefined,
                 forked: isFork ? true : undefined,
               }),
             )
           }
           original?.(info)
         },
-      })
+      }).finally(() => { finished = true })
     },
     { priority: 300 },
   )

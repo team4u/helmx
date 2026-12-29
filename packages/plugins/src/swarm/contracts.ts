@@ -5,7 +5,7 @@ import {
   type ConversationScope, type ConversationSummary, type HelmxPluginContext,
   type Infer, type MaybePromise, type PluginActionContext, type PluginDocHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
-import { SWARM_PLUGIN_ID, WORK_ID_INPUT, workIdentity } from '../contracts.js'
+import { EXECUTION_SOURCE_SCHEMA, HARD_MAX_SUBAGENT_DEPTH, type ExecutionSource, SWARM_PLUGIN_ID } from '../contracts.js'
 import {
   BOARD_POST_KINDS, hasStandbyBrief, isExternalSender, type StandbyMember, type MemberLiveState,
   type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc,
@@ -121,7 +121,7 @@ export interface CollabGroupRuntime {
   syncCoordinatorProjection(coordinatorConversationId: number): void
   onConversationUpsert(conversationId: number): void
   onConversationDeleted(conversationId: number): Promise<void>
-  createGroup(input: { coordinatorConversationId: number; workId?: string; inputIds?: readonly string[]; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
+  createGroup(input: { coordinatorConversationId: number; source?: ExecutionSource; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
   updateGroup(groupId: string, patch: { title?: string; objective?: string }): Promise<void>
   addMemberWithBrief(
     groupId: string,
@@ -180,6 +180,7 @@ export const worktreeSnapshotSchema = s.object({
 })
 
 export const boardPostSchema = s.object({
+  source: s.optional(EXECUTION_SOURCE_SCHEMA),
   seq: posInt(), groupId: nonEmptyStr(), from: nonEmptyStr(),
   to: s.array(s.string({ minLength: 1 })), resolvedTargets: s.array(s.string({ minLength: 1 })),
   wake: s.boolean(), kind: s.enum(BOARD_POST_KINDS), refs: s.array(posInt()), body: s.string(),
@@ -197,6 +198,7 @@ const inflightNudgeSchema = s.object({
 const unansweredRecoverySchema = s.object({ toSeq: posInt(), nextAttempt: posInt(), exhausted: s.optional(s.boolean()) })
 
 export const boardMemberSchema = s.object({
+  source: s.optional(EXECUTION_SOURCE_SCHEMA),
   name: nonEmptyStr(), conversationId: posInt(), profileId: nonEmptyStr(),
   access: s.enum(['readwrite', 'readonly'] as const), isolation: s.enum(['inherit', 'worktree'] as const),
   nodeId: nonEmptyStr(), cwd: nonEmptyStr(),
@@ -214,14 +216,18 @@ export const boardMemberSchema = s.object({
 })
 
 export const memberStateSchema = s.extend(boardMemberSchema, {
+  spawnParent: s.optional(s.object({
+    depth: s.integer({ minimum: 1, maximum: HARD_MAX_SUBAGENT_DEPTH - 1 }),
+    maxSubagentDepth: s.integer({ minimum: 2, maximum: HARD_MAX_SUBAGENT_DEPTH }),
+  })),
   dispatchSnapshot: s.optional(s.object({ model: s.optional(s.string()), effort: s.optional(s.string()) })),
   dispatchKey: s.optional(nonEmptyStr()),
 })
 
-export const groupWorkFields = { workId: WORK_ID_INPUT, revision: s.optional(posInt()) }
+export const groupExecutionFields = { source: s.optional(EXECUTION_SOURCE_SCHEMA) }
 
 const collabGroupRecordSchema = s.object({
-  ...groupWorkFields,
+  ...groupExecutionFields,
   id: s.string({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN }),
   title: nonEmptyStr(), objective: s.optional(s.string()), coordinatorConversationId: posInt(),
   createKey: s.optional(nonEmptyStr()), status: s.enum(['active', 'closed'] as const),
@@ -241,7 +247,7 @@ export const swarmIndexDocSchema = s.object({
     profileId: nonEmptyStr(), groupId: nonEmptyStr(), name: nonEmptyStr(), createdAt: nonNegNum(),
   })),
   groups: s.array(s.object({
-    ...groupWorkFields,
+    ...groupExecutionFields,
     id: nonEmptyStr(), title: nonEmptyStr(), coordinatorConversationId: posInt(),
     status: s.enum(['active', 'closed'] as const), coordinatorDetached: s.optional(s.boolean()),
     activeWorkerCount: nonNegInt(), headSeq: nonNegInt(),
@@ -293,13 +299,6 @@ export const groupNotFoundError = (groupId: string): HelmxError =>
   swarmError('swarm_group_not_found', `协作组 '${groupId}' 不存在`, 404, { groupId })
 export const groupClosedError = (groupId: string, detail = '已结单'): HelmxError =>
   swarmError('swarm_group_closed', `协作组 '${groupId}' ${detail}`, 409, { groupId })
-export const coordinatorActiveSpawnError = (conversationId: number, groupId: string): HelmxError =>
-  swarmError(
-    'swarm_coordinator_active',
-    `会话 #${conversationId} 已有活跃 Swarm 协作组 '${groupId}'，请通过 swarm_dispatch_worker 在看板内派工，或先调用 swarm_close_group 结单后再使用 subagent / SubagentWorkflow`,
-    409,
-    { groupId, conversationId },
-  )
 
 export async function setConversationTags(
   ctx: HelmxPluginContext,
@@ -368,7 +367,7 @@ export function assertBoardPostKind(value: unknown): BoardPostKind {
 }
 
 export const toGroupSummary = (r: CollabGroupRecord): CollabGroupSummary => ({
-  ...workIdentity(r),
+  ...(r.source && { source: r.source }),
   id: r.id, title: r.title, coordinatorConversationId: r.coordinatorConversationId, status: r.status,
   ...(r.coordinatorDetached !== undefined ? { coordinatorDetached: r.coordinatorDetached } : {}),
   activeWorkerCount: r.members.filter((m) => m.lifecycle === 'active').length,
@@ -396,7 +395,6 @@ export function assertIndexDoc(value: unknown): SwarmIndexDoc {
 export function assertCollabGroupRecord(value: unknown): CollabGroupRecord {
   validateOrThrow(collabGroupRecordSchema, value, '协作组元数据损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
   const rec = value as CollabGroupRecord
-  if ((rec.workId === undefined) !== (rec.revision === undefined)) throw swarmError('swarm_doc_corrupt', '协作组工作归属不完整', 500)
   if (rec.inflightReport && rec.inflightReport.fromSeq > rec.inflightReport.toSeq) {
     throw swarmError('swarm_doc_corrupt', '协作组元数据损坏：inflightReport seq 范围非法', 500)
   }

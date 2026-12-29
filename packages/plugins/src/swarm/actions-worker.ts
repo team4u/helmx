@@ -6,7 +6,7 @@ import {
   DEFAULT_PROFILE_ID, HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
-import { MODEL_MCP_READINESS_CAPABILITY_ID, type AcquireWorktreeResult, type ModelMcpReadinessCapability } from '../contracts.js'
+import { assertCanDispatch, assertIndependentBrief, type ExecutionSource, type SpawnParent, MODEL_MCP_READINESS_CAPABILITY_ID, type AcquireWorktreeResult, type ModelMcpReadinessCapability } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, SWARM_PLUGIN_ID, WORKER_TAG, assertGroupId, assertMemberName, groupClosedError, memberDisplayRef,
@@ -124,10 +124,11 @@ export function createWorkerHandlers(
   }
 
   const dispatchWorker = async (
-    input: DispatchInput, conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string,
+    input: DispatchInput, conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string, source?: ExecutionSource, upstream?: SpawnParent,
   ): Promise<DispatchWorkerResult> => {
     if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new HelmxError('validation_error', 'dispatch_worker 需要 prompt（非空文本）', 400, {})
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
+    const spawnParent = assertCanDispatch(ctx, group.coordinatorConversationId, conversationId, upstream)
     if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
       const { profileId } = ctx.host.getConversation(conversationId)
       if ((await ctx.host.profiles.get(profileId))?.restrictToCwd) {
@@ -136,11 +137,11 @@ export function createWorkerHandlers(
     }
     const memberName = assertMemberName(input.name)
     const admissionBytes = postAdmissionBytes({ body: input.prompt, to: [memberName], idempotencyKey })
-    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, managementSender(group, conversationId), signal, idempotencyKey))
+    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, managementSender(group, conversationId), signal, idempotencyKey, source, spawnParent))
   }
 
   const dispatchAdmittedWorker = async (
-    input: DispatchInput, group: CollabGroupRecord, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string,
+    input: DispatchInput, group: CollabGroupRecord, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string, source?: ExecutionSource, spawnParent?: SpawnParent,
   ): Promise<DispatchWorkerResult> => {
     const access: WorkerAccess = input.access ?? 'readwrite'
     if (access !== 'readwrite' && access !== 'readonly') throw new HelmxError('validation_error', `access 非法（期望 readwrite | readonly，收到：${String(access)}）`, 400, {})
@@ -199,8 +200,9 @@ export function createWorkerHandlers(
         }
         throw swarmError('swarm_member_conflict', `协作组 '${fresh.id}' 中成员名 '${memberName}' 已被占用`, 409, { groupId: fresh.id, name: memberName })
       }
+      assertIndependentBrief(ctx, fresh.coordinatorConversationId, source, input.prompt)
       const run = () => track(`dispatch-worker:${fresh.id}:${memberName}`, () => recruit(fresh))
-      return { result: dispatchGuard.start(fresh, memberName, idempotencyKey, getConfig, run) }
+      return { result: dispatchGuard.start(fresh, memberName, idempotencyKey, getConfig, run, source, ctx.host.redact(input.prompt.trim())) }
     })
     return result
 
@@ -296,10 +298,10 @@ export function createWorkerHandlers(
           {
             name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
             nodeId: finalNodeId, cwd: finalCwd,
-            dispatchSnapshot,
+            dispatchSnapshot, ...(spawnParent && { spawnParent }),
             ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
             ...(sourceConvId !== undefined ? { forked: true } : {}),
-            lifecycle: 'active', ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
+            lifecycle: 'active', ...(source && { source }), ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
           },
           input.prompt, { wake, from },
         )
@@ -318,8 +320,11 @@ export function createWorkerHandlers(
           if (freshConv) await setConversationTags(ctx, freshConv, ARCHIVED_WORKER_TAG, [WORKER_TAG]).catch(() => {})
         }
         if (acquiredWorktreeId) {
-          await releaseWorktreeHold(ctx, groupId, memberName, acquiredWorktreeId).catch(() => {})
-          await cleanupManagedWorktree(ctx, acquiredWorktreeId).catch(error => reportError(`派工回滚时保留了工作树 ${acquiredWorktreeId}`, error))
+          try { await cleanupManagedWorktree(ctx, acquiredWorktreeId, memberHoldId(groupId, memberName)) }
+          catch (error) {
+            reportError(`派工回滚时保留了工作树 ${acquiredWorktreeId}`, error)
+            await releaseWorktreeHold(ctx, groupId, memberName, acquiredWorktreeId).catch(e => reportError('派工回滚时释放持有锁失败', e))
+          }
         }
         throw err
       }

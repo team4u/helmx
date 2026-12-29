@@ -119,6 +119,59 @@ test('主会话 abort 不取消后台子代理/工作流，显式 abort 级联�
   await env.kernel.conversations.waitForIdle(rootId)
 })
 
+test('resume 接管后，旧工作流仍可查历史节点，但取消不能跨入新运行的子树', async () => {
+  const env = sharedEnv
+  resetCase(env, 'end')
+  const { conversations, plugins } = env.kernel
+  const root = await conversations.createConversation({ title: 'cascade-takeover' })
+  const start = async (conversationId: number, name: string, body: string) => {
+    const script = `export const meta = { name: "${name}", description: "t" }\n${body}`
+    const { run } = await plugins.invokeAction('builtin:workflow', 'run', { conversationId, script }) as { run: WorkflowRunSummary }
+    return run.id
+  }
+  const old = await start(root.id, 'old-owner', 'await agent("first", { maxSubagentDepth: 2 }); await sleep(60000)')
+  await until(async () => (await listRuns(env)).find(r => r.id === old)?.nodes?.[0]?.status === 'done', '旧运行首节点完成')
+  const child = childConvs(env, root.id)[0]!
+  const { runId: current } = await plugins.invokeAction('builtin:workflow', 'subagent', {
+    conversationId: root.id, prompt: 'HANG-CHILD 接管', resume: String(child.id), background: true,
+  }) as { runId: string }
+  const nested = await start(child.id, 'nested-owner', 'return agent("HANG-CHILD 孙节点")')
+  await until(() => childConvs(env, child.id).length === 1, '新运行孙节点启动')
+  const grandchild = childConvs(env, child.id)[0]!
+  await plugins.invokeAction('builtin:workflow', 'abort', { runId: old }, { conversationId: grandchild.id })
+  const runs = await listRuns(env)
+  assert.deepEqual([old, current, nested].map(id => runs.find(r => r.id === id)?.status), ['aborted', 'running', 'running'])
+  assert.equal(runs.find(r => r.id === old)?.nodes?.[0]?.conversationId, child.id)
+  assert.equal(conversations.getConversation(grandchild.id).status, 'working')
+  await plugins.invokeAction('builtin:workflow', 'abort', { runId: current })
+  assert.equal((await listRuns(env)).find(r => r.id === nested)?.status, 'aborted')
+  await conversations.waitForIdle(root.id)
+})
+
+test('嵌套动作按上游运行级联，目标相同的独立运行继续执行', async () => {
+  const env = sharedEnv
+  resetCase(env, 'end')
+  const { plugins } = env.kernel
+  const start = async (script: string) => {
+    const { run } = await plugins.invokeAction('builtin:workflow', 'run', { script, conversationId: 1 }) as { run: WorkflowRunSummary }
+    return run.id
+  }
+  const script = 'export const meta = { name: "sleeper", description: "t" }\nawait sleep(60000)'
+  const sibling = await start(script)
+  const parent = await start(`export const meta = { name: "dispatch", description: "t" }
+    await action('builtin:workflow.run', { script: ${JSON.stringify(script)} })
+    await sleep(60000)`)
+  let nested: WorkflowRunSummary | undefined
+  await until(async () => {
+    nested = (await listRuns(env)).find(r => r.source?.upstreamExecutionId === parent)
+    return nested?.status === 'running'
+  }, '同一目标的嵌套动作已启动')
+  await plugins.invokeAction('builtin:workflow', 'abort', { runId: parent })
+  const runs = await listRuns(env)
+  assert.deepEqual([parent, nested!.id, sibling].map(id => runs.find(r => r.id === id)?.status), ['aborted', 'aborted', 'running'])
+  await plugins.invokeAction('builtin:workflow', 'abort', { runId: sibling })
+})
+
 test('human 红线（后台取消与同步信号桥）：归属翻转 human 的子会话不被中止，helmx 子会话照常中止', async () => {
   const env = sharedEnv
   // 1) 后台路径

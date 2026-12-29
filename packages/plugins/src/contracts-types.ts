@@ -146,10 +146,24 @@ export interface WorkflowRunsSignalDocState {
   updatedAt: number
 }
 
+/** Only a real turn supplies message IDs. A standalone workflow can still own nested actions. */
+export type ExecutionSource = {
+  conversationId: number
+  requestId: string
+  inputId: string
+  upstreamExecutionId?: string
+} | {
+  conversationId?: number
+  requestId?: never
+  inputId?: never
+  upstreamExecutionId: string
+}
+
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */
 export interface WorkflowRunSummary {
-  workId?: string
-  revision?: number
+  source?: ExecutionSource
+  /** Parent input behind the last correction placed in the child. */
+  guidance?: { inputId: string }
   id: string
   name: string
   /** 关联父会话 ID；独立运行（standalone）时缺省。 */
@@ -268,8 +282,7 @@ export interface WorkflowPresetView extends WorkflowPreset {
 }
 
 export interface ConversationExecution {
-  workId?: string
-  revision?: number
+  source?: ExecutionSource
   childConversationIds?: number[]
   kind: 'workflow' | 'subagent' | 'swarm'
   id: string

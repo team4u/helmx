@@ -19,8 +19,7 @@ import {
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, RUN_SETUP_TIMEOUT_MS } from '../budgets.js'
 import {
   extractWorktreeExecutionMeta,
-  workIdentity,
-  type WorkBinding,
+  continuedSource, type ExecutionSource,
   parseWorkflowSpawnMeta,
   withWorkflowSpawnMeta,
   type WorkflowNodeState,
@@ -32,6 +31,7 @@ import {
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
 import { writeRedactedStderr } from './diagnostics.js'
+import type { ActionOrigin } from '../action-origin.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import { compactObj, newRunId } from './run-repository.js'
 import { applyNodeModelSpec, executionHandle } from '../agent-execution.js'
@@ -60,8 +60,9 @@ function baseSpawnFromSpec(spec: PersistedSubagentSpec, runId?: string): Partial
 }
 
 export interface BackgroundOptions {
-  work?: WorkBinding
-  inputIds?: readonly string[]
+  source?: ExecutionSource
+  callerConversationId?: number
+  upstream?: ActionOrigin
   parentToolCallId?: string
   label?: string
   notifyParentOnSettle?: boolean
@@ -143,7 +144,8 @@ export class SubagentRunDriver {
     const header: SubagentRunHeader = compactObj({
       id: runId,
       kind: 'subagent' as const,
-      ...workIdentity(options?.work),
+      source: options?.source,
+      spawnParent: this.core.spawnParent?.(request.parentConversationId, options?.callerConversationId, options?.upstream?.spawnParent),
       name,
       conversationId: request.parentConversationId,
       parentToolCallId,
@@ -172,7 +174,7 @@ export class SubagentRunDriver {
   async resumeSubagentByRunId(
     replayHeader: SubagentRunHeader,
     replayDetail: RunDetail,
-    opts: { work?: WorkBinding; parentToolCallId?: string; explicitLabel?: string; notifyParentOnSettle?: boolean; hasSources: boolean },
+    opts: BackgroundOptions & { explicitLabel?: string; hasSources: boolean },
   ): Promise<WorkflowRunSummary> {
     if (opts.hasSources) {
       throw new HelmxError('validation_error', '对单子代理执行 resumeFromRunId 时不允许同时提供 name/script/scriptPath', 400)
@@ -199,7 +201,9 @@ export class SubagentRunDriver {
         ...baseSpawnFromSpec(verdict.spec),
       },
       compactObj({
-        work: opts.work,
+        source: opts.upstream?.source ?? continuedSource(opts.source, replayHeader),
+        upstream: opts.upstream,
+        callerConversationId: opts.callerConversationId,
         parentToolCallId: opts.parentToolCallId,
         label: opts.explicitLabel ?? (replayHeader.name !== '' ? replayHeader.name : undefined),
         notifyParentOnSettle: opts.notifyParentOnSettle ?? true,

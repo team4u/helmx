@@ -15,7 +15,7 @@ import { primaryPaneVisible, RIGHT_STAGE_INLINE_MIN_WIDTH, type ActiveModal, typ
 
 function resultReady(state: HelmxZustandState, summary?: ConversationSummary) {
   return !!summary?.unread && summary.status === 'done' && canMarkResultRead(conversationSubtreeStatus(summary,
-    state.live.conversations, state.conversationBackground.snapshot.byConversation, state.workspaceTabs.trackedAttention, state.pendingAsksByConv))
+    state.live.conversations, state.conversationBackground.snapshot.byConversation, state.pendingAsksByConv))
 }
 
 export interface UseUnreadSyncOptions {

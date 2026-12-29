@@ -65,4 +65,4 @@ Key safety flags and error semantics:
   - ownership/branch/symlink/main-worktree mismatches,
   - process-scan failures (`502 worktree_process_check_failed`).
 - **`allowUnverifiedUsage`**: omit by default. Pass `allowUnverifiedUsage: true` (CLI for terminals/scripts: `--allow-unverified-usage`) ONLY after receiving `501 worktree_usage_unverifiable` on non-Linux nodes once you have confirmed no sub-session, terminal, IDE, or background process still occupies the directory.
-- **Durable plugin holds**: sibling plugins (such as `builtin:swarm`) attach `ManagedWorktreeHold` via internal plugin-only actions (`acquire_worktree` / `release_worktree_hold`, not callable via `run_action` or HTTP). Release or close the owning group (e.g. `swarm_close_group`) before cleaning up a held worktree.
+- **Durable plugin holds**: sibling plugins (such as `builtin:swarm`) attach `ManagedWorktreeHold` via internal plugin-only actions (`acquire_worktree`, `release_worktree_hold`, `cleanup_held_worktree`, unavailable via `run_action` or HTTP). Release or close the owning group (e.g. `swarm_close_group`) before cleaning up a held worktree.

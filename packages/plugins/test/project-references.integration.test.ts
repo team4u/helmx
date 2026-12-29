@@ -58,7 +58,7 @@ test('项目与同名角色分组，手选多个项目按 ID 解析最新摘要�
     target: `screen:builtin:projects/projects?projectId=${projectId}`,
   })
   assert.equal(first.insertText, '')
-  assert.match(first.hint!, /^Design brief.*进展.*委派/)
+  assert.match(first.hint!, /^Design brief.*进展.*发送消息/)
   assert.match(second.hint!, /^Research/)
   assert.doesNotMatch(JSON.stringify([first, second]), /Private/)
   assert.doesNotMatch(await send(id, '@assistant @Beta'), /referenced_context|Design brief|Research/)
@@ -82,7 +82,7 @@ test('项目归档、删除、停用与提交前变化均显式拒绝', async t 
   assert.ok(Buffer.byteLength(tiny.content) <= 25 && tiny.totalBytes! > 25)
   assert.match(tiny.readMoreHint!, /Read-only/)
   await plugins.disable(COLLABORATION_PLUGIN_ID)
-  assert.doesNotMatch((await complete())[0]!.hint!, /委派|咨询/)
+  assert.doesNotMatch((await complete())[0]!.hint!, /发送消息|咨询/)
   assert.doesNotMatch((await resolve(2000)).contextHint!, /targetScope|collaboration/)
   await action('archive', { projectId })
   assert.deepEqual(await complete(), [])
@@ -101,7 +101,7 @@ test('所有独立个人助手均实时发现项目，原生目录只随请求�
   const native = async (conversationId: number, prefix = '') => {
     const result = await plugins.runHook('before_turn', {
       conversation: conversations.getConversation(conversationId), messages: [], inputs: [], sections: [],
-      tools: ['run_action', 'collaboration_dispatch'].map(name => ({ name, description: name, inputSchema: { type: 'object' }, execute: () => ({}) })),
+      tools: ['run_action', 'collaboration_send'].map(name => ({ name, description: name, inputSchema: { type: 'object' }, execute: () => ({}) })),
       dynamicContext: [{ id: 'earlier', text: prefix }],
     })
     if (result.action !== 'transform') return
@@ -114,7 +114,7 @@ test('所有独立个人助手均实时发现项目，原生目录只随请求�
   assert.ok(text?.includes(projectId))
   assert.match(text!, /Design brief/)
   assert.match(text!, /complete_projects/)
-  assert.match(text!, /collaboration_dispatch.*targetScope/)
+  assert.match(text!, /collaboration_send.*targetScope/)
   assert.ok(text!.includes(JSON.stringify({ pluginId: provider, id: projectId })))
   assert.doesNotMatch(text!, /Private|private\/file/)
   assert.equal(await native(id, 'x'.repeat(16380)), undefined)
@@ -148,13 +148,13 @@ test('ACP 向独立个人助手提供每轮目录，按 MCP 可见性和只读�
   const mcp = {
     connected: true,
     resolveActionTool: (key: string) => key === `${provider}.activity` ? { kind: 'direct' as const, toolName: 'read_progress' }
-      : key === `${COLLABORATION_PLUGIN_ID}.dispatch` ? { kind: 'meta' as const, metaToolName: 'invoke', actionId: key } : undefined,
+      : key === `${COLLABORATION_PLUGIN_ID}.send` ? { kind: 'meta' as const, metaToolName: 'invoke', actionId: key } : undefined,
   }
   const base = { conversation: conversations.getConversation(id), nodeId: 'local', cwd: '/', isTopLevel: true, readOnly: false, mcp }
   const [directory] = await capability.buildContext(base)
   assert.equal(directory?.scope, 'turn_constraint')
   assert.ok(directory?.text.includes(projectId))
-  assert.match(directory!.text, /read_progress.*invoke\(builtin:collaboration.dispatch\).*targetScope/)
+  assert.match(directory!.text, /read_progress.*invoke\(builtin:collaboration\.send\).*targetScope/)
   assert.doesNotMatch(directory!.text, /builtin:projects\.get|run_action|Private/)
   const [readOnly] = await capability.buildContext({ ...base, readOnly: true })
   assert.match(readOnly!.text, /read_progress/)

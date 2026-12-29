@@ -158,7 +158,7 @@ test('T10 workflow MCP parity actions: native tools, human background default + 
 
   const tools = new Map<string, PluginToolSpec>(), actions = new Map<string, PluginActionSpec<unknown, unknown>>()
   const fakeCtx = { pluginId: WORKFLOW_PLUGIN_ID, host: mockHost, tool: (s: PluginToolSpec) => { tools.set(s.name, s) }, action: (s: PluginActionSpec<unknown, unknown>) => { actions.set(s.id, s) } } as unknown as HelmxPluginContext
-  const regDeps = { workflows, assertCanSpawn: () => {}, resolveBackground: (cid: number, e?: boolean) => bgPolicy.resolveBackground(cid, e), inflightSubagents: new InflightSubagentRegistry() }
+  const regDeps = { workflows, assertRunOwner: () => {}, assertCanSpawn: () => {}, resolveBackground: (cid: number, e?: boolean) => bgPolicy.resolveBackground(cid, e), inflightSubagents: new InflightSubagentRegistry() }
   registerWorkflowTools(fakeCtx, regDeps); registerWorkflowActions(fakeCtx, regDeps)
 
   assert.ok(tools.get(SUBAGENT_TOOL_NAME)?.presentationMetaSchema && tools.get(SUBAGENT_WORKFLOW_TOOL_NAME)?.presentationMetaSchema)
@@ -180,7 +180,10 @@ test('T10 workflow MCP parity actions: native tools, human background default + 
   await assertRejectsCode(async () => subagentAction.handler({ prompt: 'Reject bg', background: true }, { conversationId: 2 }), 'background_not_allowed', 400)
 
   mode = 'immediate'
-  assert.deepEqual(await subagentAction.handler({ prompt: 'Sync' }, { conversationId: 2 }), { ok: true, result: 'sync-ok', execution: { conversationId: 99, nodeId: 'local', effectiveCwd: dataDir } })
+  const { runId, ...sync } = await subagentAction.handler({ prompt: 'Sync' }, { conversationId: 2 }) as { runId: string }
+  assert.deepEqual(sync, { ok: true, result: 'sync-ok', execution: { conversationId: 99, nodeId: 'local', effectiveCwd: dataDir } })
+  assert.equal(workflows.getRun(runId).conversationId, 2)
+  assert.equal(reports.length, 1)
   await assertRejectsCode(async () => runGraphAction.handler({ conversationId: 2, script: 'return { answer: 42 }' },
     { conversationId: 1, callerPrincipal: 'test:restricted' }), 'conversation_scope_violation', 403)
 

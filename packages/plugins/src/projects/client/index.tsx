@@ -9,8 +9,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, SearchBox, Stack, useScreenTabHost,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
-import { AttachConversation, ProjectConversationDetails, ProjectHistory, ProjectResults } from './activity.tsx'
-import { ProjectArtifacts } from './artifacts.tsx'
+import { AttachConversation, ProjectConversationDetails, ProjectHistory } from './activity.tsx'
 import { ProjectList } from './catalog.tsx'
 import { ProjectDetailState } from './detail-state.tsx'
 import { projectConversationsTarget, useProjectDetails, useProjectLink, useText } from './project-model.ts'
@@ -100,11 +99,7 @@ function ProjectResourcesPage({ scope, projectId, directory, dialog }: PageProps
       {archived && <div><Badge>{t('Archived', '已归档')}</Badge></div>}
       {project && term && <ProjectHistory key={term} projectId={projectId} q={term} revision={revision} />}
       {(project || memoryDirty) && <PluginSlot name="memory" slotProps={{ projectId, onDirtyChange }} />}
-      {project && <>
-        <ProjectResults projectId={project.id} jump={openLink} dialog={dialog} />
-        <ProjectResources project={project} directory={directory} dialog={dialog} refresh={retry} />
-        <ProjectArtifacts projectId={project.id} compact={false} />
-      </>}
+      {project && <ProjectResources project={project} directory={directory} dialog={dialog} refresh={retry} />}
       {project && selectedId !== undefined && <ProjectConversationDetails key={selectedId}
         project={project} revision={revision} selectedId={selectedId} close={closeDialog} saved={saved} />}
     </Stack>

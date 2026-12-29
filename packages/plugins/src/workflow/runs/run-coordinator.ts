@@ -14,12 +14,13 @@ import {
   type AgentSpawnRequest,
   type AgentExecutionInfo,
   type ConversationSummary,
+  type HelmxHostApi,
   type ContextReference,
 } from '@helmx/protocol'
 import { WorkflowLaunchError, type WorkflowAutomation } from '../../workflow-automation.js'
 import { automationSourceHash, automationTarget, bindingPassesPayload, prepareAutomationBinding } from '../automation.js'
 import type { RunRuntimeCaps, WorkflowMeta } from '../dsl/types.js'
-import { WORKFLOW_NOTIFY_SCHEMA, workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
+import { WORKFLOW_NOTIFY_SCHEMA, continuedSource, sameInput, type ExecutionSource } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -40,6 +41,7 @@ import {
   assertBoundarySafe,
   defaultWorkflowConcurrency,
   MAX_SCRIPT_LENGTH,
+  MAX_WORKFLOW_NESTING_DEPTH,
   precheckScriptSyntax,
   validateWorkflowInputArgs,
   WORKFLOW_ACTION_CAP,
@@ -48,7 +50,9 @@ import {
   WORKFLOW_NESTED_CAP,
   WORKFLOW_TIMELINE_CAP,
 } from '../dsl/index.js'
+import type { ActionOrigin, SpawnParent } from '../action-origin.js'
 import { RunProgress } from '../dsl/progress.js'
+import { canonicalJsonStringify } from '../dsl/boundary.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
@@ -89,7 +93,7 @@ import {
   type ResolvedWorkflowScriptSource,
   type WorkflowScriptSourceInput,
 } from './script-source.js'
-import { normalizeThinkingLevel } from '../../shared-helpers.js'
+import { isConversationNotFoundError, normalizeThinkingLevel } from '../../shared-helpers.js'
 import { matchesConversationEnvironment, conversationEnvironment } from '../../conversation-state.js'
 import { applyNodeModelSpec } from '../agent-execution.js'
 import { SubagentRunDriver, type BackgroundOptions } from './subagent-driver.js'
@@ -98,6 +102,7 @@ import type {
   DslWorkflowRunHeader,
   InPlaceSubagentRestartOptions,
   InPlaceSubagentRestartResult,
+  PendingGuidance,
   PersistedSubagentSpec,
   RunDetail,
   RunHeader,
@@ -118,21 +123,22 @@ export type RunOutcome =
 
 export interface CancellationTrackerOptions {
   active: ReadonlyMap<string, ActiveRun>
+  repo: Pick<RunRepository, 'headerValues' | 'tryGetHeader'>
   parentConversationOf(id: number): number | undefined
+  ownsChild?(id: number, runId: string): boolean
 }
 
-export type BoundaryMatch = (
-  run: ActiveRun,
-  isWithin: (candidate: number, seed: number) => boolean,
-  seeds: ReadonlySet<number>,
-) => boolean
-
-/** Subtree boundary cancellation tracker: separates `boundarySeeds` from `aborted` runs with 64-round convergence. */
+/** Explicit abort follows live execution ownership. Conversation deletion covers the entire conversation subtree. */
 export class CancellationTracker {
-  private readonly cancellingCounts = new Map<number, number>()
-  private readonly boundaryCancels = new Map<string, Promise<void>>()
+  private readonly cancellingCounts = new Map<string | number, number>()
+  private readonly boundaryCancels = new Map<string | number, { root: ActiveRun | number; done: Promise<void> }>()
+  private readonly loading = new Set<{ target?: number; source?: ExecutionSource; controller: AbortController }>()
 
   constructor(private readonly options: CancellationTrackerOptions) {}
+
+  ownsChild(run: ActiveRun, id: number): boolean {
+    return run.childConversations.has(id) && this.options.ownsChild?.(id, run.runId) === true
+  }
 
   isCancelling(conversationId: number): boolean {
     return this.cancellingCounts.has(conversationId)
@@ -144,72 +150,158 @@ export class CancellationTracker {
     }
   }
 
-  async cancelBoundary(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
-    const inflight = this.boundaryCancels.get(key)
-    if (inflight !== undefined) return inflight
-    return trackLatest(this.boundaryCancels, key, this.runBoundaryCancel(key, initialBoundarySeeds, match))
+  private dispatchSource(header: RunHeader): ExecutionSource | undefined {
+    // continuedSource records the replay predecessor for attribution, even on a new request.
+    return header.replayedFrom === header.source?.upstreamExecutionId ? undefined : header.source
   }
 
-  private async runBoundaryCancel(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
-    const seeds = new Set<number>()
-    using releases = new DisposableStack()
-    const markSeed = (id: number): void => {
-      if (seeds.has(id)) return
-      seeds.add(id)
-      releases.defer(hold(this.cancellingCounts, id))
-    }
-    for (const seed of initialBoundarySeeds) markSeed(seed)
+  private linked(source: ExecutionSource | undefined): boolean {
+    const id = source?.upstreamExecutionId
+    if (!id) return false
+    const actor = source.conversationId
+    if (actor === undefined) return true
+    const child = this.options.active.get(id)?.childConversations.has(actor)
+      ?? this.options.repo.tryGetHeader(id)?.childConversationIds?.includes(actor)
+    return !child || this.options.ownsChild?.(actor, id) === true
+  }
 
-    const parentCache = new Map<number, number | undefined>()
-    const parentOf = (id: number): number | undefined => {
-      if (!parentCache.has(id)) {
-        try { parentCache.set(id, this.options.parentConversationOf(id)) } catch { parentCache.set(id, undefined) }
+  private upstreamCancelled(source: ExecutionSource | undefined): boolean {
+    if (!source?.upstreamExecutionId) return false
+    const seen = new Set<string>()
+    while (source?.upstreamExecutionId && this.linked(source)) {
+      const id: string = source.upstreamExecutionId
+      if (seen.has(id)) break
+      seen.add(id)
+      const run = this.options.active.get(id)
+      const header: RunHeader | undefined = run?.header ?? this.options.repo.tryGetHeader(id)
+      if (this.cancellingCounts.has(id) || run?.userAborted || header?.status === 'aborted') return true
+      if (!header || header.status === 'running') break
+      source = this.dispatchSource(header)
+    }
+    return false
+  }
+
+  // A read can outlive the entire cancellation window, including the upstream's live entry.
+  watchLaunch(target?: number, source?: ExecutionSource, signal?: AbortSignal) {
+    const controller = new AbortController()
+    const pending = { target, source, controller }
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    const check = (resolvedTarget = pending.target) => {
+      pending.target = resolvedTarget
+      if (resolvedTarget !== undefined) this.assertNotCancelling(resolvedTarget)
+      if (combined.aborted || this.upstreamCancelled(source)) {
+        throw new HelmxError('aborted', '启动请求或上游运行已取消', 409, { upstreamExecutionId: source?.upstreamExecutionId })
       }
-      return parentCache.get(id)
     }
-
-    const isWithin = (candidate: number, seed: number): boolean => isAncestorOrSelf(candidate, seed, parentOf)
-
-    const aborted = new Set<ActiveRun>()
-    const pending = (run: ActiveRun) => run.phase === 'active' && !aborted.has(run) && match(run, isWithin, seeds)
-    const markChildren = (run: ActiveRun) => {
-      for (const childId of run.childConversations) markSeed(childId)
+    check()
+    this.loading.add(pending)
+    return {
+      signal: combined, check,
+      [Symbol.dispose]: () => { this.loading.delete(pending) },
     }
-    for (let round = 0; round < 64; round++) {
-      // Abort callbacks can publish previously unknown children synchronously.
-      const previousSize = seeds.size
-      aborted.forEach(markChildren)
-      const next = [...this.options.active.values()].filter(pending)
-      if (next.length === 0 && seeds.size === previousSize) break
-      for (const run of next) {
-        markChildren(run)
-        for (const convId of [run.conversationId, run.carrierConversationId]) {
-          if (convId === undefined) continue
-          for (const seed of seeds) {
-            if (isWithin(convId, seed)) {
-              markSeed(convId)
-              break
-            }
-          }
+  }
+
+  cancellingRun(id: string): ActiveRun | undefined {
+    const root = this.boundaryCancels.get(id)?.root
+    return typeof root === 'number' ? undefined : root
+  }
+
+  private boundary(root: ActiveRun | number) {
+    // Settled runs can still own children or connect two actions. Only live runs receive aborts.
+    const { active, repo, parentConversationOf } = this.options
+    const edges = new Map<string | number, RunHeader[]>()
+    const members = new Set<string | number>([typeof root === 'number' ? root : root.runId])
+    const add = (key: string | number | undefined, header: RunHeader) => {
+      if (key === undefined) return
+      const list = edges.get(key)
+      if (list) list.push(header)
+      else edges.set(key, [header])
+    }
+    const index = (header: RunHeader) => {
+      const target = header.conversationId ?? (header.kind === 'workflow' ? header.carrierConversationId : undefined)
+      add(target, header)
+      add(this.dispatchSource(header)?.upstreamExecutionId, header)
+    }
+    for (const header of repo.headerValues()) if (!active.has(header.id)) index(header)
+    for (const run of active.values()) index(run.header)
+    if (typeof root === 'number') {
+      const includeTarget = (target: number | undefined) => {
+        if (target !== undefined && isAncestorOrSelf(target, root, parentConversationOf)) members.add(target)
+      }
+      for (const target of edges.keys()) if (typeof target === 'number') includeTarget(target)
+      for (const pending of this.loading) includeTarget(pending.target)
+    }
+    // Set iteration visits appended members once, including cycles in persisted references.
+    for (const key of members) {
+      if (typeof key === 'string') {
+        const children = active.get(key)?.childConversations ?? repo.tryGetHeader(key)?.childConversationIds ?? []
+        for (const child of children) if (this.options.ownsChild?.(child, key)) members.add(child)
+      }
+      for (const header of edges.get(key) ?? []) {
+        if (typeof key === 'number' || this.linked(header.source)) members.add(header.id)
+      }
+    }
+    return members
+  }
+
+  async cancelBoundary(root: ActiveRun | number, caller?: number, callerRunId?: string): Promise<void> {
+    const key = typeof root === 'number' ? root : root.runId
+    const members = this.boundary(root)
+    if (typeof root !== 'number' && ((caller !== undefined && members.has(caller)) || (callerRunId && members.has(callerRunId)))) {
+      throw new HelmxError('self_mutation_forbidden', '不能中止包含当前会话的运行', 409, { runId: root.runId, caller })
+    }
+    const inflight = this.boundaryCancels.get(key)
+    if (inflight) return inflight.done
+    const task = deferredTask()
+    this.boundaryCancels.set(key, { root, done: task.promise })
+    void this.runBoundaryCancel(root, members).then(task.resolve, task.reject)
+    try { await task.promise } finally { this.boundaryCancels.delete(key) }
+  }
+
+  private async runBoundaryCancel(root: ActiveRun | number, initial: Set<string | number>): Promise<void> {
+    const aborted = new Map<string, ActiveRun>()
+    const held = new Map<string | number, () => void>()
+    using releases = new DisposableStack()
+    const collect = (members = this.boundary(root)) => {
+      const next: ActiveRun[] = []
+      for (const [id, release] of held) {
+        if (!members.has(id)) { release(); held.delete(id) }
+      }
+      for (const id of members) {
+        if (typeof id === 'string') {
+          const run = this.options.active.get(id)
+          if (run?.phase === 'active' && !aborted.has(id)) next.push(run)
         }
-        aborted.add(run)
+        if (held.has(id)) continue
+        const release = hold(this.cancellingCounts, id)
+        held.set(id, release)
+        releases.defer(release)
+      }
+      for (const { target, source, controller } of this.loading) {
+        if ((target !== undefined && members.has(target)) || (source?.upstreamExecutionId && members.has(source.upstreamExecutionId) && this.linked(source))) {
+          controller.abort()
+        }
+      }
+      return next
+    }
+
+    let next = collect(initial)
+    for (let round = 0; next.length > 0 && round < 64; round++) {
+      for (const run of next) {
+        aborted.set(run.runId, run)
         run.userAborted = true
         run.abort.abort()
       }
+      // A synchronous abort callback can publish an initially unresolved execution.
+      next = collect()
+      if (next.length === 0) {
+        await Promise.all([...aborted.values()].map(run => run.done))
+        next = collect()
+      }
     }
-
-    if (aborted.size > 0 && [...this.options.active.values()].some(pending)) {
-      process.stderr.write(`workflow: boundary cancel ${key} reached 64-round cap\n`)
-    }
-
-    await Promise.all([...aborted].map((r) => r.done))
-
-    aborted.forEach(markChildren)
-    for (const run of [...this.options.active.values()].filter(pending)) {
-      markChildren(run)
-      run.userAborted = true
-      run.abort.abort()
-      await run.done
+    if (next.length > 0) {
+      process.stderr.write(`workflow: boundary cancel ${typeof root === 'number' ? root : root.runId} reached 64-round cap\n`)
+      await Promise.all([...aborted.values()].map(run => run.done))
     }
   }
 }
@@ -223,10 +315,11 @@ export class RunCoordinatorCore {
   readonly repo: RunRepository
   readonly library: WorkflowLibrary
   readonly cancellation: CancellationTracker
+  readonly spawnParent: WorkflowServiceOptions['spawnParent']
   readonly redact: (text: string) => string
   readonly caps: RunRuntimeCaps
   readonly deferReconcile: boolean
-  readonly resolveWork: WorkBindingCapability['resolve']
+  private readonly getConversationSubmission: WorkflowServiceOptions['getConversationSubmission']
   readonly runtimeReady = deferredTask()
   private readonly autoRecoverOption: WorkflowServiceOptions['autoRecoverOnRestart']
   private readonly writeStderr: WorkflowServiceOptions['writeStderr']
@@ -235,10 +328,8 @@ export class RunCoordinatorCore {
 
   constructor(options: WorkflowServiceOptions) {
     this.host = options.host
-    this.resolveWork = options.resolveWork ?? ((_id, requested) => {
-      if (requested !== undefined) throw new HelmxError('work_binding_unavailable', '未提供工作归属服务', 409)
-      return undefined
-    })
+    this.getConversationSubmission = options.getConversationSubmission
+    this.spawnParent = options.spawnParent
     this.redact = options.redact ?? ((text) => text)
     this.writeStderr = options.writeStderr
     this.onActivityChanged = options.onActivityChanged
@@ -263,16 +354,42 @@ export class RunCoordinatorCore {
     this.library = new WorkflowLibrary(options.dataDir)
     this.cancellation = new CancellationTracker({
       active: this.live,
-      parentConversationOf: (id) => this.host.getConversation(id).parentConversationId,
+      repo: this.repo,
+      parentConversationOf: createSafeParentLookup(id => this.host.getConversation(id)),
+      ownsChild: options.ownsChild,
     })
   }
 
-  assertWorkCurrent(conversationId: number, previous: { workId?: string; revision?: number }, inputIds?: readonly string[]): void {
-    if (previous.workId === undefined) return
-    const current = this.resolveWork(conversationId, previous.workId, inputIds)
-    if (current?.workId !== previous.workId || current.revision !== previous.revision) {
-      throw new HelmxError('work_revision_conflict', '工作已变更，无法继续执行旧版本', 409)
+  /** Keep queued receipts pending until the child has actually received the input. */
+  async reconcileGuidance(header: RunHeader, live?: ActiveRun, submitted?: PendingGuidance) {
+    if (header.kind !== 'subagent' || !header.pendingGuidance?.length) return false
+    if (!this.getConversationSubmission) throw new HelmxError('platform_unavailable', '无法核对纠偏投递回执', 503)
+    let admitted = false
+    for (const item of submitted ? [submitted] : header.pendingGuidance) {
+      const { childId, requestId, inputId } = item
+      const receipt = await this.getConversationSubmission(childId, requestId).catch(error => {
+        if (!isConversationNotFoundError(error)) throw error
+        return undefined
+      })
+      if (receipt && (receipt.requestId !== requestId || !Number.isSafeInteger(receipt.id) || receipt.id < 1)) {
+        throw new HelmxError('workflow_record_corrupt', '纠偏投递回执不匹配', 500)
+      }
+      if (receipt && !receipt.unplaced) {
+        admitted = true
+        if (receipt.status === 'queued' && header.status === 'running') continue
+        // Concurrent acknowledgements and replayed calls must respect child admission order.
+        if (receipt.status !== 'queued' && receipt.id > (header.guidanceSubmissionId ?? 0)) {
+          header.guidance = { inputId }
+          header.guidanceSubmissionId = receipt.id
+        }
+      }
+      header.pendingGuidance = header.pendingGuidance?.filter(p => p !== item)
     }
+    if (!header.pendingGuidance?.length) delete header.pendingGuidance
+    if (live) this.saveLiveHeader(live)
+    else this.repo.saveHeader(header)
+    await this.repo.flush()
+    return admitted
   }
 
   isAutoRecoverOnRestart(): boolean {
@@ -298,12 +415,12 @@ export class RunCoordinatorCore {
     source: WorkflowScriptSourceInput,
     conversationId: number | undefined,
     target: Pick<DslWorkflowRunHeader, 'nodeId' | 'cwd' | 'profileId'>,
-    nested?: { signal: AbortSignal },
+    options?: { signal: AbortSignal; nested?: boolean },
   ) {
     const restrictToCwd = source.scriptPath !== undefined && await isProfileRestrictedToCwd(this.host, target.profileId)
     return resolveWorkflowScriptSource({
       source,
-      allowSavedName: nested !== undefined,
+      allowSavedName: options?.nested === true,
       conversationId,
       nodeId: target.nodeId ?? 'local',
       cwd: target.cwd,
@@ -312,7 +429,7 @@ export class RunCoordinatorCore {
       host: this.host,
       library: this.library,
       redact: this.redact,
-      signal: nested?.signal,
+      signal: options?.signal,
     })
   }
 
@@ -626,6 +743,15 @@ export class RunCoordinatorCore {
 
   private async notifyRunSettled(run: ActiveRun, getSummary: () => WorkflowRunSummary): Promise<void> {
     const { host, repo, redact } = this
+    if (run.header.kind === 'subagent' && run.header.pendingGuidance) {
+      try { await this.reconcileGuidance(run.header, run) }
+      catch (error) {
+        // Leave the settlement unacknowledged for startup recovery.
+        writeRedactedStderr(redact, `workflow ${run.runId}: guidance reconciliation failed`, error)
+        run.settleError ??= error
+        return
+      }
+    }
     if (host.onRunSettled !== undefined) {
       try {
         await host.onRunSettled(getSummary())
@@ -687,13 +813,16 @@ export class RunCoordinatorCore {
 
 export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   dataDir: string
+  ownsChild?: CancellationTrackerOptions['ownsChild']
+  spawnParent?(target?: number, caller?: number, upstream?: SpawnParent): SpawnParent | undefined
   kv?: AnyWorkflowKvStore
   presetsKv?: WorkflowKvStore<WorkflowPreset>
   host: WorkflowServiceHost
   redact?: (text: string) => string
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
-  resolveWork?: WorkBindingCapability['resolve']
+  getConversationSubmission?: HelmxHostApi['getConversationSubmission']
+  assertIndependentBrief?(id: number, source: ExecutionSource, prompt: string): void
   confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
   onActivityChanged?: (id: number) => void
@@ -708,11 +837,11 @@ function validatePositiveCap(name: string, value: number): number {
 }
 
 interface WorkflowLaunchContext {
+  source?: ExecutionSource
+  upstream?: ActionOrigin
   callerConversationId?: number
   parentToolCallId?: string
   notifyParentOnSettle?: boolean
-  notifyBoundWork?: boolean
-  inputIds?: readonly string[]
   turnReferences?: ReadonlyArray<ContextReference>
   signal?: AbortSignal
 }
@@ -728,7 +857,18 @@ const AUTOMATION_RUN_SCHEMA = s.object({
 })
 
 export class WorkflowService {
-  private readonly approvals = new Map<AbortController, { work: WorkBinding; done: Promise<void> }>()
+  private readonly approvals = new Set<string>()
+
+  private checkDispatch(key: string): string {
+    if (this.approvals.has(key)) throw new HelmxError('duplicate_workflow_call', '相同工作流正在等待确认', 409)
+    for (const { header } of this.core.activeRuns()) {
+      if (header.kind === 'workflow' && header.dispatchKey === key) {
+        throw new HelmxError('duplicate_workflow_call', `相同工作流 ${header.id} 正在运行。并行副本请使用不同 label`, 409, { runId: header.id })
+      }
+    }
+    return key
+  }
+  private readonly assertIndependentBrief: WorkflowServiceOptions['assertIndependentBrief']
   private readonly confirmLaunch: WorkflowServiceOptions['confirmLaunch']
   private readonly presets: PresetStore
   private readonly core: RunCoordinatorCore
@@ -738,6 +878,7 @@ export class WorkflowService {
   private pendingAutomationLaunches = 0
 
   constructor(options: WorkflowServiceOptions) {
+    this.assertIndependentBrief = options.assertIndependentBrief
     this.confirmLaunch = options.confirmLaunch
     this.core = new RunCoordinatorCore(options)
     this.presets = new PresetStore({
@@ -973,8 +1114,7 @@ export class WorkflowService {
 
   listActiveSubagentRuns(parentConversationId: number): Array<{
     runId: string
-    workId?: string
-    revision?: number
+    source?: ExecutionSource
     parentToolCallId?: string
     spec: PersistedSubagentSpec
     execution?: AgentExecutionInfo
@@ -988,7 +1128,7 @@ export class WorkflowService {
       out.push(
         compactObj({
           runId: active.runId,
-          ...workIdentity(active.header),
+          source: active.header.source,
           parentToolCallId: active.header.parentToolCallId,
           spec: active.detail.subagentSpec,
           execution: active.header.execution,
@@ -998,6 +1138,14 @@ export class WorkflowService {
       )
     }
     return out
+  }
+
+  spawnParentOf(runId: string): SpawnParent | undefined {
+    return this.core.live.get(runId)?.header.spawnParent
+  }
+
+  hasSuccessor(runId: string): boolean {
+    return this.core.repo.getTakenOverBy(runId) !== undefined
   }
 
   findRunHeader(runId: string): RunHeader | undefined {
@@ -1039,12 +1187,12 @@ export class WorkflowService {
     return this.core.repo.fullSummaryOf(this.core.repo.getHeader(runId))
   }
 
-  findRunByParentToolCall(conversationId: number, parentToolCallId: string): RunHeader | undefined {
+  findRunByParentToolCall(conversationId: number, parentToolCallId: string, source?: ExecutionSource): RunHeader | undefined {
     if (parentToolCallId === '') return undefined
     for (const active of this.core.activeRuns()) {
-      if (active.conversationId === conversationId && active.header.parentToolCallId === parentToolCallId) return this.core.headerWithProgress(active)
+      if (active.conversationId === conversationId && active.header.parentToolCallId === parentToolCallId && sameInput(active.header.source, source)) return this.core.headerWithProgress(active)
     }
-    return this.core.repo.findByParentToolCall(conversationId, parentToolCallId)
+    return this.core.repo.findByParentToolCall(conversationId, parentToolCallId, source)
   }
 
   loadRunHeaderAndDetail(runId: string): { header: RunHeader; detail: RunDetail } {
@@ -1071,60 +1219,63 @@ export class WorkflowService {
 
   // ---- Cancellation & runtime mutations ----
 
-  async abortWork(workId: string, revision: number): Promise<void> {
-    const matches = (item: { workId?: string; revision?: number }) => item.workId === workId && item.revision === revision
-    const pending: Promise<void>[] = []
-    for (const [controller, { work, done }] of this.approvals) {
-      if (!matches(work)) continue
-      controller.abort()
-      pending.push(done)
-    }
-    for (const run of this.core.activeRuns()) if (matches(run.header)) pending.push(this.abort(run.runId))
-    await Promise.all(pending)
-  }
-
-  async abort(runId: string, caller?: number): Promise<void> {
-    const activeRun = this.core.activeRun(runId)
+  async abort(runId: string, caller?: number, callerRunId?: string): Promise<void> {
+    const activeRun = this.core.activeRun(runId) ?? this.core.cancellation.cancellingRun(runId)
     if (activeRun === undefined) {
       this.core.repo.getHeader(runId)
       return
     }
-    const children = [...activeRun.childConversations]
-    if (caller !== undefined) {
-      const parentOf = createSafeParentLookup(id => this.core.host.getConversation(id))
-      if (children.some(child => isAncestorOrSelf(caller, child, parentOf))) {
-        throw new HelmxError('self_mutation_forbidden', '不能中止包含当前会话的运行', 409, { runId, caller })
-      }
-    }
-    await this.core.cancellation.cancelBoundary(`run:${runId}`, children, (run, isWithin, seeds) => {
-      if (run === activeRun) return true
-      for (const seed of seeds) {
-        if ((run.conversationId !== undefined && isWithin(run.conversationId, seed)) || (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, seed))) {
-          return true
-        }
-      }
-      return false
-    })
+    await this.core.cancellation.cancelBoundary(activeRun, caller, callerRunId)
     if (activeRun.settleError !== undefined) throw activeRun.settleError
   }
 
   async cancelRunsUnderConversation(conversationId: number): Promise<void> {
     if (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart()) return
-    await this.core.cancellation.cancelBoundary(`conv:${conversationId}`, [conversationId], (run, isWithin) =>
-      (run.conversationId !== undefined && isWithin(run.conversationId, conversationId)) ||
-      (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, conversationId)),
-    )
+    await this.core.cancellation.cancelBoundary(conversationId)
   }
 
   async abortSubagentRunByChildConversation(childConversationId: number): Promise<void> {
     if (this.core.closed || (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart())) return
     const matching: string[] = []
     for (const activeRun of this.core.activeRuns()) {
-      if (activeRun.header.kind === 'subagent' && !activeRun.pendingRestart && activeRun.childConversations.has(childConversationId)) {
+      if (activeRun.header.kind === 'subagent' && !activeRun.pendingRestart && this.core.cancellation.ownsChild(activeRun, childConversationId)) {
         matching.push(activeRun.runId)
       }
     }
     for (const runId of matching) await this.abort(runId).catch(() => {})
+  }
+
+  private readonly guidanceDeliveries = new Map<string, Promise<void>>()
+
+  async submitGuidance(runId: string, caller: number | undefined, inputId: string | undefined,
+    childId: number, requestId: string | undefined, submit: () => Promise<void>) {
+    const run = this.core.activeRun(runId)
+    if (!run) throw new HelmxError('steer_run_not_running', `运行 ${runId} 不在执行中`, 409)
+    if (!inputId || !requestId || !caller || caller !== run.header.conversationId) return submit()
+    const { header } = run
+    if (header.kind !== 'subagent' || header.execution?.conversationId !== childId) {
+      throw new HelmxError('ownership_conflict', '纠偏目标已改变', 409)
+    }
+    // The host request key includes the run, child, caller and input. One attempt owns receipt reconciliation.
+    const inflight = this.guidanceDeliveries.get(requestId)
+    if (inflight) return inflight
+    const pending = header.pendingGuidance?.find(p => p.childId === childId && p.requestId === requestId)
+    const item = pending ?? { childId, requestId, inputId }
+    // Persist before crossing into the child. Never replay an uncertain submission on restart.
+    const delivery = run.pendingExecs.track((async () => {
+      if (!pending) header.pendingGuidance = [...(header.pendingGuidance ?? []), item]
+      this.core.saveLiveHeader(run)
+      await this.core.repo.flush()
+      // A transport error may follow a committed admission. Preserve the guard error on rejection.
+      let failure: unknown
+      try {
+        if (header.status !== 'running' || run.abort.signal.aborted) throw new HelmxError('steer_run_not_running', `运行 ${runId} 不在执行中`, 409)
+        await submit()
+      } catch (error) { failure = error }
+      const admitted = await this.core.reconcileGuidance(header, run, item)
+      if (!admitted) throw failure ?? new HelmxError('steer_not_admitted', '子会话没有有效的纠偏投递回执', 409)
+    })())
+    return trackLatest(this.guidanceDeliveries, requestId, delivery)
   }
 
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {
@@ -1183,18 +1334,6 @@ export class WorkflowService {
 
   // ---- Launching DSL workflows & background subagents ----
 
-  resolveWork(conversationId: number | undefined, requested?: string, prior?: { workId?: string; revision?: number }, inputIds?: readonly string[]): WorkBinding | undefined {
-    if (conversationId === undefined) {
-      if (requested !== undefined) throw new HelmxError('validation_error', '工作关联需要指定会话', 400)
-      return undefined
-    }
-    const binding = this.core.resolveWork(conversationId, requested ?? prior?.workId, inputIds)
-    if (prior?.workId !== undefined && (binding?.workId !== prior.workId || binding.revision !== prior.revision)) {
-      throw new HelmxError('work_revision_conflict', '无法跨工作或版本复用运行记录', 409)
-    }
-    return binding
-  }
-
   run(request: WorkflowRunRequest, context?: WorkflowLaunchContext): Promise<WorkflowRunSummary> {
     return this.launch(request, context)
   }
@@ -1205,6 +1344,7 @@ export class WorkflowService {
     automation?: AutomationLaunch,
   ): Promise<WorkflowRunSummary> {
     this.core.assertNotClosed()
+    using loading = this.core.cancellation.watchLaunch(request.conversationId, context?.upstream?.source ?? context?.source, context?.signal)
     await this.init()
     encodeBoundedJson(request, 2 * MAX_WORKER_MESSAGE_BYTES, 'workflow request')
     const parentToolCallId = typeof context?.parentToolCallId === 'string' && context.parentToolCallId !== '' ? context.parentToolCallId : undefined
@@ -1229,8 +1369,11 @@ export class WorkflowService {
       if (hasLaunchTarget(requested) || requestedNotify !== undefined) {
         throw new HelmxError('validation_error', '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId/notify', 400)
       }
+      loading.check(origin.header.conversationId)
       return this.subagentDriver.resumeSubagentByRunId(origin.header, origin.detail, {
-        work: this.resolveWork(origin.header.conversationId, request.workId, origin.header, context?.inputIds),
+        source: context?.source,
+        callerConversationId: context?.callerConversationId,
+        upstream: context?.upstream,
         parentToolCallId, explicitLabel, notifyParentOnSettle: context?.notifyParentOnSettle, hasSources: origin.hasSources,
       })
     }
@@ -1240,7 +1383,6 @@ export class WorkflowService {
     if (conversationId !== undefined && requestedNotify !== undefined) {
       throw new HelmxError('validation_error', 'notify 仅适用于独立工作流运行', 400)
     }
-    const work = this.resolveWork(conversationId, request.workId, prior, context?.inputIds)
     const target = resolveLaunchTarget(requested, conversationId, origin, automation !== undefined)
     const { nodeId, profileId } = target
     const rerunHeader = origin.kind === 'rerun' ? origin.header : undefined
@@ -1265,6 +1407,7 @@ export class WorkflowService {
       }
     }
 
+    loading.check(conversationId ?? carrierConversationId)
     const callerConversationId = context?.callerConversationId === conversationId ? undefined : context?.callerConversationId
     const parent = conversationId !== undefined ? this.requireConversation(conversationId, `会话 ${conversationId} 不存在，无法在其下运行工作流`) : undefined
     const parentEnvironment = parent && conversationEnvironment(parent)
@@ -1291,7 +1434,7 @@ export class WorkflowService {
     } else if (origin.kind === 'rerun') {
       const { header, detail } = origin
       if (header.savedName !== undefined) source = readSavedScript(this.core.library, header.savedName)
-      else if (header.skillSource !== undefined) source = await this.core.resolveSource({ skill: header.skillSource }, conversationId, sourceTarget)
+      else if (header.skillSource !== undefined) source = await this.core.resolveSource({ skill: header.skillSource }, conversationId, sourceTarget, loading)
       else if (detail.script !== undefined) source = { script: detail.script, scriptPath: header.scriptPath }
       else throw new HelmxError('workflow_script_missing', `运行 ${header.id} 缺少可重跑的脚本定义快照`, 409, { runId: header.id })
     } else if (request.script !== undefined) {
@@ -1300,8 +1443,9 @@ export class WorkflowService {
     } else if (request.reference !== undefined || request.name !== undefined) {
       source = readSavedScript(this.core.library, request.reference ?? request.name!)
     } else if (request.scriptPath !== undefined || request.skill !== undefined) {
-      source = await this.core.resolveSource(request, conversationId, sourceTarget)
+      source = await this.core.resolveSource(request, conversationId, sourceTarget, loading)
     }
+    loading.check()
     const reusedSource = origin.kind === 'resume' && source === undefined
     const replay = origin.kind === 'resume' ? resolveReplay(origin, source, this.core.resumabilityContext()) : undefined
     source = replay?.source ?? source
@@ -1309,6 +1453,15 @@ export class WorkflowService {
     const { script, scriptPath, savedName, skillSource } = source
     if (script.length > MAX_SCRIPT_LENGTH) {
       throw new HelmxError('validation_error', `工作流脚本 ${script.length} 字符，超过上限 ${MAX_SCRIPT_LENGTH}`, 400)
+    }
+    const upstream = context?.upstream?.nesting
+    const depth = upstream ? upstream.depth + 1 : 0
+    if (depth > MAX_WORKFLOW_NESTING_DEPTH) {
+      throw new HelmxError('workflow_depth_exceeded', `工作流嵌套不能超过 ${MAX_WORKFLOW_NESTING_DEPTH} 层`, 409)
+    }
+    const scriptHash = automationSourceHash(script)
+    if (upstream?.scripts.includes(scriptHash)) {
+      throw new HelmxError('workflow_cycle', '工作流不能通过动作递归调用自身或上游工作流', 409)
     }
     const meta = binding?.meta ?? this.core.library.peekMeta(script)
     const { createdAt, reuseArgs, args: initialArgs } = prepareLaunchArgs(request, origin, meta?.inputSchema, binding?.checkedAt, automation?.payload)
@@ -1333,15 +1486,18 @@ export class WorkflowService {
       }
     }
     const launchedName = savedName ?? meta?.name
-    const resumesSnapshot = reusedSource && reuseArgs
     const hasSourceSnapshot = reusedSource && origin.detail.script !== undefined
     const matchesLaunch = (ref: ContextReference) => ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName
-    const referenced = (!resumesSnapshot && (request.reference !== undefined || context?.turnReferences?.some(matchesLaunch))) ||
-      (work?.references?.some(matchesLaunch) && !(resumesSnapshot && replayHeader?.workId === work.workId && hasSourceSnapshot))
+    const referenced = !(hasSourceSnapshot && reuseArgs) && (request.reference !== undefined || context?.turnReferences?.some(matchesLaunch))
     if (referenced && parent === undefined) {
       throw new HelmxError('validation_error', '引用的工作流须绑定会话以确认运行参数和执行环境', 400)
     }
     const approvalRequired = referenced && parent !== undefined && parentEnvironment !== undefined && launchedName !== undefined
+    // Compare resolved launches across saved, inline and preset entry points. Never serialize arguments in the header.
+    const executionSource = context?.upstream?.source ?? continuedSource(context?.source, replayHeader)
+    const dispatchKey = () => this.checkDispatch(automationSourceHash(canonicalJsonStringify([
+      conversationId, executionSource, script, args, explicitLabel, replayHeader?.id,
+    ])))
     if (approvalRequired) {
       if (this.confirmLaunch === undefined) {
         throw new HelmxError('workflow_approval_unavailable', '工作流运行确认不可用', 500)
@@ -1352,13 +1508,9 @@ export class WorkflowService {
       if (this.core.redact(script) !== script) {
         throw new HelmxError('workflow_approval_source_redacted', '源码含有登记的机密，无法保存完整的运行快照', 400)
       }
-      const controller = new AbortController()
-      const done = deferredTask()
-      if (work) {
-        this.core.assertWorkCurrent(parent.id, work, context?.inputIds)
-        this.approvals.set(controller, { work, done: done.promise })
-      }
-      const signal = context?.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal
+      const key = dispatchKey()
+      this.approvals.add(key)
+      const { signal } = loading
       try {
         args = await this.confirmLaunch({
           target: parent,
@@ -1370,8 +1522,7 @@ export class WorkflowService {
         })
         signal.throwIfAborted()
       } finally {
-        this.approvals.delete(controller)
-        done.resolve()
+        this.approvals.delete(key)
       }
       const currentTarget = this.core.host.getConversation(parent.id)
       if (!matchesConversationEnvironment(currentTarget, parentEnvironment)) {
@@ -1397,15 +1548,14 @@ export class WorkflowService {
     const skillDisplayName = skillSource !== undefined ? `${skillSource.skillId}/${skillSource.path}` : undefined
     const resolvedPreset = origin.kind === 'preset' ? origin.preset : undefined
     const inheritedNotify = resolvedPreset?.notify ?? prior?.notify
-    const notifyParentOnSettle =
-      conversationId !== undefined &&
-      (context?.notifyParentOnSettle === true || (work !== undefined && context?.notifyBoundWork === true) ||
-        (context?.notifyParentOnSettle === undefined && replayHeader?.notifyParentOnSettle === true))
+    const notifyParentOnSettle = conversationId !== undefined && (context?.notifyParentOnSettle ?? replayHeader?.notifyParentOnSettle)
 
     const header: DslWorkflowRunHeader = compactObj({
       id: runId,
       kind: 'workflow' as const,
-      ...workIdentity(work),
+      source: executionSource,
+      spawnParent: this.core.spawnParent?.(conversationId, callerConversationId, context?.upstream?.spawnParent),
+      nesting: { depth, scripts: [...(upstream?.scripts ?? []), scriptHash] },
       runtime: meta?.runtime,
       name: this.core.redact(explicitLabel ?? resolvedPreset?.name ?? rerunHeader?.name ?? meta?.name ?? replayHeader?.name ?? skillDisplayName ?? (scriptBase || runId)),
       conversationId,
@@ -1429,7 +1579,8 @@ export class WorkflowService {
       notify: conversationId === undefined
         ? requestedNotify ?? automation?.notify ?? inheritedNotify ?? 'always'
         : undefined,
-      automationSourceHash: automation === undefined ? undefined : automationSourceHash(script),
+      automationSourceHash: automation === undefined ? undefined : scriptHash,
+      dispatchKey: conversationId !== undefined && !automation ? dispatchKey() : undefined,
       skillSource,
       replayedFrom: replayHeader?.id,
     })
@@ -1444,11 +1595,7 @@ export class WorkflowService {
 
     using _resume = replayHeader && this.core.acquireResume(replayHeader.id)
     this.core.assertNotClosed()
-    if (conversationId !== undefined) {
-      this.core.cancellation.assertNotCancelling(conversationId)
-      this.core.assertWorkCurrent(conversationId, header, context?.inputIds)
-    }
-    if (carrierConversationId !== undefined) this.core.cancellation.assertNotCancelling(carrierConversationId)
+    loading.check()
     return await this.dslDriver.launch(header, detail, parent, {
       script, args, nodeId: sourceNodeId, cwd: sourceCwd, timeoutMs: meta?.timeoutMs,
       replay: replay?.journal, retryFailedCalls: replayHeader?.status === 'failed',
@@ -1460,8 +1607,12 @@ export class WorkflowService {
     options?: BackgroundOptions,
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
     this.core.assertNotClosed()
+    // Explicit resume records the previous run as history, even when that run was aborted.
+    const source = options?.upstream?.source ?? (request.resume ? undefined : options?.source)
+    using loading = this.core.cancellation.watchLaunch(request.parentConversationId, source, request.signal)
     await this.init()
-    if (options?.work) this.core.assertWorkCurrent(request.parentConversationId, options.work, options.inputIds)
+    loading.check()
+    if (options?.source && !request.resume && !options.label) this.assertIndependentBrief?.(request.parentConversationId, options.source, request.prompt)
     return this.subagentDriver.launchBackgroundAgent(request, options)
   }
 }
