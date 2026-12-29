@@ -1,212 +1,108 @@
-/**
- * Deadlock-free multi-worktree concurrency coordinator (`<git-common-dir>/helmx-cache/active-runners/`).
- *
- * Why non-blocking PID leases instead of blocking `flock`:
- * - Meta-tests (`build-runner-test-suites.test.ts`, `check-changed.test.ts`) spawn nested
- *   `test-suites.mjs` subprocesses inside an already-running suite. A blocking global semaphore
- *   would deterministically deadlock when outer workers hold all slots and wait on a nested runner.
- * - Each active top-level runner registers a small PID-stamped lease file (`<kind>-<pid>.json`)
- *   and removes it on exit. Dead PIDs (e.g. after `SIGKILL`) are pruned automatically via
- *   `process.kill(pid, 0)` and stale TTLs.
- * - If a runner's parent PID (`process.ppid`) or any ancestor is already registered, it is treated
- *   as a nested runner and does NOT double-count against sibling worktrees (zero extra env vars
- *   injected, keeping `HELMX_*`-free test invariants intact).
- * - When `N >= 2` sibling worktrees are simultaneously active on the same repository, each runner
- *   smoothly scales its default worker budget down to `max(minBudget, floor(baseBudget / N))`,
- *   preventing L3/SMT/RAM thrashing without ever blocking or starving any worktree.
- */
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+/** One repository-wide budget for running compilers, builds and Vitest files. */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { threadId } from 'node:worker_threads';
 import { resolveSharedCacheRoot } from './shared-cas.mjs';
+import { tryAcquireFlight } from './singleflight.mjs';
+import { resolveTestConcurrency } from './test-concurrency.mjs';
 
-const STALE_LEASE_MS = 30 * 60 * 1000;
+const capacity = resolveTestConcurrency(undefined, availableParallelism());
+const current = new AsyncLocalStorage();
+const testOwner = `test-${threadId}`;
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM means the process exists under another UID; ESRCH means it is gone.
-    return Boolean(err && typeof err === 'object' && 'code' in err && err.code === 'EPERM');
-  }
-}
-
-/**
- * Pure budget scaling rule for `activePeers` concurrent worktree runners.
- * @param {number} baseBudget
- * @param {number} activePeers
- * @param {number} [minBudget]
- * @returns {number}
- */
-export function scaleBudgetForActivePeers(baseBudget, activePeers, minBudget = 2) {
-  const safeBase = Math.max(1, Math.floor(baseBudget));
-  const safePeers = Math.max(1, Math.floor(activePeers));
-  if (safePeers <= 1) return safeBase;
-  const floor = Math.min(safeBase, Math.max(1, Math.floor(minBudget)));
-  return Math.max(floor, Math.floor(safeBase / safePeers));
-}
-
-/**
- * Register this runner in `<git-common-dir>/helmx-cache/active-runners/`, count live sibling
- * worktree runners of the same `kind`, and return the scaled budget plus an idempotent `release()`.
- *
- * @param {{
- *   repoRoot: string,
- *   kind: 'test-suites' | 'typecheck',
- *   baseBudget: number,
- *   minBudget?: number,
- *   explicitOverride?: boolean,
- *   env?: NodeJS.ProcessEnv,
- *   cacheRoot?: string | null,
- *   pid?: number,
- *   ppid?: number,
- *   isAlive?: (pid: number) => boolean,
- * }} opts
- * @returns {{ budget: number, activePeers: number, nested: boolean, release: () => void }}
- */
-export function acquireWorktreeRunnerBudget(opts) {
-  const {
-    repoRoot,
-    kind,
-    baseBudget,
-    minBudget = 2,
-    explicitOverride = false,
-    env = process.env,
-    pid = process.pid,
-    ppid = process.ppid,
-    isAlive = isPidAlive,
-  } = opts;
-
-  const resolvedCacheRoot = opts.cacheRoot !== undefined ? opts.cacheRoot : resolveSharedCacheRoot(repoRoot, env);
-  if (!resolvedCacheRoot) {
-    return { budget: Math.max(1, Math.floor(baseBudget)), activePeers: 1, nested: false, release: () => {} };
-  }
-
-  const runnersDir = path.join(resolvedCacheRoot, 'active-runners');
-  try {
-    mkdirSync(runnersDir, { recursive: true });
-  } catch {
-    return { budget: Math.max(1, Math.floor(baseBudget)), activePeers: 1, nested: false, release: () => {} };
-  }
-
-  const now = Date.now();
-  const prefix = `${kind}-`;
-  /** @type {Set<number>} */
-  const livePids = new Set();
-  /** @type {Map<number, number>} */
-  const parentByPid = new Map();
-
-  let entries = [];
-  try {
-    entries = readdirSync(runnersDir, { withFileTypes: true });
-  } catch {
-    entries = [];
-  }
-
-  for (const ent of entries) {
-    if (!ent.isFile() || !ent.name.startsWith(prefix) || !ent.name.endsWith('.json')) continue;
-    const full = path.join(runnersDir, ent.name);
-    let parsed = null;
-    let mtimeMs = now;
+function parentPids() {
+  const parents = new Set();
+  let pid = process.ppid;
+  while (pid > 1 && !parents.has(pid)) {
+    parents.add(pid);
+    if (process.platform !== 'linux') break;
     try {
-      mtimeMs = statSync(full).mtimeMs;
-      parsed = JSON.parse(readFileSync(full, 'utf8'));
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
     } catch {
-      try {
-        rmSync(full, { force: true });
-      } catch {
-        // Ignore race
-      }
-      continue;
-    }
-    const entryPid = Number(parsed?.pid);
-    const entryPpid = Number(parsed?.ppid);
-    if (!Number.isInteger(entryPid) || entryPid <= 0 || now - mtimeMs > STALE_LEASE_MS || !isAlive(entryPid)) {
-      try {
-        rmSync(full, { force: true });
-      } catch {
-        // Ignore race
-      }
-      continue;
-    }
-    livePids.add(entryPid);
-    if (Number.isInteger(entryPpid) && entryPpid > 0) {
-      parentByPid.set(entryPid, entryPpid);
-    }
-  }
-
-  // Detect nested runner (e.g., meta-tests spawning test-suites.mjs inside a shard worker):
-  // if our immediate parent PID (or an ancestor recorded in lease metadata) is already an active
-  // runner, avoid registering a duplicate peer lease.
-  let nested = false;
-  if (ppid > 0 && livePids.has(ppid)) {
-    nested = true;
-  } else {
-    // Also check if another active runner owns our exact process tree via `repoRoot` match on a
-    // direct parent chain (covers `test-suites -> shard-worker -> child test-suites` where
-    // `shard-worker` is in between). On Linux `/proc/<pid>/stat` gives exact parent PIDs in <0.1ms.
-    let walkPid = ppid;
-    for (let depth = 0; depth < 6 && walkPid > 1; depth += 1) {
-      if (livePids.has(walkPid)) {
-        nested = true;
-        break;
-      }
-      if (parentByPid.has(walkPid)) {
-        walkPid = parentByPid.get(walkPid) ?? 0;
-        continue;
-      }
-      if (process.platform === 'linux') {
-        try {
-          const statText = readFileSync(`/proc/${walkPid}/stat`, 'utf8');
-          const rparen = statText.lastIndexOf(')');
-          if (rparen !== -1) {
-            const fields = statText.slice(rparen + 2).trim().split(/\s+/);
-            const nextPpid = Number(fields[1]);
-            if (Number.isInteger(nextPpid) && nextPpid > 1 && nextPpid !== walkPid) {
-              walkPid = nextPpid;
-              continue;
-            }
-          }
-        } catch {
-          // Stop walking if /proc entry is unavailable
-        }
-      }
       break;
     }
   }
+  return parents;
+}
 
-  const leasePath = path.join(runnersDir, `${prefix}${pid}.json`);
-  let released = false;
-  if (!nested) {
-    try {
-      writeFileSync(
-        leasePath,
-        `${JSON.stringify({ pid, ppid, kind, repoRoot: path.resolve(repoRoot), startedAt: now })}\n`,
-        'utf8',
-      );
-      livePids.add(pid);
-    } catch {
-      // Non-fatal if cache dir is read-only
+function usage(dir, parents) {
+  let used = 0;
+  for (const name of readdirSync(dir)) {
+    const [pid, cost] = name.split('-', 2).map(Number);
+    if (!Number.isSafeInteger(pid) || pid < 1 || !Number.isSafeInteger(cost) || cost < 1) continue;
+    if (parents && (parents.has(pid) || (pid === process.pid && name.endsWith(`-${testOwner}`)))) {
+      return { nested: true, used };
     }
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') {
+        rmSync(join(dir, name), { force: true });
+        continue;
+      }
+      if (err.code !== 'EPERM') throw err;
+    }
+    used += cost;
   }
+  return { nested: false, used };
+}
 
-  const activePeers = Math.max(1, livePids.size);
-  const budget = explicitOverride
-    ? Math.max(1, Math.floor(baseBudget))
-    : nested
-      ? Math.min(Math.max(1, Math.floor(baseBudget)), Math.max(1, minBudget))
-      : scaleBudgetForActivePeers(baseBudget, activePeers, minBudget);
-
-  const release = () => {
-    if (released || nested) return;
-    released = true;
-    try {
-      rmSync(leasePath, { force: true });
-    } catch {
-      // Best-effort cleanup
+// Wait outside the lock. Recheck and publish the whole weight atomically so
+// waiters hold no partial grants and a crash cannot leave a torn record.
+async function reserve(root, { weight = 1, limit = capacity, signal = undefined, parents = undefined }) {
+  const dir = join(root, 'work-budget');
+  const owner = parents ? 'task' : testOwner;
+  const token = join(dir, `${process.pid}-${weight}-${randomUUID()}-${owner}`);
+  mkdirSync(dir, { recursive: true });
+  for (;;) {
+    signal?.throwIfAborted();
+    const { nested, used } = usage(dir, parents);
+    if (nested) return () => {};
+    const unlock = used + weight <= limit && tryAcquireFlight({ casRoot: root, key: 'work-budget' });
+    if (unlock) {
+      try {
+        if (usage(dir).used + weight <= limit) {
+          writeFileSync(token, '', { flag: 'wx' });
+          return () => rmSync(token, { force: true });
+        }
+      } finally {
+        unlock();
+      }
     }
-  };
+    await delay(5 + Math.random() * 15, undefined, { signal });
+  }
+}
 
-  return { budget, activePeers, nested, release };
+/** Vitest's DOM threads share the coordinator PID, which is also the parent
+ * of the Node forks. Those forks are peers, not nested invocations.
+ * @param {string} repoRoot
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Promise<() => void>} */
+export async function acquireTestBudget(repoRoot, env = process.env) {
+  const root = resolveSharedCacheRoot(repoRoot, env);
+  const requested = resolveTestConcurrency(env.TEST_CONCURRENCY, availableParallelism());
+  return root ? reserve(root, { limit: Math.max(capacity, requested) }) : () => {};
+}
+
+/** @template T
+ * @param {{repoRoot: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal, weight?: number}} options
+ * @param {() => T | Promise<T>} run
+ * @returns {Promise<T>} */
+export async function withWorkBudget({ repoRoot, env = process.env, signal, weight = 1 }, run) {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(weight) || weight < 1) throw new RangeError('weight must be a positive integer');
+  const root = resolveSharedCacheRoot(repoRoot, env);
+  if (!root || env.CI === 'true' || env.CI === '1' || current.getStore() === root) return run();
+  const release = await reserve(root, { weight: Math.min(weight, capacity), signal, parents: parentPids() });
+  try {
+    signal?.throwIfAborted();
+    return await current.run(root, run);
+  } finally {
+    release();
+  }
 }
