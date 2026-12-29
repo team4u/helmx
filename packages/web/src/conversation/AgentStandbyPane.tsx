@@ -138,7 +138,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   // A previously empty tab can become the destination of a move from another pane.
   const occupied = useSyncExternalStore(subscribeStandbyDrafts, () => {
     if (purpose || !canRestoreStandbyDraft(getStandbyDraft(draftKey))) return
-    return conflictingTopic(draftKey, target)
+    return conflictingTopic(draftKey, target, externalStore)
   }, () => undefined)
   const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, !occupied && active && panelOpen && assetsLoaded && humanSelectable)
   const standbyReady = !occupied && !otherEditor && assetsLoaded && profile !== undefined && humanSelectable

@@ -141,6 +141,7 @@ export interface StandbyEnvBarProps {
 
 export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled, onResetToDefault }: StandbyEnvBarProps): React.JSX.Element {
   const nodes = useNodes()
+  const store = useHelmxExternalStore()
   const { t } = useWebLocale()
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const [open, setOpen] = useState(false)
@@ -153,7 +154,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const cwd = conflict?.cwd ?? (draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? '')
   const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
     const topic = topicById(draftKey)
-    if (topic && conflictingTopic(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined })) {
+    if (topic && conflictingTopic(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined }, store)) {
       // Never leave a partially typed path as the send destination after dismissing the picker.
       if (initialEnv.current) updateStandbyDraft(draftKey, initialEnv.current)
       setConflict({ nodeId, cwd })
@@ -161,7 +162,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
     }
     setConflict(undefined)
     updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: nodeId, envCwd: cwd })
-  }, [draftKey])
+  }, [draftKey, store])
   const applyNodeHome = useCallback((next: EnvDraft) => {
     // Node changes clear cwd synchronously. A late home lookup must not undo /new or a directory selection.
     const current = getStandbyDraft(draftKey)

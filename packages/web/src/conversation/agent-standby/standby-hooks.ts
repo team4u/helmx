@@ -33,7 +33,7 @@ import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
 import {
-  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic,
+  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic, conflictingTopic,
   isStandbyDraftDirty, topicById, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import {
@@ -401,7 +401,7 @@ export function useStandbySend(input: {
     const action = standbyManageAction(rec.text)
     if (action) {
       if (action.kind === 'clear-draft') {
-        clearStandbyDraft(draftKey)
+        clearStandbyDraft(draftKey, !purpose && rec.envCustomized && !!conflictingTopic(draftKey, target, store))
         if (purpose) draftPersistence.clearSavedDraft(scopeKey)
         pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.newDraftStartedTitle'), body: t('composer.standby.newDraftStartedBody') })
       } else {
@@ -449,7 +449,7 @@ export function useStandbyProfileNavigation(input: {
       purpose.select(next)
       return
     }
-    const updated = configureTopic(draftKey, next)
+    const updated = configureTopic(draftKey, next, store)
     if (!updated) {
       closePicker?.()
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.targetOccupied') })

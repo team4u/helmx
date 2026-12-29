@@ -327,6 +327,11 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
     port.openAgentStandby('notes', { split: true, appendText: '[C](c.md)\n', dedupeToken: '(c.md)' })
     port.openAgentStandby('coder', { appendText: '[D](d.md)\n', dedupeToken: '(d.md)' })
     assert.equal(getStandbyDraft(sendingKey).text, 'Sending...')
+    const pending = updateStandbyDraft(sendingKey, { sending: false, pendingRequest: {
+      kind: 'create', requestId: crypto.randomUUID(), submitRequestId: crypto.randomUUID(), init: { profileId: 'notes', nodeId: 'local' },
+    } })
+    assert.equal(port.openAgentStandby('notes', { appendText: 'late prefill' }), false)
+    assert.equal(getStandbyDraft(sendingKey), pending)
     assert.equal(getStandbyDraft(anchoredKey).text, 'Anchored...')
     assert.throws(() => port.openAgentStandby('   '), /No selectable profile is available/)
   })
