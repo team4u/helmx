@@ -20,11 +20,12 @@ import type {
   UiPreferences,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { areUiPreferencesEqual, cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, resolveLocalizedText } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, areUiPreferencesEqual, cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, resolveLocalizedText } from '@helmx/protocol/browser'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts } from '../conversation/composer-inserts.js'
 import { resetRecoverableDrafts } from '../conversation/composer-recovery.js'
+import { draftAddress, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
 import { restoreTopicSession, watchTopicSession } from '../conversation/agent-standby/standby-session.js'
 import type { AgentTarget } from './target-path-model.js'
 import { getStandbyDraft, registerTopic, resetStandbyDrafts, standbyDirtyDraftKeys } from '../conversation/agent-standby/standby-drafts.js'
@@ -403,6 +404,9 @@ export class HelmxExternalStore {
       this.pendingBatchState = null
     }
     if (finalState !== start) {
+      if (finalState.live.plugins !== start.live.plugins && finalState.live.plugins.some(plugin => plugin.protectsContent && isPluginSummaryActive(plugin))) {
+        for (const id of standbyDirtyDraftKeys()) this.uiState.clear(draftAddress(standbyDraftScopeKey(id)), { tier: 'session' })
+      }
       if (start.live.pendingAsks !== finalState.live.pendingAsks) this.askDrafts.retain(finalState.live.pendingAsks)
       this.zustand.setState(finalState, true)
     }

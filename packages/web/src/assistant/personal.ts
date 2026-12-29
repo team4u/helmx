@@ -1,4 +1,4 @@
-import { DEFAULT_PROFILE_ID, isPersonalAssistantConversation, isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
+import { DEFAULT_PROFILE_ID, isConversationArchived, isPersonalAssistantConversation, isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { coreRpc } from '../lib/api.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
@@ -29,9 +29,12 @@ export function canUseAssistant(s: HelmxZustandState, id: number, verified?: Con
 }
 
 /** A newly created draft may have changed ownership in another window before SSE catches up. */
-export async function assertAssistantTarget(store: HelmxExternalStore | null, id: number, t: WebMessageTranslator) {
+export async function assertIndependentTarget(store: HelmxExternalStore | null, id: number, t: WebMessageTranslator, profileId: string = DEFAULT_PROFILE_ID) {
   const summary = await coreRpc.call('conversations.get', { conversationId: id, view: 'summary' })
-  if (!store || !summary || !canUseAssistant(store.zustand.getState(), id, summary)) {
+  const state = store?.zustand.getState()
+  const valid = (row: ConversationSummary) => row.id === id && row.profileId === profileId && row.ownedBy === 'human' &&
+    row.parentConversationId === undefined && !row.hasGroupMembership && !isConversationArchived(row)
+  if (!state || !summary || !valid(summary) || !valid(state.summaryById.get(id) ?? summary) || !memberships(state)?.every(group => !group.has(id))) {
     throw new Error(`#${id} · ${t('shell.assistant.unavailable')}`)
   }
 }

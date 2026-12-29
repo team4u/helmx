@@ -153,7 +153,9 @@ test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内�
   const upload = { artifactId: 'art-1', name: 'report.md', size: 5, mimeType: 'text/markdown' }
   const current = configureTopic(a.draftId, { ...a, draftScope: { pluginId: 'team', id: 'beta' } })
   store.actions.openTarget(current)
-  updateStandbyDraft(a.draftId, { text: 'only in session', conversationId: 19, uploaded: [upload], model: 'vendor/model',
+  const pendingRequest = { kind: 'submit' as const, requestId: crypto.randomUUID(), conversationId: 19,
+    payload: { text: 'previous version', attachments: ['art-1'], meta: { team: { scopeId: 'beta' } } } }
+  updateStandbyDraft(a.draftId, { text: 'only in session', conversationId: 19, pendingRequest, thinkingLevelSynced: true, uploaded: [upload], model: 'vendor/model',
     envCustomized: true, envNodeId: 'gpu', envCwd: '/work', thinkingLevel: 'high' })
   const warn = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   assert.ok(store.uiState.isSaved(address(a.draftId), 'session'))
@@ -165,6 +167,9 @@ test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内�
   restored.actions.openTarget(a)
   assert.deepEqual(topic(restored), current)
   const draft = getStandbyDraft(a.draftId)
+  assert.deepEqual(draft.pendingRequest, pendingRequest)
+  assert.equal(draft.thinkingLevelSynced, true)
+  assert.equal(draft.sending, false)
   assert.deepEqual([draft.text, draft.conversationId, draft.uploaded, draft.model, draft.envCwd, draft.thinkingLevel], ['only in session', 19, [upload], 'vendor/model', '/work', 'high'])
   for (const text of ['a'.repeat(16001), '中'.repeat(15000), 'api_key=secret-value']) {
     updateStandbyDraft(a.draftId, { text })

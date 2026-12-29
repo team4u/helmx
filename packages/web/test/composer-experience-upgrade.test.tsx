@@ -27,6 +27,7 @@ import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/agent-s
 import { actClick, actKey, actType, buttonByText, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { withComposerEditor } from './helpers/composer-app.js'
 import { deferred, makeConversation, makePlugin, makeSnapshot, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { createMemoryUiStateStorage } from './helpers/store.js'
@@ -460,7 +461,7 @@ describe('composer experience upgrades', () => {
     })
   })
 
-  test('telemetry, queue recall (ArrowUp), upload retry, silent model Session/Temp switch, Temp badge, and standby commit-only draft/history', async () => {
+  test('telemetry, queue recall (ArrowUp), upload retry, silent model Session/Temp switch, Temp badge, and standby commit-only draft/history', async t => {
     const [origWithdraw, origUpload, origPatch, origCreate, origSubmit] = [
       conversationsApi.withdraw, conversationsApi.uploadArtifact, conversationsApi.patch, conversationsApi.create, conversationsApi.submitInput,
     ]
@@ -536,6 +537,10 @@ describe('composer experience upgrades', () => {
       })
 
       // Standby draft clearing & history recording only after real submit succeeds
+      t.onTestFinished(stubFetch(async url => {
+        assert.match(String(url), new RegExp(`^/api/conversations/${nextId}\\?view=summary`))
+        return jsonOk(makeConv(nextId))
+      }))
       const profile: Profile = { id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4-6', starters: [{ label: 'Quick Auto', prompt: 'run quick auto check', autoSend: true }] }
       const sbStore = makeTestStore({ profiles: [profile], assetsLoaded: true, models, primaryTarget: { kind: 'agent', profileId: 'coder' } })
       const scope = standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId: 'coder' }))

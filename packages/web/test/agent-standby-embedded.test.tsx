@@ -37,6 +37,7 @@ async function mountProject(split = false, uiState?: UiStateStore) {
   installStandbyFetch()
   const store = makeTestStore({
     profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations,
+    nodes: [{ id: 'remote-1', kind: 'byom', online: true }],
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
     modelDefaults: { defaultModel: 'test/model' },
     plugins: [makePlugin({ id: 'team', enabled: true })],

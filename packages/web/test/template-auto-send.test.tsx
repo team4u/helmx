@@ -161,7 +161,9 @@ describe('prompt template autoSend', () => {
           await actClick(host.querySelector<HTMLButtonElement>('button.timeline-starter-btn[data-template-auto-send="true"]')!)
           if (models.length) {
             await waitForCondition(() => submits.length === 1)
-            assert.deepEqual(submits[0], [901, {
+            assert.match(submits[0]?.[2]?.requestId ?? '', /^[a-f0-9-]{36}$/)
+            assert.notEqual(submits[0]?.[2]?.requestId, create.mock.calls[0]?.[1]?.requestId)
+            assert.deepEqual(submits[0]?.slice(0, 2), [901, {
               meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
               references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }],
             }])

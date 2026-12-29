@@ -103,7 +103,9 @@ export function StandbyComposer({
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
   const hasContent = draft.text.trim() !== '' || (!action && (draft.references.length > 0 || draft.localFiles.length > 0 || draft.uploaded.length > 0))
-  const sendDisabled = inFlight || !hasContent || envError !== null
+  const unconfirmed = !busy && draft.pendingRequest
+  const verifySubmission = unconfirmed && unconfirmed.kind === 'submit'
+  const sendDisabled = inFlight || (!hasContent && !verifySubmission) || envError !== null
   const effectiveModel = effectiveModelProp ?? (anchoredConversation?.model || resolveStandbyEffectiveModel(draft.model, profile.model, modelDefaults.defaultModel))
 
   const edits = useComposerEdits(
@@ -152,13 +154,13 @@ export function StandbyComposer({
 
   const handleSend = useCallback(() => {
     if (!validateComposerTemplate(getStandbyDraft(draftKey).templateSession, templateHandleRef)) return
-    if (!sendDisabled) onSend()
-  }, [draftKey, onSend, sendDisabled, templateHandleRef])
+    if (!sendDisabled && !verifySubmission) onSend()
+  }, [draftKey, onSend, sendDisabled, templateHandleRef, verifySubmission])
 
   const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
   const standbyScope = useMemo(() => standbySkillScope(draft, profile), [draft.envCustomized, draft.envNodeId, draft.envCwd, profile])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: anchoredConversation?.id, scopeTarget }
-  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, carryDraft, disabled: inFlight || anchored }
+  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, carryDraft, disabled: inFlight || anchored || !!unconfirmed }
 
   const wiring = useComposerShellWiring({
     textareaRef,
@@ -201,27 +203,31 @@ export function StandbyComposer({
       slots={{
         aboveBox: (
           <>
-            {draft.conversationId !== undefined ? (
+            {draft.conversationId !== undefined || unconfirmed ? (
               <div className="agent-standby-anchored callout" role="status">
                 <HelmxIcon name="lock" size={12} />
-                <span className="agent-standby-anchored-text">{t('composer.standby.anchoredNotice', { id: draft.conversationId })}</span>
+                <span className="agent-standby-anchored-text">{draft.conversationId === undefined ? t('composer.standby.pendingCreate') : t(verifySubmission ? 'composer.standby.pendingSubmit' : 'composer.standby.anchoredNotice', { id: draft.conversationId })}</span>
                 <div className="agent-standby-callout-actions">
                   <Tooltip content={t('composer.standby.startOverHint')} side="top">
-                    <Button size="sm" variant="ghost" disabled={draft.sending} onClick={() => { releaseStandbyAnchor(draftKey) }}>{t('composer.standby.startOver')}</Button>
+                    <Button size="sm" variant="ghost" disabled={draft.sending} onClick={() => {
+                      if (draft.conversationId === undefined) updateStandbyDraft(draftKey, { pendingRequest: undefined, error: null })
+                      else releaseStandbyAnchor(draftKey)
+                    }}>{t('composer.standby.startOver')}</Button>
                   </Tooltip>
-                  <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
+                  {draft.conversationId !== undefined && <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
                     <Button
                       size="sm"
                       onClick={() => {
                         if (draft.conversationId === undefined) return
                         const targetConversationId = draft.conversationId
-                        if (!hasContent) clearStandbyDraft(draftKey)
+                        if (!hasContent && !draft.pendingRequest && !busy) clearStandbyDraft(draftKey)
                         openTarget({ kind: 'conversation', conversationId: targetConversationId }, isSplit ? { split: true } : undefined)
                       }}
                     >
                       {t('composer.standby.viewConversation')}
                     </Button>
-                  </Tooltip>
+                  </Tooltip>}
+                  {unconfirmed && <Button size="sm" disabled={sendDisabled} onClick={verifySubmission ? onSend : handleSend}>{t('common.retry')}</Button>}
                 </div>
               </div>
             ) : null}
@@ -229,7 +235,7 @@ export function StandbyComposer({
               <div className="agent-standby-error callout callout-error" role="alert">
                 <span className="agent-standby-error-text">{draft.error}</span>
                 <div className="agent-standby-callout-actions">
-                  <Button size="sm" disabled={sendDisabled} onClick={handleSend}>{t('common.retry')}</Button>
+                  {!unconfirmed && <Button size="sm" disabled={sendDisabled} onClick={handleSend}>{t('common.retry')}</Button>}
                   <IconButton size="sm" variant="ghost" icon={<HelmxIcon name="x" size={12} />} label={t('common.close')} onClick={() => updateStandbyDraft(draftKey, { error: null })} />
                 </div>
               </div>
@@ -252,7 +258,7 @@ export function StandbyComposer({
             <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
           ) : undefined,
         modelPicker: (
-          <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
+          <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy || !!unconfirmed} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
         ),
         history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: edits.applyHistoryRecall },
         toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={draftSlotProps satisfies ComposerToolbarSlotProps} />,
@@ -260,7 +266,7 @@ export function StandbyComposer({
           <span className="composer-toolbar-right">
             {action ? <Button variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} onClick={handleSend}>
               {action.label}
-            </Button> : <IconButton variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={handleSend} title={envError ?? t(hideShortcutHints ? 'composer.standby.sendTitleMobile' : 'composer.standby.sendTitle')} aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')} />}
+            </Button> : <IconButton variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled || !!verifySubmission} className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={handleSend} title={envError ?? t(hideShortcutHints ? 'composer.standby.sendTitleMobile' : 'composer.standby.sendTitle')} aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')} />}
           </span>
         ),
         statusRow: <PluginSlot {...slotBase} name={COMPOSER_STATUS_SLOT} className="composer-status-slot" slotProps={{ effectiveModel, profileId: profile.id } satisfies ComposerStatusSlotProps} />,

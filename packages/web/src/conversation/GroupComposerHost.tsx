@@ -71,7 +71,7 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
     }
   }, [empty, target, key, saved, save, clear, selection])
   // Membership can arrive before the submit response. Keep the retryable draft visible.
-  const pending = draft.sending || (draft.conversationId !== undefined && draft.error !== null)
+  const pending = draft.sending || !!draft.pendingRequest || draft.conversationId !== undefined
   useEffect(() => {
     onPendingDraftChange?.(pending)
     return () => onPendingDraftChange?.(false)

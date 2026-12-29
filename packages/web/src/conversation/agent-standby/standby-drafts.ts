@@ -83,7 +83,7 @@ const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
   d.text.trim() !== '' || d.templateSession !== undefined || d.references.length > 0 || d.localFiles.length > 0
 
 const isStandbyRecordDirty = (d: StandbyDraftState): boolean =>
-  hasStandbyUserContent(d) || d.uploaded.length > 0 || d.sending || d.conversationId !== undefined || !!d.inputMeta || d.envCustomized ||
+  hasStandbyUserContent(d) || d.uploaded.length > 0 || !!d.pendingRequest || d.sending || d.conversationId !== undefined || !!d.inputMeta || d.envCustomized ||
   !!(d.model || d.nextTurnModel || d.thinkingLevel || d.nextTurnThinkingLevel)
 
 export const canRestoreStandbyDraft = (draft: StandbyDraftState): boolean =>

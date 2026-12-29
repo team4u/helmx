@@ -38,7 +38,7 @@ import {
 } from './agent-standby/standby-model.js'
 import {
   detachAnchoredStandbyDraft, isAnchoredConversationProgressed, standbyDraftKey, updateStandbyDraft,
-  useStandbyDraft,
+  getStandbyDraft, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
 import { focusComposerInput } from './composer-focus.js'
 import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
@@ -106,7 +106,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   const paneRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
-  const configLocked = draft.sending || draft.conversationId !== undefined
+  const configLocked = draft.sending || draft.conversationId !== undefined || !!draft.pendingRequest
 
   const action = purpose?.action
   const defaults = action?.defaults?.(profileId)
@@ -215,7 +215,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
     if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
-  const canAutoSend = () => !action && envError === null && hasUsableModel && !commands.commandPendingRef.current
+  const canAutoSend = () => !action && !getStandbyDraft(draftKey).pendingRequest && envError === null && hasUsableModel && !commands.commandPendingRef.current
 
   const { submitDraft } = useStandbySend({
     draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,

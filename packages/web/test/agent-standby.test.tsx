@@ -79,7 +79,10 @@ describe('agent-standby', () => {
       assert.deepEqual(state.createCalls, [{ profileId: 'coder', nodeId: 'local' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
-      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic' } }])
+      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } }])
+      assert.deepEqual(state.requests.map(request => request.operation), ['create', 'submit'])
+      assert.equal(new Set(state.requests.map(request => request.requestId)).size, 2)
+      for (const request of state.requests) assert.match(String(request.requestId), /^[a-f0-9-]{36}$/)
       assert.ok(replaces.at(-1) === '#/c/9' && findVisibleComposerEditor(document, MAIN_SEL) === null)
 
       await actClick(q('[data-conversation-id="1"] .sidebar-overview-open'))
@@ -100,6 +103,32 @@ describe('agent-standby', () => {
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
     assert.ok(document.body.textContent?.includes('会话 1') && q('.helmx-right-pane')?.textContent?.includes('会话 9'))
+  })
+
+  test('after a lost response and reload, explicit retry checks the original message and leaves the new edit alone', async () => {
+    const sessionStorage = createMemoryUiStateStorage()
+    const uiState = () => new UiStateStore({ sessionStorage, localStorage: null })
+    const store = await mountStandbyPane(undefined, { uiState: uiState() })
+    const original = store.getPrimaryTarget()
+    state.lostSubmission = true
+    await typeAndSend(textarea(), 'first message')
+    await waitForCondition(() => !!q('.agent-standby-error'))
+    const requestId = state.requests.at(-1)?.requestId
+    assert.ok(requestId)
+    const created = state.conversations.find(c => c.id === 9)!
+    resetStandbyHarness()
+    state.conversations.push(created)
+    const restored = await mountStandbyPane(original, { uiState: uiState() })
+    assert.equal(textarea().value, 'first message')
+    assert.match(q('.agent-standby-anchored')!.textContent!, /original message/)
+    await typeAndSend(textarea(), 'next topic')
+    assert.equal(state.requests.length, 0)
+    await actClick(buttonByText(document, /^Retry$/))
+    await waitForCondition(() => state.submitCalls.length === 1 && !q('.agent-standby-anchored'))
+    assert.deepEqual(state.requests, [{ operation: 'submit', requestId }])
+    assert.equal(state.submitCalls[0]?.body.text, 'first message')
+    assert.equal(textarea().value, 'next topic')
+    assert.deepEqual(restored.getPrimaryTarget(), original)
   })
 
   test('onlyIfEmpty keeps failed content and retry until the empty editor accepts a suggestion', async () => {

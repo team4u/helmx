@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { assertAssistantTarget, canUseAssistant } from '../assistant/personal.js'
+import { assertIndependentTarget, canUseAssistant } from '../assistant/personal.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -66,7 +66,7 @@ export function useComposerUploads(
         if (draft.groups && !sameComposerGroups(draft.groups, groups)) throw new Error(t('composer.command.checkGroup'))
         if (privateUpload) {
           if (!externalStore || !canUseAssistant(externalStore.zustand.getState(), conversationId, conversation)) throw new Error(t('shell.assistant.unavailable'))
-          await assertAssistantTarget(externalStore, conversationId, t)
+          await assertIndependentTarget(externalStore, conversationId, t)
           if (editor.stale()) return
         }
         const uploaded = await conversationsApi.uploadArtifact(conversationId, task.file)

@@ -13,7 +13,7 @@ import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { isElementVisibleInDocument, useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
 import { createComposerCommandRegistry, nodeIssue, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { assertAssistantTarget } from '../../assistant/personal.js'
+import { assertIndependentTarget } from '../../assistant/personal.js'
 import { conversationsApi } from '../../lib/api.js'
 import { selectHostNodes } from '../../lib/store/zustand-state.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../../shell/conversation-status-model.js'
@@ -332,7 +332,7 @@ export function useStandbySend(input: {
     const source = purpose ? target : { ...target, draftId: draftKey }
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...source, purpose: purpose?.key }, {
       action: purpose?.action,
-      assertIndependent: id => assertAssistantTarget(store, id, t),
+      assertIndependent: id => assertIndependentTarget(store, id, t, target.profileId),
       assertTarget: nodeId => {
         const current = store?.getProfilesSlice().profiles.find(p => p.id === target.profileId)
         if (!store || !current) throw new Error(t('composer.standby.profileMissing', { profileId: target.profileId }))
@@ -389,7 +389,7 @@ export function useStandbySend(input: {
     const rec = getStandbyDraft(draftKey)
     if (!mounted.current || !active || commandPendingRef.current || rec.sending) return
     // A retry must not run a newly typed slash command instead of verifying the previous write.
-    if (purpose?.action || (rec.pendingRequest?.kind === 'submit' && rec.text.trim() !== '/new')) { void send(); return }
+    if (purpose?.action || rec.pendingRequest?.kind === 'submit') { void send(); return }
     const matched = matchPluginSlash(rec.text.trim(), slashPluginCommands)
     if (matched) { executeStandbyPluginCommand(matched.cmd, 'clear', { ...(matched.args ? { args: matched.args } : {}), source: 'slash' }); return }
     const action = standbyManageAction(rec.text)
@@ -433,7 +433,7 @@ export function useStandbyProfileNavigation(input: {
   const draft = getStandbyDraft(draftKey)
   const locked = () => {
     const current = getStandbyDraft(draftKey)
-    return current.sending || current.conversationId !== undefined
+    return current.sending || current.conversationId !== undefined || !!current.pendingRequest
   }
   const change = (next: AgentTarget, closePicker?: () => void) => {
     if (locked()) return

@@ -1,6 +1,6 @@
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import {
-  assertJsonSafe, CoreRpcError, DEFAULT_PROFILE_ID, CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER,
+  assertJsonSafe, CoreRpcError, CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER,
   CORE_SELECTION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, sameJsonValue, type PublicArtifactMetadata,
   type ContextReference, type ConversationInit, type ConversationSubmissionResult, type ConversationSummary, type DraftScope, type Profile,
 } from '@helmx/protocol/browser'
@@ -113,7 +113,7 @@ export async function executeStandbySend(
   profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
   const { profileId, draftScope: scope } = coordinate
-  const independent = !scope && !coordinate.purpose && profileId === DEFAULT_PROFILE_ID
+  const independent = !scope && !coordinate.purpose
   const key = standbyDraftKey(coordinate)
   const draft = getStandbyDraft(key)
   if (draft.sending) return 'busy'
@@ -124,7 +124,8 @@ export async function executeStandbySend(
   const text = replay?.payload.text ?? record.text.trim()
   if (!replay && !text && (action || (!record.localFiles.length && !record.uploaded.length && !record.references.length))) return 'invalid'
   const init = buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile)
-  const envErr = standbyEnvError(record, t) ?? (!action?.inheritedEnvironment && !validStandbyInit(init) ? t('shell.nav.invalidTarget') : null)
+  const workspaceChanged = !replay && record.referenceEnvironment && record.referenceEnvironment !== JSON.stringify([init.nodeId, init.cwd])
+  const envErr = workspaceChanged ? t('composer.standby.workspaceChanged') : standbyEnvError(record, t) ?? (!action?.inheritedEnvironment && !validStandbyInit(init) ? t('shell.nav.invalidTarget') : null)
   if (envErr !== null) {
     deps.notifyError(t('composer.standby.fixEnvFirst'), envErr)
     return 'invalid'

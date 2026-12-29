@@ -24,8 +24,8 @@ const { TaskView } = await import('../src/shell/TaskView.js')
 
 const viewport = createViewport()
 const profiles = [{ id: 'coder', name: 'Coder' }]
-const primaryTarget = { kind: 'agent', profileId: 'coder', draftId: '3eb2def8-0293-4eaf-b4e8-fcf4a4b3d4d8' } as const
-const rightTarget = { kind: 'agent', profileId: 'writer', draftId: '55c8e5c3-e596-4d22-b31a-d02b1b0cd981' } as const
+const primaryTarget = { kind: 'agent', profileId: 'coder', draftId: '3eb2def802934eafb4e8fcf4a4b3d4d8' } as const
+const rightTarget = { kind: 'agent', profileId: 'writer', draftId: '55c8e5c3e5964d22b31ad02b1b0cd981' } as const
 const credential = 'password=' + 'samplevalue'
 const primaryKey = standbyDraftKey({ panel: 'primary', ...primaryTarget })
 const splitKey = standbyDraftKey({ panel: 'split', ...rightTarget })

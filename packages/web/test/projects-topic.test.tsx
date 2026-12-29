@@ -25,6 +25,7 @@ function setup() {
   return makeTestStore({
     primaryTarget: overview, conversations: [makeConversation(1, { title: 'Planning' })], profiles: DEFAULT_STANDBY_PROFILES,
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }], modelDefaults: { defaultModel: 'test/model' },
+    nodes: [{ id: 'remote-1', kind: 'byom', online: true }],
     plugins: [makePlugin({ id: pluginId })],
     pluginDocs: { [docKey]: { revision: 1, groups: [group], byConversation: {} } },
     uiContributions: [
