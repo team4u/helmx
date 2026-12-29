@@ -75,17 +75,15 @@ test('envDraftOnNodeChange, envDraftError, and formatEnvSubtitle (POSIX / Window
   ] as const) assert.equal(formatEnvSubtitle(opts, enT).text, expectedText)
 })
 
-test('default env precedence (model default > profile pin)', () => {
+test('project workspace supplies the comparison environment', () => {
   assert.deepEqual(resolveConversationDefaultEnv({}), { nodeId: 'local' })
-  assert.deepEqual(resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work' }), { nodeId: 'gpu-box', cwd: '/work' })
-  assert.deepEqual(resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work', modelNodeId: 'local', modelCwd: ' /home/me ' }), { nodeId: 'local', cwd: '/home/me' })
-  // A model default node without a model cwd does not borrow a cwd pinned to another node.
-  assert.deepEqual(resolveConversationDefaultEnv({ profileCwd: '/work', modelNodeId: 'gpu-box' }), { nodeId: 'gpu-box' })
+  assert.deepEqual(resolveConversationDefaultEnv({ nodeId: 'gpu-box', cwd: '/work' }), { nodeId: 'gpu-box', cwd: '/work' })
+  assert.deepEqual(resolveConversationDefaultEnv({ nodeId: 'gpu-box' }), { nodeId: 'gpu-box' })
 })
 
 test('read-only env telemetry: silent for local + default + online, visible for remote / offline / non-default cwd', () => {
   const local = { nodeId: 'local', cwd: '/root/code/helm' }
-  const defaults = resolveConversationDefaultEnv({ profileCwd: '/root/code/helm' })
+  const defaults = resolveConversationDefaultEnv({ cwd: '/root/code/helm' })
   // Local node, default directory (also with trailing-slash noise), online: nothing to add to the top bar subtitle.
   assert.equal(resolveComposerEnvTelemetry({ ...local, cwd: '/root/code/helm/', defaultEnv: defaults, nodeOnline: true }).visible, false)
   // Unknown default directory on the local node is treated as default (cannot be reported as a deviation).
@@ -98,7 +96,7 @@ test('read-only env telemetry: silent for local + default + online, visible for 
     assert.equal(resolveComposerEnvTelemetry({ ...local, cwd, defaultEnv: resolveConversationDefaultEnv({}) }).visible, false)
   }
   // Remote node that is the profile default: silent while online with the default cwd, reported when offline.
-  const remoteDefaults = resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work' })
+  const remoteDefaults = resolveConversationDefaultEnv({ nodeId: 'gpu-box', cwd: '/work' })
   const remote = { nodeId: 'gpu-box', cwd: '/work', defaultEnv: remoteDefaults }
   assert.equal(resolveComposerEnvTelemetry({ ...remote, nodeOnline: true }).visible, false)
   const offline = resolveComposerEnvTelemetry({ ...remote, nodeOnline: false })

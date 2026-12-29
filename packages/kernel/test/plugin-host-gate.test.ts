@@ -21,6 +21,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 function makeState(id: string, opts: { dependencies?: string[]; enabled?: boolean; phase?: PluginPhase } = {}): PluginState {
   return {
     definition: { id, definePlugin() {} },
+    required: false,
     dependencies: opts.dependencies ?? [],
     enabled: opts.enabled ?? false,
     phase: opts.phase ?? 'idle',

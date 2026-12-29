@@ -173,7 +173,10 @@ export class ConversationRepo {
     return true
   }
 
-  upsert(meta: ConvMeta, fts: ConvTitleFtsBridge, onRegistered?: (tx: SqliteExecutor) => Promise<void>): void {
+  upsert(
+    meta: ConvMeta, fts: ConvTitleFtsBridge,
+    onRegistered?: (tx: SqliteExecutor) => Promise<void>, publishMembership?: () => void,
+  ): void {
     this.queue.assertWritable()
     if (this.isDeleted(meta.id)) throw new HelmxError('not_found', `conversation not found: ${meta.id}`, 404, { conversationId: meta.id })
     if (meta.lastEntryId !== undefined) assertValidLastEntryId(meta.lastEntryId)
@@ -198,19 +201,29 @@ export class ConversationRepo {
       stateChangeSeq, completionSeq, runDurationMs,
       extra?.runStartedAt ?? null, extra?.failureAckTaskId ?? null, createdAt, updatedAt,
     ] as const
-    this.index.upsert(id, {
+    const row = {
       title, cwd: this.shareCwd(cwd), shared: this.shareFields(id, profileId, tagsJson, nodeId, model, thinkingLevel), flags, extra, lastEntryId,
       stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt,
-    })
-    this.queryVersion++
-    if (titleChanged) fts.recordTitleChangeOverlay(id, fts.redactTitle(title))
+    }
+    const publish = (redactedTitle?: string) => {
+      this.index.upsert(id, row)
+      this.queryVersion++
+      if (titleChanged) fts.recordTitleChangeOverlay(id, redactedTitle ?? fts.redactTitle(title))
+      publishMembership?.()
+    }
+    // A new root must become addressable in the same synchronous step as its initial membership.
+    const defer = !prev && publishMembership !== undefined
+    if (!defer) publish()
     this.queue.enqueue(async () => {
       if (!titleChanged && !onRegistered) { await this.queue.db.run(sql.upsert, ...params); return }
-      await this.queue.db.transaction(async (tx) => {
+      const redactedTitle = await this.queue.db.transaction(async (tx) => {
         await tx.run(sql.upsert, ...params)
-        if (titleChanged) await fts.updateTitleInTx(tx, id, fts.redactTitle(title))
+        const safeTitle = titleChanged ? fts.redactTitle(title) : undefined
+        if (safeTitle !== undefined) await fts.updateTitleInTx(tx, id, safeTitle)
         await onRegistered?.(tx)
+        return safeTitle
       })
+      if (defer && !this.isDeleted(id)) publish(redactedTitle)
     })
   }
 

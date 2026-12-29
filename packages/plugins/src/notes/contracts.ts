@@ -51,7 +51,7 @@ export const NOTES_EDIT_MAX_BATCH_EDITS = 50 as const
 export const NOTES_MAX_LINK_OCCURRENCES_PER_NOTE = 500 as const
 export const NOTES_BACKLINK_EXCERPT_MAX_CHARS = 240 as const
 
-export interface NotesPluginConfig { vaultDir?: string }
+export interface NotesPluginConfig { vaultNodeId?: string; vaultDir?: string }
 export interface NotesMetaDoc { rev: number }
 export interface NotesVaultSource { id: string; label: string; nodeId: string; path: string }
 export interface NotesSourcesDoc { vaults: NotesVaultSource[] }

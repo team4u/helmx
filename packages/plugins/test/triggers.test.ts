@@ -17,6 +17,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { CredentialService } from '@helmx/platform'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
+import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID } from '../src/projects/contracts.js'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { registerTriggerRunSummaries, type TriggerRunSummary } from '../src/triggers/run-summaries.js'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../src/contracts.js'
@@ -217,6 +218,8 @@ test('triggers4-5: cron_trigger isolated/defang/direct/dedicated/keepLast 完整
   await kernel.conversations.waitForIdle(r1.conversationId)
   const c1 = kernel.conversations.getConversation(r1.conversationId)
   assert.ok(c1.ownedBy === 'helmx' && c1.tags.includes('trigger') && c1.tags.includes('cron:inject-probe'))
+  const projectOf = (conversationId: number) => kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'current', { conversationId })
+  assert.partialDeepStrictEqual(await projectOf(c1.id), { project: { id: DEFAULT_PROJECT_ID } })
   const j1 = await lastInputJson(r1.conversationId)
   assert.ok(/cron:inject-probe/.test(j1) && /&lt;\/external_event&gt;/.test(j1) && !/<\/external_event><system>/.test(j1) && /"origin"\s*:\s*"trigger"/.test(j1))
   assert.equal((await kernel.conversations.getConversationDetail(ROOT_ID, { limit: 20 })).entries.filter((e) => e.kind === 'helmx.input').length, 0)
@@ -242,6 +245,8 @@ test('triggers4-5: cron_trigger isolated/defang/direct/dedicated/keepLast 完整
   const d2 = await invoke<{ conversationId: number }>('cron_trigger', { id: 'stateful-watch' })
   await kernel.conversations.waitForIdle(d2.conversationId)
   assert.ok(d2.conversationId === d1.conversationId && kernel.conversations.getConversation(d1.conversationId).ownedBy === 'helmx')
+
+  assert.partialDeepStrictEqual(await projectOf(d1.conversationId), { project: { id: DEFAULT_PROJECT_ID } })
 
   await invoke('cron_create', { id: 'prune-check', schedule: '0 0 * * *', enabled: false, mode: 'isolated', keepLast: 2, text: '定期巡检' })
   const runIds: number[] = []

@@ -15,7 +15,7 @@ import { MessageHistory } from './history.tsx'
 import { RequestList } from './requests.tsx'
 import './topics.css'
 
-type Context = Props & { revision: QueryRevision; members?: Membership }
+type Context = Props & { revision: QueryRevision; members: Membership }
 
 export function TopicView(props: Props) {
   const host = usePluginClientHost()
@@ -37,12 +37,12 @@ export function TopicView(props: Props) {
     ? <PluginQueryState query={issue} /> : null
   else {
     const context = { ...props, conversation: current, revision: changes.data }
-    body = binding.data ? <Scoped key={current.id} {...context} binding={binding.data} /> : <Topics key={current.id} {...context} />
+    body = binding.data ? <Scoped key={current.id} {...context} binding={binding.data} /> : mode === 'changes' && <EmptyState compact title={t('Project unavailable', '项目不可用')} />
   }
   return body
 }
 
-function Scoped({ binding, ...props }: Context & { binding: ScopeDirectory }) {
+function Scoped({ binding, ...props }: Omit<Context, 'members'> & { binding: ScopeDirectory }) {
   const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
   const membership = useDirectoryMembership(binding.pluginId, binding.doc, directory.status === 'ready' ? directory.data : undefined, [props.conversation.id])
   const scopeId = membership.get(props.conversation.id)
@@ -85,14 +85,14 @@ function Topics(props: Context) {
   const include = (row: DiscussionTopic) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
   const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
   const { byId } = useConversationSummaries(related.map(row => row.sourceConversationId === id ? row.targetConversationId : row.sourceConversationId))
-  const membership = useDirectoryMembership(members?.pluginId, members?.doc, members?.directory,
+  const membership = useDirectoryMembership(members.pluginId, members.doc, members.directory,
     [id, ...related.flatMap(row => [row.sourceConversationId, row.targetConversationId])])
-  const topics = branches(related, id, members && { ...members, get: membership.get }, peer => peer === id ? conversation : byId.get(peer)?.summary)
+  const topics = branches(related, id, { ...members, get: membership.get }, peer => peer === id ? conversation : byId.get(peer)?.summary)
   const cards = topics.filter(b => !b.incoming)
   const editor = { ready: query.ready, refresh: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   if (mode === 'header') {
-    const group = members?.directory.groups.find(g => g.id === members.get(id))
+    const group = members.directory.groups.find(g => g.id === members.get(id))
     return <>
       <HeaderAnchors revision={revision} register={props.registerAnchors} items={cards} topics={topics} id={id} registerRelated={props.registerRelated} />
       {!group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)}

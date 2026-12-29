@@ -1,7 +1,7 @@
 import path from 'node:path'
 import {
   HelmxError, targetPathShape, type ConversationSummary, type PluginContextResolver, type Profile,
-  type ProfileResource, type ResourcePage, type ScopedFsTarget, type ScopedNodeFs,
+  type ResourcePointer, type ResourcePage, type ScopedFsTarget, type ScopedNodeFs,
 } from '@helmx/protocol'
 
 export interface ResourceReader {
@@ -17,7 +17,7 @@ interface PageOptions { offset?: number; limit?: number }
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const MAX_PAGE_CHARS = 32_768
 
-async function readFile(host: ResourceReader, file: Extract<ProfileResource, { kind: 'file' }>, conversationId?: number, signal?: AbortSignal): Promise<string> {
+async function readFile(host: ResourceReader, file: Extract<ResourcePointer, { kind: 'file' }>, conversationId?: number, signal?: AbortSignal): Promise<string> {
   const { nodeId, path: filePath } = file
   const platform = targetPathShape(filePath)
   if (!platform) throw new HelmxError('invalid_path', '资料文件需要绝对路径', 400)
@@ -47,7 +47,7 @@ async function readFile(host: ResourceReader, file: Extract<ProfileResource, { k
 }
 
 export async function readResourcePage(
-  host: ResourceReader, resource: ProfileResource, input: PageOptions & { conversationId?: number },
+  host: ResourceReader, resource: ResourcePointer, input: PageOptions & { conversationId?: number },
   caller: { conversationId?: number; signal?: AbortSignal },
 ): Promise<ResourcePage> {
   const conversationId = caller.conversationId ?? input.conversationId

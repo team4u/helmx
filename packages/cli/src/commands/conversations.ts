@@ -23,6 +23,7 @@ import {
   coerceTags,
   coerceMetaFlag,
   CURRENT_CONVERSATION_FLAG,
+  PROJECT_FLAG, selectedProject,
   downloadOrReadText,
   parsePositiveInt,
   parseStringListFlag,
@@ -252,8 +253,18 @@ export const conversations = {
     },
   },
   'conversations.create': {
-    extraFlags: [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
-    validateInput: bindTags,
+    extraFlags: [
+      { name: 'tags', type: 'string', help: 'JSON array or comma-separated' },
+      PROJECT_FLAG,
+    ],
+    validateInput: (input, ctx) => {
+      const project = selectedProject(ctx.flags)
+      if (project !== undefined) {
+        if (input.scope !== undefined) throw new CliError('--project and --scope are mutually exclusive', 'conflicting_flags')
+        input.scope = project
+      }
+      return bindTags(input, ctx)
+    },
     formatHuman: printConversationRecord,
   },
   'conversations.send': {

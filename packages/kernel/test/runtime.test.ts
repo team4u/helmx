@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import { HelmxError, type HelmxEventFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { LateBound } from '../src/runtime/late-bound.js'
@@ -244,6 +246,32 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     assert.ok((await k4.conversations.search('连接池')).hits.some((h) => h.conversationId === convId))
   })
 
+  it.for(['history', 'membership'])('refuses to recreate missing #1 metadata with only persisted %s', async (evidence, t) => {
+    const dir = useTempDir(t, 'helmx-root-corruption-')
+    await withResource(openRuntime(dir), async kernel => {
+      if (evidence === 'history') {
+        kernel.__faux.setResponses([fauxAssistantMessage('root answer')])
+        await submitAndWait(kernel.conversations, 1, 'root question')
+      }
+    })
+    const membership = '{"group":"original"}'
+    await withResource(openStoreAt(dir), async ({ store, database }) => {
+      const page = await database.storage.scanEntries({ conversationId: ROOT_CONVERSATION_ID }, 1, undefined, BACKGROUND_CONTEXT)
+      assert.equal(page.items.length, evidence === 'history' ? 1 : 0)
+      await database.db.exec(`DELETE FROM helmx_conversations WHERE id = 1;
+        DELETE FROM helmx_conversation_fts; DELETE FROM helmx_fts_map; DELETE FROM helmx_conversation_requests;
+        DELETE FROM helmx_plugin_session_docs`)
+      if (evidence === 'membership') store.putPluginSessionDoc('test:inactive', 'member', 1, membership)
+      await store.flushPublic()
+    })
+    await assertRejectsCode(() => withResource(openRuntime(dir), async () => {}), 'store_data_corrupted', 500)
+    await withResource(openStoreAt(dir), async ({ store }) => {
+      assert.equal(store.getConv(1), undefined)
+      assert.equal(store.isDeleted(1), false)
+      assert.equal(store.getPluginSessionDoc('test:inactive', 'member', 1), evidence === 'membership' ? membership : undefined)
+    })
+  })
+
   it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-orphan-')
     const { orphanId, forkOrphanId } = await withResource(openRuntime(dir), async (k1) => {
@@ -271,26 +299,32 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     assert.deepEqual(deletedRows.map((r) => r.id).sort((a, b) => a - b), [orphanId, forkOrphanId].sort((a, b) => a - b))
   })
 
-  it('createConversation isolates cwd across nodes and supports portable profile / local fallback', async (t) => {
+  it('createConversation inherits only same-node parent directories, independent of profile', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-cross-node-')
     const kernel = await openTestRuntime(t, { dir })
-    await kernel.services.profiles.save({ id: 'node-a-prof', name: 'node A profile', nodeId: 'node-a', cwd: '/node-a/prof' })
-    await kernel.services.profiles.save({ id: 'portable-prof', name: 'portable profile', cwd: '/portable/ws' })
+    await kernel.services.profiles.save({ id: 'worker', restrictToCwd: true })
     const localParent = await kernel.conversations.createConversation({ title: 'local parent', cwd: dir })
     const remoteParent = await kernel.conversations.createConversation({ title: 'remote parent', nodeId: 'node-a', cwd: '/node-a/parent' })
 
     for (const badInit of [
       { nodeId: '../bad', cwd: '/work' },
       { parentConversationId: localParent.id, nodeId: 'node-b' },
-      { profileId: 'node-a-prof', parentConversationId: remoteParent.id, nodeId: 'node-b' },
+      { profileId: 'worker', parentConversationId: remoteParent.id, nodeId: 'node-b' },
     ]) {
       await assertRejectsCode(() => kernel.conversations.createConversation(badInit), 'validation_error', 400)
     }
 
+    for (const target of [
+      { parentConversationId: localParent.id, nodeId: 'node-b', cwd: '/node-b/ws' },
+      { parentConversationId: remoteParent.id, nodeId: 'node-a' },
+      { parentConversationId: remoteParent.id, cwd: '/node-a/parent' },
+    ]) {
+      await assertRejectsCode(() => kernel.conversations.createConversation(target), 'node_offline', 409)
+    }
     const checks: Array<[Parameters<typeof kernel.conversations.createConversation>[0], string, string]> = [
-      [{ profileId: 'portable-prof', parentConversationId: localParent.id, nodeId: 'node-b' }, 'node-b', '/portable/ws'],
-      [{ parentConversationId: remoteParent.id, nodeId: 'node-a' }, 'node-a', '/node-a/parent'],
-      [{ profileId: 'node-a-prof', parentConversationId: remoteParent.id, nodeId: 'local' }, 'local', dir],
+      [{ profileId: 'worker' }, 'local', dir],
+      [{ profileId: 'worker', parentConversationId: remoteParent.id }, 'node-a', '/node-a/parent'],
+      [{ profileId: 'worker', parentConversationId: remoteParent.id, nodeId: 'local' }, 'local', dir],
     ]
     for (const [init, nodeId, cwd] of checks) {
       const c = await kernel.conversations.createConversation(init)

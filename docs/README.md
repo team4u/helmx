@@ -30,20 +30,20 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 | [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、移动端标签切换与活动、桌面全局活动、主标签与工作台之间移动页面、锁定工作台、临时详情、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、历史问答与大纲导航、按需读取执行详情、文件与 Diff 预览、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
 | [预览 HTML 原型](guides/daily-conversation.md#html-preview) | 在正文卡片中切换方案、在手机上运行交互、打包多页网站、在工作台切换视口宽度 |
 | [全键盘操作指南](guides/keyboard-first.md) | `F6` 焦点区域循环与高亮、侧栏整理/方向键漫游、标签切换与找回、`Esc` 分层退出、弹窗与抽屉焦点闭环、「当前视图」裸键与终端逃生舱 |
-| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制、[多工作目录与角色资料](guides/profiles-skills-memory.md#profile-resources)、工作目录护栏、跨节点技能发现与父目录继承、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
+| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制、[角色文件与引用](guides/profiles-skills-memory.md#profile-resources)、工作目录护栏、跨节点技能发现与父目录继承、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
 | [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片（状态、刷新、表格图表联动、`validate_spec`）、Mermaid 与 `plugin-dev` 微应用 |
 | [跨机器节点、端口映射与运维](guides/remote-nodes-and-ops.md) | `@helmx/node` 无 SSH 接入、持久/临时端口转发、节点自动升级与重试、Hub 后台备包切换与离线变更日志 |
 
 ## 4. 内置插件手册
 
-Helmx 内置 27 个插件，隐私掩码默认关闭，其他插件默认启用。在「扩展插件中心」可按需启停。停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
+Helmx 内置 27 个插件，隐私掩码默认关闭，其他插件默认启用。仅 Projects 是系统必需插件，其他插件可在「扩展插件中心」按需启停。停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
 
 ### 协同与编排（8 个）
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
 | `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 直接通信、指定消息回复、关联历史、交接、临时咨询、项目通知、带回结论、持久等待与[外部操作回执](plugins/work-effects.md) |
-| `builtin:projects` | [项目](plugins/projects.md) | `@` 引用项目、项目会话总览、按范围管理会话与分屏对照、项目资料、共享记忆 |
+| `builtin:projects` | [项目](plugins/projects.md) | 个人空间、会话归属与移动、默认角色、项目工作区与共享资料 |
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
 | `builtin:acp` | [外部 ACP 代理](plugins/acp.md) | 显式配置的外部 ACP 编码代理（`agy` / `grok` / `generic`），单轨接入 `subagent` / `SubagentWorkflow` / `worktree` 与 Swarm `/api/mcp` 异构协作 |
@@ -82,7 +82,7 @@ Helmx 内置 27 个插件，隐私掩码默认关闭，其他插件默认启用�
 
 ### 插件系统与开发指南
 
-- [插件系统总览与契约](plugins/overview.md)：25 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
+- [插件系统总览与契约](plugins/overview.md)：内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
 - [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
 
 ## 5. 工作流、CLI 与架构开发

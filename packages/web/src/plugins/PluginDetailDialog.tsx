@@ -118,9 +118,11 @@ export function PluginDetailDialog({
                         : t('plugins.drawer.openMainViewTitle')}
                     />
                   )}
-                  <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy} onClick={() => void ops.handleToggle(plugin, !plugin.enabled)}>
-                    {t(plugin.enabled ? 'plugins.drawer.disablePlugin' : 'plugins.drawer.enablePlugin')}
-                  </Button>
+                  {plugin.required ? <Badge tone="neutral">{t('plugins.status.required')}</Badge> : (
+                    <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy} onClick={() => void ops.handleToggle(plugin, !plugin.enabled)}>
+                      {t(plugin.enabled ? 'plugins.drawer.disablePlugin' : 'plugins.drawer.enablePlugin')}
+                    </Button>
+                  )}
                 </Stack>
               </Stack>
             </Card>
@@ -176,7 +178,7 @@ export function PluginDetailDialog({
               </Card>
             )}
 
-            {ops.inUseConfirm && ops.inUseConfirm.plugin.id === plugin.id && (
+            {!plugin.required && ops.inUseConfirm && ops.inUseConfirm.plugin.id === plugin.id && (
               <Callout tone="warn">
                 <div className="plugin-inuse-body flex-col flex-1" role="alert">
                   <div className="plugin-diagnostic-title">{t('plugins.drawer.inUseTitle')}</div>

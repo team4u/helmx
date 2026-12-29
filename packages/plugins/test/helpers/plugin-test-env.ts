@@ -289,8 +289,9 @@ export async function openMinimalRuntime(
       model: options.model ?? 'faux/faux-1',
       models, providers: options.providers,
       autoResume: options.autoResume ?? false,
+    }, async host => {
+      for (const plugin of plugins) await host.register(plugin)
     })
-    for (const plugin of plugins) await runtime.plugins.register(plugin)
     await options.beforeStart?.(runtime)
     if (options.autoStart !== false) await runtime.start()
   } catch (error) {
@@ -528,9 +529,12 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
       const targetProfileId = input.profileId ?? parent.profileId
       const profile = profiles.get(targetProfileId)
       if (!profile) throw new HelmxError('not_found', `Profile '${targetProfileId}' not found`, 404)
+      const defaultNode = input.topLevel ? 'local' : parent.nodeId ?? 'local'
+      const nodeId = input.requestNodeId ?? defaultNode
+      if (nodeId !== defaultNode && !input.requestCwd) throw new HelmxError('validation_error', 'Changing nodes requires a target directory', 400)
       return {
-        nodeId: input.requestNodeId ?? profile.nodeId ?? parent.nodeId ?? 'local',
-        sourceCwd: input.requestCwd ?? profile.cwd ?? parent.cwd,
+        nodeId,
+        sourceCwd: input.requestCwd ?? (input.topLevel ? '/repo' : parent.cwd),
         parentCwd: parent.cwd,
       }
     },

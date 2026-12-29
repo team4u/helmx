@@ -13,6 +13,7 @@ export interface ConversationDirectory {
   groupParam: string
   homeParams?: Record<string, string>
   links?: Array<{ label: string; icon: string; params?: Record<string, string>; activeOnly?: boolean }>
+  defaultGroupId?: string
   groups: ReadonlyMap<string, ConversationGroup>
   byConversation: Pick<ReadonlyMap<number, ConversationGroup>, 'get' | 'has'>
   membership?: { name: string; revision: number; snapshot: object; values?: ReadonlyMap<number, string | null> }
@@ -20,8 +21,7 @@ export interface ConversationDirectory {
 
 export interface ConversationScope {
   directory: ConversationDirectory
-  /** An absent group selects unlinked conversations. No scope selects everything. */
-  group?: ConversationGroup
+  group: ConversationGroup
 }
 
 export function readConversationDirectory(
@@ -37,6 +37,7 @@ export function readConversationDirectory(
   const byConversation = data?.byConversation ?? new Map<number, ConversationGroup>()
   return {
     key: `groups:${pluginId}/${source.doc}`, pluginId, target, groupParam: source.groupParam,
+    defaultGroupId: isRecord(doc) && typeof doc.defaultGroupId === 'string' ? doc.defaultGroupId : undefined,
     homeParams: source.homeParams,
     links: source.links?.map(link => ({ ...link, label: resolveLocalizedText(link.label, locale) })),
     label: resolveLocalizedText(source.label, locale), icon: spec.icon ?? 'layers', groups, byConversation,
@@ -59,7 +60,6 @@ export function resolveConversationScope(directories: readonly ConversationDirec
   for (const directory of directories) {
     const prefix = conversationScopeKey(directory)
     if (!key.startsWith(prefix)) continue
-    if (key === prefix) return { directory }
     const group = directory.groups.get(key.slice(prefix.length))
     if (group) return { directory, group }
   }
@@ -87,24 +87,13 @@ export function withDirectoryMembers(directory: ConversationDirectory, values: R
   } }
 }
 
-export const isIndependent = (directories: readonly ConversationDirectory[], rootId: number) =>
-  directories.every(directory => directory.membership ? directory.membership.values?.get(rootId) === null : !directory.byConversation.has(rootId))
-
 // Keep attention, descendant jumps and bulk selection on the same complete root tree.
-export function conversationRootFilter(scope?: ConversationScope, independentOf?: readonly ConversationDirectory[]) {
-  if (scope) return ({ id }: Pick<ConversationSummary, 'id' | 'hasGroupMembership'>) => scope.directory.membership
-    ? scope.directory.membership.values?.get(id) === (scope.group?.id ?? null) : scope.directory.byConversation.get(id) === scope.group
-  if (independentOf?.length) return (root: Pick<ConversationSummary, 'id' | 'hasGroupMembership'>) => !root.hasGroupMembership && isIndependent(independentOf, root.id)
+export function conversationRootFilter(scope?: ConversationScope) {
+  if (scope) return ({ id }: Pick<ConversationSummary, 'id'>) => scope.directory.byConversation.get(id)?.id === scope.group.id
 }
 
-export function scopedAgentTarget(profileId: string, scope?: ConversationScope) {
-  const target = { kind: 'agent' as const, profileId }
-  if (!scope?.group) return target
-  const { id, nodeId, cwd } = scope.group
-  return {
-    ...target, ...(nodeId ? { nodeId } : {}), ...(cwd ? { cwd } : {}),
-    draftScope: { pluginId: scope.directory.pluginId, id },
-  }
+export function scopedAgentTarget(profileId: string, scope: ConversationScope) {
+  return { kind: 'agent' as const, profileId, draftScope: { pluginId: scope.directory.pluginId, id: scope.group.id } }
 }
 
 export function conversationGroupTarget(directory: ConversationDirectory, groupId?: string, params?: Record<string, string>) {

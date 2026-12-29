@@ -25,7 +25,7 @@ function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled }:
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const [mobile, setMobile] = useState(false)
-  const scopeId = draftScope?.pluginId === ctx.pluginId ? draftScope.id : undefined
+  const scopeId = draftScope?.pluginId === ctx.pluginId ? draftScope.id : directory.data?.defaultGroupId
   const group = directory.data?.groups.find(g => g.id === scopeId)
   useEffect(() => {
     const mq = window.matchMedia?.('(max-width: 860px)')
@@ -35,11 +35,11 @@ function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled }:
     mq.addEventListener('change', update)
     return () => mq.removeEventListener('change', update)
   }, [])
-  const visible = !!scopeId || directory.status === 'error'
-    || (directory.status === 'ready' && (!directory.data || directory.data.groups.some(g => !g.archived)))
+  const visible = directory.status === 'error' || (directory.status === 'ready' && (!group || group.archived ||
+    directory.data?.groups.some(g => !g.archived && g.id !== scopeId)))
   useEffect(() => { if (!visible || disabled) setOpen(false) }, [visible, disabled])
   if (!visible) return null
-  const title = scopeId ? t('Switch project', '切换项目') : t('Choose project', '选择项目')
+  const title = t('Switch project', '切换项目')
   const missing = directory.status === 'loading' ? t('Loading project…', '正在加载项目…') : t('Project unavailable', '项目不可用')
   const label = group?.archived ? `${t('Archived', '已归档')} · ${group.label}` : group?.label ?? (scopeId ? missing : title)
   return <>
@@ -48,7 +48,7 @@ function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled }:
       <HelmxIcon name="folder" size={12}/><span className="truncate">{label}</span><HelmxIcon name="chevron-down" size={12}/>
     </button>
     {open && !disabled && <DraftOptions key={scopeId} triggerRef={triggerRef} title={title} mobile={mobile} directory={directory}
-      scopeId={scopeId} group={group?.archived ? undefined : group} source={group ? label : scopeId ?? t('No project', '独立会话')}
+      scopeId={scopeId} group={group?.archived ? undefined : group} source={group ? label : scopeId ?? missing}
       close={() => setOpen(false)} setDraftScope={setDraftScope} carryDraft={draftScope && !scopeId ? undefined : carryDraft}/>}
   </>
 }
@@ -95,7 +95,7 @@ function DraftMoveDialog({ review, cancel, confirm }: {
       { key: t('From', '来源'), value: <bdi>{source}</bdi> },
       { key: t('To project', '目标项目'), value: <bdi>{target.label}</bdi> },
       { key: t('Working directory', '工作目录'), value: target.cwd
-        ? <bdi className="mono">{target.nodeId} · {target.cwd}</bdi> : t('Profile default', '角色默认目录') },
+        ? <bdi className="mono">{target.nodeId} · {target.cwd}</bdi> : t('System default', '系统默认环境') },
       { key: t('References', '引用'), value: references },
       { key: t('Attachments', '附件'), value: files },
     ]}/>
@@ -136,17 +136,16 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, so
     close()
     carryDraft.move({ pluginId: ctx.pluginId, id }, { nodeId, cwd })
   }
-  const choose = (id?: string, nodeId?: string, cwd?: string) => {
+  const choose = (id: string, workspace?: { id: string; nodeId: string; cwd: string }) => {
     close()
-    setDraftScope(id ? { pluginId: ctx.pluginId, id } : undefined, { nodeId, cwd })
+    setDraftScope({ pluginId: ctx.pluginId, id }, workspace && { workspaceId: workspace.id, nodeId: workspace.nodeId, cwd: workspace.cwd })
   }
   const choices: Choice[] = []
-  if (!selecting && scopeId) choices.push({ key: 'none', label: t('No project', '独立会话'), icon: 'message-square', select: () => choose() })
   for (const item of destinations) {
     if (selecting && !canMove) continue
     choices.push({ key: `project:${item.id}`, label: item.label, icon: 'folder', select: () => {
       if (selecting) setMode({ source, target: item, references: carryDraft.references, files: carryDraft.files })
-      else choose(item.id, item.nodeId, item.cwd)
+      else choose(item.id)
     } })
   }
   if (!selecting && directory.data) choices.push({ key: 'create', label: t('New project', '新建项目'), icon: 'plus', select: () => {
@@ -158,9 +157,9 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, so
     for (const dir of project.data.resources) {
       if (dir.kind !== 'workspace') continue
       directories.push({ key: `dir:${dir.id}`, label: dir.name, icon: 'folder', title: dir.cwd, meta: dir.nodeId,
-        select: () => choose(group.id, dir.nodeId, dir.cwd) })
+        select: () => choose(group.id, dir) })
     }
-    directories.push({ key: 'profile', label: t('Use profile defaults', '使用角色默认环境'), icon: 'user', select: () => choose(group.id) })
+    directories.push({ key: 'default', label: t('Use project defaults', '使用项目默认环境'), icon: 'folder', select: () => choose(group.id) })
   }
   const term = query.trim().toLocaleLowerCase()
   const matches = (item: Choice) => [item.label, item.title, item.meta].some(value => value?.toLocaleLowerCase().includes(term))

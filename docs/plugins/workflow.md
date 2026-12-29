@@ -207,7 +207,7 @@ helmx workflows run --preset weekly-report --wait
 ### 独立运行与懒载体会话模型
 
 - **独立运行**时，纯 `action()` / `env.exec()` 脚本不创建会话，直接继承运行级 `nodeId` / `cwd`。
-- **Single-flight 懒载体会话**：独立运行首次调用 `agent()` 时，并发合并（single-flight）懒创建至多 1 个 `ownedBy: 'helmx'` 根载体会话（`carrierConversationId`，标记 `['workflow', 'workflow:standalone', ...]` 并透传 `profileId`/`nodeId`/`cwd`）供子代理父链与 worktree 审计锚定；整个过程中不向人类对话静默投递汇报。
+- **Single-flight 懒载体会话**：独立运行首次调用 `agent()` 时，并发合并（single-flight）懒创建至多 1 个 `ownedBy: 'helmx'` 根载体会话（`carrierConversationId`，标记 `['workflow', 'workflow:standalone', ...]` 并透传 `profileId`/`nodeId`/`cwd`）供子代理父链与 worktree 审计锚定。未指定项目时，根会话及其子会话归入个人空间。运行期间不会向人类对话静默投递汇报。
 
 ## 配置、数据边界与停用语义
 

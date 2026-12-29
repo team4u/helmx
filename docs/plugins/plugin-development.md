@@ -259,7 +259,7 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 
 `useConversationWorkingSet()` 订阅宿主当前保留的实时工作集。会话可能因为空闲而被移出工作集，不能据此判断会话已删除。宿主端口使用 `getConversationWorkingSet()` 和 `subscribeConversationWorkingSet(listener)`。
 
-需要按条件查找历史会话时，使用 `useConversationQuery(query, revision?)`。例如 `useConversationQuery({ scope: 'independent' })` 查询独立会话。默认每次读取 50 条顶层会话，覆盖人类和自动化来源。传 `undefined` 暂停查询，目录归属变化时传入新的 `revision`。宿主处理游标、跨组续读、重连和失效重试。组件可使用 `rows`、`pending`、`error`、`retry()` 和可选的 `previous()`、`next()`。本地过滤后即使本页没有可选项，仍应允许翻页。
+需要按条件查找历史会话时，使用 `useConversationQuery(query, revision?)`。例如 `useConversationQuery({ scope: 'groups:builtin:projects/directory/personal' })` 查询个人空间。省略 `scope` 查询全部项目。默认每次读取 50 条顶层会话，覆盖人类和自动化来源。传 `undefined` 暂停查询，目录归属变化时传入新的 `revision`。宿主处理游标、跨组续读、重连和失效重试。组件可使用 `rows`、`pending`、`error`、`retry()` 和可选的 `previous()`、`next()`。本地过滤后即使本页没有可选项，仍应允许翻页。
 
 已知会话 ID 时，使用 `useConversationSummaries([sourceId, targetId])`。通过 `byId.get(id)` 读取 `summary`、请求错误 `loadError` 或已确认缺失的 `missing`。`byId` 没有该 ID 表示结果尚未确定。重复 ID 共用订阅，空数组无需请求。宿主先读取 SSE 摘要，再按需合批，每批最多 32 个 ID。明确删除事件、完整快照或同一 `bootId` 下 `seq` 至少达到快照水位的完整按 ID 响应可以确认缺失。稀疏快照、分页结果和读取失败均不能确认删除。最后一个订阅释放时，宿主回收按需读取的结果。单个 ID 可使用 `useConversation(id, { includeDetail: false })`，调用 `reload()` 可重试摘要请求。
 
@@ -502,11 +502,13 @@ function PanelBody(): ReactNode {
 5. **32 KiB 上限与 LRU 淘汰**：单条序列化值默认上限 **32 KiB UTF-8**（`maxBytes`）；超限时值仅保留在内存态且同步清除磁盘旧副本（既不触发存储配额错误，也不在刷新后复活旧数据）。带 `scopeKey` 的条目按 `(owner, key)` 维度执行 `maxScopes`（默认 30）LRU 淘汰。
 6. **防僵尸 `clear()` 与降级行为**：`debounceMs` 防抖写入会在 `pagehide` / `visibilitychange(hidden)` 时自动刷盘；重置或清空状态时调用返回的第三个函数 `clear()`，会**同步取消在途防抖定时器并立即删除存储键**，彻底避免清空后立即刷新导致旧值复活。支持 `enabled: false` 按条件关闭持久化（如分屏预览态）；在无 `<UiStateProvider>` 的单测或 SSR 环境中自动退化为普通 React `useState`。可折叠区块可直接通过 `<ScreenSection collapsible persistKey="..." persistTier="local">` 复用同一基座。
 
-提供会话分组的 `sidebar.item` 可以用 `conversationGroups.membershipDoc` 指明存储成员关系的公开持久 `sessionDoc`。有归属时存入文档，解除归属时删除。宿主依据文档是否存在提供 `ConversationSummary.hasGroupMembership`，停用分组提供方期间也能核对。再声明 `membershipField` 可从会话文档的指定字符串字段读取组 ID。内核总览查询、输入归属校验和 `core:plugins.group_memberships` 使用该字段。总览查询只需目录的 `revision` 和 `groups`。`group_memberships` 仅接收声明了字段的活动目录，每次读取最多 100 个 ID。返回 `known` 且 `groupId: null` 表示确认无归属，`missing` 和 `child` 分别表示会话不存在和子会话。停用或不能读取的目录返回 `conversation_directory_unavailable`。删除会话时，宿主会拒绝修改已预约删除的会话归属。按范围删除子会话时，也会保护本次校验使用的根会话归属。写入受保护归属时返回 `conversation_scope_reserved`。
+### 会话创建与项目归属
 
-需要确保输入只进入独立会话时，在 `meta` 传入 `[CORE_CONVERSATION_GROUPS]: { scopeId: null }`。宿主在输入钩子前和提交前各检查一次。
+`ctx.host.createConversation` 使用通用 `ConversationInit`。在指定项目创建顶层会话时传 `scope: { pluginId: 'builtin:projects', id: projectId }`。可用 `workspaceId` 选择该项目的工作区，与显式 `nodeId` 或 `cwd` 互斥。沿用来源项目时显式传递其范围。没有项目上下文时进入个人空间。角色仅提供身份、能力、文件和引用，执行位置由会话保存。
 
-首次发送或重试前，可在选择模型、设置思考等级和上传附件的请求中分别传入 `expectedScope`。独立会话使用 `independent`，分组会话使用 `groups:<plugin>/<doc>/<group>`。子会话按根会话的当前归属校验。归属不匹配时返回 `409 conversation_scope_changed`。
+会话分组通过 `conversationGroups.membershipDoc` 和 `membershipField` 指明持久 `sessionDoc` 及组 ID 字段。项目归属在登记根会话时写入，子会话沿父链解析。项目页「移入会话」用 `builtin:projects.move_candidates` 查询候选。确认后调用 `builtin:projects.move`，传 `{ conversationId, fromProjectId, projectId }`。禁止通过首发补写归属。`core:plugins.group_memberships` 每次读取最多 100 个 ID。目录不可读时报 `conversation_directory_unavailable`。按范围删除时，宿主保护校验所用的根归属，冲突写入报 `conversation_scope_reserved`。
+
+首发时携带草稿预期项目，仅用于校验。选择模型、设置思考等级、上传附件或按范围删除时，`expectedScope` 使用查询范围 `groups:<plugin>/<doc>/<group>`，不得传 `null`。子会话按根会话当前归属校验。归属不匹配时返回 `409 conversation_scope_changed`。
 
 - `PATCH /api/conversations/:id`（`core:conversations.update`）在请求体中接收 `expectedScope`。设置或清除 `model`、`thinkingLevel` 中的任一项或两项时，宿主在提交前复核归属。修改标签、置顶、已读、错误状态以及删除会话时也可指定范围。
 - `POST /api/conversations/:id/artifacts?expectedScope=<scope>` 接收单个 URL 编码的范围，二进制和 JSON 上传共用此参数。空值、格式错误或重复参数返回 `400 validation_error`。宿主在写文件前和异步写入完成后、登记元数据前各复核一次。第二次复核失败时，宿主删除本次写入的文件，保留已有产物。
@@ -787,6 +789,8 @@ helmx plugins doctor my-plugin                 # 按已注册插件 ID
 4. **`client`**：逐一编译所有声明的 `clientRoot` 模块（或验证 `prebuiltClientDir`）、核对具名 `export` 真实存在（杜绝运行期空白组件），并对 `clientRoot` 执行 5 条 UI/CSS 静态卫生扫描（`plugin_client_ui_hygiene_failed`）。
 
 ### 2. 发现、启停、热重载与受管包
+
+只有 Hub 注册内置插件时可指定 `required`。当前仅 `builtin:projects` 为系统必需，无法停用、强制停用或卸载。外部插件和清单不能声明该标记。
 
 ```bash
 # 手工开发闭环（代码置于 ~/.helmx/installed-plugins/<dir>/）

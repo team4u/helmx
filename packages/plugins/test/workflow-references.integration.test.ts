@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, type PluginContextResolver } from '@helmx/protocol'
 import { test, vi, type TestContext } from 'vitest'
+import { createProjectsPlugin } from '../src/projects.js'
+import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID } from '../src/projects/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createCollaborationPlugin } from '../src/collaboration.js'
@@ -26,7 +28,7 @@ const scriptFor = (name: string, result = 'return args') => `export const meta =
 ${result}`
 
 async function fixture(t: TestContext) {
-  const { kernel, faux } = await openMinimalRuntime([createWorkflowPlugin()], { t })
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin(), createWorkflowPlugin()], { t })
   const { plugins, asks, conversations } = kernel
   const action = (id: string, input: Record<string, unknown>) => plugins.invokeAction(WORKFLOW_PLUGIN_ID, id, input)
   for (const { id } of definitions) await action('save', { script: scriptFor(id) })
@@ -355,7 +357,7 @@ test('追加消息携带新工作流引用，收件方当轮按名称和后续�
   const { messageId, targetConversationId: id } = await send({ text: '审查发布流程', requestId: 'new' })
   await conversations.waitForIdle(id)
   faux.setResponses([modelCall('native', { name: 'alpha', background: false }), fauxAssistantMessage('Stopped.')])
-  const appended = await send({ intent: 'append', replyTo: messageId, expectedScope: null, text: '补充工作流预检', references: [alpha], requestId: 'change' })
+  const appended = await send({ intent: 'append', replyTo: messageId, expectedScope: { pluginId: PROJECTS_PLUGIN_ID, id: DEFAULT_PROJECT_ID }, text: '补充工作流预检', references: [alpha], requestId: 'change' })
   assert.equal(appended.rootMessageId, messageId)
   assert.equal(appended.targetConversationId, id)
   const page = await plugins.invokeAction('builtin:collaboration', 'messages', { conversationId: id, replyTo: messageId }) as MessagePage
@@ -372,9 +374,7 @@ test('追加消息携带新工作流引用，收件方当轮按名称和后续�
 
 test('跨项目分享工作流后，重载协作并追加原引用仍须审批，拒绝后零执行', async t => {
   const { kernel, conversations, newConversation, faux, modelCall, onlyAsk, answer, runs } = await fixture(t)
-  const { createProjectsPlugin, PROJECTS_PLUGIN_ID } = await import('../src/projects.js')
   const { plugins } = kernel
-  await plugins.register(createProjectsPlugin())
   await plugins.register(createCollaborationPlugin())
   kernel.refreshPluginTools()
   const source = await newConversation()
@@ -396,7 +396,7 @@ test('跨项目分享工作流后，重载协作并追加原引用仍须审批�
   assert.deepEqual(references?.map(r => r.id), ['alpha'])
   faux.setResponses([modelCall('run_graph', { name: 'alpha', background: false }), fauxAssistantMessage('Stopped.')])
   await plugins.invokeAction('builtin:collaboration', 'send', {
-    sourceConversationId: source, intent: 'append', replyTo: messageId, expectedScope: null, requestId: 'launch',
+    sourceConversationId: source, intent: 'append', replyTo: messageId, expectedScope: { pluginId: PROJECTS_PLUGIN_ID, id: DEFAULT_PROJECT_ID }, requestId: 'launch',
     text: 'Run the shared workflow', references,
   }, {}, { surface: 'http', authKind: 'user' })
   const approval = await onlyAsk(worker)

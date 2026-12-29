@@ -186,7 +186,6 @@ export const conversationMessages = defineMessages({
   'conv.pane.metaCurrentRun': ['Current turn {duration}', '当前运行 {duration}'],
   'conv.pane.newTopic': ['New topic', '新话题'],
   'conv.pane.newTopicWithShortcut': ['New topic ({shortcut})', '新话题 ({shortcut})'],
-  'conv.pane.newStandalone': ['New standalone conversation', '新建独立会话'],
   'conv.pane.chooseNewProfile': ['Choose a profile for a new conversation', '选择新会话角色'],
   'conv.pane.compareConversation': ['Compare with another conversation', '选择会话在工作台对照'],
   'conv.pane.newTopicCmd': ['New topic (/new)', '新建话题 (/new)'],

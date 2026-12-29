@@ -194,7 +194,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
   it('queries one group in both directions and anchors to exact root or child rows', async (t) => {
     const k = await useCoreRuntime(t)
-    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: '/fixture' })
+    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: parentConversationId === undefined ? '/fixture' : undefined })
     const snapshot = k.events.currentSnapshot()
     const root = await create('query-fixture root')
     const child = await create('query-fixture child', root.id)
@@ -313,7 +313,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const idle = await query({ bucket: 'idle', scope: request.scope })
     assert.equal(idle.counts.idle, 5)
     assert.deepEqual(idle.page?.rows.map(row => row.root.id), [pinned.id, latest.id, newerTie.id, olderTie.id, olderCreation.id])
-    assert.equal((await query({ ...request, scope: 'independent' })).page?.rows[0]?.root.id, independent.id)
+    assert.equal((await query({ ...request, scope: `groups:${pluginId}/directory/` })).page?.rows[0]?.root.id, independent.id)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'latest' })
   })
 
@@ -389,7 +389,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const read = vi.fn((id: number) => ({ ...sample, id }))
     const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
       ordered: (function* () { for (let id = count; id > 0; id--) yield { ...sample, id } })(),
-      parents: [], meta: read, read, hasActivity: () => false, hasGroupMembership: () => false,
+      parents: [], meta: read, read, hasActivity: () => false,
     }))
     const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
     t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })
@@ -415,7 +415,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
       ordered: (function* () { for (let id = count; id > 0; id--) yield meta(id) })(),
       parents: (function* () { for (let id = count; id > 1; id--) yield { id, parentConversationId: 1 } })(),
-      meta, read, hasActivity: () => false, hasGroupMembership: () => false,
+      meta, read, hasActivity: () => false,
     }))
     const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
     t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })
@@ -588,6 +588,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const pluginId = 'ext:query-directory'
     const directoryKey = `groups:${pluginId}/index`
     const root = await k.conversations.createConversation({ title: 'query-scope live', cwd: k.dataDir })
+    mkdirSync(join(k.dataDir, 'child'))
     const child = await k.conversations.createConversation({ title: 'query-scope nested', parentConversationId: root.id, cwd: `${k.dataDir}/child`, ownedBy: 'helmx' })
     const automated = await k.conversations.createConversation({ title: 'query-scope background', ownedBy: 'helmx' })
     const archive = await k.conversations.createConversation({ title: 'query-scope archived', tags: [ARCHIVED_TAG] })
@@ -633,7 +634,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const unlinked = await query({ scope: `${directoryKey}/`, q: 'query-scope', source: 'all' })
     assert.deepEqual(unlinked.page?.rows.map(row => row.rowId), [automated.id])
     assert.equal(unlinked.groups[0]?.key, 'partition:automated')
-    assert.equal((await query({ scope: 'independent', q: `#${child.id}` })).counts.all, 0)
+    assert.equal((await query({ scope: `${directoryKey}/`, q: `#${child.id}` })).counts.all, 0)
     const archived = await query({ q: 'query-scope', bucket: 'archived', source: 'automated', limit: 1 })
     assert.equal(archived.counts.archived, 2)
     assert.equal(archived.counts.all, 1)
@@ -674,7 +675,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       })
     }))
     assert.deepEqual((await query({})).coverage.unavailableDirectories, [`groups:${unreadable}/private`])
-    await postErr(k, 'conversations', 'query', { scope: 'independent' }, 409, 'conversation_directory_unavailable')
     await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
   })
 
@@ -701,10 +701,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   it('rechecks root scope before applying or clearing model and thinking overrides', async t => {
     const { k, root, child, scope, move } = await openScopedConversations(t)
     const path = `/api/conversations/${child.id}`
-    const selected = await expectApi(k, 'PATCH', path, { model: 'faux/faux-2', thinkingLevel: 'high', expectedScope: 'independent' })
+    move(root.id, 'a')
+    const selected = await expectApi(k, 'PATCH', path, { model: 'faux/faux-2', thinkingLevel: 'high', expectedScope: scope })
     assert.equal(selected.modelOverride, 'faux/faux-2')
     await assertThinking(k, child.id, 'high', 'high')
-    move(root.id, 'a')
     await apiErr(k, 'PATCH', path, 400, 'validation_error', { thinkingLevel: 'low', title: 'extra', expectedScope: scope })
     const barrier = pauseLookup(t, k, 'conversation', child.id)
     const changing = apiErr(k, 'PATCH', path, 409, 'conversation_scope_changed', { model: 'faux/faux-1', thinkingLevel: 'low', expectedScope: scope })
@@ -726,7 +726,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const { k, root, child, scope, move } = await openScopedConversations(t)
     const path = `/api/conversations/${child.id}/artifacts?expectedScope=`
     const body = { name: 'report.txt', contentBase64: 'YWJj' }
-    const kept = await expectApi(k, 'POST', `${path}independent`, body, 201)
+    move(root.id, 'b')
+    const previous = path + encodeURIComponent(scope.slice(0, -1) + 'b')
+    const kept = await expectApi(k, 'POST', previous, body, 201)
     const files = await k.artifacts.listFiles(child.id)
     move(root.id, 'a')
     const rename = fsp.rename
@@ -739,7 +741,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       }
     })
     try {
-      await apiErr(k, 'POST', `${path}independent`, 409, 'conversation_scope_changed', body)
+      await apiErr(k, 'POST', previous, 409, 'conversation_scope_changed', body)
       assert.equal(written, 0)
       await apiErr(k, 'POST', path + encodeURIComponent(scope), 409, 'conversation_scope_changed', body)
       assert.equal(written, 1)
@@ -826,7 +828,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(await read([root.id]), { items: [{ conversationId: root.id, status: 'known', groupId: null }] })
     move(root.id, 'a')
     await k.plugins.disable(pluginId)
-    assert.equal((await k.queryConversationTrees({ scope: 'independent', q: `#${root.id}` })).page, null)
+    assert.throws(() => k.plugins.assertConversationGroupScope(root.id, scope), isHelmxError('conversation_scope_changed', 409))
     await apiErr(k, 'POST', '/api/plugins/group-memberships', 409, 'conversation_directory_unavailable', { pluginId, name, conversationIds: [root.id] })
   })
 
@@ -860,6 +862,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     try {
       await waitFor(() => k.asks.pendingCount(child.id) === 1)
       assert.equal(k.conversations.getConversation(child.id).pendingAskCount, 0)
+      assert.equal(k.conversations.isConversationBusy(child.id), true)
       const pending = await query()
       assert.equal(pending.counts.needs_attention, 1)
       assert.equal(pending.counts.unread_done, 0)
@@ -877,6 +880,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await k.asks.cancelAsk('pending-review')
       await approval
     }
+    assert.equal(k.conversations.isConversationBusy(child.id), false)
     assert.equal((await query()).counts.unread_done, 1)
     await expectApi(k, 'PATCH', '/api/conversations/1', { unread: false })
   })
@@ -1498,23 +1502,30 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const outside = join(k.dataDir, 'outside.md')
     writeFileSync(outside, 'external material')
     const resources = [
-      { id: 'remote', kind: 'workspace', nodeId: 'offline', cwd: '/repo', name: 'Other <repo>' },
-      { id: 'second', kind: 'workspace', nodeId: 'local', cwd: k.dataDir, name: 'Second' },
       { id: 'manual', kind: 'file', nodeId: 'local', path, name: 'Manual' },
       { id: 'outside', kind: 'file', nodeId: 'local', path: outside, name: 'Outside' },
-      { id: 'disconnected', kind: 'file', nodeId: 'offline', path, name: 'Offline' },
+      { id: 'disconnected', kind: 'file', nodeId: 'offline', path, name: 'Other <repo>' },
       { id: 'note', kind: 'reference', name: 'Note', reference: { provider: 'absent', id: 'doc', label: 'Doc' } },
     ]
     const url = `/api/profiles/${id}`
-    await expectApi(k, 'POST', '/api/profiles', { id, cwd, nodeId: 'local', resources }, 201)
+    const invalid = [{ cwd }, { nodeId: 'local' }, { resources: [{ id: 'repo', kind: 'workspace', nodeId: 'local', cwd, name: 'Repo' }] }]
+    for (const fields of invalid) {
+      await apiErr(k, 'POST', '/api/profiles', 400, 'validation_error', { id, ...fields })
+      await postErr(k, 'profiles', 'create', { id, ...fields }, 400, 'validation_error')
+    }
+    await expectApi(k, 'POST', '/api/profiles', { id, resources }, 201)
+    for (const fields of invalid) {
+      await apiErr(k, 'PUT', url, 400, 'validation_error', fields)
+      await postErr(k, 'profiles', 'update', { id, ...fields }, 400, 'validation_error')
+    }
     assert.deepEqual((await postOk(k, 'profiles', 'update', { id, name: 'Reviewer' })).resources, resources)
     assert.deepEqual((await expectApi(k, 'GET', url)).resources, resources)
-    const owner = await k.conversations.createConversation({ profileId: id })
+    const owner = await k.conversations.createConversation({ profileId: id, cwd })
     assert.deepEqual([owner.nodeId, owner.cwd], ['local', cwd])
     const explicit = await k.conversations.createConversation({ profileId: id, nodeId: 'local', cwd: k.dataDir })
     assert.equal(explicit.cwd, k.dataDir)
-    await postOk(k, 'profiles', 'create', { id: 'limited', cwd, restrictToCwd: true })
-    const limited = await k.conversations.createConversation({ profileId: 'limited' })
+    await postOk(k, 'profiles', 'create', { id: 'limited', restrictToCwd: true })
+    const limited = await k.conversations.createConversation({ profileId: 'limited', cwd })
     const manual = { id, resourceId: 'manual' }
     const first = await runActionTool(k, { actionId: 'core:profiles.read_resource', input: { ...manual, limit: 1 } }, limited.id)
     assert.deepEqual(JSON.parse(first.text), { content: 'first line', totalLines: 3, truncated: true, nextOffset: 2 })
@@ -1522,7 +1533,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(rest.truncated, false)
     assert.ok(!rest.content.includes(secret) && rest.content.endsWith('manual body'))
     await apiErr(k, 'GET', `${url}/resources/disconnected`, 409, 'node_offline')
-    await apiErr(k, 'GET', `${url}/resources/remote`, 400, 'validation_error')
     await apiErr(k, 'GET', `${url}/resources/note?conversationId=${owner.id}`, 409, 'reference_provider_unavailable')
     await apiErr(k, 'GET', `${url}/resources/manual?path=x`, 400, 'validation_error')
     await apiErr(k, 'GET', `${url}/resources/manual?limit=501`, 400, 'validation_error')
@@ -1548,14 +1558,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.match(offered, /core:profiles\.read_resource/)
     assert.doesNotMatch(offered, /manual body|manual\.md|external material/)
     await apiErr(k, 'PUT', url, 400, 'validation_error', { resources: [resources[0], resources[0]] })
-    await postErr(k, 'profiles', 'update', { id, resources: [{ ...resources[2], path: 'relative' }] }, 400, 'validation_error')
+    await postErr(k, 'profiles', 'update', { id, resources: [{ ...resources[0], path: 'relative' }] }, 400, 'validation_error')
     assert.deepEqual((await postOk(k, 'profiles', 'update', { id, resources: [] })).resources, [])
     await apiErr(k, 'GET', `${url}/resources/manual`, 404, 'not_found')
     assert.doesNotMatch(await prompt(), /profile_resources|core:profiles\.read_resource/)
-    assert.deepEqual((await expectApi(k, 'PUT', url, { resources, nodeId: 'offline', cwd: '/repo' })).resources, resources)
-    assert.equal(k.conversations.getConversation(owner.id).cwd, cwd)
-    const override = await k.conversations.createConversation({ profileId: id, nodeId: 'local', cwd })
-    assert.deepEqual([override.nodeId, override.cwd], ['local', cwd])
+    assert.deepEqual((await expectApi(k, 'PUT', url, { resources })).resources, resources)
+    const switched = await k.conversations.updateConversation(owner.id, { profileId: 'limited' })
+    assert.deepEqual([switched.nodeId, switched.cwd], ['local', cwd])
+    await postErr(k, 'profiles', 'read_resource', { id, resourceId: 'outside' }, 403, 'path_outside_workspace', owner.id)
   })
 
   it('core:providers replaces the HTTP catalog, reloads models and keeps credentials out of tool results', async (t) => {
@@ -1587,11 +1597,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const dir = k.dataDir
 
     // Profiles
-    const created = await postOk(k, 'profiles', 'create', { id: 'reviewer', name: 'Reviewer', cwd: dir, restrictToCwd: true, system: 'Review carefully.' })
+    const created = await postOk(k, 'profiles', 'create', { id: 'reviewer', name: 'Reviewer', restrictToCwd: true, system: 'Review carefully.' })
     assert.equal(created.id, 'reviewer'); assert.equal(created.restrictToCwd, true); assert.equal(created.system, 'Review carefully.')
     await postErr(k, 'profiles', 'create', { id: 'spoofed', managedByPlugin: 'builtin:mentions' }, 403, 'profile_managed_by_plugin')
     const upd = await postOk(k, 'profiles', 'update', { id: 'reviewer', name: 'Senior Reviewer' })
-    assert.equal(upd.name, 'Senior Reviewer'); assert.equal(upd.cwd, dir); assert.equal(upd.restrictToCwd, true); assert.equal(upd.system, 'Review carefully.')
+    assert.equal(upd.name, 'Senior Reviewer'); assert.equal(upd.restrictToCwd, true); assert.equal(upd.system, 'Review carefully.')
     await k.profiles.save({ id: 'managed-role', name: 'Managed', managedByPlugin: 'builtin:demo' })
     assert.equal((await postOk(k, 'profiles', 'update', { id: 'managed-role', name: 'Managed Renamed' })).managedByPlugin, 'builtin:demo')
     await postErr(k, 'profiles', 'update', { id: 'managed-role', managedByPlugin: 'other:plugin' }, 403, 'profile_managed_by_plugin')

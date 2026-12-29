@@ -24,8 +24,7 @@ import {
 } from '@helmx/protocol'
 import { boundMentionContent, buildMentionCompletion, parseMentionReferenceId } from '../mention-reference.js'
 import {
-  describeHint, describeDispatch, type RoleDispatchTool,
-  describePosition,
+  describeDispatch, type RoleDispatchTool,
   activeOwners,
   describeProfile,
   type ProfileCatalogEntry,
@@ -68,7 +67,7 @@ export function toProfileCompletionItem(
   return buildMentionCompletion({
     id: entry.id,
     label: formatProfileMentionLabel(entry),
-    hint: describeHint(entry),
+    hint: entry.summary ?? entry.name,
     icon: 'bot',
     provider: pluginId,
     prefix: PROFILE_REF_PREFIX,
@@ -112,16 +111,10 @@ export async function resolveProfileContextReference(options: PluginContextResol
 
   const safeId = host.redact(entry.id)
   const safeName = host.redact(entry.name)
-  const position = describePosition(entry)
-  const locationLine =
-    position !== undefined
-      ? host.redact(position)
-      : 'inherits current conversation node and cwd'
   const resource = options.purpose === 'resource'
   const lines = [
     `${resource ? 'Linked role' : 'Explicitly Mentioned Role'}: @${safeId}${safeName !== safeId ? ` (${safeName})` : ''}`,
     `Profile ID: ${safeId}`,
-    `Execution Location: ${locationLine}`,
     ...(entry.summary !== undefined ? [`Summary: ${host.redact(entry.summary)}`] : []),
   ]
   if (resource) return boundMentionContent(host.redact(lines.join('\n')), maxBytes, 'Inspect the linked role in Profiles.')

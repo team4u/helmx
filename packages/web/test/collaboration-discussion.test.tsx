@@ -22,27 +22,28 @@ const topic = { title: 'Release', draft: 'Which platforms should we support?' }
 const described = { ...topic, description: 'Decide which devices to support.' }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
 const binding = { scope }
-const provider = { pluginId: scope.pluginId, doc: 'groups' }
+const provider = { pluginId: scope.pluginId, doc: 'groups', defaultProfileId: 'assistant' }
 const suggestion = { conversationId: 1, suggestions: [topic] }
-const chosen = { ...suggestion, sourceCallId: 't1' }
+const chosen = { ...suggestion, expectedScope: scope, sourceCallId: 't1' }
 const existing = { ...suggestion, suggestions: [{ ...topic, targetConversationId: 2 }] }
 const reference = { provider: pluginId, id: '1/builtin:groups/alpha', label: 'Planning', target: 'conversation:1' }
 const scopedDraft = (appendText: string, split = false) => [{ profileId: 'design', options: {
-  ...(split && { split }), nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText, references: [reference],
+  ...(split && { split }), draftScope: scope, onlyIfEmpty: true, appendText, references: [reference],
 } }]
-const independentDraft = [{ profileId: 'author', options: { onlyIfEmpty: true, appendText: topic.draft, references: [{ ...reference, id: '1' }] } }]
+const personal = { ...scope, id: 'personal' }
+const personalGroup = { id: personal.id, label: 'Personal' }
 const props = { conversationId: 1, callId: 't1', toolName: 'collaboration_suggest_discussion', status: 'done' as const, presentationMeta: { ...suggestion, ...binding } }
 type Directory = {
+  defaultGroupId: string
   revision: number
   groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }>
   byConversation: Record<string, string>
 }
 
-function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' = 'scoped') {
-  let directory: Directory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/app' }], byConversation: { 1: 'alpha', 2: 'alpha' } }
-  if (mode !== 'scoped') directory.byConversation = {}
-  const state = { response: mode !== 'scoped' ? { scope: null, profileId: 'author', reference: { ...reference, id: '1' } }
-    : { ...binding, profileId: 'design', cwd: '/app', nodeId: 'local', reference }, blocked: false, delay: undefined as Promise<void> | undefined }
+function fixture(canCompare = false, mode: 'scoped' | 'personal' | 'disabled' = 'scoped') {
+  let directory: Directory = { defaultGroupId: personal.id, revision: 1, groups: [personalGroup, { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/app' }], byConversation: { 1: 'alpha', 2: 'alpha' } }
+  if (mode === 'personal') directory.byConversation = { 1: personal.id, 2: scope.id }
+  const state = { response: { ...binding, profileId: 'design', cwd: '/app', nodeId: 'local', reference }, blocked: false, delay: undefined as Promise<void> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN',
     plugins: [makePluginSummary({ id: scope.pluginId, enabled: mode !== 'disabled' }), makePluginSummary({ id: pluginId, enabled: true })],
     profiles: [{ id: 'design', name: 'Design' }, { id: 'author', name: 'Author' }],
@@ -157,7 +158,7 @@ test('continue only navigates, alternate new draft drops the target and stale so
     assert.match(container.textContent!, /Release targets/)
     await actClick(buttonByText(container, '继续讨论'))
     assert.deepEqual([h.logs.screens, h.opens, h.logs.submissions], [['conversation:2'], [], []])
-    assert.deepEqual(h.logs.actions[0]?.input, existing)
+    assert.deepEqual(h.logs.actions[0]?.input, { ...existing, expectedScope: scope })
     await h.move(2)
     assert.doesNotMatch(container.textContent!, /继续讨论|Release targets/)
     assert.match(container.textContent!, /原会话不可用/)
@@ -252,7 +253,7 @@ test('one group presents distinct topics and revalidates only the human selectio
     await act(async () => done.resolve())
     assert.deepEqual(h.opens, scopedDraft('Which browsers?', true))
     await actClick(buttonByText(container, '继续讨论'))
-    assert.deepEqual(h.logs.actions[1]?.input, existing)
+    assert.deepEqual(h.logs.actions[1]?.input, { ...existing, expectedScope: scope })
     assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
     assert.deepEqual(h.logs.submissions, [])
   })
@@ -269,25 +270,17 @@ test('a malformed or oversized group cannot expose even the first action in repl
   })
 })
 
-test('standalone discussions can open or resume without any group directory, including after the provider is disabled', async () => {
+test('a missing project directory blocks discussion shortcuts', async () => {
   const h = fixture(false, 'disabled')
-  const proposal = { ...existing, scope: null }
-  await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container, rerender }) => {
-    assert.doesNotMatch(container.textContent!, /Release targets/)
-    await actClick(buttonByText(container, '继续讨论'))
-    assert.deepEqual([h.logs.screens, h.opens], [['conversation:2'], []])
-    await actClick(buttonByText(container, '另开会话'))
-    assert.deepEqual(h.opens, independentDraft)
-    assert.deepEqual(h.logs.actions.map(a => a.input), [existing, chosen])
-    assert.deepEqual(h.logs.submissions, [])
-    await rerender(<Row {...props} />)
-    assert.doesNotMatch(container.textContent!, /开始讨论/)
+  await h.withMount(<Row {...props} />, async ({ container }) => {
+    assert.doesNotMatch(container.textContent!, /开始讨论|继续讨论/)
+    assert.deepEqual(h.logs.actions, [])
   })
 })
 
-test.each([false, true])('a changed scope returned on click cannot redirect a standalone or scoped proposal, even when both peers moved together (%s)', async standalone => {
-  const h = fixture(false, standalone ? 'disabled' : 'scoped')
-  const proposal = standalone ? { ...existing, scope: null } : { ...existing, ...binding }
+test('a changed scope returned on click cannot redirect a proposal even when both peers moved together', async () => {
+  const h = fixture()
+  const proposal = { ...existing, ...binding }
   h.state.response.scope = { ...scope, id: 'beta' }
   await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container }) => {
     await actClick(buttonByText(container, '继续讨论'))
@@ -355,35 +348,20 @@ test('wrapped results must match the original input and include a scope snapshot
   })
 })
 
-test('a standalone proposal follows the active directory until either participant joins a group', async () => {
-  const h = fixture(false, 'standalone')
-  const proposal = { ...existing, scope: null }
-  await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container }) => {
-    await actClick(buttonByText(container, '继续讨论'))
-    assert.deepEqual(h.logs.screens, ['conversation:2'])
-    await h.move(2)
-    assert.doesNotMatch(container.textContent!, /继续讨论|Release targets/)
-    await actClick(buttonByText(container, '另开会话'))
-    assert.deepEqual(h.opens, independentDraft)
-    await h.move(1)
-    assert.doesNotMatch(container.textContent!, /另开会话|继续讨论/)
-  })
-})
-
-const projectReference = { ...reference, id: '1/{"sourceEntryId":41,"sourceCallId":"t1","targetScope":{"pluginId":"builtin:groups","id":"alpha"}}', label: '#1', target: 'conversation:1?entry=41' }
+const projectReference = { ...reference, id: '1/builtin:groups/personal/{"sourceEntryId":41,"sourceCallId":"t1","targetScope":{"pluginId":"builtin:groups","id":"alpha"}}', label: '#1', target: 'conversation:1?entry=41' }
 const projectGroup = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/app' }
 const projectTopic = { ...topic, targetScope: scope }
 const projectInput = { ...suggestion, suggestions: [projectTopic] }
 const projectProps = { ...props, input: projectInput, inputEntryId: 41,
-  presentationMeta: { ...projectInput, scope: null } }
+  presentationMeta: { ...projectInput, scope: personal } }
 const namedInput = { ...suggestion, suggestions: [{ ...projectTopic, targetConversationId: 2 }] }
-const namedProps = { ...projectProps, input: namedInput, presentationMeta: { ...namedInput, scope: null } }
+const namedProps = { ...projectProps, input: namedInput, presentationMeta: { ...namedInput, scope: personal } }
 const projectButton = '单独讨论'
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 
 test('a project card defaults to a new topic, verifies the selected peer and keeps background edits local when continuing', async () => {
-  const h = fixture(true, 'standalone')
-  await h.revise({ groups: [projectGroup], byConversation: { 2: scope.id } })
+  const h = fixture(true, 'personal')
+  await h.revise({ groups: [personalGroup, projectGroup], byConversation: { 1: personal.id, 2: scope.id } })
   await h.withMount(<Row {...projectProps} />, async ({ container }) => {
     assert.match(container.textContent!, /Release.*Alpha/)
     assert.doesNotMatch(container.textContent!, /Which platforms/)
@@ -397,7 +375,7 @@ test('a project card defaults to a new topic, verifies the selected peer and kee
     assert.deepEqual([h.logs.screens, h.opens, h.logs.submissions], [[], [], []])
     await actClick(buttonByText(dialog(), '打开会话'))
     assert.deepEqual(h.logs.actions.at(-1), { pluginId, actionId: 'discussion_source', input: {
-      conversationId: 1, expectedScope: null, sourceEntryId: 41, sourceCallId: 't1', targetScope: scope, targetConversationId: 2,
+      conversationId: 1, expectedScope: personal, sourceEntryId: 41, sourceCallId: 't1', targetScope: scope, targetConversationId: 2,
     } })
     assert.equal(JSON.stringify(h.logs.actions).includes('Private edits'), false)
     assert.deepEqual([h.logs.splitScreens, h.opens, h.logs.submissions], [['conversation:2'], [], []])
@@ -405,8 +383,8 @@ test('a project card defaults to a new topic, verifies the selected peer and kee
 })
 
 test('a static directory uses scoped server cards, observes live changes and never enumerates its membership map', async () => {
-  const h = fixture(false, 'standalone')
-  const members = { 2: scope.id, 3: scope.id }
+  const h = fixture(false, 'personal')
+  const members = { 1: personal.id, 2: scope.id, 3: scope.id }
   await h.revise({ byConversation: new Proxy(members, { ownKeys: () => assert.fail('Use point membership checks') }) })
   const reads: number[] = []
   const subscribe = h.port.subscribeConversationSummaryState
@@ -416,7 +394,7 @@ test('a static directory uses scoped server cards, observes live changes and nev
     queries.push(input.scope)
     return archiveQueryResponse(input, {
       ...h.store.getLiveState(), activePlugins: new Set([scope.pluginId]),
-      pluginDocs: { [`${scope.pluginId}/groups`]: { revision: 2, groups: [projectGroup], byConversation: members } },
+      pluginDocs: { [`${scope.pluginId}/groups`]: { revision: 2, groups: [personalGroup, projectGroup], byConversation: members } },
     })
   }
   await h.withMount(<Row {...projectProps} />, async ({ container }) => {
@@ -429,7 +407,7 @@ test('a static directory uses scoped server cards, observes live changes and nev
     assert.deepEqual([...new Set(reads)], [1])
     await actClick(options[1])
     assert.ok(reads.includes(2))
-    await h.revise({ byConversation: {} })
+    await h.revise({ byConversation: { 1: personal.id, 2: personal.id } })
     assert.match(dialog().textContent!, /目标会话已变更/)
     assert.ok(buttonByText(dialog(), '打开会话').disabled)
   })
@@ -437,7 +415,7 @@ test('a static directory uses scoped server cards, observes live changes and nev
 
 test('project suggestion uses the full embedded draft once, keeping a busy standby draft and sending only on explicit submit', async () => {
   installStandbyFetch()
-  const h = fixture(false, 'standalone')
+  const h = fixture(false, 'personal')
   const key = standbyDraftKey({ panel: 'primary', profileId: 'design', nodeId: 'local', cwd: '/app', draftScope: scope })
   const before = updateStandbyDraft(key, { text: 'Unsent', sending: true })
   h.port.conversationPane = ({ conversationId }) => <div>Accepted #{conversationId}</div>
@@ -449,7 +427,7 @@ test('project suggestion uses the full embedded draft once, keeping a busy stand
     await actType(dialog().querySelector('textarea')!, 'Edited text')
     assert.deepEqual([standbyState.createCalls, standbyState.submitCalls, h.opens], [[], [], []])
     await actClick(dialog().querySelector('.btn-send'))
-    assert.deepEqual(standbyState.createCalls, [{ profileId: 'design', nodeId: 'local', cwd: '/app' }])
+    assert.deepEqual(standbyState.createCalls, [{ profileId: 'design', scope }])
     assert.equal(standbyState.submitCalls[0]?.body.text, 'Edited text')
     assert.deepEqual(standbyState.submitCalls[0]?.body.references, [projectReference])
     assert.deepEqual(standbyState.submitCalls[0]?.body.meta, { [scope.pluginId]: { scopeId: scope.id } })
@@ -459,7 +437,7 @@ test('project suggestion uses the full embedded draft once, keeping a busy stand
 })
 
 test.each(['move', 'disable'])('a project proposal keeps unsent edits and local files across a directory %s', async change => {
-  const h = fixture(false, 'standalone')
+  const h = fixture(false, 'personal')
   await h.withMount(<Row {...projectProps} />, async ({ container }) => {
     await actClick(buttonByText(container, projectButton))
     await actType(dialog().querySelector('textarea')!, 'Edited before membership change')
@@ -484,9 +462,9 @@ test.each(['move', 'disable'])('a project proposal keeps unsent edits and local 
 })
 
 test.each(['member', 'source', 'archive', 'deleted'])('a delayed project check cannot follow a changed %s', async change => {
-  const h = fixture(false, 'standalone')
+  const h = fixture(false, 'personal')
   const done = deferred<void>()
-  await h.revise({ groups: [projectGroup], byConversation: { 2: scope.id } })
+  await h.revise({ groups: [personalGroup, projectGroup], byConversation: { 1: personal.id, 2: scope.id } })
   await h.withMount(<Row {...namedProps} />, async ({ container }) => {
     await actClick(buttonByText(container, projectButton))
     h.state.delay = done.promise
@@ -502,8 +480,8 @@ test.each(['member', 'source', 'archive', 'deleted'])('a delayed project check c
 })
 
 test('an explicitly named conversation stays pinned and replay rejects substitutions', async () => {
-  const h = fixture(false, 'standalone')
-  await h.revise({ byConversation: { 2: scope.id } })
+  const h = fixture(false, 'personal')
+  await h.revise({ byConversation: { 1: personal.id, 2: scope.id } })
   const input = namedInput
   const row = namedProps
   await h.withMount(<Row {...row} />, async ({ container, rerender }) => {

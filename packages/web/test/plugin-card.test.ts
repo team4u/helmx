@@ -50,6 +50,11 @@ test('PluginCard SSR：描述回退、能力徽章布局、选中/停用正交�
   assert.doesNotMatch(footer, /2 Tools|2 Actions|1 Hooks/)
   assert.ok(footer.includes('plugin-card-actions') && footer.includes('role="switch"') && !footer.includes(' disabled'))
 
+  const requiredHtml = renderCard(makePlugin({ required: true }))
+  assert.match(requiredHtml, /System required/)
+  assert.doesNotMatch(requiredHtml, /role="switch"/)
+  assert.equal(zhT('plugins.status.required'), '系统必需')
+
   const selHtml = renderCard(makePlugin({ enabled: true }), { selected: true })
   assert.match(selHtml, /class="[^"]*is-selected[^"]*"/)
   assert.match(selHtml, /aria-pressed="true"/)

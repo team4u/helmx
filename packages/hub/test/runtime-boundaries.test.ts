@@ -114,7 +114,7 @@ test('multipart drafts deliver files only to the admitted peer and keep retries 
   const files = [new File(['review'], '说明.txt', { type: 'text/plain' }), new File(['second'], 'second.txt')]
   const work = 'builtin:collaboration'
   const submit = (batch: File[]) => rpc.invokeAction<{ targetConversationId: number }>(work, 'send', {
-    text: 'Check the notes', requestId: 'same-work', expectedScope: null,
+    text: 'Check the notes', requestId: 'same-work', expectedScope: { pluginId: 'builtin:projects', id: 'personal' },
   }, source.id, { files: batch })
   await assert.rejects(rpc.invokeAction(work, 'topics', { conversationId: source.id }, source.id, { files }), { code: 'validation_error' })
   const malformed = new FormData()

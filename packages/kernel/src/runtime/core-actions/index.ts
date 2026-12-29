@@ -32,6 +32,7 @@ import {
 } from '@helmx/protocol'
 import type { ProfileCatalogPort, ProfileMutationHooks, ProviderCatalogPort, TemplateStorePort } from '../../platform-ports.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
+import { assertPluginOptional } from '../../plugins/plugin-lifecycle.js'
 import { stripUndefinedProperties } from '../../shared/json.js'
 import { normalizeProfileBody, parseDocNameParam } from '../../shared/request-validation.js'
 import type { AskService } from '../asks.js'
@@ -361,7 +362,10 @@ export function createPluginCommands(
     'plugins.rescan': () => requirePluginManagement(deps).rescan(),
     'plugins.install': (input) => requirePluginManagement(deps).install(input.source, pickDefinedFields(input, 'enable')),
     'plugins.update': (input) => requirePluginManagement(deps).update(input.id, pickDefinedFields(input, 'source')),
-    'plugins.remove': (input) => requirePluginManagement(deps).remove(input.id),
+    'plugins.remove': (input) => {
+      assertPluginOptional(input.id, plugins.get(input.id), 'unregister')
+      return requirePluginManagement(deps).remove(input.id)
+    },
   }
 }
 

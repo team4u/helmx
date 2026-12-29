@@ -4,7 +4,7 @@ import path from 'node:path'
 import { test, vi, type TestContext } from 'vitest'
 import { HelmxError, type ScopedFileChange, type ScopedNodeFs } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
-import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_PLUGIN_ID, NOTES_PROFILE_ID, type NotesVaultInfo } from '../src/notes/contracts.js'
+import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_PLUGIN_ID, type NotesVaultInfo } from '../src/notes/contracts.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScope, type NotesScopeReader } from '../src/notes/scope-contract.js'
 import { createNotesScopeReader } from '../src/notes/scope.js'
 import {
@@ -145,9 +145,7 @@ test('default vault rebind cannot reuse indexed content with identical path, siz
   const reader = readerFor(h.kernel)
   const previous = localScope(h.vaultDir, 'docs')
   assert.match((await reader.read(previous, { query: 'source' })).content, /first source/)
-  const profile = await h.kernel.profiles.get(NOTES_PROFILE_ID)
-  assert.ok(profile)
-  await h.kernel.profiles.save({ ...profile, cwd: replacement })
+  await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: replacement })
   await assertRejectsCode(() => reader.read(previous, { query: 'source' }), 'vault_changed', 409)
   const { content: text } = await reader.read(localScope(replacement, 'docs'), { query: 'source' })
   assert.match(text, /other source/)
@@ -252,8 +250,6 @@ test('switching the default during root resolution, enumeration or a final body 
   const h = await openNotesTestVault(t, { files: { 'item.md': 'old body' } })
   await h.invoke('index')
   const replacement = await openNotesTestDir(t, 'notes-new-default-')
-  const profile = await h.kernel.profiles.get(NOTES_PROFILE_ID)
-  assert.ok(profile)
   const reader = readerFor(h.kernel)
   const scope = localScope(h.vaultDir)
   const fabric = h.kernel.envFabric
@@ -263,7 +259,7 @@ test('switching the default during root resolution, enumeration or a final body 
     const fs = fabric.scopedFs({ nodeId: scope.nodeId, rootPath: h.vaultDir })
     const { canonicalRoot, scanTree, readText } = fs
     const switchVault = async <T>(result: T) => {
-      await h.kernel.profiles.save({ ...profile, cwd: replacement })
+      await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: replacement })
       return result
     }
     if (stage === 'resolve') fs.canonicalRoot = async (...args) => switchVault(await canonicalRoot(...args))
@@ -272,7 +268,7 @@ test('switching the default during root resolution, enumeration or a final body 
     spy.mockReturnValueOnce(fs)
     const options = stage === 'search' ? { query: 'old' } : stage === 'list' ? {} : { path: 'item.md' }
     await assertRejectsCode(() => reader.read(scope, options), 'vault_changed', 409)
-    await h.kernel.profiles.save(profile)
+    await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: null })
   }
 })
 

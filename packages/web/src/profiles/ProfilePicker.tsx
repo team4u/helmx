@@ -8,7 +8,6 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
-import { RemoteNodeTag } from '../shell/SidebarPrimitives.js'
 import {
   filterStandbyProfileOptions, formatStandbyProfileMeta, initialStandbyProfileActiveIndex,
   type StandbyProfileOption,
@@ -128,7 +127,6 @@ export function ProfilePicker({
                 <span className="agent-standby-profile-item-head">
                   <HelmxIcon name="bot" size={13} className="agent-standby-profile-icon" />
                   <span className="agent-standby-profile-item-label">{opt.label}</span>
-                  {opt.remoteNodeId !== null ? <RemoteNodeTag nodeId={opt.remoteNodeId} /> : null}
                 </span>
               </PopoverItem>
             )

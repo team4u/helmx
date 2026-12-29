@@ -3,6 +3,7 @@
  */
 import { fauxToolMsg as tc } from '@helmx/kernel/testing'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '@helmx/plugins/projects'
 import { createWorkflowPlugin } from '@helmx/plugins/workflow'
 import { createWorktreePlugin } from '@helmx/plugins/worktree'
 import { initGitRepo } from '@helmx/test-kit/git'
@@ -26,7 +27,7 @@ async function openNodeTestEnv() {
 
   const hubEnv = await openHubTestEnv({
     transport: 'http', dataDir: hubDir, cwd: hubDir, swallowCloseError: true,
-    builtinFactories: [createWorkflowPlugin, createWorktreePlugin],
+    builtinFactories: [createProjectsPlugin, createWorkflowPlugin, createWorktreePlugin],
   })
   const cliEnv = { HELMX_HUB_URL: hubEnv.hubUrl, HELMX_TOKEN: hubEnv.token, HELMX_DATA_DIR: join(root, 'client') }
   const cli = async (args: string[]) => {
@@ -102,10 +103,9 @@ test('角色从本地会话按需读取远端文件，节点断开后同一路�
   const path = join(env.remoteCwd, 'linked.md')
   await writeFile(path, 'Remote guide\nSecond line')
   const resources = [
-    { id: 'work', name: 'Remote', kind: 'workspace', nodeId, cwd: env.remoteCwd },
     { id: 'guide', name: 'Guide', kind: 'file', nodeId, path },
   ]
-  const created = await env.cli(['profiles', 'create', id, '--node', 'local', '--cwd', env.hubDir, '--resources', JSON.stringify(resources), '--json'])
+  const created = await env.cli(['profiles', 'create', id, '--resources', JSON.stringify(resources), '--json'])
   assert.equal(created.code, 0, created.err)
   const { kernel } = env.hubEnv
   const conversation = await kernel.conversations.createConversation({ profileId: id })
@@ -223,14 +223,20 @@ test('节点全链路贯通：CLI、真实模型工具、Gate 与 Profile 子代
   assert.equal(execRes.code, 0, execRes.err)
   assert.deepEqual(JSON.parse(JSON.parse(execRes.out).output), { origin: 'remote-executor', dataDir: env.nodeDir, hubUrl: env.hubEnv.hubUrl })
 
-  await kernel.profiles.save({ id: 'node-expert', nodeId: 'integration-node', cwd: wsDir })
-  const profConv = await kernel.conversations.createConversation({ profileId: 'node-expert' })
-  assert.deepEqual([profConv.nodeId, profConv.cwd], ['integration-node', wsDir])
+  await kernel.profiles.save({ id: 'node-expert' })
+  const project = await kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', {
+    name: 'Node workspace', defaultProfileId: 'node-expert', defaultWorkspaceId: 'remote',
+    resources: [{ id: 'remote', name: 'Remote', kind: 'workspace', nodeId: 'integration-node', cwd: wsDir }],
+  }) as { id: string }
+  const created = await env.cli(['conversations', 'create', '--project', project.id, '--json'])
+  assert.equal(created.code, 0, created.err)
+  const profConv = kernel.conversations.getConversation(JSON.parse(created.out).id)
+  assert.deepEqual([profConv.profileId, profConv.nodeId, profConv.cwd], ['node-expert', 'integration-node', wsDir])
 
   env.hubEnv.faux.setResponses([fauxAssistantMessage('done')])
   let childId: number | undefined
   await kernel.agentSpawn.spawnAgent({
-    parentConversationId: 1, agentType: 'node-expert', prompt: 'node task',
+    parentConversationId: profConv.id, agentType: 'assistant', prompt: 'node task',
     gate: 'test "$HELMX_NODE_TEST_ORIGIN" = remote-executor && printf gate >> native-gate',
     onResolved: (i) => { childId = i.conversationId },
   })

@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { assertValidPluginRoutePath, type PluginClientHostPort, type PluginSlotPortItem } from '@helmx/plugin-client'
 import { createLocaleTranslator, parseNavigationTarget, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
+import { defaultDraftScope, draftGroup } from './conversation-directory.js'
 import { GroupActivityHost } from '../overview/GroupActivityHost.js'
 import { ConversationDraft, EmbeddedConversation } from '../conversation/EmbeddedConversation.js'
 import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
@@ -160,7 +161,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
           throw new Error('A draft requires an existing conversation target and text or references')
         }
         const membership = readComposerGroups(store, link.conversationId)
-        const groups = draft.expectedScope !== undefined ? (draft.expectedScope ? [draft.expectedScope] : []) : membership.ready ? membership.groups : undefined
+        const groups = draft.expectedScope ? [draft.expectedScope] : membership.ready ? membership.groups : undefined
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
           groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
@@ -168,12 +169,15 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {
-      const target = agentStandbyTarget(resolveStandbyProfile(profileId), options?.draftScope, options)
+      const items = store.getGroupedUi().sidebarItems
+      const scope = options?.draftScope ?? defaultDraftScope(items, store.getPluginDoc)
+      const project = scope && draftGroup(scope, items, store.getPluginDoc)
+      const target = agentStandbyTarget(resolveStandbyProfile(profileId ?? project?.profileId), scope, options)
       const split = resolveSplit(options?.split === true)
       const hasRefs = Array.isArray(options?.references) && options.references.length > 0
       const hasAppend = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
       const t = createWebTranslator(store.getLocale())
-      if ((hasRefs || hasAppend) && !target.cwd && !store.getHostModelsSlice()) {
+      if ((hasRefs || hasAppend) && scope && (!project || project.archived)) {
         store.actions.pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.prefillNotReady') })
         return false
       }

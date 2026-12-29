@@ -8,7 +8,7 @@ const bucket = s.enum(CONVERSATION_TREE_BUCKETS)
 const POS = field.safePosInt
 const COUNT = field.safeNonNegInt
 const linkedKey = 'groups:[^/]+/[A-Za-z0-9._-]+'
-export const conversationGroupScopeSchema = s.string({ pattern: `^(?:independent|${linkedKey}/.*)$`, maxLength: 8192 })
+export const conversationGroupScopeSchema = s.string({ pattern: `^${linkedKey}/.*$`, maxLength: 8192 })
 const groupKey = s.string({ minLength: 1, maxLength: 8192 })
 const cursor = s.string({ minLength: 1, maxLength: 256 })
 
@@ -67,7 +67,7 @@ const selectionRoot = {
 }
 const cardConversation = s.object({
   ...selectionRoot, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
-  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership, quiet: summary.quiet,
+  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership, inDefaultGroup: summary.inDefaultGroup, quiet: summary.quiet,
   pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince, completionSeq: summary.completionSeq,
   failureTaskId: summary.failureTaskId, lastEntryId: summary.lastEntryId,
   runStartedAt: summary.runStartedAt, runDurationMs: summary.runDurationMs,

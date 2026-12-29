@@ -14,7 +14,7 @@ import {
   type HelmxPluginContext, type PluginActionContext, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
 import { agentTurnModel, isUnsupportedOperation } from '../conversation-guards.js'
-import { matchesSourceScope } from '../collaboration/contracts.js'
+import { sameScope } from '../collaboration/contracts.js'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { COLLABORATION_TOOL_CAPABILITY_IDS, collectCapabilityToolNames, PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
@@ -530,10 +530,12 @@ export class BtwRunner {
       const parent = host.getConversation(parentConversationId)
       const projects = this.projectProvider
       const project = projects?.impl.resolve(parentConversationId)
+      if (!projects || !project) throw new HelmxError('project_membership_missing', '无法确定原会话的项目归属。', 409)
+      const scope = { pluginId: projects.pluginId, id: project.id }
       const assertSource = () => {
-        if (input.expectedScope === undefined) return
         const current = this.projectProvider
-        if (!matchesSourceScope(this.deps.ctx, parentConversationId, input.expectedScope, current, current?.impl.resolve(parentConversationId))) {
+        if ((input.expectedScope !== undefined && !sameScope(input.expectedScope, scope)) ||
+            current?.pluginId !== scope.pluginId || current.impl.resolve(parentConversationId)?.id !== scope.id) {
           throw new HelmxError('project_membership_changed', '会话归属已变更，请核对原会话后再提问。', 409)
         }
       }
@@ -566,7 +568,7 @@ export class BtwRunner {
 
       await checkModel(model)
       if (nextTurnModel && nextTurnModel !== model) await checkModel(nextTurnModel)
-      if (project?.archivedAt !== undefined) {
+      if (project.archivedAt !== undefined) {
         throw new HelmxError('project_archived', `Restore project '${project.name}' before opening /btw`, 409)
       }
       const draftFiles = await readDraftFiles(this.deps.ctx, targetConversationId, input.attachments, files)
@@ -581,24 +583,22 @@ export class BtwRunner {
       const tempTitle = formatBtwTempTitle(rawQuestion, cross ? effectiveProfileId : undefined)
 
       let btwSummary: ConversationSummary
-      let forkedFromHistory = false
       let thinkingLevel = input.thinkingLevel
       if (cross) {
         btwSummary = await host.createConversation({
-          profileId: effectiveProfileId, cwd: cross.cwd, nodeId: cross.nodeId,
+          scope, profileId: effectiveProfileId, cwd: cross.cwd, nodeId: cross.nodeId,
           ...(effectiveModel !== undefined ? { model: effectiveModel } : {}), title: tempTitle, ownedBy: 'helmx', tags: [BTW_TAG],
         })
       } else {
         try {
           // A frozen parent prefix would also inherit its tools and action directory.
           btwSummary = await host.forkConversation(parentConversationId, { ownedBy: 'helmx', title: tempTitle })
-          forkedFromHistory = true
         } catch (err: unknown) {
           if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') throw err
           assertSource()
           if (model === parent.model) thinkingLevel ??= MODEL_THINKING_LEVELS.find(level => level === parent.thinkingLevel)
           btwSummary = await host.createConversation({
-            profileId: parent.profileId, cwd: parent.cwd, nodeId: parent.nodeId, model: effectiveModel ?? parent.model,
+            scope, profileId: parent.profileId, cwd: parent.cwd, nodeId: parent.nodeId, model: effectiveModel ?? parent.model,
             title: tempTitle, ownedBy: 'helmx',
           })
         }
@@ -622,11 +622,6 @@ export class BtwRunner {
       try {
         this.acquireManageLock(sessionRecord)
         await this.persistSession(sessionRecord)
-
-        // Cross-profile and empty-history conversations bypass the fork initializer.
-        if (projects && project && !forkedFromHistory) {
-          await host.invokeAction(projects.pluginId, 'attach', { projectId: project.id, conversationId: btwId })
-        }
 
         const needsTag = !btwSummary.tags.includes(BTW_TAG)
         const needsModel = effectiveModel !== undefined && btwSummary.model !== effectiveModel
@@ -661,8 +656,7 @@ export class BtwRunner {
 
         const assertMembership = () => {
           assertSource()
-          const current = this.projectProvider?.impl
-          if (current?.resolve(parentConversationId)?.id !== project?.id || current?.resolve(btwId)?.id !== project?.id) {
+          if (this.projectProvider?.impl.resolve(btwId)?.id !== scope.id) {
             throw new HelmxError('project_membership_changed', 'Project membership changed while opening /btw. Retry the question.', 409)
           }
         }

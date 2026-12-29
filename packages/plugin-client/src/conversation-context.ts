@@ -19,8 +19,7 @@ export function useEnvironmentCheck() {
     const profile = profiles?.find(p => p.id === profileId)
     if (profileId && !profiles) return t('Checking profiles…', '正在检查角色…')
     if (profileId && !profile) return t(`Profile unavailable · ${profileId}`, `角色不可用 · ${profileId}`)
-    const node = nodeId ?? profile?.nodeId
-    return node ? nodeIssue(nodes, node, t) : undefined
+    return nodeId ? nodeIssue(nodes, nodeId, t) : undefined
   }
 }
 

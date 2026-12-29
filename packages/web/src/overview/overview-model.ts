@@ -313,7 +313,6 @@ export function buildOverviewActiveFilters(input: {
   source: OverviewSourceFilter
   archivedView: boolean
   scope?: ConversationScope
-  independent?: boolean
   profileOptions: ReadonlyArray<{ id: string; label: string }>
   t: WebMessageTranslator
 }): OverviewActiveFilter[] {
@@ -324,12 +323,9 @@ export function buildOverviewActiveFilters(input: {
     const name = t(meta.nameKey)
     out.push({ kind, param: meta.param, icon: meta.icon, label: `${name} ${valueLabel}`, clearLabel: t('shell.overview.clearFilterChip', { name, value: valueLabel }) })
   }
-  if (input.independent) {
-    const value = t('shell.scope.unlinked')
-    out.push({ kind: 'scope', param: 'scope', icon: 'layers', label: value, clearLabel: t('shell.overview.clearFilterChip', { name: t('shell.sidebar.conversations'), value }) })
-  } else if (input.scope) {
+  if (input.scope) {
     const name = input.scope.directory.label
-    const value = input.scope.group?.label ?? t('shell.scope.unlinked')
+    const value = input.scope.group.label
     out.push({ kind: 'scope', param: 'scope', icon: 'layers', label: `${name} ${value}`, clearLabel: t('shell.overview.clearFilterChip', { name, value }) })
   }
   if (input.project !== '') push('project', overviewProjectLabel(input.project) || input.project)
@@ -380,7 +376,7 @@ export function overviewGroupFromQuery(group: QueryGroup, t: WebMessageTranslato
     const projectKey = key.slice('project:'.length)
     return { key, kind, projectKey, label: group.label || projectKey || t('shell.overview.noProject') }
   }
-  return { key, kind, label: group.label ?? (kind === 'linked' ? t('shell.scope.unlinked') : key.slice('profile:'.length)) }
+  return { key, kind, label: group.label ?? (kind === 'linked' ? key : key.slice('profile:'.length)) }
 }
 
 export function conversationSections(cards: OverviewCard[], t: WebMessageTranslator, { sources, collapsed }: {

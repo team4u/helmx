@@ -1,7 +1,7 @@
 /** Standby-specific model picker and starting-environment bar. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import { type ConversationSummary, type Profile } from '@helmx/protocol/browser'
+import { type ConversationSummary, type DraftScope, type Profile } from '@helmx/protocol/browser'
 import {
   Button, Dialog, DialogTitle, DialogTrigger, ErrorText, HelmxIcon, MobileSheet,
   Popover, PopoverContent, PopoverHeader, PopoverTrigger, useModelDisplay,
@@ -17,7 +17,7 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
-import { applyStandbyModelPatch, getStandbyDraft, topicById, conflictingTopic, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
+import { getStandbyDraft, topicById, conflictingTopic, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
 import {
   resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, standbyEnvError, type StandbyDefaultEnv,
 } from './agent-standby/standby-model.js'
@@ -26,6 +26,7 @@ import { useEnvNodeHome } from './use-env-node-home.js'
 
 export interface StandbyModelPickerProps {
   draftKey: string
+  draftScope?: DraftScope
   draft: StandbyDraftState
   profile: Profile
   modelDefaults: ModelCatalogDefaults
@@ -37,6 +38,7 @@ export interface StandbyModelPickerProps {
 
 export function StandbyModelPicker({
   draftKey,
+  draftScope,
   draft,
   profile,
   modelDefaults,
@@ -88,10 +90,10 @@ export function StandbyModelPicker({
     draftPatch: Partial<StandbyDraftState>,
     failKey: 'composer.model.switchFailed' | 'composer.model.restoreFailed',
   ): Promise<void> => {
-    const expectedScope = draft.conversationId && standbyWriteScope(store, draft.conversationId, topicById(draftKey)?.draftScope)
+    const expectedScope = draft.conversationId && standbyWriteScope(store, draftScope)
     await patch({ ...patchBody, ...(expectedScope && { expectedScope }) }, failKey, () => {
       if (getStandbyDraft(draftKey).conversationId !== draft.conversationId) return
-      applyStandbyModelPatch(store, draftKey, {
+      updateStandbyDraft(draftKey, {
         ...draftPatch, thinkingLevelSynced: draft.conversationId === undefined ? undefined : true,
         templateModelRollback: undefined, error: null,
       })
@@ -133,13 +135,13 @@ export function StandbyModelPicker({
 export interface StandbyEnvBarProps {
   draftKey: string
   draft: StandbyDraftState
-  resources?: Profile['resources']
+  compact?: boolean
   defaultEnv: StandbyDefaultEnv
   disabled: boolean
   onResetToDefault: () => void
 }
 
-export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled, onResetToDefault }: StandbyEnvBarProps): React.JSX.Element {
+export function StandbyEnvBar({ draftKey, draft, compact, defaultEnv, disabled, onResetToDefault }: StandbyEnvBarProps): React.JSX.Element {
   const nodes = useNodes()
   const store = useHelmxExternalStore()
   const { t } = useWebLocale()
@@ -154,7 +156,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const cwd = conflict?.cwd ?? (draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? '')
   const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
     const topic = topicById(draftKey)
-    if (topic && conflictingTopic(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined }, store)) {
+    if (topic && conflictingTopic(draftKey, { ...topic, workspaceId: undefined, nodeId, cwd: cwd.trim() || undefined }, store)) {
       // Never leave a partially typed path as the send destination after dismissing the picker.
       if (initialEnv.current) updateStandbyDraft(draftKey, initialEnv.current)
       setConflict({ nodeId, cwd })
@@ -205,10 +207,12 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
       className="agent-standby-env-bar" data-invalid={invalid ? true : undefined} data-offline={offline || undefined}
       aria-label={`${label} · ${summary}`} title={disabled ? t('composer.standby.envLockedTitle') : warning ? `${summary} · ${warning}` : summary}
     >
-      <span className="agent-standby-node truncate">{node}</span>
-      <span aria-hidden="true">·</span>
-      <span className="agent-standby-directory truncate">{path}</span>
-      <HelmxIcon name="chevron-down" size={13} />
+      {(!compact || warning) && <>
+        <span className="agent-standby-node truncate">{node}</span>
+        <span aria-hidden="true">·</span>
+        <span className="agent-standby-directory truncate">{path}</span>
+        <HelmxIcon name="chevron-down" size={13} />
+      </>}
     </Button>
   )
   const fields = (
@@ -221,7 +225,6 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
         cwdAriaLabel={t('composer.standby.envCwdAria')}
         cwdPlaceholder={t('composer.env.cwdPlaceholder')}
         cwdInvalid={!resolving && !!invalid}
-        resources={resources} onWorkspaceChange={next => { cancelPending(); editEnv(next) }}
         onNodeChange={(nextNodeId) => onNodeChange({ nodeId, cwd }, nextNodeId)}
         onCwdChange={(nextCwd) => { clearError(); editEnv({ nodeId, cwd: nextCwd }) }}
         onCwdKeyDown={(e) => {

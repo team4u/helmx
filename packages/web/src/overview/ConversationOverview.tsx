@@ -9,6 +9,7 @@ import {
   SearchBox, Select, TabCount, Tabs, TabsList, TabsTrigger, Tooltip, ToggleChip,
   TriageCardGrid,
 } from '@helmx/ui'
+import { hasProjectChoice } from '../lib/conversation-directory.js'
 import { conversationGroupTarget, conversationScopeKey, isConversationGroupKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useOverviewBatch } from './use-overview-batch.js'
@@ -68,13 +69,11 @@ export function ConversationOverview({ isSplit = false, active = true, target: f
   const fixedScope = fixed ? params.scope : undefined
   const filters = useMemo(() => parseOverviewFilterParams(params), [params])
   const grouping = useConversationGrouping(filters.groupBy, params?.scope)
-  const { scope, independent, all } = grouping
+  const { scope } = grouping
   const catalogReady = usePluginCatalogReady()
-  // Without a directory the independent filter would silently accept every root.
   let issue: ScopeIssue | undefined = grouping.scopeIssue
   if (fixed && !fixedScope) issue = { status: 'invalid' }
-  if (!issue && fixedScope && independent && !all.length) issue = { status: catalogReady ? 'invalid' : 'loading' }
-  const redundantGroup = !!fixedScope && !!grouping.groupingDirectory && (independent || filters.groupBy === scope?.directory.key)
+  const redundantGroup = !!fixedScope && !!grouping.groupingDirectory && filters.groupBy === scope?.directory.key
   const removedGroup = catalogReady && isConversationGroupKey(filters.groupBy) && !grouping.groupingDirectoryRegistered
   useEffect(() => {
     if (!active) return
@@ -84,8 +83,7 @@ export function ConversationOverview({ isSplit = false, active = true, target: f
     else if (repair) setScreenParams(repair, { split: isSplit })
   }, [active, params, fixed, issue?.status, redundantGroup, removedGroup, setScreenParams, isSplit])
 
-  const scopeLabel = independent ? t('shell.overview.independent')
-    : scope && `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}`
+  const scopeLabel = scope && `${scope.directory.label} ${scope.group.label}`
   const title = fixedScope && scopeLabel ? `${scopeLabel} · ${t('shell.overview.title')}` : t('shell.overview.title')
   return issue ? (
     <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="layout-grid" title={title}>
@@ -119,10 +117,11 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const { profiles, assetsLoaded } = useProfilesSlice()
   const { authenticated } = useAuthConnection()
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter } = routeFilters
-  const { directories, groupingDirectory, groupBy, scope, independent } = grouping
+  const { groupingDirectory, groupBy, scope } = grouping
+  const directories = grouping.directories.filter(d => d === scope?.directory || hasProjectChoice(d.groups))
   const fixedGroup = fixedScope ? scope?.group : undefined
   const directory = fixedGroup ? scope?.directory : undefined
-  const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
+  const groupDirectories = fixedScope ? directories.filter(d => d !== scope?.directory) : directories
   const [firstTopicPending, setFirstTopicPending] = useState(false)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const [lastRouteQuery, setLastRouteQuery] = useState(routeQueryFilter)
@@ -234,8 +233,8 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   }, [dataReady, nextKey, loading, error, load])
   const groupLinks = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly)
   const activeFilters = useMemo(
-    () => buildOverviewActiveFilters({ ...(!fixedScope && { scope, independent }), project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
-    [fixedScope, scope, independent, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
+    () => buildOverviewActiveFilters({ ...(!fixedScope && { scope }), project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
+    [fixedScope, scope, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
   )
   const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
@@ -266,7 +265,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
     focusToolbarEntry('filters')
     applyFilterParam({ scope: key })
   }, [applyFilterParam, focusToolbarEntry])
-  const showProjectLabels = !fixedScope && !independent && !scope?.group && !groupingDirectory
+  const showProjectLabels = !fixedScope && directories.length > 0 && !scope?.group && !groupingDirectory
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => {
     const sidebarItems = groupedUi.sidebarItems
@@ -324,7 +323,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
               onSelect={() => openTarget(conversationGroupTarget(directory, fixedGroup.id, link.params), { split: isSplit })}>{link.label}</DropdownMenuItem>)}
           </DropdownMenuContent></DropdownMenuPortal>
         </DropdownMenu>}
-        {!showFirstTopic && !scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={independent ? null : scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
+        {!showFirstTopic && !scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       </>}
       toolbar={
         <ScreenToolbar
@@ -357,7 +356,6 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
                             value={scope?.directory === directory ? conversationScopeKey(directory, scope.group?.id) : ''}
                             options={[
                               { value: '', label: `${directory.label} · ${t('shell.scope.all')}` },
-                              { value: conversationScopeKey(directory), label: t('shell.scope.unlinked') },
                               ...Array.from(directory.groups.values()).filter((g) => !g.archived || g === scope?.group).map((g) => ({ value: conversationScopeKey(directory, g.id), label: g.label })),
                             ]}
                             onChange={(e) => applyFilterParam({ scope: e.target.value || undefined })}

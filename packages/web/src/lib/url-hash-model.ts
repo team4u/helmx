@@ -4,7 +4,7 @@ import {
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
   type RightStageFrame,
 } from './right-stage-model.js'
-import { decodeSegment, isDraftId, formatTargetValue, targetToWorkspaceTabKey, parseTargetValue } from './target-path-model.js'
+import { decodeSegment, isDraftId, isWorkspaceId, formatTargetValue, targetToWorkspaceTabKey, parseTargetValue } from './target-path-model.js'
 import { isPrototypeParamKey, isSameResolvedTarget, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 
 export const SYMMETRIC_BACK_FALLBACK_MS = 120
@@ -63,7 +63,7 @@ const formatLineRange = (start: number, end?: number): string =>
 function formatTargetEnvParams(t: ResolvedTarget): Array<[string, string]> {
   if (t.kind === 'skills') return t.nodeId ? [['node', t.nodeId]] : []
   if (t.kind !== 'agent') return []
-  return [...(t.draftId ? [['draft', t.draftId] as [string, string]] : []), ...(t.nodeId ? [['node', t.nodeId] as [string, string]] : []), ...(t.cwd ? [['cwd', t.cwd] as [string, string]] : [])]
+  return [...(t.draftId ? [['draft', t.draftId] as [string, string]] : []), ...(t.nodeId ? [['node', t.nodeId] as [string, string]] : []), ...(t.cwd ? [['cwd', t.cwd] as [string, string]] : []), ...(t.workspaceId ? [['workspace', t.workspaceId] as [string, string]] : [])]
 }
 
 function extractScreenParams(params: URLSearchParams, prefix: string): Record<string, string> | undefined {
@@ -103,12 +103,15 @@ const parseConversationEntryParam = (params: URLSearchParams): number | undefine
 const formatConversationEntryParam = (t: { kind: string; entryId?: number }): Array<[string, string]> =>
   t.entryId !== undefined && Number.isSafeInteger(t.entryId) && t.entryId > 0 ? [[CONVERSATION_ENTRY_QUERY_KEY, String(t.entryId)]] : []
 
-function applyQuery(target: ResolvedTarget, params: URLSearchParams, prefix: string, live: boolean): ResolvedTarget {
+function applyQuery(target: ResolvedTarget, params: URLSearchParams, prefix: string, live: boolean): ResolvedTarget | null {
   if (target.kind === 'agent' || target.kind === 'skills') {
     const nodeId = params.get('node')
     const cwd = target.kind === 'agent' && params.get('cwd')
+    const workspaces = target.kind === 'agent' ? params.getAll('workspace') : []
+    const workspaceId = workspaces[0]
+    if (workspaces.length && (target.kind !== 'agent' || !target.draftScope || workspaces.length !== 1 || !isWorkspaceId(workspaceId))) return null
     const ids = params.getAll('draft')
-    return { ...target, ...(target.kind === 'agent' && ids.length === 1 && isDraftId(ids[0]) && { draftId: ids[0] }), ...(nodeId && { nodeId }), ...(cwd && { cwd }) }
+    return { ...target, ...(target.kind === 'agent' && ids.length === 1 && isDraftId(ids[0]) && { draftId: ids[0] }), ...(nodeId && { nodeId }), ...(cwd && { cwd }), ...(workspaceId && { workspaceId }) }
   }
   if (target.kind === 'screen' || target.kind === 'overview') {
     const values = extractScreenParams(params, prefix)
@@ -216,7 +219,7 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
 }
 
 function readLocation(target: ResolvedTarget | null, params: URLSearchParams): WorkspaceLocationState {
-  const primary = applyQuery(target ?? DEFAULT_PRIMARY, params, PRIMARY_SCREEN_PARAM_PREFIX, true)
+  const primary = applyQuery(target ?? DEFAULT_PRIMARY, params, PRIMARY_SCREEN_PARAM_PREFIX, true) ?? DEFAULT_PRIMARY
   const ssp = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
   let rightFrame: RightStageFrame | null = null
   const tokens = params.getAll('right')

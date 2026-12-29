@@ -229,7 +229,8 @@ test('cwd 跨平台收口（create & update）：相对路径拒绝、本机归�
   await assert.rejects(env.kernel.conversations.updateConversation(winConv.id, { cwd: 'relative' }), isHelmxErr('validation_error'))
 
   const migrated = await env.kernel.conversations.createConversation({ cwd: '/mnt/c/keep-me' })
-  const moved = await env.kernel.conversations.updateConversation(migrated.id, { nodeId: 'win-build' })
+  await assert.rejects(env.kernel.conversations.updateConversation(migrated.id, { nodeId: 'win-build' }), isHelmxErr('validation_error', 400))
+  const moved = await env.kernel.conversations.updateConversation(migrated.id, { nodeId: 'win-build', cwd: '/mnt/c/keep-me' })
   assert.deepEqual([moved.nodeId, moved.cwd], ['win-build', 'C:\\keep-me'])
 
   const keep = await env.kernel.conversations.createConversation({ cwd: '/tmp/helmx/keep-me' })

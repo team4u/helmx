@@ -7,7 +7,7 @@ import {
   errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
-  CORE_CONVERSATION_GROUPS,
+  type ConversationInit,
   CONTENT_PROTECTION_CAPABILITY_ID, type ContentProtection,
   HelmxError,
   compareCodeUnit,
@@ -78,6 +78,7 @@ import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
   assertPluginIdle,
+  assertPluginOptional,
   disposePlugins,
   preparePluginDefinition,
   registerFailedPlaceholder,
@@ -96,6 +97,8 @@ import type { PluginConfigStore, PluginHostOptions, PluginState } from './types.
 import { UiRegistry } from './ui-registry.js';
 
 export interface PluginRegisterOptions {
+  /** Composition-root policy. Never read from a plugin definition or persisted config. */
+  required?: boolean;
   enabled?: boolean;
   isolateFailure?: boolean;
   tsRoot?: string;
@@ -182,9 +185,14 @@ export class PluginHost {
     if (isCoreNamespace(definition.id)) {
       throw new HelmxError('invalid_plugin_definition', `Plugin id '${definition.id}' cannot use reserved 'core:' namespace`, 400, { pluginId: definition.id });
     }
+    const builtin = isBuiltinNamespace(definition.id);
+    const required = Object.hasOwn(options, 'required') && options.required;
+    if (required !== undefined && (typeof required !== 'boolean' || (required && !builtin))) {
+      throw new HelmxError('invalid_plugin_definition', `Only built-in plugins can be required: ${definition.id}`, 400, { pluginId: definition.id });
+    }
     const seq = ++this.registerSeq;
-    const isolate = options.isolateFailure === true && !isBuiltinNamespace(definition.id);
-    return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, options, seq, isolate, ctx));
+    const registration = { ...options, required: required === true, isolateFailure: !builtin && options.isolateFailure === true };
+    return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, registration, seq, ctx));
   }
 
   registerCoreAction<TIn, TOut>(ownerId: string, spec: PluginActionSpec<TIn, TOut>): void {
@@ -441,7 +449,13 @@ export class PluginHost {
   managementHost(): PluginManagementHost {
     this.assertNotDisposed();
     return (this.managementHostPort ??= {
-      register: (definition, options) => this.register(definition, options),
+      register: async (definition, options = {}) => {
+        if (Object.hasOwn(options, 'required') || (typeof definition?.id === 'string' && isBuiltinNamespace(definition.id))) {
+          throw new HelmxError('invalid_plugin_definition', 'External registration cannot declare a required or built-in plugin', 400, { pluginId: definition.id });
+        }
+        const { enabled, isolateFailure, tsRoot } = options;
+        await this.register(definition, { enabled, isolateFailure, tsRoot });
+      },
       registerFailed: (spec) => this.registerFailed(spec),
       unregister: (pluginId, options) => this.unregister(pluginId, options),
       enable: (pluginId) => this.enable(pluginId),
@@ -452,6 +466,7 @@ export class PluginHost {
         assertPluginIdle(state, this.tracker, this.options.providers);
       },
       purgePluginPersistentData: async (pluginId) => {
+        assertPluginOptional(pluginId, this.plugins.get(pluginId), 'unregister');
         await Promise.all([this.docRegistry.purgePlugin(pluginId), this.kvRegistry.purgePlugin(pluginId)]);
       },
       createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, this.options.buildProvider),
@@ -542,7 +557,7 @@ export class PluginHost {
     }) };
   }
 
-  private matchesGroup(pluginId: string, name: string, conversationId: number, scopeId: string | null): boolean {
+  private matchesGroup(pluginId: string, name: string, conversationId: number, scopeId: string): boolean {
     const read = this.conversationGroupMembershipReader(pluginId, name);
     if (read) return read(conversationId) === scopeId;
     const doc = this.getPublicDoc(pluginId, name).value;
@@ -550,37 +565,88 @@ export class PluginHost {
       throw new HelmxError('input_blocked', `Invalid conversation group directory ${pluginId}/${name}. Refresh before sending.`, 409);
     }
     const actual = ownValue(doc.byConversation, String(conversationId));
-    return scopeId === null ? actual === undefined : actual === scopeId;
+    return actual === scopeId;
   }
 
-  private assertIndependent(conversationId: number): void {
-    const blocked = () => new HelmxError('input_blocked', `Conversation #${conversationId} belongs to a group. Choose an independent conversation.`, 409);
-    if (this.hasGroupMembership(conversationId)) throw blocked();
-    for (const [pluginId, state] of this.plugins) {
-      if (!state.conversationGroups || !isPluginStateActive(state)) continue;
-      for (const { doc, membershipDoc } of state.conversationGroups) {
-        if (!membershipDoc && !this.matchesGroup(pluginId, doc, conversationId, null)) throw blocked();
-      }
+  private conversationInitializer() {
+    const owner = this.capabilityServiceRegistry.conversationInitializer();
+    if (!owner) return;
+    const state = this.plugins.get(owner.pluginId);
+    if (state && isPluginStateActive(state)) return owner;
+  }
+
+  inDefaultGroup(conversationId: number): boolean {
+    const owner = this.conversationInitializer();
+    if (!owner) return false;
+    const { pluginId, impl } = owner;
+    return !!this.plugins.get(pluginId)?.conversationGroups?.some(({ doc, membershipDoc }) =>
+      membershipDoc && this.conversationGroupMembershipReader(pluginId, doc)?.(conversationId) === impl.defaultGroupId);
+  }
+
+  initializeConversation(init: ConversationInit, sourceConversationId?: number) {
+    const owner = this.conversationInitializer();
+    if (init.scope !== undefined && (!init.scope?.id || !init.scope.pluginId)) {
+      throw new HelmxError('validation_error', 'A conversation scope requires pluginId and id', 400);
     }
+    if (init.workspaceId !== undefined && (init.cwd !== undefined || init.nodeId !== undefined)) {
+      throw new HelmxError('validation_error', 'workspaceId is mutually exclusive with nodeId and cwd', 400);
+    }
+    if (!owner) {
+      if (init.scope !== undefined || init.workspaceId !== undefined) throw new HelmxError('conversation_directory_unavailable', 'No conversation initializer is available', 409);
+      return;
+    }
+    const { pluginId, impl } = owner;
+    if (init.scope && init.scope.pluginId !== pluginId) throw new HelmxError('conversation_directory_unavailable', `Unknown conversation scope provider ${init.scope.pluginId}`, 409);
+    const state = this.getPluginLifecycle(pluginId);
+    const plan = impl.resolve({ init, sourceConversationId });
+    const name = plan?.membership?.name;
+    const field = state?.identity.conversationGroups?.find(group => group.membershipDoc === name)?.membershipField;
+    const invalid = () => new HelmxError('invalid_conversation_initializer', `Invalid root membership from ${pluginId}`, 500);
+    if (!state?.enabled || !name || !field || !isPlainObject(plan.membership.value) ||
+      typeof plan.reserve !== 'function') throw invalid();
+    const json = this.docRegistry.encodeMembership(pluginId, name, plan.membership.value);
+    const id = JSON.parse(json)[field];
+    if (typeof id !== 'string' || !id.trim() || id !== plan.membership.value[field] ||
+      (sourceConversationId === undefined && id !== (init.scope?.id ?? impl.defaultGroupId))) throw invalid();
+    return {
+      profileId: plan.profileId, nodeId: plan.nodeId, cwd: plan.cwd,
+      membership: { pluginId, name, json },
+      reserve: (conversationId: number) => {
+        const current = this.getPluginLifecycle(pluginId);
+        if (!current?.enabled || current.identity !== state.identity || current.epoch !== state.epoch || owner !== this.conversationInitializer()) {
+          throw new HelmxError('conversation_directory_unavailable', `Conversation initializer ${pluginId} changed during creation`, 409);
+        }
+        const settle = plan.reserve(conversationId);
+        if (typeof settle !== 'function') {
+          void Promise.resolve(settle).catch(() => {});
+          throw invalid();
+        }
+        return (committed: boolean) => {
+          const emit = this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic;
+          const failed = (error: unknown) => emit({ level: 'error', source: 'plugins.conversation_initializer', message: `Failed to settle ${pluginId} registration for #${conversationId}`, error });
+          try {
+            const result: unknown = settle(committed);
+            if (result instanceof Promise) void result.catch(failed);
+          } catch (error) { failed(error); }
+        };
+      },
+    };
+  }
+
+  private conversationRoot(id: number): number {
+    const visited = new Set<number>();
+    let root = this.options.host.getConversation(id);
+    while (root.parentConversationId !== undefined) {
+      if (visited.has(root.id)) throw new HelmxError('conversation_parent_cycle', `Parent cycle at conversation #${id}`, 409);
+      visited.add(root.id);
+      root = this.options.host.getConversation(root.parentConversationId);
+    }
+    return root.id;
   }
 
   assertConversationGroupScope(id: number, scope: string): number {
     const conflict = () => new HelmxError('conversation_scope_changed', `Conversation #${id} is outside the requested scope`, 409, { conversationId: id, scope });
-    const visited = new Set<number>();
-    let root = this.options.host.getConversation(id);
-    while (root.parentConversationId !== undefined) {
-      if (visited.has(root.id)) throw conflict();
-      visited.add(root.id);
-      root = this.options.host.getConversation(root.parentConversationId);
-    }
-    if (scope === 'independent') {
-      try { this.assertIndependent(root.id); }
-      catch (error) {
-        if (!(error instanceof HelmxError) || error.code !== 'input_blocked') throw error;
-        throw conflict();
-      }
-      return root.id;
-    }
+    const rootId = this.conversationRoot(id);
     for (const [pluginId, state] of this.plugins) {
       if (!isPluginStateActive(state)) continue;
       for (const { doc } of state.conversationGroups ?? []) {
@@ -589,53 +655,60 @@ export class PluginHost {
         const groupId = scope.slice(prefix.length);
         const read = this.conversationGroupMembershipReader(pluginId, doc);
         if (read) {
-          if (read(root.id) === (groupId || null)) return root.id;
+          if (read(rootId) === (groupId || null)) return rootId;
           throw conflict();
         }
         const catalog = this.getPublicDoc(pluginId, doc).value;
         if (!isPlainObject(catalog) || !Array.isArray(catalog.groups) || !isPlainObject(catalog.byConversation)) throw conflict();
-        const membership = ownValue(catalog.byConversation, String(root.id));
-        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return root.id;
+        const membership = ownValue(catalog.byConversation, String(rootId));
+        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return rootId;
         throw conflict();
       }
     }
     throw conflict();
   }
 
-  /** Pin the caller's expectations before transforms. First input may establish membership in a hook. */
+  /** Check the draft scope before any hook can consume the input and again at admission. */
   guardInputScopes(conversationId: number, meta: Record<string, unknown>): (() => void) | undefined {
     const checks: Array<() => void> = [];
-    const independent = Object.hasOwn(meta, CORE_CONVERSATION_GROUPS);
-    if (independent) {
-      const guard = meta[CORE_CONVERSATION_GROUPS];
-      if (!isPlainObject(guard) || guard.scopeId !== null || Object.keys(guard).length !== 1) {
-        throw new HelmxError('input_blocked', `${CORE_CONVERSATION_GROUPS} requires { scopeId: null }`, 400);
-      }
-      // Check before hooks can consume the input and again at admission, including newly enabled providers.
-      this.assertIndependent(conversationId);
-      checks.push(() => this.assertIndependent(conversationId));
+    let rootId: number | undefined;
+    // A tool or a channel can send without a draft. Pin its current root across async input hooks too.
+    const owner = this.conversationInitializer();
+    const expected = owner && meta[owner.pluginId];
+    if (owner && !(isPlainObject(expected) && Object.hasOwn(expected, 'scopeId'))) {
+      const { pluginId } = owner;
+      rootId ??= this.conversationRoot(conversationId);
+      const group = this.plugins.get(pluginId)?.conversationGroups?.find(g => g.membershipField);
+      const read = group && this.conversationGroupMembershipReader(pluginId, group.doc);
+      const scopeId = read?.(rootId);
+      if (!scopeId) throw new HelmxError('conversation_directory_unavailable', `Missing root membership for ${pluginId}`, 409);
+      meta = { ...meta, [pluginId]: { scopeId } };
     }
     for (const [pluginId, value] of Object.entries(meta)) {
-      if (pluginId === CORE_CONVERSATION_GROUPS) continue;
       if (!isPlainObject(value) || !Object.hasOwn(value, 'scopeId')) continue;
       const { scopeId } = value;
-      if (scopeId !== null && (typeof scopeId !== 'string' || !scopeId.trim())) {
+      if (typeof scopeId !== 'string' || !scopeId.trim()) {
         throw new HelmxError('input_blocked', `Invalid scopeId for ${pluginId}`, 400);
       }
-      if (independent && scopeId !== null) throw new HelmxError('input_blocked', 'An independent input cannot request group membership.', 409);
       const provider = this.getPluginLifecycle(pluginId);
       const docs = provider?.identity.conversationGroups;
       const unavailable = () => new HelmxError('input_blocked', `Conversation groups unavailable for ${pluginId}. Refresh before sending.`, 409);
       if (!provider?.enabled || !docs?.length) throw unavailable();
+      rootId ??= this.conversationRoot(conversationId);
+      const id = rootId;
       checks.push(() => {
         const current = this.getPluginLifecycle(pluginId);
-        if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch) throw unavailable();
-        const matches = ({ doc }: { doc: string }) => this.matchesGroup(pluginId, doc, conversationId, scopeId);
-        const confirmed = scopeId === null ? docs.every(matches) : docs.some(matches);
+        if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch ||
+          owner && pluginId === owner.pluginId && owner !== this.conversationInitializer()) throw unavailable();
+        const matches = ({ doc }: { doc: string }) => this.matchesGroup(pluginId, doc, id, scopeId);
+        const confirmed = docs.some(matches);
         if (!confirmed) throw new HelmxError('input_blocked', `Conversation ${conversationId} does not belong to the requested group for ${pluginId}. Refresh before sending.`, 409);
       });
     }
-    if (checks.length) return () => { for (const check of checks) check(); };
+    if (!checks.length) return;
+    const validate = () => { for (const check of checks) check(); };
+    validate();
+    return validate;
   }
 
   private async withHooks<K extends HookName, T>(
@@ -922,5 +995,10 @@ export class PluginHost {
 }
 
 export function createPluginDoctorHost(dataDir: string, buildProvider?: PluginBuildProvider): PluginDoctorHost {
-  return new PluginHost(doctorHostOptions(dataDir, buildProvider));
+  const host = new PluginHost(doctorHostOptions(dataDir, buildProvider));
+  return {
+    register: (definition, { onManifestProjected }) => host.register(definition, { enabled: false, onManifestProjected }),
+    list: () => host.list(),
+    dispose: () => host.dispose(),
+  };
 }

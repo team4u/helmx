@@ -1,38 +1,29 @@
 import { HelmxError, s, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
 import type { ConversationExecution } from '../contracts-types.js'
-import { PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
 
 export const COLLABORATION_PLUGIN_ID = 'builtin:collaboration'
 export const COLLABORATION_CAPABILITY_ID = 'helmx.conversation-collaboration'
 export const COLLABORATION_SCOPE_CAPABILITY_ID = 'helmx.collaboration-scope'
-export const sameScope = (a?: DraftScope | null, b?: DraftScope | null) => a?.pluginId === b?.pluginId && a?.id === b?.id
-export function discussionBase(id: number, scope?: DraftScope | null) {
-  return scope ? `${id}/${scope.pluginId}/${scope.id}` : String(id)
+export const sameScope = (a?: DraftScope, b?: DraftScope) => a?.pluginId === b?.pluginId && a?.id === b?.id
+export function discussionBase(id: number, scope: DraftScope) {
+  return `${id}/${scope.pluginId}/${scope.id}`
 }
 
 export const scopeSchema = s.object({ pluginId: s.string({ minLength: 1, maxLength: 128 }), id: s.string({ minLength: 1, maxLength: 128 }) })
-// Omit for actions without a saved source. Explicit null pins an independent conversation.
-export const expectedScopeSchema = s.optional(s.nullable(scopeSchema))
+export const expectedScopeSchema = s.optional(scopeSchema)
 
-// A disabled directory cannot turn a stored member into an independent conversation.
-export function hiddenMembership(ctx: HelmxPluginContext, id: number) {
-  return ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, id) === true
-}
-
-export function matchesSourceScope(
-  ctx: HelmxPluginContext, id: number, expected: DraftScope | null | undefined,
-  provider: { pluginId: string } | undefined, group: { id: string } | undefined,
-) {
-  if (expected === undefined) return true
-  if (!provider && hiddenMembership(ctx, id)) return false
-  return sameScope(expected, provider && group ? { pluginId: provider.pluginId, id: group.id } : null)
+export function rootBinding(ctx: HelmxPluginContext, id: number) {
+  const provider = scopeProvider(ctx)
+  const group = provider?.impl.resolve(id)
+  if (!provider || !group || provider.impl.rootScopeId(id) !== group.id) return
+  return { provider, group, scope: { pluginId: provider.pluginId, id: group.id } }
 }
 
 export const cid = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export type ConversationReport = { kind: 'result' | 'blocked'; summary: string; createdAt: number; entryId?: number }
 export interface Collaboration {
   needsAttention(id: number, scope?: DraftScope, executions?: readonly ConversationExecution[]): boolean
-  pending(id: number, bindingMessageId?: string): boolean
+  pending(id: number): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
 }
 
@@ -49,8 +40,7 @@ export interface ScopeProvider {
   rootScopeId(conversationId: number): string | undefined
   resolve(conversationId: number): CollaborationScope | undefined
   get(id: string): CollaborationScope | undefined
-  /** Bind a newly created peer under exclusive(), without reclaiming a detached conversation. */
-  attach(id: string, conversationId: number, bindingMessageId?: string): Promise<void>
+  defaultScopeId: string
   exclusive<T>(fn: () => Promise<T>): Promise<T>
   directoryDoc: string
 }

@@ -27,20 +27,20 @@ const quiet: ConversationAttention = { targets: [], hasError: false, hasRunning:
 const topic: DiscussionTopic = { sourceConversationId: 1, targetConversationId: 2, scope, createdAt: 5, canRemember: true }
 const request = (text: string): Message => ({
   messageId: 'a'.repeat(32), rootMessageId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2,
-  replyConversationId: 1, intent: 'request', text, requireReply: true, delivery: 'delivered', waiting: true, createdAt: 1,
+  sourceScope: scope, targetScope: scope, replyScope: scope, replyConversationId: 1, intent: 'request', text, requireReply: true, delivery: 'delivered', waiting: true, createdAt: 1,
 })
 
 type CandidateQuery = { currentOwnerId?: number; candidateId?: number; q?: string; after?: HandoffCandidatePage['next'] }
 function fixture(items: ConversationRelation[], options: {
   messages?: Message[]
-  topics?: DiscussionTopic[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
+  topics?: DiscussionTopic[]; byConversation?: Record<number, string>; peer?: ConversationSummary; coldSummaries?: boolean
   ownerCandidates?: (query: CandidateQuery) => HandoffCandidatePage | Promise<HandoffCandidatePage>
 } = {}) {
   const conversations = createReactivePort(options.coldSummaries ? [] : [root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
   const empty: ConversationSummary[] = []
   const docs = createKeyedReactivePort<string, unknown>([
     [`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [] }],
-    [`${pluginId}/scope-directory`, options.noDirectory ? null : { pluginId: scope.pluginId, doc: 'directory' }],
+    [`${pluginId}/scope-directory`, { pluginId: scope.pluginId, doc: 'directory' }],
     [`${scope.pluginId}/directory`, { revision: 1, groups: [{ id: 'one', label: 'Design' }, { id: 'two', label: 'Mobile' }], byConversation: options.byConversation ?? { 1: 'one', 2: 'one' } }],
   ])
   const asks = createKeyedReactivePort<number, AskSpec[]>()
@@ -108,14 +108,14 @@ function fixture(items: ConversationRelation[], options: {
 
 test('handoff loads on demand and verifies a renamed candidate by ID while live summaries and the directory lag', async () => {
   const next = { pinned: false, cursor: 'page-two', revision: 'first' }
-  const stale = makeConversationSummary({ id: 6, title: 'Old reviewer name', ownedBy: 'human', hasGroupMembership: true })
+  const stale = makeConversationSummary({ id: 6, title: 'Old reviewer name', ownedBy: 'human' })
   let linked = { id: stale.id, title: 'Renamed reviewer', profileId: stale.profileId, scope: second, projectLabel: 'Mobile' }
   const searches: CandidateQuery[] = []
-  const submitted: Array<[number, DraftScope | null]> = []
+  const submitted: Array<[number, DraftScope]> = []
   const latePage = deferred<HandoffCandidatePage>()
   const firstVerification = deferred<HandoffCandidatePage>()
   let checks = 0
-  const first = { id: 4, title: 'First', profileId: 'assistant', scope: null }
+  const first = { id: 4, title: 'First', profileId: 'assistant', scope, projectLabel: 'One' }
   const later = { ...first, id: 5, title: 'Later' }
   let pages = 0
   const h = fixture([], { coldSummaries: true, byConversation: { 6: 'two' }, ownerCandidates: query => {
@@ -141,10 +141,10 @@ test('handoff loads on demand and verifies a renamed candidate by ID while live 
     assert.deepEqual(searches, [])
     await dom.actClick(trigger)
     assert.deepEqual(searches, [{ currentOwnerId: 1 }])
-    assert.deepEqual(options(), ['#4 · First · assistant · Independent'])
+    assert.deepEqual(options(), ['#4 · First · assistant · One'])
     await dom.actClick(more())
     assert.deepEqual(searches.at(-1), { currentOwnerId: 1, after: next })
-    assert.deepEqual(options(), ['#4 · First · assistant · Independent', '#5 · Later · assistant · Independent'])
+    assert.deepEqual(options(), ['#4 · First · assistant · One', '#5 · Later · assistant · One'])
 
     await dom.actKey(searchBox(), 'Escape')
     await dom.actClick(trigger)
@@ -181,7 +181,7 @@ test('handoff loads on demand and verifies a renamed candidate by ID while live 
 
 test('handoff replaces previously loaded rows when the server restarts a continuation', async () => {
   const next = { pinned: false, cursor: 'older', revision: 'original' }
-  const previous = { id: 4, title: 'Previous first page', profileId: 'assistant', scope: null }
+  const previous = { id: 4, title: 'Previous first page', profileId: 'assistant', scope, projectLabel: 'One' }
   const moved = { ...previous, id: 5, title: 'Moved before the cursor' }
   const h = fixture([], { coldSummaries: true, ownerCandidates: query => query.after
     ? { restarted: true, items: [moved] } : { items: [previous], next } })
@@ -190,7 +190,7 @@ test('handoff replaces previously loaded rows when the server restarts a continu
     await dom.actClick(host.querySelector('button[aria-label="New owner"]'))
     assert.match(document.querySelector('[role=option]')?.textContent ?? '', /Previous first page/)
     await dom.actClick(buttonByText(document.body, 'Load more conversations'))
-    assert.deepEqual([...document.querySelectorAll('[role=option]')].map(row => row.textContent), ['#5 · Moved before the cursor · assistant · Independent'])
+    assert.deepEqual([...document.querySelectorAll('[role=option]')].map(row => row.textContent), ['#5 · Moved before the cursor · assistant · One'])
   })
 })
 

@@ -73,8 +73,9 @@ type PluginHostOptionalConversationPort =
   | 'resetConversationGuarded' | 'compactConversationGuarded'
 
 export interface PluginHostConversationBackend
-  extends Omit<HelmxHostConversationApi, 'manageConversation' | 'deliverAgentReport' | PluginHostOptionalConversationPort>,
+  extends Omit<HelmxHostConversationApi, 'manageConversation' | 'deliverAgentReport' | 'createConversation' | PluginHostOptionalConversationPort>,
     Partial<Pick<HelmxHostConversationApi, PluginHostOptionalConversationPort>> {
+  createConversation(init: ConversationInit, startingOwner?: () => string | undefined): Promise<ConversationSummary>
   manageConversation(id: number, pluginId: string, options?: Parameters<HelmxHostConversationApi['manageConversation']>[1]): () => void
   deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions, pluginId: string): Promise<void>
 }
@@ -171,6 +172,7 @@ export const STOP_WINDOW_HOST_CALLS: ReadonlySet<string> = new Set([
 ]);
 
 export interface PluginState {
+  readonly required: boolean
   /** Retain only storage coordinates across disable, never executable contributions. */
   conversationGroups?: readonly { doc: string; membershipDoc?: string; membershipField?: string }[]
   definition: PluginDefinition
@@ -186,6 +188,7 @@ export interface PluginState {
   humanChannel: PluginHumanChannelInfo | null
   hostReleases: Set<() => void>
   releaseTsRoot?: () => void
+  startWindow?: boolean
   stopWindow: boolean
   servicesStopped?: boolean
   lastError?: PluginDiagnosticError

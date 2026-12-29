@@ -137,10 +137,11 @@ test('follow-up receives only enabled memory for the current Profile and project
   const env = await openHubTestEnv({ transport: 'http', builtinFactories: [createProjectsPlugin, createMemoryPlugin, createFollowUpPlugin], prefix: 'helmx-follow-up-memory-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })
   const { kernel, faux } = env
   try {
-    const { id, profileId } = await kernel.conversations.createConversation({ title: 'Memory scope' })
     const project = await kernel.plugins.invokeAction('builtin:projects', 'create', { name: 'Local Project' }) as { id: string }
     const other = await kernel.plugins.invokeAction('builtin:projects', 'create', { name: 'Other Project' }) as { id: string }
-    await kernel.plugins.invokeAction('builtin:projects', 'attach', { projectId: project.id, conversationId: id })
+    const { id, profileId } = await kernel.conversations.createConversation({
+      title: 'Memory scope', scope: { pluginId: 'builtin:projects', id: project.id },
+    })
     await kernel.plugins.invokeAction('builtin:memory', 'set', { profileId, text: 'PROFILE_PREF: Use concrete examples' })
     await kernel.plugins.invokeAction('builtin:memory', 'set', { projectId: project.id, text: 'LOCAL_PREF: Prefer deterministic fixtures' })
     await kernel.plugins.invokeAction('builtin:memory', 'set', { projectId: other.id, text: 'FOREIGN_PREF: Private project note' })

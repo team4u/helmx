@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ProjectAttachCandidates } from '../conversation-catalog.js'
+import type { ProjectMoveCandidates } from '../conversation-catalog.js'
 import { Button, EmptyState, IconButton, List, ListRow, ModalDialog, Stack } from '@helmx/ui'
 import { useText } from './project-model.ts'
 
@@ -34,7 +34,7 @@ export function ProjectPager({ offset, size, more, change }: {
   </Stack>
 }
 
-type Candidate = ProjectAttachCandidates['items'][number]
+type Candidate = ProjectMoveCandidates['items'][number]
 
 export function ConversationChoices({ rows, label, empty, disabled, describe, select, selectedId }: {
   rows: Candidate[]; selectedId?: number; label: string; empty: string; disabled: boolean

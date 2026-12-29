@@ -35,11 +35,11 @@ import {
 import { isConversationArchived, parseNavigationTarget, type ConversationDetail, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
-import { useLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
+import { hasProjectChoice } from '../lib/conversation-directory.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { conversationIndex } from '../lib/conversation-index.js'
-import { useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   SIDEBAR_RECENT_LIMIT,
   buildConversationTreeItemModel,
@@ -525,12 +525,11 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
   const [selectedScope, setSelectedScope] = usePersistedState('sidebar-project-filter', '', {
     tier: 'session', parse: v => typeof v === 'string' ? v : undefined,
   })
-  const catalogReady = usePluginCatalogReady()
   const grouping = useConversationGrouping('status', selectedScope)
   const { all: catalog, directories: populatedDirectories, scope, directoryIssue } = grouping
-  const invalidScope = grouping.scopeIssue?.status === 'invalid' || selectedScope === 'independent' && catalogReady && !catalog.length && !directoryIssue
+  const invalidScope = grouping.scopeIssue?.status === 'invalid'
   const activeScope = invalidScope ? '' : selectedScope
-  const scopeIssue = activeScope ? grouping.scopeIssue ?? (activeScope === 'independent' && !catalogReady ? { status: 'loading' as const } : undefined) : undefined
+  const scopeIssue = activeScope ? grouping.scopeIssue : undefined
   const scopeKey = activeScope || 'all'
   const expectedScope = activeScope || undefined
   const checkScope = useConversationScopeCheck(expectedScope)
@@ -607,7 +606,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
   const directories = membership.directories
   const resolvedScope = useMemo(() => resolveConversationScope(directories, activeScope), [directories, activeScope])
   const includeRoot = useMemo(() => activeScope && !scopeIssue
-    ? conversationRootFilter(resolvedScope, activeScope === 'independent' ? directories : undefined) : catalogFilter,
+    ? conversationRootFilter(resolvedScope) : catalogFilter,
     [activeScope, scopeIssue, resolvedScope, directories, catalogFilter])
   const { profileLabels, hiddenProfileIds } = useMemo(() => {
     const enabled = collectEnabledPluginIds(store.plugins)
@@ -649,8 +648,9 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     return [...byRoot.values()].sort(compareOverviewCards)
   }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, retainedById,
     includeRoot, background, t, effectiveViewedIds])
+  const hasChoice = populatedDirectories.some(d => hasProjectChoice(d.groups))
   const rowProject = (id: number) => {
-    if (activeScope) return
+    if (activeScope || !hasChoice) return
     const owner = projectOf(directories, id)
     if (owner?.group) return { key: conversationScopeKey(owner.directory, owner.group.id), label: owner.group.label }
   }
@@ -814,18 +814,12 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     setPendingLocate(null)
   }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
-  const rememberedScope = useLastCreatedDraftScope()
-  const rememberedGroup = rememberedScope && directories.some(directory => {
-    const group = directory.pluginId === rememberedScope.pluginId && directory.groups.get(rememberedScope.id)
-    return group && !group.archived
-  })
-  const topicDraftScope = scope?.group ? { pluginId: scope.directory.pluginId, id: scope.group.id }
-    : !activeScope && rememberedGroup ? rememberedScope : undefined
+  const defaultDirectory = directories.find(d => d.defaultGroupId)
+  const topicDraftScope = scope ? { pluginId: scope.directory.pluginId, id: scope.group.id }
+    : defaultDirectory && { pluginId: defaultDirectory.pluginId, id: defaultDirectory.defaultGroupId }
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const primaryRoot = primaryId === undefined ? undefined : allCards.find(card => card.tree.members.some(member => member.id === primaryId))?.root.id
-  const currentProfile = primary.kind === 'agent' && primary.draftScope?.id === topicDraftScope?.id && primary.draftScope?.pluginId === topicDraftScope?.pluginId
-    ? primary.profileId : primaryId !== undefined && primaryRoot !== undefined ? retainedById.get(primaryId)?.profileId : undefined
-  const topicProfile = profileId || scope?.group?.profileId || currentProfile
+  const topicProfile = profileId || scope?.group.profileId
   const lastPrimary = useRef(primaryId)
   useEffect(() => {
     if (lastPrimary.current === primaryId) return
@@ -842,7 +836,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     const { conversationId, onHandled } = locateRequest
     const base = activeScope && baseCards.find(card => card.tree.members.some(member => member.id === conversationId))
     if (base && !allCards.some(card => card.root.id === base.root.id)) {
-      const scopedDirectories = activeScope === 'independent' ? directories : resolvedScope ? [resolvedScope.directory] : []
+      const scopedDirectories = resolvedScope ? [resolvedScope.directory] : []
       if (scopeIssue || membership.pending || membership.error) return
       if (scopedDirectories.every(({ membership }) => !membership || membership.values?.has(base.root.id))) {
         setSelectedScope('')
@@ -881,7 +875,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
   const dataReady = remoteSearch.result !== undefined || trees.length > 0 || (assetsLoaded && sseConnected)
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady && !scopeIssue && !remoteSearch.loading)
   const filtersActive = !!activeScope || workingSet.searchActive
-  const canFilterProject = populatedDirectories.length > 0 || !!activeScope
+  const canFilterProject = hasChoice || !!activeScope
   const complete = !filtersActive && renderedRoots.length === workingSet.totalRootCount &&
     (cardGroups.find(group => group.key === 'bucket:idle')?.cards.length ?? 0) < SIDEBAR_RECENT_LIMIT
   const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === topicDraftScope?.id && target.draftScope?.pluginId === topicDraftScope?.pluginId)
@@ -889,7 +883,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
 
   const topicActions = (
     <WorkingSetActionBar className="sidebar-topic-actions">
-      {!scopeIssue && !scope?.group?.archived && <NewTopicButton profileId={topicProfile} scope={activeScope === 'independent' ? null : scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
+      {!scopeIssue && !scope?.group?.archived && <NewTopicButton profileId={topicProfile} scope={scope} panel="primary" variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />}
     </WorkingSetActionBar>
   )
 
@@ -976,12 +970,12 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
       />
 
       {!filterOpen && filtersActive && <SidebarFilterChips onRemove={focusToggle}
-        project={{ value: scope?.group?.label ?? (activeScope === 'independent' ? t('shell.sidebar.unlinkedProject') : activeScope),
+        project={{ value: scope?.group?.label ?? activeScope,
           clear: () => setSelectedScope(''), edit: () => openPicker('project') }}
         query={{ value: query, clear: () => setSearch('') }}
         profile={{ value: profiles.find(p => p.id === profileId)?.label ?? profileId, clear: () => setProfileId(''), edit: () => openPicker('profile') }} />}
       {filterOpen && (canFilterProject || directoryIssue) && <SidebarProjectFilter directories={directories} scope={scope} value={activeScope}
-        onChange={setSelectedScope} incomplete={!!directoryIssue} trees={trees} background={background} viewed={viewedConversationIds}
+        onChange={setSelectedScope} trees={trees} background={background} viewed={viewedConversationIds}
         open={picker === 'project'} onOpenChange={open => setPicker(current => open ? 'project' : current === 'project' ? undefined : current)} />}
       {filterOpen && (profiles.length > 1 || profileId) && (
         <Select size="sm" searchable prefixIcon="bot" aria-label={t('shell.overview.profileFilterLabel')}

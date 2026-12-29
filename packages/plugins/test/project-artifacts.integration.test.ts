@@ -12,8 +12,7 @@ test('stored uploads from human input and write have distinct, navigable origins
   const act = <T>(id: string, input: object) => plugins.invokeAction(PROJECTS_PLUGIN_ID, id, input) as Promise<T>
   const first = await act<Project>('create', { name: 'Alpha' })
   const second = await act<Project>('create', { name: 'Beta' })
-  const { id } = await conversations.createConversation({ title: 'Design' })
-  await act('attach', { projectId: first.id, conversationId: id })
+  const { id } = await conversations.createConversation({ title: 'Design', scope: { pluginId: PROJECTS_PLUGIN_ID, id: first.id } })
   const upload = await kernel.artifacts.writeUploaded(id, { name: 'input.txt', bytes: Buffer.from('source') })
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall('write', { path: 'result.md', content: 'Result', artifact: true })], { stopReason: 'toolUse' }),
@@ -33,7 +32,7 @@ test('stored uploads from human input and write have distinct, navigable origins
     assert.equal(entry.kind, human ? 'helmx.input' : 'pi.tool-result')
     assert.ok(JSON.stringify(entry).includes(item.artifact.id))
   }
-  await act('attach', { projectId: second.id, conversationId: id, fromProjectId: first.id })
+  await act('move', { projectId: second.id, conversationId: id, fromProjectId: first.id })
   assert.deepEqual(await query(first.id), { total: 0, items: [] })
   assert.deepEqual(await query(second.id), page)
   await conversations.deleteConversation(id)

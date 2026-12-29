@@ -1,0 +1,54 @@
+import {
+  HelmxError, checkSchema, type ConversationInit, type ConversationInitializerCapability,
+} from '@helmx/protocol'
+import { DEFAULT_PROJECT_ID, PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID, projectIdSchema, type Project } from './contracts.js'
+
+function placement(project: Project, init: ConversationInit) {
+  const profileId = init.profileId ?? project.defaultProfileId
+  const explicit = init.nodeId !== undefined || init.cwd !== undefined
+  if (explicit && init.workspaceId !== undefined) {
+    throw new HelmxError('validation_error', 'workspaceId cannot be combined with nodeId or cwd', 400)
+  }
+  if (init.workspaceId !== undefined && !checkSchema(projectIdSchema, init.workspaceId)) {
+    throw new HelmxError('validation_error', 'Invalid workspaceId', 400)
+  }
+  const workspaceId = explicit ? undefined : init.workspaceId ?? project.defaultWorkspaceId
+  if (workspaceId === undefined) return { profileId, nodeId: init.nodeId, cwd: init.cwd }
+  const workspace = project.resources.find(r => r.id === workspaceId)
+  if (workspace?.kind !== 'workspace') {
+    throw new HelmxError('validation_error', `Unknown workspace '${workspaceId}' in project '${project.id}'`, 400)
+  }
+  return { profileId, nodeId: workspace.nodeId, cwd: workspace.cwd }
+}
+
+export function projectInitializer(
+  joinable: (id: string) => Project, sourceProjectId: (conversationId: number) => string,
+  reserve: (projectId: string, id: number, sourceId?: number) => (committed: boolean) => void,
+): ConversationInitializerCapability {
+  return {
+    defaultGroupId: DEFAULT_PROJECT_ID,
+    resolve({ init, sourceConversationId }) {
+      if (init.scope !== undefined && (init.scope?.pluginId !== PROJECTS_PLUGIN_ID || !checkSchema(projectIdSchema, init.scope.id))) {
+        throw new HelmxError('validation_error', 'Expected a builtin:projects scope with a valid project ID', 400)
+      }
+      const projectId = sourceConversationId === undefined ? init.scope?.id ?? DEFAULT_PROJECT_ID : sourceProjectId(sourceConversationId)
+      if (sourceConversationId !== undefined && (init.workspaceId !== undefined || init.scope && init.scope.id !== projectId)) {
+        throw new HelmxError('validation_error', 'A fork inherits its source project and execution environment', 400)
+      }
+      const project = joinable(projectId)
+      return {
+        ...(sourceConversationId === undefined ? placement(project, init) : {}),
+        membership: { name: PROJECT_MEMBERSHIP_DOC, value: { projectId, joinedAt: Date.now() } },
+        reserve(id) {
+          if (sourceConversationId !== undefined && sourceProjectId(sourceConversationId) !== projectId) {
+            throw new HelmxError('project_membership_conflict', `Source conversation #${sourceConversationId} changed projects`, 409)
+          }
+          if (joinable(projectId).updatedAt !== project.updatedAt) {
+            throw new HelmxError('project_conflict', `Project '${projectId}' changed during conversation creation`, 409)
+          }
+          return reserve(projectId, id, sourceConversationId)
+        },
+      }
+    },
+  }
+}

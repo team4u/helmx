@@ -29,6 +29,8 @@ ensureHappyDom()
 const collaboration = 'builtin:collaboration'
 const team = 'test:team'
 const alpha = { pluginId: team, id: 'a' }
+const home = { pluginId: team, id: 'home' }
+const homeGroup = { id: home.id, label: 'Home', profileId: 'author' }
 const btw = 'builtin:btw'
 let Dock: ComponentType<Record<string, unknown>>
 const clients = new Map<string, ComponentType<Record<string, unknown>>>()
@@ -57,7 +59,7 @@ function DraftMenu(props: ComponentProps<typeof ConversationSelection>) {
 }
 
 function fixture(canCompare = true) {
-  const state = { fail: false, delay: undefined as Promise<void> | undefined, wrongEntry: false }
+  const state = { fail: false, delay: undefined as Promise<void> | undefined, wrongEntry: false, homeWorkspace: undefined as { nodeId: string; cwd: string } | undefined }
   const h = createBuiltinHostHarness({ pluginId: collaboration, conversationId: 1, locale: 'zh-CN', conversations: [conversation],
     profiles: [{ id: 'author', name: 'Author' }],
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }], modelDefaults: { defaultModel: 'test/model' },
@@ -73,7 +75,7 @@ function fixture(canCompare = true) {
       if (actionId === 'ask') return { btwConversationId: 53 }
       assert.equal(actionId, 'discussion_source')
       const entry = state.wrongEntry ? 71 : input.sourceEntryId
-      return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, ...(input.targetScope !== undefined && { label: '#1' }), target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
+      return { ...input, ...(!input.targetScope && state.homeWorkspace), profileId: 'author', scope: input.expectedScope, reference: { ...reference, ...(input.targetScope !== undefined && { label: '#1' }), target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
     },
   })
   h.store.actions.queryConversationTrees = async input => archiveQueryFixture(h.store, input)
@@ -90,9 +92,9 @@ function fixture(canCompare = true) {
       return <PluginClientContext.Provider value={createPluginClientContext(h.port, pluginId, conversationId)}><Component {...slotProps} /></PluginClientContext.Provider>
     },
   }
-  h.publishDoc('scope-directory', { pluginId: team, doc: 'directory' })
-  const move = (id?: string) => act(() => h.publishDoc('directory', {
-    revision: 1, groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }, { id: 'b', label: 'Beta', profileId: 'author' }], byConversation: id ? { 1: id } : {},
+  h.publishDoc('scope-directory', { pluginId: team, doc: 'directory', defaultProfileId: 'author' })
+  const move = (id = home.id) => act(() => h.publishDoc('directory', {
+    revision: 1, defaultGroupId: home.id, groups: [homeGroup, { id: 'a', label: 'Alpha', profileId: 'author' }, { id: 'b', label: 'Beta', profileId: 'author' }], byConversation: { 1: id, 2: home.id },
   }, team))
   move()
   return { ...h, state, move }
@@ -145,7 +147,7 @@ test('timeline limits actions to message bodies and anchors the editable draft t
     assert.equal(textarea().value, '')
     assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, 'Answer')
     assert.deepEqual(h.logs.actions.at(-1), { pluginId: collaboration, actionId: 'discussion_source',
-      input: { conversationId: 1, expectedScope: null, sourceEntryId: 8 } })
+      input: { conversationId: 1, expectedScope: home, sourceEntryId: 8 } })
     assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).references, [{ ...reference, label: '#1', target: 'conversation:1?entry=8' },
       selectionReference('Answer', { id: 'conversation:1?entry=8', label: 'AI 回答 · #1', target: 'conversation:1?entry=8' })])
     assert.deepEqual(h.logs.submissions, [])
@@ -168,7 +170,7 @@ test('preview retains Ask AI, opens native BTW, and removes disabled actions and
     await actType(textarea(), 'What does it mean?')
     assert.equal(h.logs.actions.length, 0)
     await click('提问')
-    assert.deepEqual(h.logs.actions, [{ pluginId: btw, actionId: 'ask', input: { conversationId: 1, profileId: 'author', expectedScope: null, question: 'What does it mean?', keepOpen: true, wait: false,
+    assert.deepEqual(h.logs.actions, [{ pluginId: btw, actionId: 'ask', input: { conversationId: 1, profileId: 'author', expectedScope: home, question: 'What does it mean?', keepOpen: true, wait: false,
       references: [selectionReference('Excerpt', { id: 'conversation:1', label: '会话 · #1', target: 'conversation:1' })] } }])
     assert.deepEqual(h.logs.screens, ['conversation:53'])
     await click('单独讨论')
@@ -197,7 +199,7 @@ test('mobile discussion keeps existing drafts, omits entry for composer text and
     await open()
     assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
     assert.equal(textarea().value, 'Plan')
-    assert.deepEqual(h.logs.actions[0]?.input, { conversationId: 1, expectedScope: null })
+    assert.deepEqual(h.logs.actions[0]?.input, { conversationId: 1, expectedScope: home })
     await close()
     const gate = deferred<void>()
     h.state.delay = gate.promise
@@ -248,11 +250,11 @@ test('an open selection keeps its source, reacts to moves and never adopts anoth
   })
 })
 
-test('a discussion response cannot navigate after an independent source joins a group', async () => {
+test('a discussion response cannot navigate after the source moves to another project', async () => {
   const h = fixture()
   const gate = deferred<void>()
   h.state.delay = gate.promise
-  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="Plan" draftGroups={[]} />, async ({ container }) => {
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="Plan" draftGroups={[home]} />, async ({ container }) => {
     await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     h.move('a')
     await act(async () => { gate.resolve() })
@@ -278,7 +280,7 @@ test('a long selection opens the real editor once and retries a failed first sen
     assert.equal(mustQuery(window, '.selection-quote-body').textContent, original)
     assert.equal(standbyState.createCalls.length, 0)
     assert.equal(h.logs.actions.length, 1)
-    assert.deepEqual(h.logs.actions[0]?.input, { conversationId: 1, expectedScope: null })
+    assert.deepEqual(h.logs.actions[0]?.input, { conversationId: 1, expectedScope: home })
     const edited = 'What does this passage mean?'
     await actType(textarea(), edited)
     standbyState.submitFailures = 1
@@ -448,25 +450,25 @@ async function choose(label: string, option: string) {
 test('draft actions preserve successive edits across projects and prefill only the selected existing conversation', async () => {
   const h = fixture(false)
   await h.updateConversation(makeConversation(2, { title: 'Existing topic' }))
-  h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }, { id: 'b', label: 'Beta', archived: true }], byConversation: { 2: 'a' } }, team)
+  h.publishDoc('directory', { revision: 2, defaultGroupId: home.id, groups: [homeGroup, { id: 'a', label: 'Alpha', profileId: 'author' }, { id: 'b', label: 'Beta', archived: true }], byConversation: { 1: home.id, 2: 'a' } }, team)
   const input = 'My unsent background'
   const drafts: unknown[] = []
   const navigate = h.port.openTarget
   h.port.openTarget = (target, options) => { drafts.push(options?.draft); navigate(target, options) }
-  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text={input} draftGroups={[]} />, async ({ container }) => {
+  await h.withMount(<DraftMenu conversationId={1} isSplit={false} text={input} draftGroups={[home]} />, async ({ container }) => {
     const open = () => openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     await open()
     assert.equal(textarea().value, input)
     await actType(textarea(), 'Edited once')
     const inputMeta = { 'test:planner': { mode: 'planning' } }
-    act(() => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { inputMeta }) })
+    await act(async () => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { inputMeta }) })
     await choose('位置', 'Alpha')
     assert.equal(textarea().value, 'Edited once')
     assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).inputMeta, inputMeta)
     await choose('会话', 'Existing topic')
     assert.ok(buttonByText(dialog(), '打开会话').disabled)
     await choose('会话', '新建会话')
-    act(() => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { inputMeta: undefined }) })
+    await act(async () => { updateStandbyDraft(standbyDirtyDraftKeys()[0]!, { inputMeta: undefined }) })
     await actType(textarea(), 'Edited project background')
     await choose('会话', 'Existing topic')
     assert.match(dialog().textContent!, /Edited project background/)
@@ -474,19 +476,19 @@ test('draft actions preserve successive edits across projects and prefill only t
     await click('打开会话')
     assert.deepEqual(h.logs.screens, ['conversation:2'])
     assert.deepEqual(drafts, [{ text: 'Edited project background', expectedScope: { pluginId: 'test:team', id: 'a' }, references: [{ ...reference, label: '#1', target: 'conversation:1' }] }])
-    assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 1, expectedScope: null, targetScope: alpha, targetConversationId: 2 })
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 1, expectedScope: home, targetScope: alpha, targetConversationId: 2 })
     await open()
     assert.equal(textarea().value, input)
-    h.move('b')
+    await act(async () => { h.move('b') })
     assert.match(dialog().textContent!, /归属已从/)
     assert.ok(textarea().closest('[inert]'))
     assert.deepEqual(h.logs.submissions, [])
   })
 })
 
-test('discussion targets another independent conversation with no project provider', async () => {
+test('discussion targets only top-level conversations in the default project', async () => {
   const h = fixture(false)
-  h.publishDoc('scope-directory', null)
+  h.publishDoc('directory', { revision: 2, defaultGroupId: home.id, groups: [homeGroup], byConversation: { 1: home.id, 2: home.id, 5: home.id } }, team)
   await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
   await h.updateConversation(makeConversation(3, { title: 'Hidden member', hasGroupMembership: true }))
   await h.updateConversation(makeConversation(4, { title: 'Child', parentConversationId: 2 }))
@@ -494,7 +496,6 @@ test('discussion targets another independent conversation with no project provid
   await h.withMount(<ConversationSelectionBar conversationId={1} entryId={7} text="Background" isSplit={false}
     placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
     await click('单独讨论')
-    assert.equal(dialog().querySelectorAll('[role="combobox"]').length, 1)
     await actClick(mustQuery(dialog(), '[aria-label="会话"]'))
     const options = [...document.querySelectorAll('[role="option"]')]
     assert.deepEqual(options.map(o => o.textContent), ['新建会话', 'Existing topic #2'])
@@ -503,14 +504,14 @@ test('discussion targets another independent conversation with no project provid
     assert.ok(h.logs.actions.every(a => a.actionId === 'discussion_source'))
     await click('打开会话')
     assert.deepEqual(h.logs.screens, ['conversation:2'])
-    assert.deepEqual(h.logs.actions.at(-1)!.input, { conversationId: 1, expectedScope: null, sourceEntryId: 7, targetConversationId: 2 })
+    assert.deepEqual(h.logs.actions.at(-1)!.input, { conversationId: 1, expectedScope: home, sourceEntryId: 7, targetConversationId: 2 })
     assert.deepEqual(h.logs.submissions, [])
   })
 })
 
-test('a sparse discussion picker pages into independent history and only verifies the chosen peer by ID', async () => {
+test('a sparse discussion picker pages into default project history and only verifies the chosen peer by ID', async () => {
   const h = fixture(false)
-  h.publishDoc('scope-directory', null)
+  h.publishDoc('directory', { revision: 2, defaultGroupId: home.id, groups: [homeGroup], byConversation: { 1: home.id, 42: home.id, 43: home.id } }, team)
   const cold = makeConversation(42, { title: 'Earlier run', ownedBy: 'helmx', profileId: 'author' })
   const rows = [conversation, cold, makeConversation(43, { title: 'Consultation', ownedBy: 'helmx', tags: ['consult'] })]
   h.port.subscribeConversationWorkingSet = () => assert.fail('Discovery must use the scoped query')
@@ -522,7 +523,7 @@ test('a sparse discussion picker pages into independent history and only verifie
   await withFetchJson({
     'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
       const input = json as ConversationTreeQuery
-      assert.equal(input.scope, 'independent')
+      assert.equal(input.scope, `groups:${team}/directory/home`)
       assert.equal(input.rootsOnly, true)
       assert.equal(input.includeOptions, false)
       assert.equal(input.limit, 50)
@@ -559,18 +560,18 @@ test('a sparse discussion picker pages into independent history and only verifie
 test('a discussion rechecks session membership on selection and recovers when a missing source returns', async () => {
   const h = fixture(false)
   await h.updateConversation(makeConversation(2, { title: 'Peer' }))
-  const groups = [{ id: 'a', label: 'Alpha', profileId: 'author' }]
-  const publish = (revision: number) => h.publishDoc('directory', { revision, groups, membership: 'session' }, team)
+  const groups = [homeGroup, { id: 'a', label: 'Alpha', profileId: 'author' }]
+  const publish = (revision: number) => h.publishDoc('directory', { revision, defaultGroupId: home.id, groups, membership: 'session' }, team)
   publish(2)
   const checks: number[][] = []
   let missing = false
   h.port.readGroupMemberships = async ({ conversationIds }) => {
     checks.push(conversationIds)
     return { items: conversationIds.map(conversationId => missing && conversationId === 1
-      ? { conversationId, status: 'missing' } : { conversationId, status: 'known', groupId: null }) }
+      ? { conversationId, status: 'missing' } : { conversationId, status: 'known', groupId: home.id }) }
   }
   h.store.actions.queryConversationTrees = async input => archiveQueryResponse(input, {
-    ...h.store.getLiveState(), activePlugins: new Set([team]), membershipReader: () => id => id === 2 ? 'a' : null,
+    ...h.store.getLiveState(), activePlugins: new Set([team]), membershipReader: () => id => id === 2 ? 'a' : home.id,
     uiContributions: [{ pluginId: team, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:test:team/teams',
       conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'id', label: 'Team', groupParam: 'team' } } }],
   })
@@ -594,12 +595,13 @@ test('a discussion rechecks session membership on selection and recovers when a 
   })
 })
 
-test('discussion checks the chosen directory even when the profile default is offline', async () => {
+test('discussion checks the selected project workspace and sends its scope without overriding the directory', async () => {
   const h = fixture()
   installStandbyFetch()
-  h.store.patchCatalog({ profiles: [{ id: 'author', nodeId: 'away', cwd: '/default', resources: [
-    { kind: 'workspace', id: 'build', name: 'Build', nodeId: 'build', cwd: '/selected' },
-  ] }] })
+  h.state.homeWorkspace = { nodeId: 'away', cwd: '/default' }
+  h.publishDoc('directory', { revision: 2, defaultGroupId: home.id, groups: [
+    { ...homeGroup, ...h.state.homeWorkspace }, { id: 'a', label: 'Alpha', profileId: 'author' },
+  ], byConversation: { 1: home.id } }, team)
   h.store.updateLive(live => ({ ...live, nodesLoaded: true, nodes: [
     { id: 'away', kind: 'byom', online: false }, { id: 'build', kind: 'byom', online: true },
   ] }))
@@ -609,21 +611,18 @@ test('discussion checks the chosen directory even when the profile default is of
     const send = () => mustQuery<HTMLButtonElement>(dialog(), '.btn-send')
     assert.ok(send().disabled && !textarea().closest('[inert]'))
     assert.match(dialog().textContent!, /节点离线.*away/)
-    await actClick(mustQuery(dialog(), '.agent-standby-env-bar'))
-    await actClick(mustQuery(document.body, '[aria-label="角色工作目录"]'))
-    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Build')))
-    await actClick(mustQuery(document.body, '.agent-standby-env-actions button:last-child'))
-    assert.ok(!send().disabled, dialog().textContent ?? "missing text")
+    await choose('位置', 'Alpha')
+    assert.equal(textarea().value, 'Check this')
+    assert.ok(!send().disabled)
     await actClick(send())
-    const target = standbyState.createCalls[0]!
-    assert.deepEqual([target.profileId, target.nodeId, target.cwd], ['author', 'build', '/selected'])
+    assert.deepEqual(standbyState.createCalls, [{ profileId: 'author', scope: alpha }])
   })
 })
 
 test('an existing discussion never drops local files or opens a stale project after disable', async () => {
   const h = fixture()
   await h.updateConversation(makeConversation(2, { title: 'Existing topic', profileId: 'author' }))
-  h.publishDoc('directory', { revision: 2, groups: [{ id: 'a', label: 'Alpha', profileId: 'author' }], byConversation: { 2: 'a' } }, team)
+  h.publishDoc('directory', { revision: 2, defaultGroupId: home.id, groups: [homeGroup, { id: 'a', label: 'Alpha', profileId: 'author' }], byConversation: { 1: home.id, 2: 'a' } }, team)
   await h.withMount(<ConversationSelectionBar conversationId={1} text="Excerpt" isSplit={false} placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
     await click('单独讨论')
     const file = new File(['notes'], 'notes.txt')
@@ -636,7 +635,7 @@ test('an existing discussion never drops local files or opens a stale project af
     assert.equal(getStandbyDraft(standbyDirtyDraftKeys()[0]!).localFiles[0]?.file, file)
     await actType(textarea(), 'Revised')
     act(() => h.publishDoc('scope-directory', null))
-    assert.match(dialog().textContent!, /目标项目不可用/)
+    assert.match(dialog().textContent!, /来源会话不可用或归属已变更/)
     assert.ok(textarea().closest('[inert]'))
     assert.equal(textarea().value, 'Revised')
     assert.deepEqual([h.logs.screens, h.logs.splitScreens, h.logs.submissions], [[], [], []])
@@ -657,12 +656,12 @@ test('a removed selection stays removed across destination changes and is absent
     const refs = getStandbyDraft(standbyDirtyDraftKeys()[0]!).references
     assert.deepEqual(refs[1], selectionReference('  /clear @agent  ', { id: 'selection-1', label: '选中原文' }))
     await actClick(mustQuery(dialog(), '[aria-label="移除原文引用"]'))
-    await choose('位置', '独立会话')
+    await choose('位置', 'Home')
     assert.equal(textarea().value, 'Keep my question')
     assert.ok(!dialog().querySelector('.selection-quote'))
     await choose('会话', 'Existing topic')
     await click('打开会话')
-    assert.deepEqual(drafts, [{ text: 'Keep my question', expectedScope: null, references: [{ ...reference, label: '#1', target: 'conversation:1' }] }])
+    assert.deepEqual(drafts, [{ text: 'Keep my question', expectedScope: home, references: [{ ...reference, label: '#1', target: 'conversation:1' }] }])
     assert.deepEqual(h.logs.submissions, [])
   })
 })
@@ -712,7 +711,7 @@ test('composer asks directly, retries with the same context and treats a plain @
     await actType(source, 'A new draft')
     await act(async () => { gate.resolve() })
     assert.deepEqual(h.logs.actions.map(a => a.input), Array(2).fill({
-      expectedScope: null, profileId: 'author', question: text, conversationId: 1, references: refs, attachments: ['doc1'], keepOpen: true, wait: false,
+      expectedScope: home, profileId: 'author', question: text, conversationId: 1, references: refs, attachments: ['doc1'], keepOpen: true, wait: false,
     }))
     assert.equal(source.value, 'A new draft')
     assert.ok(!container.querySelector('.composer-attachments'))

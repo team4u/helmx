@@ -10,8 +10,10 @@ import type { MessagePage, MessageReceipt, RelationPage } from '../src/collabora
 import type { HandoffCandidatePage } from '../src/collaboration/handoff-candidates.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
+import { DEFAULT_PROJECT_ID } from '../src/projects/navigation.js'
 import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
+const personal = { pluginId: projects, id: DEFAULT_PROJECT_ID }
 const messages: PluginDefinition = { id: work, definePlugin(ctx) {
   const coordination = registerMessages(ctx, () => {})
   ctx.provide(COLLABORATION_CAPABILITY_ID, coordination)
@@ -134,7 +136,7 @@ test('run_action 复用动作工具的展示投影，保留原始动作结果并
 test('委托首轮使用临时模型、目标会话附件和引用，轮次结束后恢复建会话配置', async t => {
   const turns: string[][] = []
   const reference = { provider: 'test:brief', id: 'spec', label: 'Specification' }
-  const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([messages, {
+  const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([messages, createProjectsPlugin(), {
     id: reference.provider, definePlugin(ctx) {
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         async resolve() { return { content: 'Resolved specification' } },
@@ -175,19 +177,17 @@ test('委托首轮使用临时模型、目标会话附件和引用，轮次结�
 })
 
 test('交接候选按置顶与更新时间分页，在完整候选范围内搜索并核实项目归属', async t => {
-  const { source, target, project, plugins, conversations, call } = await fixture(t)
+  const { source, target, project, conversations, call } = await fixture(t)
   const pinned = await conversations.createConversation({ title: 'Pinned owner' })
   await conversations.updateConversation(pinned.id, { pinned: true })
-  const linked = await conversations.createConversation({ title: 'Remote reviewer' })
+  const group = await project('create', { name: 'Release preparation' })
+  const linked = await conversations.createConversation({ title: 'Remote reviewer', scope: { pluginId: projects, id: group.id } })
   const recent = await conversations.createConversation({ title: 'Newest owner' })
   const archived = await conversations.createConversation({ title: 'Ineligible', tags: ['helmx:archived'] })
   const automated = await conversations.createConversation({ title: 'Background owner', ownedBy: 'helmx' })
   const child = await conversations.createConversation({ title: 'Ineligible', ownedBy: 'human', parentConversationId: source })
-  const archivedMember = await conversations.createConversation({ title: 'Ineligible' })
-  const group = await project('create', { name: 'Release preparation' })
   const archivedGroup = await project('create', { name: 'Archived group' })
-  await project('attach', { projectId: group.id, conversationId: linked.id })
-  await project('attach', { projectId: archivedGroup.id, conversationId: archivedMember.id })
+  const archivedMember = await conversations.createConversation({ title: 'Ineligible', scope: { pluginId: projects, id: archivedGroup.id } })
   await project('archive', { projectId: archivedGroup.id })
 
   const page = (input: { q?: string; after?: HandoffCandidatePage['next'] } = {}) =>
@@ -213,18 +213,16 @@ test('交接候选按置顶与更新时间分页，在完整候选范围内搜�
   assert.deepEqual((await page({ q: 'ineligible' })).items, [])
   assert.ok(!listed.some(row => [archived.id, child.id, archivedMember.id, source].includes(row.id)))
   const moved = await project('create', { name: 'New project' })
-  await project('attach', { projectId: moved.id, fromProjectId: group.id, conversationId: linked.id })
+  await project('move', { projectId: moved.id, fromProjectId: group.id, conversationId: linked.id })
   assert.deepEqual((await page({ q: 'Remote reviewer' })).items[0]?.scope, { pluginId: projects, id: moved.id })
   assert.deepEqual((await page({ q: 'release preparation' })).items, [])
-  await plugins.disable(projects)
-  assert.deepEqual((await page({ q: 'Remote reviewer' })).items, [])
-  assert.deepEqual((await page({ q: 'Pinned owner' })).items[0]?.scope, null)
+  assert.deepEqual((await page({ q: 'Pinned owner' })).items[0]?.scope, personal)
 })
 
 test('交接候选续页在未读会话越过游标或项目目录变更后从首屏重读', async t => {
   const { source, target, project, conversations, call, faux } = await fixture(t)
   const group = await project('create', { name: 'Original project name' })
-  await project('attach', { projectId: group.id, conversationId: target })
+  await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: group.id, conversationId: target })
   const older = await conversations.createConversation({ title: 'Older owner' })
   for (let i = 0; i < 32; i++) await conversations.createConversation({ title: `Candidate ${i}` })
   const page = (after?: HandoffCandidatePage['next']) => call<HandoffCandidatePage>('handoff_candidates', { currentOwnerId: source, after })
@@ -330,7 +328,7 @@ test.for(['result', 'blocked'] as const)('当前派工回合消费 %s 插话，�
     assert.doesNotMatch(queued.input.text, /旧事项证据|Quiet review|publish_reply/)
     const recipient = await conversations.createConversation({})
     await assertRejectsCode(() => call('handoff', { messageId: request.messageId, expectedReplyConversationId: source,
-      expectedHandoffVersion: 0, targetConversationId: recipient.id, targetScope: null }, source), 'message_conflict')
+      expectedHandoffVersion: 0, targetConversationId: recipient.id, targetScope: personal }, source), 'message_conflict')
     await assertRejectsCode(() => plugins.invokeAction(work, 'publish_reply', { messageIds: [current.messageId], needsUser: true },
       { conversationId: source }, { surface: 'run_action' }), 'message_conflict')
   } finally { release.resolve() }
@@ -632,7 +630,7 @@ test('静默复核已收到结果时拒绝交接，原收件人正常公开一�
   const { source, call, reply, faux, row, visible, conversations } = await reviewFixture(t)
   const next = await conversations.createConversation({ title: 'New recipient' })
   faux.setResponses([async () => {
-    await assertRejectsCode(() => call('handoff', { messageId: row.messageId, expectedReplyConversationId: source, expectedHandoffVersion: 0, targetConversationId: next.id, targetScope: null }, source), 'message_conflict')
+    await assertRejectsCode(() => call('handoff', { messageId: row.messageId, expectedReplyConversationId: source, expectedHandoffVersion: 0, targetConversationId: next.id, targetScope: personal }, source), 'message_conflict')
     return fauxAssistantMessage('已核实结果。')
   }])
   await reply()
@@ -652,7 +650,7 @@ test('协作停用期间删除附件收件人，重启对账保留原记录并�
   await entered.promise
   try {
     const result = await call<MessageReceipt>('send', { requestId: 'result', intent: 'result', replyTo: row.messageId,
-      text: '含附件的结果', expectedScope: null, attachments: [file.id] }, target)
+      text: '含附件的结果', expectedScope: personal, attachments: [file.id] }, target)
     assert.equal(result.delivery, 'pending')
     await plugins.disable(work)
   } finally { release.resolve() }
@@ -665,15 +663,15 @@ test('协作停用期间删除附件收件人，重启对账保留原记录并�
   assert.equal(stored.attachments?.length, 1)
   assert.equal((await conversations.readAuthorizedArtifact(target, file.id)).metadata.name, 'report.txt')
   const group = await plugins.invokeAction(projects, 'create', { name: 'Release' }) as Project
-  await plugins.invokeAction(projects, 'attach', { projectId: group.id, conversationId: target })
+  await plugins.invokeAction(projects, 'move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: group.id, conversationId: target })
 })
 
 test('跨项目发送只关联可见会话，不共享动态，项目移动后不再暴露关系', async t => {
   const { project, source, target, call, conversations, faux } = await fixture(t)
   const a = await project('create', { name: 'Development' })
   const b = await project('create', { name: 'Release' })
-  await project('attach', { projectId: a.id, conversationId: source })
-  await project('attach', { projectId: b.id, conversationId: target })
+  await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: a.id, conversationId: source })
+  await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: b.id, conversationId: target })
   const scope = { pluginId: projects, id: b.id }
   faux.setResponses([fauxAssistantMessage('Received')])
   const row = await call<MessageReceipt>('send', { targetConversationId: target, targetScope: scope, text: 'Check', requestId: 'review' }, source)
@@ -683,7 +681,7 @@ test('跨项目发送只关联可见会话，不共享动态，项目移动后�
   assert.deepEqual((await relations(source)).items, [{ conversationId: target, restricted: true, updatedAt: row.createdAt }])
   assert.deepEqual((await relations(target)).items, [{ conversationId: source, source: true, restricted: true, updatedAt: row.createdAt }])
   await call('stop_waiting', { messageId: row.messageId }, source)
-  await project('attach', { projectId: a.id, fromProjectId: b.id, conversationId: target })
+  await project('move', { projectId: a.id, fromProjectId: b.id, conversationId: target })
   assert.equal((await relations(source)).items.length, 0)
   assert.equal((await call<MessagePage>('messages', { scope })).total, 0)
 })
@@ -711,30 +709,27 @@ test('压缩并重启后从原消息恢复要求与发送回执，重复请求�
   assert.equal((await next.kernel.conversations.getConversationDetail(target)).entries.filter(e => e.kind === 'helmx.input').length, 1)
 })
 
-test('discussion and delegation distinguish an independent source from a moved or hidden member', async t => {
-  const { plugins, project, call, source } = await fixture(t)
+test('discussion and delegation reject a stale scope after a move', async t => {
+  const { project, call, source } = await fixture(t)
   const { id } = await project('create', { name: 'Alpha' })
   const expectedScope = { pluginId: projects, id }
   const discussion = { conversationId: source, suggestions: [{ title: 'Review', draft: 'Check it' }] }
-  const suggest = (scope: typeof expectedScope | null) => call<DiscussionDestination>('suggest_discussion', { ...discussion, expectedScope: scope }, source)
-  assert.equal((await suggest(null)).scope, null)
-  await project('attach', { projectId: id, conversationId: source })
-  await assertRejectsCode(() => suggest(null), 'discussion_source_changed', 409)
+  const suggest = (scope: typeof expectedScope) => call<DiscussionDestination>('suggest_discussion', { ...discussion, expectedScope: scope }, source)
+  assert.deepEqual((await suggest(personal)).scope, personal)
+  await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: id, conversationId: source })
+  await assertRejectsCode(() => suggest(personal), 'discussion_source_changed', 409)
   assert.deepEqual((await suggest(expectedScope)).scope, expectedScope)
   const other = await project('create', { name: 'Beta' })
-  await project('attach', { projectId: other.id, fromProjectId: id, conversationId: source })
+  await project('move', { projectId: other.id, fromProjectId: id, conversationId: source })
   await assertRejectsCode(() => suggest(expectedScope), 'discussion_source_changed', 409)
-  const delegate = (scope: typeof expectedScope | null) => call('send', { requestId: 'check', text: 'Check it', expectedScope: scope }, source)
+  const delegate = (scope: typeof expectedScope) => call('send', { requestId: 'check', text: 'Check it', expectedScope: scope }, source)
   await assertRejectsCode(() => delegate(expectedScope), 'message_scope_changed', 409)
-  await plugins.disable(projects)
-  await assertRejectsCode(() => delegate(null), 'message_scope_changed', 409)
-  await assertRejectsCode(() => suggest(null), 'discussion_scope_unavailable', 409)
 })
 
 test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion source guard during submission (%s)', async (change, t) => {
   const { plugins, source, target, project, call, conversations, faux } = await fixture(t)
   const { id: projectId } = await project('create', { name: 'Design' })
-  await project('attach', { projectId, conversationId: source })
+  for (const conversationId of [source, target]) await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId, conversationId })
   const { reference } = await call<DiscussionDestination>('suggest_discussion', {
     conversationId: source, suggestions: [{ title: 'Focus', draft: 'What should receive focus?' }],
   }, source)
@@ -742,7 +737,7 @@ test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion sour
   if (change === 'disabled before send') {
     await plugins.disable(work)
     await assertRejectsCode(() => conversations.submitInput(target, 'Discuss', { references: [reference], meta }), 'reference_provider_unavailable')
-    assert.equal((await project<{ project: Project | null }>('current', { conversationId: target })).project, null)
+    assert.equal((await project<{ project: Project }>('current', { conversationId: target })).project.id, projectId)
     return
   }
   // The last resolver holds the submission open until the source or its provider has changed.
@@ -752,7 +747,7 @@ test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion sour
       async resolve() {
         if (change === 'move') {
           const other = await project('create', { name: 'Other' })
-          await project('attach', { projectId: other.id, fromProjectId: projectId, conversationId: source })
+          await project('move', { projectId: other.id, fromProjectId: projectId, conversationId: source })
         } else {
           await plugins.disable(work)
           if (change === 'reload') await plugins.enable(work)
@@ -771,13 +766,13 @@ test('空闲会话在项目间移动，停用协作后项目活动、归属与�
   const { project, source, plugins } = await fixture(t)
   const a = await project('create', { name: 'A' })
   const b = await project('create', { name: 'B' })
-  await project('attach', { projectId: a.id, conversationId: source })
+  await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: a.id, conversationId: source })
   const read = async (projectId: string) => (await project<ConversationActivity>('activity', { projectId })).items[0]!
   assert.equal((await read(a.id)).conversation.id, source)
-  await project('attach', { projectId: b.id, fromProjectId: a.id, conversationId: source })
+  await project('move', { projectId: b.id, fromProjectId: a.id, conversationId: source })
   assert.equal((await read(b.id)).bucket, 'idle')
-  await project('detach', { projectId: b.id, conversationId: source })
-  await project('attach', { projectId: b.id, conversationId: source })
+  await project('move', { fromProjectId: b.id, projectId: DEFAULT_PROJECT_ID, conversationId: source })
+  await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: b.id, conversationId: source })
   await plugins.disable(work)
   assert.equal((await read(b.id)).bucket, 'idle')
   assert.deepEqual(await project('artifacts', { projectId: b.id }), { total: 0, items: [] })

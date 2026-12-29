@@ -48,8 +48,6 @@ export interface Profile {
   name?: string
   model?: string
   thinkingLevel?: string
-  nodeId?: string
-  cwd?: string
   resources?: ProfileResource[]
   tags?: string[]
   skills?: string[]

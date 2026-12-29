@@ -4,10 +4,10 @@
 
 ## 为什么好用 / 适用场景
 
-- **不必记住一长串 Profile ID，统一胶囊卡片交互**：输入 `@` 立即弹出候选列表，附带执行节点、工作目录与角色简介，回车即挂载 `profile:<id>` 结构化引用胶囊（点击可分屏查看目标角色，正文不残留纯文本）；发送时由插件校验角色存活与托管插件状态并向模型注入明确协作规约，避免模型忽略点名或冒充目标角色自答。
+- **不必记住一长串 Profile ID，统一胶囊卡片交互**：输入 `@` 立即弹出候选列表，附带角色简介，回车即挂载 `profile:<id>` 结构化引用胶囊（点击可分屏查看目标角色，正文不残留纯文本）；发送时由插件校验角色存活与托管插件状态并向模型注入明确协作规约，避免模型忽略点名或冒充目标角色自答。
 - **随手 `@` 引用工作区文件与当前会话产物**：同一 `@` 补全菜单同时提供当前会话工作区的文件补全（跨本地、Windows 与远端节点生效，不依赖宿主机安装 `rg`）以及当前会话产物补全（自动脱敏文件名、绝不暴露服务器磁盘路径），选中后附带结构化上下文引用并在发送时由内核安全读取与注入。
 - **统一在 `@` 分组内引用会话**：在 `@` 下提供「引用会话」分组（不再抢占 `#` 触发符，避免编写 Markdown 标题或 Issue 编号时误触发），选中后附带 `core:conversation` 轻量指针。
-- **引用项目**。启用[项目](projects.md)后，`@` 菜单还会显示项目分组。选择项目只提供查阅线索，不会自动加入项目、切换目录或授权执行。
+- **引用项目**。`@` 菜单提供[项目](projects.md)分组。选择项目只提供查阅线索，不改变归属、切换目录或授权执行。
 - **只在真正能派工时提示模型**：如果当前处于只读 `/plan` 模式、或已达到子代理深度限制而没有可用的派工工具，本插件会自动剥离候选目录，避免模型产生"看得到却派不动"的幻觉。
 - **与记忆和通用角色底座正交**：本插件不读写 `MEMORY.md`，也不改动内核提供的 `SYSTEM.md`、`AGENTS.md` 或 `load_skill` 机制。
 
@@ -22,11 +22,11 @@
 请用只读视角审查当前分支的并发安全边界，重点检查文件锁与超时取消路径。
 ```
 
-3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据、执行位置与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），点名只指定角色。单次分析可用 `subagent`，固定流程内的代理步骤用 `SubagentWorkflow`，二者使用 `agentType`。持续协同用 `swarm_dispatch_worker`，独立委托新建会话用 `collaboration_send`，二者使用 `profileId`。已有会话按编号选择，沿用该会话角色。提问不授权正式委托。
+3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），点名只指定角色。单次分析可用 `subagent`，固定流程内的代理步骤用 `SubagentWorkflow`，二者使用 `agentType`。持续协同用 `swarm_dispatch_worker`，独立委托新建会话用 `collaboration_send`，二者使用 `profileId`。已有会话按编号选择，沿用该会话角色。提问不授权正式委托。
 
 ### 2. 在输入框中 `@` 引用工作区文件
 
-1. 在已有会话或绑定了工作目录的角色待命页中，输入 `@` 并键入文件名或路径片段（支持空格分词与大小写无关匹配，例如 `@mentions ts` 或 `@readme`）。
+1. 在已有会话或已选执行环境的待命页中，输入 `@` 并键入文件名或路径片段（支持空格分词与大小写无关匹配，例如 `@mentions ts` 或 `@readme`）。
 2. 从「工作区文件」分组选择目标文件，输入框会自动附带指向 `core:workspace` 的上下文引用徽章（不污染正文），发送时由内核按会话 `(nodeId, cwd)` 安全读取并注入模型上下文。
 
 ### 3. CLI 查询可点名角色与工作区文件
@@ -44,9 +44,8 @@ helmx mentions list_workspace_files --current --query mentions --json
 # 按当前会话查询可 @ 引用的产物
 helmx mentions list_artifacts --current --json
 
-# 在无会话上下文时显式指定会话或带固定 cwd 的角色
+# 在无会话上下文时显式指定会话
 helmx mentions list_workspace_files --conversation-id 1 --query README --json
-helmx mentions list_workspace_files --profile-id coder --query index --json
 helmx mentions list_artifacts --conversation-id 1 --query report --json
 ```
 
@@ -99,7 +98,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 | 动作 | CLI 命令 | 参数与解析规则 |
 | :--- | :--- | :--- |
 | `list_mentionable` | `helmx mentions list_mentionable` | 参数：`{ query?, conversationId?, profileId? }`。目标角色解析优先级：调用上下文 `context.conversationId`（Web 会话内自动携带，服务端会话角色唯一生效）> 显式 `input.conversationId` > 显式 `input.profileId`（用于待命草稿态或 CLI）；三者皆缺报 `400 validation_error`，目标 Profile 不存在报 `404 not_found` |
-| `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline`，不支持 `envScanTree` 能力时经脱敏显式报 `501 node_capability_unsupported` |
+| `list_workspace_files` | `helmx mentions list_workspace_files` | 读取当前会话或指定 `conversationId` 的实际工作区。角色本身不提供目录。远端节点离线报 `409 node_offline`，不支持 `envScanTree` 时报 `501 node_capability_unsupported` |
 | `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `@` 引用的其他会话（兼容剥离前导 `@` / `#`，自动排除 `context.conversationId` / `input.conversationId` 自身；标题、角色与标签在检索前及输出时均经 `SecretStash` 脱敏），返回 `core:conversation` 结构化上下文引用条目 |
 | `list_artifacts` | `helmx mentions list_artifacts` | 参数：`{ query?, conversationId?, profileId?, limit? }`。仅列出当前会话（`context.conversationId` > 显式 `input.conversationId`）真实所属产物（按 `createdAt` 倒序，支持空格分词与前导 `@` 剥离，名称经 `SecretStash` 脱敏且不暴露磁盘路径）；待命 `profileId` 校验存在后返回 `{ items: [] }`；三者皆缺报 `400 validation_error`，不存在报 `404 not_found` |
 

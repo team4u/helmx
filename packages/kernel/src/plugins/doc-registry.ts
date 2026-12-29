@@ -50,7 +50,7 @@ const identity = (text: string) => text
 
 type Registration = { isPublic: boolean; durable: boolean } & (
   | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void }
-  | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown>; storageName: string }
+  | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown>; storageName: string; encode(value: unknown): { json: string } }
 )
 
 function assertSessionDocId(conversationId: number): void {
@@ -213,7 +213,7 @@ export class PluginDocRegistry {
       publish(conversationId, value)
     }
     const get = (id: number) => { guard(id); return read(id) }
-    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, capture, transient, storageName })
+    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, capture, transient, storageName, encode })
     return {
       get,
       set: (id, next) => { guard(id); write(id, next) },
@@ -286,6 +286,14 @@ export class PluginDocRegistry {
       }
     }
     return out
+  }
+
+  encodeMembership(pluginId: string, name: string, value: unknown) {
+    const registration = this.publicDoc(pluginId, name)
+    if (registration?.kind !== 'sessionDoc' || !registration.durable || registration.storageName !== name) {
+      throw new HelmxError('invalid_conversation_initializer', `Expected public durable membership document ${pluginId}/${name}`, 500)
+    }
+    return registration.encode(value).json
   }
 
   hasPublicDoc(pluginId: string, name: string): boolean { return this.publicDoc(pluginId, name)?.kind === 'doc' }

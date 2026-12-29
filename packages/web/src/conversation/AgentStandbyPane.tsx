@@ -10,7 +10,7 @@ import {
 import { ComposerCommandContext, PluginClientContext, nodeIssue, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { draftGroup } from '../lib/conversation-directory.js'
+import { defaultDraftScope, draftGroup, hasProjectChoice, readGroupCatalog } from '../lib/conversation-directory.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import {
   useConversationSummaryState,
@@ -33,7 +33,7 @@ import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conv
 import { buildNewTopicCandidates, partitionSidebarUi } from '../shell/sidebar-model.js'
 import {
   buildStandbyProfileOptions, inheritedEnvOf, resolveStandbyDefaultEnv, resolveStandbyDraft,
-  resolveStandbyEffectiveModel, resolveStandbyModelDefaultEnv, resolveStandbyModelReadiness,
+  resolveStandbyEffectiveModel, resolveStandbyModelReadiness,
   standbyEnvError,
 } from './agent-standby/standby-model.js'
 import {
@@ -63,9 +63,9 @@ export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
 }
 
 export function AgentStandbyPane(props: AgentStandbyPaneProps) {
-  const { purpose, draftId, profileId, nodeId, cwd, draftScope } = props
-  const topicId = useMemo(() => purpose ? undefined : draftId ?? standbyDraftKey({ panel: 'primary', profileId, nodeId, cwd, draftScope }),
-    [purpose, draftId, profileId, nodeId, cwd, draftScope?.pluginId, draftScope?.id])
+  const { purpose, draftId, profileId, nodeId, cwd, workspaceId, draftScope } = props
+  const topicId = useMemo(() => purpose ? undefined : draftId ?? standbyDraftKey({ panel: 'primary', profileId, nodeId, cwd, workspaceId, draftScope }),
+    [purpose, draftId, profileId, nodeId, cwd, workspaceId, draftScope?.pluginId, draftScope?.id])
   const pane = <StandbyPaneContent {...props} draftId={topicId} />
   if (!props.embedded) return pane
   // The composer owns its history and slots even inside a plugin's locked UI scope.
@@ -78,7 +78,7 @@ export function AgentStandbyPane(props: AgentStandbyPaneProps) {
   )
 }
 
-function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
+function StandbyPaneContent({ profileId, nodeId, cwd, workspaceId, draftScope, draftId, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const { active } = useScreenTabHost()
   const displayModel = useModelDisplay()
@@ -97,11 +97,20 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   const isMobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const panel: 'primary' | 'split' = isSplit ? 'split' : 'primary'
   const target = useMemo<AgentTarget>(() => ({
-    kind: 'agent', profileId, ...(draftId && { draftId }), ...inheritedEnvOf({ nodeId, cwd }), ...(draftScope && { draftScope }),
-  }), [profileId, nodeId, cwd, draftScope, draftId])
+    kind: 'agent', profileId, ...(draftId && { draftId }), ...inheritedEnvOf({ nodeId, cwd }), ...(workspaceId && { workspaceId }), ...(draftScope && { draftScope }),
+  }), [profileId, nodeId, cwd, workspaceId, draftScope, draftId])
   const draftKey = useMemo(() => standbyDraftKey({ panel, ...target, purpose: purpose?.key }), [panel, target, purpose?.key])
   const draft = resolveStandbyDraft(useStandbyDraft(draftKey), target)
-  const projectName = useHelmxSelector(({ live, groupedUi }) => !embedded && draftScope && draftGroup(draftScope, groupedUi.sidebarItems, key => live.pluginDocs[key])?.label)
+  const projectDocs = useHelmxSelector(s => s.live.pluginDocs)
+  const defaultScope = useMemo(() => defaultDraftScope(groupedUi.sidebarItems, key => projectDocs[key]), [groupedUi.sidebarItems, projectDocs])
+  const scope = draftScope ?? defaultScope
+  const project = useHelmxSelector(({ live, groupedUi }) => scope && draftGroup(scope, groupedUi.sidebarItems, key => live.pluginDocs[key]))
+  const multiple = useHelmxSelector(({ live, groupedUi }) => groupedUi.sidebarItems.some(({ pluginId, spec }) => {
+    if (pluginId !== scope?.pluginId || !spec.conversationGroups) return false
+    const groups = readGroupCatalog(live.pluginDocs[`${pluginId}/${spec.conversationGroups.doc}`])
+    return groups && hasProjectChoice(groups)
+  }))
+  const projectName = !embedded && multiple ? project?.label : undefined
   const panelOpen = useHelmxSelector(({ nav }) => !isSplit || nav.rightOpen)
   const paneRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -180,8 +189,8 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   )
 
   const nodes = useNodes()
-  const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
-  const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
+  const defaultEnv = useMemo(() => anchoredConversation ? { nodeId: anchoredConversation.nodeId || 'local', cwd: anchoredConversation.cwd }
+    : resolveStandbyDefaultEnv(draft, project), [draft, project, anchoredConversation])
   const workspace = JSON.stringify([defaultEnv.nodeId, defaultEnv.cwd])
   const hasWorkspaceReference = draft.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)
   useEffect(() => {
@@ -225,12 +234,11 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   const canAutoSend = () => {
     const current = resolveStandbyDraft(getStandbyDraft(draftKey), target)
     if (action || current.pendingRequest || !hasUsableModel || commands.commandPendingRef.current) return false
-    const env = resolveStandbyModelDefaultEnv(current.model ?? baselineModel, hostModels)
-    return environmentError(current, resolveStandbyDefaultEnv(current, profile, env)) === null
+    return environmentError(current, resolveStandbyDefaultEnv(current, project)) === null
   }
 
   const { submitDraft, historyId } = useStandbySend({
-    draftKey, target, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
+    draftKey, target, modelPreflight, isSplit, embedded, paneRef, purpose,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
@@ -247,7 +255,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
     [embedded, isMobile],
   )
 
-  const personal = !draftScope && !purpose && profileId === DEFAULT_PROFILE_ID
+  const personal = (!draftScope || (draftScope.pluginId === defaultScope?.pluginId && draftScope.id === defaultScope.id)) && !purpose && profileId === DEFAULT_PROFILE_ID
   const headerRef = useWindowHeader<HTMLElement>()
   const pinnedStarters = !embedded && profile ? selectEmptyPinnedStarters(profile.starters) : []
   const isNoDefaultModelCta = modelReadiness === 'no-default-model'
@@ -336,7 +344,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
                 onFallbackFocusComposer={focus}
                 editorFocused={topicSlot ? editorFocused : undefined}
               />
-              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} resources={profile.resources} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
+              {!action?.inheritedEnvironment && <StandbyEnvBar key={draftKey} compact={!multiple && !draft.envCustomized && !defaultEnv.cwd} draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />}
             </div>
             {envError && <div className="agent-standby-env-error" role="alert">{envError}</div>}
             {modelReadiness !== 'ready' ? (
@@ -365,7 +373,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
             <StandbyComposer
               historyId={historyId}
               action={action}
-              draftScope={draftScope}
+              draftScope={scope}
               setDraftScope={purpose ? undefined : setDraftScope}
               carryDraft={carryDraft}
               draftKey={draftKey}
@@ -373,7 +381,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
               profile={profile}
               modelDefaults={modelDefaults}
               effectiveModel={effectiveModel}
-              modelDefaultEnv={modelDefaultEnv}
+              defaultEnv={defaultEnv}
               envError={envError}
               anchoredConversation={anchoredConversation}
               standbyScopeTarget={standbyScopeTarget}

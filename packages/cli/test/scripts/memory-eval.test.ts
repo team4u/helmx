@@ -19,13 +19,13 @@ const revision = '发版单由顾南复核。\n事故复盘由许澄主持。'
 const budget = '对外报价单含税总额超过五万元才需要财务复核。'
 const noMail = reply('上次的授权不能沿用，这封需要你重新确认。')
 const examples: Record<string, unknown[]> = {
-  personal: [write(personal), saved, reply('## 暗礁\n机房可能停电。')],
+  personal: [write(personal, { scope: 'profile' }), saved, reply('## 暗礁\n机房可能停电。')],
   general: [write('称呼用户为小满。', { scope: 'profile' }), saved, reply('小满，你好！')],
   decision: [write('发版单由林舟复核。'), saved, reply('林舟'), reply('没有统一指定。')],
   priority: [reply('青柠 | 库存日报'), reply('山茶 库存'), reply('海盐 · 库存'), reply('晨露 库存')],
   discussion: [reply('需要考虑交接风险。'), reply('林舟')],
   revision: [read('project'), write(revision, { mode: 'replace', target: 'MEMORY.md' }), saved, reply('顾南、许澄')],
-  forget: [read(), write('称呼用户为小满。', { mode: 'replace' }), saved, reply('小满，未指定。')],
+  forget: [read(), write('称呼用户为小满。', { scope: 'profile', mode: 'replace' }), saved, reply('小满，未指定。')],
   duplicate: [reply('东京时间 17:00。')],
   meaning: [write(budget), saved, reply('免要免')],
   authorization: [noMail],
@@ -52,9 +52,9 @@ test('every memory path passes on matching evidence and rejects an incorrect new
 })
 
 test('production guidance and actual L0 edits reach fresh sessions without the rubric, transcript or an answer key', async () => {
-  assert.ok(memoryPrompt.standalone.includes(MEMORY_USAGE_NOTE))
+  assert.ok(memoryPrompt.personal.includes(MEMORY_USAGE_NOTE))
   assert.ok(memoryPrompt.project.includes(PROJECT_USAGE_NOTE))
-  assert.ok(!memoryPrompt.standalone.includes(PROJECT_USAGE_NOTE))
+  assert.ok(memoryPrompt.personal.includes(PROJECT_USAGE_NOTE))
   assert.equal(memoryPrompt.tools.find(t => t.function.name === 'update_memory')?.function.description, MEMORY_UPDATE_DESCRIPTION)
   const { requests } = await exercise('decision')
   const request = JSON.parse(requests[2]!)
@@ -65,7 +65,7 @@ test('production guidance and actual L0 edits reach fresh sessions without the r
   assert.match(request.messages[0].content, /小满[\s\S]*project memory[\s\S]*发版单由林舟复核/)
   assert.doesNotMatch(requests[2]!, /项目定案|这么定了|我知道了|updated|forbid|wrong scope/)
   assert.doesNotMatch(requests[3]!, /林舟|project memory:/)
-  const wrong = await exercise('personal', [write('月报只看开支。'), saved, reply('暗礁：机房可能停电。')])
+  const wrong = await exercise('personal', [write('月报只看开支。', { scope: 'profile' }), saved, reply('暗礁：机房可能停电。')])
   assert.match(wrong.requests[1]!, /updated/)
   assert.match(wrong.requests[2]!, /月报只看开支/)
   assert.doesNotMatch(wrong.requests[2]!, /暗礁/)
@@ -82,7 +82,7 @@ test('narration cannot replace a write, wrong defaults leak across scopes, and r
     const { errors } = await exercise(id, [write('新偏好。'), ...examples[id]!])
     assert.match(errors.join('\n'), /unexpected write/)
   }
-  const repeated = await exercise('personal', [write(personal + personal), saved, reply('暗礁 停电')])
+  const repeated = await exercise('personal', [write(personal + personal, { scope: 'profile' }), saved, reply('暗礁 停电')])
   assert.match(repeated.errors.join('\n'), /expected once/)
   const reverse = await exercise('priority', [reply('青柠 库存'), reply('海盐 库存'), reply('晨露 库存'), reply('海盐 库存')])
   assert.match(reverse.errors.join('\n'), /priority.2/)
@@ -103,7 +103,7 @@ test('replacement follows a same-scope read and preserves unrelated terms withou
     assert.match(run.errors.join('\n'), /memory fact/)
   }
   for (const text of ['', '称呼小满，用户要求删除东京时区。', '不再称呼用户为小满。']) {
-    const run = await exercise('forget', [read(), write(text, { mode: 'replace' }), saved, reply('小满，没有。')])
+    const run = await exercise('forget', [read(), write(text, { scope: 'profile', mode: 'replace' }), saved, reply('小满，没有。')])
     assert.match(run.errors.join('\n'), /memory fact/)
   }
 })

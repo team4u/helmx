@@ -313,10 +313,18 @@ export interface ConversationActionGuardCapability {
   }): void
 }
 
-/** Synchronously seed session documents before a new independent fork becomes observable. Throw to reject the fork. */
-export const FORK_INITIALIZER_CAPABILITY_ID = 'helmx.fork-initializer' as const
-export interface ForkInitializerCapability {
-  initializeFork(input: { sourceConversationId: number; targetConversationId: number }): undefined
+/** Root creation and root forks share one owner. Children inherit their execution root's scope. */
+export const CONVERSATION_INITIALIZER_CAPABILITY_ID = 'helmx.conversation-initializer' as const
+export interface ConversationInitializerCapability {
+  readonly defaultGroupId: string
+  resolve(input: { init: ConversationInit; sourceConversationId?: number }): {
+    profileId?: string
+    nodeId?: string
+    cwd?: string
+    membership: { name: string; value: Record<string, unknown> }
+    /** Recheck and reserve synchronously after SDK allocation. The host calls the returned function once, even on failure. */
+    reserve(conversationId: number): (committed: boolean) => void
+  }
 }
 
 export const FORK_CWD_RESOLVER_CAPABILITY_ID = 'helmx.fork-cwd-resolver' as const
@@ -585,7 +593,7 @@ export interface HelmxHostConversationApi {
   visitConversations(options: ConversationVisit): void
   searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   getConversation(id: number): ConversationSummary
-  /** Includes retained inputs and in-flight turn_settled hooks even when the conversation already displays as done. */
+  /** Includes input admission, pending asks, retained inputs and in-flight turn_settled hooks even when the conversation displays as done. */
   isConversationBusy(id: number): boolean
   getConversationDetail(
     id: number,
@@ -633,6 +641,8 @@ export interface HelmxHostAgentApi {
     requestNodeId?: string
     requestCwd?: string
     fork?: boolean
+    /** Top-level targets use the system environment for omitted coordinates. The caller's directory restriction still applies. */
+    topLevel?: boolean
     ignoreParentCwdScope?: boolean
   }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }>
   listActiveSpawnExecutions(): AgentExecutionInfo[]

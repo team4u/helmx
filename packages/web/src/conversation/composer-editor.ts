@@ -20,7 +20,7 @@ import type { EditRequestTarget } from './timeline-input.js'
 
 export interface UploadFileTask {
   readonly groups?: ComposerDraftScope['groups']
-  readonly independent?: true
+  readonly personalAssistant?: true
   readonly key: string; readonly file: File; readonly name: string; readonly size: number
   readonly mimeType: string; readonly status: 'uploading' | 'failed'; readonly error?: string
 }
@@ -42,7 +42,7 @@ export const EMPTY_DRAFT: ComposerDraft = { text: '', attachments: [], reference
 export function mergeSavedDraft(saved: PersistedSessionDraft, draft: ComposerDraft): ComposerDraft {
   const files = [...(saved.attachments ?? []), ...draft.attachments]
   return {
-    ...saved, independent: saved.independent ?? draft.independent, editingEntryId: null,
+    ...saved, personalAssistant: saved.personalAssistant ?? draft.personalAssistant, editingEntryId: null,
     modelOverride: draft.modelOverride ?? saved.modelOverride,
     attachments: [...new Map(files.map(file => [file.artifactId, file])).values()],
   }
@@ -68,7 +68,7 @@ export function withdrawnDraft(conversationId: number, target: EditRequestTarget
 /** Compare recovered content, including its destination. In-flight callbacks use snapshot identity instead. */
 export function sameComposerDraft(a: ComposerDraft, b: ComposerDraft): boolean {
   return a === b || (a.text === b.text && a.editingEntryId === b.editingEntryId &&
-    a.expectedStateSeq === b.expectedStateSeq && a.independent === b.independent &&
+    a.expectedStateSeq === b.expectedStateSeq && a.personalAssistant === b.personalAssistant &&
     sameComposerGroups(a.groups ?? [], b.groups ?? []) && sameJsonValue(a.commandOwner, b.commandOwner) &&
     sameJsonValue(a.templateSession, b.templateSession) && sameNextTurnOverride(a.modelOverride, b.modelOverride) &&
     a.attachments.length === b.attachments.length && a.attachments.every((file, i) => file.artifactId === b.attachments[i]!.artifactId) &&
@@ -111,7 +111,7 @@ const busy = (state: EditorState) => !!state.sending || state.command !== null |
 // editor, even when the user switches back to the same conversation before it settles.
 function createEditor(
   id: number, host: ReturnType<typeof useHelmxExternalStore>, sink: ConversationDirtySink | null | undefined,
-  epoch: number, independent: () => boolean, commands: () => readonly QualifiedCommand[],
+  epoch: number, personalAssistant: () => boolean, commands: () => readonly QualifiedCommand[],
 ) {
   const store = createStore<EditorState>(() => ({
     draft: EMPTY_DRAFT, savedSessionDraft: null, sending: false, uploadTasks: [], command: null, envBlocker: ENV_BLOCKER_CLEAR,
@@ -151,14 +151,14 @@ function createEditor(
         const command = commands().find(({ spec }) => spec.composerDraft && token === `/${spec.slash}`)
         if (command) draft.commandOwner = { slash: token.slice(1), pluginId: command.pluginId, id: command.spec.id }
       }
-      // A personal conversation may join a project while this draft is still open.
+      // Preserve the original membership across project moves while the draft is open.
       if (!hasDraft(draft) && !uploadsInFlight(current)) {
         draft.groups = undefined
-        draft.independent = undefined
+        draft.personalAssistant = undefined
       } else {
         const membership = readComposerGroups(host, id)
         if (membership.ready) draft.groups ??= membership.groups
-        if (independent()) draft.independent = true
+        if (personalAssistant()) draft.personalAssistant = true
       }
       // A pending prefill hides the saved-draft banner. Typing should not silently dismiss it.
       if (mode === 'edit' && current.savedSessionDraft && getRecoverableDraft(id)?.kind === 'prefill') edit.preserveSavedDraft()
@@ -183,7 +183,7 @@ function createEditor(
 export type ComposerEditor = ReturnType<typeof createEditor>
 
 export function useComposerEditor(conversationId: number, input: {
-  independent?: boolean
+  personalAssistant?: boolean
   slashPluginCommands: readonly QualifiedCommand[]
   dirtyKey?: string
   dirtySink?: ConversationDirtySink | null
@@ -191,10 +191,10 @@ export function useComposerEditor(conversationId: number, input: {
   const { dirtyKey, dirtySink, slashPluginCommands } = input
   const externalStore = useHelmxExternalStore()
   const account = getAuthTokenEpoch()
-  const independent = useStableCallback(() => input.independent === true)
+  const personalAssistant = useStableCallback(() => input.personalAssistant === true)
   const commands = useStableCallback(() => slashPluginCommands)
-  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account, independent, commands),
-    [conversationId, externalStore, dirtySink, account, independent, commands])
+  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account, personalAssistant, commands),
+    [conversationId, externalStore, dirtySink, account, personalAssistant, commands])
   const state = useStore(editor.store)
   const membershipRevision = useComposerMembership(conversationId)
   useEffect(() => {

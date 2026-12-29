@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
-import { CORE_CONVERSATION_GROUPS, createCoreRpcClient, type ConversationInput } from '@helmx/protocol'
+import { createCoreRpcClient, type ConversationInput } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { test } from 'vitest'
 import { openHubTestEnv, useTempDir } from './helpers/hub-test-env.js'
@@ -35,7 +35,7 @@ test('concurrent user requests replay the original creation and admission before
   await env.kernel.plugins.register({ id: 'test:requests', definePlugin(ctx) {
     ctx.hook.onInput(({ input }) => { inputs.push(input) })
   } })
-  const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null }, custom: { a: 1, b: 2 } }
+  const meta = { custom: { a: 1, b: 2 } }
   const body = { requestId: randomUUID(), conversationId: id, text: 'First prompt', expectedStateSeq: stateChangeSeq, meta }
   const send = () => env.rpc.call('conversations.send', body)
   env.faux.setResponses([fauxAssistantMessage('First answer')])

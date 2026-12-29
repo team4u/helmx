@@ -613,11 +613,12 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
     if (refViolation !== null) throw new HelmxError('validation_error', `invalid references: ${refViolation}`, 400, { conversationId: id })
   }
 
+  assertInputScopes = ctx.guardInputScopes(id, opts.meta ?? {})
   const change = await resolveTurnOverride(ctx, id, convMeta, override)
   if (opts.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts.replaceFromEntryId)
   const initialAttachments = opts.attachments?.length ? await ctx.resolveAuthorizedAttachments(id, opts.attachments) : undefined
-  if (opts.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
+  assertInputScopes?.()
   assertAccess()
   const protection = ctx.contentProtection?.()
   const revision = protection?.revision
@@ -761,12 +762,28 @@ export function submitAgentReport(ctx: ConversationCtx, id: number, text: string
   return admitInput(ctx, id, text, { ...opts, origin: 'agent', preserveRejectPolicies: true }, { quiet, quietCompletion, pluginId })
 }
 
+type AdmissionReport = Pick<HelmxAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string }
+
 async function admitInput(
   ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions,
-  report?: Pick<HelmxAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string },
+  report?: AdmissionReport,
 ): Promise<ConversationInputAdmission> {
   ctx.assertWritable()
   ctx.assertOpen()
+  // Scope changes must not interleave with hooks that can persist effects or consume an input.
+  ctx.admitting.set(id, (ctx.admitting.get(id) ?? 0) + 1)
+  try { return await prepareAndCommit(ctx, id, text, opts, report) }
+  finally {
+    const active = ctx.admitting.get(id)! - 1
+    if (active) ctx.admitting.set(id, active)
+    else ctx.admitting.delete(id)
+  }
+}
+
+async function prepareAndCommit(
+  ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions,
+  report?: AdmissionReport,
+): Promise<ConversationInputAdmission> {
   const plan = await preflight(ctx, id, text, opts, report?.pluginId)
   if (plan.status !== 'ready') return plan
   if (report?.quiet) plan.input.quiet = true

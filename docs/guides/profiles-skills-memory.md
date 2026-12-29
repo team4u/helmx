@@ -1,12 +1,13 @@
 # 角色、技能与长期记忆指南
 
-当你长期使用 Helmx 处理不同项目和任务时，最省心的做法不是每次新开对话都重新粘贴一遍背景说明，而是把「常驻身份」、「可复用操作手册」和「长期个人偏好」沉淀为三套资产：**智能体角色（Profiles）**、**技能（Skills）**与**长期记忆（Memory & Dream）**。
+用角色保存身份、提示词和能力设置，用[项目](../plugins/projects.md)组织会话、工作区与共享资料。技能记录可复用的操作步骤，长期记忆分别保存角色偏好和项目约定。
 
 > 完整用法见[排障结论的存取闭环](../scenarios/notes-knowledge-loop.md)和[一件事的四种形态](../scenarios/reuse-flywheel.md)。
 
 ```mermaid
 flowchart LR
-    P["智能体角色 (Profile)"] -->|"绑定默认节点 / 目录 / 模型"| C["顶层人类会话"]
+    P["智能体角色 (Profile)"] -->|"提示词、模型与能力限制"| C["顶层人类会话"]
+    J["项目 (Project)"] -->|"默认角色、工作区与共享指令"| C
     S["技能 (Skills)"] -->|"/skill:id 按需读取 SOP"| C
     M["长期记忆 (MEMORY.md)"] -->|"自动注入偏好 + update_memory"| C
     C -->|"回合结束后自动收集候选"| D["每日 Dream 整理"]
@@ -16,11 +17,11 @@ flowchart LR
 
 ---
 
-## 一、智能体角色（Profiles）：固化专属工作位
+## 一、智能体角色（Profiles）：配置职责与能力
 
 ### 1. 解决什么问题
 
-比如你经常做三类事：在本地仓库写后端代码、在远端 GPU 节点调训练脚本、做每周项目周报。把它们分别建成 `backend-dev`、`gpu-trainer`、`weekly-writer` 三个角色，每次新建话题就能直接落到对应的机器、目录、模型和行为准则上。
+例如，`code-reviewer` 在多个项目中共用评审规则。每个项目可以指定自己的默认工作区。切换角色保留当前项目、节点与目录，按新角色重新校验模型、技能和访问限制。
 
 ### 2. 在 Web 中创建与配置角色
 
@@ -28,7 +29,6 @@ flowchart LR
 
 - **角色 ID 与名称**：ID 仅限小写字母、数字和连字符（例如 `code-reviewer`），创建后作为 `@` 点名和 CLI 的唯一标识。
 - **默认模型与思考档位**：留空则跟随「模型与凭证中心 -> 全局默认」；也可以直接绑定具体模型（如 `anthropic/claude-sonnet-4-5`）或语义档位（如 `tier/coding`）并顺带选好思考档位。
-- **默认节点与工作目录**：绑定执行节点（`local` 或远端节点）后，点击工作目录旁的**「浏览」**按钮即可跨节点逐层选择目录。
 - **限定在工作目录内（`restrictToCwd`）**：勾选后，文件工具（`read`、`write`、`edit`、`register_artifact`）和子代理的工作目录只允许落在该会话的工作目录内部，防止模型误改工作区之外的文件。
   > **边界说明**：`限定在工作目录内` 是面向模型文件工具的应用层护栏，不是操作系统级沙箱；`bash` 命令依然遵循节点所在系统的权限边界。
 - **系统提示词（`SYSTEM.md`）**：用 Markdown 写明角色职责、代码规范或汇报格式。保存后对新发起和后续对话即时生效。
@@ -41,7 +41,7 @@ flowchart LR
 
 ### 3. 在 CLI 中管理角色
 
-`helmx profiles update` 在传入语义参数时会自动读取并合并原配置，未修改的字段（如已绑定的 `nodeId`、`cwd`、`model`）不会被清空：
+`helmx profiles update` 在传入语义参数时会自动读取并合并原配置，未修改的字段（如 `model`）不会被清空：
 
 ```bash
 # 查看全部角色
@@ -51,8 +51,6 @@ helmx profiles list
 helmx profiles create code-reviewer \
   --name "代码评审员" \
   --model tier/coding \
-  --node local \
-  --cwd /root/code/my-app \
   --restrict-to-cwd \
   --system-file ./reviewer-system.md
 
@@ -69,27 +67,21 @@ helmx profiles update code-reviewer --all-skills
 
 <a id="profile-resources"></a>
 
-### 4. 让角色关联多个工作目录和资料
+### 4. 关联角色资料
 
-在角色设置的「角色资料」里点「添加资料」，选择工作目录、文件或引用。设好节点和路径后点「应用」，最后保存角色。移除资料只会解除关联。新建或调整会话执行环境时，在「角色工作目录」里选择已关联的目录，节点和路径会一起切换。已锁定环境的会话仍遵守原有约束。
-
-即使没有加入项目，角色也可以关联多台节点上的工作目录、文件和插件引用。角色和[项目](../plugins/projects.md)使用相同的三种资源格式，各自保存列表。停用 Projects 后，角色资源仍可用。`noteScope` 只适用于项目。
-
-例如，给上面的 `code-reviewer` 关联本机仓库、远端仓库和一份本机评审指南。
+在「角色资料」里点「添加资料」，选择文件或插件引用，应用后保存角色。文件的节点和路径仅定位资料。工作区、整库和笔记目录引用（`noteScope`）由项目管理。
 
 ```bash
 helmx profiles update code-reviewer --resources '[
-  {"id":"app","kind":"workspace","name":"应用仓库","nodeId":"local","cwd":"/root/code/my-app"},
-  {"id":"api","kind":"workspace","name":"接口仓库","nodeId":"build","cwd":"/srv/api"},
   {"id":"guide","kind":"file","name":"评审指南","nodeId":"local","path":"/root/code/my-app/REVIEW.md"}
 ]'
 helmx profiles get code-reviewer --json
 helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
 ```
 
-- **默认环境**仍由角色的 `nodeId` 和 `cwd` 指定。新建会话时显式传入的节点和目录优先。要在远端仓库工作，可用 `helmx conversations create --profile-id code-reviewer --node build --cwd /srv/api`。保存或读取资源都不会改变当前会话环境。
+- **选择工作区**时，在会话执行环境中选取，或使用 `helmx conversations create --profile-id code-reviewer --project "$PROJECT_ID" --workspace "$WORKSPACE_ID"`。保存或读取资料不会改变执行位置。
 - **插件引用**使用 `{"id":"spec","kind":"reference","name":"接口说明","reference":{"provider":"…","id":"…","label":"…"}}`。将 `reference` 换成提供方返回的完整引用。命令行读取时用 `--conversation <会话编号>` 指定解析会话，在受管会话中可用 `--current`。
-- **修改列表**时先查看已有配置。`--resources` 整组替换，`--resources '[]'` 清空指针，源文件和笔记会保留。每个角色最多关联 64 项。资源 ID 由 1 到 80 个英文字母、数字或连字符组成。名称去掉首尾空白后不得为空，最多 120 个字符。ID 和名称分别唯一，名称忽略大小写。目录和文件使用目标节点上的绝对路径，禁止 `..` 路径段。
+- **修改列表**时先查看已有配置。`--resources` 整组替换，`--resources '[]'` 清空指针，源文件和笔记会保留。每个角色最多关联 64 项。资源 ID 由 1 到 80 个英文字母、数字或连字符组成。名称去掉首尾空白后不得为空，最多 120 个字符。ID 和名称分别唯一，名称忽略大小写。文件使用目标节点上的绝对路径，禁止 `..` 路径段。
 - **按需读取**时，Agent 通常先看到前 12 项的名称、类型、ID 和适用的节点，可用 `core:profiles.get` 获取完整列表。只允许只读动作的临时问直接列出全部指针摘要。`core:profiles.read_resource` 按需读取文件或引用。读取保存的角色引用只提供资料，不表示用户在当前回合点名。文件必须是 UTF-8 文本，最大 2 MiB。将返回的 `nextOffset` 作为下一次的 `offset`。正文不会自动载入角色提示词或写入记忆。
 - **访问范围**沿用调用会话的限制。启用 `restrictToCwd` 后，角色文件只能从当前节点的会话工作目录内读取。指定其他会话编号无法扩大范围。节点离线会返回 `node_offline`，引用提供方停用会返回 `reference_provider_unavailable`。
 
@@ -101,13 +93,13 @@ helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
 
 当你正在主对话里干活，想把某块评审或排查交给另一个专长角色时，直接在输入框键入 **`@`**：
 
-- 补全浮层会列出除当前角色之外的所有活跃角色，并展示它的**默认节点/目录位置**和从 `SYSTEM.md` 首段提取的**职责摘要**。
+- 补全浮层会列出除当前角色之外的所有活跃角色，并展示从 `SYSTEM.md` 首段提取的**职责摘要**。
 - 回车选中 `@code-reviewer`，再说明要它做什么。单次审查可以用子代理，独立委托交给另一个会话并跟进结果。点名本身不会创建工作。
 
 ### 2. 协作边界与开关
 
 - **不自动传全部历史**：被点名的角色只会收到当前会话明确转述的任务说明和指定产物，**不会**自动读取原会话的全部对话历史或对方的完整 `MEMORY.md`。
-- **不跨节点同步文件**：如果 `@code-reviewer` 绑定在另一台远端节点或另一个目录，两者之间不会自动同步未提交的文件。
+- **不跨节点同步文件**：如果评审会话在其他节点或目录中执行，两者之间不会自动同步未提交的文件。
 - **可独立停用**：在「扩展插件中心」停用 `builtin:mentions` 后，输入框 `@` 角色补全与协作目录提示会立即消失。详情参见 [Mentions 插件](../plugins/mentions.md)。
 
 ### 3. 把当前对话交给另一个角色（`/handoff`）
@@ -117,11 +109,11 @@ helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
 - **角色缺省为当前会话的 Profile**；只有参数首位的 `@<角色>` 才算角色，目标文本里的 `@`（邮箱、文件引用）保持为正文。
 - **给了目标：先出可编辑开场，确认后才建会话。** 助手围绕目标从当前对话提炼开场，提示词要求写清早期决定、后续纠正与反转、验证只引用工具结果（没有就写「未知」）和待办问题，并内联 `conversation:<会话id>#<entryId>` 引用；当前会话已有计划时只以按目标筛选的摘录进入，不整份拼接。弹窗里可以改标题和正文，确认后原文发送并跳转到新会话，取消不创建会话。开场是模型写的摘要，发送前请核对——系统保证的只有：材料有界且脱敏；最新一条用户输入优先入选（预算不足时裁剪并标注，更早的纠正可能随中段一起省略）；引用只能锚定材料内真实存在的条目，材料外的引用会被拒绝。这只说明引用有出处，不证明摘要说的就是对的。
 - **不给目标：直接交接，不调用模型。** 有计划就交计划原文，没有计划就交最近几轮的中性摘录，随即在新会话开始执行。
-- **不会误投到别的环境。** 提交时校验生成开场时解析出的目标节点与目录；角色的节点或目录在那之后被改动会报 `409 handoff_target_changed`，弹窗会提示重新生成草稿，核对后再确认。
-- **只建新会话，不搬状态。** 源会话的计划模式、草稿、审批与工作树归属都不变，新会话可按需回查源对话。
+- **不会误投到别的环境。** 提交时校验生成开场时解析出的目标节点与目录；目标执行环境发生变化会报 `409 handoff_target_changed`，弹窗会提示重新生成草稿，核对后再确认。
+- **在来源项目新建顶层会话。** 源会话的计划模式、草稿、审批与工作树归属都不变，新会话可按需回查源对话。
 - **需要插件界面。** 确认弹窗由计划插件界面提供；界面未加载时执行 `/handoff` 会明确提示「不可用、未执行任何操作」并保留输入，不会直接创建会话。
 
-CLI 与 Agent 同权但不经弹窗：`helmx plan handoff_draft --profile-id <id> --current --goal "<目标>"` 只提炼不建会话；`helmx plan handoff` 直接创建，可把核对/编辑后的草稿用 `--draft <text>` 或 `--draft-file <path|->`（JSON 字符串）传入并带上锚点。细节见[计划模式手册](../plugins/plan.md)。
+CLI 与 Agent 可以直接交接。`helmx plan handoff_draft --profile-id <id> --current --goal "<目标>"` 只生成草稿。用 `helmx plan handoff` 提交核对后的 `--draft <text>` 或 `--draft-file <path|->`（JSON 字符串）时，须同时传回草稿中的项目、节点和目录，分别使用 `--expected-scope`、`--expected-node-id` 和 `--expected-cwd`。细节见[计划模式手册](../plugins/plan.md)。
 
 ---
 
@@ -229,7 +221,7 @@ helmx skill-kits export --skill-id review-kit \
   - `source`：拷贝干净源码树（自动排除 `node_modules`、`.git`、`.helmx`、`dist`、`dist-client`），适合零依赖且方便接收方直接阅读/修改的轻量插件。
   - `reference`：仅在 `helmx/kit.json` 记录远端 `npm:` / `git:` 地址（支持 `source` 字段显式覆写），适合已发布或体积较大的插件。
 - **自动净身与两级密钥门禁**：
-  - 自动剥离本机 `nodeId`、`cwd`、`MEMORY.md`，并将具体 `provider/model` 转为只读提示字段 `modelHint`（`tier/*` 语义档位原样保留）。
+  - 导出时排除角色资料和 `MEMORY.md`，并将具体 `provider/model` 转为只读提示字段 `modelHint`（`tier/*` 语义档位原样保留）。
   - 第一级硬红线：命中 `SecretStash` 已登记真实凭据时强制拒绝（`422 kit_export_secret_detected`，**不可绕过**）；第二级启发式扫描：命中 PEM 私钥头或疑似 Token 前缀时默认拒绝（`422 kit_export_secret_suspected`），人工核实确为无害示例后可传 `--allow-suspected-secrets` 放行。
 
 #### 跟随 `npx skills` 增量同步与三方合并
@@ -237,7 +229,7 @@ helmx skill-kits export --skill-id review-kit \
 接收方通过 `npx skills add/update` 拉取或更新技能到 `~/.agents/skills/<id>/` 后，可在顶层人类会话通过 `/skill:<id>` 或「技能中心 -> 交由助手同步」触发协同更新（也可在终端用 `helmx skill-kits status` / `helmx skill-kits record <id>` 查看或记录基线）：
 
 - **基线对账（`<dataDir>/kits-state.json`）**：`builtin:skill-kits` 插件记录上次同步快照并计算五态差异：
-  - `clean_update`：本地未改动且上游有更新时静默快进 L1 便携字段（`model`/`thinkingLevel` 仅在本地未覆写且对应 `tier/*` 可用时同步），**本机 `cwd`、`nodeId`、本地覆写模型与 `MEMORY.md` 零损保留**；
+  - `clean_update`：本地未改动且上游有更新时静默快进 L1 便携字段（`model`/`thinkingLevel` 仅在本地未覆写且对应 `tier/*` 可用时同步），保留本地角色资料、覆写模型与 `MEMORY.md`；
   - `conflict`：本地与上游同时修改时返回 `(base, local, upstream)` 三方原文，由助手拟定合并稿并经 `ask_user` 确认后再写入；
   - `deleted_locally`：默认跳过，尊重本地删除意图；
   - `owned_by_other_kit`：同一资产已被其他套件认领时硬阻断互踩；
@@ -248,15 +240,15 @@ helmx skill-kits export --skill-id review-kit \
 
 ## 四、分层长期记忆与自动 Dream 整理（`builtin:memory`）
 
-如果多个角色共同处理一个长期目标，可以创建[项目](../plugins/projects.md)。顶层项目会话同时读取角色与项目记忆。项目回合的 Dream 候选只进入所属项目。`update_memory` 默认写入当前项目，显式通用偏好用 `scope: "profile"`。在项目「资料」中可查看与修订项目记忆，或检查上次整理的差异。
+启用 Memory 后，顶层会话读取角色与所属项目的记忆。个人空间内的会话也共享项目记忆。`update_memory` 默认写入当前项目，跨项目通用偏好显式用 `scope: "profile"`。符合条件的输入只进入所属项目的 Dream 候选池。可在项目「资料」中查看、修订记忆和检查整理结果。
 
 ### 1. 核心机制与红线
 
-- **两层按角色独立存储**：
-  - **L0 主记忆（`MEMORY.md`）**：存放跨项目通用偏好、沟通习惯与全局硬红线（硬上限 **4,000 字符**），顶层对话每回合固定注入，保持 Prompt Cache 稳定。
-  - **L1 主题记忆（`memory/<topic>.md`）**：仅用于高频复用领域的跨会话偏好、隐性踩坑红线或无代码仓时的固定背景（单篇正文上限 **8,000 字符**，每角色最多 **32 篇**），不为单次偶发任务建主题，也不抄录仓库文档或成篇复盘（长篇复盘存 `builtin:notes`，记忆最多留一句检索指针）。每回合只向模型注入一行目录索引，需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与 `/plan` 只读模式下均可使用。
+- **角色与项目各自分两层存储**：
+  - **L0 主记忆（`MEMORY.md`）**：按范围存放角色偏好或项目约定（硬上限 **4,000 字符**），顶层对话每回合固定注入，保持 Prompt Cache 稳定。
+  - **L1 主题记忆（`memory/<topic>.md`）**：仅用于高频复用领域的跨会话偏好、隐性踩坑红线或无代码仓时的固定背景（单篇正文上限 **8,000 字符**，每个范围最多 **32 篇**），不为单次偶发任务建主题，也不抄录仓库文档或成篇复盘（长篇复盘存 `builtin:notes`，记忆最多留一句检索指针）。每回合只向模型注入一行目录索引，需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与 `/plan` 只读模式下均可使用。
 - **仅顶层会话生效**：子代理、工作流节点与 Swarm 成员不会收到记忆注入，也无法调用 `update_memory`，保证子任务上下文轻装上阵且不会并发写坏角色记忆。
-- **独立开关**：关闭某个角色的长期记忆后，不再注入记忆与主题目录，也不再提供 `update_memory` 工具，但磁盘上已写好的 `MEMORY.md` 与 `memory/*.md` 会原封不动保留，重新开启即可恢复。
+- **独立开关**。关闭角色或项目记忆会停止该范围的注入、写入和采集，已有数据保留。关闭项目记忆后默认写入会报错。
 
 ### 2. 在 Web 中编辑记忆与管理 Dream
 
@@ -267,7 +259,7 @@ helmx skill-kits export --skill-id review-kit \
    > **注意**：「保存记忆」是独立保存的，点击抽屉底部的「取消角色编辑」不会回滚你已经写到编辑器里的记忆改动。
 3. 下方的**「每日自动整理（Dream）」**区域显示主题篇数、待整理候选条数、下次定时运行时间与上次整理结果：
    - 点击**「立即整理」**：马上把最近积攒的候选分流整合进 `MEMORY.md` 与主题记忆；
-   - 点击**「暂停自动」/「恢复自动」**：控制全角色共用的自动整理开关（暂停定时后，日常对话依然正常收集候选，你随时可以点「立即整理」手动触发）。
+   - 点击**「暂停自动」/「恢复自动」**：控制角色和项目共用的全局自动整理开关（暂停定时后，日常对话依然正常收集候选，你随时可以点「立即整理」手动触发）。
 
 ### 3. 什么时候自己记，什么时候交给 Dream？
 
@@ -281,17 +273,17 @@ helmx skill-kits export --skill-id review-kit \
 ### 4. CLI 管理长期记忆
 
 ```bash
-# 读取指定角色或当前会话的 L0 主记忆与 L1 主题目录（传 --topic 读单篇主题）
+# 读取指定角色的记忆和当前项目的部署专题
 helmx memory get --profile-id assistant --json
-helmx memory get --current --topic deploy-topology --json
+helmx memory get --current --scope project --topic deploy-topology --json
 
 # 写入 L0 主记忆或 L1 主题记忆，或关键词检索 / 删除主题
-helmx memory set --profile-id assistant --mode append --text "- 测试库只读账号为 readonly"
-helmx memory set --current --topic deploy-topology --description "部署拓扑与端口" --text "# Deploy\n- Hub: 3202"
-# 单个角色内做多词 AND 检索，或跨全部角色检索（每条结果带 profileId）
-helmx memory search --current --query "3202" --json
+helmx memory set --profile-id assistant --mode append --text "- 回答时先给结论，再展开细节"
+helmx memory set --current --scope project --topic deploy-topology --description "部署拓扑与端口" --text "# Deploy\n- Hub: 3202"
+# 在当前项目内检索，或跨全部角色检索（每条结果带 profileId）
+helmx memory search --current --scope project --query "3202" --json
 helmx memory search --all-profiles --query "端口 3202" --limit 50 --json
-helmx memory delete --current --topic deploy-topology
+helmx memory delete --current --scope project --topic deploy-topology
 
 # 开启或关闭某角色的长期记忆
 helmx memory configure --profile-id assistant --enabled true

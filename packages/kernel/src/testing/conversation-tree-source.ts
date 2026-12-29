@@ -8,7 +8,7 @@ export function conversationTreeFixture(rows: readonly ConversationSummary[]): C
     ordered: [...rows].sort((a, b) => b.createdAt - a.createdAt || b.id - a.id),
     parents: rows.flatMap(({ id, parentConversationId }) => parentConversationId === undefined ? [] : [{ id, parentConversationId }])
       .sort((a, b) => b.id - a.id),
-    read, meta: id => byId.get(id), hasGroupMembership: id => read(id).hasGroupMembership === true,
+    read, meta: id => byId.get(id),
     hasActivity: ({ id }) => {
       const row = read(id)
       return row.status !== (row.unread ? 'done' : 'idle') || row.pendingAskCount > 0 || !!row.contextUsage?.compacting

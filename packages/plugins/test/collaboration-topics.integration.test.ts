@@ -7,18 +7,19 @@ import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import type { DiscussionTopic, TopicList } from '../src/collaboration/topics.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
+import { DEFAULT_PROJECT_ID } from '../src/projects/navigation.js'
 import { assertRejectsCode, deferred, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
+const personal = { pluginId: projects, id: DEFAULT_PROJECT_ID }
 const suggestions = [{ title: 'Release', draft: 'Which platforms?' }]
 async function fixture(t: TestContext, withProject = false) {
-  const runtime = await openMinimalRuntime([createCollaborationPlugin(), ...(withProject ? [createProjectsPlugin(), createMemoryPlugin()] : [])], { t })
+  const runtime = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), ...(withProject ? [createMemoryPlugin()] : [])], { t })
   const { kernel: { plugins, conversations }, faux } = runtime
-  const { id: source } = await conversations.createConversation({ title: 'Source', ownedBy: 'helmx' })
-  const { id: target } = await conversations.createConversation({ title: 'Discussion' })
   const project = (action: string, args: object) => plugins.invokeAction(projects, action, args) as Promise<{ id: string }>
-  const projectId = withProject ? (await project('create', { name: 'Release' })).id : undefined
-  if (projectId) await project('attach', { projectId, conversationId: source })
-  const scope = projectId ? { pluginId: projects, id: projectId } : null
+  const projectId = withProject ? (await project('create', { name: 'Release' })).id : DEFAULT_PROJECT_ID
+  const scope = { pluginId: projects, id: projectId }
+  const { id: source } = await conversations.createConversation({ title: 'Source', ownedBy: 'helmx', scope })
+  const { id: target } = await conversations.createConversation({ title: 'Discussion', scope })
   const memory = (action: string, args: object = {}) => plugins.invokeAction('builtin:memory', action, { projectId, ...args }) as Promise<{ content: string }>
   const offer = (anchor = {}) => plugins.invokeAction(work, 'suggest_discussion', { conversationId: source, suggestions, ...anchor }) as Promise<DiscussionDestination>
   const topics = async (conversationId = source) => (await plugins.invokeAction(work, 'topics', { conversationId }) as TopicList).topics
@@ -26,7 +27,7 @@ async function fixture(t: TestContext, withProject = false) {
   const bring = (patch = {}, conversationId = target) => plugins.invokeAction(work, 'bring_back', { ...input, ...patch }, { conversationId }) as Promise<DiscussionTopic>
   const send = async (reference: ContextReference) => {
     faux.setResponses([fauxAssistantMessage('Initial discussion, not the final wording.')])
-    await conversations.submitInput(target, 'Discuss.', { references: [reference], ...(projectId && { meta: { [projects]: { scopeId: projectId } } }) })
+    await conversations.submitInput(target, 'Discuss.', { references: [reference], meta: { [projects]: { scopeId: projectId } } })
     await conversations.waitForIdle(target)
     return (await conversations.getConversationDetail(target)).entries.find(e => e.kind === 'pi.assistant')!.id
   }
@@ -35,12 +36,8 @@ async function fixture(t: TestContext, withProject = false) {
 }
 
 for (const withProject of [false, true]) test(`an existing discussion pins the receiver and keeps the source link and return path (project=${withProject})`, async t => {
-  const { plugins, source, target, scope, conversations, send, topics, bring, project, projectId } = await fixture(t, withProject)
-  const other = await conversations.createConversation({ title: 'Other' })
-  if (projectId) {
-    await project('attach', { projectId, conversationId: target })
-    await project('attach', { projectId, conversationId: other.id })
-  }
+  const { plugins, source, target, scope, conversations, send, topics, bring } = await fixture(t, withProject)
+  const other = await conversations.createConversation({ title: 'Other', scope })
   const { reference } = await plugins.invokeAction(work, 'discussion_source', {
     conversationId: source, expectedScope: scope, targetConversationId: target,
   }) as DiscussionDestination
@@ -91,7 +88,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   const sourceEntryId = (await conversations.getConversationDetail(source)).entries.find(e => e.kind === 'pi.assistant')!.id
   const anchor = { sourceEntryId, sourceCallId }
   const { reference } = await offer(anchor)
-  const resolve = (extra = {}) => plugins.invokeAction(work, 'discussion_source', { conversationId: source, sourceEntryId, expectedScope: null, ...extra })
+  const resolve = (extra = {}) => plugins.invokeAction(work, 'discussion_source', { conversationId: source, sourceEntryId, expectedScope: personal, ...extra })
   const { suggestions: _suggestions, ...expected } = await offer({ sourceEntryId })
   assert.deepEqual(await resolve(), expected)
   await assertRejectsCode(() => resolve({ sourceEntryId: 999999 }), 'not_found')
@@ -109,7 +106,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   assert.ok(revision() > before)
   const [topic] = await topics()
   assert.ok(topic)
-  assert.deepEqual(topic, { ...anchor, targetConversationId: target, sourceConversationId: source, createdAt: topic.createdAt, canRemember: false, scope: null })
+  assert.deepEqual(topic, { ...anchor, targetConversationId: target, sourceConversationId: source, createdAt: topic.createdAt, canRemember: false, scope: personal })
   await send((await offer()).reference)
   assert.deepEqual(await topics(target), [topic])
   assert.deepEqual(await plugins.invokeAction(work, 'messages', { range: 'global' }), { total: 0, items: [], unavailable: [] })
@@ -259,7 +256,7 @@ test('concurrent requests use CAS, identical retries survive reload and restart,
   await kernel.plugins.enable(work)
   assert.deepEqual(await bring(), one)
   await close()
-  const { kernel: next } = await openMinimalRuntime([createCollaborationPlugin()], { t, dataDir })
+  const { kernel: next } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t, dataDir })
   assert.deepEqual(await next.plugins.invokeAction(work, 'topics', { conversationId: target }), { topics: [winner] })
   assert.deepEqual(await next.plugins.invokeAction(work, 'bring_back', input, { conversationId: target }), one)
   await next.plugins.disable(work)
@@ -297,18 +294,13 @@ test('a project discussion can record a convention, with no fallback, clobber or
   await bring({ ...edit, requestId: 'again', expectedCreatedAt: a.conclusion.createdAt })
   assert.deepEqual((await memory('get')).content.split('\n').sort(), ['Keep this.', 'Other rule.', input.text].sort())
   assert.equal((await topics())[0]?.sourceConversationId, source)
-  await plugins.disable(projects)
-  await assertRejectsCode(() => offer(), 'discussion_scope_unavailable')
-  assert.deepEqual(await topics(), [])
-  await assertRejectsCode(() => bring(edit), 'discussion_scope_changed')
-  await plugins.enable(projects)
   assert.equal((await topics()).length, 1)
 })
 
 test('moving either endpoint or archiving a project or conversation hides the link and rejects writes', async t => {
   const { kernel, conversations, plugins, source, target, project, projectId, offer, send, topics, bring } = await fixture(t, true)
   await send((await offer()).reference)
-  await assertRejectsCode(() => bring({ scope: null }), 'discussion_scope_changed')
+  await assertRejectsCode(() => bring({ scope: personal }), 'discussion_scope_changed')
   await project('archive', { projectId })
   assert.deepEqual(await topics(), [])
   await assertRejectsCode(() => bring(), 'discussion_scope_changed')
@@ -318,14 +310,14 @@ test('moving either endpoint or archiving a project or conversation hides the li
     assert.deepEqual(await topics(target), [])
     await assertRejectsCode(() => bring(), 'discussion_scope_changed')
     await conversations.updateConversation(conversationId, { tags: [] })
-    await project('detach', { projectId, conversationId })
+    await project('move', { fromProjectId: projectId, projectId: DEFAULT_PROJECT_ID, conversationId })
     assert.deepEqual(await topics(), [])
     await assertRejectsCode(() => bring(), 'discussion_scope_changed')
-    await project('attach', { projectId, conversationId })
+    await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId, conversationId })
   }
   assert.equal((await topics()).length, 1)
   await plugins.disable(work)
-  await project('detach', { projectId, conversationId: source })
+  await project('move', { fromProjectId: projectId, projectId: DEFAULT_PROJECT_ID, conversationId: source })
   await plugins.enable(work)
   assert.deepEqual(await topics(), [])
   await assertRejectsCode(() => bring(), 'discussion_scope_changed')
@@ -355,8 +347,7 @@ test.for([true, false])('reconcile only placed references after downtime (withdr
 
 test.for(['steer', 'followUp'] as const)('restart checks the references actually placed during downtime (%s)', async (whenBusy, t) => {
   const { plugins, kernel, conversations, faux, target, source, offer, project, projectId, scope, close, dataDir } = await fixture(t, true)
-  const other = await conversations.createConversation({})
-  for (const conversationId of [target, other.id]) await project('attach', { projectId, conversationId })
+  const other = await conversations.createConversation({ scope })
   const { reference } = await offer()
   const second = await plugins.invokeAction(work, 'suggest_discussion', { conversationId: other.id, suggestions }) as DiscussionDestination
   await plugins.register({ id: 'test:strip-reference', definePlugin(ctx) {
@@ -378,7 +369,7 @@ test.for(['steer', 'followUp'] as const)('restart checks the references actually
     await plugins.disable(work)
   } finally { release.resolve() }
   await conversations.waitForIdle(target)
-  await project('detach', { projectId, conversationId: other.id })
+  await project('move', { fromProjectId: projectId, projectId: DEFAULT_PROJECT_ID, conversationId: other.id })
   await close()
   const { kernel: next } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t, dataDir })
   const detail = next.conversations.getConversationDetail.bind(next.conversations)
@@ -390,13 +381,13 @@ test.for(['steer', 'followUp'] as const)('restart checks the references actually
   const topics = async (conversationId: number) => (await next.plugins.invokeAction(work, 'topics', { conversationId }) as TopicList).topics
   assert.deepEqual(await topics(source), [])
   assert.deepEqual(await topics(target), [])
-  await next.plugins.invokeAction(projects, 'attach', { projectId, conversationId: other.id })
+  await next.plugins.invokeAction(projects, 'move', { fromProjectId: DEFAULT_PROJECT_ID, projectId, conversationId: other.id })
   const recovered = await topics(target)
   assert.deepEqual(recovered.map(row => [row.sourceConversationId, row.scope]), [[other.id, scope]])
   assert.equal(next.sessionDocStore.get(work, 'topic-inputs', target), undefined)
 })
 
-test('deleting a source removes only its own links and an independent pair never gains project privileges', async t => {
+test('deleting a source removes only its own links and moving both endpoints hides the original link', async t => {
   const { plugins, conversations, kernel, target, source, send, offer, topics, bring } = await fixture(t)
   await send((await offer()).reference)
   const { id: other } = await conversations.createConversation({})
@@ -406,11 +397,8 @@ test('deleting a source removes only its own links and an independent pair never
   await assertRejectsCode(() => bring({ sourceConversationId: other }), 'request_id_conflict')
   await conversations.deleteConversation(other)
   assert.deepEqual(await topics(target), [saved])
-  await plugins.register(createProjectsPlugin())
   const { id: projectId } = await plugins.invokeAction(projects, 'create', { name: 'Moved' }) as { id: string }
-  for (const conversationId of [target, source]) await plugins.invokeAction(projects, 'attach', { projectId, conversationId })
-  assert.deepEqual(await topics(), [])
-  await plugins.disable(projects)
+  for (const conversationId of [target, source]) await plugins.invokeAction(projects, 'move', { fromProjectId: DEFAULT_PROJECT_ID, projectId, conversationId })
   assert.deepEqual(await topics(), [])
   await assertRejectsCode(() => bring(), 'discussion_scope_changed')
   await conversations.deleteConversation(source)
@@ -421,6 +409,7 @@ test('cross-project topics expose only the chosen background, allow explicit ret
   const { project, projectId, scope, memory, source, target, offer, topics, bring, conversations, faux, plugins } = await fixture(t, true)
   const { id } = await project('create', { name: 'Destination' })
   const targetScope = { pluginId: projects, id }
+  await project('move', { conversationId: target, fromProjectId: projectId, projectId: id })
   await memory('set', { text: 'Private source convention' })
   await memory('set', { projectId: id, text: 'Target convention' })
   faux.setResponses([fauxAssistantMessage('Private source reply')])
@@ -454,19 +443,16 @@ test('cross-project topics expose only the chosen background, allow explicit ret
   assert.deepEqual(await topics(), [])
   await assertRejectsCode(() => bring({ targetScope }), 'discussion_scope_changed')
   await project('restore', { projectId: id })
-  await plugins.disable(projects)
-  assert.deepEqual(await topics(target), [])
-  await plugins.enable(projects)
   assert.deepEqual(await topics(target), [saved])
   for (const [conversationId, group] of [[source, projectId], [target, id]] as const) {
-    await project('detach', { projectId: group, conversationId })
+    await project('move', { fromProjectId: group, projectId: DEFAULT_PROJECT_ID, conversationId })
     assert.deepEqual(await topics(), [])
     await assertRejectsCode(() => bring({ targetScope }), 'discussion_scope_changed')
-    await project('attach', { projectId: group, conversationId })
+    await project('move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: group, conversationId })
   }
   const next = await project('create', { name: 'Next' })
   const moved = { pluginId: projects, id: next.id }
-  await project('attach', { projectId: next.id, fromProjectId: id, conversationId: target })
+  await project('move', { projectId: next.id, fromProjectId: id, conversationId: target })
   const proposal = await offer({ expectedScope: scope, suggestions: [{ ...suggestions[0], targetScope: moved, targetConversationId: target }] })
   faux.setResponses([fauxAssistantMessage('Reviewed again')])
   await conversations.submitInput(target, 'New context', { references: [proposal.reference] })
@@ -474,6 +460,6 @@ test('cross-project topics expose only the chosen background, allow explicit ret
   assert.deepEqual((await topics()).map(t => t.targetScope), [moved])
   const replacement = await bring({ targetScope: moved, requestId: 'moved', text: 'New conclusion' })
   assert.equal(replacement.conclusion?.text, 'New conclusion')
-  await project('attach', { projectId: id, fromProjectId: next.id, conversationId: target })
+  await project('move', { projectId: id, fromProjectId: next.id, conversationId: target })
   assert.deepEqual(await topics(), [saved])
 })

@@ -4,7 +4,7 @@ import {
   s, resourcePageSchema, resourceReadFields, type ConversationSummary, type ExternalAgentContextCapability, type ExternalAgentContextMcpInfo,
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
-import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project } from './contracts.js'
+import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project } from './contracts.js'
 import { getConversationOrUndefined, remainingTurnContext } from '../shared-helpers.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
 import { registerProjectDiscovery } from './references.js'
@@ -110,27 +110,26 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
   })
   ctx.hook.onBeforeTurn((turn) => {
     const project = store.resolve(turn.conversation.id)
-    if (!project) {
-      const dynamic = turn.dynamicContext ?? []
-      const remaining = remainingTurnContext(dynamic)
-      if (!remaining) return { action: 'continue' }
-      const directory = discover(turn.conversation, { tools: turn.tools }, remaining)
-      if (!directory) return { action: 'continue' }
-      return { action: 'transform', value: { ...turn, dynamicContext: [...dynamic, directory] } }
-    }
+    if (!project) return { action: 'continue' }
+    const dynamic = turn.dynamicContext ?? []
+    const directory = project.id === DEFAULT_PROJECT_ID && discover(turn.conversation, { tools: turn.tools }, remainingTurnContext(dynamic))
     const actions = turn.tools.some(t => t.name === 'run_action')
     const text = ctx.host.redact(projectBlock(ctx, project, turn.conversation, { actions }))
-    return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'projects.context', text }] } }
+    return { action: 'transform', value: {
+      ...turn, sections: [...turn.sections, { id: 'projects.context', text }],
+      ...(directory && { dynamicContext: [...dynamic, directory] }),
+    } }
   }, { priority: -60 })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
     buildContext({ conversation, mcp, readOnly, isTopLevel }) {
       const project = store.resolve(conversation.id)
-      if (!project) {
-        const directory = isTopLevel && discover(conversation, { mcp, readOnly })
-        return directory ? [{ ...directory, scope: 'turn_constraint', priority: 50 }] : []
-      }
+      if (!project) return []
+      const directory = isTopLevel && project.id === DEFAULT_PROJECT_ID && discover(conversation, { mcp, readOnly })
       const text = ctx.host.redact(projectBlock(ctx, project, conversation, { actions: mcp.connected, mcp }))
-      return [{ id: 'projects.context', scope: 'turn_constraint', priority: 60, text }]
+      return [
+        { id: 'projects.context', scope: 'turn_constraint', priority: 60, text },
+        ...(directory ? [{ ...directory, scope: 'turn_constraint' as const, priority: 50 }] : []),
+      ]
     },
   })
 }

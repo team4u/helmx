@@ -519,7 +519,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     await pick(drawer, browseBtns[0]!, '/workspace/local-app', 'local')
     assert.equal(drawer.querySelectorAll<HTMLInputElement>('input.cwd-picker-input')[0]!.value, '/workspace/local-app')
     await selectComboboxOption(drawer, drawer.querySelector<HTMLButtonElement>('.wf-target-grid button[role="combobox"]')!, 'gpu-1')
-    assert.equal(drawer.querySelectorAll<HTMLInputElement>('input.cwd-picker-input')[0]!.value, '/workspace/local-app')
+    assert.equal(drawer.querySelectorAll<HTMLInputElement>('input.cwd-picker-input')[0]!.value, '')
     await pick(drawer, browseBtns[0]!, '/srv/gpu-repo', 'gpu-1')
     await pick(drawer, drawer.querySelector<HTMLButtonElement>('.wf-args-form-fields button.cwd-picker-trigger')!, '/srv/gpu-repo', 'gpu-1')
     await actClick(submitRunButton(drawer))

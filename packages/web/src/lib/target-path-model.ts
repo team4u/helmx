@@ -1,4 +1,4 @@
-import { encodeNavigationSegment as encodeSegment, parsePositiveSafeInt, isPlainObject, isPrototypeParamKey, type DraftScope } from '@helmx/protocol/browser'
+import { encodeNavigationSegment as encodeSegment, parsePositiveSafeInt, isPlainObject, isPrototypeParamKey, resourceFields, type DraftScope } from '@helmx/protocol/browser'
 import { screenDocumentQuery } from './screen-document-key.js'
 import type { FocusedPanel, ResolvedTarget } from './types.js'
 
@@ -18,16 +18,22 @@ export function isDraftScope(value: unknown): value is DraftScope {
     typeof id === 'string' && id.trim() !== '' && id.trim() === id && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(id)
 }
 
+const workspaceIdPattern = new RegExp(String(resourceFields.id.pattern))
+export const isWorkspaceId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= Number(resourceFields.id.maxLength) && workspaceIdPattern.test(value)
+
 export function agentStandbyTarget(
   profileId: string,
   draftScope?: DraftScope,
-  environment?: { nodeId?: string; cwd?: string },
+  environment?: { nodeId?: string; cwd?: string; workspaceId?: string },
 ): AgentTarget {
   if (draftScope !== undefined && !isDraftScope(draftScope)) throw new Error('Invalid draftScope')
+  const workspaceId = environment?.workspaceId
+  if (workspaceId !== undefined && (!draftScope || !isWorkspaceId(workspaceId))) throw new Error('Invalid workspaceId')
   const nodeId = environment?.nodeId?.trim()
   const cwd = environment?.cwd?.trim()
   return {
-    kind: 'agent', profileId, ...(nodeId && { nodeId }), ...(cwd && { cwd }),
+    kind: 'agent', profileId, ...(workspaceId && { workspaceId }), ...(nodeId && { nodeId }), ...(cwd && { cwd }),
     ...(draftScope && { draftScope: { pluginId: draftScope.pluginId, id: draftScope.id } }),
   }
 }
@@ -86,7 +92,7 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
 export function workspaceContentKey(target: ResolvedTarget, screens?: ScreenCatalog): string {
   if (target.kind === 'agent' && target.draftId) return `agent:draft:${target.draftId}`
   const base = formatTargetValue(target)
-  if (target.kind === 'agent') return JSON.stringify([base, target.nodeId, target.cwd])
+  if (target.kind === 'agent') return JSON.stringify([base, target.nodeId, target.cwd, target.workspaceId])
   if (target.kind === 'skills') return JSON.stringify([base, target.nodeId])
   if (target.kind === 'screen' || target.kind === 'overview') {
     const document = target.kind === 'screen' && documentQuery(target, screens)

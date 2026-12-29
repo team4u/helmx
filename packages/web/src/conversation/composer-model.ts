@@ -199,20 +199,9 @@ export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string 
 
 // ── Read-only environment telemetry (after the first message locks the env) ──
 export interface ConversationDefaultEnv { nodeId: string; cwd?: string }
-export interface ConversationDefaultEnvInput {
-  profileNodeId?: string; profileCwd?: string
-  /** Model catalog default (`defaultNodeId` / `defaultCwd` of the effective model or tier), which overrides the profile. */
-  modelNodeId?: string; modelCwd?: string
-}
-
-/** Same precedence as the standby page: model default > profile pinned node/cwd > local node with unknown cwd. */
-export function resolveConversationDefaultEnv(input: ConversationDefaultEnvInput): ConversationDefaultEnv {
-  const profileNodeId = input.profileNodeId?.trim() || 'local'
-  const nodeId = input.modelNodeId?.trim() || profileNodeId
-  const profileCwd = input.profileCwd?.trim() || undefined
-  const modelCwd = input.modelCwd?.trim() || undefined
-  const cwd = modelCwd ?? (nodeId === profileNodeId ? profileCwd : undefined)
-  return { nodeId, ...(cwd !== undefined ? { cwd } : {}) }
+export function resolveConversationDefaultEnv(project?: { nodeId?: string; cwd?: string }): ConversationDefaultEnv {
+  const cwd = project?.cwd?.trim()
+  return { nodeId: project?.nodeId || 'local', ...(cwd && { cwd }) }
 }
 
 const normalizeCwd = (cwd: string): string => {
@@ -226,12 +215,12 @@ export interface ComposerEnvTelemetryInput { nodeId: string; cwd: string; defaul
 export interface ComposerEnvTelemetry {
   /** Host telemetry is visible even without plugin badges. */
   visible: boolean
-  /** The execution node is not the profile/model default node. */
+  /** The execution node is not the project default node. */
   nodeDiffers: boolean
   offline: boolean
-  /** The directory is known to differ from the profile/model default. */
+  /** The directory is known to differ from the project default. */
   nonDefaultCwd: boolean
-  /** The profile/model default directory when known (for the "differs from default" hint). */
+  /** The project default directory when known (for the "differs from default" hint). */
   defaultCwd?: string
   showNode: boolean
   showCwd: boolean

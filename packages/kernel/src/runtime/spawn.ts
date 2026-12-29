@@ -17,6 +17,7 @@ import {
   type ConversationForkSource,
   type ConversationPatch,
   type ConversationSummary,
+  type Profile,
   type WhenBusy,
 } from '@helmx/protocol'
 import type { PromptContent } from './conversation-service/attachments-submissions.js'
@@ -59,12 +60,7 @@ export function normalizeSpawnTitle(rawTitle: string | undefined, childId: numbe
   return redacted === '' ? `subagent ${childId}` : redacted.slice(0, MAX_SPAWN_TITLE_LENGTH)
 }
 
-export interface ResolvedProfile {
-  model?: string
-  thinkingLevel?: string
-  cwd?: string
-  nodeId?: string
-}
+export type ResolvedProfile = Pick<Profile, 'model' | 'thinkingLevel'>
 
 export interface RegisterChildConversationOptions {
   readonly childId: number
@@ -74,7 +70,7 @@ export interface RegisterChildConversationOptions {
   readonly modelMirror: string
   readonly tags: string[]
   readonly thinkingLevel?: string
-  readonly nodeId?: string
+  readonly nodeId: string
   readonly thinkingLevelOverride?: string
   readonly title?: string
   readonly forkedFrom?: ConversationForkSource
@@ -340,13 +336,10 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
     : (() => {
         const chain = resolveSpawnTargetChain({
           requestNodeId: request.nodeId,
-          profileNodeId: profile.nodeId,
           parentNodeId: parentSummary?.nodeId,
           requestCwd: request.cwd,
-          profileCwd: profile.cwd,
           parentCwd: parentSummary?.cwd,
           defaultCwd: deps.defaultCwd,
-          forkSameProfile,
           normalize: (cwd, targetNodeId) =>
             normalizeSessionCwd(cwd, { nodeId: targetNodeId, trustedPlatform: trustedPlatformFromEnvFabric(deps.envFabric), entry: 'agent_spawn' }),
         })

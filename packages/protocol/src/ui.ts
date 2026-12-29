@@ -23,7 +23,7 @@ export function isConversationArchived(conv: Pick<ConversationSummary, 'tags'>):
 /** Personal scope is independent of the default landing page and the current tab. */
 export function isPersonalAssistantConversation(c: ConversationSummary | undefined): boolean {
   return !!c && c.profileId === DEFAULT_PROFILE_ID && c.ownedBy === 'human' && c.parentConversationId === undefined &&
-    !c.hasGroupMembership && !isConversationArchived(c)
+    c.inDefaultGroup === true && !isConversationArchived(c)
 }
 
 export const UI_CLIENT_REF_FIELDS = ['client', 'detailClient'] as const
@@ -438,8 +438,8 @@ export interface ConversationSelectionSlotProps {
   entryId?: number
   mobile: boolean
   isSplit: boolean
-  /** Frozen at selection time or taken from the original composer draft. Null means independent. */
-  expectedScope: DraftScope | null
+  /** Frozen at selection time or taken from the original composer draft. The source must still belong to this group. */
+  expectedScope: DraftScope
   /** A source membership conflict blocks submission while keeping the editor available. */
   sourceIssue?: string
   dismiss: (navigate?: boolean) => void
@@ -694,7 +694,7 @@ export interface DraftScope {
 
 export interface ComposerToolbarSlotProps {
   draftScope?: DraftScope
-  setDraftScope?: (scope: DraftScope | undefined, environment?: { nodeId?: string; cwd?: string }) => void
+  setDraftScope?: (scope: DraftScope | undefined, environment?: { workspaceId?: string; nodeId?: string; cwd?: string }) => void
   /** Present for non-empty drafts. Only request a move after review. The host validates and transfers the draft. */
   carryDraft?: {
     references: number
@@ -740,7 +740,7 @@ export interface CallActionOptions {
 
 export interface OpenScreenOptions {
   /** Stage a draft in an existing conversation. Never submit it or replace an existing draft. */
-  draft?: { text: string; references?: readonly ContextReference[]; expectedScope?: DraftScope | null }
+  draft?: { text: string; references?: readonly ContextReference[]; expectedScope?: DraftScope }
   /** Select this pending request in the destination conversation once, without saving it in history. */
   askId?: string
   tabMode?: 'preview' | 'pinned'
@@ -781,6 +781,7 @@ export interface OpenAgentStandbyOptions {
   /** Keep an occupied or saved draft intact instead of merging plugin prefill. */
   onlyIfEmpty?: boolean
   dedupeToken?: string
+  workspaceId?: string
   nodeId?: string
   cwd?: string
 }

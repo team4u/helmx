@@ -28,8 +28,8 @@ Pi Durable 引擎以"确定性持久化优先"为目标，将单个会话拆分�
 
 1. 校验参数后，按操作和键合并并发调用。先持久占用唯一键，再运行创建或输入钩子。指纹包含人类或智能体来源、目标、`expectedStateSeq` 与 `meta` 等规范化参数。对象字段顺序、`wait` 和 `verifyOnly` 不影响指纹。发送时设置 `verifyOnly: true` 只核实已有记录，未登记过的键返回 `404 request_id_missing`。指纹不同返回 `409 request_id_conflict`。
 2. 同键重放先查结果，跳过已成功请求的状态及分组检查。创建返回原摘要，发送返回 `accepted` 和原 `submissionId`，或钩子消费后的 `handled`。`wait` 通过原提交等待回复，断开等待不会取消提交。Web 用户 HTTP 仍是直接人类输入，受管进程和智能体仍按 `agent` 处理。内部 SDK 输入 ID 独立生成。
-3. 创建在登记 `helmx_conversations` 的事务中绑定会话 ID。绑定后若尚未保存摘要就中断，重放读取该会话的当前摘要。发送若缺少回执，按内部 ID 调用 SDK 的 `submissionByRequest` 核实提交。已占键却无法证明执行结果时返回 `409 request_id_uncertain`，包括登记前中断、钩子已消费却未写回执、先前报错后没有提交等情形。禁止据此自动重新执行。
-4. 回执无自动过期。删除会话时同事务清空结果，保留键防止重复创建，对已删除会话的重放返回 `404`。去重依赖同一份持久库。创建、上传、修改配置和发送是独立操作，上传及配置修改不在这两个键的保护范围内。
+3. 创建指纹包含 `scope` 与 `workspaceId`。提交前复核范围和配置，在同一事务中登记 `helmx_conversations`、写入顶层会话的初始归属文档并绑定请求的会话 ID。提交成功后才发布。首发只校验预期归属，重放已成功的请求不会重新选项目或撤销移动。绑定后若尚未保存摘要就中断，重放读取该会话的当前摘要。发送若缺少回执，按内部 ID 调用 SDK 的 `submissionByRequest` 核实提交。已占键却无法证明执行结果时返回 `409 request_id_uncertain`，包括登记前中断、钩子已消费却未写回执、先前报错后没有提交等情形。禁止据此自动重新执行。
+4. 回执无自动过期。删除会话时同事务级联清除归属文档并清空回执结果，保留键防止重复创建，对已删除会话的重放返回 `404`。去重依赖同一份持久库。创建、上传、修改配置和发送是独立操作，上传及配置修改不在这两个键的保护范围内。
 
 ## 2. 会话五态模型与迁移
 
@@ -145,9 +145,9 @@ Web 在失败发生的位置显示错误。当前待处理失败显示重试和�
 1. **防自毁与防自批（`409 self_mutation_forbidden`）**：无论通过 `run_action` 还是通过携带 `processScope.conversationId` 的 HTTP `process` Token，对**自身会话**调用破坏性控制操作（`continue`、`abort`、`reset`、`delete`、含自身的 `bulk_delete`）或试图审批**自身会话**挂起的 `AskDoc`（`asks.answer` 且 `callerConversationId === ask.conversationId`），内核均统一拦截返回 **`409 self_mutation_forbidden`**。对**其他会话**执行上述操作（包括跨会话答复或取消 `AskDoc`）则正常放行并尊重可选 `expectedStateSeq` CAS 校验。
 2. **用户可控的 Plan Mode 只读守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：当用户主动为会话开启 `builtin:plan` 规划模式时，无论是该会话内的 `run_action` / `invokeAction` 还是其子进程携带 `process` Token 发起的非幂等 HTTP 写请求，均由 `assertConversationActionGuard` 统一拦截并返回 **`403 action_read_only_violation`**。
 
-### 5.4 分叉血缘（`forkedFrom`）与同级语义
+### 5.4 分叉血缘（`forkedFrom`）与项目归属
 
-- **同级语义与默认归属**：`conversations.fork` 始终保持同级会话关系（**`parentConversationId: undefined`**，不挂入子代理派生树），所有入口均支持显式传入 `ownedBy`。未传 `ownedBy` 时：`core:conversations.fork`、`ctx.host.forkConversation` 与 HTTP `POST /api/conversations/:id/fork`（`authKind === 'process'`）**继承源会话的 `ownedBy`**；而人类 HTTP / Web / CLI（`authKind === 'user'`）**缺省为 `'human'`**（便于人类从 `helmx` 子代理或自动化会话分叉出独立人类对话继续跟进）。
+- **顶层分叉**。`conversations.fork` 从任意层级创建顶层会话（`parentConversationId: undefined`），按提交时来源根会话的项目登记归属。此后可分别移动。所有入口均支持显式传入 `ownedBy`。未传 `ownedBy` 时：`core:conversations.fork`、`ctx.host.forkConversation` 与 HTTP `POST /api/conversations/:id/fork`（`authKind === 'process'`）**继承源会话的 `ownedBy`**；而人类 HTTP / Web / CLI（`authKind === 'user'`）**缺省为 `'human'`**（便于人类从 `helmx` 子代理或自动化会话分叉出独立人类对话继续跟进）。
 - **只读正交血缘 `forkedFrom`**：`ConversationSummary` 提供只读可选字段 **`forkedFrom?: ConversationForkSource`**（`{ conversationId: number; entryId?: number }`），与 `parentConversationId` 严格正交。无论是常规 `forkConversation`、带 `fork: true` 的 `spawnAgent` 派生，还是冷重启后的 `recoverExistingConversations` 恢复（校验正整数 `entryId` 后投影），均在运行态与持久化恢复路径上保持一致输出。
 - **分叉与父子关系混合时的产物保留**。内核用 `forkSources` 记录分叉来源。删除仍有存活分叉引用的子会话时，内核在写入墓碑的同一事务中将父会话编号保存到 `helmx_tombstone_parents`。例如从 A 的子会话 B 分叉出 F，级联删除 A 和 B 后，F 仍可沿 `F → B → A` 读取原先有权访问的产物。删除最后一个引用后，内核回收相关产物，下次启动时清除无引用的父子关系，保留永久墓碑。
 

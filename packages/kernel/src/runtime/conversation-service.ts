@@ -226,7 +226,12 @@ export class ConversationService {
   }
 
   effectiveModelRefOf(id: number): string | undefined { return this.ctx.effectiveModelRefs.get(id) }
-  isConversationBusy(id: number): boolean { return this.ctx.quietPending.has(id) || this.ctx.tracker.isConversationBusy(id) || this.ctx.tracker.hasQueuedInputs(id) }
+  isConversationBusy(id: number): boolean {
+    const { tracker, quietPending, admitting, asks } = this.ctx
+    // An admitted write can still be committing while the latest activity snapshot reports idle.
+    return admitting.has(id) || asks.pendingCount(id) > 0 || quietPending.has(id) || tracker.isConversationBusy(id) ||
+      tracker.hasQueuedInputs(id) || !!tracker.mirrors.get(id)?.observationUsers
+  }
   activitySnapshot() { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 
@@ -278,20 +283,19 @@ export class ConversationService {
   }
 
   conversationTreeSource(): ConversationTreeSource {
-    const { store, tracker, runtimeModelOverrides, summaryWithOwnership, hasGroupMembership } = this.ctx
+    const { store, tracker, runtimeModelOverrides, summaryWithOwnership } = this.ctx
     return {
       get ordered() { return store.scanConvs('createdAt') },
       parents: store.scanConversationParents(),
       meta: id => store.getConv(id),
       read: summaryWithOwnership,
-      hasGroupMembership,
       hasActivity: meta => tracker.hasSnapshotActivity(meta) || runtimeModelOverrides.has(meta.id),
     }
   }
 
   snapshotConversations(required: Iterable<number>, background: (candidate: BackgroundBadgeCandidate) => boolean,
     targets: ReturnType<typeof conversationWorkingSetTargets>): ConversationSummary[] {
-    const { store, tracker, runtimeModelOverrides, hasGroupMembership } = this.ctx
+    const { store, tracker, runtimeModelOverrides, inDefaultGroup } = this.ctx
     const ids = selectConversationWorkingSet({
       ordered: store.scanConvs('updatedAt'), read: id => store.getConv(id), required, targets,
       isActive: meta => {
@@ -299,7 +303,7 @@ export class ConversationService {
         const override = runtimeModelOverrides.get(meta.id)
         return background(override ? { ...meta, model: override.model } : meta)
       },
-      hasGroupMembership: meta => hasGroupMembership(meta.id),
+      inDefaultGroup: meta => inDefaultGroup(meta.id),
     })
     return Array.from(ids, id => this.ctx.summaryWithOwnership(id))
   }
@@ -390,12 +394,13 @@ export class ConversationService {
     return lifecycle.alignConversations(this.ctx, profileId)
   }
 
-  createConversation = this.creation((ctx, init: ConversationInit = {}, origin: 'agent' | 'human' = 'agent') => {
+  createConversation = this.creation((ctx, init: ConversationInit = {}, origin: 'agent' | 'human' = 'agent', startingOwner?: () => string | undefined) => {
     const { requestId, ...body } = init
-    if (requestId === undefined) return lifecycle.createConversation(ctx, body)
+    const execute = (key?: string) => lifecycle.createConversation(ctx, body, key, startingOwner)
+    if (requestId === undefined) return execute()
     return ctx.store.conversationRequests.run({
       operation: 'create', requestId, payload: { origin, body },
-      execute: key => lifecycle.createConversation(ctx, body, key),
+      execute,
       recover: async id => this.getConversation(id),
     })
   })

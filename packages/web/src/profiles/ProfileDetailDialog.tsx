@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { PROFILE_DETAIL_SECTION_SLOT } from '@helmx/protocol/browser'
-import { DirectoryInput, PluginSlot, useHostModels } from '@helmx/plugin-client'
+import { PluginSlot, useHostModels } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, Checkbox, ModalDialog, EmptyState, Field, HelperText,
-  Input, MonoId, SearchBox, Select, Stack, Switch, useModelDisplay,
+  Input, MonoId, SearchBox, Stack, Switch, useModelDisplay,
 } from '@helmx/ui'
 import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
-import { useNodes, useProfilesSlice, useSkills } from '../lib/store-context.js'
+import { useProfilesSlice, useSkills } from '../lib/store-context.js'
 import { useModelOverrideCounts } from '../models/use-model-override-counts.js'
 import { filterSkills } from '../skills/skill-center-model.js'
 import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
@@ -17,7 +17,7 @@ import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
 import { useResourceEditor } from '../ui/use-resource-editor.js'
 import { PROFILE_SKILL_SEARCH_THRESHOLD, isSystemProfile, profileIdValid, profilesApi, type Profile } from './profile-center-model.js'
 import {
-  buildProfileNodeSelectOptions, buildProfileOverrideSummary, createInitialForm,
+  buildProfileOverrideSummary, createInitialForm,
   isProfileFormDirty, matchProfileDialogSections, mergeHydratedDetailPreservingEdits,
   newStarterItem, saveProfileForm, settleProfileForm, validateProfileFieldHints,
   validateProfileForm, type ProfileFormState,
@@ -34,8 +34,7 @@ export interface ProfileDetailDialogProps {
 export function ProfileDetailDialog({
   profile, isNew = false, open, onClose, inline = false, onSaved, onDeleted,
 }: ProfileDetailDialogProps): React.JSX.Element {
-  const { locale, t } = useWebLocale()
-  const nodes = useNodes()
+  const { t } = useWebLocale()
   const skills = useSkills() ?? []
   const { profiles } = useProfilesSlice()
   const modelDefaults = useOptionalModelDefaults()
@@ -68,9 +67,8 @@ export function ProfileDetailDialog({
 
   const handleEscapeSkill = useEscClearInput(skillSearchInputRef, skillQuery, () => setSkillQuery(''))
   const handleEscapeSettings = useEscClearInput(settingsSearchInputRef, settingsQuery, () => setSettingsQuery(''))
-  const nodeOptions = useMemo(() => buildProfileNodeSelectOptions({ nodes, selectedNodeId: form.nodeId, t }), [nodes, form.nodeId, t])
   const visibleSkills = useMemo(() => filterSkills(skills, { query: skillQuery, categoryTab: 'all' }), [skills, skillQuery])
-  const fieldHints = useMemo(() => validateProfileFieldHints({ form, isNew, existingProfileIds, nodes, t }), [form, isNew, existingProfileIds, nodes, t])
+  const fieldHints = useMemo(() => validateProfileFieldHints({ form, isNew, existingProfileIds, t }), [form, isNew, existingProfileIds, t])
   const overrideProfileId = profile?.id
   const { counts: overrideCounts, error: overridesError, retry: retryOverrides } = useModelOverrideCounts(open && !isNew && !!overrideProfileId, overrideProfileId)
   const overrideSummary = useMemo(() => buildProfileOverrideSummary({ form, modelDefaults, catalog: hostModels, displayModel,
@@ -132,12 +130,6 @@ export function ProfileDetailDialog({
                 effectiveValue={overrideSummary.resolvedTierTarget ? `${overrideSummary.effectiveDisplay} -> ${overrideSummary.resolvedTierTarget}` : overrideSummary.effectiveDisplay}
                 effectiveSourceBadge={<Badge tone="neutral">{overrideSummary.sourceLabel}</Badge>} layers={overrideSummary.layers} />
               {overridesError && <StatusCallout tone="err" onRetry={retryOverrides} retryLabel={t('common.retry')}>{overridesError}</StatusCallout>}
-              <Field label={t('profiles.drawer.field.defaultNode')} htmlFor="profile-form-node" hint={fieldHints.nodeWarning ?? t('profiles.drawer.nodeHint')} layout="horizontal">
-                <Select id="profile-form-node" value={form.nodeId} options={nodeOptions} popoverClassName="helmx-select-popover-wide" className="w-full mono" inline={inline} placeholder={t('profiles.drawer.unboundNode')} onChange={(e) => patch({ nodeId: e.target.value })} />
-              </Field>
-              <Field label={t('common.workingDirectory')} htmlFor="profile-form-cwd" hint={fieldHints.cwdWarning} layout="horizontal">
-                <DirectoryInput nodeId={form.nodeId || 'local'} value={form.cwd} disabled={editor.busy} inline={inline} resetKey={isNew ? '__new__' : (profile?.id ?? '')} locale={locale} placeholder={t('profiles.drawer.field.cwdPlaceholder')} browseLabel={t('profiles.drawer.field.browseCwd')} browseAriaLabel={t('common.browseWorkingDirectory')} onChange={(cwd) => patch({ cwd })} />
-              </Field>
             </Stack>
           </Card>
         )}

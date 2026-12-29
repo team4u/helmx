@@ -35,10 +35,9 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   const queue = createSerialQueue()
   let locked = false
   const store: ScopeProvider = {
-    directoryDoc: 'directory', rootScopeId: id => members.get(id)?.id,
+    defaultScopeId: scope.id, directoryDoc: 'directory', rootScopeId: id => members.get(id)?.id,
     get: id => groups.get(id),
     resolve: id => members.get(id),
-    async attach(pid, id) { assert.ok(locked); const project = groups.get(pid); assert.ok(project); members.set(id, project) },
     exclusive: fn => queue.enqueue(async () => { locked = true; try { return await fn() } finally { locked = false } }),
   }
   const options = {
@@ -69,7 +68,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
       })
     },
   }
-  async function boot(withScope = true) {
+  async function boot() {
     let changes = 0
     let coordination!: ReturnType<typeof registerMessages>
     const h = await openPluginHostHarness(t, {
@@ -85,9 +84,9 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
           return submissions.get(`${id}/${key}`)
         },
       },
-      plugins: [provider, ...(withScope ? [{
+      plugins: [provider, {
         id: scope.pluginId, version: '1.0.0', definePlugin(ctx) { ctx.provide(COLLABORATION_SCOPE_CAPABILITY_ID, store) },
-      } satisfies PluginDefinition] : []), {
+      }, {
         id: COLLABORATION_PLUGIN_ID, version: '1.0.0', definePlugin(ctx) {
           coordination = registerMessages({ ...ctx, host: {
             ...ctx.host,
@@ -105,7 +104,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
               return ctx.host.invokeAction(plugin, action, input, context)
             },
             async deliverAgentReport(id, text, opts) {
-              if (withScope && ctx.consume(COLLABORATION_SCOPE_CAPABILITY_ID).length) assert.ok(locked)
+              assert.ok(locked)
               const { assertBeforeCommit, ...payload } = opts
               const delivery: Delivery = { id, text, opts: structuredClone(payload) }
               assert.equal(delivery.opts.whenPendingAsk, 'reject')
@@ -123,6 +122,15 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
         },
       }],
     })
+    h.hooks.createConversation = async init => {
+      assert.ok(locked)
+      assert.equal(init.scope?.pluginId, scope.pluginId)
+      const project = groups.get(init.scope!.id)!
+      const workspace = project.workspaces.find(w => w.id === init.workspaceId)
+      const id = Math.max(...conversations.keys()) + 1
+      members.set(id, project)
+      return peer(id, { ownedBy: 'human', profileId: init.profileId, title: init.title, nodeId: workspace?.nodeId ?? init.nodeId ?? 'local', cwd: workspace?.cwd ?? init.cwd ?? '/home' })
+    }
     conversations = h.conversations
     await h.host.start()
     await h.host.reconcile()
@@ -150,24 +158,24 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
       }),
     }
   }
-  async function restart(previous: { host: { dispose(): Promise<void> } }, withScope = true) {
+  async function restart(previous: { host: { dispose(): Promise<void> } }) {
     await previous.host.dispose()
-    return boot(withScope)
+    return boot()
   }
   return { boot, restart, group, groups, members, executions, samples, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
 }
 
 type MessageFixture = ReturnType<typeof fixture>
 type MessageHost = Awaited<ReturnType<MessageFixture['boot']>>
-const messageTest = test.extend<{ f: MessageFixture; h: MessageHost; standalone: MessageHost }>({
+const messageTest = test.extend<{ f: MessageFixture; h: MessageHost }>({
   f: async ({ onTestFinished }, provide) => provide(fixture({ onTestFinished })),
   h: async ({ f }, provide) => provide(await f.boot()),
-  standalone: async ({ f }, provide) => provide(await f.boot(false)),
 })
 
 messageTest('stale source scope refuses delivery before creating or sending to a peer', async ({ f, h }) => {
   const input = { text: 'Delegate', requestId: 'draft' }
-  for (const expectedScope of [null, { ...scope, id: 'old' }, { ...scope, pluginId: 'other' }]) {
+  await assertRejectsCode(() => h.send({ ...input, expectedScope: null }), 'validation_error')
+  for (const expectedScope of [{ ...scope, id: 'old' }, { ...scope, pluginId: 'other' }]) {
     await assertRejectsCode(() => h.send({ ...input, expectedScope }), 'message_scope_changed', 409)
   }
   f.members.delete(1)
@@ -175,7 +183,8 @@ messageTest('stale source scope refuses delivery before creating or sending to a
   assert.equal(h.createdConversations.length, 0)
   assert.equal((await h.query()).total, 0)
   assert.deepEqual(f.sent, [])
-  await h.send({ ...input, expectedScope: null })
+  f.members.set(1, f.group)
+  await h.send({ ...input, expectedScope: scope })
   assert.equal(h.createdConversations.length, 1)
   assert.equal(f.sent.length, 1)
 })
@@ -210,13 +219,15 @@ messageTest('复用会话只命名消息，重启重试不改会话名，改标�
   assert.equal(f.sent.length, 1)
 })
 
-messageTest('并发重试只创建并绑定一个独立会话，配置与实际隔离回执一致', async ({ f, h }) => {
+messageTest('并发重试只创建一个同项目会话，配置与实际隔离回执一致', async ({ f, h }) => {
   const input = { text: 'Independent check', title: 'Build', requestId: 'make', isolation: 'worktree' }
   const [a, b] = await Promise.all([h.send(input), h.send(input)])
   assert.deepEqual(a, b)
   assert.equal(h.createdConversations.length, 1)
   assert.equal(h.createdConversations[0]?.init.profileId, 'reviewer')
-  assert.equal(h.createdConversations[0]?.init.cwd, '/repo/app')
+  const init = h.createdConversations[0]!.init
+  assert.deepEqual(init.scope, scope)
+  assert.deepEqual([init.workspaceId, init.nodeId, init.cwd], ['repo', undefined, undefined])
   assert.equal(f.members.get(a.targetConversationId), f.group)
   assert.equal(a.worktreeId, `remote:/trees/${a.targetConversationId}`)
   assert.equal(f.sent.length, 1)
@@ -526,7 +537,9 @@ messageTest('受限调用不可换身份，归属变更后隐藏原请求，跨�
     { surface: 'http', authKind: 'process', callerPrincipal: 'acp' })
   await assertRejectsCode(() => scoped('relations', { conversationId: 1 }), 'validation_error')
   assert.equal((await h.relations()).requests?.[0]?.resultMessageId, result.messageId)
-  f.members.delete(2)
+  const other = { id: 'personal', workspaces: [] }
+  f.groups.set(other.id, other)
+  f.members.set(2, other)
   assert.deepEqual((await h.relations()).items, [])
   assert.deepEqual((await h.query({ messageId: result.messageId })).unavailable, [result.messageId])
   const cross = await h.send({ ...request, requestId: 'other' })
@@ -657,15 +670,17 @@ messageTest('追加附件失败后，原要求结果即使较晚送达也保留�
 })
 
 messageTest('跨域交接与同域请求共用一个对端时，卡片只聚合同域请求及其结果', async ({ h, f }) => {
-  f.members.delete(1)
-  f.members.delete(2)
+  const other = { id: 'other', workspaces: [] }
+  f.groups.set(other.id, other)
+  f.members.set(1, other)
+  f.members.set(2, other)
   const direct = await h.send()
   const answer = await h.reply(direct.messageId)
   const expected = await h.relations()
   assert.equal(expected.items[0]?.requestCount, 1)
   assert.equal(expected.requests?.[0]?.resultMessageId, answer.messageId)
   const cross = await h.send({ ...request, title: '项目内消息' }, 3)
-  await h.invoke('handoff', { messageId: cross.messageId, expectedReplyConversationId: 3, expectedHandoffVersion: 0, targetConversationId: 1, targetScope: null }, 3)
+  await h.invoke('handoff', { messageId: cross.messageId, expectedReplyConversationId: 3, expectedHandoffVersion: 0, targetConversationId: 1, targetScope: { ...scope, id: other.id } }, 3)
   const crossResult = await h.reply(cross.messageId)
   assert.deepEqual(await h.relations(), expected)
   const append = await h.send({ intent: 'append', replyTo: crossResult.messageId, requestId: 'cross-append', text: '交接后的追加' })

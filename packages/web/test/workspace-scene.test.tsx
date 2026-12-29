@@ -803,7 +803,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
 
   it.each(['cold', 'offline'])('keeps the oldest layout until the %s assistant shortcut resolves', mode => {
     const writer = fillWorkbenches(41)
-    const conversations = writer.getConversationWorkingSet().map(c => c.id === 1 ? { ...c, profileId: 'assistant' } : c)
+    const conversations = writer.getConversationWorkingSet().map(c => c.id === 1 ? { ...c, profileId: 'assistant', inDefaultGroup: true, hasGroupMembership: true } : c)
     const store = seedAuthenticatedStore(mode === 'cold' ? '#/assistant' : '#/c/41', { uiState: writer.uiState, conversations })
     onTestFinished(() => store.dispose())
     if (mode === 'offline') {
@@ -819,7 +819,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
 
   it('trims real overflow once the assistant resolves outside the restored tabs', () => {
     const writer = fillWorkbenches(41)
-    const conversations = [...writer.getConversationWorkingSet(), makeConv(42, 'Assistant', { profileId: 'assistant' })]
+    const conversations = [...writer.getConversationWorkingSet(), makeConv(42, 'Assistant', { profileId: 'assistant', inDefaultGroup: true, hasGroupMembership: true })]
     const store = seedAuthenticatedStore('#/assistant', { uiState: writer.uiState, conversations })
     onTestFinished(() => store.dispose())
     assert.equal(store.getRightStageOwnerKey(), 'c/42')
@@ -849,7 +849,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     const writer = fillWorkbenches(41)
     const snapshot = loadWorkspaceScene(writer.uiState)!
     Object.assign(snapshot.tabs.find(t => t.key === 'c/2')!, { key: 'settings:profiles', targetToken: 'settings/profiles' })
-    const conversations = writer.getConversationWorkingSet().filter(c => c.id !== 41).map(c => c.id === 1 ? { ...c, profileId: 'assistant' } : c)
+    const conversations = writer.getConversationWorkingSet().filter(c => c.id !== 41).map(c => c.id === 1 ? { ...c, profileId: 'assistant', inDefaultGroup: true, hasGroupMembership: true } : c)
     const uiState = makeUiState()
     uiState.set(WORKSPACE_SCENE_ADDRESS, snapshot, { tier: 'session' })
     const store = seedAuthenticatedStore('#/', { uiState, needsHomeLanding: true, conversations })

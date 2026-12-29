@@ -54,7 +54,7 @@ import {
   type DreamRunSummary,
   type DreamStatusView,
 } from '../src/memory/dream.js'
-import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECTS_PLUGIN_ID, type ProjectContextCapability, type Project } from '../src/projects/contracts.js'
+import { PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECTS_PLUGIN_ID } from '../src/projects/contracts.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { DreamCandidates } from '../src/memory/candidates.js'
 import { MEMORY_ADMISSION, MEMORY_RECALL, MEMORY_REVISION, MEMORY_USAGE_NOTE, PROJECT_USAGE_NOTE } from '../src/memory/guidance.js'
@@ -146,6 +146,19 @@ async function seedCandidate(h: DreamHarness, profileId: string, text = '以后�
   const conv = makeConversationSummary({ id: conversationId, profileId })
   h.conversations.set(conversationId, conv)
   await h.host.runHook('turn_settled', makeSettled(conv, text))
+}
+
+const personalDir = (dir: string) => join(dir, 'plugins', 'builtin%3Amemory', 'projects', 'personal')
+const personalCandidates = (dir: string): DreamCandidate[] => JSON.parse(readFileSync(join(personalDir(dir), 'candidates.json'), 'utf8')).candidates
+const personalDream = (h: DreamHarness) => act<DreamRunSummary>(h, 'dream', { projectId: 'personal' })
+
+// Exercise Profile consolidation with an explicit queue. Settled turns only populate project queues.
+async function seedProfileCandidate(h: DreamHarness, profileId: string, humanText: string, conversationId: number) {
+  h.conversations.set(conversationId, makeConversationSummary({ id: conversationId, profileId }))
+  const candidates = new DreamCandidates(join(h.dataDir, 'plugins', 'builtin%3Amemory'), async (path, content) => writeFileSync(path, content, 'utf8'))
+  await candidates.updateLocked(profileId, batch => [...batch.candidates, {
+    id: String(batch.candidates.length), conversationId, conversationTitle: '', humanText, collectedAt: h.clock.api.now(),
+  }])
 }
 
 function makeEngineDoc(docs: MemoryDocStore): PluginDocHandle<DreamDoc> {
@@ -425,7 +438,7 @@ test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝�
   assert.equal(await redactStore.getMemory('assistant'), '# Dream\ntoken=[REDACTED]')
 })
 
-test('dream 采集：turn_settled 过滤、脱敏先于截断、去重、代码块剥离与 Profile 开关隔离', async (t) => {
+test('dream 采集：turn_settled 过滤、脱敏先于截断、去重、代码块剥离与项目开关隔离', async (t) => {
   const h = await makeHarness(t)
   const conv = makeConversationSummary({ id: 1, profileId: 'assistant', title: '聊天 sk-secret-123' })
   h.conversations.set(1, conv)
@@ -444,32 +457,32 @@ test('dream 采集：turn_settled 过滤、脱敏先于截断、去重、代码�
 
   const long = '请记住我的 API 密钥是 sk-secret-123，'.repeat(120)
   await h.host.runHook('turn_settled', makeSettled(conv, long))
-  const [c0] = readCandidates(h.dataDir, 'assistant')
-  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  const [c0] = personalCandidates(h.dataDir)
+  assert.equal(personalCandidates(h.dataDir).length, 1)
   assert.ok(!c0!.humanText.includes('sk-secret-123') && c0!.humanText.includes('[redacted]') && c0!.humanText.length <= MAX_CANDIDATE_HUMAN_CHARS + 20)
   assert.ok(c0!.conversationTitle.includes('[redacted]') && !c0!.conversationTitle.includes('sk-secret-123'))
 
   await h.host.runHook('turn_settled', makeSettled(conv, long))
-  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  assert.equal(personalCandidates(h.dataDir).length, 1)
 
   await h.host.runHook('turn_settled', makeSettled(conv, `${'偏好铺垫。'.repeat(299)}密钥 sk-secret-123`))
-  const straddling = readCandidates(h.dataDir, 'assistant').at(-1)!
+  const straddling = personalCandidates(h.dataDir).at(-1)!
   assert.ok(!straddling.humanText.includes('{{SE') && !straddling.humanText.includes('sk-secret-123'))
 
   await h.host.runHook('turn_settled', makeSettled(conv, '以后回复都用中文。\n```bash\nrm -rf /tmp/x\n```\n另外偏好深色主题。'))
-  const withCode = readCandidates(h.dataDir, 'assistant').at(-1)!
+  const withCode = personalCandidates(h.dataDir).at(-1)!
   assert.ok(!withCode.humanText.includes('```') && !withCode.humanText.includes('rm -rf') && withCode.humanText.includes('以后回复都用中文') && withCode.humanText.includes('深色主题'))
 
-  await act(h, 'configure', { profileId: 'coder', enabled: false })
+  await act(h, 'configure', { projectId: 'personal', enabled: false })
   const coderConv = makeConversationSummary({ id: 9, profileId: 'coder' })
   h.conversations.set(9, coderConv)
   await h.host.runHook('turn_settled', makeSettled(coderConv, '以后都用中文回复我哦'))
   assert.equal(existsSync(dreamDirOf(h.dataDir, 'coder')), false)
+  assert.equal(personalCandidates(h.dataDir).length, 3)
 })
 
 test('短纠正和撤回与同轮原话按序送给 Dream，长输入末尾的限定不被截掉', async t => {
   const h = await makeHarness(t)
-  await h.store.ensureMemory('assistant')
   const conv = makeConversationSummary({ id: 1 })
   h.conversations.set(1, conv)
   const settle = (...texts: string[]) => h.host.runHook('turn_settled', {
@@ -484,16 +497,16 @@ test('短纠正和撤回与同轮原话按序送给 Dream，长输入末尾的�
   await settle('改成法语')
   await settle('默认周五发', '改成周六')
   await settle('好。', '嗯', '谢谢！')
-  const texts = readCandidates(h.dataDir, 'assistant').map(c => c.humanText)
+  const texts = personalCandidates(h.dataDir).map(c => c.humanText)
   assert.deepEqual(texts.slice(0, 2), ['以后发布都写中文说明\n别记了', '默认发英文邮件\n仅这次'])
   assert.ok(texts[2]!.length <= MAX_CANDIDATE_HUMAN_CHARS && texts[2]!.endsWith('\n撤回'))
   assert.deepEqual(texts.slice(3), ['用中文', '不要记', '以后默认用英文', '改成法语', '默认周五发\n改成周六'])
-  await dream(h)
+  await personalDream(h)
   const { text } = h.controls.completeTextCalls[0]!
   for (const excerpt of texts) assert.ok(text.includes(excerpt))
 })
 
-test('独立会话只接纳有连续同源前文的省略主语更正，项目讨论或消费后断开', async t => {
+test('个人空间只接纳有连续同源前文的省略主语更正，项目讨论或消费后断开', async t => {
   const h = await projectHarness(t)
   const profileId = 'assistant'
   h.directory.get(projectA)!.name = '灯塔'
@@ -504,69 +517,66 @@ test('独立会话只接纳有连续同源前文的省略主语更正，项目�
   await settle('改成周一')
   await settle('我偏好周日写日记')
   await settle('改成周三')
-  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['我以后周五做周报', '我偏好周日写日记', '改成周三'])
-  await h.store.ensureMemory(profileId)
-  await dream(h)
+  assert.deepEqual(personalCandidates(h.dataDir).map(c => c.humanText), ['我以后周五做周报', '我偏好周日写日记', '改成周三'])
+  await personalDream(h)
   await settle('改成周四')
-  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  assert.deepEqual(personalCandidates(h.dataDir), [])
 })
 
 test('显式清空空白主记忆也会关闭此前的候选，保留同轮较新的独立输入', async t => {
   const h = await makeHarness(t)
   const profileId = 'assistant'
-  await h.store.ensureMemory(profileId)
   await seedCandidate(h, profileId, '以前的周报用表格')
-  await act(h, 'set', { profileId, text: '' })
-  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  await act(h, 'set', { projectId: 'personal', text: '' })
+  assert.deepEqual(personalCandidates(h.dataDir), [])
   await h.clock.advance(1)
   await h.host.runHook('turn_settled', {
     ...makeSettled(makeConversationSummary({ id: 1, title: '周报表格' }), '', { assistantText: '已忘记表格要求' }),
     inputs: [{ ...message('忘记表格要求'), createdAt: T0 }, { ...message('以后摘要先写结论'), createdAt: T0 + 1 }],
   })
-  const rows = readCandidates(h.dataDir, profileId)
+  const rows = personalCandidates(h.dataDir)
   assert.deepEqual(rows.map(c => [c.humanText, c.assistantText, c.conversationTitle]), [['以后摘要先写结论', undefined, '']])
 })
 
 test('记忆提交成功但清理队列失败时报告零消费并可重试', async t => {
   const h = await makeHarness(t)
-  await h.store.ensureMemory('assistant')
   await seedCandidate(h, 'assistant')
   const write = h.controls.atomicWriteImpl
   h.controls.atomicWriteImpl = async (file, text) => {
     if (file.endsWith('candidates.json')) throw new Error('cannot consume')
     await write(file, text)
   }
-  const result = await dream(h)
+  const result = await personalDream(h)
   assert.deepEqual([result.applied, result.consumed], [true, 0])
-  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  assert.equal(personalCandidates(h.dataDir).length, 1)
   assert.ok(h.notifications.some(n => n.body.includes('cannot consume')))
   h.controls.atomicWriteImpl = write
-  assert.equal((await dream(h)).consumed, 1)
-  assert.deepEqual(readCandidates(h.dataDir, 'assistant'), [])
+  assert.equal((await personalDream(h)).consumed, 1)
+  assert.deepEqual(personalCandidates(h.dataDir), [])
 })
 
 test('在途整理遇到同一会话撤回或先删后恢复的相同文件时放弃草稿', async t => {
   const h = await makeHarness(t)
   const profileId = 'assistant'
-  await act(h, 'set', { profileId, text: '已有约定' })
+  await act(h, 'set', { projectId: 'personal', text: '已有约定' })
   await seedCandidate(h, profileId, '以后默认在周五发布')
   h.controls.completeTextImpl = async () => {
     await seedCandidate(h, profileId, '别记了')
     return JSON.stringify({ memory: '已有约定\n周五发布' })
   }
-  assert.equal((await dream(h)).conflict, true)
-  assert.equal(await h.store.getMemory(profileId), '已有约定')
-  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['以后默认在周五发布', '别记了'])
-  const topic = { profileId, topic: 'release', text: '发版习惯' }
+  assert.equal((await personalDream(h)).conflict, true)
+  assert.equal((await act<{ content: string }>(h, 'get', { projectId: 'personal' })).content, '已有约定')
+  assert.deepEqual(personalCandidates(h.dataDir).map(c => c.humanText), ['以后默认在周五发布', '别记了'])
+  const topic = { projectId: 'personal', topic: 'release', text: '发版习惯' }
   await act(h, 'set', topic)
   h.controls.completeTextImpl = async () => {
     await h.host.executeTool('update_memory', { target: topic.topic, mode: 'delete' }, { conversationId: 1 })
     await act(h, 'set', topic)
     return JSON.stringify({ memory: '周五发布' })
   }
-  assert.equal((await dream(h)).conflict, true)
-  assert.equal(await h.store.getMemory(profileId), '已有约定')
-  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  assert.equal((await personalDream(h)).conflict, true)
+  assert.equal((await act<{ content: string }>(h, 'get', { projectId: 'personal' })).content, '已有约定')
+  assert.deepEqual(personalCandidates(h.dataDir), [])
 })
 
 test('主动修订保留新增和追加之前的候选，提交失败恢复候选，替换成功后重启仍阻止旧输入', async t => {
@@ -574,44 +584,45 @@ test('主动修订保留新增和追加之前的候选，提交失败恢复候�
   const profileId = 'assistant'
   const current = '每周发布'
   const next = '每月发布'
-  await act(h, 'set', { profileId, text: current })
+  await act(h, 'set', { projectId: 'personal', text: current })
   await seedCandidate(h, profileId, '以后按照每周发布处理')
-  const before = readCandidates(h.dataDir, profileId)
-  await act(h, 'set', { profileId, text: current })
-  await act(h, 'set', { profileId, text: '说明用中文', mode: 'append' })
-  await act(h, 'set', { profileId, topic: 'notes', text: '文档习惯' })
-  await assert.rejects(() => act(h, 'delete', { profileId, topic: 'missing' }), isHelmxErr('not_found'))
-  await assert.rejects(() => act(h, 'set', { profileId, text: '超'.repeat(MAX_MEMORY_CHARS + 1) }), isHelmxErr('memory_limit_exceeded'))
-  assert.deepEqual(readCandidates(h.dataDir, profileId), before)
+  const before = personalCandidates(h.dataDir)
+  await act(h, 'set', { projectId: 'personal', text: current })
+  await act(h, 'set', { projectId: 'personal', text: '说明用中文', mode: 'append' })
+  await act(h, 'set', { projectId: 'personal', topic: 'notes', text: '文档习惯' })
+  await assert.rejects(() => act(h, 'delete', { projectId: 'personal', topic: 'missing' }), isHelmxErr('not_found'))
+  await assert.rejects(() => act(h, 'set', { projectId: 'personal', text: '超'.repeat(MAX_MEMORY_CHARS + 1) }), isHelmxErr('memory_limit_exceeded'))
+  assert.deepEqual(personalCandidates(h.dataDir), before)
   const write = h.controls.atomicWriteImpl
   h.controls.atomicWriteImpl = async (path, content) => {
     if (path.endsWith('MEMORY.md')) throw new Error('write denied')
     await write(path, content)
   }
-  const configure = () => act(h, 'configure', { profileId, enabled: true, text: next })
+  const configure = () => act(h, 'configure', { projectId: 'personal', enabled: true, text: next })
   await assert.rejects(configure, /write denied/)
-  assert.deepEqual(readCandidates(h.dataDir, profileId), before)
+  assert.deepEqual(personalCandidates(h.dataDir), before)
   h.controls.atomicWriteImpl = write
   await configure()
-  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  assert.deepEqual(personalCandidates(h.dataDir), [])
   await h.host.dispose()
   const reopened = await openMemoryHost(t, { dataDir: h.dataDir, docs: h.docs, pluginOptions: { dream: { clock: h.clock.api } } })
   const settle = (text: string, createdAt: number) => reopened.host.runHook('turn_settled', {
     ...makeSettled(makeConversationSummary({ id: 1 }), text), inputs: [{ ...message(text), createdAt }],
   })
   await settle('之前的每周发布请忘掉', T0)
-  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  assert.deepEqual(personalCandidates(h.dataDir), [])
   await h.clock.advance(1)
   await settle('以后使用列表', T0 + 1)
-  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['以后使用列表'])
+  assert.deepEqual(personalCandidates(h.dataDir).map(c => c.humanText), ['以后使用列表'])
   await reopened.host.executeTool('update_memory', { target: 'notes', mode: 'replace', text: '排版风格' }, { conversationId: 1 })
-  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
-  assert.equal(await reopened.store.getMemory(profileId), next)
-  assert.equal((await reopened.store.getTopic(profileId, 'notes')).description, '排版风格')
-  const custom = { profileId, topic: 'custom' }
+  assert.deepEqual(personalCandidates(h.dataDir), [])
+  const get = (topic?: string) => reopened.host.invokeAction('builtin:memory', 'get', { projectId: 'personal', ...(topic && { topic }) }) as Promise<{ content: string; description?: string }>
+  assert.equal((await get()).content, next)
+  assert.equal((await get('notes')).description, '排版风格')
+  const custom = { projectId: 'personal', topic: 'custom' }
   await reopened.host.invokeAction('builtin:memory', 'set', { ...custom, description: '格式偏好', text: '列表' })
   await reopened.host.invokeAction('builtin:memory', 'set', { ...custom, text: '表格' })
-  assert.equal((await reopened.store.getTopic(profileId, 'custom')).description, '格式偏好')
+  assert.equal((await get('custom')).description, '格式偏好')
 })
 
 test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标校验/脱敏诊断/腐败文件', async (t) => {
@@ -624,14 +635,14 @@ test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标�
     assert.deepEqual({ ran, reason }, { ran: false, reason: expected })
   }
   await expectSkipped('no_candidates')
-  await seedCandidate(h, 'assistant', '偏好深色主题', 77)
+  await seedProfileCandidate(h, 'assistant', '偏好深色主题', 77)
   h.conversations.delete(77)
   await expectSkipped('no_conversation_for_model')
   assert.equal(h.controls.completeTextCalls.length, 0)
 
   // 成功 CAS 写回并消费候选 + dream_status
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
-  await seedCandidate(h, 'assistant', '以后都用中文回复', 5)
+  await seedProfileCandidate(h, 'assistant', '以后都用中文回复', 5)
   h.controls.completeTextImpl = async (input) => {
     assert.equal(input.conversationId, 5)
     assert.ok(input.systemPrompt.includes('never invent') && input.text.includes('以后都用中文回复') && input.text.includes('旧偏好'))
@@ -643,7 +654,7 @@ test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标�
   assert.equal(await h.store.getMemory('assistant'), '# Memory\n- 以后都用中文回复\n- 旧偏好')
   assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
 
-  await seedCandidate(h, 'coder', '偏好短变量名', 6)
+  await seedProfileCandidate(h, 'coder', '偏好短变量名', 6)
   await act(h, 'configure', { profileId: 'coder', enabled: false })
   const status = await act<DreamStatusView>(h, 'dream_status')
   const aRow = status.profiles.find((p) => p.profileId === 'assistant')!
@@ -664,7 +675,7 @@ test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标�
 
   // 坏输出 / 超预算 / 上游脱敏错误诊断（零写回且保留候选）
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
-  await seedCandidate(h, 'assistant', '偏好深色主题', 5)
+  await seedProfileCandidate(h, 'assistant', '偏好深色主题', 5)
   for (const [reply, reason] of [['这不是 JSON', 'not_json'], [`{"memory":"${'x'.repeat(3_500)}"}`, 'over_budget']] as const) {
     h.controls.completeTextImpl = async () => reply
     await assert.rejects(() => dream(h), isHelmxErr('dream_output_invalid', { reason }))
@@ -710,7 +721,7 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
   // 1. 模型在途关闭记忆
   const h1 = await makeHarness(t)
   await h1.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
-  await seedCandidate(h1, 'assistant', '偏好深色主题', 5)
+  await seedProfileCandidate(h1, 'assistant', '偏好深色主题', 5)
   const gate = deferred()
   h1.controls.completeTextImpl = async () => {
     await act(h1, 'configure', { profileId: 'assistant', enabled: false })
@@ -756,17 +767,17 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
   const releaseWrite = deferred()
   let heldFirst = false
   h2.controls.atomicWriteImpl = async (p, content) => {
-    if (!heldFirst) { heldFirst = true; enteredWrite.resolve(); await releaseWrite.promise }
+    if (!heldFirst && p.endsWith('candidates.json')) { heldFirst = true; enteredWrite.resolve(); await releaseWrite.promise }
     writeFileSync(p, content, 'utf8')
   }
   const s1 = h2.host.runHook('turn_settled', makeSettled(c1, '第一条：以后都用中文回复'))
   await enteredWrite.promise
   const s2 = h2.host.runHook('turn_settled', makeSettled(c2, '第二条：偏好深色主题'))
   await tick()
-  await act(h2, 'configure', { profileId: 'assistant', enabled: false })
+  await act(h2, 'configure', { projectId: 'personal', enabled: false })
   releaseWrite.resolve()
   await Promise.all([s1, s2])
-  const cands = readCandidates(h2.dataDir, 'assistant')
+  const cands = personalCandidates(h2.dataDir)
   assert.equal(cands.length, 1)
   assert.ok(cands[0]!.humanText.includes('第一条') && !cands.some((c) => c.humanText.includes('第二条')))
 })
@@ -778,7 +789,7 @@ test('dream 复核：在途关闭记忆 / 等锁期间关闭 / 候选串行临�
 test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks 与 disable 409', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory', 'replace')
-  await seedCandidate(h, 'assistant', '偏好深色主题', 5)
+  await seedProfileCandidate(h, 'assistant', '偏好深色主题', 5)
   h.controls.completeTextImpl = async () => '{"memory":"# Memory\\n- 偏好深色主题"}'
 
   const seeded = h.docs.peek<{ nextRunAt?: number }>(ENGINE_DOC_KEY)
@@ -798,7 +809,7 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   assert.equal(h.controls.completeTextCalls.length, 1)
 
   // 暂停、恢复与校验
-  await seedCandidate(h, 'assistant', '使用 pnpm', 5)
+  await seedProfileCandidate(h, 'assistant', '使用 pnpm', 5)
   const paused = await act<{ enabled: boolean; nextRunAt?: number }>(h, 'dream_configure', { enabled: false })
   assert.deepEqual({ enabled: paused.enabled, nextRunAt: paused.nextRunAt }, { enabled: false, nextRunAt: undefined })
   const beforePauseCalls = h.controls.completeTextCalls.length
@@ -827,7 +838,7 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   assert.equal(h.controls.completeTextCalls[0]!.model, 'openai/gpt-5-mini')
 
   // PluginHost 层：在途 dream 期间 disable 被 409 拦截
-  await seedCandidate(h, 'assistant', '偏好简洁回答', 5)
+  await seedProfileCandidate(h, 'assistant', '偏好简洁回答', 5)
   const gate = deferred()
   const entered = deferred()
   h.controls.completeTextImpl = async () => { entered.resolve(); await gate.promise; return '{"memory":"# Memory\\n- 偏好简洁回答"}' }
@@ -987,21 +998,22 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
 
   const slowWrite = deferred()
   let atomicWrites = 0
-  const hConc = makeEngineHarness(t, {
-    writeCandidates: async (p, content) => {
-      if (++atomicWrites === 1) await slowWrite.promise
-      writeFileSync(p, content, 'utf8')
-    },
-  })
+  const hConc = await makeHarness(t)
+  const entered = deferred()
+  hConc.controls.atomicWriteImpl = async (p, content) => {
+    if (++atomicWrites === 1) { entered.resolve(); await slowWrite.promise }
+    writeFileSync(p, content, 'utf8')
+  }
   const conv = makeConversationSummary({ id: 1, profileId: 'assistant', title: 'conv-1' })
-  const c1 = hConc.engine.collectFromSettledTurn(makeSettled(conv, '记住我喜欢使用 TypeScript 严格模式开发项目'))
-  const c2 = hConc.engine.collectFromSettledTurn(makeSettled(conv, '另外记住测试超时统一显式设置为六十秒'))
-  assert.ok(hConc.engine.liveTasks().includes('memory-dream-collect:1'))
-  slowWrite.resolve()
+  hConc.conversations.set(conv.id, conv)
+  const c1 = hConc.host.runHook('turn_settled', makeSettled(conv, '记住我喜欢使用 TypeScript 严格模式开发项目'))
+  const c2 = hConc.host.runHook('turn_settled', makeSettled(conv, '另外记住测试超时统一显式设置为六十秒'))
+  try {
+    await Promise.race([entered.promise, Promise.all([c1, c2]).then(() => assert.fail('Expected a pending write'))])
+    await assert.rejects(() => hConc.host.disable('builtin:memory'), isHelmxErr('plugin_has_live_tasks'))
+  } finally { slowWrite.resolve() }
   await Promise.all([c1, c2])
-  await hConc.engine.settle()
-  assert.deepEqual(hConc.engine.liveTasks(), [])
-  assert.deepEqual(readCandidates(hConc.dir, 'assistant').map(c => c.humanText), ['记住我喜欢使用 TypeScript 严格模式开发项目', '另外记住测试超时统一显式设置为六十秒'])
+  assert.deepEqual(personalCandidates(hConc.dataDir).map(c => c.humanText), ['记住我喜欢使用 TypeScript 严格模式开发项目', '另外记住测试超时统一显式设置为六十秒'])
 })
 
 // ---------------------------------------------------------------------------
@@ -1017,7 +1029,7 @@ test('dream 修复轮、多文件 CAS 冲突与锁内脱敏膨胀兜底', async 
   for (let i = 0; i < 6; i += 1) {
     await h.store.updateTopic('assistant', `archive-${i}`, { description: `Archive ${i}`, text: 'a'.repeat(7_500), mode: 'replace' })
   }
-  await seedCandidate(h, 'assistant', '新增部署端口约定：Hub 运行在 3202，Web 运行在 3201。', 5)
+  await seedProfileCandidate(h, 'assistant', '新增部署端口约定：Hub 运行在 3202，Web 运行在 3201。', 5)
 
   let round = 0
   h.controls.completeTextImpl = async (input) => {
@@ -1047,7 +1059,7 @@ test('dream 修复轮、多文件 CAS 冲突与锁内脱敏膨胀兜底', async 
   assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
 
   // 非可修复坏输出不触发第二轮
-  await seedCandidate(h, 'assistant', '另一条长期偏好', 5)
+  await seedProfileCandidate(h, 'assistant', '另一条长期偏好', 5)
   h.controls.completeTextCalls.length = 0
   h.controls.completeTextImpl = async () => 'not json'
   await assert.rejects(() => dream(h), isHelmxErr('dream_output_invalid', { reason: 'not_json' }))
@@ -1102,36 +1114,28 @@ test('dream 单源回合采集、积满触发/冷却/单飞唯一通知与 agent
     'turn_settled',
     makeSettled(conv, '以后都按这个方案走，先给结论再展开细节', { assistantText: '采用方案 B：先输出三行结论，再附详细论证。' }),
   )
-  assert.ok(readCandidates(h.dataDir, 'assistant')[0]!.assistantText?.includes('采用方案 B'))
+  assert.ok(personalCandidates(h.dataDir)[0]!.assistantText?.includes('采用方案 B'))
 
   h.controls.completeTextImpl = async (input) => {
     assert.ok(input.text.includes('assistant (disambiguation context only — NOT a fact source):') && input.text.includes('采用方案 B'))
     return JSON.stringify({ memory: '# Memory\n- 回复先给结论再展开细节', topics: [] })
   }
-  const res = await dream(h)
+  const res = await personalDream(h)
   assert.deepEqual({ ran: res.ran, applied: res.applied }, { ran: true, applied: true })
-  assert.ok((await h.store.getMemory('assistant')).includes('回复先给结论再展开细节'))
+  assert.ok(((await act<{ content: string }>(h, 'get', { projectId: 'personal' })).content).includes('回复先给结论再展开细节'))
 
   // 积满触发 / 冷却 / 单飞唯一通知 / stop 静默
+  const backlog = await makeHarness(t)
+  backlog.controls.completeTextImpl = async () => 'invalid-json-output'
+  for (let index = 0; index < DREAM_AUTO_TRIGGER_CANDIDATES; index++) await seedCandidate(backlog, 'assistant', '默认发布要求第 ' + index + ' 条')
+  await waitFor(() => backlog.notifications.length === 1)
+  assert.equal(backlog.notifications[0]!.level, 'warning')
+  await seedCandidate(backlog, 'assistant', '冷却期内追加规则')
+  assert.equal(backlog.controls.completeTextCalls.length, 1)
+
   const h2 = makeEngineHarness(t)
   await h2.store.updateMemory('assistant', '# Memory', 'replace')
-  seedEngineCandidates(
-    h2.dir,
-    'assistant',
-    Array.from({ length: DREAM_AUTO_TRIGGER_CANDIDATES - 1 }, (_, i) => ({
-      id: `seed-${i}`, conversationId: 1, conversationTitle: 't', humanText: `旧偏好 ${i}`, collectedAt: T0 + i,
-    })),
-  )
-  h2.setCompleteText(async () => 'invalid-json-output')
-  const conv1 = makeConversationSummary({ id: 1, profileId: 'assistant' })
-  await h2.engine.collectFromSettledTurn(makeSettled(conv1, '第 32 条新偏好规则'))
-  await waitFor(() => h2.calls.length === 1 && h2.events.length === 1, { timeoutMs: 10_000 })
-  assert.equal(h2.events[0]!.level, 'warning')
-
-  await h2.engine.collectFromSettledTurn(makeSettled(conv1, '冷却期内的第 33 条规则'))
-  await h2.engine.settle()
-  assert.equal(h2.calls.length, 1)
-
+  seedEngineCandidates(h2.dir, 'assistant', [{ id: 'seed', conversationId: 1, conversationTitle: 't', humanText: '旧偏好', collectedAt: T0 }])
   await h2.clock.advance(AUTO_TRIGGER_FAILURE_COOLDOWN_MS + 1_000)
   const modelGate = deferred()
   h2.setCompleteText(async () => { await modelGate.promise; throw new Error('upstream 503') })
@@ -1139,9 +1143,9 @@ test('dream 单源回合采集、积满触发/冷却/单飞唯一通知与 agent
   const p2 = h2.engine.dreamFor('assistant', 'manual').catch((e) => e)
   modelGate.resolve()
   await Promise.all([p1, p2])
-  assert.equal(h2.events.length, 2)
-  assert.equal(h2.events[1]!.level, 'error')
-  assert.ok(!h2.events[1]!.title.includes('failed unexpectedly'))
+  assert.equal(h2.events.length, 1)
+  assert.equal(h2.events[0]!.level, 'error')
+  assert.ok(!h2.events[0]!.title.includes('failed unexpectedly'))
 
   const eventsBeforeStop = h2.events.length
   const abortEntered = deferred()
@@ -1197,19 +1201,19 @@ test('dream 真实组合层：faux 模型输出经 completeText 写回 MEMORY.md
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
   try {
     const plugins = app.kernel.plugins!
-    await plugins.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# Memory\n旧偏好。' })
+    await plugins.invokeAction('builtin:memory', 'set', { projectId: 'personal', text: '# Memory\n旧偏好。' })
     faux.setResponses([fauxAssistantMessage('好的。')])
     const conv = await app.kernel.conversations.createConversation({ profileId: 'assistant', title: '偏好' })
     await app.kernel.conversations.submitInput(conv.id, '以后都用中文回复我，回答保持简洁。', { origin: 'human' })
     await app.kernel.conversations.waitForIdle(conv.id)
     await waitFor(
-      async () => ((await plugins.invokeAction('builtin:memory', 'dream_status', {})) as { profiles: Array<{ profileId: string; candidateCount: number }> }).profiles.find((p) => p.profileId === 'assistant')?.candidateCount! > 0,
+      async () => ((await plugins.invokeAction('builtin:memory', 'dream_status', { projectId: 'personal' })) as ProjectStatus).projects[0]!.candidateCount > 0,
       { timeoutMs: 20_000 },
     )
     faux.setResponses([fauxAssistantMessage('{"memory":"# Memory\\n- 以后都用中文回复我，回答保持简洁。"}')])
-    const result = (await plugins.invokeAction('builtin:memory', 'dream', { profileId: 'assistant' })) as { ran: boolean; applied: boolean }
+    const result = (await plugins.invokeAction('builtin:memory', 'dream', { projectId: 'personal' })) as { ran: boolean; applied: boolean }
     assert.ok(result.ran && result.applied)
-    assert.ok(((await plugins.invokeAction('builtin:memory', 'get', { profileId: 'assistant' })) as { content: string }).content.includes('以后都用中文回复我'))
+    assert.ok(((await plugins.invokeAction('builtin:memory', 'get', { projectId: 'personal' })) as { content: string }).content.includes('以后都用中文回复我'))
   } finally {
     await app.close()
   }
@@ -1221,18 +1225,9 @@ type ProjectStatus = Awaited<ReturnType<DreamRuntime['projectStatus']>>
 
 async function projectHarness(t: TestContext, options: { withoutSessionDocs?: boolean; currentInputs?: ConversationInput[] } = {}) {
   const h = await makeHarness(t, options.withoutSessionDocs, options.currentInputs)
-  const directory = new Map<string, Project>()
+  const { directory, membership } = h
   for (const id of [projectA, projectB]) directory.set(id, { id, name: id, createdAt: T0, updatedAt: T0, resources: [] })
-  const membership = new Map([[1, projectA], [2, projectA], [3, projectB]])
-  await h.host.register({
-    id: PROJECTS_PLUGIN_ID, name: 'Projects',
-    definePlugin(ctx) {
-      ctx.provide<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID, {
-        get: (id) => directory.get(id), list: () => [...directory.values()],
-        resolve: (id) => directory.get(membership.get(id) ?? ''),
-      })
-    },
-  }, { enabled: true })
+  membership.set(1, projectA).set(2, projectA).set(3, projectB)
   await h.host.reconcile()
   const status = (projectId = projectA) => act<ProjectStatus>(h, 'dream_status', { projectId })
   const read = (projectId = projectA) => act<{ content: string }>(h, 'get', { projectId })
@@ -1246,17 +1241,48 @@ const message = (text: string, ...ids: string[]): ConversationInput => ({
   id: 'request', text, origin: 'human', createdAt: 1, references: ids.map(projectRef),
 })
 
+test('个人空间改名后仍按 personal 跨角色共享，移动后只带走角色通用偏好', async t => {
+  const h = await projectHarness(t)
+  h.directory.get('personal')!.name = '日常'
+  const profileId = 'assistant'
+  const first = makeConversationSummary({ id: 4, profileId })
+  const second = makeConversationSummary({ id: 5, profileId: 'coder' })
+  for (const conv of [first, second]) h.conversations.set(conv.id, conv)
+  const update = (text: string, scope?: 'profile') => h.host.executeTool('update_memory', { mode: 'replace', text, ...(scope && { scope }) }, { conversationId: first.id })
+  await update('每周五复核账单')
+  await update('回答先说结论', 'profile')
+  assert.equal((await h.read('personal')).content, '每周五复核账单')
+  assert.equal(await h.store.getMemory(profileId), '回答先说结论')
+  const prompt = async (conversation: ConversationSummary) => {
+    const turn = await h.host.runHook('before_turn', { conversation, inputs: [], tools: [], sections: [], messages: [] })
+    assert.equal(turn.action, 'transform')
+    return turn.value.sections.map(s => s.text).join('\n')
+  }
+  const shared = await prompt(second)
+  assert.match(shared, /project memory: personal/)
+  assert.match(shared, /每周五复核账单/)
+  assert.doesNotMatch(shared, /回答先说结论/)
+  await seedCandidate(h, profileId, '账单按月归档', first.id)
+  h.membership.set(first.id, projectA)
+  const moved = await prompt(first)
+  assert.match(moved, /回答先说结论/)
+  assert.doesNotMatch(moved, /每周五复核账单/)
+  assert.equal((await h.status('personal')).projects[0]!.candidateCount, 1)
+  assert.equal((await h.status(projectA)).projects[0]!.candidateCount, 0)
+  for (const id of ['personal-other', 'Personal', '../personal']) await assert.rejects(() => h.read(id), isHelmxErr('validation_error'))
+})
+
 test('Dream 以成员关系为唯一自动归属，单个或多个项目引用、转发与混合输入都不串写', async t => {
   const h = await projectHarness(t)
-  const independent = makeConversationSummary({ id: 4, title: '个人助手' })
+  const personal = makeConversationSummary({ id: 4, title: '个人助手' })
   const member = makeConversationSummary({ id: 1, profileId: 'coder' })
-  for (const conv of [independent, member]) h.conversations.set(conv.id, conv)
+  for (const conv of [personal, member]) h.conversations.set(conv.id, conv)
   const settle = (conversation: ConversationSummary, ...inputs: ConversationInput[]) => h.host.runHook('turn_settled', {
     ...makeSettled(conversation, '', { assistantText: '该材料要求双人复核。' }), inputs,
   })
   const request = '发布默认需要双人复核'
   const forwarded = { ...message(request, projectA), origin: 'agent' as const, id: 'report' }
-  for (const conv of [independent, member]) {
+  for (const conv of [personal, member]) {
     await settle(conv, message(request, projectB))
     await settle(conv, message(request, projectA, projectB))
     await settle(conv, message(request, projectA), { ...message('好', projectB), id: 'steer' })
@@ -1264,8 +1290,8 @@ test('Dream 以成员关系为唯一自动归属，单个或多个项目引用�
     await settle(conv, message('请记住前面的要求'), { ...forwarded, references: [], origin: 'trigger' })
     await settle(conv, forwarded)
   }
-  await settle(independent, message(request, projectA))
-  await settle(independent, message(request, 'missing'))
+  await settle(personal, message(request, projectA))
+  await settle(personal, message(request, 'missing'))
   await settle(member, { ...message(request), references: [{ provider: 'builtin:collaboration', label: '#4',
     id: `4/${JSON.stringify({ targetScope: { pluginId: PROJECTS_PLUGIN_ID, id: projectA } })}` }] })
   assert.ok(!existsSync(dreamDirOf(h.dataDir, 'assistant')) && !existsSync(dreamDirOf(h.dataDir, 'coder')))
@@ -1274,11 +1300,9 @@ test('Dream 以成员关系为唯一自动归属，单个或多个项目引用�
   await settle(member, message(request, projectA, projectA))
   assert.equal((await h.status()).projects[0]!.candidateCount, 1)
   assert.equal((await h.status(projectB)).projects[0]!.candidateCount, 0)
-  await settle(independent, { ...message('我习惯先看结论再看细节'), references: [{ ...projectRef(projectA), provider: 'other' }] })
-  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
-  await h.host.disable(PROJECTS_PLUGIN_ID)
-  await settle(independent, message(request, projectA))
-  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  await settle(personal, { ...message('我习惯先看结论再看细节'), references: [{ ...projectRef(projectA), provider: 'other' }] })
+  assert.equal(personalCandidates(h.dataDir).length, 1)
+  assert.ok(!existsSync(dreamDirOf(h.dataDir, 'assistant')))
 })
 
 test('自然语言的项目要求、名称、标题与助手复述隔离，保留后续个人偏好和反复修订的顺序', async t => {
@@ -1289,16 +1313,6 @@ test('自然语言的项目要求、名称、标题与助手复述隔离，保�
   const member = makeConversationSummary({ id: 1 })
   for (const conv of [personal, member]) h.conversations.set(conv.id, conv)
   const settle = (text: string, assistantText?: string) => h.host.runHook('turn_settled', makeSettled(personal, text, { assistantText }))
-  await settle('这个项目要求每次发布都需要复核')
-  await settle('For the Orion project always use French')
-  await settle('For Orion project always use French')
-  await settle('Helmx 项目每周发版')
-  await settle('Project Orion must use French')
-  await settle('Orion project requires sign-off')
-  await settle('项目「未登记」只允许周五上线')
-  await settle('我的项目仅周五发布')
-  await settle('本项目原则上仅周五发布')
-  await settle('另一个项目每周发布')
   await settle('请记住 north (api) 只在月末对账')
   await settle('以后星舟只在月末对账')
   await settle('请记下上面的要求', '星舟每两周发布一次')
@@ -1315,16 +1329,17 @@ test('自然语言的项目要求、名称、标题与助手复述隔离，保�
     '偏好用 Markdown\n项目管理方面我喜欢简洁', 'For every project I prefer short replies',
     '用 Markdown 项目管理模板', 'For project management, I prefer tables', 'I prefer the project management summary in bullets']
   for (const preference of preferences) await settle(preference)
-  const candidates = readCandidates(h.dataDir, 'assistant')
+  const candidates = personalCandidates(h.dataDir)
   assert.deepEqual(candidates.map(c => c.humanText), preferences)
   assert.ok(candidates.every(c => !c.conversationTitle))
   assert.equal(h.controls.completeTextCalls.length, 0)
   await h.store.ensureMemory('assistant')
   h.controls.completeTextImpl = async () => JSON.stringify({ memory: '中文回复' })
-  assert.ok((await dream(h)).applied)
+  assert.ok((await personalDream(h)).applied)
   const [call] = h.controls.completeTextCalls
-  assert.ok(call!.systemPrompt.includes('even without an @mention') && !call!.text.includes('灯塔'))
-  assert.equal(await h.store.getMemory('assistant'), '中文回复')
+  assert.ok(call!.systemPrompt.includes('Never promote') && !call!.text.includes('灯塔'))
+  assert.equal((await h.read('personal')).content, '中文回复')
+  assert.equal(await h.store.getMemory('assistant'), MEMORY_DEFAULT)
 })
 
 test('Dream 保留同章节的历史受限条目，允许重排及同时更新 L0 和 L1 的通用偏好', async t => {
@@ -1337,7 +1352,7 @@ test('Dream 保留同章节的历史受限条目，允许重排及同时更新 L
   const topic = { topic: 'preferences', description: '交互偏好', content: '灯塔的历史规则。\n下一行仍属于同一段。' }
   await h.store.updateMemory('assistant', baseline, 'replace')
   await h.store.updateTopic('assistant', topic.topic, { description: topic.description, text: topic.content, mode: 'replace' })
-  await seedCandidate(h, 'assistant', '回答先给结论，再列依据', 4)
+  await seedProfileCandidate(h, 'assistant', '回答先给结论，再列依据', 4)
   const memory = [heading, second, first, '- 先给结论'].join('\n')
   const content = `${topic.content}\n\n- 再列依据`
   h.controls.completeTextImpl = async () => JSON.stringify({ memory, topics: [{ ...topic, op: 'upsert', content }] })
@@ -1356,7 +1371,7 @@ test('Dream 拒绝受限内容的增删、复制、改写及跨章节或文件�
   const topic = { topic: 'rules', description: '约定', content: '灯塔的规则\n每月复核。' }
   await h.store.updateMemory('assistant', memory, 'replace')
   await h.store.updateTopic('assistant', topic.topic, { text: topic.content, description: topic.description, mode: 'replace' })
-  await seedCandidate(h, 'assistant', '喜欢简短答复', 4)
+  await seedProfileCandidate(h, 'assistant', '喜欢简短答复', 4)
   for (const draft of [
     { memory: memory.replace('先复核', '不用复核') },
     { memory: memory.replace(entry, '') },
@@ -1391,7 +1406,7 @@ test('Dream 范围修复轮可恢复被误删的原始主题并保留合法改�
   h.directory.get(projectB)!.name = '灯塔'
   await h.store.ensureMemory('assistant')
   await h.store.updateTopic('assistant', 'rules', { text: '灯塔原约定', description: '旧约定', mode: 'replace' })
-  await seedCandidate(h, 'assistant', '以后尽量精简答复', 4)
+  await seedProfileCandidate(h, 'assistant', '以后尽量精简答复', 4)
   const memory = '简短答复'
   h.controls.completeTextImpl = async input => {
     if (h.controls.completeTextCalls.length === 1) return JSON.stringify({ memory, topics: [{ op: 'delete', topic: 'rules' }] })
@@ -1410,7 +1425,7 @@ test('Dream 运行期间项目改名或锁内脱敏结果改变时拒绝提交�
   h.directory.get(projectA)!.name = '灯塔'
   const baseline = '- 灯塔周五上线'
   await h.store.updateMemory('assistant', baseline, 'replace')
-  await seedCandidate(h, 'assistant', '简短回答', 4)
+  await seedProfileCandidate(h, 'assistant', '简短回答', 4)
   h.controls.completeTextImpl = async () => {
     h.directory.get(projectA)!.name = '晨星'
     await h.dispatchEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId: PROJECTS_PLUGIN_ID, name: PROJECT_DIRECTORY_DOC, value: {} } })
@@ -1456,7 +1471,7 @@ test('Dream 拒绝在初稿 L0 或修复稿 L1 引入项目要求并保留候选
   const h = await projectHarness(t)
   h.directory.get(projectA)!.name = '灯塔'
   await h.store.ensureMemory('assistant')
-  await seedCandidate(h, 'assistant', '我偏好简短答复', 4)
+  await seedProfileCandidate(h, 'assistant', '我偏好简短答复', 4)
   const outside = isHelmxErr('dream_output_invalid', { reason: 'project_scope' })
   h.controls.completeTextImpl = async () => JSON.stringify({ memory: '灯塔周末禁止发布' })
   await assert.rejects(() => dream(h), outside)
@@ -1481,7 +1496,7 @@ test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保�
   await assert.rejects(() => tool({ text: '每周发布' }), denied)
   await assert.rejects(() => tool({ scope: 'profile', text: '每周发布' }), denied)
   await assert.rejects(() => set({ text: '每周发布' }), denied)
-  await assert.rejects(() => tool({ scope: 'project', text: '每周发布' }), isHelmxErr('project_not_found'))
+  await assert.rejects(() => tool({ scope: 'project', text: '每周发布' }), denied)
   inputs.push({ ...message('顺便对比', projectB), id: 'steer' })
   await assert.rejects(() => tool({ text: '每周发布' }, 1), denied)
   inputs.splice(0, inputs.length, { ...message('复核规则'), references: [{ provider: 'builtin:collaboration', label: '#4',
@@ -1502,8 +1517,8 @@ test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保�
   assert.equal((await h.read(projectB)).content, '每月发布')
   assert.equal((await h.read(projectA)).content, '')
   assert.equal((await act<{ content: string }>(h, 'get', { profileId: 'assistant' })).content, '')
-  await assert.rejects(() => tool({ text: '这个项目每月发布' }), isHelmxErr('memory_scope_mismatch'))
-  await assert.rejects(() => set({ text: '每月发布', topic: 'release', description: projectB }), isHelmxErr('memory_scope_mismatch'))
+  await assert.rejects(() => tool({ scope: 'profile', text: '这个项目每月发布' }), isHelmxErr('memory_scope_mismatch'))
+  await assert.rejects(() => set({ scope: 'project', text: '每月发布', topic: 'release', description: projectB }), isHelmxErr('memory_scope_mismatch'))
   await act(h, 'configure', { projectId: projectB, enabled: false })
   await assert.rejects(() => set({ projectId: projectB, text: '每日发布' }), isHelmxErr('memory_disabled_for_project'))
   await h.host.disable(PROJECTS_PLUGIN_ID)
@@ -1540,10 +1555,12 @@ test('普通会话未 @ 时按本轮原文拦截省掉项目名的改写，后�
   assert.equal(await h.store.getMemory('assistant'), '每次都用中文')
   await before(4)
   await write(4, inputs[0].text)
-  assert.equal(await h.store.getMemory('assistant'), inputs[0].text)
+  assert.equal((await h.read('personal')).content, inputs[0].text)
+  assert.equal(await h.store.getMemory('assistant'), '每次都用中文')
   inputs.push({ ...message('灯塔改为每周发布'), id: 'acp-steer' })
   await assert.rejects(() => write(4, '每周发布'), isHelmxErr('memory_scope_ambiguous'))
-  assert.equal(await h.store.getMemory('assistant'), inputs[0].text)
+  assert.equal((await h.read('personal')).content, inputs[0].text)
+  assert.equal(await h.store.getMemory('assistant'), '每次都用中文')
 })
 
 const memoryCallers = [
@@ -1721,7 +1738,7 @@ test('每日项目目录扫描失败单独上报，已排期的 Profile 仍整�
   const h = await projectHarness(t)
   await act(h, 'dream_configure', { timezone: 'UTC' })
   await h.store.updateMemory('assistant', '旧版本', 'replace')
-  await seedCandidate(h, 'assistant', '今后请使用简体中文', 4)
+  await seedProfileCandidate(h, 'assistant', '今后请使用简体中文', 4)
   writeFileSync(dirname(h.dir(projectA)), 'not a directory')
   await h.clock.advance(3 * 3600_000 + 1)
   await waitFor(() => h.clock.activeTimers() >= 1)
@@ -1731,19 +1748,16 @@ test('每日项目目录扫描失败单独上报，已排期的 Profile 仍整�
   assert.match(h.notifications[0]!.title, /project directory scan failed/)
 })
 
-test('Profile Dream 优先用最近的非项目会话，避开更新的项目 ACP 会话', async (t) => {
+test('Profile Dream 使用该角色最近的会话且不读项目候选', async (t) => {
   const h = await projectHarness(t)
   const profileId = 'assistant'
   await h.store.updateMemory(profileId, '旧版本', 'replace')
-  await seedCandidate(h, profileId, '以后请用简体中文', 4)
+  await seedProfileCandidate(h, profileId, '以后请用简体中文', 4)
   h.conversations.set(5, makeConversationSummary({ id: 5, profileId, updatedAt: 10 }))
-  h.conversations.set(1, makeConversationSummary({ id: 1, profileId, updatedAt: 20, model: 'acp/fake/m1' }))
-  h.controls.completeTextImpl = async ({ conversationId }) => {
-    if (conversationId === 1) throw new HelmxError('acp_stateless_completion_unsupported', 'unsupported', 409)
-    return '{"memory":"简体中文"}'
-  }
+  h.conversations.set(1, makeConversationSummary({ id: 1, profileId, updatedAt: 20 }))
+  h.controls.completeTextImpl = async () => '{"memory":"简体中文"}'
   assert.ok((await dream(h, profileId)).applied)
-  assert.deepEqual(h.controls.completeTextCalls.map((call) => call.conversationId), [5])
+  assert.deepEqual(h.controls.completeTextCalls.map((call) => call.conversationId), [1])
   assert.equal(await h.store.getMemory(profileId), '简体中文')
 })
 
@@ -1885,8 +1899,8 @@ test('Projects 不可用时未知归属不采集，删除事件、能力恢复�
   h.directory.delete(projectB)
   await h.host.enable('builtin:memory')
   assert.ok(!existsSync(h.dir(projectB)) && !h.kv.get('builtin:memory', 'projects', projectB))
-  await seedCandidate(h, 'assistant', '独立会话的角色记忆', 4)
-  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  await seedCandidate(h, 'assistant', '个人空间的项目记忆', 4)
+  assert.equal(personalCandidates(h.dataDir).length, 1)
 })
 
 test('项目 Dream 的 16k 对比预览保留每篇长主题中间的实际变化并标明截断', async (t) => {

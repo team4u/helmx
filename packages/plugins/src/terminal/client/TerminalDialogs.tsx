@@ -231,7 +231,7 @@ function CreateTerminalForm({
         {submitError !== null ? <Callout tone="err"><span>{submitError}</span></Callout> : null}
 
         <Field label={t(TERMINAL_COPY.fieldNode)} required>
-          <Select value={nodeId} inline={inline} disabled={nodes === undefined || submitting} placeholder={t(TERMINAL_COPY.fieldNodePlaceholder)} options={nodeOptions} onChange={(e) => setNodeId(e.target.value)} />
+          <Select value={nodeId} inline={inline} disabled={nodes === undefined || submitting} placeholder={t(TERMINAL_COPY.fieldNodePlaceholder)} options={nodeOptions} onChange={(e) => { setNodeId(e.target.value); setCwd('') }} />
         </Field>
 
         {probeReq.loading ? (

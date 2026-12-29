@@ -188,7 +188,7 @@ test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redactio
 it.each([
   ['empty scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=', {}, new Uint8Array([1]), 400, 'validation_error'],
   ['invalid scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=groups:missing', {}, new Uint8Array([1]), 400, 'validation_error'],
-  ['repeated scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=independent&expectedScope=independent', {}, new Uint8Array([1]), 400, 'validation_error'],
+  ['repeated scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=groups:p/dir/a&expectedScope=groups:p/dir/b', {}, new Uint8Array([1]), 400, 'validation_error'],
   ['invalid base64', '/api/conversations/1/artifacts', { 'content-type': 'application/json' }, JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }) as BodyInit, 400, 'validation_error'],
   ['missing filename', '/api/conversations/1/artifacts', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]), 400, 'validation_error'],
   ['over limit preflight', '/api/conversations/1/artifacts?name=big.bin', { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) }, new Uint8Array(1024), 413, 'artifact_too_large'],

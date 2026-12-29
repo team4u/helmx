@@ -106,8 +106,6 @@ const PROFILE_COMMON_PROPS = {
   name: s.optional(s.string({ description: 'Human-readable Profile display name' })),
   model: s.optional(s.string({ description: 'Default model ref (provider/model or tier/<id>); omit to follow global default' })),
   thinkingLevel: s.optional(field.choice(['', ...MODEL_THINKING_LEVELS] as const, { description: 'Default reasoning effort for this Profile (empty string clears override)' })),
-  nodeId: s.optional(s.string({ pattern: NODE_ID_PATTERN, description: 'Default compute node ID ("local" or registered remote node ID)' })),
-  cwd: s.optional(s.string({ minLength: 1, description: 'Default absolute working directory on nodeId for conversations using this Profile' })),
   resources: s.optional(profileResourcesSchema),
   tags: s.optional(s.array(field.nonEmpty, { description: 'Optional default tags applied to conversations created with this Profile' })),
   skills: s.optional(s.array(field.pattern(REQUEST_SCHEMA_PATTERNS.skillId), { description: 'Optional skill ID allowlist (omit to allow all visible skills; empty array disables skills)' })),
@@ -134,7 +132,12 @@ const queuedInputMutation = s.object({
 
 /** Single source of truth for validated HTTP request JSON schemas across kernel routes and boundary parsers. */
 export const REQUEST_SCHEMAS = Object.freeze({
-  conversationInit: s.object({ ...CONVERSATION_COMMON_PROPS, requestId: ConversationRequestId, parentConversationId: field.optPosInt, model: s.optional(ModelRefString), ownedBy: s.optional(OwnershipSchema) }),
+  conversationInit: s.object({
+    ...CONVERSATION_COMMON_PROPS, requestId: ConversationRequestId, parentConversationId: field.optPosInt,
+    model: s.optional(ModelRefString), ownedBy: s.optional(OwnershipSchema),
+    scope: s.optional(s.object({ pluginId: IdString, id: IdString })),
+    workspaceId: s.optional(s.string({ pattern: REQUEST_SCHEMA_PATTERNS.id, description: 'Workspace of the selected scope. Exclusive with nodeId and cwd.' })),
+  }),
   conversationPatch: s.object({
     ...CONVERSATION_COMMON_PROPS,
     model: s.optional(s.union([ModelRefString, s.null()])),

@@ -27,6 +27,13 @@ export interface CommandSpec {
   run(ctx: CommandContext): Promise<void | number>
 }
 
+export const PROJECT_FLAG: FlagSpec = { name: 'project', type: 'string', help: 'Create in this project' }
+
+export function selectedProject(flags: CommandContext['flags']) {
+  const id = flagValue<string>(flags, PROJECT_FLAG.name)
+  if (id !== undefined) return { pluginId: 'builtin:projects', id }
+}
+
 export const CURRENT_CONVERSATION_FLAG: FlagSpec = {
   name: 'current',
   type: 'boolean',

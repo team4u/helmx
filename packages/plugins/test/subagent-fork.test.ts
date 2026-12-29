@@ -68,7 +68,6 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
   it('fork + isolation: worktree + gate 继承非默认 Profile 上下文，可用 conversationId 续接；fork+resume 报错', async () => {
     const dir = join(rootDir, 'wt-fork-resume')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
-    const coderStaticCwd = gitTemplate.cloneTo(join(dir, 'coder-static-cwd'))
     const { kernel, faux } = sharedEnv
 
     let childIdForResume: number | undefined
@@ -104,7 +103,7 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
     }
     faux.setResponses(Array.from({ length: 24 }, () => step))
 
-    await kernel.services.profiles.save({ id: 'coder', name: '编码代理', model: 'faux/faux-2', thinkingLevel: 'low', cwd: coderStaticCwd })
+    await kernel.services.profiles.save({ id: 'coder', name: '编码代理', model: 'faux/faux-2', thinkingLevel: 'low' })
     const parent = await kernel.conversations.createConversation({ profileId: 'coder', cwd: repo })
     const runTurn = async (text: string) => { await kernel.conversations.submitInput(parent.id, text); await kernel.conversations.waitForIdle(parent.id) }
 
@@ -116,9 +115,7 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
     const child = children[0]!
     assert.deepEqual({ profileId: child.profileId, model: child.model, thinkingLevel: child.thinkingLevel }, { profileId: 'coder', model: 'faux/faux-2', thinkingLevel: 'low' })
     assert.notEqual(child.cwd, repo)
-    assert.notEqual(child.cwd, coderStaticCwd)
     assert.ok(gitWorktreePaths(repo).some((listed) => sameRealPath(listed, child.cwd)))
-    assert.equal(gitWorktreePaths(coderStaticCwd).length, 1)
     assert.equal(existsSync(join(child.cwd, '.forked-marker')), true)
     assert.equal(existsSync(join(repo, '.forked-marker')), false)
 

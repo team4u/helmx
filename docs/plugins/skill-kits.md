@@ -43,7 +43,7 @@ helmx skill-kits export --skill-id review-kit \
 ### 1. 清单校验与路径边界
 
 - `helmx/kit.json` 只允许 `schemaVersion`（必须为 `1`）、`version`、`plugins`、`profiles`、`templates` 五个字段；未知字段、重复资产 ID、保留角色 `assistant`、`builtin:` / `core:` 命名空间插件 ID、非法远端 `source` 均报 `400 kit_manifest_invalid` / `kit_duplicate_asset_id`。
-- 所有资产路径必须位于 `helmx/` 子树；角色 `profile.json` 禁止 `nodeId` / `cwd` / `managedByPlugin` / `system` 等 L2 字段。读取技能目录时逐段 `lstat` 拒绝软链（含伪造的 `helmx` / `helmx/kit.json` 软链）、`realpath` 必须落在技能目录内（否则 `403 skill_path_escape`），单文件上限 256 KiB（`413 skill_file_too_large`）。
+- 所有资产路径必须位于 `helmx/` 子树；便携角色 `profile.json` 不含 `resources`、`managedByPlugin`、`system`。读取技能目录时逐段 `lstat` 拒绝软链（含伪造的 `helmx` / `helmx/kit.json` 软链）、`realpath` 必须落在技能目录内（否则 `403 skill_path_escape`），单文件上限 256 KiB（`413 skill_file_too_large`）。
 - 单个套件损坏只隔离自身（`status: "invalid_manifest"` + `errorCode`），不影响同批其它套件。
 
 ### 2. 基线账本 `<dataDir>/kits-state.json`
@@ -54,7 +54,7 @@ helmx skill-kits export --skill-id review-kit \
 
 ### 3. 脱敏导出与两级密钥门禁
 
-- 自动剥离 L2（`nodeId`、`cwd`、具体 `provider/model` → 只读 `modelHint`）与 L3（`MEMORY.md` 永不读取），`tier/*` 语义档位原样保留；可选 `includeReferencedSkills` 一并打包角色引用的非托管自定义技能。
+- 导出时排除角色资料和记忆，具体 `provider/model` 转为只读 `modelHint`，`tier/*` 语义档位原样保留；可选 `includeReferencedSkills` 一并打包角色引用的非托管自定义技能。
 - 插件三模式：`bundle`（经 `ctx.host.assetSources.buildPluginStandaloneBundle` 构建单产物，再经 `doctorPluginDir` 4 阶段自检；宿主未接线时分别显式 `501 unsupported_plugin_bundle` / 跳过自检）、`source`（排除 `node_modules` / `.git` / `.helmx` / `dist` / `dist-client`）、`reference`（仅记录远端 `npm:` / `git:`，无远端来源报 `400 plugin_missing_remote_source`）。
 - 总大小上限 4 MiB（`413 kit_export_too_large`）；第一级硬红线：`ctx.host.assetSources.containsSecret` 命中已登记 `SecretStash` 凭据即 `422 kit_export_secret_detected`（**不可绕过**，错误信息经 `ctx.host.redact` 脱敏）；第二级启发式（PEM 私钥头、`sk-` / `ghp_` / `xoxb-` 等前缀）默认 `422 kit_export_secret_suspected`，人工核实后可传 `allowSuspectedSecrets: true` 放行并记录警告。
 

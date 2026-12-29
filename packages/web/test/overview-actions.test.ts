@@ -254,11 +254,12 @@ test.each([false, true])('项目分组全部已读携带该分组和页面范围
   }))
 })
 
-test.each(['groups:demo:teams/roster/a', 'independent'])('批量删除在下一批发出前复核最新目录 %s', async scope => {
+test('批量删除在下一批发出前复核最新目录', async () => {
+  const scope = 'groups:demo:teams/roster/a'
   const fixture = groupDirectoryFixture()
   const conversations = Array.from({ length: 1001 }, (_, i) => conv({ id: i + 1, tags: [ARCHIVED_TAG] }))
   const directory = { ...fixture.pluginDocs['demo:teams/roster'],
-    byConversation: scope === 'independent' ? {} : Object.fromEntries(conversations.map(c => [c.id, 'a'])) }
+    byConversation: Object.fromEntries(conversations.map(c => [c.id, 'a'])) }
   const store = overviewStore({ ...fixture, conversations, pluginDocs: { 'demo:teams/roster': directory },
     primaryTarget: { kind: 'overview', params: { scope, fixed: '1', bucket: 'archived' } } })
   const sent: number[] = []
@@ -364,7 +365,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
   })
 
   const multiStore = overviewStore({
-    profiles: [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员', nodeId: 'lx' }],
+    profiles: [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }],
     conversations: [conv({ id: 1, profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }), conv({ id: 2, profileId: 'coder', nodeId: 'lx', createdAt: 8000, updatedAt: 8000 })],
     primaryTarget: { kind: 'overview' },
   })
@@ -374,9 +375,9 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     await actClick(trigger)
     const picker = document.querySelector('.profile-picker-popover')!
     const items = picker.querySelectorAll('[role="option"]')
-    assert.ok(items.length === 2 && items[0]!.textContent?.includes('个人助理') && items[1]!.textContent?.includes('编码专员') && items[1]!.textContent?.includes('@lx'))
+    assert.ok(items.length === 2 && items[0]!.textContent?.includes('个人助理') && items[1]!.textContent?.includes('编码专员') && !items[1]!.textContent?.includes('@lx'))
     const search = picker.querySelector<HTMLInputElement>('input')!
-    await actType(search, 'lx')
+    await actType(search, 'coder')
     assert.equal(picker.querySelectorAll('[role="option"]').length, 1)
     await actKey(search, 'Enter')
     assert.deepEqual(multiStore.getNavSlice().primaryTarget, resolveTopicDraft({ kind: 'agent', profileId: 'coder' }))

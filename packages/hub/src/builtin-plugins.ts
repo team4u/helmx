@@ -4,7 +4,7 @@ import { createWorktreePlugin } from '@helmx/plugins/worktree'
 import { createChangesPlugin } from '@helmx/plugins/changes'
 import { createSwarmPlugin } from '@helmx/plugins/swarm'
 import { createCollaborationPlugin } from '@helmx/plugins/collaboration'
-import { createProjectsPlugin } from '@helmx/plugins/projects'
+import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '@helmx/plugins/projects'
 import { createMemoryPlugin } from '@helmx/plugins/memory'
 import { createOpenUiPlugin } from '@helmx/plugins/openui'
 import { createVisualPlugin } from '@helmx/plugins/visual'
@@ -25,6 +25,8 @@ import { createSkillKitsPlugin } from '@helmx/plugins/skill-kits'
 import { createBtwPlugin } from '@helmx/plugins/btw'
 import { createTerminalPlugin } from '@helmx/plugins/terminal'
 import { createAcpPlugin } from '@helmx/plugins/acp'
+
+export const REQUIRED_BUILTINS = new Map([[createProjectsPlugin, PROJECTS_PLUGIN_ID]])
 
 export const BUILTIN_PLUGIN_FACTORIES = [
   createMentionsPlugin, createWorkflowPlugin, createWorktreePlugin, createChangesPlugin,

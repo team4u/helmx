@@ -110,7 +110,7 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and corrupt
       ['kit-dup-profile', manifest({ profiles: [{ id: 'dup-p', path: 'helmx/profiles/a' }, { id: 'dup-p', path: 'helmx/profiles/b' }] }), 'kit_duplicate_asset_id'],
       ['kit-dup-plugin', manifest({ plugins: [{ id: 'dup-plug', source: 'npm:pkg-a' }, { id: 'dup-plug', source: 'npm:pkg-b' }] }), 'kit_duplicate_asset_id'],
       ['kit-dup-template', { ...manifest({ templates: 'helmx/templates/templates.json' }), 'helmx/templates/templates.json': j({ templates: [{ id: 'dup-t', label: 'One', prompt: 'One' }, { id: 'dup-t', label: 'Two', prompt: 'Two' }] }) }, 'kit_duplicate_asset_id'],
-      ...(['nodeId', 'cwd', 'resources', 'managedByPlugin', 'system'] as const).map((field): [string, Record<string, string>, string] => [
+      ...(['resources', 'managedByPlugin', 'system'] as const).map((field): [string, Record<string, string>, string] => [
         `kit-forbidden-${field}`,
         { 'helmx/kit.json': j({ schemaVersion: 1, profiles: [{ id: 'bad-prof', path: 'helmx/profiles/bad-prof' }] }), 'helmx/profiles/bad-prof/profile.json': j({ name: 'Bad', [field]: 'forbidden-val' }), 'helmx/profiles/bad-prof/SYSTEM.md': '# Body\n' },
         'kit_manifest_invalid',
@@ -136,7 +136,7 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and corrupt
     for (const id of ['kit-sym-profile', 'kit-sym-plugin-file', 'kit-sym-helmx']) assert.deepEqual([byId.get(id)?.status, byId.get(id)?.errorCode], ['invalid_manifest', 'skill_path_escape'], id)
 
     await assertRejectsCode(() => kitSync.recordKit({ id: 'kit-dup-profile' }), 'kit_duplicate_asset_id', 400)
-    await assertRejectsCode(() => kitSync.recordKit({ id: 'kit-forbidden-nodeId' }), 'kit_manifest_invalid', 400)
+    await assertRejectsCode(() => kitSync.recordKit({ id: 'kit-forbidden-resources' }), 'kit_manifest_invalid', 400)
     await assertRejectsCode(() => kitSync.recordKit({ id: 'kit-sym-profile' }), 'skill_path_escape', 403)
 
     const corruptDir = join(root, 'corrupt-state')
@@ -184,7 +184,7 @@ describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, cross-kit owne
     const rec = await kitSync.recordKit({ id: 'kit-alpha' })
     assert.ok(rec.ok && rec.state?.profiles['reviewer'] && rec.state?.plugins['panel-a']?.embeddedDigest)
 
-    await profiles.save({ id: 'reviewer', name: 'Code Reviewer', model: 'openai/gpt-5', thinkingLevel: 'low', nodeId: 'dev-box', cwd: '/workspace/app', tags: [], restrictToCwd: false, starters: [{ label: 'Audit', prompt: 'Audit diff', pinToEmpty: true }], system: '# Reviewer v1\r\nFocus on correctness.\r\n' })
+    await profiles.save({ id: 'reviewer', name: 'Code Reviewer', model: 'openai/gpt-5', thinkingLevel: 'low', resources: [{ id: 'spec', name: 'Spec', kind: 'file', nodeId: 'dev-box', path: '/workspace/app/spec.md' }], tags: [], restrictToCwd: false, starters: [{ label: 'Audit', prompt: 'Audit diff', pinToEmpty: true }], system: '# Reviewer v1\r\nFocus on correctness.\r\n' })
     await writeText(join(dataDir, 'profiles', 'reviewer', 'MEMORY.md'), '# Private Memory\nNever touch!\n')
     const afterWeb = (await kitSync.listStatus()).kits[0]!
     assert.deepEqual([afterWeb.status, afterWeb.profiles.find((p) => p.id === 'reviewer')?.status], ['up_to_date', 'up_to_date'])
@@ -210,7 +210,7 @@ describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, cross-kit owne
     await templates.save('tpl-review', { label: 'PR Review', prompt: 'Review PR v1', model: 'tier/pro', modelScope: 'nextTurn' })
     await kitSync.recordKit({ id: 'kit-alpha' })
     const revAfter = (await profiles.get('reviewer'))!
-    assert.deepEqual([revAfter.cwd, revAfter.nodeId, revAfter.model, await readFile(join(dataDir, 'profiles', 'reviewer', 'MEMORY.md'), 'utf8')], ['/workspace/app', 'dev-box', 'openai/gpt-5', '# Private Memory\nNever touch!\n'])
+    assert.deepEqual([revAfter.resources, revAfter.model, await readFile(join(dataDir, 'profiles', 'reviewer', 'MEMORY.md'), 'utf8')], [[{ id: 'spec', name: 'Spec', kind: 'file', nodeId: 'dev-box', path: '/workspace/app/spec.md' }], 'openai/gpt-5', '# Private Memory\nNever touch!\n'])
     const afterRes = (await kitSync.listStatus()).kits[0]!
     assert.deepEqual([afterRes.status, afterRes.profiles.find((p) => p.id === 'architect')?.status, afterRes.templates.find((t) => t.id === 'tpl-notes')?.status], ['up_to_date', 'local_ahead', 'deleted_locally'])
 
@@ -274,7 +274,7 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, si
     await skills.saveCustomSkill('helper-skill', { skillMd: '---\nname: helper-skill\ndescription: Custom\n---\n# Helper\n', references: { 'references/tips.md': 'Tip 1\n' } })
     await skills.ensureSkill({ id: 'core-demo', skillMd: '---\nname: core-demo\ndescription: Managed\nmanagedByPlugin: core:skills\n---\n# Core\n', references: {} })
     await profiles.save({
-      id: 'reviewer', name: 'Reviewer', model: 'openai/gpt-5', thinkingLevel: 'medium', nodeId: 'workstation', cwd: '/Users/alice/secret-repo',
+      id: 'reviewer', name: 'Reviewer', model: 'openai/gpt-5', thinkingLevel: 'medium',
       resources: [{ id: 'guide', name: 'Local guide', kind: 'file', nodeId: 'private', path: '/private/guide.md' }],
       tags: ['review'], skills: ['helper-skill', 'core-demo'], restrictToCwd: true,
       starters: [{ label: 'Concrete', prompt: 'Check PR', model: 'openai/gpt-5', modelScope: 'nextTurn' }, { label: 'Tiered', prompt: 'Fast', autoSend: true, model: 'tier/fast', modelScope: 'session' }],
@@ -321,7 +321,7 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, si
     assert.ok(exp.warnings.some((w) => w.includes('exceeds 512 KiB')))
 
     const revJson = JSON.parse(exp.files['helmx/profiles/reviewer/profile.json']!) as Record<string, unknown>
-    for (const k of ['nodeId', 'cwd', 'resources', 'managedByPlugin', 'system', 'model']) assert.equal(revJson[k], undefined, k)
+    for (const k of ['resources', 'managedByPlugin', 'system', 'model']) assert.equal(revJson[k], undefined, k)
     assert.deepEqual([revJson['modelHint'], revJson['restrictToCwd']], ['openai/gpt-5', true])
     const st = revJson['starters'] as Array<Record<string, unknown>>
     assert.deepEqual([st[0]?.['model'], st[0]?.['modelScope'], st[0]?.['autoSend'], st[1]?.['autoSend'], st[1]?.['model'], st[1]?.['modelScope']], [undefined, undefined, undefined, true, 'tier/fast', 'session'])

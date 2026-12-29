@@ -67,17 +67,23 @@ test('Profile resources share pointer shapes and enforce unique IDs, names and a
   const workspace = { kind: 'workspace', name: 'Repo', id: 'repo', nodeId: 'remote-1', cwd: 'C:\\src' } as const
   const file = { kind: 'file', name: 'Résumé', id: 'spec', nodeId: 'local', path: '/docs/guide.md' } as const
   const ref = { kind: 'reference', name: 'Note', id: 'note', reference: { provider: 'custom:notes', id: 'guide', label: 'Guide', target: 'note:guide' } } as const
-  const resources: browserEntry.ProfileResource[] = [workspace, file, ref]
+  const resources: browserEntry.ProfileResource[] = [file, ref]
+  const pointers: browserEntry.ResourcePointer[] = [workspace, ...resources]
+  assert.deepEqual(browserEntry.normalizeResources(pointers), pointers)
+  assertHelmxError(() => browserEntry.normalizeResources([{ ...workspace, cwd: 'D:\\repo\\..\\secret' }]), 'validation_error', { status: 400 })
+  for (const fields of [{ nodeId: 'remote-1' }, { cwd: '/repo' }]) {
+    assert.throws(() => validateProfileInput({ id: 'review', ...fields }), /unknown field/)
+  }
   const profile: browserEntry.Profile = validateProfileInput({ id: 'review', resources })
   assert.deepEqual(profile, { id: 'review', resources })
   assert.deepEqual(browserEntry.validateProfileInput({ id: 'review', resources: [] }), { id: 'review', resources: [] })
   assert.equal(validateProfileInput({ id: 'review', resources: [{ ...file, name: ' Guide ' }] }).resources?.[0]?.name, 'Guide')
   assert.doesNotThrow(() => validateProfileInput({ id: 'review', resources: [{ ...file, name: '𠮷'.repeat(120) }] }))
   for (const invalid of [
-    null, {}, [null], [{ ...workspace, id: 'bad id' }], [{ ...file, nodeId: 'invalid/node' }],
-    [{ ...file, name: '  ' }], [{ ...workspace, nodeId: undefined }], [{ ...file, path: 'relative' }],
-    [{ ...file, path: '/docs/../secret' }], [{ ...workspace, cwd: 'D:\\repo\\..\\secret' }], [{ ...file, path: '/bad\npath' }],
-    [workspace, { ...file, id: 'repo' }], [file, { ...workspace, name: ' RE\u0301SUMÉ ' }], [{ ...workspace, path: '/extra' }],
+    null, {}, [null], [workspace], pointers, [{ ...file, id: 'bad id' }], [{ ...file, nodeId: 'invalid/node' }],
+    [{ ...file, name: '  ' }], [{ ...file, nodeId: undefined }], [{ ...file, path: 'relative' }],
+    [{ ...file, path: '/docs/../secret' }], [{ ...file, path: '/bad\npath' }],
+    [file, { ...ref, id: file.id }], [file, { ...ref, name: ' RE\u0301SUMÉ ' }], [{ ...file, cwd: '/extra' }],
     [{ ...ref, reference: { ...ref.reference, label: ' padded ' } }], [{ ...ref, reference: { ...ref.reference, hint: 'bad\nline' } }],
     [{ ...workspace, kind: 'noteScope', vault: 'personal', folder: '', vaultPath: '/docs' }],
     Array.from({ length: 65 }, (_, i) => ({ ...file, id: `f${i}`, name: `file${i}` })),

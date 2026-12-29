@@ -16,6 +16,7 @@ import {
   type AgentSpawnRequest,
   type ConversationPatch,
   type ConversationSummary,
+  type HelmxHostAgentApi,
   type NodePathUsage,
   type Profile,
 } from '@helmx/protocol'
@@ -31,7 +32,7 @@ import type { ModelRegistry } from './model-registry.js'
 import { requireModelRef } from './models.js'
 import { assertSpawnForkFields, resolveCleanForkAnchor, resolveForkMode, resolveInheritedModelOverride } from './spawn-fork.js'
 import { assertSpawnRequestModes } from './spawn-reattach.js'
-import { resolveSpawnTargetChain, resolveSpawnTargetNodeId, spawnSources, type SpawnCoordinates } from './spawn-target.js'
+import { assertParentCwdScope, resolveSpawnTargetChain, type SpawnCoordinates } from './spawn-target.js'
 import {
   assertSpawnRequestTitle,
   isSpawnConversationInTurn,
@@ -44,20 +45,14 @@ import {
 import type { HelmxStore } from './store.js'
 import { initialConversationState } from './store/conversation-repo.js'
 import { validateJsonSchema, type StructuredOutputSession } from './structured-output.js'
-import { normalizeSessionCwd, resolveTargetPlatform, trustedPlatformFromEnvFabric } from './target-cwd.js'
+import { normalizeSessionCwd, trustedPlatformFromEnvFabric } from './target-cwd.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import { runGate } from './tools.js'
-import { cwdScopeViolationText } from './tools/cwd-scope.js'
 
 function spawnCoordinates(
-  parent: { nodeId?: string; cwd?: string }, profile: Profile | undefined, forkSameProfile: boolean,
-  requestNodeId?: string, requestCwd?: string,
+  parent: { nodeId?: string; cwd?: string }, requestNodeId?: string, requestCwd?: string,
 ): SpawnCoordinates {
-  return {
-    parentNodeId: parent.nodeId, parentCwd: parent.cwd,
-    profileNodeId: profile?.nodeId, profileCwd: profile?.cwd,
-    forkSameProfile, requestNodeId, requestCwd,
-  }
+  return { parentNodeId: parent.nodeId, parentCwd: parent.cwd, requestNodeId, requestCwd }
 }
 
 function validateSpawnRequest(request: AgentSpawnRequest, agentId = 'subagent') {
@@ -73,6 +68,7 @@ interface RuntimeAgentSpawnDeps {
   readonly registry: Registry
   readonly tracker: ConversationTracker
   readonly conversations: ConversationService
+  reserveProfileBinding(id: string): Disposable
   readonly events: EventHub
   readonly envFabric: ExecutionTargetPort
   readonly models: ModelRegistry
@@ -205,63 +201,15 @@ export class RuntimeAgentSpawn {
     this.structuredOutputSessions.delete(conversationId)
   }
 
-  private assertParentCwdScope(
-    parentConversationId: number, opts: SpawnCoordinates, nodeLabel: 'requested' | 'resolved',
-  ): void {
-    const parentNodeId = opts.parentNodeId ?? 'local'
-    const { nodeId: effectiveNodeId, usableProfileCwd } = spawnSources(opts)
-    if (effectiveNodeId !== parentNodeId) {
-      const noun =
-        nodeLabel === 'resolved' && opts.requestNodeId === undefined
-          ? `resolved spawn target node '${effectiveNodeId}'`
-          : opts.requestNodeId !== undefined
-            ? `requested nodeId '${effectiveNodeId}'`
-            : `profile target node '${effectiveNodeId}'`
-      throw new HelmxError(
-        'path_outside_workspace',
-        `path_outside_workspace: ${noun} differs from parent conversation node '${parentNodeId}'; this conversation is restricted to its working directory (Profile.restrictToCwd)`,
-        403,
-        {
-          parentConversationId,
-          parentNodeId,
-          ...(opts.requestNodeId !== undefined ? { requestedNodeId: opts.requestNodeId } : {}),
-          ...(nodeLabel === 'resolved' ? { resolvedNodeId: effectiveNodeId } : {}),
-        },
-      )
-    }
-    const profileCwd = opts.forkSameProfile ? undefined : usableProfileCwd?.trim()
-    const targetCwd = opts.requestCwd ?? (profileCwd || undefined)
-    if (targetCwd !== undefined && opts.parentCwd !== undefined) {
-      const parentPlatform = resolveTargetPlatform(parentNodeId, trustedPlatformFromEnvFabric(this.deps.envFabric))
-      const violation = cwdScopeViolationText(targetCwd, opts.parentCwd, parentPlatform, { allowRoot: true })
-      if (violation !== undefined) {
-        throw new HelmxError('path_outside_workspace', violation, 403, {
-          parentConversationId,
-          ...(opts.requestCwd !== undefined ? { requestedCwd: opts.requestCwd } : { profileCwd: targetCwd }),
-          parentCwd: opts.parentCwd,
-        })
-      }
-    }
+  private assertParentCwdScope(parentConversationId: number, opts: SpawnCoordinates): void {
+    assertParentCwdScope(parentConversationId, opts, trustedPlatformFromEnvFabric(this.deps.envFabric))
   }
 
   private async assertSpawnCwdScope(request: AgentSpawnRequest): Promise<void> {
-    if (
-      this.deps.toolDeps.restrictToCwdOf === undefined ||
-      ((request.reattach !== undefined || request.resume !== undefined) && request.cwd === undefined && request.nodeId === undefined)
-    ) return
+    if (request.cwd === undefined && request.nodeId === undefined) return
     const parent = this.deps.store.getConv(request.parentConversationId)
-    if (!parent || !(await this.deps.toolDeps.restrictToCwdOf(request.parentConversationId))) return
-    const { profileId, forkSameProfile } = resolveForkMode(request.agentType, request.fork, parent.profileId)
-    const profile =
-      request.reattach === undefined &&
-      request.resume === undefined &&
-      (request.nodeId === undefined || request.cwd === undefined) &&
-      !profileId.includes(':') &&
-      typeof this.deps.conversations?.readProfile === 'function'
-        ? await this.deps.conversations.readProfile(profileId)
-        : undefined
-    const target = spawnCoordinates(parent, profile, forkSameProfile, request.nodeId, request.cwd)
-    this.assertParentCwdScope(request.parentConversationId, target, 'requested')
+    if (!parent || !(await this.deps.toolDeps.restrictToCwdOf?.(request.parentConversationId))) return
+    this.assertParentCwdScope(request.parentConversationId, spawnCoordinates(parent, request.nodeId, request.cwd))
   }
 
   private async preflightForkRequest(request: AgentSpawnRequest): Promise<number | undefined> {
@@ -287,6 +235,9 @@ export class RuntimeAgentSpawn {
     }
     return this.deps.hookBridge.runHookAround('agent_spawn', request, async (finalRequest) => {
       validateSpawnRequest(finalRequest, request.agentId)
+      if (finalRequest.cwd !== request.cwd || finalRequest.nodeId !== request.nodeId || finalRequest.parentConversationId !== request.parentConversationId) {
+        await this.assertSpawnCwdScope(finalRequest)
+      }
       if (finalRequest.resume === undefined && finalRequest.reattach === undefined) {
         this.deps.conversations.assertCanAttachChild(finalRequest.parentConversationId)
       }
@@ -304,7 +255,8 @@ export class RuntimeAgentSpawn {
       const resolvedAttachments = finalRequest.attachments?.length
         ? await this.deps.conversations.resolveAuthorizedAttachments(finalRequest.parentConversationId, finalRequest.attachments)
         : undefined
-      return runNativeSpawn(this.nativeDeps(finalRequest, resolvedAttachments, resolvedAnchor), finalRequest)
+      using bindings = new DisposableStack()
+      return await runNativeSpawn(this.nativeDeps(finalRequest, resolvedAttachments, resolvedAnchor, bindings), finalRequest)
     })
   }
 
@@ -312,7 +264,9 @@ export class RuntimeAgentSpawn {
     finalRequest: AgentSpawnRequest,
     resolvedAttachments: ReadonlyArray<ResolvedAttachmentItem> | undefined,
     resolvedAnchor: number | undefined,
+    bindings: DisposableStack,
   ): NativeSpawnDeps {
+    let profile: Profile | undefined
     const { store, harness, registry, tracker, conversations, events, envFabric, models } = this.deps
     return {
       ...this.deps.toolDeps,
@@ -340,7 +294,11 @@ export class RuntimeAgentSpawn {
             }),
           }
         : {}),
-      resolveProfile: (id) => conversations.readProfile(id),
+      resolveProfile: async (id) => {
+        if (finalRequest.resume === undefined) bindings.use(this.deps.reserveProfileBinding(id))
+        profile = await conversations.readProfile(id)
+        return profile
+      },
       getModelOverride: (id) => store.getConv(id)?.modelOverride,
       getParentOfConversation: (id) => store.getConv(id)?.parentConversationId,
       getConversation: (id) => (store.getConv(id) ? conversations.withOwnership(tracker.summaryOf(id)) : undefined),
@@ -352,7 +310,10 @@ export class RuntimeAgentSpawn {
       updateChildConversationGuarded: (id, patch) => conversations.updateConversationGuarded(id, patch, { expectedOwnership: 'helmx' }),
       updateConversation: (id, patch) => this.deps.updateConversation(id, patch),
       installChildExtension: (ext) => registry.install(ext as never),
-      registerChildConversation: (opts) => this.registerChildConversation(finalRequest, opts),
+      registerChildConversation: async (opts) => {
+        await this.registerChildConversation(finalRequest, opts, profile!)
+        bindings.dispose()
+      },
       resolveForkAnchor: (parentId) =>
         resolvedAnchor !== undefined && parentId === finalRequest.parentConversationId
           ? Promise.resolve(resolvedAnchor)
@@ -379,10 +340,9 @@ export class RuntimeAgentSpawn {
     }
   }
 
-  private async registerChildConversation(finalRequest: AgentSpawnRequest, opts: RegisterChildConversationOptions): Promise<void> {
+  private async registerChildConversation(finalRequest: AgentSpawnRequest, opts: RegisterChildConversationOptions, profile: Profile): Promise<void> {
     const { store, tracker, conversations, events, models, stashService } = this.deps
     const { childId, parentId, profileId, childCwd, modelMirror, tags, thinkingLevel, nodeId, thinkingLevelOverride, title, forkedFrom } = opts
-    const profile = await conversations.readProfile(profileId)
     const parentMeta = store.getConv(parentId)
     const { forkSameProfile } = resolveForkMode(profileId, finalRequest.fork, parentMeta?.profileId)
     const explicitModelOverride = finalRequest.model ? modelMirror : undefined
@@ -395,7 +355,7 @@ export class RuntimeAgentSpawn {
       const safe = stashService.redact(t)
       return protection?.capture(undefined, safe) ?? safe
     })
-    await conversations.commitChildRegistration(parentId, childId, () => {
+    await conversations.commitChildRegistration(parentId, childId, profile, () => {
       if (forkedFrom) conversations.recordForkSource(childId, forkedFrom.conversationId, forkedFrom.entryId)
       store.upsertConv({
         id: childId,
@@ -405,7 +365,7 @@ export class RuntimeAgentSpawn {
         parentConversationId: parentId,
         ...(finalRequest.parentToolCallId ? { parentToolCallId: finalRequest.parentToolCallId } : {}),
         ownedBy: 'helmx',
-        nodeId: nodeId ?? resolveSpawnTargetNodeId(profile?.nodeId, parentMeta?.nodeId, forkSameProfile, finalRequest.nodeId),
+        nodeId,
         cwd: childCwd,
         model: modelMirror,
         thinkingLevel: thinkingLevel ?? '',
@@ -414,7 +374,7 @@ export class RuntimeAgentSpawn {
         ...initialConversationState(now),
       })
     })
-    conversations.setEffectiveModelRef?.(childId, inheritedOverride ?? (profile?.model || models.defaultModel))
+    conversations.setEffectiveModelRef?.(childId, inheritedOverride ?? (profile.model || models.defaultModel))
     await store.flushPublic()
     if (conversations.deletingModeOf(childId) !== undefined || store.isDeleted(childId)) return
     await tracker.withObservation(childId, () => {
@@ -432,14 +392,7 @@ export class RuntimeAgentSpawn {
     return runGate(this.deps.toolDeps, command, { ...options, ...(nodeId !== undefined ? { nodeId } : {}) })
   }
 
-  async resolveSpawnTarget(input: {
-    parentConversationId: number
-    profileId?: string
-    requestNodeId?: string
-    requestCwd?: string
-    fork?: boolean
-    ignoreParentCwdScope?: boolean
-  }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }> {
+  async resolveSpawnTarget(input: Parameters<HelmxHostAgentApi['resolveSpawnTarget']>[0]) {
     if (input.requestNodeId !== undefined && !isValidNodeId(input.requestNodeId)) {
       throw new HelmxError('validation_error', `requestNodeId must match ${NODE_ID_PATTERN} (received ${String(input.requestNodeId)})`, 400, { requestNodeId: input.requestNodeId })
     }
@@ -447,18 +400,20 @@ export class RuntimeAgentSpawn {
     if (!parent) {
       throw new HelmxError('not_found', `Parent conversation ${input.parentConversationId} not found; cannot resolve spawn target`, 404, { parentConversationId: input.parentConversationId })
     }
-    const { profileId, forkSameProfile } = resolveForkMode(input.profileId, input.fork, parent.profileId)
-    const isExternalRuntime = profileId.includes(':')
-    const profile = isExternalRuntime ? undefined : await this.deps.conversations.readProfile(profileId)
-    if (!isExternalRuntime && !profile) {
+    const { profileId } = resolveForkMode(input.profileId, input.fork, parent.profileId)
+    if (!profileId.includes(':') && !(await this.deps.conversations.readProfile(profileId))) {
       throw new HelmxError('not_found', `agentType '${profileId}' is not a registered Profile (profiles/${profileId} not found)`, 404)
     }
-    const target = spawnCoordinates(parent, profile, forkSameProfile, input.requestNodeId, input.requestCwd)
+    const requestedNode = input.requestNodeId ?? (input.topLevel ? 'local' : undefined)
+    if (input.topLevel && requestedNode !== 'local' && input.requestCwd === undefined) {
+      throw new HelmxError('validation_error', 'A remote top-level target requires an explicit working directory', 400)
+    }
+    const target = spawnCoordinates(parent, requestedNode, input.requestCwd ?? (input.topLevel ? this.deps.toolDeps.defaultCwd : undefined))
     if (input.ignoreParentCwdScope !== true && await this.deps.toolDeps.restrictToCwdOf?.(input.parentConversationId)) {
-      this.assertParentCwdScope(input.parentConversationId, target, 'resolved')
+      this.assertParentCwdScope(input.parentConversationId, target)
     }
     const { nodeId, sourceCwd } = resolveSpawnTargetChain({
-      ...target, defaultCwd: this.deps.toolDeps.defaultCwd, isExternalRuntime,
+      ...target, defaultCwd: this.deps.toolDeps.defaultCwd,
       normalize: (cwd, targetNodeId) =>
         normalizeSessionCwd(cwd, { nodeId: targetNodeId, trustedPlatform: trustedPlatformFromEnvFabric(this.deps.envFabric), entry: 'resolve_spawn_target' }),
     })

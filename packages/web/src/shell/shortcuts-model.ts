@@ -140,7 +140,6 @@ export const isSlashShortcutKey = (e: ShortcutKeyEventShape, o?: SymbolShortcutM
 export const isSemicolonShortcutKey = (e: ShortcutKeyEventShape, o?: SymbolShortcutMatchOptions): boolean =>
   !isImeComposing(e, o?.blockProcessKeyCode ?? false) && (e.key === ';' || e.key === '；' || e.code === 'Semicolon')
 
-/** A new topic opens the preferred role in the role's default environment. */
 export function resolveNewTopicTarget(input: AgentStandingsInput, lastCreatedProfileId?: string): ResolvedTarget {
   const first = buildNewTopicCandidates(input, lastCreatedProfileId)[0]
   return first ? { kind: 'agent', profileId: first.profileId } : { kind: 'profiles' }

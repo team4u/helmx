@@ -3,6 +3,7 @@ import {
   isPlainObject, isValidNodeId, isValidProfileId, MODEL_REF_PATTERN, MODEL_THINKING_LEVELS, sameJsonValue,
   type ContextReference, type ConversationInit,
 } from '@helmx/protocol/browser'
+import { isDraftScope, isWorkspaceId } from '../../lib/target-path-model.js'
 import type { SubmitInputPayload } from '../../lib/api.js'
 import { isValidArtifactId } from '../composer-drag-drop.js'
 import { mergeContextReferences } from '../context-references.js'
@@ -42,8 +43,11 @@ const validModel = (model: unknown) => model === undefined || (typeof model === 
 const only = (obj: Record<string, unknown>, keys: string[]) => Object.keys(obj).every(key => keys.includes(key))
 
 export function validStandbyInit(init: unknown): init is ConversationInit {
-  return isPlainObject(init) && only(init, ['profileId', 'nodeId', 'cwd', 'model']) &&
-    typeof init.profileId === 'string' && isValidProfileId(init.profileId) && isValidNodeId(init.nodeId) &&
+  return isPlainObject(init) && only(init, ['profileId', 'scope', 'workspaceId', 'nodeId', 'cwd', 'model']) &&
+    typeof init.profileId === 'string' && isValidProfileId(init.profileId) && (init.nodeId === undefined || isValidNodeId(init.nodeId)) &&
+    (init.scope === undefined || (isDraftScope(init.scope) && Object.keys(init.scope).length === 2)) &&
+    (init.workspaceId === undefined || (init.scope !== undefined && init.nodeId === undefined && init.cwd === undefined &&
+      isWorkspaceId(init.workspaceId))) &&
     (init.cwd === undefined || (typeof init.cwd === 'string' && !init.cwd.includes('\0') && isAbsoluteTargetPath(init.cwd))) &&
     validModel(init.model)
 }

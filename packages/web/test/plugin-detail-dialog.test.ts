@@ -59,6 +59,10 @@ test('PluginDetailDialog：SSR 元信息、能力清单、open=false、无图标
   assertMatches(html, [/class="[^"]*helmx-modal[^"]*"/, /role="dialog"/, /工作流引擎/, /builtin:workflow/, /v1\.2\.0/, /subagent/, /cleanup_worktree/, /run/, /inspect/, /before_turn/, /turn_settled/, /Enabled/, /Disable plugin/])
   assert.doesNotMatch(html, EMOJI_RE)
 
+  const requiredHtml = renderDrawerHtml({ plugin: makePlugin({ required: true }) })
+  assertMatches(requiredHtml, [/System required/, /Enabled/, /cleanup_worktree/])
+  assert.doesNotMatch(requiredHtml, /Disable plugin|Enable plugin|Force disable|Uninstall plugin/)
+
   const closedHtml = renderDrawerHtml({ open: false })
   assert.doesNotMatch(closedHtml, /class="[^"]*helmx-modal[^"]*"|工作流引擎/)
 

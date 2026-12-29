@@ -255,8 +255,10 @@
         "parentConversationId",
         "profileId",
         "requestId",
+        "scope",
         "tags",
-        "title"
+        "title",
+        "workspaceId"
       ]
     },
     {
@@ -1138,12 +1140,10 @@
         "id:opt"
       ],
       "inputFields": [
-        "cwd",
         "id",
         "managedByPlugin",
         "model",
         "name",
-        "nodeId",
         "resources",
         "restrictToCwd",
         "skills",
@@ -1215,12 +1215,10 @@
         "id:req"
       ],
       "inputFields": [
-        "cwd",
         "id",
         "managedByPlugin",
         "model",
         "name",
-        "nodeId",
         "profileId",
         "resources",
         "restrictToCwd",
@@ -2304,6 +2302,7 @@
         "draft",
         "expectedCwd",
         "expectedNodeId",
+        "expectedScope",
         "goal",
         "model",
         "profileId",
@@ -2438,24 +2437,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:projects:attach",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "fromProjectId",
-        "projectId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:projects:attach_candidates",
-      "visibility": "public",
-      "inputFields": [
-        "after",
-        "projectId",
-        "q"
-      ]
-    },
-    {
       "qualifiedId": "builtin:projects:complete_projects",
       "visibility": "public",
       "inputFields": [
@@ -2500,14 +2481,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:projects:detach",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "projectId"
-      ]
-    },
-    {
       "qualifiedId": "builtin:projects:file_conversation",
       "visibility": "public",
       "inputFields": [
@@ -2528,6 +2501,24 @@
       "inputFields": [
         "includeActivity",
         "includeArchived"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:projects:move",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "fromProjectId",
+        "projectId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:projects:move_candidates",
+      "visibility": "public",
+      "inputFields": [
+        "after",
+        "projectId",
+        "q"
       ]
     },
     {
@@ -3630,8 +3621,10 @@
         "parentConversationId",
         "profileId",
         "requestId",
+        "scope",
         "tags",
-        "title"
+        "title",
+        "workspaceId"
       ]
     },
     {
@@ -4167,12 +4160,10 @@
       "qualifiedId": "core:profiles:create",
       "visibility": "public",
       "inputFields": [
-        "cwd",
         "id",
         "managedByPlugin",
         "model",
         "name",
-        "nodeId",
         "resources",
         "restrictToCwd",
         "skills",
@@ -4216,12 +4207,10 @@
       "qualifiedId": "core:profiles:update",
       "visibility": "public",
       "inputFields": [
-        "cwd",
         "id",
         "managedByPlugin",
         "model",
         "name",
-        "nodeId",
         "resources",
         "restrictToCwd",
         "skills",

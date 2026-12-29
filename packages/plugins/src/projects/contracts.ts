@@ -3,7 +3,7 @@ import type { ConversationActivityItem } from '../collaboration/activity.js'
 import { NOTES_VAULT_ID_RE } from '../notes/navigation.js'
 import { RESOURCE_MAX_ITEMS, resourceCoordinate, resourceFields, resourceVariants, s, type Infer } from '@helmx/protocol'
 
-export { PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, PROJECT_DIRECTORY_DOC, PROJECT_QUERY_REVISION_DOC } from './navigation.js'
+export { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, PROJECT_DIRECTORY_DOC, PROJECT_QUERY_REVISION_DOC } from './navigation.js'
 export const PROJECTS_PANEL_ID = 'projects' as const
 export const PROJECT_MEMBERSHIP_DOC = 'membership' as const
 export const PROJECT_CONTEXT_CAPABILITY_ID = 'helmx.project-context' as const
@@ -36,6 +36,7 @@ export type ProjectResource = Infer<typeof projectResourceSchema>
 export type Project = Infer<typeof projectSchema>
 export type ProjectMembership = Infer<typeof membershipSchema>
 export interface ProjectDirectory {
+  defaultGroupId: string
   revision: number
   groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }>
   membership: 'session'

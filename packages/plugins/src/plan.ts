@@ -145,7 +145,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       })
       ctx.action<Infer<typeof handoffSchema>, PlanHandoffResult>({
         id: PLAN_ACTION_HANDOFF,
-        description: 'Hand off to a target profile in a new top-level human conversation: a confirmed draft verbatim (with --expected-node-id and --expected-cwd from handoff_draft), else a model-distilled briefing around --goal, else the plan or recent conversation context (--profile-id, --conversation-id or --current, --title, --model, --thinking-level)',
+        description: 'Hand off to a target profile in a new top-level human conversation: a confirmed draft verbatim (with --expected-scope, --expected-node-id and --expected-cwd from handoff_draft), else a model-distilled briefing around --goal, else the plan or recent conversation context (--profile-id, --conversation-id or --current, --title, --model, --thinking-level)',
         ...publicAction,
         idempotent: false,
         // No CLI timeout: a timed-out submit is ambiguous (the server may already have created the conversation), so wait for the outcome.

@@ -38,7 +38,7 @@ test('historical edits retain their target and ordered attachments', () => {
     { text: '新文本' }, { editingEntryId: null }, { editingEntryId: 6 }, { attachments: [] },
     { attachments: [att('a1', '图')] }, { attachments: [...base.attachments].reverse() },
     { references: [{ provider: 'files', id: 'a', label: 'a' }] }, { modelOverride: { model: 'provider/model' } },
-    { independent: true }, { groups: [{ pluginId: 'test', id: 'b' }] },
+    { personalAssistant: true }, { groups: [{ pluginId: 'test', id: 'b' }] },
     { commandOwner: { pluginId: 'test', id: 'ping', slash: 'ping' } },
     { templateSession: { template: '{{slot}}', values: { slot: '文本' } } },
   ] satisfies Partial<ComposerDraft>[]) assert.equal(sameComposerDraft(base, { ...base, ...change }), false)

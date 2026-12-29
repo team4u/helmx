@@ -1,18 +1,18 @@
 import { useState } from 'react'
 import {
-  ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationPreview, useConversationSummaries, usePluginAction,
+  ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationPreview, useConversationSummaries, usePluginDocState,
   usePluginDoc, usePluginLocale, usePluginQuery, usePluginTranslator,
   type GroupAttentionItem,
 } from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary, OpenScreenOptions } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, KvGrid, List, ListRow, ModalDialog,
+  Badge, Button, Callout, EmptyState, HelmxIcon, KvGrid, List, ListRow, ModalDialog,
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
-import type { ProjectAttachCandidates, ProjectAttachCursor } from '../conversation-catalog.js'
+import type { ProjectMoveCandidates, ProjectMoveCursor } from '../conversation-catalog.js'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
-import { ProjectAssignment } from './assignment.tsx'
+import { AssignmentPicker, ProjectAssignment } from './assignment.tsx'
 import { ProjectReadError } from './detail-state.tsx'
 import { ConversationChoices, ProjectPager } from './shared.tsx'
 import { projectConversationsTarget, useProjectLink, useProjectQueryRevision, useText, type Text } from './project-model.ts'
@@ -44,12 +44,12 @@ export function ProjectHistory({ projectId, q, revision, openConversation }: {
   </ScreenSection>
 }
 
-export function AttachConversation({ project, close, saved }: {
+export function MoveConversation({ project, close, saved }: {
   project: Project; close: () => void; saved: () => void
 }) {
   const t = useText()
   const [query, setQuery] = useState('')
-  const label = t('Link conversation', '关联已有会话')
+  const label = t('Move conversation here', '移入会话')
   return <ProjectAssignment saved={saved}>{({ directory, selected, pending, stale, notice, choose }) => {
     const target = directory?.groups.find(g => g.id === project.id && !g.archived)
     const term = query.trim().slice(0, 1000)
@@ -57,7 +57,7 @@ export function AttachConversation({ project, close, saved }: {
       <Stack gap="md">
         <SearchBox value={query} onChange={setQuery} ariaLabel={label} placeholder={t('Title, ID, profile or directory', '标题、编号、角色或目录')} />
         {notice}
-        {directory && (target ? <AttachCandidates key={term} projectId={project.id} q={term} directory={directory} label={label}
+        {directory && (target ? <MoveCandidates key={term} projectId={project.id} q={term} directory={directory} label={label}
           pending={pending} stale={stale} selectedId={selected?.conversation.id} select={c => choose(c, target)} />
           : <Callout tone="warn">{t('Project unavailable', '项目不可用')}</Callout>)}
       </Stack>
@@ -65,23 +65,23 @@ export function AttachConversation({ project, close, saved }: {
   }}</ProjectAssignment>
 }
 
-function AttachCandidates({ projectId, q, directory, label, pending, stale, selectedId, select }: {
+function MoveCandidates({ projectId, q, directory, label, pending, stale, selectedId, select }: {
   projectId: string; q: string; directory: ProjectDirectory; label: string; pending: boolean; stale: boolean; selectedId?: number
-  select: (conversation: ProjectAttachCandidates['items'][number]) => void
+  select: (conversation: ProjectMoveCandidates['items'][number]) => void
 }) {
   const t = useText()
-  const [cursors, setCursors] = useState<Array<ProjectAttachCursor | undefined>>([undefined])
+  const [cursors, setCursors] = useState<Array<ProjectMoveCursor | undefined>>([undefined])
   const after = cursors.at(-1)
-  const query = usePluginQuery<ProjectAttachCandidates>('attach_candidates', { projectId, ...(q && { q }), ...(after && { after }) }, {
+  const query = usePluginQuery<ProjectMoveCandidates>('move_candidates', { projectId, ...(q && { q }), ...(after && { after }) }, {
     revision: `${directory.revision}/${stale}`, delay: q ? 200 : 0,
   })
   const { data } = query
   return <>
     <PluginQueryState query={query} />
-    {data && <ConversationChoices rows={data.items} label={label} empty={t('No conversations to link', '没有可关联的会话')}
+    {data && <ConversationChoices rows={data.items} label={label} empty={t('No conversations to move', '没有可移入的会话')}
       disabled={pending || !query.ready} selectedId={selectedId} select={select} describe={c => {
         const from = c.projectId
-        return from ? directory.groups.find(g => g.id === from)?.label ?? from : c.cwd
+        return directory.groups.find(g => g.id === from)?.label ?? from
       }} />}
     <ProjectPager offset={cursors.length - 1} size={1} more={!!data?.next} change={page => {
       if (page < cursors.length - 1) setCursors(cursors.slice(0, -1))
@@ -96,25 +96,22 @@ function ConversationDialog({ project, item, close, saved, revision }: {
   const t = useText()
   const openLink = useProjectLink()
   const preview = useConversationPreview()
-  const [detach, setDetach] = useState(false)
-  const action = usePluginAction({ onSuccess: saved })
+  const [moving, setMoving] = useState(false)
+  const { data: directory } = usePluginDocState<ProjectDirectory>('directory')
   const { conversation: c, targetConversationId, report, executions } = item
-  const canEdit = project.archivedAt === undefined
-  const ids = { projectId: project.id, conversationId: c.id }
+  const canMove = directory?.groups.some(g => g.id !== project.id && !g.archived)
   const jump = (address: string) => {
     close()
     openLink(address)
   }
-  const remove = t('Remove from project', '移出项目')
   return <ModalDialog open closeWatcher={false} title={c.title || `#${c.id}`} meta={<MonoId value={`#${c.id}`} />}
-    titleExtra={<Badge>{bucketLabels(t)[item.bucket]}</Badge>} onClose={close} closeDisabled={action.pending}
+    titleExtra={<Badge>{bucketLabels(t)[item.bucket]}</Badge>} onClose={close}
     footer={<>
-      {canEdit && <Button variant="danger" size="sm" disabled={action.pending} onClick={() => setDetach(true)}>{remove}</Button>}
+      {canMove && <Button size="sm" icon="arrow-right" onClick={() => setMoving(true)}>{t('Move to another project', '移动到其他项目')}</Button>}
       <div className="flex-1" />
       <Button size="sm" variant="primary" onClick={() => jump(target(c.id))}>{t('Open conversation', '打开原会话')}</Button>
     </>}>
     <Stack gap="md">
-      {action.error && <Callout tone="err">{action.error}</Callout>}
       <KvGrid items={[
         { key: t('Profile', '角色'), value: c.profileId },
         { key: t('Directory', '目录'), value: <span className="mono">{[c.nodeId, c.cwd].filter(Boolean).join(' · ')}</span> },
@@ -130,9 +127,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
       }} />
       {!!executions.length && <ExecutionRows executions={executions} jump={jump} close={close} />}
     </Stack>
-    <ConfirmDialog danger open={detach} onOpenChange={setDetach} title={remove} confirmText={t('Remove', '移出')} cancelText={t('Cancel', '取消')}
-      description={t(`Remove #${c.id} from “${project.name}”? The conversation will be kept.`, `将 #${c.id} 移出「${project.name}」？会话会保留。`)}
-      onConfirm={() => { setDetach(false); void action.run('detach', ids) }} />
+    {moving && <AssignmentPicker conversation={c} mobile={false} close={() => setMoving(false)} saved={saved} />}
   </ModalDialog>
 }
 

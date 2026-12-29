@@ -16,6 +16,7 @@ import {
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
 import { DEFAULT_PROFILE_ID, HelmxError, type ContentProtection, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
+import type { PluginHost } from '../plugins/plugin-host.js'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
 import { ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, resetHandoffDigest } from '../plugins/encrypted-session-doc.js'
 import { ensureDataDir, resolveDataDir, SecretStash } from '../services/index.js'
@@ -322,6 +323,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
 }
 
 export async function ensureInitialConversation(deps: {
+  initialize: () => ReturnType<PluginHost['initializeConversation']>
   harness: Harness
   store: HelmxStore
   tracker: ConversationTracker
@@ -332,7 +334,19 @@ export async function ensureInitialConversation(deps: {
   hasProvider?: (provider: string) => boolean
   cwd: string
 }): Promise<boolean> {
-  if (deps.store.isDeleted(ROOT_CONVERSATION_ID as number)) return false
+  const id = ROOT_CONVERSATION_ID as number
+  if (deps.store.isDeleted(id)) return false
+  if (!deps.store.getConv(id)) {
+    const existing = await getSdkConversation(deps.harness, id)
+    const hasHistory = existing && (await scanSdkEntries(existing, 'ascending', 1, undefined)).items.length > 0
+    if (hasHistory || await deps.store.hasPersistedConversationReferences(id)) {
+      throw new HelmxError(
+        'store_data_corrupted',
+        `conversation #${id} has persisted data but its helmx_conversations metadata row is missing`,
+        500, { conversationId: id },
+      )
+    }
+  }
   let deferredTierAlignment = false
   let resolved: ResolvedModelRef | undefined
   try {
@@ -345,17 +359,17 @@ export async function ensureInitialConversation(deps: {
   if (modelRef && deps.hasProvider?.(modelRef.provider) === false) deferredTierAlignment = true
   const thinking = await deps.conversations.resolveEffectiveThinkingLevel(undefined, DEFAULT_PROFILE_ID, modelRef, resolved?.tierThinkingLevel)
   const sdkThinking = asSdkThinkingLevel(thinking)
-  const root = await deps.harness.root(BACKGROUND_CONTEXT, {
+  await deps.harness.root(BACKGROUND_CONTEXT, {
     agent: {
       ...(modelRef ? { model: modelRef } : {}),
       ...(sdkThinking ? { thinkingLevel: sdkThinking } : {}),
     },
   })
-  const id = root.id as number
   if (deps.store.isDeleted(id)) return false
   if (!deps.store.getConv(id)) {
+    const plan = deps.initialize()
     const now = Date.now()
-    deps.store.upsertConv({
+    await deps.store.registerConv({
       id,
       title: '',
       profileId: DEFAULT_PROFILE_ID,
@@ -365,8 +379,7 @@ export async function ensureInitialConversation(deps: {
       model: resolved?.canonicalRef ?? '',
       thinkingLevel: thinking ?? '',
       ...initialConversationState(now),
-    })
-    await deps.store.flushPublic()
+    }, undefined, plan)
     await deps.tracker.observe(id)
   }
   return deferredTierAlignment

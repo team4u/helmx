@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Button, ErrorText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -10,9 +10,9 @@ import { ENV_BLOCKER_CLEAR, envDraftError, type EnvDraft, type SessionEnvBlocker
 import { useEnvNodeHome } from './use-env-node-home.js'
 
 export function SessionEnvBar({
-  conversation, resources, sendBlocked, onBlockerChange,
+  conversation, sendBlocked, onBlockerChange,
 }: {
-  conversation: ConversationSummary; resources?: Profile['resources']; sendBlocked: boolean; onBlockerChange: (blocker: SessionEnvBlocker) => void
+  conversation: ConversationSummary; sendBlocked: boolean; onBlockerChange: (blocker: SessionEnvBlocker) => void
 }) {
   const nodes = useNodes()
   const { pushNotice } = useStoreActions()
@@ -66,7 +66,6 @@ export function SessionEnvBar({
         nodeAriaLabel={t('composer.env.nodeAria')} cwdAriaLabel={t('composer.env.cwdAria')}
         cwdPlaceholder={draft.nodeId === currentNodeId ? t('composer.env.cwdPlaceholderSameNode') : t('composer.env.cwdPlaceholder')}
         cwdInvalid={shownError !== null}
-        resources={resources} onWorkspaceChange={next => { cancelPending(); setError(null); setDraft(next) }}
         onNodeChange={(nextNodeId) => { setError(null); onNodeChange(draft, nextNodeId) }}
         onCwdChange={(nextCwd) => { setError(null); clearError(); setDraft((p) => ({ ...p, cwd: nextCwd })) }}
         onCwdKeyDown={(e) => {

@@ -153,12 +153,12 @@ describe('btw-plugin pure helpers & client models', () => {
 
 describe('BtwRunner lifecycle & guards', () => {
   function createRunnerHarness(opts: {
-    project?: { resolve: (id: number) => { id: string } | undefined; attach: () => void }
+    project?: { resolve: (id: number) => { id: string } | undefined; onCreate?: () => void }
     forkModel?: string
     onCopy?: (targetId: number) => void
     parentReadOnly?: boolean; idleTtlMs?: number; isClosing?: boolean
     config?: { model?: string; timeoutMs?: number; idleTtlMs?: number }
-    profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; nodeId?: string; cwd?: string; model?: string }>
+    profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; model?: string }>
     plugins?: Array<{ id: string; enabled: boolean }>; modelCatalog?: ModelCatalog
     planView?: unknown; resolveSpawnError?: Error; redact?: (s: string) => string
   } = {}) {
@@ -166,7 +166,7 @@ describe('BtwRunner lifecycle & guards', () => {
     const docMap = new Map<number, BtwSessionState | null>()
     const convs = new Map<number, ConversationSummary>([[10, makeConv(10, { title: 'Parent' })]])
     const entriesByConv = new Map<number, ConversationEntry[]>()
-    const profilesMap = new Map(Object.entries(opts.profiles ?? { assistant: { id: 'assistant', name: 'Assistant' }, reviewer: { id: 'reviewer', name: 'Reviewer', cwd: '/review-repo', nodeId: 'remote-1', model: 'faux/reviewer-1' } }))
+    const profilesMap = new Map(Object.entries(opts.profiles ?? { assistant: { id: 'assistant', name: 'Assistant' }, reviewer: { id: 'reviewer', name: 'Reviewer', model: 'faux/reviewer-1' } }))
     const pluginsList = opts.plugins ?? [{ id: BTW_PLUGIN_ID, enabled: true }, { id: 'builtin:plan', enabled: opts.planView !== undefined }]
     let nextChildId = 700; let nowValue = 5_000; let parentReadOnly = opts.parentReadOnly === true; let isClosing = opts.isClosing === true; let kvFlushCount = 0
 
@@ -192,7 +192,7 @@ describe('BtwRunner lifecycle & guards', () => {
     const fakeCtx = {
       pluginId: BTW_PLUGIN_ID,
       consume(id: string) {
-        if (id === PROJECT_CONTEXT_CAPABILITY_ID && opts.project) return [{ pluginId: 'test:projects', impl: { resolve: opts.project.resolve } }]
+        if (id === PROJECT_CONTEXT_CAPABILITY_ID) return [{ pluginId: 'test:projects', impl: { resolve: opts.project?.resolve ?? (() => ({ id: 'personal' })) } }]
         if (id !== CONVERSATION_ACTION_GUARD_CAPABILITY_ID || !parentReadOnly) return []
         return [{ pluginId: 'builtin:plan', impl: { assertActionAllowed() { throw new HelmxError('action_read_only_violation', 'plan', 403) } } }]
       },
@@ -216,7 +216,9 @@ describe('BtwRunner lifecycle & guards', () => {
         markConversationOwnership: (id: number, owner: 'human' | 'helmx') => { const p = convs.get(id); if (p) convs.set(id, { ...p, ownedBy: owner }) },
         getConversationDetail: async (id: number) => ({ ...(convs.get(id) ?? makeConv(id)), entries: entriesByConv.get(id) ?? [] }),
         createConversation: async (init: Record<string, unknown>) => {
-          createdInits.push(init); const id = ++nextChildId
+          createdInits.push(init)
+          opts.project?.onCreate?.()
+          const id = ++nextChildId
           const child = makeConv(id, { title: (init['title'] as string) ?? `btw #${id}`, profileId: (init['profileId'] as string) ?? 'assistant', cwd: (init['cwd'] as string) ?? '/repo', nodeId: (init['nodeId'] as string) ?? 'local', model: (init['model'] as string) ?? 'faux/faux-1', tags: Array.isArray(init['tags']) ? [...(init['tags'] as string[])] : [], ownedBy: (init['ownedBy'] as 'human' | 'helmx') ?? 'helmx', status: 'working' })
           convs.set(id, child); return child
         },
@@ -225,12 +227,11 @@ describe('BtwRunner lifecycle & guards', () => {
         resolveSpawnTarget: async (input: { parentConversationId: number; profileId?: string; fork?: boolean }) => {
           resolvedTargets.push(input)
           if (opts.resolveSpawnError) throw opts.resolveSpawnError
-          const prof = input.profileId ? profilesMap.get(input.profileId) : undefined
-          return { nodeId: prof?.nodeId ?? 'local', sourceCwd: prof?.cwd ?? '/repo', parentCwd: convs.get(input.parentConversationId)?.cwd }
+          const parent = convs.get(input.parentConversationId)!
+          return { nodeId: parent.nodeId ?? 'local', sourceCwd: parent.cwd, parentCwd: parent.cwd }
         },
         invokeAction: async (pid: string, aid: string) => {
           if (pid === 'builtin:plan' && aid === 'get') return opts.planView
-          if (pid === 'test:projects' && aid === 'attach') return opts.project!.attach()
           throw new HelmxError('not_found', 'unknown', 404)
         },
         deliverAgentReport: async (conversationId: number, text: string, reportOpts: Record<string, unknown>) => { deliveredReports.push({ conversationId, text, opts: reportOpts }) },
@@ -253,11 +254,11 @@ describe('BtwRunner lifecycle & guards', () => {
   }
 
   test('a stale expected scope cannot replace the open side question or create a peer', async () => {
-    const h = createRunnerHarness({ project: { resolve: () => ({ id: 'beta' }), attach() {} } })
+    const h = createRunnerHarness({ project: { resolve: () => ({ id: 'beta' }) } })
     const input = { question: 'Review', keepOpen: true, wait: false }
     const scope = { pluginId: 'test:projects', id: 'beta' }
     await h.runner.ask(10, { ...input, expectedScope: scope })
-    for (const expectedScope of [null, { ...scope, id: 'alpha' }, { ...scope, pluginId: 'other' }]) {
+    for (const expectedScope of [{ ...scope, id: 'alpha' }, { ...scope, pluginId: 'other' }]) {
       await assertRejectsCode(() => h.runner.ask(10, { ...input, expectedScope }), 'project_membership_changed', 409)
     }
     assert.deepEqual(h.forkParents, [10])
@@ -267,10 +268,9 @@ describe('BtwRunner lifecycle & guards', () => {
     await h.runner.stopAll()
   })
 
-  test('project attach failure or concurrent move rolls back /btw without submitting input', async () => {
+  test('project initialization failure or concurrent move rolls back /btw without submitting input', async () => {
     const forked = createRunnerHarness({ project: {
       resolve: id => ({ id: id === 10 ? 'alpha' : 'beta' }),
-      attach() { assert.fail('Independent forks initialize membership on creation') },
     } })
     await assertRejectsCode(() => forked.open('Project?'), 'project_membership_changed', 409)
     assert.deepEqual([...forked.convs.keys()], [10])
@@ -279,13 +279,14 @@ describe('BtwRunner lifecycle & guards', () => {
       let parentProject = 'alpha'
       const h = createRunnerHarness({ project: {
         resolve: id => ({ id: id === 10 ? parentProject : 'alpha' }),
-        attach() {
+        onCreate() {
           if (fail) throw new HelmxError('project_not_found', 'deleted', 404)
           parentProject = 'beta'
         },
       } })
       await assertRejectsCode(() => h.open('Project?', { profileId: 'reviewer' }),
         fail ? 'project_not_found' : 'project_membership_changed', fail ? 404 : 409)
+      assert.deepEqual(h.createdInits[0]!['scope'], { pluginId: 'test:projects', id: 'alpha' })
       assert.deepEqual([...h.convs.keys()], [10])
       assert.deepEqual(h.submitted, [])
       assert.ok(!h.kvMap.size && !h.managedLocks.size && !h.docMap.size)
@@ -296,7 +297,7 @@ describe('BtwRunner lifecycle & guards', () => {
     for (const moveSource of [true, false]) {
       let moved: number | undefined
       const h = createRunnerHarness({
-        project: { resolve: id => ({ id: id === moved ? 'beta' : 'alpha' }), attach() {} },
+        project: { resolve: id => ({ id: id === moved ? 'beta' : 'alpha' }) },
         onCopy: targetId => { moved = moveSource ? 10 : targetId },
       })
       await assertRejectsCode(() => h.runner.ask(10, {
@@ -497,7 +498,7 @@ describe('BtwRunner lifecycle & guards', () => {
     const h = createRunnerHarness({
       profiles: {
         assistant: { id: 'assistant', name: 'Assistant' },
-        reviewer: { id: 'reviewer', name: 'Reviewer', nodeId: 'node-r', cwd: '/review', model: 'faux/rev-1' },
+        reviewer: { id: 'reviewer', name: 'Reviewer', model: 'faux/rev-1' },
         'disabled-prof': { id: 'disabled-prof', name: 'Disabled', managedByPlugin: 'ext:disabled' },
       },
       plugins: [{ id: BTW_PLUGIN_ID, enabled: true }, { id: 'builtin:plan', enabled: true }, { id: 'ext:disabled', enabled: false }],
@@ -514,7 +515,8 @@ describe('BtwRunner lifecycle & guards', () => {
 
     // Cross-profile ask builds <upstream_context> + <active_plan>
     const cross = await h.open('@reviewer Check lock ordering')
-    assert.ok(cross.crossProfile && cross.profileId === 'reviewer' && h.createdInits[0]!['nodeId'] === 'node-r')
+    assert.ok(cross.crossProfile && cross.profileId === 'reviewer')
+    assert.partialDeepStrictEqual(h.createdInits[0], { nodeId: 'local', cwd: '/repo', scope: { pluginId: 'test:projects', id: 'personal' } })
     assert.ok(h.submitted.at(-1)!.text.includes('<upstream_context') && h.submitted.at(-1)!.text.includes('<active_plan') && h.submitted.at(-1)!.text.endsWith('\n\nCheck lock ordering'))
 
     // Offline node fails fast

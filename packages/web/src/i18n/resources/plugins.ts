@@ -2,6 +2,7 @@ import { defineMessages } from '../messages.js'
 
 export const pluginsMessages = defineMessages({
   'plugins.status.error': ['Error', '异常'],
+  'plugins.status.required': ['System required', '系统必需'],
   'plugins.installPlugin': ['Install plugin', '安装插件'],
   'plugins.desc.toolsPart': ['{count} tools', '{count} 个工具'],
   'plugins.desc.actionsPart': ['{count} actions', '{count} 个动作'],

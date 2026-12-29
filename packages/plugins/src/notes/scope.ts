@@ -90,7 +90,7 @@ export function createNotesScopeReader(
 ): NotesScopeReader {
   async function binding({ vault, nodeId, vaultPath }: NotesScope, signal?: AbortSignal) {
     signal?.throwIfAborted()
-    // Resolving also checks that the current node is online, including for the profile-backed default.
+    // Resolving also checks that the node hosting the Vault is online.
     const target = await registry.resolveVaultTarget(vault)
     signal?.throwIfAborted()
     if (target.id !== vault || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()

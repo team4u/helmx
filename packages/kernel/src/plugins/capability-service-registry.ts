@@ -10,7 +10,7 @@
  * - Provide read-only change subscription (`onCapabilityChanged`) so kernel subsystems (e.g.
  *   `ModelRegistry` consuming `'helmx.model-tiers'`) react without bespoke per-plugin host ports.
  */
-import { HelmxError, type ProvidedCapability } from '@helmx/protocol';
+import { CONVERSATION_INITIALIZER_CAPABILITY_ID, HelmxError, type ConversationInitializerCapability, type ProvidedCapability } from '@helmx/protocol';
 import { idempotentRelease } from './shared.js';
 
 /** Valid capability identifier format: lowercase alphanumeric start, up to 64 chars (`a-z`, `0-9`, `.`, `_`, `-`). */
@@ -56,7 +56,15 @@ export class CapabilityServiceRegistry {
         { pluginId, capabilityId },
       );
     }
-    return subscribe(this.entriesByCapability, capabilityId, { pluginId, impl });
+    if (capabilityId === CONVERSATION_INITIALIZER_CAPABILITY_ID && this.entriesByCapability.has(capabilityId)) {
+      throw new HelmxError('duplicate_conversation_initializer', `Conversation initialization already has an owner. Cannot register ${pluginId}.`, 409, { pluginId });
+    }
+    return subscribe(this.entriesByCapability, capabilityId, Object.freeze({ pluginId, impl }));
+  }
+
+  conversationInitializer() {
+    return this.entriesByCapability.get(CONVERSATION_INITIALIZER_CAPABILITY_ID)?.values().next().value as
+      ProvidedCapability<ConversationInitializerCapability> | undefined;
   }
 
   // Summary projection visits every conversation. Avoid materializing the full active plugin set per row.

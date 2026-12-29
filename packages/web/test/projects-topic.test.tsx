@@ -17,7 +17,7 @@ const pluginId = 'builtin:projects', screenId = 'projects', projectId = 'alpha'
 const overview = { kind: 'overview' as const, params: { fixed: '1', scope: `groups:${pluginId}/directory/${projectId}` } }
 const docKey = `${pluginId}/directory`
 const group = { id: projectId, label: 'Alpha', profileId: 'assistant', nodeId: 'remote-1', cwd: '/project' }
-const coordinate = { panel: 'primary' as const, profileId: 'assistant', nodeId: 'remote-1', cwd: '/project', draftScope: { pluginId, id: projectId } }
+const coordinate = { panel: 'primary' as const, profileId: 'assistant', draftScope: { pluginId, id: projectId } }
 afterEach(() => resetStandbyHarness(true))
 
 function setup() {
@@ -71,7 +71,7 @@ test('a project topic uses the default profile and project workspace and retries
     await waitForCondition(() => !!host.querySelector('.agent-standby-error'))
     await actClick(mustQuery(host, '.agent-standby-error button'))
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-1', cwd: '/project' }])
+    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: coordinate.draftScope }])
     assert.deepEqual(state.submitCalls[1], { id: 9, body: { text: 'coordinate', meta: { [pluginId]: { scopeId: projectId } } } })
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   })

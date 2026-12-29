@@ -1,7 +1,6 @@
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import {
-  MODEL_TIER_PREFIX, formatModelDisplay, type ModelDisplayResolver, parseModelTierRef,
-  type ConversationInit, type HostModelsSlice, type Profile,
+  formatModelDisplay, type ModelDisplayResolver, type ConversationInit, type DraftScope, type Profile,
 } from '@helmx/protocol/browser'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import type { AgentTarget } from '../../lib/target-path-model.js'
@@ -64,62 +63,30 @@ export const standbyEnvError = (
 ): string | null =>
   draft.envCustomized ? envDraftError({ nodeId: draft.envNodeId || 'local', cwd: draft.envCwd ?? '' } satisfies EnvDraft, t) : null
 
-export interface StandbyModelDefaultEnv {
-  readonly nodeId?: string
-  readonly cwd?: string
-}
-
-export function resolveStandbyModelDefaultEnv(
-  effectiveModel: string | undefined,
-  catalog: Pick<HostModelsSlice, 'models' | 'modelTiers'> | undefined,
-): StandbyModelDefaultEnv | undefined {
-  const ref = effectiveModel?.trim() ?? ''
-  if (ref === '' || catalog === undefined) return undefined
-  const isTier = parseModelTierRef(ref) !== undefined
-  const tier = isTier ? catalog.modelTiers?.find(item => `${MODEL_TIER_PREFIX}/${item.id}` === ref) : undefined
-  if (isTier && !tier) return undefined
-  const model = catalog.models.find(item => item.id === (tier?.model ?? ref))
-  const nodeId = tier?.defaultNodeId?.trim() || model?.defaultNodeId?.trim()
-  const cwd = tier?.defaultCwd?.trim() || model?.defaultCwd?.trim()
-  return nodeId || cwd ? { ...(nodeId && { nodeId }), ...(cwd && { cwd }) } : undefined
-}
-
 export interface StandbyDefaultEnv {
   nodeId: string
   cwd?: string
 }
 
-/** Single source of truth for the environment shown on the standby page and used by conversation creation. */
-export function resolveStandbyDefaultEnv(
-  draft: Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd'>,
-  profile?: Pick<Profile, 'nodeId' | 'cwd'>,
-  modelDefaultEnv?: StandbyModelDefaultEnv,
-): StandbyDefaultEnv {
-  if (draft.envCustomized) {
-    const cwd = (draft.envCwd ?? '').trim()
-    return { nodeId: draft.envNodeId || 'local', ...(cwd ? { cwd } : {}) }
-  }
-  const nodeId = modelDefaultEnv?.nodeId ?? profile?.nodeId ?? 'local'
-  const cwd = modelDefaultEnv?.cwd ??
-    (profile === undefined || profile.nodeId === undefined || profile.nodeId === nodeId ? profile?.cwd?.trim() || undefined : undefined)
-  return { nodeId, ...(cwd ? { cwd } : {}) }
+type DraftEnvironment = Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd'>
+
+/** The project directory is a preview. Only the server resolves an implicit workspace. */
+export function resolveStandbyDefaultEnv(draft: DraftEnvironment, project?: { nodeId?: string; cwd?: string }): StandbyDefaultEnv {
+  const nodeId = (draft.envCustomized ? draft.envNodeId : project?.nodeId) || 'local'
+  const cwd = (draft.envCustomized ? draft.envCwd : project?.cwd)?.trim()
+  return { nodeId, ...(cwd && { cwd }) }
 }
 
 export function buildStandbyCreateInit(
-  profileId: string,
-  draft: Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd' | 'model'>,
-  modelDefaultEnv?: StandbyModelDefaultEnv,
-  profile?: Pick<Profile, 'nodeId' | 'cwd'>,
+  profileId: string, draft: DraftEnvironment & Pick<StandbyDraftState, 'model'>, scope?: DraftScope, workspaceId?: string,
 ): ConversationInit {
-  const envInit = resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv)
-  return { profileId, ...envInit, ...(draft.model ? { model: draft.model } : {}) }
+  const location = workspaceId ? { workspaceId } : draft.envCustomized ? resolveStandbyDefaultEnv(draft) : {}
+  return { profileId, ...(scope && { scope }), ...location, ...(draft.model && { model: draft.model }) }
 }
 
 export interface StandbyProfileOption {
   profileId: string
   label: string
-  remoteNodeId: string | null
-  cwd?: string
   boundModel?: string
   boundModelShort?: string
   tags: ReadonlyArray<string>
@@ -133,14 +100,11 @@ export function buildStandbyProfileOptions(
   const byId = new Map(profiles.map((p) => [p.id, p] as const))
   return candidates.map((c) => {
     const p = byId.get(c.profileId)
-    const cwd = p?.cwd?.trim() || undefined
     const boundModel = p?.model?.trim() || undefined
     const boundModelShort = displayModel(boundModel).name
     return {
       profileId: c.profileId,
       label: c.label,
-      remoteNodeId: p?.nodeId && p.nodeId !== 'local' ? p.nodeId : null,
-      ...(cwd ? { cwd } : {}),
       ...(boundModel ? { boundModel } : {}),
       ...(boundModelShort ? { boundModelShort } : {}),
       tags: p?.tags ?? [],
@@ -152,14 +116,13 @@ export function filterStandbyProfileOptions(options: ReadonlyArray<StandbyProfil
   const q = query.trim().toLowerCase()
   if (q === '') return [...options]
   return options.filter((o) =>
-    [o.label, o.profileId, o.remoteNodeId, o.cwd, o.boundModel, o.boundModelShort, ...o.tags].some((v) => v != null && v.toLowerCase().includes(q)),
+    [o.label, o.profileId, o.boundModel, o.boundModelShort, ...o.tags].some((v) => v != null && v.toLowerCase().includes(q)),
   )
 }
 
-export function formatStandbyProfileMeta(o: Pick<StandbyProfileOption, 'profileId' | 'label' | 'cwd' | 'boundModelShort'>): string {
+export function formatStandbyProfileMeta(o: Pick<StandbyProfileOption, 'profileId' | 'label' | 'boundModelShort'>): string {
   const parts: string[] = []
   if (o.label.trim().toLowerCase() !== o.profileId.trim().toLowerCase()) parts.push(o.profileId)
-  if (o.cwd) parts.push(o.cwd)
   if (o.boundModelShort) parts.push(o.boundModelShort)
   return parts.join(' · ')
 }

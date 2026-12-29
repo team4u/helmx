@@ -31,10 +31,10 @@ function branchStart(rootId: number, members: readonly ConversationSummary[], so
   }
 }
 
-function scopedTrees({ scope, directories, directoryIssue, trees, ready }: ConversationActivity) {
+function scopedTrees({ scope, directoryIssue, trees, ready }: ConversationActivity) {
   if (!ready || !scope?.conversation || scope.id !== scope.rootId || directoryIssue) return []
-  const include = conversationRootFilter(scope.project, directories)
-  return trees.filter(({ root }) => (!include || include(root)) && (scope.project || !root.hasGroupMembership))
+  const include = conversationRootFilter(scope.project)
+  return trees.filter(({ root }) => include?.(root))
 }
 
 function snapshot({ scope, viewed, pending }: ConversationActivity, trees: ReturnType<typeof scopedTrees>,

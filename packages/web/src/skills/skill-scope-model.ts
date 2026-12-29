@@ -55,5 +55,5 @@ export function conversationSkillScope(c: { id: number; nodeId?: string; cwd?: s
 }
 export const standbySkillScope = (
   draft: { envCustomized: boolean; envNodeId?: string; envCwd?: string },
-  profile: { nodeId?: string; cwd?: string } | undefined,
-): SkillScope | undefined => buildScope(draft.envCustomized ? draft.envNodeId : profile?.nodeId, draft.envCustomized ? draft.envCwd : profile?.cwd)
+  environment: { nodeId?: string; cwd?: string } | undefined,
+): SkillScope | undefined => buildScope(draft.envCustomized ? draft.envNodeId : environment?.nodeId, draft.envCustomized ? draft.envCwd : environment?.cwd)

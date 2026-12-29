@@ -4,11 +4,13 @@ import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { isPositiveInt, assertNoExtraPositionals, coerceTags, errMessage, printPlainText, printResult } from './shared.js'
+import { PROJECT_FLAG, selectedProject, isPositiveInt, assertNoExtraPositionals, coerceTags, errMessage, printPlainText, printResult } from './shared.js'
 
 const askFlags: FlagSpec[] = [
   { name: 'profile', type: 'string', help: 'Profile ID to use' },
-  { name: 'node', type: 'string', help: 'compute node ID to bind (inherits from Profile or local)' },
+  PROJECT_FLAG,
+  { name: 'workspace', type: 'string', help: 'Workspace ID in the selected project' },
+  { name: 'node', type: 'string', help: 'compute node ID for explicit execution coordinates' },
   { name: 'title', type: 'string', help: 'conversation title' },
   { name: 'cwd', type: 'string', help: 'conversation working directory (absolute path)' },
   { name: 'model', type: 'string', help: 'explicit model override (provider/model)' },
@@ -41,8 +43,9 @@ export const askCommand: CommandSpec = {
     const prompt = [ctx.positionals[0], stdinText].filter((p): p is string => p !== undefined && p.trim() !== '').join('\n\n')
     if (!prompt) throw new CliError('missing prompt: provide <text> positional argument or pipe input via stdin', 'empty_input')
 
-    const createBody: ConversationInit = {}
-    for (const [flag, key] of [['title', 'title'], ['profile', 'profileId'], ['node', 'nodeId'], ['cwd', 'cwd'], ['model', 'model']] as const) {
+    const scope = selectedProject(ctx.flags)
+    const createBody: ConversationInit = { scope }
+    for (const [flag, key] of [['title', 'title'], ['profile', 'profileId'], ['workspace', 'workspaceId'], ['node', 'nodeId'], ['cwd', 'cwd'], ['model', 'model']] as const) {
       const v = flagValue<string>(ctx.flags, flag)
       if (v !== undefined) createBody[key] = v
     }
@@ -60,6 +63,7 @@ export const askCommand: CommandSpec = {
     try {
       const raw = await requestCoreRoute(hub, 'conversations.send', {
         conversationId, text: prompt, whenBusy: 'reject', wait: true,
+        ...(scope && { meta: { [scope.pluginId]: { scopeId: scope.id } } }),
       }, { timeoutMs: timeoutMs ?? 0 })
       if (
         !isPlainObject(raw) || raw['status'] !== 'completed' || raw['conversationId'] !== conversationId ||

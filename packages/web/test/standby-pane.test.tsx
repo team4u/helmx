@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act, createElement as e, useState } from 'react'
-import { CORE_CONVERSATION_GROUPS, type Profile } from '@helmx/protocol'
+import { type Profile } from '@helmx/protocol'
 import {
   actClick, actKey, actType, flushMacrotask, mockMatchMedia, mountDomRoot,
   resetHappyDom, stubScrollIntoView, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
@@ -28,7 +28,7 @@ const { createPluginClientHostPort } = await import('../src/lib/plugin-client-ho
 const { useLocationTargets } = await import('../src/lib/store-context.js')
 
 const COARSE_QUERY = '(hover: none) and (pointer: coarse)'
-const twoProfiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo' }]
+const twoProfiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }]
 const defaultModels = [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }]
 
 let mounted: MountedDomRoot | undefined
@@ -183,7 +183,7 @@ describe('standby-pane UX', () => {
     const aKey = keyOf('primary', 'assistant')
     updateStandbyDraft(aKey, { text: 'migrate me', model: 'openai/gpt-5' })
     setStandbyDraftInputMeta(aKey, 'builtin:plan', { mode: 'planning' })
-    const store = makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo', model: 'openai/gpt-5' }] })
+    const store = makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', model: 'openai/gpt-5' }] })
     const root = await mountStandby(store)
     assert.ok(q('.pane-topbar button.agent-standby-profile-trigger', root.host) === null)
     const trigger = q<HTMLButtonElement>('.agent-standby-intro button.agent-standby-profile-trigger', root.host)!
@@ -196,7 +196,7 @@ describe('standby-pane UX', () => {
     assert.equal(items.length, 2)
     const byId = (id: string) => items.find((i) => i.getAttribute('data-profile-id') === id)!
     assert.ok(q('.agent-standby-profile-item-check', byId('assistant')) !== null && q('.agent-standby-profile-item-check', byId('coder')) === null)
-    assert.ok(/remote-1/.test(byId('coder').textContent ?? '') && /\/remote\/repo · gpt-5/.test(q('.popover-item-meta', byId('coder'))?.textContent ?? ''))
+    assert.match(byId('coder').textContent ?? '', /gpt-5/)
 
     await actClick(byId('coder')); await flushMacrotask(0)
     assert.ok(q('.agent-standby-profile-popover') === null)
@@ -220,9 +220,9 @@ describe('standby-pane UX', () => {
 
   test('StandbyProfilePicker search, keyboard nav, Escape return-focus, coarse touch guard, and split switching', async () => {
     const sixProfiles: Profile[] = [
-      { id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', tags: ['engineering'], cwd: '/repo/code' },
+      { id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', tags: ['engineering'] },
       { id: 'reviewer', name: 'Reviewer', model: 'anthropic/claude-opus-4' }, { id: 'planner', name: 'Planner', tags: ['design'] },
-      { id: 'ops', name: 'Ops', nodeId: 'prod-1' }, { id: 'writer', name: 'Writer', tags: ['docs'] },
+      { id: 'ops', name: 'Ops' }, { id: 'writer', name: 'Writer', tags: ['docs'] },
     ]
     const store = makeStandbyStore({ profiles: sixProfiles })
     const draftId = keyOf('primary', 'assistant')
@@ -359,7 +359,7 @@ describe('standby-pane UX', () => {
 
   test('opening a portalled profile list reveals the selected role on its first mount', async () => {
     setTouch(false)
-    const options = Array.from({ length: 40 }, (_, i) => ({ profileId: `p${i}`, label: `Role ${i}`, tags: [], remoteNodeId: null }))
+    const options = Array.from({ length: 40 }, (_, i) => ({ profileId: `p${i}`, label: `Role ${i}`, tags: [] }))
     const revealed = stubScrollIntoView()
     function Picker() {
       const [open, setOpen] = useState(false)
@@ -373,16 +373,16 @@ describe('standby-pane UX', () => {
     assert.ok(current && revealed.includes(current))
   })
 
-  test('the shared picker footer can start a standalone topic outside the filtered options', async () => {
+  test('the shared picker footer can start a custom topic outside the filtered options', async () => {
     mediaMock = mockMatchMedia(query => query.startsWith('(max-width:'))
     const selections: string[] = []
     function Picker() {
       const [open, setOpen] = useState(false)
       return <ProfilePickerRoot open={open} onOpenChange={setOpen} label="Choose a role"
         trigger={<button type="button" data-role-trigger>Choose</button>}
-        options={[{ profileId: 'coder', label: 'Coder', tags: [], remoteNodeId: null }]}
+        options={[{ profileId: 'coder', label: 'Coder', tags: [] }]}
         onSelectProfile={id => selections.push(id)} onReturnFocus={picked => picked}
-        footer={<button type="button" onClick={() => { selections.push('standalone'); setOpen(false) }}>Standalone</button>}
+        footer={<button type="button" onClick={() => { selections.push('custom'); setOpen(false) }}>Custom</button>}
       />
     }
     mounted = await mountDomRoot(<HostStoreProviders value={makeStandbyStore()}><Picker /></HostStoreProviders>)
@@ -390,7 +390,7 @@ describe('standby-pane UX', () => {
     await actType(q<HTMLInputElement>('.helmx-mobile-sheet input')!, 'no match')
     assert.ok(!q('.helmx-mobile-sheet [role="option"]'))
     await actClick(q('.helmx-mobile-sheet .profile-picker-footer button')!)
-    assert.deepEqual(selections, ['standalone'])
+    assert.deepEqual(selections, ['custom'])
     assert.ok(!q('.helmx-mobile-sheet'))
   })
 
@@ -409,7 +409,7 @@ describe('standby-pane UX', () => {
       assert.ok(field.isConnected && field.value === '/srv/app')
       assert.equal(q('.agent-standby-directory')?.textContent, '/srv/app')
       await actClick(q('.agent-standby-env-actions button')!)
-      assert.equal(q('.agent-standby-directory')?.textContent, '/remote/repo')
+      assert.equal(q<HTMLElement>('.agent-standby-env-bar')?.title, 'Local · Default directory')
       assert.ok(!q('input.composer-env-cwd-input'))
     } finally { restore() }
   })
@@ -440,7 +440,7 @@ describe('standby-pane UX', () => {
       await waitForCondition(() => !q('.dir-picker-modal'))
       assert.equal(field.value, '/remote/work')
       await actClick(q('.agent-standby-env-actions button:last-child')!)
-      assert.equal(q('.agent-standby-env-bar', host)?.title, 'remote-1 · /remote/work')
+      assert.equal(q('.agent-standby-env-bar', host)?.title, 'Local · /remote/work')
       assert.ok(!q<HTMLButtonElement>('.btn-send', host)?.disabled)
     } finally { restore() }
   })
@@ -488,7 +488,7 @@ describe('standby-pane UX', () => {
       await act(async () => { updateStandbyDraft(splitKey, { references: [overviewRef] }) })
       await actClick(sendBtn)
       await waitForCondition(() => splitStore.getRightTarget()?.kind === 'conversation')
-      assert.deepEqual(submitted[0], { text: '', references: [overviewRef], meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } })
+      assert.deepEqual(submitted[0], { text: '', references: [overviewRef] })
       assert.deepEqual(splitStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
       assert.deepEqual(splitStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 99 }])
       assert.equal(splitStore.getRightStage().previewKey, undefined)
@@ -573,11 +573,11 @@ describe('standby-pane UX', () => {
     const assistantItem = items.find((i) => i.getAttribute('data-profile-id') === 'assistant')!
     const coderItem = items.find((i) => i.getAttribute('data-profile-id') === 'coder')!
     assert.equal(q('.remote-node-tag', assistantItem), null)
-    assert.equal(q('.remote-node-tag', coderItem)?.textContent, '@remote-1')
+    assert.ok(!q('.remote-node-tag', coderItem))
     cleanup()
 
     const pinned = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' } }))
-    assert.equal(q('.agent-standby-node', pinned.host)?.textContent, 'remote-1')
+    assert.equal(q<HTMLElement>('.agent-standby-env-bar', pinned.host)?.title, 'Local · Default directory')
     cleanup()
   })
 })

@@ -771,8 +771,8 @@ describe('plan-client-interactions', () => {
         if (actionId === PLAN_ACTION_HANDOFF) return { conversationId: 99, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', sourceConversationId: 10 }
         const args = (input as { args?: string }).args
         return args === '@reviewer'
-          ? { sourceConversationId: 10, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', kind: 'plan', goal: '', title: 'Plan v2', draft: '', sources: [] }
-          : { sourceConversationId: 10, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', kind: 'goal', goal: 'focus on security', title: 'Security focus', draft: 'Review auth.', sources: [] }
+          ? { sourceConversationId: 10, profileId: 'reviewer', scope: { pluginId: 'builtin:projects', id: 'personal' }, nodeId: 'local', cwd: '/repo', kind: 'plan', goal: '', title: 'Plan v2', draft: '', sources: [] }
+          : { sourceConversationId: 10, profileId: 'reviewer', scope: { pluginId: 'builtin:projects', id: 'personal' }, nodeId: 'local', cwd: '/repo', kind: 'goal', goal: 'focus on security', title: 'Security focus', draft: 'Review auth.', sources: [] }
       },
     })
     await withSessionHost(toolbarSpy, e(C.PlanToolbarButton, { conversation: makeConv(10) }), async () => {
@@ -784,7 +784,7 @@ describe('plan-client-interactions', () => {
       await waitForCondition(() => document.body.querySelector('.plan-handoff-dialog') === null)
       assert.deepEqual(toolbarSpy.actionCalls.map((c) => [c.actionId, c.input]), [
         ['handoff_draft', { conversationId: 10, args: '@reviewer' }],
-        [PLAN_ACTION_HANDOFF, { conversationId: 10, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo' }],
+        [PLAN_ACTION_HANDOFF, { conversationId: 10, profileId: 'reviewer', expectedScope: { pluginId: 'builtin:projects', id: 'personal' }, expectedNodeId: 'local', expectedCwd: '/repo' }],
       ])
       assert.deepEqual(toolbarSpy.openScreenCalls.map((c) => c.target), ['conversation:99'])
 

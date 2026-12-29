@@ -26,7 +26,6 @@ import { makeDomainCtx } from './helpers/omnibox-context.js'
 import { deferred } from '@helmx/test-kit'
 import { contextualTopicTarget, startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
-import { recordLastCreatedDraftScope } from '../src/conversation/last-created-draft-scope.js'
 import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
 import {
@@ -804,7 +803,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
   const topicProfiles = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder' }]
   const topicConversations = [makeConv(1, { profileId: 'coder' }), makeConv(2, { profileId: 'assistant' })]
   const workbench = { kind: 'workbench', tab: 'artifacts', conversationId: 1 } as const
-  const topicDirectory = { revision: 1, byConversation: { '1': 'alpha' }, groups: [{ id: 'alpha', label: 'Alpha', cwd: '/alpha' }] }
+  const topicDirectory = { revision: 1, byConversation: { '1': 'alpha', '2': 'home' }, groups: [{ id: 'home', label: 'Home' }, { id: 'alpha', label: 'Alpha', cwd: '/alpha' }] }
   const topicStore = (overrides: Parameters<typeof makeTestStore>[0] = {}) => makeTestStore({
     primaryTarget: convT(2), profiles: topicProfiles, conversations: topicConversations,
     plugins: [mkPlugin('team', { enabled: true })], pluginDocs: { 'team/groups': topicDirectory },
@@ -814,7 +813,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     ...overrides,
   })
   function Shortcuts({ store }: { store: HelmxExternalStore }) { useGlobalShortcuts(store); return null }
-  const alphaTopic = agentT('coder', { draftScope: { pluginId: 'team', id: 'alpha' }, cwd: '/alpha' })
+  const alphaTopic = agentT('coder', { draftScope: { pluginId: 'team', id: 'alpha' } })
 
   test('Mod+Shift+O follows the owner of a locked workbench, file or artifact after switching the main tab', async () => {
     cleanups.push(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
@@ -836,9 +835,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       }
       store.actions.openRightWorkbench({ conversationId: 1, tab: workbench.tab })
       store.actions.setFocusedPanel('primary')
-      assert.deepEqual(contextualTopicTarget(store), agentT('assistant'))
+      assert.deepEqual(contextualTopicTarget(store), agentT('assistant', { draftScope: { pluginId: 'team', id: 'home' } }))
       store.actions.collapseRightStage()
-      assert.deepEqual(contextualTopicTarget(store), agentT('assistant'))
+      assert.deepEqual(contextualTopicTarget(store), agentT('assistant', { draftScope: { pluginId: 'team', id: 'home' } }))
     })
   })
 
@@ -874,10 +873,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       conversations: [makeConv(1), makeConv(2, { parentConversationId: 1 }), makeConv(3, { profileId: 'assistant', parentConversationId: 2, cwd: '/temp-worktree' })],
       pluginDocs: { 'team/groups': directory }, actionOverrides: { ensurePluginDoc: () => load.promise },
     })
-    const alpha = { draftScope: { pluginId, id: 'alpha' }, nodeId: 'build', cwd: '/base' }
+    const alpha = { draftScope: { pluginId, id: 'alpha' } }
     try {
       assert.deepEqual(contextualTopicTarget(store), agentT('assistant', alpha))
-      assert.deepEqual(contextualTopicTarget(store, { scope: null }), agentT('assistant'))
       assert.deepEqual(contextualTopicTarget(store, { profileId: 'coder' }), agentT('coder', alpha))
       assert.deepEqual(contextualTopicTarget(store, { source: home('beta') }), agentT('coder', { draftScope: { pluginId, id: 'beta' } }))
       assert.deepEqual(contextualTopicTarget(store, { source: home('missing') }), undefined)
@@ -932,7 +930,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getPrimaryTarget(), convT(child.id))
       waiting.resolve()
       await pending
-      expectTopic(store, agentT('assistant', { draftScope: { pluginId: 'team', id: 'alpha' }, cwd: '/alpha' }))
+      expectTopic(store, agentT('assistant', { draftScope: { pluginId: 'team', id: 'alpha' } }))
       store.actions.openTarget(convT(child.id))
       failure = true
       await startNewTopic(store)
@@ -941,33 +939,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       groupId = null
       failure = false
       await startNewTopic(store)
-      expectTopic(store, agentT('assistant'))
+      assert.deepEqual(store.getPrimaryTarget(), convT(child.id))
     } finally { stub.restore(); store.dispose() }
   })
 
-  test('global new topics load the remembered project and use its current environment', async () => {
+  test('global new topics follow the default project and its profile without pinning its directory', () => {
     const source = { kind: 'overview' } as const
     const draftScope = { pluginId: 'team', id: 'alpha' }
-    const updatedDirectory = { ...topicDirectory, groups: [{ ...topicDirectory.groups[0]!, profileId: 'assistant', cwd: '/updated' }] }
-    const store = topicStore({ primaryTarget: source, pluginDocs: {} })
+    const directory = { ...topicDirectory, defaultGroupId: 'alpha', groups: [{ id: 'alpha', label: 'Alpha', profileId: 'coder', cwd: '/updated' }] }
+    const store = topicStore({ primaryTarget: source, pluginDocs: { 'team/groups': directory } })
     try {
-      recordLastCreatedProfile(store.uiState, 'coder')
-      recordLastCreatedDraftScope(store.uiState, draftScope)
-      assert.equal(contextualTopicTarget(store), undefined)
-      const restore = stubStoreActions(store, { ensurePluginDoc: async (pluginId, doc) => {
-        assert.deepEqual([pluginId, doc], ['team', 'groups'])
-        store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': updatedDirectory } }))
-      } })
-      try {
-        await withTabBar(store, async ({ host }) => {
-          await actClick(host.querySelector('.workspace-tab-add-btn'))
-          expectTopic(store, agentT('coder', { draftScope, cwd: '/updated' }))
-        })
-      } finally { restore() }
-      assert.deepEqual(contextualTopicTarget(store, { source: screenT('team', 'list', { team: 'alpha' }) }), agentT('assistant', { draftScope, cwd: '/updated' }))
-      assert.deepEqual(contextualTopicTarget(store, { source: { ...source, params: { scope: 'independent' } } }), agentT('coder'))
-      store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': { ...updatedDirectory, groups: [{ ...updatedDirectory.groups[0]!, archived: true }] } } }))
-      assert.deepEqual(contextualTopicTarget(store, { source }), agentT('coder'))
+      assert.deepEqual(contextualTopicTarget(store, { source }), agentT('coder', { draftScope }))
+      assert.deepEqual(contextualTopicTarget(store, { source, profileId: 'assistant' }), agentT('assistant', { draftScope }))
     } finally { store.dispose() }
   })
 
@@ -984,13 +967,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => recordLastCreatedProfile(store.uiState, 'coder'))
       await actDo(() => store.actions.openTarget(convT(2)))
       await addBtn()
-      const initial = expectTopic(store, agentT('coder'))
+      expectTopic(store, agentT('coder'))
       assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
 
       // An existing conversation supplies the role, but never a transient working directory.
       await actDo(() => store.actions.openTarget(convT(1)))
       await addBtn()
-      expectTopic(store, agentT('assistant'))
+      const initial = expectTopic(store, agentT('assistant'))
       await actDo(() => store.actions.openTarget({ kind: 'overview' }))
       await addBtn()
       assert.deepEqual(store.getPrimaryTarget(), initial.target)
@@ -1508,7 +1491,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const draft = expectTopic(store, agentT('assistant'))
     updateStandbyDraft(draft.id, { text: 'private draft' })
     store.actions.openRightConversation(1)
-    store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConv(2)] }))
+    store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConv(2, { inDefaultGroup: true })] }))
     store.actions.openTarget('assistant', { tabMode: 'pinned' })
     assert.deepEqual(store.getPrimaryTarget(), convT(2))
     assert.ok(tabKeys(store).includes(draft.key))

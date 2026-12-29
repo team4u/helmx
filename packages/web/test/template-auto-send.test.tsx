@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
-import { CORE_CONVERSATION_GROUPS, type ConversationSummary, type Profile, type PromptTemplate } from '@helmx/protocol'
+import { type ConversationSummary, type Profile, type PromptTemplate } from '@helmx/protocol'
 import { actClick, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, queryByRole } from './helpers/dom-interactions.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
@@ -164,7 +164,7 @@ describe('prompt template autoSend', () => {
             assert.match(submits[0]?.[2]?.requestId ?? '', /^[a-f0-9-]{36}$/)
             assert.notEqual(submits[0]?.[2]?.requestId, create.mock.calls[0]?.[1]?.requestId)
             assert.deepEqual(submits[0]?.slice(0, 2), [901, {
-              meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
+              text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
               references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }],
             }])
           } else {

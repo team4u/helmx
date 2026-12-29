@@ -13,10 +13,11 @@ import {
   type ConversationOwnership,
   type ConversationSummary,
   type GuardedMutationExpectation,
-  type ForkInitializerCapability,
   type PluginContextResolver,
+  type Profile,
   type PluginUiContribution, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
+import type { PluginHost } from '../../plugins/plugin-host.js'
 import type { ProfileReader } from '../../platform-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../../services/index.js'
 import type { AskService } from '../asks.js'
@@ -43,12 +44,14 @@ export interface ConversationServiceOptions {
   readonly tracker: ConversationTracker
   readonly events: EventHub
   readonly profiles: ProfileReader
+  readonly assertProfileActive: (profile: Profile, startingOwner?: string) => void
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
   readonly toolDeps: Pick<HelmxToolDeps, 'defaultCwd' | 'loadSkillForConversation'>
   readonly evictConversationBase: (conversationId: number) => void
   readonly onConversationDeleted?: (conversationId: number) => void
-  readonly initializeFork: ForkInitializerCapability['initializeFork']
+  readonly initializeConversation: PluginHost['initializeConversation']
+  readonly inDefaultGroup: PluginHost['inDefaultGroup']
   readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
   readonly onConversationContextCleared?: (conversationId: number) => void
   readonly management: Pick<RuntimeOwnershipManager, 'assertNotExclusive' | 'assertDeletable'>
@@ -106,6 +109,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
     },
     deletingConversations,
     quietPending: new Set<number>(),
+    admitting: new Map<number, number>(),
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,
@@ -157,19 +161,26 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       ctx.management.assertNotExclusive(parentId)
       return parent
     },
-    commitChildRegistration(parentId: number | undefined, childId: number, onAdmitted: () => void, forkSourceId?: number): Promise<void> {
+    commitChildRegistration(
+      parentId: number | undefined, childId: number, profile: Profile, onAdmitted: () => void | Promise<void>,
+      options: { forkSourceId?: number; refreshParent?: () => Promise<void>; startingOwner?: () => string | undefined } = {},
+    ): Promise<void> {
+      const { forkSourceId, refreshParent } = options
       const ids = [parentId, forkSourceId].filter(id => id !== undefined)
       return ctx.withMutationGates(ids, async () => {
         try {
+          if (refreshParent) await refreshParent()
           if (forkSourceId !== undefined && !ctx.exists(forkSourceId)) {
             throw new HelmxError('not_found', `conversation not found: ${forkSourceId}`, 404, { conversationId: forkSourceId })
           }
           if (parentId !== undefined) ctx.requireAttachableParent(parentId)
-          onAdmitted()
+          ctx.assertProfileActive(profile, options.startingOwner?.())
+          await onAdmitted()
         } catch (error) {
           // The SDK has already allocated the child. Recovery must not recreate its mirror after a refusal.
           const registered = ctx.store.getConv(childId) !== undefined
           ctx.forkSources.delete(childId)
+          if (ctx.store.error !== undefined) throw error
           ctx.store.deleteConv(childId)
           await ctx.store.flushPublic()
           if (registered) ctx.events.publish('conversation.deleted', { conversationId: childId })
@@ -195,6 +206,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
         ownedBy,
         // A false value clears membership in clients merging summaries into retained details.
         hasGroupMembership: o.hasGroupMembership(summary.id),
+        inDefaultGroup: o.inDefaultGroup(summary.id),
         requiresHostTools: o.requiresHostTools(summary.id),
         ...(runtimeModel !== undefined ? { model: runtimeModel.model, thinkingLevel: runtimeModel.thinkingLevel, runtimeModelOverride: true as const } : {}),
         ...(effectiveModelRef !== undefined ? { effectiveModelRef } : {}),

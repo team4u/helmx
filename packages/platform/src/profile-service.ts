@@ -28,8 +28,9 @@ import { assertModelPresetEnabled, assertStarterModelsEnabled, WriteGuard, type 
 export type { Profile }
 
 const DEFAULT_PROFILE_NAME = 'Personal Assistant'
-const PATCH_DIRECT_KEYS = ['name', 'nodeId', 'cwd', 'tags', 'skills', 'starters', 'resources', 'restrictToCwd', 'system'] as const
+const PATCH_DIRECT_KEYS = ['name', 'tags', 'skills', 'starters', 'resources', 'restrictToCwd', 'system'] as const
 const PATCH_CLEARABLE_KEYS = ['model', 'thinkingLevel'] as const
+const PATCH_KEYS = new Set(['id', 'managedByPlugin', ...PATCH_DIRECT_KEYS, ...PATCH_CLEARABLE_KEYS])
 
 const systemPrompt = (identity: string) => [
   '# System Prompt',
@@ -105,6 +106,8 @@ const inUseError = (id: string) => new HelmxError('profile_in_use', `profile ${i
 
 export class ProfileService {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; profile: Profile }>()
+  private readonly bindings = new Map<string, number>()
+  private readonly deleting = new Set<string>()
   private mutationEpochValue = 0
   private readonly guard: WriteGuard
 
@@ -217,15 +220,30 @@ export class ProfileService {
     return profile
   }
 
+  /** Concurrent bindings may share a profile. Deletion must exclude them through the asynchronous rm. */
+  reserveBinding(id: string): Disposable {
+    if (this.deleting.has(id)) throw new HelmxError('profile_deleting', `Profile '${id}' is being deleted`, 409, { profileId: id })
+    this.bindings.set(id, (this.bindings.get(id) ?? 0) + 1)
+    return { [Symbol.dispose]: () => {
+      const remaining = this.bindings.get(id)! - 1
+      if (remaining) this.bindings.set(id, remaining)
+      else this.bindings.delete(id)
+    } }
+  }
+
   async delete(id: string, deps?: ProfileDeleteDeps): Promise<void> {
     this.guard.check()
     assertProfileId(id)
     assertDeletableId(id)
-    if (deps && (await deps.isProfileInUse(id))) throw inUseError(id)
-    const existing = await this.get(id)
-    await this.guard.run(() => rm(this.dirOf(id), { recursive: true, force: true }))
-    this.invalidateCache(id)
-    if (existing) this.events?.publish('profile.changed', { type: 'profile.changed', profile: existing, removed: true })
+    if (this.bindings.has(id) || this.deleting.has(id)) throw inUseError(id)
+    this.deleting.add(id)
+    try {
+      if (await deps?.isProfileInUse(id)) throw inUseError(id)
+      const existing = await this.get(id)
+      await this.guard.run(() => rm(this.dirOf(id), { recursive: true, force: true }))
+      this.invalidateCache(id)
+      if (existing) this.events?.publish('profile.changed', { type: 'profile.changed', profile: existing, removed: true })
+    } finally { this.deleting.delete(id) }
   }
 
   async getSystem(id: string): Promise<string> {
@@ -297,7 +315,11 @@ export class ProfileService {
     if (Object.hasOwn(rawInput, 'managedByPlugin') && rawInput['managedByPlugin'] !== existing.managedByPlugin) {
       throw managedImmutableError(profileId, existing.managedByPlugin)
     }
-    if (!Object.keys(rawInput).some((k) => k !== 'id' && k !== 'managedByPlugin')) {
+    const keys = Object.keys(rawInput)
+    for (const key of keys) {
+      if (!PATCH_KEYS.has(key)) throw new HelmxError('validation_error', `profile '${profileId}' contains unknown field '${key}'`, 400)
+    }
+    if (!keys.some((k) => k !== 'id' && k !== 'managedByPlugin')) {
       throw new HelmxError('validation_error', 'profile update requires at least one updatable field', 400)
     }
     const merged = { ...existing, id: profileId }

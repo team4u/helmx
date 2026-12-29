@@ -5,7 +5,6 @@ import {
 import { activityItemSchema, activityOptions, activityPageSchema, readActivity } from '../collaboration/activity.js'
 import { collectTrees } from '../collaboration/query-scope.js'
 import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
-import { registerProjectAttachCandidates } from './conversation-catalog.js'
 import { membershipSchema, projectIdSchema, type ProjectActivity } from './contracts.js'
 import { projectConversationsTarget } from './navigation.js'
 import { isConsultation } from './visibility.js'
@@ -30,7 +29,6 @@ export function projectRoots(ctx: HelmxPluginContext, store: MemberStore, projec
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore): void {
-  registerProjectAttachCandidates(ctx, store)
   for (const id of ['activity', 'conversations']) {
     ctx.action<Infer<typeof activityInput>, ProjectActivity>({
       id, description: id === 'activity' ? 'Review project trees in order of needs_attention, running, unread_done and idle.'

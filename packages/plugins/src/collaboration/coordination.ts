@@ -117,12 +117,9 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
     },
   })
   const coordination: Collaboration = {
-    pending(id, bindingMessageId) {
+    pending(id) {
       assertRunning()
-      return store.related(id).some(r => {
-        if (r.targetConversationId === id && r.creation?.bindingPending && r.messageId === bindingMessageId) return false
-        return (r.targetConversationId === id || r.replyConversationId === id) && (store.waiting(r) || r.delivery === 'pending')
-      })
+      return store.related(id).some(r => (r.targetConversationId === id || r.replyConversationId === id) && (store.waiting(r) || r.delivery === 'pending'))
     },
     latest(id, scope) {
       assertRunning()

@@ -43,6 +43,9 @@ test('ask: basic flow, piped stdin merge, local validation, creation/turn/delete
   assert.equal((await ok(['ask', '你好'])).out, 'answer body text\n')
   assert.ok((await ok(['ask', '--help'])).out.includes('One-shot Q&A'))
   assert.equal(hub.hits.length, 4)
+  await ok(['ask', 'question', '--project', 'docs', '--workspace', 'manual'])
+  assert.deepEqual(hub.hits.at(-2)?.body, { scope: { pluginId: 'builtin:projects', id: 'docs' }, workspaceId: 'manual' })
+  assert.deepEqual(lastHit()?.body, { text: 'question', whenBusy: 'reject', meta: { 'builtin:projects': { scopeId: 'docs' } } })
 
   // Piped stdin merge & standalone stdin
   await ok(['ask', 'explain this content'], { stdin: pipedStdin('file content') })

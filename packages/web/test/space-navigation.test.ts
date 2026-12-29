@@ -156,9 +156,8 @@ test('quickEntry screen classification, space isolation, views switching, and ma
 
 test('standbyFallbackTarget & screen params patch partitioning/application', () => {
   assert.deepEqual(standbyFallbackTarget(undefined), { kind: 'profiles' })
-  assert.deepEqual(standbyFallbackTarget({ profileId: 'assistant', nodeId: 'local', cwd: '/tmp' }), { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
-  assert.deepEqual(standbyFallbackTarget({ profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/dir' }), { kind: 'agent', profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/dir' })
-  assert.deepEqual(standbyFallbackTarget({ profileId: 'assistant', nodeId: '', cwd: '' }), { kind: 'agent', profileId: 'assistant' })
+  const closed = { profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/dir' }
+  assert.deepEqual(standbyFallbackTarget(closed), { kind: 'agent', profileId: 'assistant' })
 
   const patch = { tab: 'logs', filter: undefined, empty: '', 'bad space': '1', ['__proto__']: 'x', constructor: 'y', prototype: 'z' } as Record<string, string | undefined>
   const { validEntries, invalidKeys } = partitionScreenParamsPatch(patch)

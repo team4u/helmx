@@ -682,7 +682,7 @@ test('swarm-unit12: assertWorkerNodeId unifies validation with @helmx/protocol N
 
 const buildDispatchHarness = (opts: {
   onlineNodes?: ReadonlySet<string>
-  coordProfile?: { id: string; restrictToCwd?: boolean; nodeId?: string }
+  coordProfile?: { id: string; restrictToCwd?: boolean }
   peerNodeId?: string
   peerCwd?: string
   executionEnvImpl?: (nodeId: string, cwd: string) => unknown

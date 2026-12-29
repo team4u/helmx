@@ -4,6 +4,7 @@
  * target alignment, and `429 acp_nested_capacity_risk`.
  */
 import assert from 'node:assert/strict'
+import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID } from '../src/projects/contracts.js'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -464,7 +465,6 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const agentId = 'project-agent'
       await save({ id: agentId, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1' } })
       const { plugins, conversations } = kernel
-      const { id: conversationId } = await conversations.createConversation({ model: `acp/${agentId}/fake-model-1` })
       const projects = (action: string, args: object) => plugins.invokeAction('builtin:projects', action, args)
       const create = async (name: string) => {
         const { id } = await projects('create', { name }) as { id: string }
@@ -495,16 +495,16 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         assert.doesNotMatch(JSON.stringify(binding), /private-/)
         return text
       }
-      await projects('attach', { projectId: a, conversationId })
+      const { id: conversationId } = await conversations.createConversation({ model: `acp/${agentId}/fake-model-1`, scope: { pluginId: PROJECTS_PLUGIN_ID, id: a } })
       await turn('new', 'private-alpha')
       await turn('warm')
       await park()
       await turn('resume')
-      await projects('attach', { projectId: b, fromProjectId: a, conversationId })
+      await projects('move', { projectId: b, fromProjectId: a, conversationId })
       await turn('new', 'private-beta')
       await turn('warm')
       await park()
-      await projects('detach', { projectId: b, conversationId })
+      await projects('move', { projectId: DEFAULT_PROJECT_ID, fromProjectId: b, conversationId })
       await turn('new')
       const personalPrompt = await turn('warm')
       assert.equal(personalPrompt.match(/Active projects/g)?.length, 1)
@@ -513,7 +513,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await projects('update', { projectId: b, name: 'renamed-beta' })
       await park()
       assert.match(await turn('resume'), /renamed-beta/)
-      await projects('attach', { projectId: a, conversationId })
+      await projects('move', { projectId: a, fromProjectId: DEFAULT_PROJECT_ID, conversationId })
       await turn('new', 'private-alpha')
       await plugins.invokeAction('builtin:memory', 'configure', { projectId: a, enabled: false })
       await turn('new')
@@ -521,9 +521,6 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await plugins.invokeAction('builtin:memory', 'configure', { projectId: a, enabled: true })
       await turn('new', 'private-alpha')
       await park()
-      await plugins.disable('builtin:projects')
-      await turn('new')
-      await turn('warm')
     }, { hub: 'full' }))
 
   test('T17 & T18: first-turn session context, memory refresh, fork deep-copy, mcpAllowKey rebuild notice, and inline-suffixed effort lock in Hub catalog', () =>

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { CORE_CONVERSATION_GROUPS, TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
+import { CONVERSATION_INITIALIZER_CAPABILITY_ID, TOOL_PRESENTATION_META_MAX_BYTES, type ConversationInitializerCapability } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { withResource, fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
@@ -425,34 +425,94 @@ describe('real PluginHost integration', () => {
     assert.equal(kernel.plugins.hasGroupMembership(1), true)
   })
 
-  it('checks independent input before hooks and again if a provider adds membership during a transform', async t => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-independent-' })
-    const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
-    kernel.__faux.setResponses([fauxAssistantMessage('no providers')])
-    await submitAndWait(kernel.conversations, 1, 'personal', { meta })
+  it('binds roots during registration and rechecks the selected group before and after input hooks', async t => {
+    const kernel = await openTestRuntime(t)
     const pluginId = 'test:teams'
-    let hooks = 0
+    let hooks = 0, committed = 0
+    let move!: (id: number, group: string) => void
     await kernel.plugins.register(makeTestPlugin(pluginId, ctx => {
-      const members = ctx.sessionDoc('member', null as string | null, { public: true })
+      const members = ctx.sessionDoc('member', null as { group: string } | null, { public: true })
+      move = (id, group) => members.set(id, { group })
       ctx.ui.sidebarItem({
         id: 'teams', label: 'Teams', target: `screen:${pluginId}/teams`,
-        conversationGroups: { doc: 'directory', membershipDoc: 'member', label: 'Team', groupParam: 'team' },
+        conversationGroups: { doc: 'directory', membershipDoc: 'member', membershipField: 'group', label: 'Team', groupParam: 'team' },
       })
-      ctx.doc('directory', { byConversation: {} }, { public: true })
+      ctx.doc('directory', { revision: 0, groups: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }, { public: true })
+      ctx.provide<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID, {
+        defaultGroupId: 'a',
+        resolve({ init, sourceConversationId }) {
+          const group = sourceConversationId ? members.get(sourceConversationId)!.group : init.scope?.id ?? 'a'
+          return { membership: { name: 'member', value: { group } }, reserve: () => ok => { if (ok) committed++ } }
+        },
+      })
       ctx.hook.onInput(payload => {
         hooks++
-        members.set(payload.conversationId, 'a')
+        members.set(payload.conversationId, { group: 'b' })
         return { action: 'transform', value: { ...payload, input: { ...payload.input, meta: {} } } }
       })
     }))
-    const send = (guard: Record<string, unknown>) => kernel.conversations.submitInput(1, 'personal', { meta: guard })
-    await assertRejectsCode(() => send({ [CORE_CONVERSATION_GROUPS]: {} }), 'input_blocked', 400)
-    await assertRejectsCode(() => send({ ...meta, [pluginId]: { scopeId: 'a' } }), 'input_blocked', 409)
+    await kernel.profiles.save({ id: 'managed', managedByPlugin: 'test:unavailable' })
+    await assertRejectsCode(() => kernel.conversations.createConversation({ profileId: 'managed' }), 'profile_inactive', 400)
+    const root = await kernel.conversations.createConversation({ requestId: 'create-in-group' })
+    await assertRejectsCode(() => kernel.conversations.updateConversation(root.id, { profileId: 'managed' }), 'profile_inactive', 400)
+    await assertRejectsCode(() => kernel.conversations.updateConversation(root.id, { nodeId: 'remote' }), 'validation_error', 400)
+    assert.equal(root.inDefaultGroup, true)
+    const child = await kernel.conversations.createConversation({ parentConversationId: root.id })
+    assert.equal(child.hasGroupMembership, false)
+    const grandchild = kernel.conversations.createConversation({ parentConversationId: child.id })
+    move(root.id, 'b')
+    await assertRejectsCode(() => grandchild, 'input_blocked', 409)
+    assert.deepEqual(kernel.conversations.listConversations({ parentConversationId: child.id }), [])
+    move(root.id, 'a')
+    const send = (scopeId: string) => kernel.conversations.submitInput(root.id, 'test', { meta: { [pluginId]: { scopeId } } })
+    await assertRejectsCode(() => send('b'), 'input_blocked', 409)
     assert.equal(hooks, 0)
-    await assertRejectsCode(() => send(meta), 'input_blocked', 409)
-    await assertRejectsCode(() => send(meta), 'input_blocked', 409)
+    await assertRejectsCode(() => kernel.conversations.submitInput(root.id, 'without a draft'), 'input_blocked', 409)
+    await assertRejectsCode(() => send('a'), 'input_blocked', 409)
     assert.equal(hooks, 1)
-    assert.equal((await kernel.conversations.getConversationDetail(1)).entries.filter(e => e.kind === 'helmx.input').length, 1)
+    assert.equal(kernel.conversations.getConversation(root.id).inDefaultGroup, false)
+    kernel.__faux.setResponses([fauxAssistantMessage('accepted')])
+    await submitAndWait(kernel.conversations, root.id, 'start', { meta: { [pluginId]: { scopeId: 'b' } } })
+    const fork = await kernel.conversations.forkConversation(root.id)
+    assert.equal(fork.inDefaultGroup, false)
+    assert.equal(fork.hasGroupMembership, true)
+    const replay = await kernel.conversations.createConversation({ requestId: 'create-in-group' })
+    assert.equal(replay.id, root.id)
+    assert.equal(replay.inDefaultGroup, true)
+    assert.equal(kernel.conversations.getConversation(root.id).inDefaultGroup, false)
+    assert.equal(committed, 2)
+  })
+
+  it('rejects duplicate and stale initializers without losing creation on a projection failure', async t => {
+    const diagnostics: string[] = []
+    const kernel = await openTestRuntime(t, { onDiagnostic: e => diagnostics.push(e.source) })
+    const id = 'test:owner'
+    let rebind!: () => void
+    const initializer: ConversationInitializerCapability = {
+      defaultGroupId: 'home',
+      resolve: () => ({
+        membership: { name: 'member', value: { group: 'home' } },
+        reserve: () => () => { throw new Error('index refresh failed') },
+      }),
+    }
+    await kernel.plugins.register(makeTestPlugin(id, ctx => {
+      ctx.sessionDoc('member', null, { public: true })
+      ctx.ui.sidebarItem({ id: 'teams', label: 'Teams', target: `screen:${id}/teams`,
+        conversationGroups: { doc: 'directory', membershipDoc: 'member', membershipField: 'group', label: 'Team', groupParam: 'team' },
+      })
+      let release = ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, initializer)
+      rebind = () => { release(); release = ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, initializer) }
+    }))
+    await assert.rejects(kernel.plugins.register(makeTestPlugin('test:other', ctx => {
+      ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, initializer)
+    })), /already has an owner/)
+    const plan = kernel.plugins.initializeConversation({})!
+    rebind()
+    assert.throws(() => plan.reserve(42), { code: 'conversation_directory_unavailable' })
+    const created = await kernel.conversations.createConversation({})
+    assert.equal(created.inDefaultGroup, true)
+    assert.ok(diagnostics.includes('plugins.conversation_initializer'))
+    assert.ok(kernel.events.currentSnapshot().conversations.some(c => c.id === created.id))
   })
 
   it('requires an active group provider before hooks and checks the original scope against its public directory before admission', async (t) => {
@@ -477,19 +537,18 @@ describe('real PluginHost integration', () => {
     })
     ctx.doc('directory', { byConversation: { 1: 'b' } }, { public: true })
   }))
-    await assertRejectsCode(() => send(null, CORE_CONVERSATION_GROUPS), 'input_blocked', 409)
     await assertRejectsCode(() => send(123), 'input_blocked', 400)
     await assertRejectsCode(() => send('a'), 'input_blocked', 409)
-    await assertRejectsCode(() => send(null), 'input_blocked', 409)
-    assert.equal(hooks, 2)
+    await assertRejectsCode(() => send(null), 'input_blocked', 400)
+    assert.equal(hooks, 0)
     assert.ok(!(await kernel.conversations.getConversationDetail(1)).entries.some(entry => entry.kind === 'helmx.input'))
     kernel.__faux.setResponses([fauxAssistantMessage('accepted'), fauxAssistantMessage('ordinary')])
     await send('b')
     await kernel.conversations.waitForIdle(1)
     await kernel.plugins.disable(pluginId)
-    for (const scope of ['b', null]) await assertRejectsCode(() => send(scope), 'input_blocked', 409)
+    await assertRejectsCode(() => send('b'), 'input_blocked', 409)
     await submitAndWait(kernel.conversations, 1, 'ordinary', { meta: { [pluginId]: { trace: 'ok' } } })
-    assert.equal(hooks, 4)
+    assert.equal(hooks, 2)
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'ordinary')
   })
 

@@ -4,7 +4,7 @@
 
 ## 发送和回复
 
-`collaboration_send` 与 `builtin:collaboration.send` 使用同一份输入。指定 `targetConversationId` 可复用已有会话。新建时可选择 `profileId`、项目 `targetScope`、工作区或执行环境。跨项目只传获准共享的附件和引用。`sourceConversationId` 默认取当前会话，受限令牌仍受调用范围约束。
+`collaboration_send` 与 `builtin:collaboration.send` 使用同一份输入。指定 `targetConversationId` 时沿用接收方的角色、项目和环境。新建默认沿用来源项目，传 `targetScope` 可选择目标项目。按目标项目解析默认角色和环境，也可显式选 `profileId`、项目工作区或执行位置。`workspaceId` 与显式 `nodeId`、`cwd` 互斥。跨项目只传获准共享的附件和引用。`sourceConversationId` 默认取当前会话，受限令牌仍受调用范围约束。
 
 每次新消息都用独立的 `requestId`。网络中断后按原参数和原编号重试。返回的 `messageId` 标识这条消息，`submissionId` 表示收件方已受理。是否已经得到答复可用 `messages` 回查。
 
@@ -46,7 +46,7 @@
 
 ### 选择讨论的位置
 
-「单独讨论」默认在当前范围新建会话。点「新建会话」可以搜索并改选同一范围的已有会话。没有项目时也能选择其他独立会话。要去另一个项目，先在「位置」选择项目，再决定新建还是选其中的已有会话。会话菜单里的「单独讨论」使用同一窗口，可以从空白正文开始。指定项目的讨论建议会预选并锁定该项目，建议点名的会话只能换成在该项目新建。
+「单独讨论」默认在当前范围新建会话。点「新建会话」可以搜索并改选同一范围的已有会话。要去另一个项目，先在「位置」选择项目，再决定新建还是选其中的已有会话。会话菜单里的「单独讨论」使用同一窗口，可以从空白正文开始。指定项目的讨论建议会预选并锁定该项目，建议点名的会话只能换成在该项目新建。
 
 新建时直接使用完整草稿。可以切换角色和模型、调整思考档位与执行环境、使用模板和输入历史、展开编辑、添加附件和引用。切换位置会保留已编辑的正文，按新位置加载默认配置。首次发送失败且已创建会话时，重试仍发往该会话。
 
@@ -56,7 +56,7 @@
 
 ## 追溯独立讨论和带回结论
 
-保留来源引用并发送草稿后，等输入实际进入讨论会话，两端就能相互回查。只打开草稿、发送被拒或排队后撤回都不会建立新关联。同一来源与讨论会话保留首次关联。独立会话和项目会话都能发起讨论，无需先委托。结论归最初发起讨论的会话。分叉会话不继承关联。
+保留来源引用并发送草稿后，等输入实际进入讨论会话，两端就能相互回查。只打开草稿、发送被拒或排队后撤回都不会建立新关联。同一来源与讨论会话保留首次关联。发起讨论无需先委托。结论归最初发起讨论的会话。分叉会话不继承关联。
 
 在讨论会话顶栏点「带回」，核对目标会话后即可确认。首次默认填入最新回答的完整正文，也可选择其他回答或自行编辑。原会话的卡片只显示预览，点「查看结果」或「讨论详情」可查看带回的全文，点详情中的「修订」可更新结论。可以并排预览两份图片成果，选择其中一份随结论带回。其他文件使用预览入口。可选的文件和原文引用与结论文字分开保存。修订结论时需重新勾选才会追加项目约定。来源会话的下次对话会收到简短的回查提示，助手可按需读取最新结论。带回只保存资料，不向来源发送消息，不启动新回合。
 
@@ -64,13 +64,13 @@
 
 ### 动作契约
 
-- `discussion_source` 用 `conversationId`、可选来源位置和 `expectedScope` 核对来源，返回引用、角色和工作环境。此查询不接收草稿正文，不创建会话。
+- `discussion_source` 用 `conversationId`、可选来源位置和 `expectedScope`（如 `{ pluginId: "builtin:projects", id: "personal" }`，不能传 `null`）核对来源，返回引用、角色和工作环境。此查询不接收草稿正文，不创建会话。
 - `suggest_discussion` 仍为只读提议。打开所选建议时，可额外传顶层 `sourceEntryId` 和 `sourceCallId`。前者须是来源会话的可见条目，后者须匹配讨论建议调用。只传调用编号时，查最近 60 条原生记录和可用的外部执行轨迹。较早的原生建议应同时提供条目编号。无法核实的锚点会报错。发送时原样保留返回的 `reference`，也支持没有锚点的普通来源引用。
 - `topics({conversationId})` 只读返回 `{topics}`，按建立时间倒序列出该顶层会话参与的有效关联。每条记录含 `sourceConversationId`、`targetConversationId`、可选来源锚点、`createdAt`、`scope` 和 `canRemember`。已有结论时，`conclusion` 含 `text`、可选原文 `entryId`、`createdAt` 和本次是否记为约定的 `remembered`。传 `preview: true` 可只取长结论的片段，`conclusion.truncated: true` 表示正文不完整。指定 `peerConversationId` 并省略 `preview`，可读取与该会话关联的完整结论。用 `messages` 查阅协作请求和回复。
-- `bring_back` 的 `conversationId` 是讨论方，`sourceConversationId` 是最初的来源。`text` 为确认后的非空文本。带回结论不单设字数上限，仍受通用请求体和存储容量约束。可选 `entryId` 必须指向讨论方的助手回答。`artifact` 传入 `{ id, conversationId }`，只接受该讨论及其执行后代的真实成果。可以从其他会话指定这两个已关联的端点来首次保存或修订结论。`scope` 原样取自 `topics`，独立会话传 `null`。有 `targetScope` 时一并原样传回。只有 `canRemember` 为真时才可选择 `remember: true`。成功后返回更新的关联。
+- `bring_back` 的 `conversationId` 是讨论方，`sourceConversationId` 是最初的来源。`text` 为确认后的非空文本。带回结论不单设字数上限，仍受通用请求体和存储容量约束。可选 `entryId` 必须指向讨论方的助手回答。`artifact` 传入 `{ id, conversationId }`，只接受该讨论及其执行后代的真实成果。可以从其他会话指定这两个已关联的端点来首次保存或修订结论。`scope` 原样取自 `topics`。有 `targetScope` 时一并原样传回。只有 `canRemember` 为真时才可选择 `remember: true`。成功后返回更新的关联。
 - 必填 `expectedCreatedAt` 取自当前 `conclusion.createdAt`，首次带回传 `null`。若返回 `discussion_conflict`，请重新查询并核对最新结论。每次编辑提供新的非空 `requestId`，最多 256 字符。网络重试沿用相同标识和参数，返回原提交结果，不覆盖后续编辑。同一讨论会话复用标识提交不同内容会报 `request_id_conflict`。
 
-任一会话归档、离开原归属，或项目归档、目录不可用时，原项目关联隐藏并拒绝带回。恢复原归属后可再次查看。没有项目目录时，独立会话仍可使用。删除任一会话会清除关联，已经写入的项目约定随项目保留。协作插件恢复时会核对尚未确认的投递凭据，并清理已删除会话的关联。项目记忆文件和讨论记录分开持久化。若记忆已写入后结论保存中断，请核对记录并用相同请求重试。
+任一会话归档、离开原归属，或项目归档、目录不可用时，原项目关联隐藏并拒绝带回。恢复原归属后可再次查看。删除任一会话会清除关联，已经写入的项目约定随项目保留。协作插件恢复时会核对尚未确认的投递凭据，并清理已删除会话的关联。项目记忆文件和讨论记录分开持久化。若记忆已写入后结论保存中断，请核对记录并用相同请求重试。
 
 ## 会话活动与结果
 
@@ -88,21 +88,22 @@
 
 | 目标 | 咨询 `consult` | 发消息 `send` |
 | --- | --- | --- |
+| 省略目标 | 使用来源项目的默认设置新建临时会话 | 在来源项目内新建工作会话 |
 | 只指定项目 `targetScope` | 按项目环境新建临时会话，即使项目还没有会话也能咨询 | 在项目内新建工作会话 |
 | 指定会话 `targetConversationId` | 新建临时会话，沿用指定会话的角色和执行环境，可按需回查原会话历史 | 复用指定会话，在原有上下文中执行 |
 
-`builtin:collaboration.consult` 需要问题 `text`、`requestId` 和至少一个目标。项目用 `targetScope: { pluginId: "builtin:projects", id: "<项目 ID>" }` 指定。同时提供 `targetConversationId` 时，系统校验该会话属于指定项目。每次咨询都新建临时会话，不自动分叉，也不会向原会话发送问题或登记工作。需要继承截至某一步的完整历史时，请在原会话显式选择「分叉会话」。
+`builtin:collaboration.consult` 需要问题 `text` 和 `requestId`，省略目标时默认咨询来源项目。项目用 `targetScope: { pluginId: "builtin:projects", id: "<项目 ID>" }` 指定。同时提供 `targetConversationId` 时，系统校验该会话属于指定项目。每次咨询都新建临时会话，不自动分叉，也不会向原会话发送问题或登记工作。需要继承截至某一步的完整历史时，请在原会话显式选择「分叉会话」。
 
 - 要核对具体消息，必须明确指定 `targetConversationId`，再用 `entryIds` 选择该会话中至多四条消息。
 - 要核对项目资料，用 `resources` 指定至多两项。每项传 `resourceId`，可加 `offset`。对笔记库或目录可用 `path` 读取单篇笔记，或用 `query` 搜索。
 - 咨询可按正常权限使用工具，仍受角色权限、目录限制和 [Plan Mode](plan.md) 约束。只问意见时只核查和回答，不擅自执行。核对结论时请检查原文和资料是否截断。
-- 只指定项目时可以用 `workspaceId` 选择项目内的工作区。指定会话时采用其实际节点和目录，目标正在处理别的消息也无需排队。
+- 省略目标或只指定项目时，可以用 `workspaceId` 选择项目内的工作区。指定会话时采用其实际节点和目录，不能再传 `workspaceId`。目标正在处理别的消息也无需排队。
 - 用 `requestId` 防重。重试同一次咨询须沿用原标识和参数。新问题用新标识。回复包含实际模型、节点、目录、引用及回答，`truncated` 标记回答是否截断。
 - 等待中断后，在发起会话用原 `requestId` 调用 `consult_status` 查询。`running` 表示还在处理，`completed` 可查看 `result`。用 `consult_cancel` 明确停止咨询。`cancelled` 或 `interrupted` 都无法证明外部操作没有发生，先查真实回执。
 
 ## 向个人助手发送项目事件
 
-用户或已配置的触发器（`trigger`）明确要求通知时，可调用 `builtin:collaboration.brief_assistant`。用 `conversationId` 指定有效的项目成员会话，提供项目 `scope`、原始输入的 `sourceEntryId`、简短的 `summary` 和明确指定的 `assistantConversationId`。可以引用此前回合中可核实的原始输入。收件人必须是独立的 `@assistant` 顶层人类会话。用户发送时用 `@` 选择一个具体的会话，触发器则在配置中指定 `replyToConversationId`。原始输入必须与本次的收件人一致。只写号码、只提角色、引用多个会话或在 Webhook 正文中提供地址都不能确定收件人。系统不会根据最近活动推断收件人。
+用户或已配置的触发器（`trigger`）明确要求通知时，可调用 `builtin:collaboration.brief_assistant`。用 `conversationId` 指定有效的项目成员会话，提供项目 `scope`、原始输入的 `sourceEntryId`、简短的 `summary` 和明确指定的 `assistantConversationId`。可以引用此前回合中可核实的原始输入。收件人必须是个人空间（`personal`）中未归档的 `@assistant` 顶层人类会话。用户发送时用 `@` 选择一个具体的会话，触发器则在配置中指定 `replyToConversationId`。原始输入必须与本次的收件人一致。只写号码、只提角色、引用多个会话或在 Webhook 正文中提供地址都不能确定收件人。系统不会根据最近活动推断收件人。
 
 例如，你有日程和开发两个个人助手会话。若发布触发器明确要求通知开发会话，就必须传开发会话的编号。即使日程会话刚刚更新，收件人也保持不变。
 
@@ -113,7 +114,7 @@
 ```bash
 helmx collaboration suggest_discussion --conversation-id 12 --suggestions '[{"title":"远程缓存","description":"定位不同节点命中率差异的原因。","draft":"缓存在哪个节点失效？"},{"title":"依赖治理","draft":"继续上次的依赖分析。","targetConversationId":18}]' --json
 helmx collaboration topics --conversation-id 18 --json
-helmx collaboration bring_back --input '{"conversationId":18,"sourceConversationId":12,"text":"在 Linux 节点执行发布构建。","scope":null,"expectedCreatedAt":null,"requestId":"release-linux-1"}' --json
+helmx collaboration bring_back --input '{"conversationId":18,"sourceConversationId":12,"text":"在 Linux 节点执行发布构建。","scope":{"pluginId":"builtin:projects","id":"personal"},"expectedCreatedAt":null,"requestId":"release-linux-1"}' --json
 helmx collaboration activity --range global --json
 helmx collaboration activity --conversation-ids '[12,18]' --json
 helmx collaboration artifacts --conversation-ids '[12,18]' --q '设计' --limit 10 --json
@@ -122,4 +123,4 @@ helmx collaboration messages --conversation-id 12 --range related --json
 helmx collaboration send --input '{"sourceConversationId":18,"replyTo":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","intent":"result","text":"核对完成，详见测试记录。","requestId":"review-answer-1"}' --json
 ```
 
-示例中的 `replyTo` 请替换为实际请求返回的 `messageId`。
+`bring_back` 示例假定两个会话都在个人空间，请使用 `topics` 返回的实际范围。`replyTo` 请替换为实际请求返回的 `messageId`。

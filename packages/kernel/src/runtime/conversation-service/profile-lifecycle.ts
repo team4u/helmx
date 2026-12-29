@@ -4,9 +4,11 @@
  */
 import type { ConversationRuntimeModelTarget } from '../../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
+import { AgentDoc, LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
+  assertDirectoryOnEnv,
+  DEFAULT_PROFILE_ID,
   errorMessageOf,
   pickDefinedFields,
   HelmxError, MODEL_TIER_PREFIX, NODE_ID_PATTERN, assertProfileId, isPlainObject, isValidNodeId, parseModelTierRef,
@@ -21,6 +23,7 @@ import { assertNotSelfConversationId, assertValidConversationOwnership } from '.
 import { THINKING_LEVELS, clampThinkingLevelForModel, resolveClampedThinkingLevel, type ResolvedModelRef } from '../models.js'
 import { asEntryId, asSdkThinkingLevel, getSdkConversation, requireSdkConversation, hasSdkLiveTasks, readSdkEntryPage, scanSdkConversations } from '../sdk-ids.js'
 import { resolveCleanForkAnchor } from '../spawn-fork.js'
+import { assertParentCwdScope, resolveSpawnTargetChain } from '../spawn-target.js'
 import { initialConversationState, type ConvMeta } from '../store/conversation-repo.js'
 import { normalizeSessionCwd } from '../target-cwd.js'
 import type { ConversationCtx } from './ctx.js'
@@ -171,22 +174,29 @@ const isMetadataOnlyPatch = (p: ConversationPatch): boolean =>
   p.title === undefined && p.profileId === undefined && p.nodeId === undefined &&
   p.cwd === undefined && p.model === undefined && p.thinkingLevel === undefined
 
-function resolveInitialCwd(
-  ctx: ConversationCtx, init: ConversationInit, nodeId: string, profile: Profile | undefined, parentMeta: ConvMeta | undefined,
-): string {
-  const inheritedCwd =
-    init.cwd ??
-    (profile !== undefined && (profile.nodeId === undefined || profile.nodeId === nodeId) ? profile.cwd : undefined) ??
-    (parentMeta !== undefined && (parentMeta.nodeId ?? 'local') === nodeId ? parentMeta.cwd : undefined)
-  const normalize = (raw: string): string =>
-    normalizeSessionCwd(raw, { nodeId, trustedPlatform: ctx.trustedPlatformOf, entry: 'conversation.create' })
-  if (inheritedCwd !== undefined) return normalize(inheritedCwd)
-  if (nodeId === 'local') return normalize(ctx.toolDeps.defaultCwd)
-  throw new HelmxError(
-    'validation_error',
-    `conversation targets remote node ${nodeId} without a cwd (Profile.cwd / parent conversation cwd / init.cwd are all unset; blind execution in node default directory is rejected)`,
-    400, { nodeId },
-  )
+function guardChildTarget(ctx: ConversationCtx, parent: ConvMeta, init: ConversationInit) {
+  const validateScope = ctx.guardInputScopes(parent.id, {})
+  const target = { parentNodeId: parent.nodeId, parentCwd: parent.cwd, requestNodeId: init.nodeId, requestCwd: init.cwd }
+  const explicit = init.nodeId !== undefined || init.cwd !== undefined
+  // Editing restrictToCwd does not change the parent conversation's profile ID.
+  let epoch: number | undefined
+  const refresh = async () => {
+    if (!explicit || epoch === ctx.profiles.mutationEpoch) return
+    epoch = ctx.profiles.mutationEpoch
+    const profile = await requireProfile(ctx, parent.profileId)
+    if (profile.restrictToCwd) assertParentCwdScope(parent.id, target, ctx.trustedPlatformOf)
+  }
+  return {
+    explicit, refresh,
+    validate() {
+      const current = requireConv(ctx.store, parent.id)
+      if (current.nodeId !== parent.nodeId || current.cwd !== parent.cwd || current.profileId !== parent.profileId ||
+        (explicit && epoch !== ctx.profiles.mutationEpoch)) {
+        throw new HelmxError('parent_configuration_changed', `Parent conversation ${parent.id} changed during child creation`, 409, { parentConversationId: parent.id })
+      }
+      validateScope?.()
+    },
+  }
 }
 
 function buildFreshConvMeta(fields: Pick<ConvMeta,
@@ -201,7 +211,9 @@ function buildFreshConvMeta(fields: Pick<ConvMeta,
   }
 }
 
-export async function createConversation(ctx: ConversationCtx, init: ConversationInit = {}, creationKey?: string): Promise<ConversationSummary> {
+export async function createConversation(
+  ctx: ConversationCtx, init: ConversationInit = {}, creationKey?: string, startingOwner?: () => string | undefined,
+): Promise<ConversationSummary> {
   ctx.assertWritable()
   if (init.ownedBy !== undefined && init.ownedBy !== 'human' && init.ownedBy !== 'helmx') {
     throw new HelmxError('validation_error', `invalid conversation ownership: expected 'human' | 'helmx', got ${String(init.ownedBy)}`, 400, { ownedBy: init.ownedBy })
@@ -212,9 +224,19 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   const { parentConversationId } = init
   if (parentConversationId !== undefined) assertPositiveInt(parentConversationId, 'parentConversationId')
   const parentMeta = parentConversationId === undefined ? undefined : ctx.requireAttachableParent(parentConversationId)
-  const profileId = init.profileId ?? 'assistant'
+  if (parentMeta && (init.scope !== undefined || init.workspaceId !== undefined)) {
+    throw new HelmxError('validation_error', 'Child conversations inherit their root scope. Specify execution coordinates directly.', 400)
+  }
+  const parentGuard = parentMeta && guardChildTarget(ctx, parentMeta, init)
+  const plan = parentMeta ? undefined : ctx.initializeConversation(init)
+  if (plan && init.cwd === undefined && init.nodeId === undefined) {
+    init = { ...init, nodeId: plan.nodeId, cwd: plan.cwd }
+  }
+  const profileId = init.profileId ?? plan?.profileId ?? DEFAULT_PROFILE_ID
+  using _binding = ctx.profiles.reserveBinding(profileId)
   const profile = await readProfile(ctx, profileId)
   if (!profile) throw new HelmxError('validation_error', `profile not found: ${profileId} (create profiles/${profileId} first)`, 400)
+  ctx.assertProfileActive(profile, startingOwner?.())
   const effectiveOwnedBy: ConversationOwnership = init.ownedBy ?? (parentMeta?.ownedBy === 'helmx' ? 'helmx' : 'human')
   const initial = init.model === '' || init.model === undefined ? undefined : resolveExplicitModel(ctx, init.model)
   const frozenModelOverride = initial?.canonicalRef
@@ -224,8 +246,16 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   if (init.nodeId !== undefined && !isValidNodeId(init.nodeId)) {
     throw new HelmxError('validation_error', `nodeId must match ${NODE_ID_PATTERN} (received ${String(init.nodeId)})`, 400, { nodeId: init.nodeId })
   }
-  const nodeId = init.nodeId ?? profile.nodeId ?? parentMeta?.nodeId ?? 'local'
-  const effectiveCwd = resolveInitialCwd(ctx, init, nodeId, profile, parentMeta)
+  if (parentGuard?.explicit) await parentGuard.refresh()
+  const { nodeId, sourceCwd: effectiveCwd } = resolveSpawnTargetChain({
+    requestNodeId: init.nodeId, requestCwd: init.cwd, parentNodeId: parentMeta?.nodeId, parentCwd: parentMeta?.cwd,
+    defaultCwd: ctx.toolDeps.defaultCwd,
+    normalize: (cwd, nodeId) => normalizeSessionCwd(cwd, { nodeId, trustedPlatform: ctx.trustedPlatformOf, entry: 'conversation.create' }),
+  })
+  if (parentGuard?.explicit || (plan && (init.cwd !== undefined || nodeId !== 'local'))) {
+    if (!ctx.envFabric.isOnline(nodeId)) throw new HelmxError('node_offline', `Node ${nodeId} is offline`, 409, { nodeId })
+    await assertDirectoryOnEnv(ctx.envFabric.envFor(nodeId, effectiveCwd), nodeId, effectiveCwd, BACKGROUND_CONTEXT, { redact: text => ctx.stash.redact(text) })
+  }
   const clampedTierThinkingOverride = initTierThinking !== undefined ? clampThinkingLevelForModel(ctx.registry.models, effectiveRef, initTierThinking) : undefined
   const effectiveThinking = await resolveEffectiveThinkingLevel(ctx, clampedTierThinkingOverride, profileId, effectiveRef, initTierThinking ?? effectiveDetails?.tierThinkingLevel)
   const sdkThinking = asSdkThinkingLevel(effectiveThinking)
@@ -239,10 +269,10 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
-  const register = () => ctx.store.upsertConv(convMeta, creationKey)
-  if (parentConversationId === undefined) register()
-  else await ctx.commitChildRegistration(parentConversationId, id, register)
-  await ctx.store.flushPublic()
+  await ctx.commitChildRegistration(parentConversationId, id, profile, () => {
+    parentGuard?.validate()
+    return ctx.store.registerConv(convMeta, creationKey, plan)
+  }, { refreshParent: parentGuard?.refresh, startingOwner })
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   return ctx.tracker.withObservation(id, () => publishUpsert(ctx, id), { finishRegistration: true })
 }
@@ -276,15 +306,20 @@ export function updateConversationConfiguration(
       })
       return publishUpsert(ctx, id)
     }
-    if (patch.profileId !== undefined && !(await readProfile(ctx, patch.profileId))) {
-      throw new HelmxError('validation_error', `profile not found: ${patch.profileId}`, 400)
+    const { profileId } = patch
+    using _binding = profileId === undefined ? undefined : ctx.profiles.reserveBinding(profileId)
+    let profile: Profile | undefined
+    if (profileId !== undefined) {
+      profile = await readProfile(ctx, profileId)
+      if (!profile) throw new HelmxError('validation_error', `profile not found: ${profileId}`, 400)
+      ctx.assertProfileActive(profile)
     }
     const selected = patch.model === undefined || patch.model === null ? undefined : resolveExplicitModel(ctx, patch.model)
     const nextOverride = patch.model === undefined ? meta.modelOverride : selected?.canonicalRef
     const patchTierThinking = selected?.tierThinkingLevel
-    const nextProfileId = patch.profileId ?? meta.profileId
+    const nextProfileId = profileId ?? meta.profileId
     const effectiveDetails = await resolveEffectiveModelDetails(ctx, nextOverride, nextProfileId)
-    if (effectiveDetails && (patch.model !== undefined || patch.profileId !== undefined)) ctx.registry.assertConversationModelAllowed(id, effectiveDetails.provider)
+    if (effectiveDetails && (patch.model !== undefined || profileId !== undefined)) ctx.registry.assertConversationModelAllowed(id, effectiveDetails.provider)
     const effectiveModel = effectiveDetails?.canonicalRef
     const modelSwitched = patch.model !== undefined && ((effectiveModel ?? '') !== meta.model || (nextOverride ?? '') !== (meta.modelOverride ?? ''))
     const nextThinkingOverride =
@@ -294,24 +329,39 @@ export function updateConversationConfiguration(
     const effectiveRef = effectiveDetails ? { provider: effectiveDetails.provider, modelId: effectiveDetails.modelId } : undefined
     const clampedOverride = clampThinkingLevelForModel(ctx.registry.models, effectiveRef, nextThinkingOverride)
     const nextThinking = await resolveEffectiveThinkingLevel(ctx, clampedOverride, nextProfileId, effectiveRef, patchTierThinking ?? effectiveDetails?.tierThinkingLevel)
-    const cwdToNormalize = patch.cwd !== undefined ? patch.cwd : patch.nodeId !== undefined ? meta.cwd : undefined
-    const effectivePatchCwd = cwdToNormalize === undefined ? undefined : normalizeSessionCwd(cwdToNormalize, {
+    if (patch.nodeId !== undefined && patch.nodeId !== meta.nodeId && patch.cwd === undefined) {
+      throw new HelmxError('validation_error', 'Changing nodes requires an explicit working directory on the target node', 400)
+    }
+    const effectivePatchCwd = patch.cwd === undefined ? undefined : normalizeSessionCwd(patch.cwd, {
       nodeId: patch.nodeId ?? meta.nodeId,
       trustedPlatform: ctx.trustedPlatformOf,
       entry: 'conversation.update',
     })
     const conversation = await requireSdkConversation(ctx.harness, id)
+    const previous = profile?.managedByPlugin ? await ctx.harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT) : undefined
     ctx.checkGuards(id, guard, assertBeforeCommit)
+    if (profile) ctx.assertProfileActive(profile)
     await conversation.configure(
       { ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}), model: effectiveRef ?? null, thinkingLevel: asSdkThinkingLevel(nextThinking) ?? null },
       BACKGROUND_CONTEXT,
     )
-    assertBeforeCommit?.()
-    checkRead()
+    try {
+      assertBeforeCommit?.()
+      checkRead()
+      if (profile) ctx.assertProfileActive(profile)
+    } catch (error) {
+      // The owner can stop while configure is committing. Restore only the fields this switch wrote.
+      if (previous) await conversation.configure({
+        ...(effectivePatchCwd !== undefined ? { cwd: previous.cwd ?? null } : {}),
+        model: previous.model ?? null, thinkingLevel: previous.thinkingLevel ?? null,
+      }, BACKGROUND_CONTEXT)
+      throw error
+    }
     const latest = requireConv(ctx.store, id)
     ctx.store.upsertConv({
       ...latest,
-      ...pickDefinedFields(patch, 'profileId', 'tags', 'nodeId'),
+      ...pickDefinedFields(patch, 'tags', 'nodeId'),
+      profileId: nextProfileId,
       ...(patch.title !== undefined ? { title: ctx.capture(id, patch.title) } : {}),
       ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}),
       model: effectiveModel ?? '', thinkingLevel: nextThinking ?? '', thinkingLevelOverride: clampedOverride, modelOverride: nextOverride,
@@ -319,7 +369,7 @@ export function updateConversationConfiguration(
       stateChangeSeq: latest.stateChangeSeq + 1,
     })
     if (patch.nodeId !== undefined || patch.cwd !== undefined) ctx.evictConversationBase(id)
-    if (patch.model !== undefined || patch.profileId !== undefined || patch.thinkingLevel !== undefined) {
+    if (patch.model !== undefined || profileId !== undefined || patch.thinkingLevel !== undefined) {
       ctx.runtimeModelOverrides.delete(id)
       ctx.tracker.scheduleContextUsageRefresh(id)
     }
@@ -688,6 +738,9 @@ export async function forkConversation(
   }
   ctx.assertNotDeleting(id)
   const sourceMeta = requireConv(ctx.store, id)
+  using _binding = ctx.profiles.reserveBinding(sourceMeta.profileId)
+  const profile = await requireProfile(ctx, sourceMeta.profileId)
+  ctx.assertProfileActive(profile)
   const sourceConv = await requireSdkConversation(ctx.harness, id)
   const effectiveOwnedBy: ConversationOwnership = explicitOwnedBy ?? (sourceMeta.ownedBy === 'helmx' ? 'helmx' : 'human')
   const sourceNodeId = sourceMeta.nodeId ?? 'local'
@@ -710,6 +763,7 @@ export async function forkConversation(
   } else {
     entryId = await resolveCleanForkAnchor(ctx.harness, id)
   }
+  const plan = explicitParentId === undefined ? ctx.initializeConversation({}, id) : undefined
   const forked = await sourceConv.fork(
     asEntryId(entryId),
     { ownership: { kind: 'ownerless' }, ...(effectiveCwd !== sourceMeta.cwd ? { agent: { cwd: effectiveCwd } } : {}) },
@@ -718,19 +772,14 @@ export async function forkConversation(
   const newId = forked.id as number
   const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
   const title = opts?.title !== undefined && opts.title.trim() !== '' ? ctx.stash.redact(opts.title.trim()) : `${baseTitle} (fork)`
-  await ctx.commitChildRegistration(explicitParentId, newId, () => {
+  await ctx.commitChildRegistration(explicitParentId, newId, profile, () => {
     ctx.recordForkSource(newId, id, entryId)
-    ctx.store.upsertConv(buildFreshConvMeta({
+    return ctx.store.registerConv(buildFreshConvMeta({
       id: newId, title: ctx.capture(undefined, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
-    }))
-    // Do not yield between exposing the new mirror row and initializing its session documents.
-    if (explicitParentId === undefined) {
-      ctx.initializeFork({ sourceConversationId: id, targetConversationId: newId })
-    }
-  }, id)
-  await ctx.store.flushPublic()
+    }), undefined, plan)
+  }, { forkSourceId: id })
   await alignConversationModel(ctx, newId)
   if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)
   return ctx.tracker.withObservation(newId, () => publishUpsert(ctx, newId), { finishRegistration: true })

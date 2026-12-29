@@ -414,7 +414,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     // SchemaFieldControl formats + browseNodeId forwarding
     await withFetchJson({ '/api/nodes/gpu-box/dirs*': { nodeId: 'gpu-box', path: '/srv', parent: '/', entries: [{ name: 'repo', path: '/srv/repo', kind: 'directory' }] } }, async ({ calls }) => {
       const remoteProfile: Profile = {
-        id: 'ops', name: 'Ops', nodeId: 'gpu-box', tags: [],
+        id: 'ops', name: 'Ops', tags: [],
         starters: [{ label: '远端目录评审', prompt: '检查 {{目录@directory}} 与 {{配置@file?}}，使用 {{模型@model=openai/gpt-5}} 在 {{节点@node}} 由 {{角色@profile}} 执行' }],
       }
       const conv = makeConv(31, { profileId: 'ops', nodeId: 'gpu-box', cwd: '/srv' })
@@ -544,7 +544,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(modInput, 'gateway')
       await actKey(modInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual([created[0]?.[0]?.model, patched[0]?.[1], submitted.length, submitted[0]![1].model], ['anthropic/claude-sonnet-4', { thinkingLevel: 'high', expectedScope: 'independent' }, 1, undefined])
+      assert.deepEqual([created[0]?.[0]?.model, patched[0]?.[1], submitted.length, submitted[0]![1].model], ['anthropic/claude-sonnet-4', { thinkingLevel: 'high' }, 1, undefined])
       m.unmount()
     })
 

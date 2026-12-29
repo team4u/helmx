@@ -59,7 +59,7 @@ import type { WorkflowLaunchConfirmation } from '../references.js'
 import { createSafeParentLookup, isAncestorOrSelf } from '../lineage.js'
 import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
 import { DslRunDriver } from './dsl-driver.js'
-import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay } from './launch.js'
+import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay, resolveWorkflowLocation } from './launch.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
 import { applyTerminalResumability, inspectRunResumability, pendingSettlement, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
 import {
@@ -999,8 +999,9 @@ export class WorkflowService {
       }
       notify ??= header.notify
       workflowName ??= header.savedName
-      nodeId ??= header.nodeId
-      cwd ??= header.cwd
+      const location = resolveWorkflowLocation(request, header)
+      nodeId = location.nodeId
+      cwd = location.cwd
       profileId ??= header.profileId
       if (args === undefined && detail.args !== undefined) {
         if (hasRedactedArgs(detail)) {

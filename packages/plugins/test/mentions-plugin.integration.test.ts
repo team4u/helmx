@@ -184,15 +184,11 @@ test('协作5-7: list_workspace_files, list_conversations, list_artifacts, 1 MiB
 
   const wsConv = await kernel.conversations.createConversation({ title: '工作区补全', profileId: 'assistant', cwd: wsDir })
   await kernel.profiles.save({ id: 'ws-empty', name: 'Empty' })
-  await kernel.profiles.save({ id: 'ws-bound', name: 'Bound', cwd: wsDir })
-  await kernel.profiles.save({ id: 'ws-offline', name: 'Offline', nodeId: 'remote-offline', cwd: '/srv' })
 
   const listedWs = await env.callAction('list_workspace_files', { input: { query: '' }, conversationId: wsConv.id })
   assert.deepEqual(parseItems(listedWs.body).map((i) => i.id), ['README.md', 'docs/notes.txt', 'src/mentions.ts', 'src/mentions/catalog.ts'])
   assert.equal(parseItems(listedWs.body)[0]!.reference?.provider, CORE_WORKSPACE_REF_PROVIDER)
   assert.deepEqual(parseItems((await env.callAction('list_workspace_files', { input: { profileId: 'ws-empty' } })).body), [])
-  assert.deepEqual(parseItems((await env.callAction('list_workspace_files', { input: { profileId: 'ws-bound', query: 'readme' } })).body).map((i) => i.id), ['README.md'])
-  assert.equal((await env.callAction('list_workspace_files', { input: { profileId: 'ws-offline' } })).status, 409)
   assert.equal((await env.callAction('list_workspace_files', { input: {} })).status, 400)
   const cliWs = await env.runCli(['mentions', 'list_workspace_files', '--current', '--query', 'mentions', '--json'], { HELMX_CONVERSATION_ID: String(wsConv.id) })
   assert.deepEqual(parseItems(cliWs.out).map((i) => i.id), ['src/mentions.ts', 'src/mentions/catalog.ts'])

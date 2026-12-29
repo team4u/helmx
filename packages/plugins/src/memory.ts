@@ -50,9 +50,9 @@ export interface MemoryPluginDoc { disabledProfiles: string[]; initializedProfil
 const MEMORY_TRUNCATION_NOTE = `\n[helmx note: MEMORY.md exceeds ${MAX_MEMORY_CHARS} chars. Showing the first ${MAX_MEMORY_CHARS}. Consolidate via update_memory.]`
 const EXTERNAL_MEMORY_TRUNCATION_NOTE = `\n[helmx note: MEMORY.md exceeds ${MAX_MEMORY_CHARS} chars. Showing the first ${MAX_MEMORY_CHARS}.]`
 
-const OPT_PROFILE_ID = s.optional(s.string({ minLength: 1, description: 'Target Profile ID (omit inside a conversation or CLI --current to use the current conversation Profile)' }))
-const OPT_PROJECT_ID = s.optional(s.string({ pattern: PROJECT_ID_PATTERN, description: 'Explicit project UUID, mutually exclusive with profileId' }))
-const SCOPE = s.optional(s.enum(['profile', 'project'] as const, { description: 'Resolve the current conversation scope. Explicit IDs take precedence. Actions default to profile.' }))
+const OPT_PROFILE_ID = s.optional(s.string({ minLength: 1, description: 'Profile ID for general preferences. Defaults to the conversation Profile.' }))
+const OPT_PROJECT_ID = s.optional(s.string({ pattern: PROJECT_ID_PATTERN, description: 'Project ID (personal or UUID), mutually exclusive with profileId' }))
+const SCOPE = s.optional(s.enum(['profile', 'project'] as const, { description: 'Resolve the current conversation scope. Explicit IDs take precedence. Actions default to the current Profile.' }))
 const SELECTOR = { profileId: OPT_PROFILE_ID, projectId: OPT_PROJECT_ID, scope: SCOPE }
 const SELECTOR_INPUT = s.object(SELECTOR)
 const TARGET_OUTPUT = { profileId: s.optional(s.string()), projectId: s.optional(s.string()) }
@@ -102,7 +102,7 @@ const MEMORY_CONFIGURE_INPUT_SCHEMA = s.object({
 })
 const MEMORY_CONFIGURE_OUTPUT_SCHEMA = s.object({ ...TARGET_OUTPUT, enabled: s.boolean() })
 const UPDATE_MEMORY_INPUT_SCHEMA = s.object({
-  scope: s.optional(s.enum(['profile', 'project'] as const, { description: 'Defaults to project in project conversations. Use profile only for explicit general preferences.' })),
+  scope: s.optional(s.enum(['profile', 'project'] as const, { description: 'Defaults to the current project. Use profile only for explicit general preferences.' })),
   target: s.optional(s.string({ minLength: 1, description: 'Omit (or "MEMORY.md") for L0 core memory, or pass a kebab-case L1 topic slug (recurring domains only, never one-off tasks)' })),
   mode: s.enum(['append', 'replace', 'delete'] as const, { description: 'Prefer "replace" when updating/correcting rules; "delete" is only valid for L1 topic targets' }),
   description: s.optional(s.string({ description: 'Optional single-line L1 topic summary (<= 120 chars; only valid for topic append/replace)' })),
@@ -233,16 +233,14 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         retainProfiles(id => existingIds.has(id))
       }
       type Selector = Infer<typeof SELECTOR_INPUT>
-      const resolveAndRequire = async (input: Selector, context: PluginActionContext, defaultScope: 'profile' | 'conversation' = 'profile'): Promise<string> => {
+      const resolveAndRequire = async (input: Selector, context: PluginActionContext): Promise<string> => {
         if (input.projectId !== undefined) {
           if (input.profileId !== undefined) throw new HelmxError('validation_error', 'projectId and profileId are mutually exclusive', 400)
           return projects.require(input.projectId)
         }
-        const scope = input.scope ?? defaultScope
-        if (!input.profileId && scope !== 'profile') {
+        if (!input.profileId && input.scope === 'project') {
           if (context.conversationId === undefined) throw new HelmxError('validation_error', 'Project scope requires a conversation or projectId', 400)
-          const id = projects.resolve(context.conversationId)
-          if (id !== undefined || scope === 'project') return projects.require(id)
+          return projects.require(projects.resolve(context.conversationId))
         }
         const profileId = resolveActionProfileId(input.profileId, context, (id) => ctx.host.getConversation(id))
         await requireProfile(profiles, profileId)
@@ -262,8 +260,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       const assertDestination = (key: string, selector: Selector, context: PluginActionContext, intent: 'save' | 'manage') => {
         const explicit = !!(selector.scope || selector.profileId || selector.projectId)
-        if (!explicit && !projectIdOf(key) && context.conversationId !== undefined && projects.resolve(context.conversationId) !== undefined) {
-          throw new HelmxError('memory_scope_ambiguous', 'Select the Profile or project explicitly before changing memory in a project conversation.', 409)
+        if (!explicit && !projectIdOf(key)) {
+          throw new HelmxError('memory_scope_ambiguous', 'Select scope="profile" for a general preference or scope="project" for this project.', 409)
         }
         // A reference can veto an inferred target or a proposed save. It cannot change the object already selected for management.
         if (!explicit || (intent === 'save' && !selector.projectId)) projects.assertTurnScope(key, context)
@@ -393,7 +391,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         if (!isMemorySessionEligible(conv)) return []
         const projectId = projects.resolve(conv.id)
         if (inputs?.length) projects.observeInputs(conv.id, inputs, projectId)
-        const keys = [conv.profileId, ...(projectId ? [projectKey(projectId)] : [])].filter(isEnabled)
+        const keys = [conv.profileId, projectKey(projectId)].filter(isEnabled)
         const sections: Array<{ id: string; text: string }> = []
         const tools = mcp ? buildExternalMemoryMcpGuideLines(mcp) : []
         for (const key of keys) {
@@ -401,7 +399,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           const scope = project ? 'project' : 'profile'
           const add = (kind: string, text: string) => sections.push({
             id: `memory.${project ? 'project.' : ''}${kind}`,
-            text: projectId ? `[${scope} memory: ${project ? projectId : conv.profileId}]\n${text}` : text,
+            text: `[${scope} memory: ${project ? projectId : conv.profileId}]\n${text}`,
           })
           const { rawMemory, missingAfterInit } = await loadMemoryForPrompt(key)
           if (missingAfterInit) {
@@ -422,10 +420,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         }
         if (keys.length && (!mcp || tools.length || sections.length)) {
           const lines = mcp ? [MEMORY_RECALL, ...tools] : [MEMORY_USAGE_NOTE]
-          if (!mcp || tools.length) {
-            if (projectId) lines.push(PROJECT_USAGE_NOTE)
-            else if (projectId === null) lines.push('Project context is unavailable. Only use scope="profile" for explicit general preferences.')
-          }
+          if (!mcp || tools.length) lines.push(PROJECT_USAGE_NOTE)
           sections.unshift({
             id: projectIdOf(keys[0]!) ? 'memory.project.guide' : 'memory.guide',
             text: `<memory_guide>\n${lines.join('\n')}\n</memory_guide>`,
@@ -464,7 +459,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           if (!isMemorySessionEligible(conv)) {
             throw new HelmxError('memory_session_not_eligible', `Conversation ${conv.id} is a child conversation; calling update_memory is only allowed in top-level conversations`, 403, { conversationId: conv.id, profileId: conv.profileId })
           }
-          const key = await resolveAndRequire(input, context, 'conversation')
+          const key = await resolveAndRequire({ scope: input.scope ?? 'project' }, context)
           const id = projectIdOf(key)
 
           const result = (target: string, fields: { updated: true; length: number; description?: string } | { deleted: boolean }) => {

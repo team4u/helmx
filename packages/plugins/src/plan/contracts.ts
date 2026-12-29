@@ -2,6 +2,7 @@
  * builtin:plan shared contracts, constants, JSON schemas, and pure boundary guards.
  */
 import { s, type ConversationScope, type ConversationSummary, type Infer } from '@helmx/protocol/browser'
+import { scopeSchema } from '../collaboration/contracts.js'
 import type { PluginClientAssets } from '../asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId } from '../shared-helpers.js'
 import { PLAN_HANDOFF_SOURCE_ROLES, PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, PLAN_TITLE_MAX_CHARS } from './plan-values.js'
@@ -119,6 +120,7 @@ export const PLAN_HANDOFF_SOURCE_SCHEMA = s.object({
 
 /** `handoff_draft` output: the exact opening message (`draft`) plus where it would be sent. Nothing is created. */
 export const PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA = s.object({
+  scope: scopeSchema,
   sourceConversationId: s.integer({ minimum: 1 }),
   profileId: s.string({ minLength: 1, description: 'Resolved target profile (defaults to the source conversation profile)' }),
   profileName: s.optional(s.string({ minLength: 1 })),
