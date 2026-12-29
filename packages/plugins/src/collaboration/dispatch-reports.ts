@@ -5,7 +5,7 @@ import { active, clearWake, keyOf, reportView, type Dispatch, type DispatchLedge
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { scopeChanged, verifyEnvironment } from './dispatch-target.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 import type { registerWorkActions } from './work-actions.js'
 import type { registerWorkEffects } from './work-effect.js'
 import { assertRevision, invalidWork, type createWorkIndex } from './work-index.js'
@@ -104,7 +104,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
   }
 
   async function report(input: ReportInput, context: PluginActionContext) {
-    const id = caller(input.conversationId, context)
+    const id = memberId(input.conversationId, context)
     const task = ledger.records.get(input.dispatchId)
     if (!task) throw new HelmxError('not_found', `Unknown dispatch ${input.dispatchId}`, 404)
     if (task.targetConversationId !== id) throw new HelmxError('conversation_scope_violation', `Dispatch ${task.dispatchId} is not assigned to #${id}`, 403)

@@ -63,8 +63,8 @@ export function route(ctx: HelmxPluginContext, source: number, input: Target) {
   return { origin, peer, scope, provider, group, anchor, placement }
 }
 
-export function assertExecutable(ctx: HelmxPluginContext, source: number, target?: number) {
-  assertCanDispatch(ctx, source)
+export function assertExecutable(ctx: HelmxPluginContext, source: number, actor: number, target?: number) {
+  assertCanDispatch(ctx, source, actor)
   for (const { impl } of ctx.consume<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
     for (const conversationId of target ? [source, target] : [source]) {
       impl.assertActionAllowed({ conversationId, pluginId: ctx.pluginId, actionId: 'consult', idempotent: false, surface: 'plugin' })
@@ -72,12 +72,12 @@ export function assertExecutable(ctx: HelmxPluginContext, source: number, target
   }
 }
 
-export async function createPeer(ctx: HelmxPluginContext, destination: ReturnType<typeof route>, input: ConsultInput, tag: string, signal: AbortSignal) {
+export async function createPeer(ctx: HelmxPluginContext, destination: ReturnType<typeof route>, input: ConsultInput, tag: string, signal: AbortSignal, actor: number) {
   const { origin, peer, group } = destination
   // Use the actual target checkout for an addressed conversation. A project uses its own defaults.
   const fields = peer ? peer.environment : { targetScope: input.targetScope, workspaceId: input.workspaceId }
   return resolvePeer(ctx, group, origin.conversation, { ...fields, text: input.text }, undefined,
-    init => ctx.host.createConversation({ ...init, ownedBy: 'helmx', title: 'Consult', tags: ['consult', tag] }), signal)
+    init => ctx.host.createConversation({ ...init, ownedBy: 'helmx', title: 'Consult', tags: ['consult', tag] }), signal, actor)
 }
 
 function excerpt(entry: ConversationEntry, redact: (text: string) => string) {

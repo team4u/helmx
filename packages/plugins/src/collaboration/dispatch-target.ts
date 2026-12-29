@@ -141,8 +141,9 @@ export async function bindPeer(ctx: HelmxPluginContext, ledger: DispatchLedger, 
   await ledger.save(task)
 }
 
-export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number) {
+export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number, actor = sourceId) {
   for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {
+    if (actor !== sourceId) guard.impl.assertCanSpawn(actor)
     guard.impl.assertCanSpawn(sourceId)
   }
 }
@@ -175,7 +176,7 @@ function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary,
 
 export async function resolvePeer(
   ctx: HelmxPluginContext, scope: CollaborationScope | undefined, source: ConversationSummary, input: DispatchInput,
-  existing: ConversationSummary | undefined, create: (init: ConversationInit) => Promise<ConversationSummary>, signal?: AbortSignal,
+  existing: ConversationSummary | undefined, create: (init: ConversationInit) => Promise<ConversationSummary>, signal?: AbortSignal, actor = source.id,
 ) {
   const explicit = input.nodeId !== undefined || input.cwd !== undefined
   const workspaceId = existing || explicit ? undefined : input.workspaceId ?? scope?.defaultWorkspaceId
@@ -191,8 +192,17 @@ export async function resolvePeer(
   const parent = profileId === source.profileId ? profile : await host.profiles.get(source.profileId)
   if (!parent) throw new HelmxError('not_found', `Profile ${source.profileId} not found`, 404)
   assertProfileActive(host, parent)
+  // Selecting a different business source cannot widen the caller's workspace.
+  const restricted = parent.restrictToCwd ? [source] : []
+  if (actor !== source.id) {
+    const caller = topLevel(ctx, actor)
+    const callerProfile = await host.profiles.get(caller.profileId)
+    if (!callerProfile) throw new HelmxError('not_found', `Profile ${caller.profileId} not found`, 404)
+    assertProfileActive(host, callerProfile)
+    if (callerProfile.restrictToCwd) restricted.push(caller)
+  }
   if (input.isolation === 'worktree') {
-    if (parent.restrictToCwd || profile.restrictToCwd) throw new HelmxError('path_outside_workspace', 'restrictToCwd prohibits a separate worktree', 403)
+    if (restricted.length || profile.restrictToCwd) throw new HelmxError('path_outside_workspace', 'restrictToCwd prohibits a separate worktree', 403)
     host.prepareAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {})
   }
   const init = {
@@ -206,7 +216,7 @@ export async function resolvePeer(
   if (projectCreation && !explicit && !workspace && !profileCwd) {
     assertOnline(ctx, projectNode)
     if (projectNode !== 'local') throw new HelmxError('validation_error', 'Configure a project workspace or profile cwd for the remote node', 400)
-    if (parent.restrictToCwd) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)
+    if (restricted.length) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)
     signal?.throwIfAborted()
     return create({ ...init, nodeId: projectNode })
   }
@@ -219,8 +229,10 @@ export async function resolvePeer(
   const canonical = (rootPath: string) => host.scopedFs({ nodeId, rootPath }).canonicalRoot(signal)
   const realCwd = await canonical(cwd)
   // The host checks the lexical scope. An in-tree symlink may still resolve outside it.
-  if (parent.restrictToCwd && ((source.nodeId ?? 'local') !== nodeId || !contains(await canonical(source.cwd), realCwd))) {
-    throw new HelmxError('path_outside_workspace', `Target is outside conversation #${source.id}'s working directory`, 403)
+  for (const sender of restricted) {
+    if ((sender.nodeId ?? 'local') !== nodeId || !contains(await canonical(sender.cwd), realCwd)) {
+      throw new HelmxError('path_outside_workspace', `Target is outside conversation #${sender.id}'s working directory`, 403)
+    }
   }
   if (existing) {
     assertAvailable(existing, input.whenBusy === 'reject' || input.isolation === 'worktree')

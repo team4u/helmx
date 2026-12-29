@@ -62,8 +62,10 @@ test('standalone native, process and run_action calls agree on the source, witho
   for (const caller of [{ surface: 'run_action' }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }] as const) {
     const invoke = (conversationId?: number) => h.host.invokeAction(pluginId, DISCUSSION_ACTION, input, { conversationId }, caller)
     assert.deepEqual(await invoke(1), result)
-    await assertRejectsCode(() => invoke(2), 'validation_error')
-    if (caller.surface === 'http') await assertRejectsCode(() => invoke(), 'conversation_scope_violation')
+    if (caller.surface === 'http') {
+      await assertRejectsCode(() => invoke(2), 'validation_error')
+      await assertRejectsCode(() => invoke(), 'conversation_scope_violation')
+    } else assert.deepEqual(await invoke(2), result)
   }
   assert.equal((await h.receive(2, result.reference)).action, 'transform')
   assert.match((await h.resolve(2, result.reference)).content, /Discussion source: conversation:1/)

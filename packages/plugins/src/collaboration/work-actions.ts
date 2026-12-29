@@ -23,7 +23,7 @@ import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
 import { active, clearWaitAndPause, clearWake, deliveryFailure, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
 import { dispatchDiagnostic } from './dispatch-actions.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
-import { caller, topLevel } from './member.js'
+import { caller, memberId, topLevel } from './member.js'
 import { mutation, retryNotification, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
 import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.js'
@@ -260,7 +260,14 @@ export function registerWorkActions(
       throw invalidWork('Only work with an available execution conversation can be paused')
     for (const child of children(task)) if (!child.paused) assertPausable(child)
   }
-  async function stop(t: Dispatch, cancel: boolean, actor: number, bound: boolean) {
+  async function stop(t: Dispatch, cancel: boolean, actor?: number) {
+    // Reject a known self-abort before saving a stop intent or cancelling dependent work.
+    if (actor === t.targetConversationId) {
+      const running = topLevel(ctx, actor).runSubmissionId
+      if (running && inputsOf(t).some(input => input.id === running)) {
+        throw new HelmxError('self_mutation_forbidden', 'Cannot abort your own executing conversation', 409)
+      }
+    }
     const revision = t.stopping?.revision ?? t.revision
     t.stopping = { revision, cancel }
     await save(t)
@@ -270,7 +277,7 @@ export function registerWorkActions(
         if (!allowed(child) || index.ownerOf(child) !== t.targetConversationId || ports.uncertain(child.dispatchId))
           throw invalidWork('A dependent work item needs separate verification')
         const next = { ...child }
-        await stop(next, cancel, actor, bound)
+        await stop(next, cancel, actor)
         if (!cancel) next.pausedBy = t.dispatchId
         next.revision++
         await save(next)
@@ -278,7 +285,7 @@ export function registerWorkActions(
         await drain(child)
       }
       await ports.cancelEffect(t.dispatchId)
-      await withdraw(t, true, bound ? actor : undefined)
+      await withdraw(t, true, actor)
       clearWake(t)
       const targets = new Set([t.targetConversationId])
       for (const { impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
@@ -323,19 +330,18 @@ export function registerWorkActions(
   }
   async function apply(input: WorkUpdate | WaitInput, context: PluginActionContext) {
     const takeover = 'operation' in input && input.operation === 'takeover'
-    if (takeover && (context.authKind !== 'user' || context.callerPrincipal)) {
-      throw new HelmxError('forbidden', 'Only a user can transfer responsibility for work', 403)
-    }
-    const actor = caller(input.conversationId, context)
-    topLevel(ctx, actor)
+    if (takeover && context.callerPrincipal) throw new HelmxError('forbidden', 'Scoped callers cannot transfer responsibility for work', 403)
+    const participant = memberId(input.conversationId, context)
+    topLevel(ctx, participant)
+    const actor = caller(context.conversationId ?? participant, context)
     const current = index.resolve(input.workId)
     const operation = 'wait' in input ? 'wait' : input.operation
     const text = 'text' in input ? input.text?.trim() : undefined
     const message = 'userMessage' in input ? input.userMessage?.trim() : undefined
     if (message && !['accept', 'pause', 'cancel'].includes(operation)) throw invalidWork('A public message requires accept, pause or cancel')
-    const key = `${current.dispatchId}:${keyOf(actor, input.requestId)}`
+    const key = `${current.dispatchId}:${keyOf(participant, input.requestId)}`
     const fingerprint = keyOf(
-      actor,
+      participant,
       input.expectedRevision,
       operation,
       text,
@@ -359,19 +365,19 @@ export function registerWorkActions(
     const owner = index.ownerOf(t)
     if (!takeover && t.stopping && operation !== (t.stopping.cancel ? 'cancel' : 'pause')) throw invalidWork('Resolve the pending stop before other changes')
     if (ports.uncertain(t.dispatchId) && operation !== 'cancel') throw invalidWork('Verify the external outcome before changing this work')
-    const worker = actor === t.targetConversationId
-    const owns = actor === owner
+    const worker = participant === t.targetConversationId
+    const owns = participant === owner
     if (!takeover && !owns && (!worker || (t.takeover && operation !== 'wait'))) {
       throw new HelmxError('conversation_scope_violation', 'Only the responsible conversations can change work', 403)
     }
     delete t.review
-    if (owns && ['accept', 'pause', 'cancel'].includes(operation)) recordReview(t, actor, context, message && host.redact(message))
+    if (owns && actor === owner && ['accept', 'pause', 'cancel'].includes(operation)) recordReview(t, actor, context, message && host.redact(message))
     if (takeover) {
       const version = t.takeover?.version ?? 0
       if (input.expectedOwnerConversationId !== (owner ?? null) || input.expectedOwnerVersion !== version)
         throw invalidWork('Work owner changed. Refresh before taking over.', 'work_owner_conflict')
       if (owns) throw invalidWork('This conversation already owns the work')
-      const binding = ports.ownerBinding(actor)
+      const binding = ports.ownerBinding(participant)
       if (!binding) {
         throw new HelmxError('conversation_scope_violation', 'Choose an active top-level conversation with verified membership', 403)
       }
@@ -407,7 +413,7 @@ export function registerWorkActions(
         if (t.paused) throw invalidWork('Already paused')
         assertPausable(t)
       }
-      await stop(t, operation === 'cancel', actor, context.authKind !== 'user' && context.conversationId !== undefined)
+      await stop(t, operation === 'cancel', context.authKind === 'user' ? undefined : context.conversationId)
     } else if ('wait' in input) {
       if (!worker || !active(t) || t.waiting || t.wake) throw invalidWork('Only active work can start waiting')
       assertNoCycle(t, input)
@@ -430,7 +436,7 @@ export function registerWorkActions(
     const inputs = provenance(context)
     if (operation === 'amend' || operation === 'wait') {
       const fresh = inputs.inputIds?.some(id => !t.inputIds?.includes(id) && !t.lastCommand?.change.inputIds?.includes(id))
-      if (context.authKind === 'user' || fresh) delete t.automaticChanges
+      if (fresh || (!context.turnInputs?.length && !context.callerPrincipal)) delete t.automaticChanges
       else {
         const progress = keyOf(operation, text, 'wait' in input && input.wait, latestReport(t)?.evidence, latestReport(t)?.summary)
         const recent = t.automaticChanges ?? []
@@ -449,7 +455,7 @@ export function registerWorkActions(
     }
     t.lastCommand = { key, fingerprint, change }
     if (operation === 'amend') await ports.cancelEffect(t.dispatchId)
-    if (operation === 'amend' && worker && context.turnInputs?.length) {
+    if (operation === 'amend' && context.conversationId === t.targetConversationId && context.turnInputs?.length) {
       // The executing conversation already received this change. Never echo it into a second turn.
       delete t.turnEnded
       await save(t)
@@ -480,7 +486,7 @@ export function registerWorkActions(
     id: 'work_update',
     exposeToPrompt: false,
     description:
-      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Only a user can transfer ownership with takeover. Pin the current owner with expectedOwnerConversationId (null if unassigned) and expectedOwnerVersion. Set conversationId and expectedOwnerScope (null if independent) for the new owner. Use a stable requestId.',
+      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Set conversationId to the responsible participant. For takeover set it to the new owner and pass expectedOwnerScope (null if independent). Pin the current owner with expectedOwnerConversationId (null if unassigned) and expectedOwnerVersion. Use a stable requestId.',
     inputSchema: workUpdate,
     outputSchema: workView,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),
@@ -490,11 +496,11 @@ export function registerWorkActions(
     description: 'Recheck a failed work notification and retry with its original delivery key. Never reruns the work or changes the revision.',
     inputSchema: retryNotification, outputSchema: workView,
     handler: (input: Infer<typeof retryNotification>, context) => exclusive(async () => {
-      const actor = caller(input.conversationId, context)
-      topLevel(ctx, actor)
+      const participant = memberId(input.conversationId, context)
+      topLevel(ctx, participant)
       const task = index.resolve(input.workId)
       assertRevision(task, input.expectedRevision)
-      if (actor !== index.ownerOf(task) && actor !== task.targetConversationId) throw invalidWork('Only a participant may retry delivery')
+      if (participant !== index.ownerOf(task) && participant !== task.targetConversationId) throw invalidWork('Only a participant may retry delivery')
       if (!unfinished(task) || task.paused || task.stopping || !allowed(task) || index.view(task).notification?.id !== input.notificationId)
         throw invalidWork('Notification changed or no longer pending')
       if (task.wake) await flush(task)
@@ -520,7 +526,7 @@ export function registerWorkActions(
     outputSchema: workView,
     handler: (input: Infer<typeof workCreate>, context) =>
       exclusive(async () => {
-        const id = caller(input.conversationId, context)
+        const id = memberId(input.conversationId, context)
         const actor = topLevel(ctx, id)
         if (isConsultation(actor)) throw invalidWork('A temporary consultation cannot own ongoing work.', 'consult_transient')
         const dispatchId = keyOf(id, input.requestId)

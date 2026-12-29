@@ -705,7 +705,7 @@ test('交接候选按置顶与更新时间分页，在完整候选范围内搜�
   const linked = await conversations.createConversation({ title: 'Remote reviewer' })
   const recent = await conversations.createConversation({ title: 'Newest owner' })
   const archived = await conversations.createConversation({ title: 'Ineligible', tags: ['helmx:archived'] })
-  const automated = await conversations.createConversation({ title: 'Ineligible', ownedBy: 'helmx' })
+  const automated = await conversations.createConversation({ title: 'Background owner', ownedBy: 'helmx' })
   const child = await conversations.createConversation({ title: 'Ineligible', ownedBy: 'human', parentConversationId: source })
   const archivedMember = await conversations.createConversation({ title: 'Ineligible' })
   const group = await project('create', { name: 'Release preparation' })
@@ -723,7 +723,7 @@ test('交接候选按置顶与更新时间分页，在完整候选范围内搜�
     if (!result.next) break
     assert.ok(listed.length < 10)
   }
-  const unpinned = [1, target, linked.id, recent.id].map(id => conversations.getConversation(id))
+  const unpinned = [1, target, linked.id, recent.id, automated.id].map(id => conversations.getConversation(id))
     .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
   assert.deepEqual(listed.map(row => row.id), [pinned.id, ...unpinned.map(c => c.id)])
   const scope = { pluginId: projects, id: group.id }
@@ -731,10 +731,11 @@ test('交接候选按置顶与更新时间分页，在完整候选范围内搜�
   assert.deepEqual((await page({ q: 'release preparation' })).items, [match])
   const verify = (candidateId: number) => call<WorkOwnerCandidatePage>('work_owner_candidates', { currentOwnerId: source, candidateId })
   assert.deepEqual((await verify(linked.id)).items, [match])
-  for (const id of [source, archived.id, automated.id, child.id, archivedMember.id]) assert.deepEqual((await verify(id)).items, [])
+  assert.deepEqual((await verify(automated.id)).items.map(c => c.id), [automated.id])
+  for (const id of [source, archived.id, child.id, archivedMember.id]) assert.deepEqual((await verify(id)).items, [])
   assert.deepEqual((await page({ q: `#${linked.id}` })).items.map(c => c.id), [linked.id])
   assert.deepEqual((await page({ q: 'ineligible' })).items, [])
-  assert.ok(!listed.some(row => [archived.id, automated.id, child.id, archivedMember.id, source].includes(row.id)))
+  assert.ok(!listed.some(row => [archived.id, child.id, archivedMember.id, source].includes(row.id)))
   const moved = await project('create', { name: 'New project' })
   await project('attach', { projectId: moved.id, fromProjectId: group.id, conversationId: linked.id })
   assert.deepEqual((await page({ q: 'Remote reviewer' })).items[0]?.scope, { pluginId: projects, id: moved.id })

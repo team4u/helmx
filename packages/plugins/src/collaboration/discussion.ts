@@ -5,7 +5,7 @@ import {
 import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, discussionBase, expectedScopeSchema, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, anchorFields, readAnchor, referenceId, verifyAnchor } from './anchors.js'
 import { isConsultation } from '../projects/visibility.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 
 export { DISCUSSION_ACTION, DISCUSSION_TOOL, hiddenMembership }
 const singleLine = { minLength: 1, pattern: /^[^\x00-\x1f\x7f]+$/ }
@@ -168,7 +168,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
     id: 'discussion_source', scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
     description: 'Verify the source and project destination of a discussion without sending. Pass targetScope for a project and targetConversationId for an existing member. Omit targetConversationId to start a new topic.',
     inputSchema: sourceInput, outputSchema: sourceOutput,
-    handler: (input, context) => resolveSource(ctx, { ...input, conversationId: caller(input.conversationId, context) }),
+    handler: (input, context) => resolveSource(ctx, { ...input, conversationId: memberId(input.conversationId, context) }),
   })
   ctx.action<DiscussionSuggestion, DiscussionDestination>({
     id: DISCUSSION_ACTION, scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
@@ -180,7 +180,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
     },
     projectPresentationMeta: (_, { conversationId, suggestions, scope }) => ({ conversationId, suggestions, scope }),
     async handler({ conversationId, suggestions, expectedScope, ...anchor }, context) {
-      const id = caller(conversationId, context)
+      const id = memberId(conversationId, context)
       const single = suggestions.length === 1 && suggestions[0]?.targetScope ? suggestions[0] : undefined
       const destination = await resolveSource(ctx, { conversationId: id, expectedScope, ...anchor,
         targetScope: single?.targetScope, targetConversationId: single?.targetConversationId })
