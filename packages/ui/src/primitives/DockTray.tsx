@@ -34,12 +34,6 @@ export interface DockTrayProps {
   children?: ReactNode
 }
 
-function measureListHeight(el: HTMLDivElement | null): number {
-  if (!el) return 0
-  const rh = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect().height : 0
-  return Math.max(el.offsetHeight ?? 0, Number.isFinite(rh) ? rh : 0)
-}
-
 export function DockTray({
   warn = false, regionLabel, expanded, onToggle, toggleLabel, toggleTitle, status, statusLabel,
   badge, count, frontline, elapsed, barAction, classPrefix, unfreezeDelayMs = DOCK_TRAY_UNFREEZE_DELAY_MS, children,
@@ -47,7 +41,6 @@ export function DockTray({
   const listId = useId()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const toggleRef = useRef<HTMLButtonElement | null>(null)
-  const listRef = useRef<HTMLDivElement | null>(null)
   const stateRef = useRef({
     hovered: false,
     focused: null as HTMLElement | null,
@@ -57,7 +50,6 @@ export function DockTray({
     timer: null as ReturnType<typeof setTimeout> | null,
   })
   const [frozen, setFrozen] = useState(false)
-  const [lockedMinHeight, setLockedMinHeight] = useState<number | undefined>(undefined)
 
   const clearTimer = useCallback(() => {
     if (stateRef.current.timer !== null) {
@@ -65,12 +57,6 @@ export function DockTray({
       stateRef.current.timer = null
     }
   }, [])
-
-  const syncHeightLock = useCallback(() => {
-    if (!expanded) return
-    const h = measureListHeight(listRef.current)
-    if (h > 0) setLockedMinHeight((prev) => (prev !== undefined && prev >= h ? prev : h))
-  }, [expanded])
 
   const engageFreeze = useCallback(() => {
     clearTimer()
@@ -80,8 +66,7 @@ export function DockTray({
       st.snapshot = expanded ? st.incoming : []
       setFrozen(true)
     }
-    syncHeightLock()
-  }, [clearTimer, expanded, syncHeightLock])
+  }, [clearTimer, expanded])
 
   const scheduleUnfreeze = useCallback(() => {
     const st = stateRef.current
@@ -93,7 +78,6 @@ export function DockTray({
       st.frozen = false
       st.snapshot = []
       setFrozen(false)
-      setLockedMinHeight(undefined)
     }
     if (unfreezeDelayMs <= 0) reset()
     else st.timer = setTimeout(() => { st.timer = null; reset() }, unfreezeDelayMs)
@@ -117,13 +101,8 @@ export function DockTray({
       }
       scheduleUnfreeze()
     }
-    if (frozen && expanded && nextFrozen !== null) {
-      stateRef.current.snapshot = nextFrozen
-      syncHeightLock()
-    } else if (!expanded) {
-      stateRef.current.snapshot = []
-      if (lockedMinHeight !== undefined) setLockedMinHeight(undefined)
-    }
+    if (nextFrozen !== null) st.snapshot = nextFrozen
+    else if (!expanded) st.snapshot = []
   })
 
   const renderedChildren = nextFrozen
@@ -170,12 +149,7 @@ export function DockTray({
         {barAction}
       </div>
       {expanded ? (
-        <div
-          id={listId}
-          ref={listRef}
-          className={withPrefix('dock-tray-list', classPrefix, '-list')}
-          style={lockedMinHeight !== undefined ? { minHeight: `${lockedMinHeight}px` } : undefined}
-        >
+        <div id={listId} className={withPrefix('dock-tray-list', classPrefix, '-list')}>
           {renderedChildren}
         </div>
       ) : null}

@@ -134,7 +134,7 @@ test('EmptyState, Tabs pills, LoadingState, and DropdownMenu SSR contracts', () 
   }
 })
 
-test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock lifecycle', async () => {
+test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus order freeze and touch resize', async () => {
   const html = renderToString(e(DockTray, {
     classPrefix: 'workflow-active-tray', regionLabel: 'Active workflows', expanded: true, onToggle: noop,
     toggleLabel: 'Toggle workflows', status: 'running', statusLabel: 'Running', count: '2 running',
@@ -181,21 +181,20 @@ test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock li
   function FreezeHarness() {
     const [rows, setRows] = React.useState<RowSpec[]>([{ key: 'a', title: 'worker-a', status: 'running' }, { key: 'b', title: 'worker-b', status: 'running' }])
     pushRows = setRows
-    return e(DockTray, { regionLabel: 'Frozen dock test', expanded: true, onToggle: noop, toggleLabel: 'Toggle', status: 'running', statusLabel: 'Running', unfreezeDelayMs: 50 },
+    const [expanded, setExpanded] = React.useState(true)
+    return e(DockTray, { regionLabel: 'Frozen dock test', expanded, onToggle: () => setExpanded((v) => !v), toggleLabel: 'Toggle', status: 'running', statusLabel: 'Running', unfreezeDelayMs: 50 },
       rows.map((r) => e(DockTrayRow, { key: r.key, status: r.status, statusLabel: r.status, title: r.title, onOpen: noop, openAriaLabel: `Open ${r.title}` })))
   }
   try {
     await withMountedRoot(e(FreezeHarness), async ({ host }) => {
       const region = host.querySelector<HTMLElement>('.dock-tray')!
-      const listEl = host.querySelector<HTMLDivElement>('.dock-tray-list')!
-      Object.defineProperty(listEl, 'offsetHeight', { configurable: true, value: 64 })
       const titles = () => [...host.querySelectorAll('.dock-tray-row-title')].map((el) => el.textContent ?? '')
       assert.deepEqual(titles(), ['worker-a', 'worker-b'])
 
       await actPointer(region, 'pointerover', { pointerType: 'touch' })
       assert.equal(region.getAttribute('data-frozen'), null)
       await actPointer(region, 'pointerover', { pointerType: 'mouse' })
-      assert.deepEqual([region.getAttribute('data-frozen'), listEl.style.minHeight], ['true', '64px'])
+      assert.equal(region.getAttribute('data-frozen'), 'true')
 
       const first = host.querySelector<HTMLButtonElement>('button.dock-tray-row-main')!
       const toggle = host.querySelector<HTMLButtonElement>('.dock-tray-bar-toggle')!
@@ -203,7 +202,6 @@ test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock li
       await actRender(() => pushRows([{ key: 'c', title: 'worker-c', status: 'running' }, { key: 'b', title: 'worker-b (done soon)', status: 'waiting' }]))
       assert.deepEqual(titles(), ['worker-b (done soon)', 'worker-c'])
       assert.ok(document.activeElement === toggle)
-      assert.equal(listEl.style.minHeight, '64px')
 
       await actPointer(region, 'pointerout', { pointerType: 'mouse' })
       await flushMacrotask(70)
@@ -222,7 +220,26 @@ test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock li
       await actPointer(region, 'pointerout', { pointerType: 'mouse' })
       assert.equal(region.getAttribute('data-frozen'), 'true')
       await waitForCondition(() => region.getAttribute('data-frozen') === null, 2_000, 15)
-      assert.deepEqual([listEl.style.minHeight, titles()], ['', ['worker-c', 'worker-b (done soon)']])
+      assert.deepEqual(titles(), ['worker-c', 'worker-b (done soon)'])
+
+      await actClick(toggle)
+      const rows = ['a', 'b', 'c'].map((key) => ({ key, title: `worker-${key}`, status: 'running' }))
+      await actRender(() => pushRows(rows))
+      await actPointer(toggle, 'pointerdown', { pointerType: 'touch' })
+      await actRender(() => toggle.focus())
+      await actPointer(toggle, 'pointerup', { pointerType: 'touch' })
+      await actClick(toggle)
+      assert.ok(document.activeElement === toggle)
+      assert.deepEqual(titles(), ['worker-a', 'worker-b', 'worker-c'])
+      const list = host.querySelector<HTMLDivElement>('.dock-tray-list')!
+      Object.defineProperty(list, 'offsetHeight', { get: () => list.childElementCount * 32 })
+      await actRender(() => pushRows([...rows].reverse()))
+      assert.deepEqual(titles(), ['worker-a', 'worker-b', 'worker-c'])
+      await actRender(() => pushRows(rows.slice(0, 1)))
+      assert.ok(document.activeElement === toggle)
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+      assert.deepEqual(titles(), ['worker-a'])
+      assert.equal(list.style.minHeight, '')
     })
   } finally { outsideBtn.remove() }
 })
