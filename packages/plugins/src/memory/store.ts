@@ -7,6 +7,7 @@ import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, splitSearchTerms, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
 import { assertNotSymlink, disabledError, memoryTarget, projectIdOf, projectKey, type MemoryWritePurpose, type ProjectMemory } from './project.js'
+import type { DreamCandidates } from './candidates.js'
 
 type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile' | 'redact'>
 
@@ -109,6 +110,8 @@ const readMemoryFileOrUndefined = (path: string): Promise<string | undefined> =>
 const hashOf = (content: string): string => createHash('sha256').update(content, 'utf8').digest('hex')
 const snapshotHashOf = (core: string, topics: readonly RawTopicEntry[]): string =>
   hashOf(JSON.stringify([core, topics.map(({ detail, raw }) => [detail.topic, raw])]))
+const removesText = (before: string, after: string) =>
+  !!before.trim() && !`\n${after.trim()}\n`.includes(`\n${before.trim()}\n`)
 const combineText = (current: string, text: string, mode: 'append' | 'replace'): string =>
   mode === 'replace' || current === '' ? text : current.endsWith('\n') ? current + text : `${current}\n${text}`
 
@@ -149,7 +152,7 @@ function dreamChangePreview(changes: ChangedFile[]): DreamChangePreview {
 interface RawTopicEntry { detail: MemoryTopicDetail; raw: string }
 
 export class MemoryStore {
-  constructor(private readonly host: MemoryFileHost, private readonly projects?: ProjectMemory) {
+  constructor(private readonly host: MemoryFileHost, private readonly projects?: ProjectMemory, private readonly candidates?: DreamCandidates) {
     projects?.provideConventions(async (id, text, check) => {
       const key = projectKey(id)
       await this.writeCore(key, text, 'append', 'edit', () => {
@@ -162,6 +165,14 @@ export class MemoryStore {
   private write<T>(key: string, memory: string, purpose: MemoryWritePurpose, fn: () => Promise<T>): Promise<T> {
     const id = projectIdOf(key)
     return id && this.projects ? this.projects.write(id, purpose, fn) : this.host.withFileLock(memory, fn)
+  }
+
+  async withDreamLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    return this.write(key, (await this.paths(key)).memory, 'dream', fn)
+  }
+
+  private editLocked(key: string, removesContent: boolean, edit: () => Promise<void>) {
+    return removesContent && this.candidates ? this.candidates.discardForEditLocked(key, edit) : edit()
   }
 
   private async paths(key: string): Promise<{ memory: string; dir: string }> {
@@ -248,13 +259,14 @@ export class MemoryStore {
     if (typeof text !== 'string') throw new Error('memory text must be a string')
     const { memory } = await this.paths(key)
     return this.write(key, memory, purpose, async () => {
-      const current = mode === 'replace' ? '' : ((await readMemoryFileOrUndefined(memory)) ?? '')
+      const current = (await readMemoryFileOrUndefined(memory)) ?? ''
       // The process may have stopped after the atomic rename but before the discussion receipt was saved.
       conventionGuard?.()
       if (conventionGuard && `\n${current}\n`.includes(`\n${text}\n`)) return current
       const next = this.redactBounded(key, combineText(current, text, mode), mode, text)
       this.projects?.assertContentScope(key, { text: next })
-      await this.host.atomicWriteFile(memory, next)
+      const removes = mode === 'replace' && current !== MEMORY_DEFAULT && removesText(current, next)
+      await this.editLocked(key, removes, () => this.host.atomicWriteFile(memory, next))
       return next
     })
   }
@@ -291,7 +303,9 @@ export class MemoryStore {
       // The injected summary may be derived from the body or normalized from the existing file.
       this.projects?.assertContentScope(key, { topic: slug, description, text: body })
       await mkdir(dir, { recursive: true })
-      await this.host.atomicWriteFile(path, serializeTopicMarkdown(description, body))
+      const removes = !!parsedExisting && (description !== parsedExisting.description ||
+        (input.mode === 'replace' && removesText(parsedExisting.body, body)))
+      await this.editLocked(key, removes, () => this.host.atomicWriteFile(path, serializeTopicMarkdown(description, body)))
       return { topic: slug, description, chars: body.length, updatedAt: Math.trunc((await stat(path)).mtimeMs), content: body }
     })
   }
@@ -303,10 +317,10 @@ export class MemoryStore {
     return this.write(key, memory, 'edit', async () => {
       await assertNotSymlink(dir)
       await assertNotSymlink(path)
-      try { await unlink(path) } catch (err) {
-        if (isEnoent(err)) throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { ...memoryTarget(key), topic: slug })
-        throw err
+      if (await readMemoryFileOrUndefined(path) === undefined) {
+        throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { ...memoryTarget(key), topic: slug })
       }
+      await this.editLocked(key, true, () => unlink(path))
       return { deleted: true, topic: slug }
     })
   }
@@ -367,7 +381,10 @@ export class MemoryStore {
     })
   }
 
-  async commitDreamSnapshot(key: string, expectedHash: string, patch: DreamMemoryCommitPatch, opts?: { guard?: () => boolean }): Promise<DreamCommitResult> {
+  async commitDreamSnapshot(key: string, expectedHash: string, patch: DreamMemoryCommitPatch, opts?: {
+    guard?: () => boolean
+    candidatesCurrent?: () => Promise<boolean>
+  }): Promise<DreamCommitResult> {
     if (typeof patch.memory !== 'string') throw new Error('memory text must be a string')
     const { memory, dir } = await this.paths(key)
     return this.write(key, memory, 'dream', async () => {
@@ -375,6 +392,7 @@ export class MemoryStore {
       if (current === undefined) return { applied: false }
       const existingTopics = await this.readTopicsInternal(key, dir)
       if (snapshotHashOf(current, existingTopics) !== expectedHash) return { applied: false }
+      if (opts?.candidatesCurrent && !await opts.candidatesCurrent()) return { applied: false }
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
 
       // A redaction change while waiting for the lock invalidates the already checked draft.

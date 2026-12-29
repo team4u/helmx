@@ -26,7 +26,7 @@ const tools = [{ type: 'function', function: { name: 'run_action', description: 
 export const prompt = { system, tools }
 export const promptHash = createHash('sha256').update(JSON.stringify(prompt)).digest('hex')
 const args = z.strictObject({ actionId: z.string().min(1), input: z.record(z.string(), z.json()) })
-const choice = z.object({ finish_reason: z.enum(['stop', 'tool_calls']), message: z.object({
+export const choice = z.object({ finish_reason: z.enum(['stop', 'tool_calls']), message: z.object({
   role: z.literal('assistant'), content: z.string().nullable(), tool_calls: z.array(z.object({ id: z.string().min(1), type: z.literal('function'),
     function: z.object({ name: z.string(), arguments: z.string() }) })).max(12).optional(),
 }) })
