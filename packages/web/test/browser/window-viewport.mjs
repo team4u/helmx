@@ -307,7 +307,7 @@ try {
   await browser('wait', visibleToast)
   await click('Open provider configuration')
   await toastIsHidden()
-  await click('Save configuration')
+  await click('Save')
   await browser('wait', '--text', 'Saved provider configuration for Fixture provider')
   assert.match(await browser('snapshot', '-s', '[role="dialog"]'), /Saved provider configuration for Fixture provider/)
   await click('Close')

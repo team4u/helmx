@@ -194,7 +194,7 @@ test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, restrictToCw
   const editHtml = renderHtml(drawerEl({}), baseStore)
   assertMatches(editHtml, [
     /class="[^"]*helmx-modal[^"]*"/, '代码审查助手', 'code-reviewer', 'System prompt (SYSTEM.md)',
-    'Available skills allowlist', 'Save profile', /class="btn btn-danger btn-sm"[^>]*>[\s\S]*?Delete profile/,
+    'Available skills allowlist', 'Save', /class="btn btn-danger btn-sm"[^>]*>[\s\S]*?Delete profile/,
   ])
   for (const forbidden of [/id="profile-form-desc"/, /长期记忆 \(MEMORY\.md\)/, /长期记忆/, /text-err/, /unconfigured-provider\/unconfigured-model/, /Unconfigured Model/, EMOJI_RE]) {
     assert.doesNotMatch(editHtml, forbidden)
@@ -276,12 +276,12 @@ test('ProfileCenter & TemplateDetailDialog: SSR en/empty/zh-CN, dual tabs, templ
   assert.doesNotMatch(tplCenter, EMOJI_RE)
 
   const tplEdit = renderHtml(e(TemplateDetailDialog, { template: sampleTemplates[0]!, isNew: false, open: true, inline: true, onClose: () => {} }), zhTplOpts)
-  assertMatches(tplEdit, ['深度代码评审', '删除模板', '保存模板', '@directory'])
+  assertMatches(tplEdit, ['深度代码评审', '删除模板', '保存', '@directory'])
   assert.doesNotMatch(tplEdit, /<select\b/i)
   assert.doesNotMatch(tplEdit, EMOJI_RE)
 
   const tplNew = renderHtml(e(TemplateDetailDialog, { template: null, isNew: true, open: true, inline: true, onClose: () => {} }), { locale: 'en', models: mockModels })
-  assertMatches(tplNew, ['New global template', 'Save template'])
+  assertMatches(tplNew, ['New global template', 'Save'])
   assert.doesNotMatch(tplNew, /Delete template|<select\b/i)
   assert.doesNotMatch(tplNew, EMOJI_RE)
 })
@@ -321,7 +321,7 @@ test('ProfileDetailDialog: per-model thinking default, SSE refresh preservation,
         await mounted.rerender(drawerEl({ profile: { ...baseProfile, restrictToCwd: true } }))
         assert.equal(nameInput.value, '编辑后名称')
 
-        await actClick(buttonByText(mounted.container, 'Save profile')!)
+        await actClick(buttonByText(mounted.container, /^Save$/)!)
         assert.equal(putCalled, true)
         await actType(nameInput, '保存途中继续编辑')
         await act(async () => { putGate.resolve(new Response(JSON.stringify({ ...baseProfile, name: '编辑后名称' }), { status: 200 })); await Promise.resolve() })
@@ -356,6 +356,6 @@ test('ProfileDetailDialog: zh-CN switch, override chain, settings search, and du
     await rerender(drawerEl({ profile: null, isNew: true }))
     await actType(host.querySelector<HTMLInputElement>('#profile-form-id')!, 'existing-id')
     assert.match(host.textContent ?? '', /already exists/)
-    assert.equal(buttonByText(host, 'Save profile')!.disabled, true)
+    assert.equal(buttonByText(host, /^Save$/)!.disabled, true)
   })
 })

@@ -1,5 +1,4 @@
-import React from 'react'
-import { Button, Stack } from '@helmx/ui'
+import { EditorActions } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ResourceEditor } from './use-resource-editor.js'
 
@@ -7,31 +6,12 @@ export interface ResourceEditorFooterProps<TDraft> {
   editor: ResourceEditor<TDraft>
   saveDisabled?: boolean
   deleteLabel: string
-  saveLabel: string
 }
 
-export function ResourceEditorFooter<TDraft>({
-  editor, saveDisabled = false, deleteLabel, saveLabel,
-}: ResourceEditorFooterProps<TDraft>): React.JSX.Element {
+export function ResourceEditorFooter<TDraft>({ editor, saveDisabled, deleteLabel }: ResourceEditorFooterProps<TDraft>) {
   const { t } = useWebLocale()
-  return (
-    <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
-      <div>
-        {editor.canDelete && (
-          <Button variant="danger" size="sm" icon="trash-2" disabled={editor.busy} onClick={editor.requestDelete}>
-            {deleteLabel}
-          </Button>
-        )}
-      </div>
-      <Stack direction="horizontal" gap="sm" align="center">
-        <Button variant="ghost" size="sm" disabled={editor.busy} onClick={editor.requestClose}>{t('common.cancel')}</Button>
-        <Button
-          variant="primary" size="sm" icon="check" pending={editor.saving}
-          disabled={editor.deleting || saveDisabled} onClick={() => void editor.save()}
-        >
-          {editor.saving ? t('ui.editor.saving') : saveLabel}
-        </Button>
-      </Stack>
-    </Stack>
-  )
+  return <EditorActions busy={editor.busy} saving={editor.saving} saveDisabled={saveDisabled}
+    remove={editor.canDelete ? { label: deleteLabel, onClick: editor.requestDelete, pending: editor.deleting } : undefined}
+    onCancel={editor.requestClose} cancelLabel={t('common.cancel')}
+    onSave={editor.save} saveLabel={editor.saving ? t('ui.editor.saving') : t('common.save')} />
 }

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { ProfileDetailSlotProps } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Card, ConfirmDialog, ErrorText, Field, HelmxIcon, HelperText, IconButton, Input,
+  Badge, Button, Callout, Card, ConfirmDialog, EditorActions, ErrorText, Field, HelmxIcon, HelperText, IconButton, Input,
   LoadingState, MarkdownEditor, ScreenSection, Select, Stack, Switch, useKeepAliveCleanup, type SelectOption,
 } from '@helmx/ui'
 import { formatErrorMessage, usePluginContext, usePluginLocale, usePluginTranslator, useScreenParams } from '@helmx/plugin-client'
@@ -109,13 +109,8 @@ function MemoryCreateTopicForm(props: {
           <Input size="sm" aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={creating.description} disabled={disabled || busy !== null} onChange={(e) => onUpdate({ description: e.target.value })} />
         </Field>
         <MemoryMarkdownField editorKey="create" value={creating.content} isTopic placeholder={t(C.topicPlaceholder)} ariaLabel={t(C.topicTextareaLabel)} disabled={disabled || busy !== null} onSave={() => { if (canCreate) onCreate() }} onChange={(content) => onUpdate({ content })} />
-        <Stack direction="horizontal" align="center" gap="sm" wrap>
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onCancel}>{t(C.cancelNewTopic)}</Button>
-          <Button variant="primary" size="sm" icon="save" pending={busy === 'save'} disabled={!canCreate} onClick={onCreate}>
-            {busy === 'save' ? t(C.creatingTopic) : t(C.createTopic)}
-          </Button>
-        </Stack>
+        <EditorActions busy={busy !== null} saving={busy === 'save'} saveDisabled={!canCreate}
+          onCancel={onCancel} cancelLabel={t(C.cancelNewTopic)} onSave={onCreate} saveLabel={t(busy === 'save' ? C.creatingTopic : C.createTopic)} />
       </Stack>
     </div>
   )
@@ -188,17 +183,12 @@ function MemoryEditorBody(props: {
             onSave={() => { if (!locked && activeDirty) onSave() }}
             onChange={content => edit({ content })}
           />
-          <Stack direction="horizontal" align="center" gap="sm" wrap>
-            {!isCore && !removed.includes(view.activeTarget) && (
-              <Button variant="danger" size="sm" icon="trash-2" pending={view.busy === 'topic-delete'} disabled={locked} onClick={() => onPatch({ confirmDeleteTopic: view.activeTarget })}>
-                {view.busy === 'topic-delete' ? t(C.deletingTopic) : t(C.deleteTopic)}
-              </Button>
-            )}
-            <div className="flex-1" />
-            <Button variant="primary" size="sm" icon="save" pending={view.busy === 'save'} disabled={locked || !activeDirty} onClick={onSave}>
-              {view.busy === 'save' ? t(C.saving) : t(C.save)}
-            </Button>
-          </Stack>
+          <EditorActions busy={locked} saving={view.busy === 'save'} saveDisabled={!activeDirty}
+            onSave={onSave} saveLabel={t(view.busy === 'save' ? C.saving : C.save)}
+            remove={!isCore && !removed.includes(view.activeTarget) ? {
+              label: t(view.busy === 'topic-delete' ? C.deletingTopic : C.deleteTopic), pending: view.busy === 'topic-delete',
+              onClick: () => onPatch({ confirmDeleteTopic: view.activeTarget }),
+            } : undefined} />
         </>
       )}
     </Stack>

@@ -118,7 +118,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
 
             await actClick(buttonByText(host.querySelector('.profile-system-editor')!, /^Source$/))
             await actType(host.querySelector<HTMLTextAreaElement>('.profile-system-editor textarea.helmx-md-source-textarea'), '<instructions>\n1. Enforced\n</instructions>')
-            await actClick(buttonByText(host, /^Save profile$/))
+            await actClick(buttonByText(host, /^Save$/))
             await waitForCondition(() => savedBodies.length === 1)
             assert.equal(savedBodies[0]?.['system'], '<instructions>\n1. Enforced\n</instructions>')
           },
@@ -143,7 +143,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       await rerender(profileDrawerEl({ ...profile, resources }))
       assert.equal(system(), 'Detail only')
       await actType(host.querySelector<HTMLInputElement>('#profile-form-name'), 'Renamed')
-      await actClick(buttonByText(host, 'Save profile'))
+      await actClick(buttonByText(host, /^Save$/))
       assert.deepEqual([saved[0]?.name, saved[0]?.resources], ['Renamed', resources])
       assert.ok(!('system' in saved[0]!))
 
@@ -152,7 +152,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       await actClick(buttonByText(resourceDialog(), 'Remove resource'))
       await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
       await rerender(profileDrawerEl({ ...saved[0]!, resources: resources }))
-      await actClick(buttonByText(host, 'Save profile'))
+      await actClick(buttonByText(host, /^Save$/))
       assert.deepEqual(saved[1]?.resources, [])
     }))
   })
@@ -206,7 +206,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
         await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
         assert.equal(saved.length, 0)
         await rerender(profileDrawerEl({ ...profile, resources: [] }))
-        await actClick(buttonByText(host, 'Save profile'))
+        await actClick(buttonByText(host, /^Save$/))
         await waitForCondition(() => saved.length === 1)
         const body = saved[0]!
         assert.equal(body.restrictToCwd, true)
@@ -317,7 +317,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       assert.deepEqual([cb.disabled, cb.getAttribute('aria-checked')], [false, 'false'])
       await actClick(cb)
       assert.equal(cb.getAttribute('aria-checked'), 'true')
-      const saveBtn = buttonByText(host, /^Save template$/)
+      const saveBtn = buttonByText(host, /^Save$/)
       await actClick(saveBtn)
       await waitForCondition(() => saved.length === 1)
       assert.equal(saved[0]!['autoSend'], true)
@@ -343,7 +343,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       await refresh({ prompt: 'new prompt', autoSend: false })
       await waitForCondition(() => promptText() === 'new prompt')
       assert.equal(autoSend()?.getAttribute('aria-checked'), 'false')
-      await actClick(buttonByText(host, /^Save template$/))
+      await actClick(buttonByText(host, /^Save$/))
       await waitForCondition(() => saved.length === 1)
       assert.deepEqual([saved[0]!['prompt'], 'autoSend' in saved[0]!], ['new prompt', false])
 
@@ -353,7 +353,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       assert.equal(host.querySelector<HTMLInputElement>('#template-form-label')?.value, 'Edited title')
 
       const gate = deferSave()
-      await actClick(buttonByText(host, /^Save template$/))
+      await actClick(buttonByText(host, /^Save$/))
       assert.equal(editorDisabled(), true)
       await refresh({ label: 'Sync', prompt: 'fourth prompt', autoSend: true })
       assert.ok(editorDisabled() && host.querySelector('[role="alert"]') === null)
@@ -368,7 +368,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       await actClick(buttonByText(host, /^Keep editing$/))
       assert.ok(host.querySelector('[role="alertdialog"]') === null && promptText() === 'fourth prompt')
 
-      await actClick(buttonByText(host, /^Save template$/))
+      await actClick(buttonByText(host, /^Save$/))
       await flushMicrotasks()
       await waitForCondition(() => saved.length === 3)
       assert.deepEqual(saved[2]!, { label: 'Edited title', prompt: 'fourth prompt', autoSend: true })

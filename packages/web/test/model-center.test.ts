@@ -169,7 +169,7 @@ test('ModelCard & ModelDetailDialog SSR: configured/unconfigured cards, drawer f
     'placeholder="Configured (leave empty to keep unchanged)"', 'Endpoint', 'https://api.openai.com/v1',
     'built in and cannot be changed', 'Models and routing control', 'aria-label="Select enabled models"',
     'helmx-toggle-chip-group', 'helmx-toggle-chip', 'role="checkbox"', 'GPT-4o', 'Multimodal',
-    'Enable all', 'Disable all', 'Save configuration', 'Test connection',
+    'Enable all', 'Disable all', 'Save', 'Test connection',
   ])
   assert.doesNotMatch(drawerHtml, /id="model-drawer-base-url"|mchip-check/)
   assert.doesNotMatch(drawerHtml, EMOJI_RE)
@@ -211,7 +211,7 @@ test('ModelCenter SSR: en/zh-CN chrome, drawer deep-link, empty/split, defaults 
     models: [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }), makeModel('openai', 'gpt-4o')],
   }, true)
   assertMatches(defaultsHtml, [
-    'Global model rules', 'The inheritance chain for new conversations', 'Save global defaults',
+    'Global model rules', 'The inheritance chain for new conversations', 'Save',
     'aria-label="Global default model"', 'aria-label="Global compaction model"',
     'Not set (inherits system baseline)', 'Not set (use current conversation model)',
     'helmx-model-picker-field', 'helmx-model-picker-trigger', 'composer-model-button',
@@ -260,7 +260,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
         assertMatches(m.container.textContent ?? '', ['Compaction:', 'openai/gpt-4o-mini'])
         assertMatches(m.container.querySelector('#model-defaults-model')!.textContent ?? '', ['claude-3-7-sonnet', 'high'])
         assertMatches(m.container.querySelector('#model-defaults-compaction-model')!.textContent ?? '', ['gpt-4o-mini', 'low'])
-        await actClick(buttonByText(m.container, 'Save global defaults')!)
+        await actClick(buttonByText(m.container, /^Save$/)!)
         assert.deepEqual(putBodies, [{ model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', compactionModel: 'openai/gpt-4o-mini', compactionThinkingLevel: 'low', modelThinkingLevels: {} }])
       })
     },
@@ -292,7 +292,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
         const input = m.container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!
         assert.equal(input.value, 'http://10.0.0.8:8000/v1')
         await actType(input, 'http://192.168.1.5:9000/v1')
-        const save = buttonByText(m.container, 'Save configuration')!
+        const save = buttonByText(m.container, /^Save$/)!
         await actClick(save)
         assert.match(m.container.querySelector('.callout-error')?.textContent ?? '', /Gateway endpoint rejected/)
         assert.deepEqual(m.store.getNotices(), [])
@@ -321,7 +321,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       await withModelCenter(e(ModelCenter, { providers: merged, inlineDialog: true }), { primaryTarget: { kind: 'models', providerId: 'magpie' } }, async (m) => {
         assert.ok(m.container.querySelector('input#model-drawer-base-url') === null)
         assert.match(m.container.textContent ?? '', /This endpoint is managed by the configuration of plugin builtin:magpie/)
-        await actClick(buttonByText(m.container, 'Save configuration')!)
+        await actClick(buttonByText(m.container, /^Save$/)!)
         assert.equal(writes.filter((w) => w.includes('/api/providers')).length, 0)
       })
     },

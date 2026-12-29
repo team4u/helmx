@@ -47,7 +47,7 @@ export function TemplateDetailDialog({ template, isNew = false, open, onClose, i
         onSubmit={submit}
         meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}
         aria-label={titleText} closeLabel={t('common.close')}
-        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.templates.drawer.delete')} saveLabel={t('profiles.templates.drawer.save')} />}
+        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.templates.drawer.delete')} />}
       >
         {saveFeedback !== null && !editor.busy && !editor.error && saveFeedback.id === (template?.id ?? form.id.trim()) && (
           <StatusCallout tone="ok" role="status">{saveFeedback.message}</StatusCallout>

@@ -112,7 +112,6 @@ export const profilesMessages = defineMessages({
   'profiles.templates.drawer.advancedTitle': ['Advanced preset options (model & auto-send)', '高级预设选项（模型绑定与一键发送）'],
   'profiles.templates.drawer.advancedConfigured': ['Custom options set', '已自定义'],
   'profiles.templates.drawer.delete': ['Delete template', '删除模板'],
-  'profiles.templates.drawer.save': ['Save template', '保存模板'],
   'profiles.templates.drawer.deleteConfirm.body': ['Delete global template "{name}"? This action cannot be undone.', '确定删除全局通用模板「{name}」？此操作不可撤销。'],
   'profiles.drawer.skills.title': ['Available skills allowlist', '可用技能白名单'],
   'profiles.drawer.skills.allHint': ['This profile may use every available skill without restriction.', '已允许此角色无限制使用系统内所有可用技能。'],
@@ -142,6 +141,5 @@ export const profilesMessages = defineMessages({
   'profiles.override.activeCount': ['{count} active', '{count} 个会话生效'],
   'profiles.override.none': ['None', '无'],
   'profiles.drawer.delete': ['Delete profile', '删除角色'],
-  'profiles.drawer.save': ['Save profile', '保存角色'],
   'profiles.drawer.deleteConfirm.body': ['Delete profile "{name}"? This action cannot be undone.', '确定删除角色「{name}」？此操作不可撤销。'],
 })

@@ -4,7 +4,7 @@ import {
   buildSchemaFormInitialState, extractSchemaFormFields, SchemaForm, schemaFormThinkingLevelFields,
   type SchemaFieldControlCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
-import { Badge, Button, EmptyState, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
+import { Badge, Button, EditorActions, EmptyState, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
 import { usePendingActions } from '../../centers/center-hooks.js'
 import { CollapsibleSettingsGroup, StatusCallout } from '../../centers/CenterPrimitives.js'
 import { buildModelPickerControlCopy } from '../../conversation/model-picker-adapter.js'
@@ -237,7 +237,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
         <StatusCallout tone="err" selectable onRetry={requestError.retry} retryLabel={t('common.retry')} retryDisabled={writing}>{requestError.message}</StatusCallout>
       ) : submitAttempted && validation.firstError !== undefined && <StatusCallout tone="err" selectable>{validation.firstError}</StatusCallout>}
       {feedback && <StatusCallout tone={feedback.tone === 'success' ? 'ok' : feedback.tone === 'error' ? 'err' : feedback.tone === 'warning' ? 'warn' : 'info'} role={feedback.tone === 'error' ? 'alert' : 'status'} breakWord>{feedback.message}{feedback.body ? ` ${feedback.body}` : ''}</StatusCallout>}
-      <div><Button variant="primary" size="sm" icon="check" disabled={writing || !hasChanges} pending={savePending} onClick={save}>{t('common.saveConfiguration')}</Button></div>
+      <EditorActions saveDisabled={writing || !hasChanges} saving={savePending} onSave={save} saveLabel={t('common.saveConfiguration')} />
     </Stack>
   )
 }

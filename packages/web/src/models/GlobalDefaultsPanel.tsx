@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, Card, EmptyState, Field, HelperText, IconButton, Select, Stack, useModelDisplay } from '@helmx/ui'
+import { Badge, Button, Card, EditorActions, EmptyState, Field, HelperText, IconButton, Select, Stack, useModelDisplay } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
@@ -178,10 +178,8 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
             )}
           </Stack>
 
-          <Stack direction="horizontal" gap="sm" align="center" className="model-defaults-form-actions">
-            <Button variant="primary" icon="check" pending={saving} onClick={handleSave}>{t(saving ? 'models.saving' : 'models.defaults.save')}</Button>
-            <Button variant="ghost" onClick={() => { setDraft(toDraft(defaultModelInfo)); setSaveError(null) }} disabled={saving}>{t('common.reset')}</Button>
-          </Stack>
+          <EditorActions saving={saving} onSave={handleSave} saveLabel={t(saving ? 'models.saving' : 'common.save')}
+            onCancel={() => { setDraft(toDraft(defaultModelInfo)); setSaveError(null) }} cancelLabel={t('common.reset')} />
           {saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(saveError, t)} onRetry={handleSave} retryLabel={t('common.retry')} retryDisabled={saving}>{saveError}</StatusCallout>}
         </Card>
       )}

@@ -23,7 +23,7 @@ const parseHtml = (html: string): HTMLDivElement => { const d = document.createE
 const ssrDom = (node: React.ReactElement) => parseHtml(renderToString(node))
 
 test('layout primitives are in @helmx/ui and UI_SHARED_EXPORTS, and every manifest symbol is exported', () => {
-  for (const name of ['Screen', 'ScreenSection', 'ScreenToolbar', 'DataTable', 'KvGrid', 'List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd']) {
+  for (const name of ['Screen', 'ScreenSection', 'ScreenToolbar', 'DataTable', 'KvGrid', 'List', 'ListRow', 'TabCount', 'ModalDialog', 'EditorActions', 'Kbd']) {
     assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes(name))
     const val = HelmxUi[name as keyof typeof HelmxUi]
     assert.ok(typeof val === 'function' || typeof val === 'object')
@@ -206,6 +206,29 @@ test('Button, IconButton, Badge, Stack, and TabCount SSR contracts', () => {
 
   assert.ok(Tabs.Count === TabCount)
   assertMatchesAll(renderToString(e(Tabs, { value: 'all', variant: 'pills', size: 'sm' }, e(TabsList, { 'aria-label': 'Categories' }, e(TabsTrigger, { value: 'all' }, e('span', null, 'All'), e(TabCount, null, 12))))), [/helmx-tabs-pills helmx-tabs-sm/, /class="helmx-tab-count tabular-nums">12<\/span>/])
+})
+
+test('EditorActions defaults to a single localized save and locks the whole group during writes', async () => {
+  const calls: string[] = []
+  const onSave = () => { calls.push('save') }
+  const remove = { label: '删除', onClick: () => { calls.push('delete') } }
+  const full = { onCancel: () => { calls.push('cancel') }, remove }
+  const render = (props: Partial<HelmxUi.EditorActionsProps> = {}) => e(HelmxUi.UiLocaleProvider, { locale: 'zh-CN' },
+    e(HelmxUi.EditorActions, { onSave, ...props }))
+  await withMountedRoot(render(), async ({ host, rerender }) => {
+    const buttons = () => Array.from(host.querySelectorAll('button'))
+    assert.deepEqual(buttons().map(b => b.textContent), ['保存'])
+    await actClick(buttons()[0])
+    await rerender(render({ ...full, saveDisabled: true }))
+    assert.deepEqual(buttons().map(b => [b.textContent, b.disabled]), [['删除', false], ['取消', false], ['保存', true]])
+    await actClick(buttons()[0])
+    await actClick(buttons()[1])
+    assert.deepEqual(calls, ['save', 'delete', 'cancel'])
+    for (const state of [{ saving: true }, { remove: { ...remove, pending: true } }, { busy: true }]) {
+      await rerender(render({ ...full, ...state }))
+      assert.ok(buttons().every(b => b.disabled))
+    }
+  })
 })
 
 test('Field, Input (prefix/suffix), Textarea, Select, MultiSelect, Switch, Checkbox FieldContext (SSR)', () => {

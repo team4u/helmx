@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
-import { Button, ErrorText, LoadingState } from '@helmx/ui'
+import { Button, EditorActions, ErrorText, LoadingState } from '@helmx/ui'
 import { C } from './copy.js'
 import { getConfig, saveConfig } from './model.js'
 import type { Config } from './types.js'
@@ -67,12 +67,10 @@ export function ConfigSave({ label, status, dirty, disabled, onClick }: {
 }) {
   const t = usePluginTranslator()
   return (
-    <div className="flex-between flex-wrap gap-2">
-      <div>
+    <EditorActions saveLabel={label} saving={status === 'saving'} saveDisabled={disabled || !dirty} onSave={onClick}
+      leading={<>
         {status === 'error' && <ErrorText live>{t(C.saveFailed)}</ErrorText>}
         {status === 'saved' && !dirty && <span role="status" className="text-xs text-muted">{t(C.saved)}</span>}
-      </div>
-      <Button variant="primary" size="sm" pending={status === 'saving'} disabled={disabled || !dirty} onClick={onClick}>{label}</Button>
-    </div>
+      </>} />
   )
 }

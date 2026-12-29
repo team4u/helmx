@@ -68,7 +68,7 @@ test('ModelDetailDialog SSR: cutoff, tag order, read-only endpoints, zh-CN local
   const zhHtml = renderDrawerHtml({
     provider: makeProvider({ modelsCount: 2, baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-4o', name: 'GPT-4o', tags: ['多模态', '128K'], enabled: true }, { id: 'o1', name: 'o1 Reasoning', tags: ['深度推理'], enabled: false }] }),
   }, { locale: 'zh-CN' })
-  assertHas(zhHtml, ['凭证与连接设置', 'API 密钥', '已配置（留空保持不变）', '服务端点', '模型清单与路由控制', '已启用 1 / 共 2 个模型', '全部启用', '全部停用', 'GPT-4o (gpt-4o) - 点击停用', '保存配置', '测试连接', '密钥密文将安全存储于系统保密箱中'])
+  assertHas(zhHtml, ['凭证与连接设置', 'API 密钥', '已配置（留空保持不变）', '服务端点', '模型清单与路由控制', '已启用 1 / 共 2 个模型', '全部启用', '全部停用', 'GPT-4o (gpt-4o) - 点击停用', '保存', '测试连接', '密钥密文将安全存储于系统保密箱中'])
 
   seedPluginClientModule('builtin:magpie', 'settings.tsx', {
     MagpieProviderDetailSection: (props: Record<string, unknown>) =>
@@ -98,14 +98,14 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
     await actClick(disableBtn)
     assert.deepEqual([chipCheckedMap(container).get('gpt-4o'), chipCheckedMap(container).get('gpt-4o-mini')], [false, false])
     assert.match(container.textContent ?? '', /2 enabled \/ 4 models in total/)
-    await actClick(buttonByText(container, 'Save configuration')!)
+    await actClick(buttonByText(container, /^Save$/)!)
     assert.deepEqual(savedPayloads.at(-1)?.map((m) => [m.id, m.enabled]), [['gpt-4o', false], ['gpt-4o-mini', false], ['o1', true], ['llama-3.3-70b', true]])
     await actClick(buttonByText(container, 'Enable matches')!)
     assert.deepEqual([chipCheckedMap(container).get('gpt-4o'), chipCheckedMap(container).get('gpt-4o-mini')], [true, true])
 
     await rerender(drawerEl({ provider: makeProvider({ id: 'groq', name: 'Groq', modelsCount: 2, models: [{ id: 'llama-a', name: 'Llama A', enabled: true }, { id: 'llama-b', name: 'Llama B', enabled: false }] }), onSave: async (_id, data) => { savedPayloads.push(data.models ?? []) } }))
     await actClick(buttonByText(container, 'Disable all')!)
-    await actClick(buttonByText(container, 'Save configuration')!)
+    await actClick(buttonByText(container, /^Save$/)!)
     assert.equal(savedPayloads.at(-1)?.every((m) => m.enabled === false), true)
 
     await rerender(drawerEl({ provider: makeBulkProvider(100, ['m-95']) }))
@@ -142,7 +142,7 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
 
       await rerender(drawerEl({ provider: makeProvider({ id: 'my-gateway', name: 'My Gateway', baseUrl: 'http://10.0.0.8:8000/v1', custom: true, models: [{ id: 'gw-model', name: 'GW Model', enabled: true }] }), onSave: async (id, data) => { saved.push({ id, baseUrl: data.baseUrl }) } }))
       await actType(container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!, '')
-      await actClick(buttonByText(container, 'Save configuration')!)
+      await actClick(buttonByText(container, /^Save$/)!)
       assert.ok(saved.length === 0 && container.textContent?.includes('custom gateway endpoint cannot be empty'))
 
       await rerender(drawerEl({ provider: null, isNewCustom: true, existingProviderIds: ['openai'], onCreateCustomGateway: async (d) => { created.push(d) } }))
@@ -154,7 +154,7 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
 
       await rerender(drawerEl({ provider: makeProvider({ id: 'local-vllm', name: 'Local vLLM', custom: true, protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', gatewayModels: ['qwen-72b'], models: [{ id: 'qwen-72b', name: 'qwen-72b', enabled: true }] }), onDeleteCustomGateway: async (id) => { deleted.push(id) } }))
       const delBtn = buttonByText(container, 'Delete gateway')!
-      const saveBtn = buttonByText(container, 'Save configuration')!
+      const saveBtn = buttonByText(container, /^Save$/)!
       assert.ok(delBtn.classList.contains('btn-danger') && delBtn.classList.contains('btn-sm') && !delBtn.classList.contains('text-err') && saveBtn.classList.contains('btn-primary') && saveBtn.classList.contains('btn-sm'))
       await actClick(delBtn)
       assert.equal(deleted.length, 0)
@@ -184,7 +184,7 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
         const delCred = buttonByText(container, 'Delete credentials')!
         assert.ok(delCred.classList.contains('btn-danger') && delCred.classList.contains('btn-sm') && !delCred.classList.contains('text-err'))
         await actType(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'sk-test-123456')
-        await actClick(buttonByText(container, 'Save configuration')!)
+        await actClick(buttonByText(container, /^Save$/)!)
         assert.equal(container.querySelector('[role="dialog"] [role="status"]')?.textContent, 'Saved provider configuration for OpenAI')
         assert.deepEqual(store.getNotices(), [])
       })
@@ -223,7 +223,7 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
 
     const pendingSave = deferred<void>()
     await rerender(drawerEl({ provider: makeProvider(), onSave: () => pendingSave.promise }))
-    await actClick(buttonByText(container, 'Save configuration')!)
+    await actClick(buttonByText(container, /^Save$/)!)
     await rerender(drawerEl({ provider: makeProvider({ id: 'anthropic', name: 'Anthropic' }) }))
     await act(async () => pendingSave.resolve())
     assert.doesNotMatch(container.textContent ?? '', /Saved provider configuration for OpenAI/)
@@ -249,7 +249,7 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
         async ({ container }) => {
           assertHas(container.querySelector('.center-guided-steps')?.textContent ?? '', ['1. Provider', '2. Connection', '3. Test & Sync', '4. Set default'])
           const apiKeyInput = container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!
-          await actType(apiKeyInput, '   '); await actClick(buttonByText(container, 'Save')!)
+          await actType(apiKeyInput, '   '); await actClick(buttonByText(container, /^Save$/)!)
           assert.ok(saveCalls === 0 && /whitespace/i.test(container.textContent ?? ''))
           await actType(apiKeyInput, 'sk-or-valid'); await actClick(buttonByText(container, 'Test connection')!)
           assert.deepEqual(testProviderCalls, ['openrouter'])

@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
 import { type UseScreenDialogResult, PluginQueryState, usePluginQuery, WorkspaceSelect, buildProfileSelectOptions, resolveSchemaFieldCopy, useHostProfiles, usePluginAction, usePluginLocale } from '@helmx/plugin-client'
-import { Button, ConfirmDialog, Field, HelperText, Input, ModalDialog, MonoId, ScreenSection, Select, Stack, Textarea } from '@helmx/ui'
+import { Button, ConfirmDialog, EditorActions, Field, HelperText, Input, ModalDialog, MonoId, ScreenSection, Select, Stack, Textarea } from '@helmx/ui'
 import type { ProjectListResult } from '../actions.js'
 import type { Project, ProjectDirectory } from '../contracts.ts'
 import type { ProjectSettingsState } from './use-project-settings.ts'
 import { ProjectDirectories } from './resources.tsx'
 import { useText } from './project-model.ts'
-import { SaveButtons } from './shared.tsx'
 
 export function CreateProject({ close, created }: { close: () => void; created: (p: Project) => void }) {
   const [name, setName] = useState('')
@@ -16,7 +15,7 @@ export function CreateProject({ close, created }: { close: () => void; created: 
   const submit = () => { if (trimmed && !action.pending) void action.run('create', { name: trimmed }) }
   return <ModalDialog open size="sm" closeWatcher={false} initialFocus="first-field"
     title={t('New project', '新建项目')} onClose={close} closeDisabled={action.pending} onSubmit={submit}
-    footer={<SaveButtons close={close} submit={submit} label={t('Create', '创建')} pending={action.pending} disabled={!trimmed} />}>
+    footer={<EditorActions onCancel={close} cancelLabel={t('Cancel', '取消')} onSave={submit} saveLabel={t('Create', '创建')} saving={action.pending} saveDisabled={!trimmed} />}>
     <Field label={t('Name', '名称')} required error={action.error}>
       <Input value={name} maxLength={120} onChange={event => setName(event.target.value)} />
     </Field>
@@ -88,7 +87,7 @@ export function ProjectManagement({ project, directory, dirty, disabled, action,
       {archived ? <Button size="sm" icon="rotate-ccw" disabled={disabled} pending={action.pendingKey === 'restore'}
         onClick={() => void action.run('restore', { projectId: project.id }, { onSuccess: accept })}>{t('Restore project', '恢复项目')}</Button>
         : <Button size="sm" icon="archive" disabled={locked} pending={action.pendingKey === 'archive'} onClick={() => setConfirm('archive')}>{archive}</Button>}
-      <Button size="sm" variant="danger" disabled={locked || deleting} pending={action.pendingKey === 'delete'} onClick={() => setConfirm('delete')}>{remove}</Button>
+      <Button size="sm" variant="danger" icon="trash-2" disabled={locked || deleting} pending={action.pendingKey === 'delete'} onClick={() => setConfirm('delete')}>{remove}</Button>
       {deleting && !reviewReady && <Button size="sm" variant="ghost" onClick={() => setConfirm(undefined)}>{t('Cancel', '取消')}</Button>}
     </Stack>
     {deleting && !reviewReady && <PluginQueryState query={list.ready

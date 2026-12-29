@@ -489,7 +489,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const pop2 = document.body.querySelector<HTMLElement>('.composer-model-popover')!
       await actClick(getByText(pop2, /^会话$/, '[role="radio"], button'))
       assert.match(tplTrigger.textContent ?? '', /会话/)
-      await actClick(buttonByText(mounted.host, '保存模板'))
+      await actClick(buttonByText(mounted.host, /^保存$/))
       await flushMacrotask(10)
       assert.deepEqual(savedCalls, [{ id: 'arch-tpl', body: { label: '架构模版', prompt: '评审方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' } }])
     } finally {

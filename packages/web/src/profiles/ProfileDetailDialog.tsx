@@ -96,7 +96,7 @@ export function ProfileDetailDialog({
         }
         meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}
         aria-label={titleText} closeLabel={t('common.close')} initialFocus={isSystem ? 'container' : 'first-field'}
-        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.drawer.delete')} saveLabel={t('profiles.drawer.save')} />}
+        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.drawer.delete')} />}
       >
         {saveFeedback !== null && !editor.busy && !editor.error && saveFeedback.id === (profile?.id ?? form.id.trim()) && (
           <StatusCallout tone="ok" role="status">{saveFeedback.message}</StatusCallout>

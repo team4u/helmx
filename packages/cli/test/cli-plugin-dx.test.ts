@@ -326,7 +326,7 @@ test('plugins init --template app: files, shared exports, zero Emoji, invalid te
 
   const client = await fsp.readFile(path.join(dir, 'client', 'index.tsx'), 'utf8')
   assertMatches(client, [
-    'Screen', 'ScreenToolbar', 'SearchBox', 'Tabs', 'TabCount', 'List', 'ListRow', 'ModalDialog',
+    'Screen', 'ScreenToolbar', 'SearchBox', 'Tabs', 'TabCount', 'List', 'ListRow', 'ModalDialog', 'EditorActions',
     'LoadingState', 'EmptyState', 'KvGrid', 'Checkbox', 'Button', 'Field', 'Input', 'StatusLight',
     'usePluginDoc', 'usePluginAction', 'usePluginContext', 'useScreenDialog', 'export function MainScreen', "'items'",
   ])
@@ -528,7 +528,7 @@ test('plugins types: sync, JSONC tsconfig detection, symlink guards, atomic roll
     ['@helmx/ui', './.helmx/types/ui/index.d.ts'],
     ['@helmx/plugin-client', './.helmx/types/plugin-client/index.d.ts'],
   ] as const) assert.ok(b1.recommendedCompilerOptions.paths[pkg]?.includes(target))
-  for (const rel of ['protocol/index.d.ts', 'protocol/browser.d.ts', 'ui/index.d.ts', 'plugin-client/index.d.ts', 'shims/peers.d.ts', 'shims/react.d.ts', 'shims/react-jsx-runtime.d.ts']) {
+  for (const rel of ['protocol/index.d.ts', 'protocol/browser.d.ts', 'ui/index.d.ts', 'ui/primitives/EditorActions.d.ts', 'plugin-client/index.d.ts', 'shims/peers.d.ts', 'shims/react.d.ts', 'shims/react-jsx-runtime.d.ts']) {
     assert.ok(existsSync(path.join(pluginDir, '.helmx', 'types', rel)))
   }
   assert.equal(existsSync(path.join(pluginDir, '.helmx', 'types', 'stale-dir', 'old.d.ts')), false)

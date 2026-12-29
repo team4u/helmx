@@ -268,7 +268,7 @@ Pair with `useScreenDialog` for Hash navigation and set `closeWatcher={false}` f
 
 ```tsx
 import type { ReactNode } from 'react'
-import { Badge, Button, Callout, ModalDialog, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
+import { Badge, EditorActions, Callout, ModalDialog, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 
 interface TierDraft {
@@ -295,16 +295,9 @@ export function TierFormDialog({
       titleExtra={mode === 'edit' ? <Badge tone="ok">Active</Badge> : undefined}
       meta={mode === 'edit' ? <MonoId value={draft.id} /> : undefined}
       footer={
-        <>
-          {mode === 'edit' && onRequestDelete !== undefined && (
-            <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={onRequestDelete}>Delete</Button>
-          )}
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={!canSave} onClick={onSave}>
-            {mode === 'create' ? 'Create' : 'Save'}
-          </Button>
-        </>
+        <EditorActions onSave={onSave} saving={saving} saveDisabled={!canSave} onCancel={onClose}
+          saveLabel={mode === 'create' ? 'Create' : undefined}
+          remove={mode === 'edit' && onRequestDelete ? { label: 'Delete', onClick: onRequestDelete } : undefined} />
       }
     >
       <Stack gap="md">
@@ -415,7 +408,7 @@ Use `<ModalDialog size="sm|md|lg|fullscreen">` (never legacy `.modal-*`), struct
 ```tsx
 import { useState, type ReactNode } from 'react'
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+  EditorActions, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
   DropdownMenuTrigger, Field, IconButton, Input, Kbd, ModalDialog, SearchBox, Stack,
   TabCount, Tabs, TabsList, TabsTrigger,
 } from '@helmx/ui'
@@ -452,7 +445,8 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
           </DropdownMenuContent>
         </DropdownMenu>
       }
-      footer={<><span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span><div className="flex-1" /><Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button></>}
+      footer={<EditorActions onCancel={onClose} onSave={() => onSave(name.trim())} saving={saving} saveDisabled={!name.trim()}
+        leading={<span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span>} />}
     >
       <Stack gap="md">
         <Tabs value={tab} onValueChange={(next) => setTab(next === 'browse' ? 'browse' : 'save')} variant="underline">

@@ -85,7 +85,7 @@ async function withDefaultsPanel(savedMap: Record<string, string>, options: Moun
   try { await fn(panel) } finally { panel.unmount() }
 }
 
-const findSaveBtn = (container: HTMLElement) => buttonByText(container, /Save global defaults|Saving/)!
+const findSaveBtn = (container: HTMLElement) => buttonByText(container, /^(Save|Saving\.\.\.)$/)!
 async function pickModelOption(triggerBtn: HTMLButtonElement, needle: string): Promise<void> {
   await actClick(triggerBtn)
   const row = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-popover button.composer-model-row-main')].find((b) => b.textContent?.includes(needle))!

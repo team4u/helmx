@@ -115,7 +115,6 @@ export const modelsMessages = defineMessages({
   'models.defaults.compactionAria': ['Global compaction model', '全局压缩模型'],
   'models.defaults.compactionHint': ['Uses the current conversation model when unset. If the configured model hits its quota or the upstream service fails, the current model can take over once within the same provider.', '留空时使用当前会话模型。指定模型额度耗尽或上游服务故障时，可在同一供应商内用当前会话模型尝试一次。'],
   'models.defaults.compactionOptionUnset': ['Not set (use current conversation model)', '未设置（使用当前会话模型）'],
-  'models.defaults.save': ['Save global defaults', '保存全局默认'],
   'models.defaults.perModelTitle': ['Per-model thinking defaults', '按模型思考默认'],
   'models.defaults.perModelHelp': ['Thinking level defaults for specific models. Resolution order: session override > per-model default > Profile > global default; levels clamp to each model\'s capabilities.', '为特定模型设置思考档位默认。解析顺序：会话临时覆盖 > 按模型默认 > Profile > 全局默认；最终按模型能力收敛。'],
   'models.defaults.perModelAdd': ['Add model default', '添加模型默认'],

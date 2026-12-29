@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, type ModelProviderTestResult } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
-  Badge, Button, Card, ConfirmDialog, ModalDialog, EmptyState, Field, HelperText,
+  Badge, Button, Card, ConfirmDialog, EditorActions, ModalDialog, EmptyState, Field, HelperText,
   HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect, useModelDisplay,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
@@ -252,15 +252,13 @@ export function ModelDetailDialog({
         aria-label={isNewCustom ? t('models.custom.drawerTitle') : provider ? t('models.drawer.ariaSelected', { name: provider.name }) : t('models.drawer.ariaDefault')}
         closeLabel={t('common.close')}
         footer={
-          <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
-            <div className="flex-1">
+          <EditorActions saving={pending.has('saving')} onSave={handleSaveProvider} saveDisabled={!isNewCustom && !provider}
+            saveLabel={t(pending.has('saving') ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.save')}
+            onCancel={requestClose} cancelLabel={t('common.cancel')}
+            leading={<div className="flex-1">
               {asyncState.success && !asyncState.saveError && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>}
               {asyncState.saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>}
-            </div>
-            <Button variant="primary" size="sm" icon="check" pending={pending.has('saving')} onClick={handleSaveProvider} disabled={!isNewCustom && !provider}>
-              {t(pending.has('saving') ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.saveConfiguration')}
-            </Button>
-          </Stack>
+            </div>} />
         }
       >
         {!isNewCustom && !provider ? <EmptyState title={t('models.drawer.noSelection')} /> : (

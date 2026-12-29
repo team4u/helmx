@@ -25,11 +25,11 @@ describe('plugin-client-render', () => {
     await writeFile(join(clientRoot, 'client.tsx'), `
 import { useState } from 'react'
 import { Save } from 'lucide-react'
-import { Button } from '@helmx/ui'
+import { Button, EditorActions } from '@helmx/ui'
 import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
 export function ScreenPanel(props: { pluginId: string; screenId: string }) {
   const [n, setN] = useState(3)
-  return <div className="panel">screen:{props.screenId}:{n}<Save size={12} aria-label="save" /><Button onClick={() => setN(n + 1)}>bump</Button></div>
+  return <div className="panel">screen:{props.screenId}:{n}<Save size={12} aria-label="save" /><Button onClick={() => setN(n + 1)}>bump</Button><EditorActions onSave={() => setN(0)} /></div>
 }
 export function ToolCard(props: { toolName: string; status: 'running' | 'done' | 'error'; callId: string }) {
   return <div className="tool">tool:{props.toolName}:{props.status}:{props.callId}</div>
@@ -38,7 +38,7 @@ export function WorkbenchInfo(props: { conversation: { id: number; title: string
   return <div className="wb">conv:{props.conversation.id}:{props.conversation.title}</div>
 }
 export const sharedReact = { useState }
-export const sharedUi = { Button }
+export const sharedUi = { Button, EditorActions }
 export const sharedHooks = { usePluginContext, usePluginDoc }
 `)
     mountPluginNamespaceGlobals(HelmxPluginClient)
@@ -56,6 +56,8 @@ export const sharedHooks = { usePluginContext, usePluginDoc }
     assert.equal(g.__helmx_shared_react, React)
     assert.equal(g.__helmx_shared_react_jsx_runtime, ReactJsxRuntime)
     assert.equal((mod.sharedUi as { Button: unknown }).Button, HelmxUi.Button)
+    assert.equal((mod.sharedUi as { EditorActions: unknown }).EditorActions, HelmxUi.EditorActions)
+    assert.match(screenHtml, />(Save|保存)</)
     assert.equal((mod.sharedHooks as { usePluginContext: unknown; usePluginDoc: unknown }).usePluginContext, HelmxPluginClient.usePluginContext)
     assert.equal((mod.sharedHooks as { usePluginContext: unknown; usePluginDoc: unknown }).usePluginDoc, HelmxPluginClient.usePluginDoc)
 

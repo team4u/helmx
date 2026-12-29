@@ -5,7 +5,7 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Card, CopyButton, EmptyState, ErrorText, Field, HelmxIcon, Input, KvGrid,
+  Badge, Button, Callout, Card, CopyButton, EditorActions, EmptyState, ErrorText, Field, HelmxIcon, Input, KvGrid,
   LoadingState, MarkdownEditor, PaneToolbar, ScreenSection, SegmentedControl, Stack,
   formatCompactTimestamp, resolveLocalizedText, usePersistedState, type HelmxLocale,
 } from '@helmx/ui'
@@ -221,10 +221,9 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
                       onChange={(nextMarkdown) => setEditing((prev) => (prev ? { ...prev, markdown: nextMarkdown } : null))}
                     />
                   </Field>
-                  <Stack direction="horizontal" align="center" justify="end" gap="sm">
-                    <Button type="button" variant="ghost" size="sm" disabled={saveDraftAction.pending} onClick={() => setEditing(null)}>{t(PLAN_COPY.cancelEdit)}</Button>
-                    <Button type="submit" variant="primary" size="sm" icon="save" pending={saveDraftAction.pending} disabled={saveDraftAction.pending || editing.title.trim() === '' || editing.markdown.trim() === ''}>{t(PLAN_COPY.saveDraft)}</Button>
-                  </Stack>
+                  <EditorActions onCancel={() => setEditing(null)} cancelLabel={t(PLAN_COPY.cancelEdit)}
+                    onSave="submit" saveLabel={t(PLAN_COPY.saveDraft)} saving={saveDraftAction.pending}
+                    saveDisabled={!editing.title.trim() || !editing.markdown.trim()} />
                 </form>
               ) : (
                 <>

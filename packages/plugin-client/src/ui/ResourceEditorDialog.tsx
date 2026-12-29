@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { PROFILE_RESOURCE_PICKER_SLOT, RESOURCE_MAX_ITEMS, resourceNameKey, suggestResourceNames, isAbsoluteTargetPath, type ContextReference, type ResourcePointer } from '@helmx/protocol/browser'
-import { Button, Callout, ConfirmDialog, Field, Input, ModalDialog, SegmentedControl, Select, Stack, useKeepAliveCleanup } from '@helmx/ui'
+import { Button, Callout, ConfirmDialog, EditorActions, Field, Input, ModalDialog, SegmentedControl, Select, Stack, useKeepAliveCleanup } from '@helmx/ui'
 import { nodeIssue } from '../conversation-context.js'
 import { useHostNodes, usePlugins } from '../conversation-hooks.js'
 import { usePluginLocale } from '../i18n.js'
@@ -104,12 +104,9 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
   const remove = t('Remove resource', '移除资料')
   return <ModalDialog open closeWatcher={closeWatcher} initialFocus="first-field" onClose={close} closeDisabled={pending}
     title={item?.name ?? (allowWorkspace === 'only' ? t('Add working directory', '添加工作目录') : t('Add resource', '添加资料'))} onSubmit={valid ? submit : undefined}
-    footer={<>
-      {item && !readOnly && <Button variant="danger" size="sm" disabled={pending} onClick={() => setRemoving(true)}>{remove}</Button>}
-      <div className="flex-1" />
-      <Button size="sm" variant="ghost" onClick={close} disabled={pending}>{t('Cancel', '取消')}</Button>
-      <Button size="sm" variant="primary" disabled={!valid} pending={pending} onClick={submit}>{submitLabel ?? t('Save', '保存')}</Button>
-    </>}>
+    footer={<EditorActions saving={pending} saveDisabled={!valid} onSave={submit} saveLabel={submitLabel ?? t('Save', '保存')}
+      onCancel={close} cancelLabel={t('Cancel', '取消')}
+      remove={item && !readOnly ? { label: remove, onClick: () => setRemoving(true) } : undefined} />}>
     {error && <Callout tone="err">{error}</Callout>}
     <Stack gap="md" inert={pending || readOnly}>
       {!item && allowWorkspace !== 'only' && (allowWorkspace || provider) && <SegmentedControl<ResourcePointer['kind']> value={kind} aria-label={t('Resource type', '资料类型')}

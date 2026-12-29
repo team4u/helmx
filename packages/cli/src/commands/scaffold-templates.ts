@@ -137,7 +137,7 @@ export default {
 export const SCAFFOLD_CLIENT_APP_TSX = `import { useMemo, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Checkbox, ModalDialog, EmptyState, Field, Input, KvGrid,
+  Badge, Button, Callout, Checkbox, EditorActions, ModalDialog, EmptyState, Field, Input, KvGrid,
   List, ListRow, LoadingState, Screen, ScreenToolbar, SearchBox, Stack, StatusLight,
   TabCount, Tabs, TabsList, TabsTrigger, formatTime, isImeComposingEvent,
 } from '@helmx/ui'
@@ -209,7 +209,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           ))}
         </List>
       )}
-      <ModalDialog closeWatcher={false} open={dialog.creating} initialFocus="first-field" onSubmit={() => void handleCreate()} onClose={() => dialog.close()} title="New Item" footer={<><div className="flex-1" /><Button variant="ghost" size="sm" disabled={actions.pending} onClick={() => dialog.close()}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={actions.pendingKey === 'add_item'} disabled={!draft.trim()} onClick={() => void handleCreate()}>Create</Button></>}>
+      <ModalDialog closeWatcher={false} open={dialog.creating} initialFocus="first-field" onSubmit={() => void handleCreate()} onClose={() => dialog.close()} title="New Item" footer={<EditorActions onCancel={() => dialog.close()} onSave={handleCreate} saveLabel="Create" cancelLabel="Cancel" saving={actions.pendingKey === 'add_item'} busy={actions.pending} saveDisabled={!draft.trim()} />}>
         <Stack gap="md">
           {actions.error !== undefined && <Callout tone="err">{actions.error}</Callout>}
           <Field label="Item title" required>

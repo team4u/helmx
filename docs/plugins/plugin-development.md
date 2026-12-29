@@ -254,7 +254,7 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 
 | 包 | 角色 | 典型导出（完整签名见 `.helmx/types/`） |
 | :--- | :--- | :--- |
-| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`useScreenSidebarHosted`、`ScreenSection`（支持 `persistKey` / `persistTier`）、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`Button`、`IconButton`、`Input`、`Textarea`、`MarkdownEditor` / `preloadMarkdownEditorRuntime` / `createMarkdownEditorLoader`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`TabStrip`（含 `tab-strip-model` 辅助函数）、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**客户端 UI 状态持久化**：`UiStateScope`、`usePersistedState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
+| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`useScreenSidebarHosted`、`ScreenSection`（支持 `persistKey` / `persistTier`）、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`EditorActions`、`Button`、`IconButton`、`Input`、`Textarea`、`MarkdownEditor` / `preloadMarkdownEditorRuntime` / `createMarkdownEditorLoader`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`TabStrip`（含 `tab-strip-model` 辅助函数）、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**客户端 UI 状态持久化**：`UiStateScope`、`usePersistedState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
 | `@helmx/plugin-client`（`PLUGIN_CLIENT_SHARED_EXPORTS`） | 插件运行时 Hooks、插槽与宿主耦合组件（与 `@helmx/ui` 严格不相交） | **上下文与动作**：`usePluginContext`（`callAction / fetchRoute / submitInput / openScreen / openSplitScreen / openAgentStandby / openConversationInSplit / openArtifact / openWorkspaceFile / openWorkbench / closeWorkbench / notify / getPluginDoc / getPluginSessionDoc / theme / locale / translate / composer`）、`usePluginAction`、`usePluginLocale` / `usePluginTranslator`、`useSharedNowMs`<br>**文档与宿主切片**：`usePluginDoc` / `usePluginDocState`、`usePluginSessionDoc` / `usePluginSessionDocState`、`useConversationWorkingSet` / `useConversationSummaries` / `useConversation` / `useConversationQuery`、`usePlugins`、`usePluginConfig`（不含 `secret: true` 字段）、`useHostModels` / `useHostNodes` / `useHostProfiles`（严格区分 `undefined` 与 `[]`）<br>**视图、时间线与输入区**：`useScreenParams`、`useScreenDialog`、`useTimelineToolCalls`、`usePanelShortcut`、`useComposerCommand`<br>**宿主组件与插槽**：`ModelPickerControl`、`formatModelShortName`、`resolveEffectiveThinkingLevel`、`resolveDefaultChainThinkingLevel`、`MarkdownView`、`MarkdownText`、`CodeBlockView`、`ToolCallDetails`、`PluginSlot`、`PluginScope` |
 
 `useConversationWorkingSet()` 订阅宿主当前保留的实时工作集。会话可能因为空闲而被移出工作集，不能据此判断会话已删除。宿主端口使用 `getConversationWorkingSet()` 和 `subscribeConversationWorkingSet(listener)`。
@@ -282,6 +282,8 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 5. **单层 `<Screen toolbar>` 与响应式详情弹窗**。筛选和搜索放到 `<ScreenToolbar>`，创建按钮放到 `<Screen actions>`。业务详情与表单使用 `<ModalDialog>`，桌面居中，手机端自动从底部打开。复杂表单选 `size="lg"`。阅读预览用 `allowFullscreen` 支持原位全屏与还原，用 `mobilePreview` 支持手机上快速收起和恢复。文件、产物等可独立打开的内容可提供「在工作台打开」。通过 `useScreenDialog` 同步 Hash。管理目录留在 `<Screen>`。
 6. **5 种舞台原型与工作台自适应**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。右侧工作台 `workbenchPanel` 可按信息密度声明 `layout: 'padded' | 'full-bleed'`、`preferredWidth: 'compact' | 'wide'`（宽面板默认 50% 分栏，配合 `@container` 随容器宽度自适应布局，无需另建独立弹窗），并可通过可选 `purpose: 'workspace-changes'` 显式声明宿主可发现的语义能力。
 
+外部插件可直接从 `@helmx/ui` 导入 `EditorActions`。`<EditorActions onSave={save} />` 默认只显示本地化的「保存」。传 `saving` 表示提交中，传 `saveDisabled` 表示当前内容不可提交。需要取消、删除时再传 `onCancel`、`remove`。普通表单用 `onSave="submit"` 交给表单的 `onSubmit`。独立设置页在 `Screen` 末尾放置带 `sticky` 的操作栏。只保存某个分区时就近放置，可用 `saveLabel` 标明范围。插件负责校验、删除确认和写入。
+
 ### 完整微应用前端示例（`Screen` + `ModalDialog`）
 
 ```tsx
@@ -290,6 +292,7 @@ import type { ScreenProps } from '@helmx/protocol/browser';
 import {
   Badge,
   Button,
+  EditorActions,
   ModalDialog,
   EmptyState,
   Field,
@@ -409,19 +412,8 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
         title={dialog.creating ? '新建条目' : (selected?.title ?? '条目详情')}
         footer={
           dialog.creating ? (
-            <>
-              <div className="flex-1" />
-              <Button variant="ghost" size="sm" onClick={() => dialog.close()}>取消</Button>
-              <Button
-                variant="primary"
-                size="sm"
-                pending={actions.pendingKey === 'add_item'}
-                disabled={draft.trim() === ''}
-                onClick={() => void handleCreate()}
-              >
-                创建
-              </Button>
-            </>
+            <EditorActions onCancel={() => dialog.close()} onSave={handleCreate} saveLabel="创建"
+              saving={actions.pendingKey === 'add_item'} busy={actions.pending} saveDisabled={!draft.trim()} />
           ) : undefined
         }
       >
