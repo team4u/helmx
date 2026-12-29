@@ -32,7 +32,7 @@ managedByPlugin: builtin:swarm
 - Dispatch starts a background turn by default. Use `wake: false` to put a reviewer on standby. The first wakeup includes the brief. For writers who depend on earlier merges, wait to allocate their worktree until the base is ready.
 - Give authors and integration workers `access: 'readwrite', isolation: 'worktree'`. Use the assigned `<worktree_context>`. Never invent paths or bypass allocation with manual `git worktree add` and `cwd`.
 - Reviewers may use `access: 'readonly', isolation: 'inherit'`. Readonly is a task convention. Inspect the author's `[worktree]` branch or path because your own base may lack their changes. Report issues to the author without editing files.
-- Override `profileId`, `model`, `effort`, or `forkFrom` / `forkEntryId` as needed. `nodeId` defaults to the Profile or coordinator node. `local` means the Hub process host. Remote nodes need `cwd` or a compatible Profile directory. Keep writers on the same node for local merging.
+- Override `profileId`, `model`, `effort`, or `forkFrom` / `forkEntryId` as needed. Workers share the coordinator’s project. The environment defaults to the coordinator or fork source unless the runtime supplies a target. `local` selects the Hub. When switching nodes, supply an absolute `cwd` on the target node or use a matching runtime default. Keep writers on the same node for local merging.
 
 ## 4. Handoffs and reports
 

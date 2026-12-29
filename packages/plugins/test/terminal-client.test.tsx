@@ -2980,9 +2980,9 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     const chips = types.buildProjectWorkspaceSuggestions({
       activeNodeId: 'local',
       serverItems: [
-        { nodeId: 'local', cwd: '/work/app-a/web/', folder: 'web', sources: ['profile'], lastUsedAt: 300, activeTerminalCount: 0 },
+        { nodeId: 'local', cwd: '/work/app-a/web/', folder: 'web', sources: ['project'], lastUsedAt: 300, activeTerminalCount: 0 },
         { nodeId: 'local', cwd: '/work/app-b/web', folder: 'web', sources: ['terminal'], lastUsedAt: 200, activeTerminalCount: 1 },
-        { nodeId: 'gpu-1', cwd: '/srv/trainer', folder: 'trainer', sources: ['profile'], lastUsedAt: 400, activeTerminalCount: 0 },
+        { nodeId: 'gpu-1', cwd: '/srv/trainer', folder: 'trainer', sources: ['project'], lastUsedAt: 400, activeTerminalCount: 0 },
       ],
       recentCwds: { local: ['/work/app-a/web'] },
       nodeNames: new Map([['local', '本机'], ['gpu-1', 'GPU Box']]),
@@ -2999,7 +2999,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     const harness = createHarness({
       onProbe: ({ nodeId }) => readyTmuxProbe(nodeId, ['shell', 'agy']),
       onAction: async (actionId) => {
-        if (actionId === 'recent_workspaces') return { items: [{ nodeId: 'local', cwd: '/work/proj-a', folder: 'proj-a', sources: ['profile'], lastUsedAt: 200, activeTerminalCount: 0 }, { nodeId: 'gpu-1', cwd: '/srv/proj-gpu', folder: 'proj-gpu', sources: ['terminal'], lastUsedAt: 100, activeTerminalCount: 1 }] }
+        if (actionId === 'recent_workspaces') return { items: [{ nodeId: 'local', cwd: '/work/proj-a', folder: 'proj-a', sources: ['project'], lastUsedAt: 200, activeTerminalCount: 0 }, { nodeId: 'gpu-1', cwd: '/srv/proj-gpu', folder: 'proj-gpu', sources: ['terminal'], lastUsedAt: 100, activeTerminalCount: 1 }] }
         if (actionId === 'preset_models') return { presetId: 'agy', supported: true, probed: false, items: [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', source: 'static' }] }
         if (actionId === 'create') return { item: { id: `term_created_${harness.inputs('create').length}` } }
         return { ok: true }
@@ -3428,9 +3428,9 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     const chips = types.buildProjectWorkspaceSuggestions({
       activeNodeId: 'win-dev',
       serverItems: [
-        { nodeId: 'win-dev', cwd: 'C:\\work\\app-a\\web', folder: 'web', sources: ['profile'], lastUsedAt: 300, activeTerminalCount: 0 },
+        { nodeId: 'win-dev', cwd: 'C:\\work\\app-a\\web', folder: 'web', sources: ['project'], lastUsedAt: 300, activeTerminalCount: 0 },
         { nodeId: 'win-dev', cwd: 'C:\\work\\app-b\\web\\', folder: 'web', sources: ['terminal'], lastUsedAt: 200, activeTerminalCount: 1 },
-        { nodeId: 'win-dev', cwd: 'C:\\src\\trainer', folder: 'trainer', sources: ['profile'], lastUsedAt: 100, activeTerminalCount: 0 },
+        { nodeId: 'win-dev', cwd: 'C:\\src\\trainer', folder: 'trainer', sources: ['project'], lastUsedAt: 100, activeTerminalCount: 0 },
         { nodeId: 'win-dev', cwd: '\\\\srv\\share\\svc\\', folder: 'svc', sources: ['terminal'], lastUsedAt: 50, activeTerminalCount: 0 },
       ],
       recentCwds: { 'win-dev': ['C:\\work\\app-a\\web\\'] },
@@ -3575,7 +3575,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
   test('CreateTerminalDialog switches cwd placeholder and hint between Windows and POSIX nodes when the selection changes', async () => {
     const nodes = [{ ...WIN_NODE, id: 'win-switch' }, { ...POSIX_NODE, id: 'posix-switch' }]
     await mountCreateDrawer(
-      { nodes, presets: PRESETS, initialNodeId: 'win-switch', initialCwd: '' },
+      { nodes, presets: PRESETS, initialNodeId: 'win-switch', initialCwd: 'C:\\work\\project' },
       createHarness({ locale: 'en', defaultActionMocks: false, onProbe: ({ nodeId }) => nodeId.startsWith('win-') ? psmuxReadyProbe('win-switch') : tmuxReadyProbe('posix-switch') }),
       async ({ container }) => {
         const placeholder = () => mustQuery<HTMLInputElement>(container, '.cwd-picker-row input[type="text"]').getAttribute('placeholder')
@@ -3584,6 +3584,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
         const posixOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('posix-switch'))
         assert.ok(posixOpt !== undefined)
         await actClick(posixOpt)
+        assert.equal(mustQuery<HTMLInputElement>(container, '.cwd-picker-row input[type="text"]').value, '')
         assert.equal(placeholder(), '/path/to/workspace')
         assertTextMatches(container.textContent ?? '', ['Absolute path on the node; the directory must already exist.', 'tmux 3.5a'], ['psmux'])
       },

@@ -131,9 +131,8 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
       resolveSpawnTarget: async (req: { parentConversationId: number; profileId: string; requestNodeId?: string; requestCwd?: string }) => {
         const parent = convs.get(req.parentConversationId) as { nodeId?: string; cwd?: string } | undefined
         const profile = profiles.get(req.profileId)
-        const nodeId = req.requestNodeId ?? profile?.nodeId ?? parent?.nodeId ?? 'local'
-        const sourceCwd = req.requestCwd ?? (!profile?.nodeId || profile.nodeId === nodeId ? profile?.cwd : undefined)
-          ?? ((parent?.nodeId ?? 'local') === nodeId ? parent?.cwd : undefined)
+        const nodeId = req.requestNodeId ?? parent?.nodeId ?? 'local'
+        const sourceCwd = req.requestCwd ?? ((parent?.nodeId ?? 'local') === nodeId ? parent?.cwd : undefined)
         if (!sourceCwd) throw new HelmxError('validation_error', `spawn targets remote node '${nodeId}' without a cwd`, 400, { nodeId })
         if (profile?.restrictToCwd && parent?.cwd && !sourceCwd.startsWith(parent.cwd)) throw new HelmxError('path_outside_workspace', `cwd '${sourceCwd}' outside '${parent.cwd}'`, 403)
         return { nodeId, sourceCwd, parentCwd: parent?.cwd }

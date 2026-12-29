@@ -40,7 +40,7 @@ class StandaloneFakeBackend extends WorkflowPluginBackendStub {
   constructor() {
     super({ initialConversations: [] })
     this.conversations.set(1, makeConversationSummary({ id: 1, ownedBy: 'human', cwd: '/conv/1', nodeId: 'local' }))
-    this.registeredProfiles.set('ops', { id: 'ops', name: 'Ops', cwd: '/profile/ops', nodeId: 'gpu-1' })
+    this.registeredProfiles.set('ops', { id: 'ops', name: 'Ops' })
     this.profiles = {
       list: async () => [...this.registeredProfiles.values()],
       get: async (id) => this.registeredProfiles.get(id),

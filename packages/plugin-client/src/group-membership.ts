@@ -90,7 +90,7 @@ export function useDirectoryMembership(pluginId: string | undefined, name: strin
 type DirectoryKey = `groups:${string}/${string}`
 export type ConversationQuery = Pick<ConversationTreeQuery,
   'q' | 'source' | 'bucket' | 'profileId' | 'nodeId' | 'project' | 'locale' | 'timeZone' | 'viewedConversationIds' | 'rootsOnly' | 'includeDirectoryMatches' | 'limit'> & {
-  scope?: 'independent' | `${DirectoryKey}/${string}`
+  scope?: `${DirectoryKey}/${string}`
   groupBy?: 'status' | 'profile' | 'node' | 'project' | 'date' | DirectoryKey
 }
 

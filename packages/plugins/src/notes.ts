@@ -6,6 +6,7 @@
  */
 import {
   pickDefinedFields,
+  NODE_ID_PATTERN,
   s,
   CONVERSATION_HEADER_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -45,7 +46,7 @@ import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSecti
 import { createNotesScopeReader } from './notes/scope.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from './notes/scope-contract.js'
 import { registerVaultWatches } from './notes/vault-watch.js'
-import { bootstrapNotesProfile, createVaultRegistry, type ResolvedVaultTarget } from './notes/vault-registry.js'
+import { bootstrapNotes, createVaultRegistry, type ResolvedVaultTarget } from './notes/vault-registry.js'
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
 /** Upper bound of timeline entries `/capture` walks back from the newest turn (reached only by very long post-`/clear` histories). */
@@ -140,13 +141,18 @@ export function createNotesPlugin(): PluginDefinition {
     ...assets,
     definePlugin(ctx) {
       ctx.configSchema(s.object({
+        vaultNodeId: s.optional(s.string({
+          default: 'local', pattern: NODE_ID_PATTERN, format: 'node',
+          'x-helmx': { title: { en: 'Default Vault node', 'zh-CN': '默认笔记库节点' } },
+        })),
         vaultDir: s.optional(s.string({
-          default: '',
+          default: '', format: 'directory',
           'x-helmx': {
-            title: { en: 'Notes Vault Directory', 'zh-CN': '笔记库目录' },
+            nodeRef: '/vaultNodeId',
+            title: { en: 'Default Vault directory', 'zh-CN': '默认笔记库目录' },
             description: {
-              en: 'Optional absolute path override for the default local Notes Vault directory (leave empty to use <dataDir>/notes; an existing Notes profile cwd takes precedence).',
-              'zh-CN': '默认本地笔记库目录的可选绝对路径覆写（留空使用 <dataDir>/notes；若 Notes 角色已配置自定义 cwd，则以角色目录为准）。',
+              en: 'Set the absolute directory together with the node. Required on remote nodes. Leave blank locally to use <dataDir>/notes.',
+              'zh-CN': '切换节点时请同时设置该节点上的绝对路径。远程节点必填，本机留空使用 <dataDir>/notes。',
             },
           },
         })),
@@ -157,7 +163,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       let serviceController: AbortController | undefined
       const nodeChanges = createSerialQueue()
-      let unsubProfileChanged: (() => void) | null = null
+      let unsubConfigChanged: (() => void) | null = null
       let unsubNodeChanged: (() => void) | null = null
       let bootstrapTask: Promise<void> | undefined
       const pendingDefaultSyncs = new Set<Promise<void>>()
@@ -282,7 +288,7 @@ export function createNotesPlugin(): PluginDefinition {
       // The host can begin closing before it reaches this plugin's stop callback.
       const stopping = (signal: AbortSignal) => signal.aborted || ctx.host.isClosing
 
-      // A profile rebind cancels only default work, including jobs waiting in the index queue.
+      // A vault change cancels only default work, including jobs waiting in the index queue.
       const defaultSignal = (signal: AbortSignal) => AbortSignal.any([signal, defaultController.signal])
       const reconcileDefaultVault = async (signal: AbortSignal, rebind: boolean): Promise<void> => {
         const id = C.NOTES_DEFAULT_VAULT_ID
@@ -311,8 +317,8 @@ export function createNotesPlugin(): PluginDefinition {
         }
       }
 
-      const refreshDefaultVault = (signal: AbortSignal, reason: 'profile' | 'turn') => {
-        const rebind = reason === 'profile'
+      const refreshDefaultVault = (signal: AbortSignal, reason: 'config' | 'turn') => {
+        const rebind = reason === 'config'
         if (rebind) {
           defaultController.abort()
           defaultController = new AbortController()
@@ -375,7 +381,7 @@ export function createNotesPlugin(): PluginDefinition {
       const stopService = async () => {
         serviceController?.abort()
         serviceController = undefined
-        unsubProfileChanged?.(); unsubProfileChanged = null
+        unsubConfigChanged?.(); unsubConfigChanged = null
         unsubNodeChanged?.(); unsubNodeChanged = null
         await Promise.allSettled([nodeChanges.drain(), bootstrapTask, ...pendingDefaultSyncs])
         bootstrapTask = undefined
@@ -394,20 +400,19 @@ export function createNotesPlugin(): PluginDefinition {
             unsubNodeChanged = subscribeNodeChanges(signal)
             await ctx.host.skills.ensureSkill(readNotesSkillAsset())
             if (stopping(signal)) return
-            bootstrapTask = bootstrapNotesProfile({ host: ctx.host, registry })
+            let previous = getConfig()
+            unsubConfigChanged = ctx.host.onEvent('plugin.changed', ({ plugin }) => {
+              if (stopping(signal) || plugin.id !== C.NOTES_PLUGIN_ID) return
+              const current = getConfig()
+              if (previous.vaultNodeId === current.vaultNodeId && previous.vaultDir === current.vaultDir) return
+              previous = current
+              return refreshDefaultVault(signal, 'config')
+            })
+            bootstrapTask = bootstrapNotes(ctx.host, registry, signal)
             await bootstrapTask
-            if (stopping(signal)) return
-            let previous = await ctx.host.profiles.get(C.NOTES_PROFILE_ID)
             if (stopping(signal)) return
             indexSync.get()
             bootstrapTask = indexSync.syncAllVaults(signal, { force: true }).then(() => undefined, () => undefined)
-            unsubProfileChanged = ctx.host.onEvent('profile.changed', event => {
-              if (stopping(signal) || event.profile.id !== C.NOTES_PROFILE_ID) return
-              const profile = event.removed ? undefined : event.profile
-              if (previous?.nodeId === profile?.nodeId && previous?.cwd === profile?.cwd) return
-              previous = profile
-              return refreshDefaultVault(signal, 'profile')
-            })
           } catch (error) {
             await stopService()
             throw error
@@ -484,10 +489,8 @@ export function createNotesPlugin(): PluginDefinition {
           }
 
           const overlapTargets = existingSources.map((v) => ({ id: v.id, nodeId: v.nodeId, path: v.path }))
-          const profile = await ctx.host.profiles.get(C.NOTES_PROFILE_ID)
-          const defaultNodeId = profile?.nodeId?.trim() || 'local'
-          const defaultPath = defaultNodeId === 'local' ? (await registry.resolveDefaultVaultCoordinates()).vaultDir : (profile?.cwd?.trim() ?? '')
-          if (defaultPath) overlapTargets.unshift({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId: defaultNodeId, path: defaultPath })
+          const target = await registry.resolveDefaultVaultCoordinates()
+          overlapTargets.unshift({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId: target.nodeId, path: target.vaultDir })
 
           await Src.assertNoVaultOverlapOnNode(
             { nodeId, canonicalPath: canonDir, shape: Src.resolveVaultPathShape(nodeId, canonDir, nodePlatform) || shape },

@@ -653,7 +653,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
       return syncQueue.enqueue(async () => {
         if (signal?.aborted || stopped || host.isClosing) return
         if (vault.id === NOTES_DEFAULT_VAULT_ID) {
-          // The profile can already be persisted while profile.changed is still being delivered.
+          // The new Vault configuration can reach storage before plugin.changed reaches this listener.
           const current = await deps.resolveDefaultVaultCoordinates()
           if (signal?.aborted || stopped || host.isClosing || current.nodeId !== vault.nodeId || current.vaultDir !== vault.path) return
         }

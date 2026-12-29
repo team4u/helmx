@@ -37,6 +37,7 @@ import type {
 } from '../dsl/index.js'
 import type { RunsProjection } from '../projection.js'
 import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotification } from '../standalone-notify.js'
+import { resolveWorkflowLocation } from './launch.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import { compactObj } from './run-repository.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
@@ -217,8 +218,7 @@ export async function invokeEngineAction(
     const execPromise = host.execEnv?.(
       compactObj({
         command: parsed.command,
-        nodeId: parsed.nodeId ?? wfHeader?.nodeId,
-        cwd: parsed.cwd ?? wfHeader?.cwd,
+        ...resolveWorkflowLocation(parsed, wfHeader),
         env: parsed.env,
         timeoutMs: parsed.timeoutMs,
         conversationId: run.conversationId,
@@ -629,13 +629,14 @@ export function buildEngineHost(
     invokeAction: (actionId, input, context) => invokeEngineAction(host, redact, run, actionId, input, context),
     runNodeScript: async (req) => {
       const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
+      const location = resolveWorkflowLocation(req, parent ?? wfHeader)
       return runTargetNodeScript(
         compactObj({
           name: req.name,
           script: req.script,
           args: req.args,
-          nodeId: req.nodeId ?? parent?.nodeId ?? wfHeader?.nodeId ?? 'local',
-          cwd: req.cwd ?? parent?.cwd ?? wfHeader?.cwd,
+          nodeId: location.nodeId ?? 'local',
+          cwd: location.cwd,
           timeoutMs: req.timeoutMs,
           signal: req.signal,
           host,

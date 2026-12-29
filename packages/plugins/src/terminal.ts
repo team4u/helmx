@@ -29,7 +29,7 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { createWorkspaceFileCache, posixBasename, rankWorkspaceFiles, scanWorkspaceFiles, workspaceFileIcon } from './mentions/workspace-files.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
-import { TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from './contracts.js'
+import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability, TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from './contracts.js'
 import { createSerialQueue, getConversationOrUndefined } from './shared-helpers.js'
 import { MAX_TERMINAL_ATTACHMENT_BYTES, TERMINAL_ATTACHMENT_ROUTE_PATH, TerminalAttachmentStore, readAttachmentSource, readAttachmentUploadStreamWithLimit, type TerminalAttachmentSource } from './terminal/attachments.js'
 import { TerminalManager, type TerminalExecResult, type TerminalNodeDescriptor, type TerminalPipeProvider } from './terminal/actor.js'
@@ -608,8 +608,8 @@ export function createTerminalPlugin(): PluginDefinition {
 
       reg(
         'recent_workspaces', 'workspaces', true,
-        'List deduplicated workspace directories discovered from active terminals and agent profiles',
-        'List recent workspace directories across active terminals and profiles',
+        'List deduplicated workspace directories discovered from active terminals and projects',
+        'List recent workspace directories across active terminals and projects',
         C.RECENT_WORKSPACES_INPUT_SCHEMA, C.RECENT_WORKSPACES_OUTPUT_SCHEMA,
         async (input, scope) => {
           const filterNode = input.nodeId?.trim() || undefined
@@ -630,7 +630,14 @@ export function createTerminalPlugin(): PluginDefinition {
           for (const term of manager.list(filterNode !== undefined ? { nodeId: filterNode } : undefined, scope).items) {
             add(term.nodeId, term.cwd, 'terminal', Math.max(term.lastActivityAt ?? 0, term.createdAt), true)
           }
-          for (const profile of await ctx.host.profiles.list()) add(profile.nodeId, profile.cwd, 'profile', 0, false)
+          for (const { impl } of ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)) {
+            for (const project of impl.list()) {
+              if (project.archivedAt !== undefined) continue
+              for (const resource of project.resources) {
+                if (resource.kind === 'workspace') add(resource.nodeId, resource.cwd, 'project', 0, false)
+              }
+            }
+          }
           const scoped = filterTerminalsByScope(scope, Array.from(byKey.values())).sort(
             (a, b) => b.lastUsedAt - a.lastUsedAt || b.activeTerminalCount - a.activeTerminalCount || a.cwd.localeCompare(b.cwd),
           )

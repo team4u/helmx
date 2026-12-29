@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
-import { isPluginSummaryActive, type ProfileResource } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, type ResourcePointer } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, ListRow, Select } from '@helmx/ui'
 import { nodeIssue } from '../conversation-context.js'
 import { useHostNodes, usePlugins } from '../conversation-hooks.js'
 import { usePluginLocale } from '../i18n.js'
 
-type WorkspaceResource = Extract<ProfileResource, { kind: 'workspace' }>
+type WorkspaceResource = Extract<ResourcePointer, { kind: 'workspace' }>
 
 export function WorkspaceSelect({ workspaces, value, onChange, disabled, unsetLabel, label, requireOnline, className, size }: {
   workspaces: readonly WorkspaceResource[]; value: string; onChange: (id: string) => void
@@ -23,7 +23,7 @@ export function WorkspaceSelect({ workspaces, value, onChange, disabled, unsetLa
 }
 
 export function ResourceListRow({ resource, actions, disabled, onOpen, onEdit }: {
-  resource: ProfileResource; actions?: ReactNode; disabled?: boolean; onOpen?: () => void; onEdit?: () => void
+  resource: ResourcePointer; actions?: ReactNode; disabled?: boolean; onOpen?: () => void; onEdit?: () => void
 }) {
   const locale = usePluginLocale()
   const t = (en: string, zh: string) => locale === 'zh-CN' ? zh : en

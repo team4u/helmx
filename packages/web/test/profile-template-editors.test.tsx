@@ -130,7 +130,6 @@ describe('Profile & Template MarkdownEditor integrations', () => {
   test('profile PUT keeps refreshed resources on rename and preserves a local clear across refreshes', async () => {
     const profile: Profile = { id: 'builder', name: 'Builder' }
     const resources: NonNullable<Profile['resources']> = [
-      { kind: 'workspace', id: 'src', name: 'Source', nodeId: 'local', cwd: '/src' },
       { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' },
       { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide' } },
     ]
@@ -148,11 +147,11 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       assert.deepEqual([saved[0]?.name, saved[0]?.resources], ['Renamed', resources])
       assert.ok(!('system' in saved[0]!))
 
-      await rerender(profileDrawerEl({ ...saved[0]!, resources: resources.slice(2) }))
+      await rerender(profileDrawerEl({ ...saved[0]!, resources: resources.slice(1) }))
       await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
       await actClick(buttonByText(resourceDialog(), 'Remove resource'))
       await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Remove'))
-      await rerender(profileDrawerEl({ ...saved[0]!, resources: resources.slice(1) }))
+      await rerender(profileDrawerEl({ ...saved[0]!, resources: resources }))
       await actClick(buttonByText(host, 'Save profile'))
       assert.deepEqual(saved[1]?.resources, [])
     }))
@@ -174,9 +173,9 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       }))
   })
 
-  test('profile resource edits are staged until profile save, even without Projects or Notes', async () => {
-    const profile: Profile = { id: 'builder', nodeId: 'local', cwd: '/default', restrictToCwd: true, resources: [
-      { kind: 'workspace', id: 'docs', name: 'Docs', nodeId: 'local', cwd: '/docs' },
+  test('profile resource edits are staged until profile save, even without Notes', async () => {
+    const profile: Profile = { id: 'builder', restrictToCwd: true, resources: [
+      { kind: 'file', id: 'docs', name: 'Docs', nodeId: 'local', path: '/docs.md' },
       { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide', icon: 'book' } },
     ] }
     const saved: Profile[] = []
@@ -188,19 +187,16 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       { profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }] },
       async ({ host, rerender }) => {
         await flushMicrotasks()
-        for (const kind of ['workspace', 'file']) {
-          await actClick(buttonByText(host, 'Add resource'))
-          if (kind === 'file') await actClick(buttonByText(resourceDialog(), 'File'))
-          await actClick(resourceDialog().querySelector('[role="combobox"]'))
-          await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'build'))
-          const [path, name] = resourceDialog().querySelectorAll('input')
-          await actType(path!, kind === 'file' ? '/src/readme.md' : '/src')
-          await actType(name!, 'doCS')
-          assert.ok(buttonByText(resourceDialog(), 'Apply').disabled)
-          await actType(name!, '')
-          await actKey(name!, 'Enter', { ctrlKey: true })
-          await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
-        }
+        await actClick(buttonByText(host, 'Add resource'))
+        await actClick(resourceDialog().querySelector('[role="combobox"]'))
+        await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'build'))
+        const [path, name] = resourceDialog().querySelectorAll('input')
+        await actType(path!, '/src/readme.md')
+        await actType(name!, 'doCS')
+        assert.ok(buttonByText(resourceDialog(), 'Apply').disabled)
+        await actType(name!, '')
+        await actKey(name!, 'Enter', { ctrlKey: true })
+        await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
         await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
         assert.match(resourceDialog().textContent!, /Reference picker unavailable/)
         await actType(resourceDialog().querySelector('input'), 'Handbook')
@@ -213,10 +209,9 @@ describe('Profile & Template MarkdownEditor integrations', () => {
         await actClick(buttonByText(host, 'Save profile'))
         await waitForCondition(() => saved.length === 1)
         const body = saved[0]!
-        assert.deepEqual([body.nodeId, body.cwd, body.restrictToCwd], ['local', '/default', true])
+        assert.equal(body.restrictToCwd, true)
         assert.deepEqual(body.resources?.[0], { ...profile.resources![1], name: 'Handbook' })
         assert.deepEqual(body.resources?.slice(1).map(({ id, ...rest }) => rest), [
-          { kind: 'workspace', nodeId: 'build', cwd: '/src', name: 'src' },
           { kind: 'file', nodeId: 'build', path: '/src/readme.md', name: 'readme.md' },
         ])
       },

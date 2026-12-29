@@ -125,7 +125,7 @@ Supported options:
 - `agentType`: native Profile ID (lowercase `a-z`, `0-9`, hyphen) or a plugin-claimed external runtime `<namespace>:<kind>` (never pass a model tier `tier/<id>` or `provider/model`);
 - `model`, `effort`: execution overrides (`model` accepts semantic tier `'tier/<id>'` or concrete `'provider/model'`; omit `effort` to inherit the tier's preset thinking level, or override with `off | minimal | low | medium | high | xhigh | max`);
 - `isolation: "worktree"`: independent managed Git worktree;
-- `nodeId`: target compute node ID (overrides Profile/parent node; explicit `"local"` switches back to the Hub host; remote nodes require `cwd` or a compatible Profile `cwd`);
+- `nodeId` selects the execution node. Children inherit the root project and default to the parent environment. When changing nodes, specify an absolute `cwd` on the target node or use a matching runtime default.
 - `cwd`: absolute target workspace;
 - `gate`, `gateTimeoutMs`: verification command and timeout;
 - `timeoutMs`: agent turn timeout;

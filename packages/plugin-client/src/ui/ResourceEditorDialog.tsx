@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { PROFILE_RESOURCE_PICKER_SLOT, RESOURCE_MAX_ITEMS, resourceNameKey, suggestResourceNames, isAbsoluteTargetPath, type ContextReference, type ProfileResource } from '@helmx/protocol/browser'
+import { PROFILE_RESOURCE_PICKER_SLOT, RESOURCE_MAX_ITEMS, resourceNameKey, suggestResourceNames, isAbsoluteTargetPath, type ContextReference, type ResourcePointer } from '@helmx/protocol/browser'
 import { Button, Callout, ConfirmDialog, Field, Input, ModalDialog, SegmentedControl, Select, Stack } from '@helmx/ui'
 import { nodeIssue } from '../conversation-context.js'
 import { useHostNodes, usePlugins } from '../conversation-hooks.js'
@@ -15,27 +15,28 @@ const newId = () => crypto.getRandomValues(new Uint32Array(4)).join('-')
 
 /** The picker can contribute additional selection types without adding them to profile resources. */
 export interface ResourceEditorDialogProps<R extends Named = never, C extends object = never> {
-  resources: readonly (ProfileResource | NoInfer<R>)[]
-  item?: ProfileResource | NoInfer<R>
+  resources: readonly (ResourcePointer | NoInfer<R>)[]
+  item?: ResourcePointer | NoInfer<R>
   picker?: { target: string; label: string; unavailable: string }
   extra?: {
-    is: (item: ProfileResource | R) => item is R
+    is: (item: ResourcePointer | R) => item is R
     choice: (item: R) => C
     describe: (choice: C) => { label: string; hint: string; key: string }
     resource: (choice: C, fields: Named) => R
     pickerProps: (others: C[]) => Record<string, unknown>
   }
+  allowWorkspace?: boolean
   pending?: boolean
   error?: string | null
   removeDescription?: string
   closeWatcher?: boolean
   submitLabel?: string
   onClose: () => void
-  onChange: (resources: (ProfileResource | R)[]) => void
+  onChange: (resources: (ResourcePointer | R)[]) => void
 }
 
 export function ResourceEditorDialog<R extends Named = never, C extends object = never>({
-  resources, item, extra, picker, pending, error, removeDescription, closeWatcher, submitLabel, onClose, onChange,
+  resources, item, extra, picker, allowWorkspace = true, pending, error, removeDescription, closeWatcher, submitLabel, onClose, onChange,
 }: ResourceEditorDialogProps<R, C>) {
   const locale = usePluginLocale()
   const t = (en: string, zh: string) => locale === 'zh-CN' ? zh : en
@@ -44,9 +45,9 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
   usePlugins()
   const target = picker?.target ?? PROFILE_RESOURCE_PICKER_SLOT
   const provider = host.slots.collectItems(target, undefined)[0]?.pluginId
-  const common = (r: ProfileResource | R): r is ProfileResource => !extra?.is(r)
+  const common = (r: ResourcePointer | R): r is ResourcePointer => !extra?.is(r)
   const original = item && common(item) ? item : undefined
-  const [kind, setKind] = useState<ProfileResource['kind']>(original?.kind ?? (item ? 'reference' : 'workspace'))
+  const [kind, setKind] = useState<ResourcePointer['kind']>(original?.kind ?? (item ? 'reference' : allowWorkspace ? 'workspace' : 'file'))
   const [name, setName] = useState(item?.name ?? '')
   const [node, setNode] = useState(original && original.kind !== 'reference' ? original.nodeId : '')
   const [path, setPath] = useState(original?.kind === 'workspace' ? original.cwd : original?.kind === 'file' ? original.path : '')
@@ -84,7 +85,7 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
     : !!node && !issue && !!path.trim() && !invalidPath)
   const submit = () => {
     if (!valid || pending || !display) return
-    const items: (ProfileResource | R)[] = reference
+    const items: (ResourcePointer | R)[] = reference
       ? choices.map((c, i) => {
           const fields = { id: item?.id ?? newId(), name: choice ? display : suggested[i]! }
           return 'reference' in c ? { ...fields, kind: 'reference', reference: c.reference } : extra!.resource(c, fields)
@@ -104,9 +105,10 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
     </>}>
     <Stack gap="md">
       {error && <Callout tone="err">{error}</Callout>}
-      {!item && <SegmentedControl<ProfileResource['kind']> value={kind} aria-label={t('Resource type', '资料类型')}
+      {!item && (allowWorkspace || provider) && <SegmentedControl<ResourcePointer['kind']> value={kind} aria-label={t('Resource type', '资料类型')}
         onValueChange={next => { setKind(next); setName(''); setPath(''); setChoices([]) }} items={[
-          { value: 'workspace', label: t('Directory', '工作目录') }, { value: 'file', label: t('File', '文件') },
+          ...(allowWorkspace ? [{ value: 'workspace' as const, label: t('Directory', '工作目录') }] : []),
+          { value: 'file', label: t('File', '文件') },
           ...(provider ? [{ value: 'reference' as const, label: picker?.label ?? t('Reference', '引用') }] : []),
         ]} />}
       {!reference && <>

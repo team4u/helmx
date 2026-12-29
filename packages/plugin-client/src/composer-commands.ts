@@ -13,7 +13,7 @@ export interface ComposerCommandInvokeMeta {
   source?: ComposerCommandInvokeSource
   /** Only for composerDraft commands, with non-empty arguments. Menu text is literal. */
   draft?: {
-    expectedScope: DraftScope | null
+    expectedScope: DraftScope
     profileId: string
     attachments?: string[]
     references?: ContextReference[]

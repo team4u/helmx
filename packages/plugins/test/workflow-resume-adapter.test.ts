@@ -109,7 +109,7 @@ const lastBashJson = async (kernel: Awaited<ReturnType<typeof openReal>>['kernel
 }
 
 describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
-  it('父会话非 Hub cwd 由新 child 继承（request>Profile>parent>Hub 链）', async (t) => {
+  it('父会话非 Hub cwd 由新 child 继承（request>parent>Hub 链）', async (t) => {
     const env = await openReal(t, 'wf-adapter-inherit-')
     const parentDir = join(env.dir, 'parent-work')
     mkdirSync(parentDir, { recursive: true })

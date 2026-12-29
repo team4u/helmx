@@ -1,12 +1,12 @@
 /**
  * Tests for cross-node DirectoryPickerModal, pure path helpers, and integration
- * with ProfileDetailDialog and ComposerEnvFields.
+ * with DirectoryInput and ComposerEnvFields.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
-import type { NodeDirectoryListing, NodeInfo, Profile } from '@helmx/protocol/browser'
+import type { NodeDirectoryListing, NodeInfo } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, ensureHappyDom, flushMicrotasks, mockMatchMedia, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore } from './helpers/store.js'
@@ -15,9 +15,12 @@ import { ancestorPathsOf, filterDirectoryEntries, isMissingDirectoryError, resol
 
 ensureHappyDom()
 
-const { DirectoryPickerModal } = await import('@helmx/plugin-client')
+const { DirectoryPickerModal, DirectoryInput } = await import('@helmx/plugin-client')
 const { withStoreRoot } = await import('./helpers/host-store.js')
-const { ProfileDetailDialog } = await import('../src/profiles/ProfileDetailDialog.js')
+function Field({ nodeId, initial }: { nodeId: string; initial: string }) {
+  const [value, onChange] = React.useState(initial)
+  return e(DirectoryInput, { nodeId, value, onChange, inline: true })
+}
 const { ComposerEnvFields } = await import('../src/conversation/ComposerEnvFields.js')
 
 const e = React.createElement
@@ -72,14 +75,12 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
   const waitFooter = (scope: ParentNode, expected: string) =>
     waitForCondition(() => (scope.querySelector('.dir-picker-footer-path')?.textContent ?? '') === expected)
 
-  test('ProfileDetailDialog opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, keeps drawer open on Escape', async () => {
+  test('DirectoryInput opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, clears the filter on Escape', async () => {
     const listings: Record<string, NodeDirectoryListing> = {
       '/root': makeListing('/root', [{ name: 'code', path: '/root/code' }, { name: 'docs', path: '/root/docs' }, { name: '.helmx', path: '/root/.helmx' }]),
       '/root/code': makeListing('/root/code', [{ name: 'helm', path: '/root/code/helm' }, { name: 'linked', path: '/root/code/linked', isSymlink: true }, { name: '.cache', path: '/root/code/.cache' }], { parent: '/root' }),
     }
-    const profile: Profile = { id: 'coder', name: 'Coder', nodeId: 'local', cwd: '/root', system: 'Be concise.' }
     installFetchMock((url) => {
-      if (url.pathname === '/api/profiles/coder') return jsonOk(profile)
       if (url.pathname === '/api/nodes/local/dirs') {
         const p = url.searchParams.get('path') ?? '/root'
         return listings[p] ? jsonOk(listings[p]) : jsonOk({ error: { code: 'not_found', message: `missing: ${p}` } }, 404)
@@ -87,11 +88,10 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
       return jsonOk({ error: { code: 'not_found', message: url.pathname } }, 404)
     })
 
-    const store = makeTestStore({ profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }] })
-    let drawerClosed = false
-    await withStoreRoot(store, e(ProfileDetailDialog, { profile, isNew: false, open: true, inline: true, onClose: () => { drawerClosed = true } }), async ({ host }) => {
+    const store = makeTestStore({ nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }] })
+    await withStoreRoot(store, e(Field, { nodeId: 'local', initial: '/root' }), async ({ host }) => {
       await flushMicrotasks()
-      const cwdInput = host.querySelector<HTMLInputElement>('#profile-form-cwd')!
+      const cwdInput = host.querySelector<HTMLInputElement>('input.cwd-picker-input')!
       const browseBtn = host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
       assert.equal(cwdInput.value, '/root')
       assert.equal(browseBtn.disabled, false)
@@ -107,7 +107,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
       const filter = host.querySelector<HTMLInputElement>('.dir-picker-search input')!
       await actType(filter, 'helm')
       await actKey(filter, 'Escape')
-      assert.ok(filter.value === '' && host.querySelector('.dir-picker-modal') !== null && !drawerClosed)
+      assert.ok(filter.value === '' && host.querySelector('.dir-picker-modal') !== null)
 
       await actClick([...host.querySelectorAll<HTMLButtonElement>('.helmx-list-row-trigger')].find((b) => b.textContent?.includes('code'))!)
       await waitFooter(host, '/root/code')
@@ -115,21 +115,19 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
 
       await actClick(host.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!)
       await waitForCondition(() => host.querySelector('.dir-picker-modal') === null)
-      assert.equal(cwdInput.value, '/root/code'); assert.equal(drawerClosed, false)
+      assert.equal(cwdInput.value, '/root/code')
 
       await actClick(browseBtn)
       await waitFooter(host, '/root/code')
       const helmRow = [...host.querySelectorAll<HTMLElement>('.helmx-list-row')].find((r) => r.textContent?.includes('helm'))!
       await actClick(helmRow.querySelector<HTMLButtonElement>('.helmx-list-row-actions button')!)
       await waitForCondition(() => host.querySelector('.dir-picker-modal') === null)
-      assert.ok(cwdInput.value === '/root/code/helm' && !drawerClosed)
+      assert.ok(cwdInput.value === '/root/code/helm')
     })
   })
 
   test('missing initialPath fallback, offline remote node browse guard, and ComposerEnvFields browsing', async () => {
-    const offlineProfile: Profile = { id: 'remote-coder', name: 'Remote Coder', nodeId: 'gpu-off', cwd: '/srv/app' }
     installFetchMock((url) => {
-      if (url.pathname === '/api/profiles/remote-coder') return jsonOk(offlineProfile)
       if (url.pathname === '/api/nodes/local/dirs') {
         const p = url.searchParams.get('path')
         return p === '/root/missing/nested' || p === '/root/missing'
@@ -147,10 +145,10 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
       assert.match(host.querySelector('.callout-warn')?.textContent ?? '', /\/root\/missing\/nested.*\/root/)
     })
 
-    const offStore = makeTestStore({ profiles: [offlineProfile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }] })
-    await withStoreRoot(offStore, e(ProfileDetailDialog, { profile: offlineProfile, isNew: false, open: true, inline: true, onClose: () => {} }), async ({ host }) => {
+    const offStore = makeTestStore({ nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }] })
+    await withStoreRoot(offStore, e(Field, { nodeId: 'gpu-off', initial: '/srv/app' }), async ({ host }) => {
       await flushMicrotasks()
-      const cwd = host.querySelector<HTMLInputElement>('#profile-form-cwd')!
+      const cwd = host.querySelector<HTMLInputElement>('input.cwd-picker-input')!
       assert.ok(host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!.disabled && !cwd.disabled)
       await actType(cwd, '/srv/manual-path')
       assert.equal(cwd.value, '/srv/manual-path')

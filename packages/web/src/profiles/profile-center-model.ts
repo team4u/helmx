@@ -25,9 +25,8 @@ export interface StarterDraft {
   model?: string; thinkingLevel?: string; modelScope?: PromptModelScope
 }
 export interface EffectiveProfileModelInfo { model?: string; thinkingLevel?: string; source: 'bound' | 'global' | 'unset' }
-export interface ProfileLocationInfo { nodeId: string; isRemoteNode: boolean; isPinnedNode: boolean; cwd?: string }
 export interface ProfileSaveInput {
-  id: string; name?: string; model?: string; thinkingLevel?: string; nodeId?: string; cwd?: string
+  id: string; name?: string; model?: string; thinkingLevel?: string
   resources?: ProfileResource[]; restrictToCwd?: boolean; system?: string; skills?: string[]; starters?: StarterDraft[]
   tags?: string[]; source?: Profile | null; isNew: boolean; includeSystem?: boolean
 }
@@ -95,13 +94,6 @@ export function resolveEffectiveProfileModel(
   return { source: 'unset' }
 }
 
-export function formatProfileLocation(profile: Profile): ProfileLocationInfo {
-  const pinned = profile.nodeId?.trim() || ''
-  const isPinnedNode = pinned !== ''
-  const nodeId = isPinnedNode ? pinned : 'local'
-  return { nodeId, isRemoteNode: isPinnedNode && nodeId !== 'local', isPinnedNode, cwd: profile.cwd?.trim() || undefined }
-}
-
 /** 角色由非内核插件托管且该插件未启用时，禁止从角色卡发起对话（core:* 托管者不受插件开关影响）。 */
 export function isProfileManagingPluginDisabled(profile: Profile, plugins: ReadonlyArray<PluginSummary> = []): boolean {
   const ownerId = profile.managedByPlugin
@@ -126,7 +118,7 @@ export function buildProfileSavePayload(input: ProfileSaveInput): Profile {
   else if (source !== undefined) payload.tags = []
   if (source?.managedByPlugin !== undefined) payload.managedByPlugin = source.managedByPlugin
 
-  for (const field of ['name', 'model', 'thinkingLevel', 'nodeId', 'cwd'] as const) {
+  for (const field of ['name', 'model', 'thinkingLevel'] as const) {
     const val = input[field]?.trim()
     if (val) payload[field] = val
   }

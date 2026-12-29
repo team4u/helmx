@@ -615,7 +615,7 @@ export const DUPLICATE_INPUT_SCHEMA = s.object({
 })
 export const DUPLICATE_OUTPUT_SCHEMA = CREATE_OUTPUT_SCHEMA
 
-const RECENT_WORKSPACE_SOURCE_SCHEMA = s.enum(['terminal', 'profile'] as const, {
+const RECENT_WORKSPACE_SOURCE_SCHEMA = s.enum(['terminal', 'project'] as const, {
   description: 'Origin where this workspace directory was discovered',
 })
 const RECENT_WORKSPACE_ITEM_SCHEMA = s.object({
@@ -632,7 +632,7 @@ export const RECENT_WORKSPACES_INPUT_SCHEMA = s.object({
 })
 export const RECENT_WORKSPACES_OUTPUT_SCHEMA = s.object({
   items: s.array(RECENT_WORKSPACE_ITEM_SCHEMA, {
-    description: 'Deduplicated workspace directories discovered across active terminals and agent profiles',
+    description: 'Deduplicated workspace directories discovered across active terminals and unarchived projects',
   }),
 })
 

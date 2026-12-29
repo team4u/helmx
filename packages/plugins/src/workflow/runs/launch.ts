@@ -91,6 +91,13 @@ export function hasLaunchTarget(target: LaunchTarget): boolean {
   return target.nodeId !== undefined || target.cwd !== undefined || target.profileId !== undefined
 }
 
+export function resolveWorkflowLocation(request: Pick<LaunchTarget, 'nodeId' | 'cwd'>, base?: Pick<LaunchTarget, 'nodeId' | 'cwd'>) {
+  if (request.nodeId !== undefined && request.nodeId !== (base?.nodeId ?? 'local') && base?.cwd !== undefined && request.cwd === undefined) {
+    throw new HelmxError('validation_error', `切换到节点 ${request.nodeId} 时请指定该节点上的绝对工作目录`, 400, { nodeId: request.nodeId })
+  }
+  return { nodeId: request.nodeId ?? base?.nodeId, cwd: request.cwd ?? base?.cwd }
+}
+
 export function resolveLaunchTarget(
   requested: LaunchTarget,
   conversationId: number | undefined,
@@ -127,8 +134,7 @@ export function resolveLaunchTarget(
   }
   const inherited = origin.kind === 'preset' ? (automated ? automationTarget(origin.preset) : origin.preset) : origin.header
   return {
-    nodeId: requested.nodeId ?? inherited.nodeId,
-    cwd: requested.cwd ?? inherited.cwd,
+    ...resolveWorkflowLocation(requested, inherited),
     profileId: requested.profileId ?? inherited.profileId,
   }
 }

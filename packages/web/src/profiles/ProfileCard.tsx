@@ -1,11 +1,11 @@
 import React from 'react'
-import { Badge, Button, HelmxIcon, SelectCard, Stack, useModelDisplay } from '@helmx/ui'
+import { Badge, Button, SelectCard, Stack, useModelDisplay } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import {
-  formatProfileLocation, isProfileManagingPluginDisabled, isSystemProfile,
+  isProfileManagingPluginDisabled, isSystemProfile,
   resolveEffectiveProfileModel, type Profile,
 } from './profile-center-model.js'
 
@@ -20,7 +20,6 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
   const { t } = useWebLocale()
   const isSystem = isSystemProfile(profile)
   const effectiveModel = resolveEffectiveProfileModel(profile, defaultModelInfo, useHostModels())
-  const location = formatProfileLocation(profile)
   const chatDisabled = isProfileManagingPluginDisabled(profile, storePlugins ?? [])
   const displayName = profile.name || profile.id
   const skillsLabel = profile.skills === undefined ? t('profiles.card.allSkills') : t('profiles.card.skillsCount', { count: profile.skills.length })
@@ -30,9 +29,6 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
   const modelTitle = effectiveModel.model
     ? t(effectiveModel.source === 'bound' ? 'profiles.card.boundModel' : 'profiles.card.inheritModel', { model: modelRefTitle }) + thinkingSuffix
     : t('profiles.card.followGlobalTitle')
-  const locationText = location.isPinnedNode
-    ? (location.cwd ? `${location.nodeId} · ${location.cwd}` : t('profiles.card.defaultCwd', { nodeId: location.nodeId }))
-    : (location.cwd ? `${t('profiles.card.inheritNode')} · ${location.cwd}` : t('profiles.card.inheritNodeDefaultCwd'))
 
   return (
     <SelectCard
@@ -58,27 +54,21 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
         </Stack>
       }
     >
-      <Stack direction="vertical" gap="xs">
-        <Stack direction="horizontal" gap="xs" align="start" className="profile-card-location items-start min-w-0 text-subtle mono" title={t('profiles.card.locationTitle', { location: locationText })}>
-          <HelmxIcon name={location.isRemoteNode ? 'server' : 'laptop'} size={11} />
-          <span className="break-word">{locationText}</span>
-        </Stack>
-        <Stack direction="horizontal" gap="xs" align="center" wrap className="profile-card-pills min-w-0">
-          {shortModelName ? (
-            <Badge tone="neutral" mono icon="cpu" title={modelTitle}>
-              <span className="profile-card-pill-inner">
-                <span className="profile-card-pill-label">{shortModelName}</span>
-                {effectiveModel.thinkingLevel && <span className="profile-card-pill-suffix">· {effectiveModel.thinkingLevel}</span>}
-              </span>
-            </Badge>
-          ) : (
-            <Badge tone="neutral" icon="cpu" title={modelTitle}><span className="profile-card-pill-label">{t('profiles.card.followGlobalDefault')}</span></Badge>
-          )}
-          {effectiveModel.source === 'global' && (
-            <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: modelRefTitle })}>{t('profiles.card.globalDefault')}</Badge>
-          )}
-          <Badge tone="neutral" icon="wrench" title={t('profiles.card.skillsTitle', { label: skillsLabel })}>{skillsLabel}</Badge>
-        </Stack>
+      <Stack direction="horizontal" gap="xs" align="center" wrap className="profile-card-pills min-w-0">
+        {shortModelName ? (
+          <Badge tone="neutral" mono icon="cpu" title={modelTitle}>
+            <span className="profile-card-pill-inner">
+              <span className="profile-card-pill-label">{shortModelName}</span>
+              {effectiveModel.thinkingLevel && <span className="profile-card-pill-suffix">· {effectiveModel.thinkingLevel}</span>}
+            </span>
+          </Badge>
+        ) : (
+          <Badge tone="neutral" icon="cpu" title={modelTitle}><span className="profile-card-pill-label">{t('profiles.card.followGlobalDefault')}</span></Badge>
+        )}
+        {effectiveModel.source === 'global' && (
+          <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: modelRefTitle })}>{t('profiles.card.globalDefault')}</Badge>
+        )}
+        <Badge tone="neutral" icon="wrench" title={t('profiles.card.skillsTitle', { label: skillsLabel })}>{skillsLabel}</Badge>
       </Stack>
     </SelectCard>
   )

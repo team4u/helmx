@@ -16,8 +16,12 @@ export function ProfileResourcesCard({ resources, disabled, onChange }: {
     {resources.length ? <List density="compact" label={title}>
       {resources.map(resource => <ResourceListRow key={resource.id} resource={resource} disabled={disabled} onEdit={() => setEditing(resource)} />)}
     </List> : <HelperText>{t('profiles.drawer.resources.hint')}</HelperText>}
-    {editing !== undefined && <ResourceEditorDialog resources={resources} item={editing ?? undefined} pending={disabled}
+    {editing !== undefined && <ResourceEditorDialog allowWorkspace={false} resources={resources} item={editing ?? undefined} pending={disabled}
       submitLabel={t('profiles.drawer.resources.apply')} onClose={() => setEditing(undefined)}
-      onChange={next => { onChange(next); setEditing(undefined) }} />}
+      onChange={next => {
+        if (!next.every(resource => resource.kind !== 'workspace')) throw new Error('Profiles only accept files and references')
+        onChange(next)
+        setEditing(undefined)
+      }} />}
   </Card>
 }

@@ -19,7 +19,7 @@ Use `builtin:workflow` for focused task delegation and deterministic multi-agent
 
 ## Selecting a target
 
-- `builtin:workflow.run` and `builtin:workflow.save` use the current conversation by default. Set `conversationId` to choose another, or `standalone: true` for an independent run or file read. Any of `nodeId`, `cwd`, `profileId` selects standalone and excludes `conversationId`. Use `standalone: true` for presets with their own target. Keep referenced launches conversation-bound for approval.
+- `builtin:workflow.run` and `builtin:workflow.save` use the current conversation by default. Set `conversationId` to choose another, or `standalone: true` for an independent run or file read. Any of `nodeId`, `cwd`, `profileId` selects standalone and excludes `conversationId`. Use `standalone: true` for presets with their own target. When overriding a preset or prior run’s node, supply an absolute `cwd` for the new node. Keep referenced launches conversation-bound for approval.
 - Match results to `runId` and `source` in `builtin:workflow.inspect`. A late result belongs to its original input. Independent requests may run alongside an active board. Use distinct labels for intentional identical parallel calls within one request.
 - `builtin:workflow.subagent` and `builtin:workflow.run_graph` accept a target parent `conversationId`. Background reports go there. Scoped tokens, directory restrictions, spawn limits, Plan Mode and self-mutation guards still apply.
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test, vi } from 'vitest'
-import { NOTES_PROFILE_ID } from '../src/notes/contracts.js'
+import { NOTES_PLUGIN_ID } from '../src/notes/contracts.js'
 import { attachNotesWatch, openNotesTestVault } from './helpers/notes-test-harness.js'
 import { waitFor } from './helpers/plugin-test-env.js'
 
@@ -21,13 +21,11 @@ test('switching the default Vault during index rejects the old scan and isolates
   await h.seedFiles({ 'new.md': '# New' }, next)
   const index = () => h.invoke('index', { vault: 'default', live: true })
   await index()
-  const profile = await h.kernel.profiles.get(NOTES_PROFILE_ID)
-  assert.ok(profile)
   const fs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
   const scan = fs.scanTree.bind(fs)
   fs.scanTree = async (...args) => {
     const tree = await scan(...args)
-    await h.kernel.profiles.save({ ...profile, cwd: next })
+    await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: next })
     return tree
   }
   const spy = vi.spyOn(h.kernel.envFabric, 'scopedFs').mockReturnValueOnce(fs)
