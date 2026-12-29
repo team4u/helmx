@@ -181,7 +181,7 @@ ctx.ui.slot({
    - 当用户在「节点中心」点击切换不同节点时，`props.nodeId` 变化触发 `generation.current += 1`，立即清空上一节点状态并作废上一节点的在途请求，严禁把节点 A 的包列表残留渲染到节点 B 的抽屉中；
    - 若 `props.isOnline === false`，组件不发起后端请求，直接通过 `.callout` 渲染「当前节点离线，无法查询 ActionDock 资产」；若目标节点未安装 `ad`（返回 `503 actiondock_cli_not_found`），如实展示「当前节点未检测到 `ad` 命令」诊断提示，绝不静默回退读取 `local` 节点。
 2. **可选工作目录与 Profile 筛选条**：
-   - 默认查询该节点的全局链接注册表（不传 `cwd`）；顶部提供轻量输入框/快捷选择（可从 `useConversationWorkingSet()` 提取绑定在该 `nodeId` 下的去重会话 `cwd` 供一键切换，也可填入可选 `profile` 名）与「刷新」按钮，满足「同一节点下存在多个项目级 `ad` 或多个远端 Profile」的切换查看需求。
+   - 默认查询该节点的全局链接注册表（不传 `cwd`）；顶部提供轻量输入框/快捷选择（可从 `useConversations()` 提取绑定在该 `nodeId` 下的去重会话 `cwd` 供一键切换，也可填入可选 `profile` 名）与「刷新」按钮，满足「同一节点下存在多个项目级 `ad` 或多个远端 Profile」的切换查看需求。
 3. **三段紧凑 `Tabs` 面板（全面复用宿主 `.section-flat`、`.helm-table`、`.kv-grid` 原语）**：
    - **`Packages & Actions（包与动作）`**：以 `.helm-table` 展示该节点已注册的包（名称、版本、动作数、规程数），点击某行展开该包下的 Action 列表（名称、描述、必填入参摘要）与 Playbook 规程名；
    - **`Runs（最近运行）`**：调用 `runs` 动作展示该节点最近 10 条 Action 执行记录（`runId`、动作 `ref`、状态徽章 `succeeded/failed/running`、耗时）；对 `running` 状态的异步任务提供「取消」按钮（调用 `cancel`）；

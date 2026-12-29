@@ -181,6 +181,14 @@ flowchart TB
 - **核心操作与 CLI 双向锁定**：内核HTTP路由、CLI命令组（`packages/cli/src/commands/`）与 `@helmx/protocol` 中的 `CORE_CLI_COMMAND_PATHS` 及内核内置 `helmx-cli` 技能文档保持一致性校验，CLI 所有核心查询与变更命令均提供 `--json` 机器可读输出与 `--current` 当前会话推断。
 - **插件业务能力发现**：模型侧通过 `run_action` 配合 `discover: true` 检索当前已激活插件的公开动作，通过 `describe: true` 查看完整 JSON Schema，再发起受权调用；受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束时（如处于 `builtin:plan` 只读规划态），非幂等动作调用将被拦截。
 
+### 会话摘要、查询与订阅
+
+- **按 ID 读取**。已知会话使用 `conversations.list` 的 `conversationIds` 和 `withWatermark`。Web 宿主合并同一批订阅，最后一个订阅释放后回收按需摘要。读取失败或工作集未命中时保留标签页和草稿。只有明确删除事件、完整快照缺失，或同一 `bootId` 下水位不早于待核对快照的完整按 ID 响应，才能确认删除。
+- **按条件查询**。`conversations.query` 在索引上计算分组、计数和顺序，按页生成卡片。侧栏只匹配根会话，总览搜索可返回子会话和祖先路径。`rowsRevision` 约束整次查询的排序和成员，`metadataRevision` 约束目录续读，`projectionRevision` 标识组内卡片内容。宿主负责版本校验和锚点恢复。各视图独立管理浏览位置，只共享同时进行的普通读取。
+- **订阅变化**。SSE 用 `bootId` 和 `seq` 排序与恢复，稀疏快照只提供实时工作集。历史查询的缓存按相关数据变化失效，无关事件不会使归档索引失效。服务端插件按需通过 `ctx.host.visitConversations` 扫描索引，遇到所需记录即可停止。
+
+批选独立保存已确认根会话及写入条件。`selectionOnly` 沿用卡片顺序，只有直接命中的顶层会话带可选根数据。确认后每次写入都独立复核目录，服务端按操作校验 `expectedStateSeq`、`expectedSubtrees` 和 `expectedScope`。浏览窗口回收卡片时保留位置、估算高度和键盘导航所需的禁选状态。
+
 ---
 
 ## 6. 系统诚实性与安全边界
