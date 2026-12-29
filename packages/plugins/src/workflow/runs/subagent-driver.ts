@@ -19,8 +19,7 @@ import {
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, RUN_SETUP_TIMEOUT_MS } from '../budgets.js'
 import {
   extractWorktreeExecutionMeta,
-  continuedSource, type ExecutionSource, workIdentity,
-  type WorkBinding,
+  continuedSource, type ExecutionSource,
   parseWorkflowSpawnMeta,
   withWorkflowSpawnMeta,
   type WorkflowNodeState,
@@ -64,8 +63,6 @@ export interface BackgroundOptions {
   source?: ExecutionSource
   callerConversationId?: number
   upstream?: ActionOrigin
-  work?: WorkBinding
-  inputIds?: readonly string[]
   parentToolCallId?: string
   label?: string
   notifyParentOnSettle?: boolean
@@ -149,7 +146,6 @@ export class SubagentRunDriver {
       kind: 'subagent' as const,
       source: options?.source,
       spawnParent: this.core.spawnParent?.(request.parentConversationId, options?.callerConversationId, options?.upstream?.spawnParent),
-      ...workIdentity(options?.work),
       name,
       conversationId: request.parentConversationId,
       parentToolCallId,
@@ -208,7 +204,6 @@ export class SubagentRunDriver {
         source: opts.upstream?.source ?? continuedSource(opts.source, replayHeader),
         upstream: opts.upstream,
         callerConversationId: opts.callerConversationId,
-        work: opts.work,
         parentToolCallId: opts.parentToolCallId,
         label: opts.explicitLabel ?? (replayHeader.name !== '' ? replayHeader.name : undefined),
         notifyParentOnSettle: opts.notifyParentOnSettle ?? true,

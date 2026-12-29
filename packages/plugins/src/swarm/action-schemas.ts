@@ -39,7 +39,6 @@ export const dispatchInputSchema = s.object({
   wake: s.optional(s.boolean({ description: 'False delivers brief on first wake' })),
 })
 export const createGroupInputSchema = s.object({
-  workId: groupExecutionFields.workId,
   title: s.string({ minLength: 1, maxLength: 120, description: 'Swarm collaboration group title' }),
   objective: s.optional(s.string({ maxLength: 4000, description: 'Shared squad objective and global constraints injected into every wakeup and report header' })),
   conversationId: s.optional(posInt('Target top-level coordinator conversation ID')),

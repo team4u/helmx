@@ -27,7 +27,7 @@ import {
   BOARD_STATE_DOC_NAME, COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
   type BoardPost, type BoardStateDoc, type BoardViewDoc, type CollabGroupRecord, type SwarmIndexDoc,
 } from '../src/swarm.js'
-import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type ConversationActivityCapability, type WorkBindingCapability } from '../src/contracts.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
 
 type Kernel = SwarmTestEnv['kernel']
@@ -91,37 +91,27 @@ async function registerFakeRemoteNode(kernel: Kernel, fabric: Fabric, nodeId: st
 describe('builtin:swarm lifecycle, activation & index governance', { concurrent: true }, () => {
   const gitTemplate = swarmGitTemplate()
 
-  test('Work-scoped swarm closure retains verifiable coordinator and archived worker ownership', async t => {
-    const env = await openSwarmEnv(useTempDir(t, 'swarm-work-'), gitTemplate)
+  test('Swarm closure retains verifiable coordinator and archived worker ownership', async t => {
+    const env = await openSwarmEnv(useTempDir(t, 'swarm-lookup-'), gitTemplate)
     t.onTestFinished(() => env.close())
     const { plugins } = env.kernel
-    const workId = 'd'.repeat(32)
     const { id } = await env.createCoord()
-    await assertRejectsCode(() => env.createGroup(id, 'unbound', { workId }), 'work_binding_unavailable')
-    await plugins.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
-      ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
-      settlement: () => 'direct',
-        resolve: (conversationId, requested) => conversationId === id && requested === workId ? { workId, revision: 4 } : undefined,
-      })
-    } })
     const activity = plugins.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
       .find(p => p.pluginId === SWARM_PLUGIN_ID)!.impl
-    const create = () => execDerivedTool<{ groupId: string }>(env.kernel, 'swarm_create_group', { title: 'Review', workId }, { conversationId: id, callId: 'same' })
+    const create = () => execDerivedTool<{ groupId: string }>(env.kernel, 'swarm_create_group', { title: 'Review' }, { conversationId: id, callId: 'same' })
     const { groupId } = (await create()).structuredOutput
     assert.equal((await create()).structuredOutput.groupId, groupId)
     const { workerConversationId } = await env.dispatchWorker({ name: 'reader', prompt: 'review', wake: false }, id)
-    const active = () => activity.active(new Set([id])).map(({ execution: r }) => [r.workId, r.revision, r.id, r.childConversationIds])
-    await activity.abortWork!(workId, 3)
-    assert.deepEqual(active(), [[workId, 4, groupId, [workerConversationId]]])
-    await activity.abortWork!(workId, 4)
+    const active = () => activity.active(new Set([id])).map(({ execution: r }) => [r.id, r.childConversationIds])
+    assert.deepEqual(active(), [[groupId, [workerConversationId]]])
+    assert.equal(activity.lookup!(id, groupId, workerConversationId)?.status, 'idle')
+    await env.closeGroup({ groupId }, id)
     assert.deepEqual(active(), [])
     await assertRejectsCode(create, 'swarm_group_closed')
-    const { group } = await env.boardStatus(groupId)
-    assert.deepEqual([group.workId, group.revision, group.status], [workId, 4, 'closed'])
-    assert.equal(activity.ownsRun!(workId, 4, groupId), true)
-    assert.equal(activity.ownsRun!(workId, 3, groupId), false)
-    assert.equal(activity.ownsRun!(workId, 4, groupId, workerConversationId), true)
-    assert.equal(activity.ownsRun!(workId, 4, groupId, workerConversationId + 1), false)
+    assert.equal(activity.lookup!(id, groupId)?.status, 'closed')
+    assert.equal(activity.lookup!(workerConversationId, groupId), undefined)
+    assert.equal(activity.lookup!(id, groupId, workerConversationId)?.status, 'closed')
+    assert.equal(activity.lookup!(id, groupId, workerConversationId + 1), undefined)
   })
 
   test('显式跨会话建组、派工与结单，保留真实发帖人、受限主体和自操作保护', async t => {

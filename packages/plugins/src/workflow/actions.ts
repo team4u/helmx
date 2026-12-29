@@ -14,7 +14,7 @@ import {
   type PluginActionSpec,
   type Schema,
 } from '@helmx/protocol'
-import { turnInputIds, turnSource, WORK_ID_INPUT, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
+import { turnSource, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import {
   type WorkflowDispatchDeps,
   executeSubagentDispatch,
@@ -26,7 +26,7 @@ import {
 } from './dispatch-core.js'
 import { actionOrigin } from './action-origin.js'
 import { hasLaunchTarget } from './runs/launch.js'
-import { WORKFLOW_REFERENCE_INPUT } from './references.js'
+import { launchReferences, WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
 import { isResumableFailedRun } from './execution-status.js'
 import { compareRunPagePositions, RunConversationStates, runPageFingerprint, selectRunPage, workflowRunMatchesQuery, workflowRunPosition } from './run-pages.js'
@@ -93,7 +93,6 @@ const SAVE_INPUT_SCHEMA = s.object({
 })
 
 const RUNS_INPUT_SCHEMA = s.object({
-  workId: WORK_ID_INPUT,
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Filter by conversation (defaults to caller)' })),
   all: s.optional(s.boolean({ description: 'Search across all conversations and standalone runs' })),
   savedName: s.optional(s.string({ minLength: 1, description: 'Filter by saved workflow name' })),
@@ -112,7 +111,6 @@ const RUNS_INPUT_SCHEMA = s.object({
 })
 
 const RUN_ACTION_INPUT_SCHEMA = s.object({
-  workId: WORK_ID_INPUT,
   name: s.optional(s.string({ description: 'Saved workflow name (mutually exclusive with reference / script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)' })),
   reference: WORKFLOW_REFERENCE_INPUT,
   script: s.optional(s.string({ description: 'Orchestration script source (inline)' })),
@@ -201,13 +199,12 @@ function historyTarget(input: Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, context:
   return target
 }
 
-function launchContext(ctx: HelmxPluginContext, context: PluginActionContext, target: number | undefined) {
+function launchContext(ctx: HelmxPluginContext, context: PluginActionContext) {
   return compactObj({
     callerConversationId: context.conversationId,
     upstream: actionOrigin(context),
     source: turnSource(ctx, context),
-    inputIds: target === context.conversationId ? turnInputIds(context) : undefined,
-    turnReferences: context.turnReferences,
+    turnReferences: launchReferences(context),
     signal: context.signal,
   })
 }
@@ -309,8 +306,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const { savedName, presetId, triggerKind, triggerId, standalone, status, q, limit, before, order, offset: rawOffset } = input
       // An explicit trigger selects standalone runs even when the query came from a conversation.
       const byTrigger = triggerKind !== undefined || triggerId !== undefined
-      if (byTrigger && (input.workId !== undefined || standalone === false)) {
-        throw new HelmxError('validation_error', '触发器运行属于独立工作流，不能同时指定会话、工作或 standalone=false', 400)
+      if (byTrigger && standalone === false) {
+        throw new HelmxError('validation_error', '触发器运行属于独立工作流，不能同时指定会话或 standalone=false', 400)
       }
       const filter = historyTarget(input, context, byTrigger)
       if (before !== undefined && (rawOffset !== undefined || limit === undefined)) {
@@ -320,7 +317,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const scoped = workflows.listRuns().filter((r) => {
         if (standalone !== undefined && (r.conversationId === undefined) !== standalone) return false
         if (filter !== undefined && r.conversationId !== filter) return false
-        if (input.workId !== undefined && r.workId !== input.workId) return false
         if (savedName !== undefined && r.savedName !== savedName) return false
         if (presetId !== undefined && r.presetId !== presetId) return false
         if (triggerKind !== undefined && r.trigger?.kind !== triggerKind) return false
@@ -339,7 +335,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const version = runPageFingerprint(runs.map(run => [position(run), run.status, run.status === 'running' ? undefined : run.updatedAt]))
       const offset = rawOffset ?? 0
       if (limit === undefined) return { runs: runs.slice(offset), total, resumableStandaloneCount, runningCount, version, hasMore: false }
-      const scope = runPageFingerprint(['runs', filter, input.workId, savedName, presetId, triggerKind, triggerId, standalone, status, trimmedQ, order])
+      const scope = runPageFingerprint(['runs', filter, savedName, presetId, triggerKind, triggerId, standalone, status, trimmedQ, order])
       const { rows, nextCursor } = selectRunPage(runs.slice(offset), position, { limit, scope, before })
       return { runs: rows, total, resumableStandaloneCount, runningCount, version, ...compactObj({ nextCursor }), hasMore: nextCursor !== undefined }
     },
@@ -418,7 +414,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         request.conversationId = target
         assertCanSpawn(target)
       }
-      const started = await workflows.run(request, { ...launchContext(ctx, context, target), notifyOnDispatch: wait !== true, ...(wait && { notifyParentOnSettle: false }) })
+      const localMessage = target === context.conversationId && context.turnInputs?.length
+      const started = await workflows.run(request, {
+        ...launchContext(ctx, context), notifyParentOnSettle: wait ? false : localMessage ? true : undefined,
+      })
       if (wait === true) {
         await workflows.wait(started.id)
         const terminal = workflows.getRun(started.id)
@@ -474,12 +473,11 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           ...runPorts,
           submitInputGuarded: (id, prompt, opts, guard) => {
             const runId = input.runId.trim()
-            const inputs = turnInputIds(context)
-            const inputId = inputs?.at(-1)
+            const inputId = context.turnInputs?.at(-1)?.id
             const requestId = inputId && `helmx:steer:${createHash('sha256').update(JSON.stringify([
               runId, id, context.conversationId, inputId, context.callId, prompt,
             ])).digest('hex')}`
-            return workflows.submitGuidance(runId, context.conversationId, inputs, id, requestId, () => {
+            return workflows.submitGuidance(runId, context.conversationId, inputId, id, requestId, () => {
               deps.assertRunOwner(id, runId)
               return ctx.host.submitInputGuarded(id, prompt, { ...opts, ...(requestId && { requestId }) }, guard)
             })
@@ -558,7 +556,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
             continue
           }
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
-          resumed.push(await workflows.run({ resumeFromRunId: item.id }, launchContext(ctx, context, item.conversationId)))
+          resumed.push(await workflows.run({ resumeFromRunId: item.id }, launchContext(ctx, context)))
         } catch (error) {
           skipped.push({ runId: item.id, reason: errorMessageOf(error), kind: 'failed' })
         }
@@ -578,7 +576,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         ctx,
         deps,
         rest,
-        { conversationId, ...launchContext(ctx, context, conversationId) },
+        { conversationId, ...launchContext(ctx, context) },
       )
     },
   })
@@ -593,7 +591,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       return executeWorkflowGraphDispatch(
         deps,
         rest,
-        { conversationId, ...launchContext(ctx, context, conversationId) },
+        { conversationId, ...launchContext(ctx, context) },
       )
     },
   })

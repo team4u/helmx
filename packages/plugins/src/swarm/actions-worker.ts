@@ -200,7 +200,7 @@ export function createWorkerHandlers(
         }
         throw swarmError('swarm_member_conflict', `协作组 '${fresh.id}' 中成员名 '${memberName}' 已被占用`, 409, { groupId: fresh.id, name: memberName })
       }
-      assertIndependentBrief(ctx, fresh.coordinatorConversationId, source, input.prompt, fresh)
+      assertIndependentBrief(ctx, fresh.coordinatorConversationId, source, input.prompt)
       const run = () => track(`dispatch-worker:${fresh.id}:${memberName}`, () => recruit(fresh))
       return { result: dispatchGuard.start(fresh, memberName, idempotencyKey, getConfig, run, source, ctx.host.redact(input.prompt.trim())) }
     })

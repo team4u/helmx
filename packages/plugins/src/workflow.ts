@@ -28,7 +28,7 @@ import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
-  assertIndependentBrief, sameSource, resolveWorkBinding, workIdentity,
+  assertIndependentBrief, sameSource,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
@@ -283,15 +283,14 @@ export function createWorkflowPlugin(): PluginDefinition {
       const workflows = new WorkflowService({
         dataDir: ctx.dataDir,
         kv: runsKv,
-        ownsChild: (id, runId) => registry.ownsChild(id, runId) && ctx.host.getConversationOwnership(id) === 'helmx',
+        ownsChild: (id, runId) => registry.ownerOf(id) === runId && ctx.host.getConversationOwnership(id) === 'helmx',
         spawnParent: registry.spawnParent,
         presetsKv,
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
-        resolveWork: (id, requested, inputs) => resolveWorkBinding(ctx, id, requested, inputs),
         getConversationSubmission: (id, requestId) => ctx.host.getConversationSubmission(id, requestId),
-        assertIndependentBrief: (id, source, prompt, binding) => assertIndependentBrief(ctx, id, source, prompt, binding),
+        assertIndependentBrief: (id, source, prompt) => assertIndependentBrief(ctx, id, source, prompt),
         async confirmLaunch(launch) {
           const args = await confirmWorkflowLaunch(ctx, launch)
           assertCanDispatch(ctx, launch.target.id, launch.callerConversationId)
@@ -339,7 +338,13 @@ export function createWorkflowPlugin(): PluginDefinition {
             },
           },
           projection,
-          deliverBackgroundReport: (run, info) => backgroundReporter.deliver(run, info),
+          async deliverBackgroundReport(run, info) {
+            // A direct resume by child ID can take ownership without replaying the old run.
+            const child = info.execution?.conversationId
+            const owner = child === undefined ? undefined : registry.ownerOf(child)
+            if (owner && owner !== run.id) return
+            await backgroundReporter.deliver(run, info)
+          },
         }),
       })
 
@@ -399,24 +404,23 @@ export function createWorkflowPlugin(): PluginDefinition {
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         activityDocs: [WORKFLOW_ACTIVITY_DOC],
         parentExecutionId(id) {
-          const owner = depthDoc.get(id)?.runId
+          const owner = registry.ownerOf(id)
           return owner && workflows.findRunHeader(owner)?.status === 'running' ? owner : undefined
         },
-        hasBrief: (id, source, brief, binding) => workflows.listActiveSubagentRuns(id).some(run =>
-          run.workId === binding?.workId && run.revision === binding?.revision &&
+        hasBrief: (id, source, brief) => workflows.listActiveSubagentRuns(id).some(run =>
           sameSource(source, run.source) && !run.spec.label && !run.spec.resume && run.spec.prompt.trim() === brief),
         active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
           conversationId, execution: {
             kind: header.kind, id: header.id, title: header.name, status: 'running',
             target: `${WORKFLOW_LIBRARY_TARGET}?tab=runs&run=${encodeURIComponent(header.id)}`,
-            ...(header.source && { source: header.source }), ...workIdentity(header), childConversationIds,
+            ...(header.source && { source: header.source }), childConversationIds,
           },
         })),
-        abortWork: (workId, revision) => workflows.abortWork(workId, revision),
-        ownsRun(workId, revision, runId, conversationId) {
+        lookup(parent, runId, child) {
           const header = workflows.findRunHeader(runId)
-          return header !== undefined && header.workId === workId && header.revision === revision &&
-            (conversationId === undefined || header.conversationId === conversationId || childIdsOfHeader(header).includes(conversationId))
+          if (header?.conversationId !== parent || (child !== undefined && !childIdsOfHeader(header).includes(child))) return
+          const { kind, status, source, guidance } = header
+          return { kind, status, source, guidance }
         },
       })
       const dispatch = roleDispatchTools({

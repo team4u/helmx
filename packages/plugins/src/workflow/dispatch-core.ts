@@ -18,8 +18,7 @@ import {
   DEFAULT_MAX_SUBAGENT_DEPTH,
   HARD_MAX_SUBAGENT_DEPTH,
   WORKFLOW_DATE_RULES_SCHEMA,
-  WORK_ID_INPUT,
-  continuedSource, sameSource, type ExecutionSource, workIdentity,
+  continuedSource, sameSource, type ExecutionSource,
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
@@ -193,7 +192,6 @@ export const workflowPresentationMetaSchema = s.object({
 const background = s.optional(s.boolean({ description: 'Omit by default. Never pass background: true. Use false for quick reads.' }))
 
 export const subagentInputSchema = s.object({
-  workId: WORK_ID_INPUT,
   prompt: s.string(),
   label: s.optional(s.string()),
   agentType: s.optional(s.string({ description: 'Profile ID or namespace:kind. Never tier/<id>.' })),
@@ -211,7 +209,6 @@ export const subagentInputSchema = s.object({
   attachments: s.optional(s.array(s.string(), { description: 'Artifact IDs' })),
 })
 export const workflowToolInputSchema = s.object({
-  workId: WORK_ID_INPUT,
   script: s.optional(s.string()),
   scriptPath: s.optional(s.string({ description: 'On conversation node' })),
   name: s.optional(s.string({ description: 'Saved workflow name' })),
@@ -242,7 +239,6 @@ export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'co
   callerConversationId?: number
   upstream?: ActionOrigin
   source?: ExecutionSource
-  inputIds?: readonly string[]
   turnReferences?: PluginToolContext['turnReferences']
   onResolved?: (info: AgentExecutionInfo) => void
 }
@@ -262,7 +258,6 @@ function buildBackgroundSubagentOutcome(
     ok: true as const,
     background: true as const,
     runId: summary.id,
-    ...workIdentity(summary),
     status: summary.status,
     execution: headerExec !== undefined ? executionOf(headerExec) : undefined,
   })
@@ -342,7 +337,7 @@ export async function executeSubagentDispatch(
   const hasCallId = typeof execCtx.callId === 'string' && execCtx.callId !== ''
   const existing = hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!, execCtx.source) : undefined
   if (existing !== undefined) {
-    if (existing.kind !== 'subagent' || (args['workId'] !== undefined && args['workId'] !== existing.workId)) {
+    if (existing.kind !== 'subagent') {
       badArg('重放请求与已有子代理运行不匹配')
     }
     if (!background) return foregroundSubagentOutcome(workflows, existing.id, execCtx.signal)
@@ -360,7 +355,6 @@ export async function executeSubagentDispatch(
           ? ctx.host.getConversationOwnership(execCtx.conversationId) === 'human'
           : background)
 
-  const work = workflows.resolveWork(execCtx.conversationId, optionalString(args['workId']), prior, execCtx.inputIds)
   const source = execCtx.upstream?.source ?? continuedSource(execCtx.source, prior)
   const common = {
     prompt: String(args['prompt']),
@@ -379,7 +373,7 @@ export async function executeSubagentDispatch(
   let releaseClaim: () => void
   {
     const signature = subagentCallSignature({ ...common, label, maxSubagentDepth }, redact)
-    const dedupKey = canonicalJsonStringify([execCtx.conversationId, source, workIdentity(work), signature])
+    const dedupKey = canonicalJsonStringify([execCtx.conversationId, source, signature])
     const inflightConflict = inflightSubagents.findConflict(dedupKey)
     if (inflightConflict !== undefined) {
       const owner = inflightConflict.callId === undefined ? '' : ` (callId=${inflightConflict.callId})`
@@ -388,7 +382,7 @@ export async function executeSubagentDispatch(
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
       (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) &&
-        sameSource(run.source, source) && run.workId === work?.workId && run.revision === work?.revision &&
+        sameSource(run.source, source) &&
         subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {
@@ -412,7 +406,7 @@ export async function executeSubagentDispatch(
     assertCanSpawn(execCtx.conversationId)
     const started = await workflows.startBackgroundAgent(
       compactObj({ ...baseSpawnRequest, title: resume === undefined ? label : undefined }),
-      compactObj({ source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
+      compactObj({ source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background }),
     )
     if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
     return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
@@ -440,13 +434,12 @@ export async function executeWorkflowGraphDispatch(
   let runId: string
   let started: WorkflowRunSummary | undefined
   if (existing) {
-    if (existing.kind !== 'workflow' || (args['workId'] !== undefined && args['workId'] !== existing.workId)) badArg('重放请求与已有工作流运行不匹配')
+    if (existing.kind !== 'workflow') badArg('重放请求与已有工作流运行不匹配')
     runId = existing.id
   } else {
     assertCanSpawn(conversationId)
     started = await workflows.run(
       compactObj({
-        workId: optionalString(args['workId']),
         script: optionalString(args['script']),
         scriptPath: optionalString(args['scriptPath']),
         name: optionalString(args['name']),
@@ -458,7 +451,7 @@ export async function executeWorkflowGraphDispatch(
         resumeFromRunId: optionalString(args['resumeFromRunId']),
         conversationId,
       }),
-      compactObj({ source: execCtx.source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
+      compactObj({ source: execCtx.source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: callId, notifyParentOnSettle: background, turnReferences, signal }),
     )
     runId = started.id
   }
@@ -477,7 +470,7 @@ async function foregroundSubagentOutcome(workflows: WorkflowService, runId: stri
   }
   const { header, detail } = workflows.loadRunHeaderAndDetail(runId)
   const execution = header.kind === 'subagent' ? subagentExecutionOf(header, detail) : undefined
-  return compactObj({ ok: true as const, runId, ...workIdentity(summary), result: summary.result, execution: execution && executionOf(execution) })
+  return compactObj({ ok: true as const, runId, result: summary.result, execution: execution && executionOf(execution) })
 }
 
 async function waitForForeground(workflows: WorkflowService, runId: string, signal?: AbortSignal) {

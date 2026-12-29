@@ -2,7 +2,7 @@
  * builtin:workflow 后台结算通知与 background 缺省策略。
  */
 import { HelmxError, safeResultText, type ConversationSummary, type HelmxAgentReportOptions } from '@helmx/protocol'
-import { sameSource, workIdentity, type WorkflowRunSummary } from '../contracts.js'
+import { sameSource, type WorkflowRunSummary } from '../contracts.js'
 import { compactObj } from './runs/run-repository.js'
 import type { BackgroundReportInfo } from './runs/types.js'
 import { executionOf } from './agent-execution.js'
@@ -42,7 +42,7 @@ export function createBackgroundPolicy(deps: { getConversationOwnership(id: numb
 export interface BackgroundReporterDeps {
   getConversation(id: number): Pick<ConversationSummary, 'status' | 'runtimeModelOverride'>
   emitEvent(type: string, payload: unknown): unknown
-  deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions & { meta: Pick<WorkflowRunSummary, 'workId' | 'revision' | 'guidance'> }): Promise<void>
+  deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions): Promise<void>
   isConversationCancelling(conversationId: number): boolean
   listActiveRuns(): WorkflowRunSummary[]
 }
@@ -54,6 +54,7 @@ export interface BackgroundReporter {
 export function createBackgroundReporter(deps: BackgroundReporterDeps): BackgroundReporter {
   return {
     async deliver(run, info): Promise<void> {
+      if (run.status === 'aborted' || run.resumedByRunId) return
       if (deps.isConversationCancelling(info.parentConversationId)) {
         process.stderr.write(`builtin:workflow: 运行 ${run.id} 已${run.status}；父会话 ${info.parentConversationId} 在取消边界内，跳过汇报投递（结果见任务面板）\n`)
         return
@@ -75,18 +76,17 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         return
       }
       const isSubagent = run.kind === 'subagent'
-      const hasScope = !!(run.source || run.guidance || run.workId)
+      const hasScope = !!(run.source || run.guidance)
       const otherRunningTasks = deps
         .listActiveRuns()
         .filter((c) => c.id !== run.id && c.conversationId === info.parentConversationId && c.status === 'running' &&
-          hasScope && c.workId === run.workId && c.revision === run.revision && sameSource(c.source, run.source) &&
+          hasScope && sameSource(c.source, run.source) &&
           c.guidance?.inputId === run.guidance?.inputId)
         .map((c) => ({ runId: c.id, name: c.name, kind: c.kind ?? 'workflow' }))
       const report = compactObj({
         runId: run.id,
         source: run.source,
         guidance: run.guidance,
-        ...workIdentity(run),
         name: run.name,
         status: run.status,
         otherRunningTasks,
@@ -116,8 +116,8 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,
+            ...(run.source && { source: run.source }),
             ...(run.guidance && { guidance: run.guidance }),
-            ...workIdentity(run),
             kind: isSubagent ? 'subagent_report' : 'workflow_report',
             renderer: BACKGROUND_REPORT_RENDERER,
             report: reportMeta,

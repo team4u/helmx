@@ -11,7 +11,7 @@ import {
 import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { pluginToolResult } from '@helmx/kernel/testing'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type WorkBindingCapability, type ConversationActivityCapability,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID, type ConversationDepthCapability, type PlanningOrchestrationToolsCapability,
 } from '../src/contracts.js'
@@ -378,8 +378,7 @@ test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CON
   assert.deepEqual(await cap.buildContext({ conversation: fixture.backend.getConversation(1), nodeId: 'local', cwd: '/repo', isTopLevel: true, readOnly: false, mcp }), [])
 })
 
-test('工作归属按版本隔离同会话的派工、中止、通知与已结算运行凭证', async () => {
-  const workId = 'a'.repeat(32), other = 'b'.repeat(32)
+test('按运行独立中止、通知，重启后仍能核对已结算运行的父子会话', async () => {
   const children = [21, 22, 23, 24]
   const finish = deferred<string>()
   const reports: Array<{ parent?: number; meta?: Record<string, unknown> }> = []
@@ -403,60 +402,39 @@ test('工作归属按版本隔离同会话的派工、中止、通知与已结�
     host.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)[0]!.impl
   const prior = await fixture.withHost(async host => {
     const activity = activityOf(host)
-    const spawn = (id: string) => host.invokeAction(WORKFLOW_PLUGIN_ID, 'subagent', { conversationId: 1, prompt: 'shared task', workId: id }) as Promise<{ runId: string }>
-    await assertRejectsCode(() => spawn(workId), 'work_binding_unavailable')
-    let revision = 2
-    await host.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
-      ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
-      settlement: () => 'direct',
-        resolve: (id, requested) => id === 1 ? { workId: requested ?? workId, revision } : undefined,
-      })
-    } })
-    const [first, second] = await Promise.all([spawn(workId), spawn(other)])
-    await assertRejectsCode(() => spawn(workId), 'duplicate_subagent_call')
+    const spawn = (label: string) => host.invokeAction(WORKFLOW_PLUGIN_ID, 'subagent', { conversationId: 1, prompt: 'shared task', label }) as Promise<{ runId: string }>
+    const [first, second] = await Promise.all([spawn('first'), spawn('second')])
+    await assertRejectsCode(() => spawn('first'), 'duplicate_subagent_call')
+    const abort = (runId: string) => host.invokeAction(WORKFLOW_PLUGIN_ID, 'abort', { runId })
     const active = () => activity.active(new Set([1])).map(row => row.execution)
     const childOf = (runId: string) => active().find(run => run.id === runId)!.childConversationIds![0]!
     const firstChild = childOf(first.runId), secondChild = childOf(second.runId)
     assert.deepEqual(new Set([firstChild, secondChild]), new Set([21, 22]))
-    assert.deepEqual(active().map(run => [run.id, run.workId, run.revision]).sort(),
-      [[first.runId, workId, 2], [second.runId, other, 2]].sort())
-    await activity.abortWork!(workId, 1)
-    assert.equal(active().length, 2)
-    await activity.abortWork!(workId, 2)
+    await abort(first.runId)
     assert.deepEqual(active().map(run => run.id), [second.runId])
-    assert.equal(activity.ownsRun!(other, 2, first.runId), false)
-    assert.equal(activity.ownsRun!(workId, 2, first.runId, secondChild), false)
-    assert.equal(activity.ownsRun!(workId, 2, first.runId, firstChild), true)
+    assert.equal(activity.lookup!(1, first.runId, secondChild), undefined)
+    assert.equal(activity.lookup!(1, first.runId, firstChild)?.status, 'aborted')
     const sync = () => host.executeTool('subagent', { prompt: 'sync task', background: false }, toolContext({ callId: 'same' })) as
-      Promise<{ structuredOutput: { result: string; runId: string; workId: string } }>
+      Promise<{ structuredOutput: { result: string; runId: string } }>
     const { structuredOutput } = await sync()
     assert.equal(structuredOutput.result, 'sync')
-    assert.equal(structuredOutput.workId, workId)
     assert.deepEqual((await sync()).structuredOutput, structuredOutput)
-    assert.equal(activity.ownsRun!(workId, 2, structuredOutput.runId, 23), true)
+    assert.equal(activity.lookup!(1, structuredOutput.runId, 23)?.status, 'completed')
     const { run: graph } = await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
-      conversationId: 1, workId, script: 'export const meta = { name: "bound", description: "fixture" }\nreturn await agent("inspect")',
+      conversationId: 1, script: 'export const meta = { name: "bound", description: "fixture" }\nreturn await agent("inspect")',
     }) as { run: { id: string } }
     await waitFor(() => active().some(r => r.id === graph.id && r.childConversationIds?.includes(24)))
-    await activity.abortWork!(workId, 2)
-    assert.equal(activity.ownsRun!(workId, 2, graph.id, 24), true)
+    await abort(graph.id)
+    assert.equal(activity.lookup!(1, graph.id, 24)?.status, 'aborted')
     assert.deepEqual(active().map(run => run.id), [second.runId])
     finish.resolve('done')
-    await waitFor(() => reports.length === 3)
-    assert.deepEqual(reports.map(({ parent, meta }) => [parent, meta?.workId, meta?.revision, meta?.backgroundRunId, meta?.kind]),
-      [[1, workId, 2, first.runId, 'subagent_report'], [1, workId, 2, graph.id, 'workflow_report'], [1, other, 2, second.runId, 'subagent_report']])
-    revision++
-    for (const resume of [structuredOutput.runId,'23']) {
-      await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID,'subagent',{conversationId:1,resume,prompt:'more',workId}), 'work_revision_conflict')
-    }
-    await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { resumeFromRunId: first.runId }), 'work_revision_conflict')
+    await waitFor(() => reports.length === 1)
+    assert.deepEqual(reports.map(({ parent, meta }) => [parent, meta?.backgroundRunId, meta?.kind]), [[1, second.runId, 'subagent_report']])
     return structuredOutput.runId
   })
   await fixture.withHost(async host => {
     const activity = activityOf(host)
-    assert.equal(activity.ownsRun!(workId, 2, prior, 23), true)
-    assert.equal(activity.ownsRun!(workId, 3, prior), false)
-    const { runs } = await host.invokeAction(WORKFLOW_PLUGIN_ID, 'runs', { workId }) as { runs: { workId: string; revision: number }[] }
-    assert.deepEqual(runs.map(r => [r.workId, r.revision]), [[workId, 2], [workId, 2], [workId, 2]])
+    assert.equal(activity.lookup!(1, prior, 23)?.status, 'completed')
+    assert.equal(activity.lookup!(2, prior, 23), undefined)
   })
 })

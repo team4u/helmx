@@ -12,12 +12,12 @@ const saved = { name: 'checks', args: { one: 1, two: 2 } }
 const action = (id: string, input: object) => fauxToolMsg('run_action', { actionId: `builtin:workflow.${id}`, input })
 const done = () => fauxAssistantMessage('OK')
 
-test('停用 Collaboration 时编组、子代理、已保存工作流和聊天并行，按实际执行停止', async t => {
-  const env = await openSwarmEnv(useTempDir(t, 'parallel-'), template, { fullHub: true })
+test.for([false, true])('编组、子代理、已保存工作流和聊天并行，按实际执行停止（完整 Hub 停用协作插件 %s）', async (fullHub, t) => {
+  const env = await openSwarmEnv(useTempDir(t, 'parallel-'), template, { fullHub })
   const { kernel: { conversations, plugins }, faux } = env
   const release = deferred<void>()
   t.onTestFinished(async () => { release.resolve(); await env.close() })
-  await plugins.disable('builtin:collaboration')
+  if (fullHub) await plugins.disable('builtin:collaboration')
   const { id } = await env.createCoord('Main')
   const ctx = { conversationId: id }
   const workflow = (name: string, input: object) => plugins.invokeAction('builtin:workflow', name, input, ctx)
@@ -81,7 +81,7 @@ test('停用 Collaboration 时编组、子代理、已保存工作流和聊天�
 })
 
 test('会话消息全新重跑使用新来源，异步 run 自然结算只通知一次', async t => {
-  const env = await openSwarmEnv(useTempDir(t, 'fresh-run-'), template, { fullHub: true })
+  const env = await openSwarmEnv(useTempDir(t, 'fresh-run-'), template)
   t.onTestFinished(() => env.close())
   const { id } = await env.createCoord('Main')
   const { conversations, plugins } = env.kernel
@@ -107,7 +107,7 @@ test('会话消息全新重跑使用新来源，异步 run 自然结算只通知
 })
 
 test('两个发起会话用相同消息编号和内容在同一目标派工，归属不串联', async t => {
-  const env = await openSwarmEnv(useTempDir(t, 'cross-source-'), template, { fullHub: true })
+  const env = await openSwarmEnv(useTempDir(t, 'cross-source-'), template)
   t.onTestFinished(() => env.close())
   const { conversations, plugins } = env.kernel
   const target = await env.createCoord('Target')
@@ -129,7 +129,7 @@ test('两个发起会话用相同消息编号和内容在同一目标派工，�
 })
 
 test('相同脚本来自不同消息，重启仍独立可查，晚到结果不串入新请求', async t => {
-  const env = await openSwarmEnv(useTempDir(t, 'sources-'), template, { fullHub: true })
+  const env = await openSwarmEnv(useTempDir(t, 'sources-'), template)
   let app = env.kernel, close = env.close
   const release = deferred<void>()
   t.onTestFinished(async () => { release.resolve(); await close() })
@@ -145,7 +145,7 @@ test('相同脚本来自不同消息，重启仍独立可查，晚到结果不�
   const before = await runs()
   assert.deepEqual(before.map(r => r.source?.requestId).sort(), ['first', 'second'])
   await close()
-  const next = await openSwarmRuntime({ dataDir: env.dataDir, cwd: env.repoDir, faux: env.faux, fullHub: true })
+  const next = await openSwarmRuntime({ dataDir: env.dataDir, cwd: env.repoDir, faux: env.faux })
   app = next.kernel
   close = next.close
   const after = await runs()
@@ -158,11 +158,10 @@ test('相同脚本来自不同消息，重启仍独立可查，晚到结果不�
   await invoke('abort', { runId: old.id })
   release.resolve()
   await app.conversations.waitForIdle(id)
-  const notices = (await getInputEntries(app, id)).map(e => e.data as { meta?: { backgroundRunId?: string; report?: { source?: unknown; otherRunningTasks?: unknown[] } } })
-    .filter(e => e.meta?.backgroundRunId === old.id)
-  assert.equal(notices.length, 1)
-  assert.deepEqual(notices[0]!.meta!.report!.source, old.source)
-  assert.deepEqual(notices[0]!.meta!.report!.otherRunningTasks, [])
+  const notices = (await getInputEntries(app, id)).filter(e =>
+    (e.data as { meta?: { backgroundRunId?: string } }).meta?.backgroundRunId === old.id)
+  assert.deepEqual(notices, [])
+  assert.equal(await app.conversations.getLastAssistantText(id), 'Chat')
   assert.equal((await runs()).find(r => r.id === current.id)?.status, 'running')
   await invoke('abort', { runId: current.id })
 })

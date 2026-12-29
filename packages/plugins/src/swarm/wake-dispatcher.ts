@@ -1,4 +1,3 @@
-import { workIdentity, workReportOptions } from '../contracts.js'
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
@@ -206,8 +205,6 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const coord = ports.getCoordinator(), group = ports.getGroup(groupId)
     if (!group || group.status !== 'active' || group.coordinatorDetached) return
 
-    const route = workReportOptions(ports.ctx, group.coordinatorConversationId, group)
-    if (!route) return
     const hasPending = group.coordinatorPendingSeq > group.coordinatorNotifiedSeq
     const canFlushPending = hasPending && canFlushPendingReport(group, excludeMemberKey)
     const anchor = hasPending ? undefined : idleCatchupAnchor(group, excludeMemberKey)
@@ -252,9 +249,9 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
 
     try {
       await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
-        whenBusy: 'followUp', requestId, ...route,
+        whenBusy: 'followUp', requestId,
         meta: {
-          ...(group.source && { source: group.source }), ...workIdentity(group), renderer: BOARD_REPORT_RENDERER, ...receipt,
+          ...(group.source && { source: group.source }), renderer: BOARD_REPORT_RENDERER, ...receipt,
           ...(activeWorkingMembers.length > 0 && { activeWorkingMembers }),
           ...(isIdleCatchup && { idleCatchup: true }),
         },

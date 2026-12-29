@@ -42,7 +42,7 @@ export interface ManagedSubagentEntry {
 
 export interface ManagedSubagentRegistry {
   hydrate(): void
-  ownsChild(id: number, runId: string): boolean
+  ownerOf(id: number): string | undefined
   spawnParent(target?: number, caller?: number, upstream?: SpawnParent): SpawnParent | undefined
   depthFactsOf(conversationId: number): { managed: boolean; depth: number; maxSubagentDepth: number; forked: boolean }
   registerManagedSubagent(
@@ -160,7 +160,7 @@ export function createManagedSubagentRegistry(deps: {
       }
     },
     depthFactsOf,
-    ownsChild: (id, runId) => entries.get(id)?.runId === runId,
+    ownerOf: id => entries.get(id)?.runId,
     spawnParent(target, caller, upstream) {
       let inherited = upstream
       for (const id of new Set([target, caller])) {
