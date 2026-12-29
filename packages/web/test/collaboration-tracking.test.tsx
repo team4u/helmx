@@ -69,6 +69,10 @@ test('the top-level menu subscribes only while open, targets its own pane and re
     assert.deepEqual([...h.listeners.values()], [2])
     assert.ok(!menuItem('Work history'))
     assert.ok(menuItem('Loading follow-up…')?.hasAttribute('data-disabled'))
+    await h.update('open')
+    await h.update('open', false)
+    assert.ok(menuItem('Mark resolved')?.hasAttribute('data-disabled'))
+    assert.ok(menuItem('Stop following')?.hasAttribute('data-disabled'))
     for (const [value, label] of trackingTransitions) {
       await h.update(value)
       await clickMenuItem(menuItem(label))

@@ -23,7 +23,7 @@ function workflowInput(props: ToolDetailProps, action: string) {
 
 export function useSubagentToolTrace(props: ToolDetailProps) {
   const { locale } = useT(), subagentCalls = useTimelineToolCalls('subagent')
-  const viewerConvId = props.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
+  const viewerConvId = props.conversationId, runs = useWorkflowRunsDoc(viewerConvId)
 
   const presentationMeta = readToolPresentationMeta(props)
   const inputRec = workflowInput(props, 'subagent')
@@ -65,7 +65,7 @@ export function useSubagentToolTrace(props: ToolDetailProps) {
 
 export function useWorkflowToolTrace(props: ToolDetailProps) {
   const { locale } = useT()
-  const viewerConvId = props.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
+  const viewerConvId = props.conversationId, runs = useWorkflowRunsDoc(viewerConvId)
   const presentationMeta = readToolPresentationMeta(props)
   const run = useMemo(() => resolveWorkflowRunForTool({ callId: props.callId, presentationMeta }, viewerConvId, runs), [props.callId, presentationMeta, viewerConvId, runs])
   const running = run?.status === 'running'

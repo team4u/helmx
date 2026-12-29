@@ -8,7 +8,7 @@ import {
   getSessionDocState, patchSessionDocTimings, resetSessionDocSubscriptions, resetSessionDocTimings,
 } from '../src/lib/session-docs.js'
 import {
-  usePluginSessionDocDiagnostics, usePluginSessionDocState, usePluginSessionDocValue, type PluginDocState,
+  usePluginSessionDoc, usePluginSessionDocDiagnostics, usePluginSessionDocState, usePluginSessionDocValue, type PluginDocState,
 } from '@helmx/plugin-client'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { mountDomRoot, withMountedRoot } from './helpers/dom-harness.js'
@@ -182,6 +182,52 @@ describe('session-docs-hooks', () => {
       }),
       'probe-token',
     )
+  })
+
+  test('只读视图唤醒时复用快照，其他文档增减订阅和相同快照重放不触发重绘', async () => {
+    const doc = { pluginId: 'builtin:workflow', name: 'runs', conversationId: 1 }
+    const key = { pluginId: doc.pluginId, docName: doc.name, conversationId: doc.conversationId }
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+    const renders: Array<number | undefined> = []
+    function Readout() {
+      const value = usePluginSessionDoc<{ version: number } | null>('runs')
+      renders.push(value?.version)
+      return <span>{value?.version}</span>
+    }
+    const publish = (value: { version: number } | null) => act(async () => {
+      streams.at(-1)!.enqueue(encoder.encode(multiplexFrame('snapshot', 1, { ...doc, value })))
+    })
+    const store = makeTestStore()
+    const tree = (active: boolean) => <TestStoreProvider value={store}><KeepAliveBoundary active={active}><Readout /></KeepAliveBoundary></TestStoreProvider>
+    await withFetchStub(async () => sseFramesResponse([], controller => streams.push(controller)), async () => {
+      await withMountedRoot(tree(true), async ({ host, rerender }) => {
+        await publish({ version: 1 })
+        assert.equal(host.textContent, '1')
+        await rerender(tree(false))
+        const off = store.actions.subscribeSessionDoc({ ...key, docName: 'stats' }, () => {})
+        try {
+          await waitAct(() => streams.length === 2)
+          assert.equal(getSessionDocState(key).connected, false)
+          renders.length = 0
+          await rerender(tree(true))
+          assert.equal(renders[0], 1)
+          renders.length = 0
+          await publish({ version: 1 })
+          assert.equal(getSessionDocState(key).connected, true)
+          await act(async () => off())
+          await waitAct(() => streams.length === 3)
+          assert.equal(getSessionDocState(key).connected, false)
+          assert.deepEqual(renders, [])
+          await publish({ version: 2 })
+          assert.equal(host.textContent, '2')
+          await act(async () => streams.at(-1)!.close())
+          assert.equal(host.textContent, '2')
+          assert.ok(getSessionDocState(key).error)
+          assert.deepEqual(renders, [2])
+        } finally { off() }
+      })
+      assert.equal(getSessionDocState(key).hasValue, false)
+    })
   })
 
   test('usePluginSessionDocState 三态 retry 链路 + KeepAliveBoundary 隐藏/唤醒零重连与卸载释放', async () => {
