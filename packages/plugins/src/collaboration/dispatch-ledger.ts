@@ -152,7 +152,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   // Creation has no host requestId. A unique tag bridges the crash window before
   // createConversation returns the peer id. It never grants membership on its own.
   function recoverCreation({ tag, environment, ...draft }: Creation) {
-    const peers = ctx.host.listConversations({ tag, level: 'top', ownedBy: 'human' }).filter(c => c.tags.includes(tag))
+    const peers = ctx.host.listConversations({ tag, level: 'top', ownedBy: 'human', limit: 2 }).filter(c => c.tags.includes(tag))
     if (peers.length > 1) throw new HelmxError('dispatch_ambiguous', `Multiple conversations for ${draft.dispatchId}`, 409)
     if (!peers[0]) { tasks.delete(draft.dispatchId); return }
     const peer = peers[0]

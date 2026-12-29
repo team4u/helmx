@@ -32,7 +32,7 @@ type SliceOwnership = [
   Equal<keyof HelmxHostTriggerApi, 'dispatchTrigger'>,
   Equal<keyof HelmxHostConversationApi,
     | 'waitForInput' | 'deliverAgentReport' | 'submitInputGuarded' | 'createConversation' | 'forkConversation'
-    | 'listConversations' | 'isConversationBusy' | 'searchConversations' | 'getConversation' | 'getConversationDetail'
+    | 'listConversations' | 'visitConversations' | 'isConversationBusy' | 'searchConversations' | 'getConversation' | 'getConversationDetail'
     | 'getConversationSubmission' | 'updateConversation' | 'updateConversationGuarded' | 'setConversationRuntimeModel'
     | 'abortAgentSubmission' | 'abortConversationGuarded' | 'deleteConversationGuarded' | 'resetConversationGuarded' | 'compactConversationGuarded'
     | 'getConversationOwnership' | 'manageConversation' | 'markConversationOwnership'>,

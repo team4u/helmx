@@ -410,10 +410,14 @@ export async function executeSubagentDispatch(
           : background)
 
   const work = workflows.resolveWork(execCtx.conversationId, optionalString(args['workId']), prior, execCtx.inputIds)
-  const existingSyncChild =
-    !work && !background && hasCallId && rawResume === undefined
-      ? ctx.host.listConversations().find((c) => c.parentConversationId === execCtx.conversationId && c.parentToolCallId === execCtx.callId)
-      : undefined
+  let existingSyncChild: { id: number; cwd: string } | undefined
+  if (!work && !background && hasCallId && rawResume === undefined) {
+    ctx.host.visitConversations({ parentConversationId: execCtx.conversationId, visit(c) {
+      if (c.parentToolCallId !== execCtx.callId) return
+      existingSyncChild = c
+      return false
+    } })
+  }
 
   // Replay reattaches only the common fields. New calls use these same normalized
   // values for both the deduplication signature and the actual spawn.

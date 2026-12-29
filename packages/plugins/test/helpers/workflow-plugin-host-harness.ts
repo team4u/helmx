@@ -10,6 +10,7 @@ import {
   type AgentSpawnRequest,
   type ConversationInit,
   type ConversationSummary,
+  type ConversationVisit,
   type EnvExecRequest,
   type EnvExecResponse,
   type MaybePromise,
@@ -31,6 +32,7 @@ import {
   createTempDir,
   makeConversationSummary,
   openMinimalRuntime,
+  visitTestConversations,
   type CleanupRegistrar,
   type OpenMinimalRuntimeOptions,
 } from './plugin-test-env.js'
@@ -67,6 +69,7 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
   deliverAgentReport(): Promise<void> { return Promise.resolve() }
   createConversation(_init?: ConversationInit): Promise<ConversationSummary> { return Promise.resolve(makeConversationSummary({ id: 99 })) }
   listConversations(): ConversationSummary[] { return [...this.conversations.values()] }
+  visitConversations(options: ConversationVisit) { visitTestConversations(this.conversations.values(), options) }
   getConversation(id: number): ConversationSummary {
     const found = this.conversations.get(id)
     if (found === undefined) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)

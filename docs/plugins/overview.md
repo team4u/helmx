@@ -108,7 +108,7 @@ sequenceDiagram
 
 1. **全局 `prepare` 后 `start` 屏障**：`PluginHost.start` 先等待全部已启用服务执行完 `prepare()`（例如编排引擎落盘恢复中断标记），再依次执行 `start()`，随后才恢复内核调度；热启用单个插件同样先 `prepare` 后 `start`（若宿主已完成对账则紧接执行 `reconcile()`）。
 2. **`reconcile()` 对账阶段**：在调度器恢复后执行，排序图合并硬依赖 `dependencies` 与各服务声明的软排序边 `reconcileAfter`（如 `builtin:worktree` 声明在 `builtin:workflow` 之后对账；未注册或停用的软目标自动忽略，不造成硬启停耦合）。
-3. **受控停止窗口（`stopWindow`）**：在 `await stop()` 链执行期间，宿主对当前周期开启 `stopWindow`，允许本周期 `doc` / `kv` 句柄写入并 `await flush()` 最终状态，且仅放行 `STOP_WINDOW_HOST_CALLS` 白名单中的只读/取消/节点清理端口（`listConversations`、`getConversation`、`abortConversationGuarded`、`cancelAsk`、`emitEvent`、`redact`、`nodeIpc.*`、`openTunnel`）；新业务入口一律拒绝。`stop()` 返回后本周期所有句柄立即失效。
+3. **受控停止窗口（`stopWindow`）**：在 `await stop()` 链执行期间，宿主对当前周期开启 `stopWindow`，允许本周期 `doc` / `kv` 句柄写入并 `await flush()` 最终状态，且仅放行 `STOP_WINDOW_HOST_CALLS` 白名单中的只读/取消/节点清理端口（`listConversations`、`visitConversations`、`getConversation`、`abortConversationGuarded`、`cancelAsk`、`emitEvent`、`redact`、`nodeIpc.*`、`openTunnel`）；新业务入口一律拒绝。`stop()` 返回后本周期所有句柄立即失效。
 
 ## `ctx.action` 五端映射与可见性分层
 
@@ -137,13 +137,15 @@ sequenceDiagram
 | 能力切片 | 端口成员 | 核心约束与 501 / 权限语义 |
 | :--- | :--- | :--- |
 | 外部事件 `HelmxHostTriggerApi` | `dispatchTrigger(envelope)` | 插件须提供 `targetConversationId`。宿主对事件脱敏、转义后只向该会话投递，目标不存在时返回 `404 not_found` |
-| 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 支持全平权会话协作（`*Guarded` 端口专供内部后台 GC 与恢复回路做 `expectedOwnership` / `expectedStateSeq` 原子复核）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
+| 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`visitConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 支持全平权会话协作（`*Guarded` 端口专供内部后台 GC 与恢复回路做 `expectedOwnership` / `expectedStateSeq` 原子复核）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
 | 人机审批 `HelmxHostAskApi` | `createAsk`、`cancelAsk` | `AskDoc` 支持 `expectedStateSeq` 乐观锁；`createAsk` 在 answered / cancelled / superseded 三态均正常 resolve |
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |
 | 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；内置与外部插件均可在 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）约束下调用 `core:*` 与插件动作 |
 | 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact`、`assetSources` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 对任意存活会话的产物全平权只读（已删除会话保留的产物仅沿存活分叉/祖先链可读，上限 32 跳），返回隔离字节拷贝，不暴露磁盘路径；`assetSources`（`HelmxHostAssetSources`）提供 Hub 数据目录、技能来源与受限读取、模板、密钥命中检查、模型档位、插件管理与构建、存储写保护。宿主未接线时返回 `501 not_supported` |
 | 节点与文件 `HelmxHostEnvApi` | `nodeIpc`（`isOnline` / `getNodeHubUrl` / `nodePlatform` / `listNodes`）、`openTunnel`、`executionEnv`、`withFileLock`、`atomicWriteFile`、`inspectNodePathUsage`、`withTargetLock`、`scanNodeTree`、`scopedFs`、`readOnlyGitHistory` | `listNodes()` 返回无凭据只读快照；`openTunnel` 跟踪活动 Duplex 并在停用预检体现；`executionEnv`、`scopedFs`、`scanNodeTree`、`withTargetLock` 与 `readOnlyGitHistory` 受 epoch 守卫与 0ms `409 node_offline` 快失败保护 |
 | 通用机制 `HelmxHostCoreApi` | `isClosing`、`redact`、`completeText`、`refreshModels`、`listModels`、`onEvent`、`emitEvent` | `completeText` 支持可选 `conversationId`（省略时走显式 `model` 或全局 `defaultModel` 无状态单次补全，未配置报 `409 model_not_configured`）；`onEvent`/`emitEvent` 对内建事件经 `HostEventMap` 提供强类型重载，支持 `{ broadcast?: boolean }` 进程内派发，停用自动退订 |
+
+`ctx.host.visitConversations` 同步只读遍历会话索引，回调返回 `false` 即停止。`{ visit, sort, after }` 按排序字段（默认 `id`）和 ID 降序访问元数据，跳过 `after: { value, id }` 及更靠前的记录。`{ parent(id, parentConversationId) }` 只遍历执行子会话的父子关系，按子会话 ID 降序。需要实时状态时用 `getConversation(id)` 点读。插件自行判断业务范围，搜索和输出时按需调用 `redact`。
 
 ### 安全与协作边界（内核执行层强制）
 

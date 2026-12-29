@@ -10,7 +10,6 @@ import { anchorFields, readEntry } from './anchors.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, cid, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { discussionReferenceId, discussionSource, discussionTarget, hiddenMembership } from './discussion.js'
 import { keyOf } from './dispatch-ledger.js'
-import { collectTrees } from './query-scope.js'
 import { caller, topLevel } from './member.js'
 
 const scope = s.nullable(scopeSchema)
@@ -36,7 +35,13 @@ export type TopicList = { topics: DiscussionTopic[] }
 type Choice = NonNullable<DiscussionTopic['conclusion']>['artifact']
 async function resolveArtifact(ctx: HelmxPluginContext, target: number, ref: Infer<typeof bringBack>['artifact']): Promise<Choice> {
   if (!ref) return
-  if (collectTrees(ctx, [target]).ids.has(ref.conversationId)) {
+  const seen = new Set<number>()
+  let current = getConversationOrUndefined(ctx.host, ref.conversationId)
+  while (current?.parentConversationId !== undefined && current.id !== target && !seen.has(current.id)) {
+    seen.add(current.id)
+    current = getConversationOrUndefined(ctx.host, current.parentConversationId)
+  }
+  if (current?.id === target) {
     const rows = await ctx.host.listArtifacts(ref.conversationId)
     const row = rows.find(a => a.id === ref.id && a.conversationId === ref.conversationId && a.kind !== 'spill')
     if (row && ctx.host.redact(row.id) === row.id) return { ...ref, name: ctx.host.redact(row.name) }

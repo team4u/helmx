@@ -68,7 +68,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   const membership = (id: number) => ignoreConversationNotFound(() => memberships.get(id)) ?? undefined
-  const members = (projectId: string) => memberships.listConversationIds().filter(id => membership(id)?.projectId === projectId)
+  const members = (projectId: string, rootId?: number) => (rootId === undefined ? memberships.listConversationIds() : [rootId])
+    .filter(id => membership(id)?.projectId === projectId)
 
   function requireProject(id: string): Project {
     const project = get(id)
@@ -173,12 +174,11 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   // Take one synchronous snapshot while holding the write queue. Do not yield before the membership write.
   function assertMovable(roots: number[]): void {
     if (!roots.length) return
-    const { ids, trees } = collectTrees(ctx, roots)
+    const { ids } = collectTrees(ctx, roots)
     const work = collaboration(ctx)
-    for (const { members } of trees) {
-      for (const c of members) {
-        if (ctx.host.isConversationBusy(c.id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(c.id)) busy(c.id)
-      }
+    for (const id of ids) {
+      const c = ctx.host.getConversation(id)
+      if (ctx.host.isConversationBusy(id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(id)) busy(id)
     }
     if (deps.busy(ids)) busy(roots[0]!)
   }
@@ -238,7 +238,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   const capability: ProjectContextCapability = { get, list, resolve }
-  const store = { ...capability, require: requireProject, membership, resolveMembership, members, exclusive }
+  const store = { ...capability, require: requireProject, membership, resolveMembership, members, memberIds: memberships.listConversationIds, exclusive }
   function scope(project: Project | undefined): CollaborationScope | undefined {
     if (!project) return
     const { id, defaultProfileId, defaultWorkspaceId, archivedAt, resources } = project

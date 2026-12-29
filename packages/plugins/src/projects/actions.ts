@@ -55,7 +55,7 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
   read('list', 'List projects, optionally including archived projects.', list, listResult,
     ({ includeArchived, includeActivity }) => {
       const projects = store.list().filter(p => includeArchived || p.archivedAt === undefined)
-      return { projects, ...(includeActivity && { summaries: readProjectSummaries(ctx, projects.map(p => p.id), store.membership) }) }
+      return { projects, ...(includeActivity && { summaries: readProjectSummaries(ctx, projects.map(p => p.id), store) }) }
     })
   read('get', 'Read a project by ID, including resources and instructions.', byId, projectSchema,
     ({ projectId }) => store.require(projectId))

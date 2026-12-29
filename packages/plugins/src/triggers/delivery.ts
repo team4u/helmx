@@ -60,18 +60,19 @@ export function formatTriggerConversationTitle(input: {
   return stamp ? `${prefix} · ${stamp}` : prefix
 }
 
-export const findActiveTriggerRun = (
-  host: Pick<ConversationLookup, 'listConversations'>,
-  triggerKind: TriggerKind,
-  triggerId: string,
-): ConversationSummary | undefined =>
-  host
-    .listConversations({ tag: triggerSourceTag(triggerKind, triggerId), level: 'top' })
-    .filter((c) => c.parentConversationId === undefined && (c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0))
-    .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)[0]
+export function findActiveTriggerRun(host: ConversationLookup, triggerKind: TriggerKind, triggerId: string) {
+  let active: ConversationSummary | undefined
+  host.visitConversations({ tag: triggerSourceTag(triggerKind, triggerId), level: 'top', sort: 'createdAt', visit({ id }) {
+    const c = host.getConversation(id)
+    if (c.parentConversationId !== undefined || (c.status !== 'working' && c.status !== 'blocked' && !c.pendingAskCount)) return
+    active = c
+    return false
+  } })
+  return active
+}
 
 export async function pruneIsolatedRuns(
-  host: Pick<ConversationLookup, 'listConversations' | 'deleteConversationGuarded'>,
+  host: ConversationLookup,
   triggerKind: TriggerKind,
   triggerId: string,
   keepLast: number,
@@ -79,30 +80,24 @@ export async function pruneIsolatedRuns(
 ): Promise<number> {
   if (!host.deleteConversationGuarded) return 0
   const sourceTag = triggerSourceTag(triggerKind, triggerId)
-  const cap = Math.max(0, options?.reserveSlotForActive ? keepLast - 1 : keepLast)
-  const toDelete = host
-    .listConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top' })
-    .filter(
-      (c) =>
-        c.parentConversationId === undefined &&
-        (c.ownedBy ?? 'human') === 'helmx' &&
-        c.tags.includes(TRIGGER_ISOLATED_TAG) &&
-        !c.tags.includes(TRIGGER_DEDICATED_TAG) &&
-        c.id !== options?.excludeConversationId &&
-        c.status !== 'working' && c.status !== 'blocked' && c.status !== 'error' &&
-        c.pendingAskCount === 0,
-    )
-    .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-    .slice(cap)
+  let keep = Math.max(0, options?.reserveSlotForActive ? keepLast - 1 : keepLast)
+  const toDelete: number[] = []
+  host.visitConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top', sort: 'createdAt', visit({ id, tags }) {
+    if (id === options?.excludeConversationId || !tags.includes(TRIGGER_ISOLATED_TAG) || tags.includes(TRIGGER_DEDICATED_TAG)) return
+    const { status, pendingAskCount, parentConversationId, ownedBy } = host.getConversation(id)
+    if (parentConversationId !== undefined || ownedBy !== 'helmx' || status === 'working' || status === 'blocked' || status === 'error' || pendingAskCount !== 0) return
+    if (keep > 0) keep--
+    else toDelete.push(id)
+  } })
 
   let deleted = 0
-  for (const conv of toDelete) {
+  for (const id of toDelete) {
     try {
-      await host.deleteConversationGuarded(conv.id, { expectedOwnership: 'helmx' })
+      await host.deleteConversationGuarded(id, { expectedOwnership: 'helmx' })
       deleted += 1
     } catch (err) {
       if (err instanceof HelmxError && PRUNE_BENIGN_ERROR_CODES.has(err.code)) continue
-      console.error(`[triggers] failed to prune old ${sourceTag} run #${conv.id}: ${errorMessageOf(err)}`)
+      console.error(`[triggers] failed to prune old ${sourceTag} run #${id}: ${errorMessageOf(err)}`)
     }
   }
   return deleted
@@ -154,7 +149,7 @@ function assertConversationExists(host: ConversationLookup, id: number): void {
   }
 }
 
-const isDedicatedMatch = (c: ConversationSummary, sourceTag: string, profileId: string): boolean =>
+const isDedicatedMatch = (c: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy' | 'profileId' | 'tags'>, sourceTag: string, profileId: string): boolean =>
   c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'helmx' && c.profileId === profileId &&
   c.tags.includes(sourceTag) && c.tags.includes(TRIGGER_DEDICATED_TAG) && !c.tags.includes(TRIGGER_ISOLATED_TAG)
 
@@ -181,13 +176,13 @@ async function resolveDedicatedConversation(
     if (existing && isDedicatedMatch(existing, sourceTag, profileId)) return existing.id
   }
 
-  const discovered = host
-    .listConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top' })
-    .filter((c) => isDedicatedMatch(c, sourceTag, profileId))
-    .sort((a, b) => a.id - b.id)[0]
-  if (discovered) {
-    if (target.dedicatedConversationId !== discovered.id) await target.onDedicatedConversationId?.(discovered.id)
-    return discovered.id
+  let discovered: number | undefined
+  host.visitConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top', profileId, visit(c) {
+    if (isDedicatedMatch(c, sourceTag, profileId)) discovered = c.id
+  } })
+  if (discovered !== undefined) {
+    if (target.dedicatedConversationId !== discovered) await target.onDedicatedConversationId?.(discovered)
+    return discovered
   }
 
   return runOnce(inflightMap, sourceTag, async () => {

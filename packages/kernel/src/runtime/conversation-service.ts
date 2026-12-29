@@ -25,6 +25,7 @@ import {
   type ConversationModelOverrideCounts,
   type ConversationPatch,
   type ConversationSummary,
+  type ConversationVisit,
   type conversationWorkingSetTargets,
   type GuardedMutationExpectation,
   type HelmxAgentReportOptions,
@@ -253,11 +254,26 @@ export class ConversationService {
 
   listConversations(filter?: ConversationListFilter): ConversationSummary[] {
     const rows: ConversationSummary[] = []
+    const limit = filter?.limit ?? Infinity
+    if (limit <= 0) return rows
     for (const { id } of this.matchingConversationMetas(filter)) {
-      if (filter?.limit !== undefined && rows.length >= filter.limit) break
       rows.push(this.ctx.summaryWithOwnership(id))
+      if (rows.length >= limit) break
     }
     return rows
+  }
+
+  visitConversations(options: ConversationVisit): void {
+    if ('parent' in options) {
+      for (const { id, parentConversationId } of this.ctx.store.scanConversationParents()) {
+        if (options.parent(id, parentConversationId) === false) break
+      }
+      return
+    }
+    for (const row of this.matchingConversationMetas(options, options.after)) {
+      const { id, parentConversationId, parentToolCallId, ownedBy, tags, title, profileId, cwd, createdAt, updatedAt } = row
+      if (options.visit({ id, parentConversationId, parentToolCallId, ownedBy, tags: [...tags], title, profileId, cwd, createdAt, updatedAt }) === false) break
+    }
   }
 
   conversationTreeSource(): ConversationTreeSource {

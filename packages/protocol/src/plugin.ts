@@ -549,6 +549,15 @@ export interface HumanChannelHandle {
   answerAsk(conversationId: number, askId: string, response: AskResponse): Promise<void>
 }
 
+export type ConversationVisit = {
+  /** Execution edges only, descending by child ID. */
+  parent(id: number, parentConversationId: number): false | void
+} | (Pick<ConversationListFilter, 'sort' | 'level' | 'profileId' | 'ownedBy' | 'tag' | 'parentConversationId'> & {
+  /** Exclusive position in descending (sort value, id) order. */
+  after?: { value: number; id: number }
+  visit(row: Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId' | 'ownedBy' | 'tags' | 'title' | 'profileId' | 'cwd' | 'createdAt' | 'updatedAt'>): false | void
+})
+
 export interface HelmxHostConversationApi {
   /** Wait for this exact submission. Aborting the wait does not cancel execution. */
   waitForInput(conversationId: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult>
@@ -568,6 +577,8 @@ export interface HelmxHostConversationApi {
   createConversation(init: ConversationInit): Promise<ConversationSummary>
   forkConversation(id: number, opts?: ConversationForkOptions): Promise<ConversationSummary>
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
+  /** Synchronous read-only index walk. Return false to stop. Read live state with getConversation only as needed. */
+  visitConversations(options: ConversationVisit): void
   searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   getConversation(id: number): ConversationSummary
   /** Includes retained inputs and in-flight turn_settled hooks even when the conversation already displays as done. */

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { HelmxError, matchesSearchQuery, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts-types.js'
+import { getConversationOrUndefined, type ConversationReader } from '../shared-helpers.js'
 import { executionListSortBucket, isActiveExecutionStatus, resolveRunDisplayStatus, type ExecutionConversation, type ExecutionNode, type WorkflowTaskNode } from './execution-status.js'
 import { buildExecutionTree, type BuildExecutionTreeInput } from './execution-tree.js'
 
@@ -43,7 +44,22 @@ export function selectRunPage<T>(ordered: readonly T[], getPosition: (row: T) =>
   return { rows, nextCursor }
 }
 
-export function workflowRunPosition(run: WorkflowRunSummary, conversations?: ReadonlyMap<number, ConversationSummary>): PagePosition {
+type RunState = Pick<ConversationSummary, 'status' | 'pendingAskCount'>
+
+/** Per query, let resolveRunDisplayStatus decide which carriers and nodes need a live read. */
+export class RunConversationStates extends Map<number, RunState> {
+  constructor(private readonly reader: ConversationReader) { super() }
+
+  override get(id: number) {
+    if (!this.has(id)) {
+      const c = getConversationOrUndefined(this.reader, id)
+      if (c) this.set(id, { status: c.status, pendingAskCount: c.pendingAskCount })
+    }
+    return super.get(id)
+  }
+}
+
+export function workflowRunPosition(run: WorkflowRunSummary, conversations?: ReadonlyMap<number, RunState>): PagePosition {
   if (conversations === undefined) return { bucket: 0, time: run.createdAt, key: run.id }
   const status = resolveRunDisplayStatus(run, conversations)
   return { bucket: executionListSortBucket(status), time: isActiveExecutionStatus(status) ? run.createdAt : run.settledAt ?? run.updatedAt, key: run.id }

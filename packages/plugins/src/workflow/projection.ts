@@ -11,8 +11,9 @@ import {
   type PluginSessionDocHandle,
   type ScreenActivityItem,
 } from '@helmx/protocol'
-import { isResumableFailedRun, type ExecutionConversation } from './execution-status.js'
-import { indexWorkflowTasks, workflowTaskPage } from './run-pages.js'
+import { getConversationOrUndefined } from '../shared-helpers.js'
+import { isResumableFailedRun, resolveRunDisplayStatus, type ExecutionConversation } from './execution-status.js'
+import { indexWorkflowTasks, RunConversationStates, workflowTaskPage } from './run-pages.js'
 import { matchWorkflowChildLink, type WorkflowChildLink, type WorkflowChildLinkQuery, type WorkflowTaskScope } from './task-scope.js'
 import { firstNonEmptyLine, resolveDisplayName, shouldNotifyStandaloneSettlement } from './standalone-notify.js'
 import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../contracts.js'
@@ -155,15 +156,6 @@ interface RunsSignalState {
   activityItems: ScreenActivityItem[]
 }
 
-function standaloneRunConversationIds(run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>): number[] {
-  const ids: number[] = []
-  if (run.carrierConversationId !== undefined) ids.push(run.carrierConversationId)
-  for (const node of run.nodes ?? []) {
-    if (node.conversationId !== undefined) ids.push(node.conversationId)
-  }
-  return ids
-}
-
 const compareRunsDesc = (a: WorkflowRunSummary, b: WorkflowRunSummary): number => b.createdAt - a.createdAt || a.id.localeCompare(b.id)
 
 function buildStandaloneActivityItem(run: WorkflowRunSummary, tone: 'blocked' | 'working' | 'failed' | 'done'): ScreenActivityItem {
@@ -217,14 +209,13 @@ export function createRunsProjection(deps: {
   taskScopeDoc: PluginSessionDocHandle<WorkflowTaskScope>
   listRuns: () => WorkflowRunSummary[]
   taskNodes: (run: WorkflowRunSummary) => WorkflowRunSummary['nodes']
-  listConversations: () => Iterable<ConversationSummary>
+  visitChildren: (visit: (child: ConversationSummary) => void) => void
   getConversation: (id: number) => ConversationSummary
 }): RunsProjection {
   const { runsDoc, badgesDoc, runsSignalDoc, taskScopeDoc } = deps
 
   let stopping = false
   let hydrated = false
-  const standaloneChildren = new Map<string, number[]>()
   const runsById = new Map<string, WorkflowRunSummary>()
   let restoredTaskRuns = new WeakMap<WorkflowRunSummary, WorkflowRunSummary>()
   const taskIndexes = new Map<number, TaskIndex>()
@@ -251,12 +242,7 @@ export function createRunsProjection(deps: {
     }
   }
 
-  function findConversation(id: number): ConversationSummary | undefined {
-    try { return deps.getConversation(id) } catch (error) {
-      if (!isDeletedConversationError(error)) throw error
-      return undefined
-    }
-  }
+  const findConversation = (id: number) => getConversationOrUndefined(deps, id)
 
   function stopProjection(): void {
     stopping = true
@@ -267,7 +253,6 @@ export function createRunsProjection(deps: {
     restoredTaskRuns = new WeakMap()
     runsById.clear()
     directRunsByConv.clear()
-    standaloneChildren.clear()
     writtenRunsDigestByConv.clear()
     badges.clear()
     unreadStandaloneRunIds.clear()
@@ -296,20 +281,13 @@ export function createRunsProjection(deps: {
       blocked: [], working: [], failed: [], done: [],
     }
     let runningCount = 0
-    const awaiting = new Map<number, boolean>()
-    const isAwaiting = (id: number): boolean => {
-      const cached = awaiting.get(id)
-      if (cached !== undefined) return cached
-      const conversation = findConversation(id)
-      const blocked = conversation !== undefined && (conversation.status === 'blocked' || conversation.pendingAskCount > 0)
-      awaiting.set(id, blocked)
-      return blocked
-    }
+    const states = new RunConversationStates(deps)
     for (const run of runsById.values()) {
       if (run.status === 'running') {
         runningCount++
-        const children = standaloneChildren.get(run.id)
-        if (children) buckets[children.some(isAwaiting) ? 'blocked' : 'working'].push(run)
+        if (run.conversationId !== undefined) continue
+        const status = resolveRunDisplayStatus(restoredTaskRuns.get(run) ?? run, states)
+        buckets[status === 'blocked' ? 'blocked' : 'working'].push(run)
       } else if (unreadStandaloneRunIds.has(run.id) && isEligibleUnreadStandaloneRun(run)) {
         buckets[run.status === 'failed' ? 'failed' : 'done'].push(run)
       }
@@ -393,7 +371,6 @@ export function createRunsProjection(deps: {
     const existing = runsById.get(runId)
     if (existing === undefined) return
     runsById.delete(runId)
-    standaloneChildren.delete(runId)
     if (existing.conversationId !== undefined) removeDirectRun(existing.conversationId, runId)
   }
 
@@ -409,8 +386,6 @@ export function createRunsProjection(deps: {
         ...(projected.nodes ?? []), ...run.nodes.slice(prefix).map(node => slimNodeForHeader(node)),
       ] })
     }
-    if (run.status === 'running' && run.conversationId === undefined) standaloneChildren.set(run.id, standaloneRunConversationIds(run))
-    else standaloneChildren.delete(run.id)
     if (run.conversationId !== undefined) {
       let set = directRunsByConv.get(run.conversationId)
       if (set === undefined) directRunsByConv.set(run.conversationId, (set = new Set()))
@@ -421,7 +396,6 @@ export function createRunsProjection(deps: {
 
   function hydrateFromListRuns(): void {
     runsById.clear()
-    standaloneChildren.clear()
     directRunsByConv.clear()
     restoredTaskRuns = new WeakMap()
     for (const run of deps.listRuns()) indexRun(run)
@@ -447,11 +421,10 @@ export function createRunsProjection(deps: {
   function refreshConversationTree(): void {
     const previous = taskChildrenById
     const children = new Map<number, TaskChild>()
-    // Bootstrap the reverse edges once. The source summaries live only for the scan.
-    for (const conversation of deps.listConversations()) {
+    deps.visitChildren(conversation => {
       const child = taskChildOf(conversation)
       if (child) children.set(child.id, child)
-    }
+    })
     taskChildrenById = children
     childrenByConv.clear()
     for (const child of children.values()) addChild(child.parentConversationId, child.id)

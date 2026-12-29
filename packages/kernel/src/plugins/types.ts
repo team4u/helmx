@@ -165,7 +165,7 @@ export interface ProviderEntry { provider: Provider; options?: PluginProviderOpt
 export type PluginPhase = 'idle' | 'defining' | 'deactivating'
 
 export const STOP_WINDOW_HOST_CALLS: ReadonlySet<string> = new Set([
-  'host.listConversations', 'host.getConversation', 'host.abortConversationGuarded', 'host.cancelAsk',
+  'host.listConversations', 'host.visitConversations', 'host.getConversation', 'host.abortConversationGuarded', 'host.cancelAsk',
   'host.emitEvent', 'host.redact', 'host.nodeIpc.isOnline', 'host.nodeIpc.getNodeHubUrl',
   'host.nodeIpc.nodePlatform', 'host.nodeIpc.listNodes', 'host.openTunnel',
 ]);

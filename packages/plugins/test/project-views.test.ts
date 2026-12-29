@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, type ExternalAgentContextCapability,
   type HelmxPluginContext, type PluginSearchProvider,
@@ -28,7 +28,8 @@ async function fixture(t: TestContext) {
   }
   const memberIds = [1, 2, 3]
   const store = {
-    require: () => project, members: () => memberIds, list: () => [project],
+    require: () => project, list: () => [project],
+    members: (_projectId: string, rootId?: number) => memberIds.filter(id => rootId === undefined || id === rootId),
     resolve: (id: number) => id <= 5 ? project : undefined,
     membership: () => ({ projectId: project.id, joinedAt: 1 }),
   }
@@ -73,7 +74,11 @@ async function fixture(t: TestContext) {
 
 test('项目活动按执行血缘去重、真实审批优先、未安装的执行源显示不可用，普通分叉独立', async (t) => {
   const f = await fixture(t)
+  const scan = vi.spyOn(f.backend, 'visitConversations'), read = vi.spyOn(f.backend, 'getConversation')
   const first = await f.invoke('activity', { limit: 2 }) as ProjectActivity
+  assert.equal(scan.mock.calls.length, 1)
+  assert.ok('parent' in scan.mock.calls[0]![0])
+  assert.ok(!read.mock.calls.some(([id]) => id === 6))
   assert.equal(first.total, 3)
   assert.deepEqual(first.items.map((i) => [i.bucket, i.targetConversationId]), [['attention', 5], ['running', 2]])
   assert.deepEqual(first.unavailable, ['builtin:swarm'])

@@ -144,7 +144,7 @@ export function createWorkWaits({ host }: HelmxPluginContext, deps: {
       const ids = new Set([id])
       if (wait.kind === 'trigger' && wait.conversationId === undefined) {
         const tag = triggerSourceTag(wait.triggerKind, wait.triggerId)
-        for (const c of host.listConversations({ tag })) if (c.tags.includes(tag)) ids.add(c.id)
+        host.visitConversations({ tag, visit(c) { if (c.tags.includes(tag)) ids.add(c.id) } })
       }
       for (const sourceId of ids) {
         if (!waiting(w)) return

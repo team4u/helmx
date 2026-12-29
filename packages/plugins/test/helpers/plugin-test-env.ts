@@ -18,6 +18,7 @@ import type {
   ConversationInit,
   ConversationPatch,
   ConversationSummary,
+  ConversationVisit,
   PluginDefinition,
   PluginKvHandle,
   Profile,
@@ -450,6 +451,23 @@ export interface OpenPluginHostHarnessOptions {
   beforeRegister?: (host: PluginHost) => Promise<void> | void
 }
 
+export function visitTestConversations(rows: Iterable<ConversationSummary>, options: ConversationVisit) {
+  const sort = 'parent' in options ? 'id' : options.sort ?? 'id'
+  for (const c of [...rows].sort((a, b) => b[sort] - a[sort] || b.id - a.id)) {
+    if ('parent' in options) {
+      if (c.parentConversationId !== undefined && options.parent(c.id, c.parentConversationId) === false) break
+      continue
+    }
+    const { after, ownedBy, level, tag, profileId, parentConversationId } = options
+    if (after && (c[sort] - after.value || c.id - after.id) >= 0) continue
+    if (ownedBy && ownedBy !== 'all' && (c.ownedBy ?? 'human') !== ownedBy) continue
+    if (level === 'top' && c.parentConversationId !== undefined) continue
+    if (parentConversationId !== undefined && c.parentConversationId !== parentConversationId) continue
+    if (tag && !c.tags.includes(tag) || profileId && c.profileId !== profileId) continue
+    if (options.visit(structuredClone(c)) === false) break
+  }
+}
+
 /**
  * 通用内存 `PluginHost` 测试基座：统一提供会话/Profile/Ask/Artifact/事件/核心动作桩与自动清理，
  * 避免各插件单测重复构建 `hostBackendStub()` 与内存存储样板。
@@ -543,8 +561,10 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
       if (!found) throw new HelmxError('not_found', `Artifact ${artifactId} not found`, 404)
       return { metadata: structuredClone(found.artifact), bytes: new TextEncoder().encode(found.text) }
     },
+    visitConversations: options => visitTestConversations(conversations.values(), options),
     listConversations(filter) {
       let items = [...conversations.values()].map((c) => structuredClone(c))
+      if (filter?.tag) items = items.filter(c => c.tags.includes(filter.tag!))
       if (filter?.ownedBy !== undefined) items = items.filter((c) => (c.ownedBy ?? 'human') === filter.ownedBy)
       if (filter?.level === 'top') items = items.filter((c) => c.parentConversationId === undefined)
       return items

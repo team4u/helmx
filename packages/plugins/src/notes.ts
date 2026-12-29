@@ -412,17 +412,20 @@ export function createNotesPlugin(): PluginDefinition {
         },
         stop: stopService,
         liveTasks() {
-          return ctx.host
-            .listConversations({ profileId: C.NOTES_PROFILE_ID })
-            .filter((conv) => conv.status === 'working' || conv.status === 'blocked')
-            .map((conv) => `notes:conversation:${conv.id}`)
+          const tasks: string[] = []
+          ctx.host.visitConversations({ profileId: C.NOTES_PROFILE_ID, visit({ id }) {
+            const { status } = ctx.host.getConversation(id)
+            if (status === 'working' || status === 'blocked') tasks.push(`notes:conversation:${id}`)
+          } })
+          return tasks
         },
         inUse() {
-          const convs = ctx.host.listConversations({ profileId: C.NOTES_PROFILE_ID })
-          return convs.length === 0 ? [] : [{
+          let count = 0
+          ctx.host.visitConversations({ profileId: C.NOTES_PROFILE_ID, visit() { count++ } })
+          return count === 0 ? [] : [{
             kind: 'profile_conversations',
             id: C.NOTES_PROFILE_ID,
-            label: `Profile '${C.NOTES_PROFILE_ID}' has ${convs.length} existing conversation${convs.length === 1 ? '' : 's'}`,
+            label: `Profile '${C.NOTES_PROFILE_ID}' has ${count} existing conversation${count === 1 ? '' : 's'}`,
           }]
         },
       })

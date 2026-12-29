@@ -1,4 +1,4 @@
-import { s, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
+import { isConversationArchived, s, type HelmxPluginContext } from '@helmx/protocol'
 import { cid } from './contracts.js'
 import { topLevel } from './member.js'
 
@@ -14,32 +14,33 @@ export function explicitRoots(ctx: HelmxPluginContext, ids: number[]) {
 }
 
 /** Only execution ancestry participates. Ordinary forks are independent roots. */
-export function collectTrees(ctx: HelmxPluginContext, roots: number[] | ((root: ConversationSummary) => boolean)) {
-  const conversations = ctx.host.listConversations()
-  const byId = new Map(conversations.map((c) => [c.id, c]))
-  const children = new Map<number, ConversationSummary[]>()
-  for (const conv of conversations) {
-    if (conv.parentConversationId === undefined) continue
-    const siblings = children.get(conv.parentConversationId) ?? []
-    siblings.push(conv)
-    children.set(conv.parentConversationId, siblings)
+export function collectTrees(ctx: HelmxPluginContext, roots: number[] | 'global', rootId?: number) {
+  const children = new Map<number, number[]>()
+  function parent(id: number, parentId: number) {
+    const siblings = children.get(parentId)
+    if (siblings) siblings.push(id)
+    else children.set(parentId, [id])
   }
+  const selected = roots === 'global' ? [] : rootId === undefined ? roots : roots.filter(id => id === rootId)
+  if (roots === 'global') ctx.host.visitConversations({ visit(c) {
+    if (c.parentConversationId !== undefined) parent(c.id, c.parentConversationId)
+    else if ((rootId === undefined || c.id === rootId) && !isConversationArchived(c)) selected.push(c.id)
+  } })
+  else if (selected.length) ctx.host.visitConversations({ parent })
   const ids = new Set<number>()
-  const trees: Array<{ root: ConversationSummary; members: ConversationSummary[] }> = []
-  const selected = typeof roots === 'function' ? conversations.filter(c => c.parentConversationId === undefined && roots(c)).map(c => c.id) : roots
+  const trees: [number, ...number[]][] = []
   for (const id of selected) {
-    const root = byId.get(id)
-    if (!root || ids.has(id)) continue
-    const members = [root]
+    if (ids.has(id)) continue
+    const members: [number, ...number[]] = [id]
     ids.add(id)
     for (const member of members) {
-      for (const child of children.get(member.id) ?? []) {
-        if (ids.has(child.id)) continue
-        ids.add(child.id)
+      for (const child of children.get(member) ?? []) {
+        if (ids.has(child)) continue
+        ids.add(child)
         members.push(child)
       }
     }
-    trees.push({ root, members })
+    trees.push(members)
   }
-  return { ids, trees }
+  return { ids, trees, global: roots === 'global' }
 }

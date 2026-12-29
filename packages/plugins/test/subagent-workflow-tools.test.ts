@@ -58,7 +58,7 @@ function captureTools(opts: {
 } = {}) {
   const tools = new Map<string, RegisteredTool>()
   const ctx = {
-    host: { listConversations: () => [], redact: (t: string) => t, ...opts.host },
+    host: { visitConversations: () => {}, redact: (t: string) => t, ...opts.host },
     tool(spec: RegisteredTool) { tools.set(spec.name, spec) },
   } as unknown as HelmxPluginContext
   registerWorkflowTools(ctx, {

@@ -1,3 +1,5 @@
+import { visitTestConversations } from './plugin-test-env.js'
+import type { ConversationVisit } from '@helmx/protocol'
 import type { ScanPosts } from '../../src/swarm/board-storage.js'
 /** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
 import assert from 'node:assert/strict'
@@ -118,7 +120,7 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
       isClosing: false,
       redact: (txt: string) => txt,
       manageConversation: () => () => {},
-      listConversations: () => [...convs.values()],
+      visitConversations: (o: ConversationVisit) => visitTestConversations(convs.values() as Iterable<ConversationSummary>, o),
       getConversationOwnership: () => 'human',
       listPlugins: () => [{ id: SWARM_PLUGIN_ID, enabled: true, status: 'active' }],
       profiles: { get: async (id: string) => profiles.get(id) },
@@ -324,7 +326,7 @@ export function mountSwarmPluginDefinition(
     dataDir,
     host: {
       onEvent: () => () => {},
-      listConversations: () => [...opts.convs.values()],
+      visitConversations: (o: ConversationVisit) => visitTestConversations(opts.convs.values(), o),
       getConversation: (id: number) => { const c = opts.convs.get(id); if (!c) throw new HelmxError('not_found', `conv #${id} missing`, 404); return c },
       updateConversation: async () => {}, skills: { ensureSkill: async () => {}, list: async () => [] },
       listActions: () => opts.actions ?? [],

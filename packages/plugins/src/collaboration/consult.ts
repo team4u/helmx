@@ -80,7 +80,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
       if (peer && peer.ownedBy !== 'helmx') throw unavailable()
       return peer
     }
-    const peers = host.listConversations({ level: 'top', ownedBy: 'helmx', tag: record.tag }).filter(c => c.tags.includes(record.tag))
+    const peers = host.listConversations({ level: 'top', ownedBy: 'helmx', tag: record.tag, limit: 2 }).filter(c => c.tags.includes(record.tag))
     if (peers.length > 1) throw unavailable()
     return peers[0]
   }

@@ -308,6 +308,7 @@ const BACKEND_PORTS = {
   redact: 'sync',
   emitEvent: 'sync',
   listConversations: 'sync',
+  visitConversations: 'sync',
   getConversation: 'sync',
   waitForInput: 'async',
   isConversationBusy: 'sync',
