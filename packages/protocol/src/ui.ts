@@ -214,37 +214,12 @@ export interface ConversationTrackingHistory {
 }
 
 export interface ConversationTrackingDoc {
-  /** Includes open follow-ups and any resolved states needed to interpret live work. */
+  /** Manual follow-up marks are independent of execution and communication. */
   byConversation: Record<number, ConversationTracking>
   /** When present, read other resolved states by conversation ID. */
   history?: ConversationTrackingHistory
-  /** Per participant, the last accepted reply on each worker. Check against the worker’s live unread sequence. */
-  completions?: Record<number, [number, number][]>
   /** Requests needing user attention regardless of follow-up marks. null denotes an unscoped request. */
   attentionScopes?: Record<number, (DraftScope | null)[]>
-  /** Open work only. An ask is a pointer to a live request on the worker or a descendant, never a copy. */
-  work?: Array<{
-    workId: string
-    sourceConversationId: number
-    targetConversationId: number
-    ownerConversationId?: number
-    title: string
-    phase: string
-    /** Only a concrete human action. Open phases and internal delivery errors do not imply attention. */
-    requiresUser?: true
-    executionFailed?: true
-    summary?: string
-    updatedAt: number
-    /** Input assigned to this work. Only matches the target's unique current runSubmissionId. */
-    submissionId?: number
-    /** Entry explicitly cited by the current result in the target conversation. */
-    resultEntryId?: number
-    ask?: { conversationId: number; askId: string }
-    scope?: DraftScope
-    sourceScope?: DraftScope
-    targetScope?: DraftScope
-    ownerScope?: DraftScope
-  }>
 }
 
 /** trackingDoc names a public ConversationTrackingDoc for OVERVIEW_CARD_META_SLOT only. */
@@ -436,16 +411,8 @@ export interface ConversationThreadAnchors {
 export interface ConversationRelation {
   conversationId: number
   source?: true
-  /** Only the relationship and exact work references are visible across scopes. */
+  /** Only the relationship and explicitly cited completion are visible across scopes. */
   restricted?: true
-  work?: {
-    pluginId: string
-    trackingDoc: string
-    workId: string
-    executionFailed?: true
-    requiresUser?: true
-    ask?: { conversationId: number; askId: string }
-  }
   /** The specific completion already presented by this relation. */
   completionSeq?: number
   updatedAt: number

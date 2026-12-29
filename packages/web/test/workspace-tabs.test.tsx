@@ -1518,7 +1518,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual(store.getRightTarget(), convT(1))
   })
 
-  test('both tab strips prioritize actionable work over live execution and retain native failures', async () => {
+  test('both tab strips prioritize explicit reminders over live execution and retain native failures', async () => {
     const pluginId = 'ext:tasks'
     const first = makeConv(1, { status: 'done', unread: true })
     const second = makeConv(2, { status: 'idle' })
@@ -1526,15 +1526,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.updateLive(s => applySnapshot(s, {
       bootId: 'test', seq: 0, pendingAsks: [], conversations: [first, second, makeConv(3)], plugins: [mkPlugin(pluginId)],
       ui: [{ pluginId, surface: 'plugin.slot', spec: { id: 'state', target: OVERVIEW_CARD_META_SLOT,
-        trackingDoc: 'work', client: { module: 'work.tsx', export: 'Status' } } }],
-      pluginDocs: [{ pluginId, name: 'work', value: { byConversation: {} } }],
+        trackingDoc: 'signals', client: { module: 'signals.tsx', export: 'Status' } } }],
+      pluginDocs: [{ pluginId, name: 'signals', value: { byConversation: {} } }],
     }))
     store.actions.openTarget(convT(3))
     store.actions.openTarget(convT(2), { split: true })
-    const update = (...phases: string[]) => actDo(() => store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: {
-      type: 'plugin.doc.updated', doc: { pluginId, name: 'work', value: { byConversation: {}, work: phases.map((phase, i) => ({
-        ...(phase === 'assign' && { requiresUser: true }), phase: phase === 'assign' ? 'blocked' : phase, sourceConversationId: 3, ownerConversationId: 3, targetConversationId: i + 1, workId: `w${i}`, title: 'Task', updatedAt: 1,
-      })) } },
+    const update = (...ids: number[]) => actDo(() => store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: {
+      type: 'plugin.doc.updated', doc: { pluginId, name: 'signals', value: { byConversation: {}, attentionScopes: Object.fromEntries(ids.map(id => [id, [null]])) } },
     } })))
     function OpenTabs() {
       const { items } = useTaskSections('open', [], [], [])
@@ -1545,24 +1543,21 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const blocked = () => [light('c/1', 'blocked'), light('c:2', 'blocked')]
       assert.ok(light('c/1', 'done'))
       assert.deepEqual(blocked(), [undefined, undefined])
-      await update('blocked', 'uncertain')
-      assert.deepEqual(blocked(), [undefined, undefined])
-      assert.ok(light('c/1', 'done'))
-      await update('assign', 'assign')
+      await update(1, 2)
       assert.deepEqual(blocked(), ['Needs attention', 'Needs attention'])
       assert.equal(host.querySelector('output')?.textContent, 'blocked')
-      await update('assign', 'review')
+      await update(1)
       assert.deepEqual(blocked(), ['Needs attention', undefined])
       assert.equal(host.querySelector('output')?.textContent, '')
-      await update('review', 'assign')
+      await update(2)
       assert.ok(light('c/1', 'done'))
       assert.deepEqual(blocked(), [undefined, 'Needs attention'])
-      await update('assign', 'assign')
+      await update(1, 2)
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [{ ...first, status: 'working' }, { ...second, status: 'error' }, makeConv(3)] })))
       assert.ok(light('c/1', 'blocked') && light('c:2', 'failed'))
-      await update('review', 'assign')
+      await update(2)
       assert.ok(light('c/1', 'working') && light('c:2', 'failed'))
-      await update('assign', 'assign')
+      await update(1, 2)
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [first, second, makeConv(3)] })))
       assert.deepEqual(blocked(), ['Needs attention', 'Needs attention'])
       await update()

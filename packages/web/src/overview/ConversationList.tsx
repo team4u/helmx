@@ -1,5 +1,4 @@
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
-import type { TrackedWork } from './tracked-work.js'
 import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { ConversationCard, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
@@ -53,7 +52,7 @@ const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewG
   return heading + items.reduce((height, slot) => Math.max(height, slot.estimate), 0)
 }
 
-type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
+type ListRequest = { ask: AskSpec; context?: string }
 interface EmbeddedList {
   resolvedTracking?: ResolvedConversationTracking
   viewerId?: number
@@ -66,7 +65,7 @@ interface EmbeddedList {
   expandedCardIds: ReadonlySet<number>
   toggleCardExpanded: (id: number) => void
   supplement: (card: OverviewCard) => {
-    actions: ReactNode; content: ReactNode; requests: ListRequest[]; restricted: boolean; work?: TrackedWork; workLabel?: string; previewResult: boolean
+    actions: ReactNode; content: ReactNode; requests: ListRequest[]; restricted: boolean; previewResult: boolean
   }
 }
 
@@ -257,7 +256,6 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
 interface CardProps {
   card: OverviewCard
   tabIndex: number
-  workLabel?: string
   cardPendingAsks?: ReadonlyArray<AskSpec>
   project?: OverviewProject
   selected?: boolean
@@ -268,7 +266,7 @@ interface CardProps {
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, resolvedTrackingDocs, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
+  card, resolvedTrackingDocs, tabIndex, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
 }: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
@@ -281,17 +279,16 @@ const OverviewCardView = memo(function OverviewCardView({
   const tail = useTaskPreviewTail(preview?.id, preview)
   const summary = useMemo(() => {
     if (!result || !tail) return
-    const text = resultPreview({ source: result, work: extra?.work }, tail)?.text
+    const text = resultPreview({ source: result }, tail)?.text
     return text && stripInlineMarkdown(text.slice(0, 640))
-  }, [result, extra?.work, tail])
-  const resultTarget = (conv: ConversationSummary) => extra?.work?.resultEntryId
-    ? { conversationId: conv.id, highlightEntryId: extra.work.resultEntryId, hasAssistantResult: true }
-    : resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : conv.quiet ? undefined : getDetail?.(conv.id))
+  }, [result, tail])
+  const resultTarget = (conv: ConversationSummary) =>
+    resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : conv.quiet ? undefined : getDetail?.(conv.id))
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const requests = extra?.requests ?? cardPendingAsks.map(ask => ({ ask }))
   const firstRequest = !ctx.embedded && cardPendingAsks.reduce<AskSpec | undefined>((first, ask) =>
     first === undefined || ask.createdAt < first.createdAt ? ask : first, undefined)
-  const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
+  const reason = needsAttention && (errorText ||
     (card.hasWaiting && !requests.length && (!ctx.embedded || !status.hasLight) && t('shell.overview.waitingForYou')))
   const backgroundRun = running && !isConversationRunning(card.root)
   const staticTiming = !running && !extra?.restricted && waitingSince === undefined ? resolveOverviewCardTiming(card) : undefined
@@ -309,7 +306,7 @@ const OverviewCardView = memo(function OverviewCardView({
   }
   const text = summary || card.summaryText
   const overviewResult = !ctx.embedded && summary
-  const trailingSummary = needsAttention || running || overviewResult ? null : workLabel && !summary ? workLabel
+  const trailingSummary = needsAttention || running || overviewResult ? null
     : text ? <span className="overview-card-sub-summary" title={text}>{text}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
     <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
@@ -454,7 +451,6 @@ interface PageControls {
   onSelectProject: (key: string) => void
   showAutomated: () => void
   searching: boolean
-  workLabels?: ReadonlyMap<number, string>
   pendingAsksByConv: PendingRequests
   onWindowChange: ReturnType<typeof usePagedOverview>['onWindowChange']
   restored: ReturnType<typeof usePagedOverview>['restored']
@@ -471,7 +467,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey, embedded?.directories)
-  // Embedded work can expose a receipt outside the viewer's group. Only that receipt is exempt.
+  // An embedded relation can expose a receipt outside the viewer's group. Only that receipt is exempt.
   const scopeForRead = useCallback((id: number) => embedded?.receipt(id) === undefined ? scopeKey : undefined, [embedded, scopeKey])
   const checkTargets = useCallback<NonNullable<ReturnType<typeof useConversationScopeCheck>>>((ids, knownRootId, path) => {
     const viewer = embedded?.viewerId
@@ -535,7 +531,6 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         card={card}
         resolvedTrackingDocs={resolvedTracking.get(card.root.id)}
         tabIndex={slot === tabStop ? 0 : -1}
-        workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
         cardPendingAsks={asks}
         project={project}
         selected={batch?.selectedIds.has(card.root.id)}

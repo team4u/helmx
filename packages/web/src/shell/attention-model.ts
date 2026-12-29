@@ -31,7 +31,6 @@ export interface AttentionTreeAggregate {
   readonly activeSource?: ConversationSummary
   readonly hasMachineActive: boolean
   readonly bucket: AttentionBucket | null
-  readonly workLabel?: string
   readonly trackedAttention?: true
   readonly trackedFailure?: true
   readonly representative: ConversationSummary

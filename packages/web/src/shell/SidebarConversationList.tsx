@@ -282,13 +282,12 @@ function SidebarHoverPreviewContent({
 }
 
 const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
-  card, tracking, workLabel, viewedConversationIds, active, split, navClassSuffix,
+  card, tracking, viewedConversationIds, active, split, navClassSuffix,
   ctx, project, profileAmbiguous = false,
   renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
   tracking?: 'open' | 'resolved'
-  workLabel?: string
   viewedConversationIds: ReadonlySet<number>
   active: boolean
   split: boolean
@@ -408,7 +407,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
   let statusSummaryText = ''
   if (card.bucket === 'needs_attention') {
     if (!card.hasWaiting && !card.hasError) {
-      statusSummaryText = workLabel ?? t('status.needsAttention')
+      statusSummaryText = t('status.needsAttention')
       leadingParts.push(<span key="attention" className="sidebar-overview-meta-warn">{statusSummaryText}</span>)
     }
     if (card.hasWaiting) {
@@ -427,8 +426,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={summary}>{summary}</span>)
     }
   } else {
-    if (workLabel) leadingParts.push(<span key="work">{workLabel}</span>)
-    statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('status.completed') : t('status.idle'))
+    statusSummaryText = card.bucket === 'unread_done' ? t('status.completed') : t('status.idle')
   }
 
   const showUpdatedTime = (card.bucket === 'idle' || card.bucket === 'unread_done') && card.root.updatedAt > 0
@@ -630,11 +628,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const coldRetained = useMemo(() => retainedSummaries.summaries.filter(c => !liveById.has(c.id)), [retainedSummaries.summaries, liveById])
   const trees = useMemo(() => mergeSidebarTrees(liveTrees, coldRetained, retainedById, background), [liveTrees, coldRetained, retainedById, background])
   const queryIds = useMemo(() => new Set(remoteSearch.result?.rows.map(({ row }) => row.root.id)), [remoteSearch.result])
-  const queryRoots = useMemo(() => {
-    const roots = new Map(coldRetained.map(c => [c.id, c]))
-    for (const { row } of remoteSearch.result?.rows ?? []) if (!liveById.has(row.root.id)) roots.set(row.root.id, row.root)
-    return roots.size ? roots : undefined
-  }, [coldRetained, remoteSearch.result, liveById])
   const membershipIds = useMemo(() => [...trees.map(tree => tree.root.id), ...queryIds, ...trackedIds], [trees, queryIds, trackedIds])
   const membership = useDirectoryMembers(catalog, membershipIds)
   const directories = membership.directories
@@ -642,7 +635,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const includeRoot = useMemo(() => activeScope && !scopeIssue
     ? conversationRootFilter(resolvedScope, activeScope === 'independent' ? directories : undefined) : catalogFilter,
     [activeScope, scopeIssue, resolvedScope, directories, catalogFilter])
-  const { tracking, attention, failures, workLabels } = useConversationTracking(directories, resolvedScope, queryRoots)
+  const { tracking, attention, failures } = useConversationTracking(directories, resolvedScope)
   const { profileLabels, hiddenProfileIds } = useMemo(() => {
     const enabled = collectEnabledPluginIds(store.plugins)
     return {
@@ -936,7 +929,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
         key={card.root.id}
         card={card}
         tracking={trackingWithHistory(tracking.get(card.root.id), resolved, card.root.id)}
-        workLabel={workLabels.get(card.root.id)}
         viewedConversationIds={card.root.unread ? effectiveViewedIds : EMPTY_VIEWED_IDS}
         active={rootPresence.active}
         split={rootPresence.splitSecondary}

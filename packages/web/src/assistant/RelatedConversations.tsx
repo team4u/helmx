@@ -6,8 +6,7 @@ import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { useProfilesSlice } from '../lib/store-context.js'
 import { useExpandedCards } from '../shell/use-collapsible-groups.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { ConversationSection } from '../overview/ConversationCard.js'
-import { ConversationList, ConversationRequests } from '../overview/ConversationList.js'
+import { ConversationList } from '../overview/ConversationList.js'
 import { conversationItemTitle, conversationSections } from '../overview/overview-model.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { trackingWithHistory, useTrackingHistory } from '../overview/use-tracking-history.js'
@@ -30,8 +29,8 @@ function usePreviewIds(ids: number[]) {
 }
 
 function requests(card: RelatedDetails) {
-  return card.requests.map(({ ask, work, source, project, root }) => ({ ask, isCurrent: work?.isCurrent,
-    context: [...new Set([project, root.id !== source.id && source.title, work?.title])].filter(Boolean).join(' / ') }))
+  return card.requests.map(({ ask, source, project, root }) => ({ ask,
+    context: [...new Set([project, root.id !== source.id && source.title])].filter(Boolean).join(' / ') }))
 }
 
 interface Actions {
@@ -76,7 +75,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   const names = useMemo(() => new Map(profiles.map(p => [p.id, p.name ?? p.id])), [profiles])
   const model = useMemo(() => relatedConversations(items, relations, t, sources, names, include, currentId),
     [items, relations, t, sources, names, include, currentId])
-  const { local, details } = model
+  const { details } = model
   const { resolved, error, retry } = useTrackingHistory(sources.trackingDocs,
     model.cards.flatMap(({ root }) => details.get(root.id)?.visible && root.parentConversationId === undefined ? [root.id] : []))
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
@@ -90,7 +89,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     actions.onLeave()
     host.openTarget(`conversation:${id}${entry ? `?entry=${entry}` : ''}`)
   }
-  if (showEmpty && !sections.length && !local) return <EmptyState compact title={copy.quiet} />
+  if (showEmpty && !sections.length) return <EmptyState compact title={copy.quiet} />
   return <ConversationRowMenuHost roots={model.cards.filter(card => details.get(card.root.id)?.visible).map(card => card.root)}>
     {error && <EmptyState compact title={t('shell.overview.trackingUnavailable')} action={<Button size="sm" onClick={retry}>{t('common.retry')}</Button>} />}
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
@@ -103,9 +102,9 @@ export function RelatedConversations({ items, relations, actions, include, sourc
         supplement: ({ root }) => {
           const card = details.get(root.id)!
           const result = card.result
-          const preview = result && card.visible && !card.resultShown && (!result.work || card.resultInWork)
+          const preview = result && card.visible && !card.resultShown
           return {
-            restricted: !card.visible, work: result?.work, workLabel: card.visible ? sources.workLabels.get(root.id) : undefined,
+            restricted: !card.visible,
             previewResult: !!preview && previews.has(root.id),
             actions: <>
               {card.related && <CardActions id={root.id} attach={actions.attachActions} />}
@@ -115,9 +114,5 @@ export function RelatedConversations({ items, relations, actions, include, sourc
             content: <ChangeDetails card={card} actions={actions} previews={previews} resolved={resolvedCards.has(root.id)} />,
           }
         } }} />
-    {local && <ConversationSection title={copy.localWork} className={sections.length ? 'overview-section-next' : undefined}>
-      {!!local.requests.length && <ConversationRequests asks={requests(local)} focus={actions.pinned} leave={actions.onLeave} />}
-      <ChangeDetails card={local} actions={actions} previews={previews} />
-    </ConversationSection>}
   </ConversationRowMenuHost>
 }

@@ -114,8 +114,7 @@ test('scoped blockers outrank running and completed trees in overview and sideba
   ])
   const { attention } = projectConversationTracking({ docs: [doc], directories: [] })
   const scope = { pluginId: 'projects', id: 'archived' }
-  const work = { workId: 'queued', title: 'Review', sourceConversationId: 5, targetConversationId: 9, phase: 'review', updatedAt: 1, requiresUser: true, scope }
-  const archived = projectConversationTracking({ docs: [{ byConversation: {}, work: [work] }], byId: new Map(conversations.map(c => [c.id, c])),
+  const archived = projectConversationTracking({ docs: [{ byConversation: {}, attentionScopes: { 9: [scope] } }],
     directories: [{ pluginId: scope.pluginId, byConversation: new Map([[9, { id: scope.id, archived: true }]]) }] })
   assert.equal(archived.attention.has(9), true)
   const background = new Map([[7, { active: true, summary: 'Compacting' }]])

@@ -67,25 +67,21 @@ describe('global-activity-ui', () => {
 
   test('sparse activity keeps approval and error targets, hydrates public tracking references, and batch reads the unread set', async () => {
     const pluginId = 'builtin:workflow'
-    const archived = makeConversation(31, { tags: ['helmx:archived'] })
     const root = makeConversation(10, { status: 'idle' })
     const failed = makeConversation(11, { status: 'error', parentConversationId: 10, stateChangeSeq: 5, lastError: 'Worker failed' })
     const approval = makeConversation(12, { status: 'idle', parentConversationId: 10, title: 'Pending worker' })
     const done = makeConversation(20, { status: 'done', unread: true, stateChangeSeq: 8 })
-    const target = makeConversation(30, { status: 'idle', title: 'Review the dispatch' })
-    const owner = makeConversation(32, { status: 'idle' })
+    const target = makeConversation(30, { status: 'idle', title: 'Review changes' })
     const linked = makeConversation(40, { status: 'idle' })
-    const work = (ownerConversationId: number) => ({ workId: 'w1', title: 'Dispatch', phase: 'review', requiresUser: true,
-      sourceConversationId: ownerConversationId, ownerConversationId, targetConversationId: target.id, summary: 'Needs review', updatedAt: 200 })
     const trackingDoc = 'tracking-index'
-    const tracking = (ownerId: number) => ({ byConversation: { 30: 'open' }, work: [work(ownerId)] })
-    const cold = new Map([approval, target, owner, archived, linked].map(c => [c.id, c]))
+    const tracking = { byConversation: { 30: 'open' }, attentionScopes: { 30: [null] } }
+    const cold = new Map([approval, target, linked].map(c => [c.id, c]))
     const store = makeTestStore({ authenticated: true, primaryTarget: { kind: 'overview' } })
     const snapshot = { bootId: 'sparse-activity', seq: 1, conversationCoverage: 'sparse' as const, conversations: [root, failed, done],
       pendingAsks: [], plugins: [makePlugin({ id: pluginId })], ui: [...WORKFLOW_UI, {
         pluginId, surface: 'plugin.slot', spec: { id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc, client: { module: 'index.tsx' } },
       }] satisfies PluginUiContribution[], pluginDocs: [
-        { pluginId, name: trackingDoc, value: tracking(owner.id) },
+        { pluginId, name: trackingDoc, value: tracking },
         { pluginId, name: 'runs-signal', value: { activityItems: [
           { id: 'linked', statusTone: 'done', title: 'Represented by a conversation', conversationId: linked.id },
           { id: 'standalone', statusTone: 'done', title: 'Standalone run', conversationId: 41 },
@@ -118,21 +114,20 @@ describe('global-activity-ui', () => {
       return jsonOk({ ok: true })
     }, async () => {
       await mountWithStore(store, <Probe />)
-      await waitForCondition(() => row(30)?.activity?.detail === 'Needs review' && activity.counts.unreadDone === 2)
+      await waitForCondition(() => row(30)?.activity?.statusTone === 'blocked' && activity.counts.unreadDone === 2)
       assert.deepEqual(activity.counts, { total: 4, needsAttention: 2, unreadDone: 2, running: 0 })
       assert.equal(attention.tone, 'failed')
       assert.deepEqual(row(10)?.activity?.erroredConversationIds, [11])
       assert.equal(row(10)?.conv?.id, 11)
       assert.equal(row(30)?.conv?.title, target.title)
-      assert.deepEqual([...reads].sort((a, b) => a - b), [30, 32, 40, 41])
+      assert.deepEqual([...reads].sort((a, b) => a - b), [30, 40, 41])
 
       await apply({ type: 'ask.upsert', ask: makeAsk({ conversationId: 12 }) })
       await waitForCondition(() => row(10)?.conv?.id === 12)
       assert.deepEqual(row(10)?.intent, { type: 'navigate', target: { kind: 'conversation', conversationId: 12 } })
       await apply({ type: 'conversation.upsert', conversation: { ...failed, status: 'idle' } })
       assert.equal(attention.tone, 'blocked')
-      await apply({ type: 'plugin.doc.updated', doc: { pluginId, name: trackingDoc, value: tracking(archived.id) } })
-      await waitForCondition(() => reads.has(31))
+      await apply({ type: 'plugin.doc.updated', doc: { pluginId, name: trackingDoc, value: { byConversation: tracking.byConversation } } })
       assert.equal(row(30), undefined)
 
       await act(async () => items.markAllDoneActivityReadFromOmnibox())

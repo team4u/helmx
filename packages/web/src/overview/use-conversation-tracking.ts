@@ -1,13 +1,10 @@
-import { conversationTrackingCandidates, isPlainObject, OVERVIEW_CARD_META_SLOT, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
+import { conversationTrackingCandidates, OVERVIEW_CARD_META_SLOT, projectConversationTracking } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useAuthenticated, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
-import { useActivityCopy } from '../assistant/activity-copy.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import type { HelmxZustandState } from '../lib/helmx-store.js'
 import { directorySources, useConversationGrouping, useDirectoryMembers } from './use-conversation-grouping.js'
 import { readConversationDirectory, withTrackedGroupMemberships, type TrackedGroupMemberships, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
-
-type SummaryLookup = Pick<ReadonlyMap<number, ConversationSummary>, 'get' | 'has'>
 
 export function trackingSources(pluginSlots: ReturnType<typeof useGroupedUi>['pluginSlots'], plugins: ReturnType<typeof usePlugins>) {
   const active = collectEnabledPluginIds(plugins)
@@ -55,28 +52,14 @@ export function useTrackedGroupDirectories(directories: readonly ConversationDir
     : withTrackedGroupMemberships(directory, tracked)) : directories, [directories, tracked])
 }
 
-export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope, queryRoots?: ReadonlyMap<number, ConversationSummary>) {
-  const { phases, attention: attentionLabel } = useActivityCopy()
+export function useConversationTracking(directories: readonly ConversationDirectory[], scope?: ConversationScope) {
   const { docs, ready } = useConversationTrackingDocs()
   const resolved = useTrackedGroupDirectories(directories)
   const trackingScope = useMemo(() => scope && { ...scope, directory: resolved.find(directory => directory.key === scope.directory.key) ?? scope.directory }, [scope, resolved])
-  const hasWork = useMemo(() => Object.values(docs).some(doc => isPlainObject(doc) && Array.isArray(doc.work) && doc.work.length), [docs])
-  const byId = useHelmxSelector(s => hasWork && s.auth.sseConnected && s.auth.authenticated ? s.summaryById : undefined)
-  return useMemo(() => {
-    const workLabels = new Map<number, string>()
-    const lookup: SummaryLookup | undefined = byId && queryRoots?.size ? {
-      get: id => byId.get(id) ?? queryRoots.get(id),
-      has: id => byId.has(id) || queryRoots.has(id),
-    } : byId
-    const { tracking, attention, failures } = projectConversationTracking({
-      docs: Object.values(docs), directories: resolved, byId: lookup, scope: trackingScope,
-      onWork(id, work, failed) {
-        if (failed && !work.executionFailed) return
-        workLabels.set(id, work.requiresUser || work.executionFailed ? work.summary || attentionLabel : phases.review!)
-      },
-    })
-    return { tracking, attention, failures, workLabels, trackingDocs: docs, ready }
-  }, [docs, resolved, trackingScope, byId, phases, attentionLabel, ready, queryRoots])
+  return useMemo(() => ({
+    ...projectConversationTracking({ docs: Object.values(docs), directories: resolved, scope: trackingScope }),
+    trackingDocs: docs, ready,
+  }), [docs, resolved, trackingScope, ready])
 }
 
 // Keep pending requests visible even before the summary or project directory arrives.
@@ -92,7 +75,6 @@ export function tabAttention(state: HelmxZustandState) {
       const { attention, failures } = projectConversationTracking({
         docs: Array.from(sources.keys(), key => live.pluginDocs[key]),
         directories: directories.map(d => withTrackedGroupMemberships(d, auth.sseConnected ? state.trackedGroupMemberships : undefined)),
-        byId: auth.authenticated && auth.sseConnected ? state.summaryById : undefined,
       })
       for (const id of attention) signals.set(id, failures.has(id) ? 'failed' : 'blocked')
     }

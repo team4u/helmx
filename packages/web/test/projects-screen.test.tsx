@@ -35,7 +35,7 @@ const slots = [
   slot('builtin:notes', 'notes-picker', 'builtin:notes/picker', 'notes-picker.tsx', 'NotesPicker'),
   slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
   slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
-  slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'WorkHistory'),
+  slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'MessageHistory'),
   slot(collaborationId, 'results', 'builtin:collaboration/results', 'results.tsx', 'RecentResults'),
 ]
 const registry = (enabled: boolean) => ({
@@ -156,7 +156,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         ] : [], hasMore: false }
         throw new Error(`Unexpected Notes action ${action}`)
       }
-      if (['work', 'work_detail', 'work_update', 'track'].includes(action)) assert.equal(_id, collaborationId)
+      if (['messages', 'track'].includes(action)) assert.equal(_id, collaborationId)
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
         case 'list': return { projects: [archive, state.project], summaries }
@@ -170,12 +170,14 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         case 'create': return { ...project, name: args.name }
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
-        case 'work_update': return { phase: 'cancelled', stoppedWaiting: true }
-        case 'work_detail': return state.results.find(r => 'workId' in r && r.workId === args.workId)
-        case 'work': return args.orderBy === 'resultAt' ? { total: state.results.length, items: state.results.slice(0, Number(args.limit)) }
-          : args.targetConversationId === 4
-          ? { total: 1, items: [{ workId: 'review', ownerConversationId:1,revision:1, ownerVersion: 0, title: 'Review code', phase: 'active', operations: ['stop_waiting'], scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
-          : { total: 0, items: [] }
+        case 'messages': {
+          const rows = args.intent === 'result' ? state.results : args.conversationId === 4 ? [
+            { messageId: 'b'.repeat(32), title: 'Review code', text: 'Check the release', sourceConversationId: 1, targetConversationId: 4, createdAt: 40 },
+          ] : []
+          const items = rows.filter(row => (!args.messageId || 'messageId' in row && row.messageId === args.messageId)
+            && (!args.q || 'title' in row && String(row.title).includes(String(args.q))))
+          return { total: items.length, items: items.slice(0, Number(args.limit ?? 10)), unavailable: [] }
+        }
         case 'artifacts': return { total: 0, items: [] }
         case 'file_conversation': return { conversationId: args.resourceId === 'readme' ? 1 : null }
         case 'activity': {
@@ -445,7 +447,7 @@ test('project conversation details open execution and source links', async () =>
   assert.deepEqual(h.logs.screens, ['screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
 })
 
-test('conversation details support tracking, resolving, reopening and closing a request', async () => {
+test('conversation details support tracking, resolving and reopening', async () => {
   const h = setup()
   h.state.items = initialItems
   const { setParams } = await mountPage(detail, h)
@@ -461,9 +463,6 @@ test('conversation details support tracking, resolving, reopening and closing a 
     { conversationId: 2, tracking: 'open' }, { conversationId: 4, tracking: 'resolved' },
     { conversationId: 4, tracking: null }, { conversationId: 5, tracking: 'open' },
   ])
-  await manage(4, 'Stop waiting for report')
-  await click('Stop waiting for report', confirm())
-  assert.deepEqual(h.last('work_update'), { workId: 'review', conversationId: 1, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'stop_waiting', requestId: 'stop-review-1-0' })
 })
 
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
@@ -1006,7 +1005,7 @@ test('workbench shows shared resources and compares anchored history results onl
   }
   await h.withMount(<Panel conversation={conversation} primaryConversationId={conversation.id} />, async ({ container }) => {
     assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
-    assert.deepEqual(h.last('work'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 0 })
+    assert.deepEqual(h.last('messages'), { scope: { pluginId, id: 'alpha' }, range: 'project', intent: 'result', limit: 0 })
     assert.match(container.textContent!, /Working directories/)
     assert.match(container.textContent!, /Reference materials/)
     assert.match(container.textContent!, /Recent artifacts/)
@@ -1304,82 +1303,43 @@ test('a pending membership refresh removes stale project commands and a late res
 })
 
 
-test('project activity and work execution notifications refresh only the selected assignment once', async () => {
-  const h = await mountPage({ ...detail, dialog: 'conversation-4' })
-  h.state.results = [{ workId: 'review', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4,
-    revision: 1, phase: 'active', title: 'Review code', text: 'Check details', reports: [], changes: [], operations: [], unavailable: [] }]
-  const reads = () => h.logs.actions.filter(a => a.actionId === 'work_detail').length
-  const notify = async (revision: number, workId: string) => {
-    await act(async () => h.publishDoc('revision', { revision: 1, executions: { revision, recent: [workId] } }, collaborationId))
-    await h.invalidateProject()
-  }
-  await click('Work details', dialog())
-  assert.equal(reads(), 1)
-  await notify(1, 'other')
-  assert.equal(reads(), 1)
-  await notify(2, 'review')
-  assert.equal(reads(), 2)
-  await h.revise()
-  assert.equal(reads(), 3)
-})
-
-test('request history retains a transferred sender number without linking outside the project', async () => {
+test('project conversation details search message history in the selected scope and open the exact message', async () => {
   const h = await mountPage({ ...detail, dialog: 'conversation-4' })
   assert.deepEqual(h.last('activity'), { ...detail, rootId: 4 })
-  const requests = () => mustQuery<HTMLElement>(dialog(), '[aria-label="Requests"]')
-  assert.ok(requests().querySelector('.helmx-list-row-trigger'))
-  await h.revise({ byConversation: { 1: 'other', 4: 'alpha' } })
-  assert.match(requests().textContent!, /#1/)
-  assert.ok(!requests().querySelector('.helmx-list-row-trigger'))
+  const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Message history"]')
+  await typePluginSearch(search, 'Review')
+  const query = h.last('messages')
+  assert.equal(query?.conversationId, 4)
+  assert.equal(query?.targetConversationId, 4)
+  assert.deepEqual(query?.scope, { pluginId, id: 'alpha' })
+  assert.equal(query?.range, 'project')
+  assert.equal(query?.q, 'Review')
+  await click(/Review code/, dialog())
+  assert.equal(h.last('messages')?.messageId, 'b'.repeat(32))
+  assert.match(dialog().textContent!, /Check the release/)
+  await click('Back to history', dialog())
+  assert.equal(mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Message history"]').value, 'Review')
 })
 
-test('project results open from resources and support back, deep links and source jumps', async () => {
+test('project resources open result messages, retain the screen route and preview cited evidence', async () => {
   const h = setup()
-  const workId = 'abc1'.repeat(8)
-  h.state.results = [{ workId, scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
-    revision: 1, phase: 'review', reportId: 'ok', reportAt: 90, delivery: 'delivered', summary: 'Tests passed',
-    reports: [{ workId, targetConversationId: 2, revision: 1, reportId: 'ok', kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
-  const route = { ...detail, dialog: `results-2-${workId}` }
+  const messageId = 'abc1'.repeat(8)
+  h.state.results = [{ messageId, sourceConversationId: 2, targetConversationId: 1, title: 'Tests passed', text: 'Ran unit tests',
+    createdAt: 90, intent: 'result', evidence: [{ conversationId: 2, entryId: 17 }] }]
   const { container, setParams } = await mountPage(detail, h, <SplitProjects />)
   await click('Recent results 1', container)
   assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { dialog: 'results-all' }, push: true })
   await click(/Tests passed/, dialog())
-  assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { dialog: route.dialog } })
-  assert.match(dialog().textContent!, /Run unit tests/)
-  await setParams(detail)
-  assert.ok(!document.querySelector('[role="dialog"]'))
-  await setParams(route)
-  await click('View source', dialog())
-  assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=17'])
+  assert.equal(h.last('messages')?.messageId, messageId)
+  assert.match(dialog().textContent!, /Ran unit tests/)
+  await click(/Evidence #2/, dialog())
+  assert.deepEqual(h.logs.previews, [[2, 17]])
   assert.deepEqual(h.logs.paramUpdates.at(-1)?.patch, { dialog: undefined })
-  await click('Recent results 1', container)
-  assert.equal(h.logs.paramUpdates.at(-1)?.patch.dialog, 'results-all')
+  await setParams({ ...detail, dialog: 'results-all' })
+  assert.match(dialog().textContent!, /Tests passed/)
   await setParams(detail)
   assert.ok(!document.querySelector('[role="dialog"]'))
   assert.match(container.textContent!, /Memory for alpha/)
-})
-
-test('an unrelated directory revision keeps the active workbench report mounted until its own member moves', async () => {
-  const h = setup()
-  const assigned = { connected: true, hasValue: true, deleted: false, value: member }
-  h.port.getSessionDocState = () => assigned
-  const workId = 'a'.repeat(32)
-  h.state.results = [{ workId, scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
-    revision: 1, phase: 'review', reportId: 'ok', reportAt: 90, delivery: 'delivered', summary: 'Tests passed',
-    reports: [{ workId, targetConversationId: 2, revision: 1, reportId: 'ok', kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
-  await h.withMount(<Panel conversation={conversation} />, async () => {
-    await click('Recent results 1')
-    await click(/Tests passed/, dialog())
-    const previous = dialog()
-    const gate = delayMembership(h)
-    await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other', 8: 'other' } })
-    assert.ok(dialog() === previous)
-    await act(async () => gate.resolve())
-    assert.ok(dialog() === previous)
-    assert.match(dialog().textContent!, /Run unit tests/)
-    await h.revise({ byConversation: { 1: 'alpha', 2: 'other' } })
-    assert.ok(!document.querySelector('[role="dialog"]'))
-  })
 })
 
 function enableGroupActivity(h: ReturnType<typeof setup>) {

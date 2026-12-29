@@ -42,7 +42,6 @@ function setup(readTracking?: (ids: number[]) => Promise<unknown>) {
         assert.equal(plugin, pluginId)
         calls.push([action, input, id])
         if (action === 'discussion_source') return { conversationId: id, profileId: 'author', scope: null, reference: { provider: pluginId, id: '2', label: 'Two', target: 'conversation:2' } }
-        if (action === 'work') return { total: 0, items: [], unavailable: [] }
         if (action === 'tracking_by_ids') return readTracking?.((input as { conversationIds: number[] }).conversationIds)
         return input
       },
@@ -67,7 +66,6 @@ test('the top-level menu subscribes only while open, targets its own pane and re
     assert.equal(h.listeners.size, 0)
     await openMenu(split)
     assert.deepEqual([...h.listeners.values()], [2])
-    assert.ok(!menuItem('Work history'))
     assert.ok(menuItem('Loading follow-up…')?.hasAttribute('data-disabled'))
     await h.update('open')
     await h.update('open', false)
@@ -86,16 +84,14 @@ test('the top-level menu subscribes only while open, targets its own pane and re
   })
 })
 
-function relatedStore(closed = false) {
+function relatedStore() {
   const calls: { action: string; input: unknown; id?: number }[] = []
-  const work = { title: 'Archived review', workId: 'a'.repeat(32), sourceConversationId: 2, targetConversationId: 3, ownerConversationId: 2,
-    phase: 'completed', next: 'none', operations: [], revision: 1, ownerVersion: 0, summary: 'Review complete', updatedAt: 120 }
   seedPluginClientModule(pluginId, 'topics.tsx', threads)
   const store = makeTestStore({
     conversations: [...conversations, makeConversation(3, { tags: ['helmx:archived'] })],
     conversationDetails: { 2: { ...conversations[1]!, entries: [] } }, rightTarget: { kind: 'conversation', conversationId: 2 },
     plugins: [makePlugin({ id: pluginId, clientHashes: { 'topics.tsx': 'seeded' } })],
-    pluginDocs: { [`${pluginId}/revision`]: { generation: 'one', revision: 1, recent: [] }, [`${pluginId}/scope-directory`]: null,
+    pluginDocs: { [`${pluginId}/revision`]: { generation: 'one', revision: 1 }, [`${pluginId}/scope-directory`]: null,
       [`${pluginId}/tracking-index`]: { byConversation: {} } },
     uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
       scope: { topLevelOnly: true }, client: { module: 'topics.tsx', export: 'TopicView' } } }],
@@ -103,35 +99,34 @@ function relatedStore(closed = false) {
       assert.equal(plugin, pluginId)
       calls.push({ action, input, id })
       if (action === 'topics') return { topics: [] }
-      if (action === 'work') return { total: Number(closed), items: closed ? [work] : [], unavailable: [] }
+      if (action === 'relations') return { items: [] }
+      if (action === 'messages') return { total: 1, items: [{ messageId: 'a'.repeat(32), sourceConversationId: 2, targetConversationId: 3, text: 'Archived message', createdAt: 1 }], unavailable: [] }
       assert.fail(`Unexpected ${action}`)
     } },
   })
   return { store, calls }
 }
 
-for (const closed of [false, true]) test(`Related in a split pane opens history without cards or extra reads, closed work=${closed}`, async () => {
-  const { store, calls } = relatedStore(closed)
+test('Related in a split pane opens searchable history even with no active peers', async () => {
+  const { store, calls } = relatedStore()
   await withStoreRoot(store, <ConversationPane conversationId={2} isSplit />, async ({ host }) => {
-    assert.ok(!calls.some(c => c.action === 'work'))
     await actClick(mustQuery(host, '.conversation-changes-trigger'))
     const related = mustQuery(document, '[role="dialog"]')
     assert.match(related.textContent!, /No related conversations/)
-    const trigger = buttonByText(related, 'Work history')
+    const trigger = buttonByText(related, 'History')
     assert.equal(related.querySelectorAll('article').length, 0)
-    const initial = calls.slice()
-    assert.deepEqual(calls.filter(c => c.action === 'work'), [{ action: 'work', input: { conversationId: 2, includeClosed: true, limit: 100 }, id: 2 }])
+    assert.ok(!calls.some(c => c.action === 'messages'))
     await actClick(trigger)
     const history = document.querySelectorAll<HTMLElement>('[role="dialog"]')[1]!
-    assert.match(history.textContent!, closed ? /Archived review.*Completed/ : /No work found/)
-    assert.deepEqual(calls, initial)
+    assert.match(history.textContent!, /Archived message/)
+    assert.ok(history.querySelector('input[aria-label="Message history"]'))
+    assert.equal(calls.at(-1)?.id, 2)
     await actClick(mustQuery(history, '[aria-label="Close"]'))
     assert.ok(related.isConnected && !history.isConnected)
     await actClick(trigger)
     await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
     assert.ok(!trigger.isConnected && related.isConnected)
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
-    assert.deepEqual(calls, initial)
   })
 })
 

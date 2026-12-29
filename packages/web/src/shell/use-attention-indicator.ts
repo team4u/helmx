@@ -1,7 +1,7 @@
-import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, isPlainObject, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
+import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
-import { trackingSources, useConversationTracking, useTrackedGroupDirectories } from '../overview/use-conversation-tracking.js'
+import { useConversationTracking } from '../overview/use-conversation-tracking.js'
 import { compareSummaries, conversationIndex } from '../lib/conversation-index.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -124,43 +124,18 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
   }, [conversations, live, liveById, liveBackground, livePending, summaries, missing, workbenchPanels, docs, locale, t])
 }
 
-function includeTrackingWorkReferences(docs: Readonly<Record<string, unknown>>, ids: Set<number>) {
-  for (const doc of Object.values(docs)) {
-    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation) || !Array.isArray(doc.work)) continue
-    for (const work of doc.work) {
-      if (!isPlainObject(work) || work.ask || work.phase === 'completed' || work.phase === 'cancelled' ||
-        !(work.requiresUser === true || work.executionFailed === true || work.phase === 'review')) continue
-      if (typeof work.targetConversationId !== 'number') continue
-      for (const id of [work.targetConversationId, work.ownerConversationId]) {
-        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
-      }
-    }
-  }
-}
-
 export function useActivityTrees() {
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
-  const { pluginSlots } = useGroupedUi()
-  const { all: catalog, directoryIssue } = useConversationGrouping('status')
-  const all = useTrackedGroupDirectories(catalog)
+  const { all, directoryIssue } = useConversationGrouping('status')
   const directoriesReady = directoryIssue === undefined
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const keys = useMemo(() => [...trackingSources(pluginSlots, plugins).keys()], [pluginSlots, plugins])
-  const docs = usePluginDocsSubset(keys)
-  const referencedIds = useMemo(() => {
-    if (!directoriesReady) return NO_CONVERSATION_IDS
-    const { attention } = projectConversationTracking({ docs: Object.values(docs), directories: all })
-    includeTrackingWorkReferences(docs, attention)
-    return attention
-  }, [docs, all, directoriesReady])
-  const activity = useActivityConversations(referencedIds)
+  const { attention, failures } = useConversationTracking(all)
+  const activity = useActivityConversations(directoriesReady ? attention : undefined)
   const { conversations, background } = activity
-  const byId = conversationIndex(conversations)
-  const { attention, failures, workLabels } = useConversationTracking(all, undefined, byId)
   const trees = useMemo(() => {
     const rawTrees = collectAttentionTrees({ conversations, profiles, plugins, background })
-    if (!asks.size && (!directoriesReady || !attention.size && !workLabels.size)) return rawTrees
+    if (!asks.size && (!directoriesReady || !attention.size)) return rawTrees
     return rawTrees.map(raw => {
       const tree = projectAttentionTree(raw, directoriesReady ? { attention, failures, asks } : { asks })
       // An ask upsert can precede the summary. The signal still belongs to the focused child.
@@ -169,10 +144,9 @@ export function useActivityTrees() {
           ? { ...member, pendingAskCount: asks.get(member.id)!.length } : member)
         return { ...tree, members }
       }
-      const workLabel = directoriesReady ? workLabels.get(tree.root.id) : undefined
-      return workLabel && !tree.hasWaiting && !tree.hasMachineActive ? { ...tree, workLabel } : tree
+      return tree
     })
-  }, [conversations, profiles, plugins, background, attention, failures, asks, workLabels, directoriesReady])
+  }, [conversations, profiles, plugins, background, attention, failures, asks, directoriesReady])
   return { ...activity, trees }
 }
 

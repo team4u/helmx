@@ -128,7 +128,7 @@ test('attention matches the scope owner and live membership, including reactivat
   })
 })
 
-test('sidebar, overview and global activity agree on scoped work blockers, unread reviews and inactive work', async t => {
+test('sidebar, overview and global activity agree on explicit reminders, real errors and unread results', async t => {
   const { withStoreRoot } = await import('./helpers/host-store.js')
   const { Sidebar } = await import('../src/shell/Sidebar.js')
   const { useGlobalActivity } = await import('../src/shell/use-global-activity.js')
@@ -136,20 +136,14 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
   const { seedPluginClientModule, resetPluginClientCache } = await import('../src/lib/plugin-client.js')
   seedPluginClientModule('tasks', 'index.tsx', { Badge: () => null })
   t.onTestFinished(resetPluginClientCache)
-  const work = ['blocked', 'uncertain', 'review', 'blocked', 'waiting', 'blocked'].map((phase, i) => ({
-    workId: `job-${i}`, title: `Job ${i}`, phase, updatedAt: 100, sourceConversationId: 7, targetConversationId: i + 1,
-    ownerConversationId: 7,
-    ...(i === 1 && { requiresUser: true, summary: 'Choose an owner' }),
-    ...(i === 3 && { executionFailed: true, summary: 'Build failed' }),
-    ...(i === 5 && { targetScope: { pluginId: 'other', id: 'missing' } }),
-  }))
+  const ids = [1, 2, 3, 4, 5, 6]
   const store = makeTestStore({ primaryTarget: { kind: 'overview' },
     plugins: [makePlugin({ id: 'tasks', clientHashes: { 'index.tsx': 'seeded' } })],
     uiContributions: [{ pluginId: 'tasks', surface: 'plugin.slot', spec: {
       id: 'badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'index.tsx', export: 'Badge' },
     } }],
-    conversations: Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, i === 2 ? { status: 'done', unread: true } : {})),
-    pluginDocs: { 'tasks/live': { byConversation: { 1: 'open', 2: 'resolved', 3: 'open', 4: 'resolved' }, attentionScopes: { 1: [null] }, work,
+    conversations: Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, i === 2 ? { status: 'done', unread: true } : i === 3 ? { status: 'error', lastError: 'Build failed' } : {})),
+    pluginDocs: { 'tasks/live': { byConversation: { 1: 'open', 2: 'resolved', 3: 'open', 4: 'resolved' }, attentionScopes: { 1: [null], 2: [null], 6: [{ pluginId: 'other', id: 'missing' }] },
       history: { sessionDoc: 'tracking', action: 'tracking_by_ids', generation: 'sidebar-history', revision: 1 } } },
     actionOverrides: { invokePluginAction: async (pluginId, actionId, input) => {
       assert.equal(pluginId, 'tasks')
@@ -163,24 +157,20 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
   function Probe() {
     const activity = useGlobalActivity()
     const { indicator } = useGlobalAttention()
-    return createElement('output', { title: activity.items.find(i => i.conversationId === 3)?.detail }, JSON.stringify([indicator.totalCount, activity.items.map(i => [i.conversationId, i.statusTone]).sort()]))
+    return createElement('output', null, JSON.stringify([indicator.totalCount, activity.items.map(i => [i.conversationId, i.statusTone]).sort()]))
   }
   await withOverview(store, ({ container }) => {
-    assert.match(cardById(container, 2)!.textContent!, /Choose an owner/)
     assert.match(cardById(container, 4)!.textContent!, /Build failed/)
-    assert.match(cardById(container, 3)!.textContent!, /Awaiting review/)
-    assert.deepEqual(work.map(({ targetConversationId: id }) => cardById(container, id)?.querySelector('.overview-card-status-slot [data-tone]')?.getAttribute('data-tone') ?? null), tones)
+    assert.deepEqual(ids.map(id => cardById(container, id)?.querySelector('.overview-card-status-slot [data-tone]')?.getAttribute('data-tone') ?? null), tones)
   })
   await withStoreRoot(store, createElement('div', null, createElement(Sidebar), createElement(Probe)), async ({ host }) => {
-    assert.match(host.querySelector('[data-conversation-id="3"]')!.textContent!, /Awaiting review/)
-    assert.equal(host.querySelector('output')!.title, 'Awaiting review')
     const summary = () => JSON.parse(host.querySelector('output')!.textContent!)
     assert.deepEqual(summary(), [4, [[1, 'blocked'], [2, 'blocked'], [3, 'done'], [4, 'failed']]])
-    assert.deepEqual(work.map(({ targetConversationId: id }) => host.querySelector(`[data-conversation-id="${id}"] .sidebar-status-slot [data-tone]`)?.getAttribute('data-tone') ?? null), tones)
+    assert.deepEqual(ids.map(id => host.querySelector(`[data-conversation-id="${id}"] .sidebar-status-slot [data-tone]`)?.getAttribute('data-tone') ?? null), tones)
     const resolved = () => host.querySelector('[data-conversation-id="7"] .sidebar-tracking')?.getAttribute('title')
     await waitForCondition(() => resolved() === 'Resolved')
     act(() => store.updateLive(s => ({ ...s, plugins: [] })))
     assert.equal(resolved(), undefined)
-    assert.deepEqual(summary(), [1, [[3, 'done']]])
+    assert.deepEqual(summary(), [2, [[3, 'done'], [4, 'failed']]])
   }, { tooltip: true })
 })
