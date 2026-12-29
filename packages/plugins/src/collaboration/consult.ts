@@ -188,7 +188,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
       const answer = truncate(text, 32000)
       const result: Advice = {
         ...pickDefinedFields(record.target, 'targetConversationId'), ...(scope && { targetScope: scope }),
-        profileId: peer.profileId, model: peer.model, nodeId: peer.nodeId ?? 'local', cwd: peer.cwd,
+        ...environment(peer),
         materials: record.materials, entryIds: record.target.entryIds ?? [], answer, truncated: answer !== text,
       }
       record.outcome = { status: 'completed', result }

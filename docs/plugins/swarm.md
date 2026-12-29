@@ -83,8 +83,8 @@ flowchart LR
 ### 4. 结单、分支保留（`keepWorktree`）与非 Linux 清理（`allowUnverifiedUsage`）
 
 - `swarm_archive_worker`（单个归档）与 `swarm_close_group`（整组结单）：
-  1. 若成员仍在执行，默认拒绝 `409 swarm_worker_busy`（`close_group` 传 `abortRunning: true` 先并发对全部忙碌成员发起受守护中止，再统一等待结算至空闲；仍未空闲则拒报 `409 swarm_worker_busy`）；
-  2. 检查受管工作树是否有未提交修改或未合入提交，发现即拒报 `409 swarm_worktree_unmerged`；
+  1. 若成员仍在执行，默认返回 `409 swarm_worker_busy`。`close_group` 传 `abortRunning: true` 时先逐个请求中止，处理在途唤醒后再统一等待结算。若检测到新回合或成员仍忙，结单返回 `409 swarm_worker_busy`。
+  2. 归档、结组和复查保留分支都按当前合入基准判断。黑板快照的 `commitsAhead` 记录相对创建时基线的领先数，分支合入后仍可能为正。`retainedWorktrees` 的同名字段优先取检视结果的 `unmergedCommits`。默认情况下，活跃成员的工作树有未提交修改或未合入提交时，操作返回 `409 swarm_worktree_unmerged`。Worktree 在实际清理前还会在锁内复核。
   3. **`keepWorktree: true`**：释放 `ManagedWorktreeHold` 持有锁并归档成员，但保留有改动或未合入的工作树与分支，结果写入 `retainedWorktrees`（含 `memberName`、`nodeId`、`worktreeId`、`branch`、`path`、`commitsAhead`）；`close_group` 期间已干净合入的其他工作树仍正常清理；
   4. **`allowUnverifiedUsage: true`（CLI `--allow-unverified-usage`）**：若目标节点不支持进程占用扫描（如 macOS / Windows），默认策略会安全释放持有锁并正常完成结单/归档，但**保留未删除的干净工作树目录**并在 `uncleanedWorktrees` / `uncleanedWorktree`（`reason: 'usage_unverifiable'`）显式提示；人工确认无进程占用后可单独调用 `cleanup_worktree` 或直接传 `allowUnverifiedUsage: true` 清理；
   5. **`force: true`**：仅越过脏工作区/未合入守卫（放弃未合入改动），占用（持有锁、在跑成员、进程扫描）、归属、Git `locked` 校验及 `swarm_worker_busy` 仍严格拒绝。

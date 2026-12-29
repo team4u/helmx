@@ -4,12 +4,13 @@
  */
 import { availableParallelism } from 'node:os'
 import {
-  omitUndefined,
+  MODEL_THINKING_LEVELS, omitUndefined, pickDefinedFields,
   activeSchemaFieldBranch, agentTypeSyntaxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, definePlainJsonProperty,
   ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, formatValidationIssues, FORBIDDEN_JSON_KEY_SET, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
   readSchemaFieldCondition, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, validateOrThrow, type JsonSchema, type SchemaFormInputIssue,
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
+import { EXECUTION_FIELDS } from '../agent-execution.js'
 import { validateBoundaryValue } from './boundary-core.js'
 import type {
   CompiledSchema, JournalAgentExecution, JournalScope,
@@ -27,8 +28,7 @@ export const MAX_AGENT_ATTEMPTS = 10
 export const MAX_WORKFLOW_SLEEP_MS = 3_600_000
 const PREVIEW_LENGTH = 200
 
-/** Shared effort levels across subagent tool, DSL agent(), and kernel THINKING_LEVELS. */
-export const EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export const EFFORT_LEVELS = MODEL_THINKING_LEVELS
 const EFFORT_SET: ReadonlySet<string> = new Set(EFFORT_LEVELS)
 
 export class WorkflowRuntimeError extends Error {}
@@ -566,13 +566,8 @@ export function executionResumeRef(info?: Pick<JournalAgentExecution, 'execution
   return info?.executionId ?? (info?.conversationId === undefined ? undefined : String(info.conversationId))
 }
 
-export function executionSnapshotOf(node: {
-  nodeId?: string; conversationId?: number; executionId?: string; effectiveCwd?: string; worktree?: unknown
-}): JournalAgentExecution | undefined {
-  const snap = omitUndefined<JournalAgentExecution>({
-    nodeId: node.nodeId, conversationId: node.conversationId, executionId: node.executionId,
-    effectiveCwd: node.effectiveCwd, worktree: node.worktree as Record<string, unknown> | undefined,
-  })
+export function executionSnapshotOf(node: JournalAgentExecution): JournalAgentExecution | undefined {
+  const snap = pickDefinedFields(node, ...EXECUTION_FIELDS, 'worktree')
   return Object.keys(snap).length > 0 ? snap : undefined
 }
 

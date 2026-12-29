@@ -59,7 +59,6 @@ import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchT
 import { PresetStore, WorkflowLibrary } from './library-store.js'
 import { applyTerminalResumability, inspectRunResumability, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
 import {
-  applyNodeModelSpec,
   assertValidAbsoluteCwd,
   assertValidNodeIdOption,
   assertValidProfileId,
@@ -90,7 +89,9 @@ import {
   type ResolvedWorkflowScriptSource,
   type WorkflowScriptSourceInput,
 } from './script-source.js'
-import { normalizeWorkflowThinkingLevel } from './spawn-bridge.js'
+import { normalizeThinkingLevel } from '../../shared-helpers.js'
+import { matchesConversationEnvironment, conversationEnvironment } from '../../conversation-state.js'
+import { applyNodeModelSpec } from '../agent-execution.js'
 import { SubagentRunDriver, type BackgroundOptions } from './subagent-driver.js'
 import type {
   ActiveRun,
@@ -1131,7 +1132,7 @@ export class WorkflowService {
 
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {
     const model = this.core.redact(spec.model.trim()) || undefined
-    const thinking = normalizeWorkflowThinkingLevel(spec.thinkingLevel)
+    const thinking = normalizeThinkingLevel(spec.thinkingLevel)
     const active = this.core.live.get(runId)
     if (active !== undefined) {
       const node = active.progress.orderedNodes().find((candidate) => candidate.id === nodeId)
@@ -1269,7 +1270,8 @@ export class WorkflowService {
 
     const callerConversationId = context?.callerConversationId === conversationId ? undefined : context?.callerConversationId
     const parent = conversationId !== undefined ? this.requireConversation(conversationId, `会话 ${conversationId} 不存在，无法在其下运行工作流`) : undefined
-    const sourceTarget = parent ?? target
+    const parentEnvironment = parent && conversationEnvironment(parent)
+    const sourceTarget = parentEnvironment ?? target
     const { nodeId: sourceNodeId = 'local', cwd: sourceCwd } = sourceTarget
     let source: ResolvedWorkflowScriptSource | undefined
     let binding: { meta: WorkflowMeta; checkedAt: number } | undefined
@@ -1342,7 +1344,7 @@ export class WorkflowService {
     if (referenced && parent === undefined) {
       throw new HelmxError('validation_error', '引用的工作流须绑定会话以确认运行参数和执行环境', 400)
     }
-    const approvalRequired = referenced && parent !== undefined && launchedName !== undefined
+    const approvalRequired = referenced && parent !== undefined && parentEnvironment !== undefined && launchedName !== undefined
     if (approvalRequired) {
       if (this.confirmLaunch === undefined) {
         throw new HelmxError('workflow_approval_unavailable', '工作流运行确认不可用', 500)
@@ -1375,7 +1377,7 @@ export class WorkflowService {
         done.resolve()
       }
       const currentTarget = this.core.host.getConversation(parent.id)
-      if ((currentTarget.nodeId ?? 'local') !== sourceNodeId || currentTarget.cwd !== sourceCwd || currentTarget.profileId !== parent.profileId) {
+      if (!matchesConversationEnvironment(currentTarget, parentEnvironment)) {
         throw new HelmxError('workflow_target_changed', `会话 ${parent.id} 的执行环境已改变，请重新提交运行请求`, 409)
       }
       if (readSavedScript(this.core.library, launchedName).script !== script || this.core.redact(script) !== script) {

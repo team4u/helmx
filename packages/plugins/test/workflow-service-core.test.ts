@@ -681,6 +681,27 @@ test('agent timeoutMs 边界拒绝、resumeAgent 透传 requestId、label 校验
 
 // --- abort 兄弟隔离 / suspend action 终态 / 跨重启 resumeRef / corrupt header / 并发 resume 409 ---
 
+test('引用审批后复核 Profile、节点和目录，允许同一环境内换模型', async (t) => {
+  const initial = { ...makeParent(1, '/repo'), nodeId: undefined, profileId: 'assistant' }
+  let current: ReturnType<typeof makeParent> = initial
+  let change: Partial<typeof current> = {}
+  const service = openTestService(t, {
+    host: makeWorkflowServiceHost({ getConversation: () => current }),
+    confirmLaunch: async ({ args }) => { current = { ...initial, ...change }; return args },
+  })
+  await service.save({ script: `${META('review')}return true` })
+  const request = { conversationId: 1, reference: 'review' }
+  for (const patch of [{ profileId: 'other' }, { nodeId: 'remote' }, { cwd: '/other' }]) {
+    change = patch
+    current = initial
+    await assertRejectsCode(() => service.run(request), 'workflow_target_changed', 409)
+  }
+  current = initial
+  change = { nodeId: 'local', model: 'test/other' }
+  const run = await runAndWait(service, request)
+  assert.equal(service.getRun(run.id).status, 'completed')
+})
+
 test('abort(runId) 不污染父会话取消态，兄弟后台 run 正常向父会话汇报', async (t) => {
   const settledIds: string[] = []
   const victimEntered = deferred<void>(), siblingEntered = deferred<void>(), releaseSibling = deferred<void>()

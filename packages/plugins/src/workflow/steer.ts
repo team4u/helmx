@@ -3,6 +3,7 @@
  */
 import { HelmxError, s, type Infer } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
+import { isStatusActiveRun } from '../conversation-state.js'
 import { assertEligibleHelmxChild, createSafeParentLookup, type ChildEligibilityPorts } from './lineage.js'
 import { compactObj } from './runs/run-repository.js'
 
@@ -98,7 +99,7 @@ export async function steerBackgroundSubagent(
     humanOwnedMessage: (id) => `子会话 ${id} 归属 human（人类直连会话），禁止自动化插话（看门狗红线；仅 helmx 归属的后台会话可 steer）`,
     cancellingMessage: (id) => `子会话 ${id} 正在取消，拒绝插话`,
     checkSummary: (summary) => {
-      if (summary.status !== 'working' && summary.status !== 'blocked') {
+      if (!isStatusActiveRun(summary.status)) {
         throw steerError('steer_subagent_not_running', `子会话 ${childId} 当前状态为 ${summary.status}，没有可插话的在途回合`, 409, {
           runId,
           conversationId: childId,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { errorMessageOf, HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol'
+import { DEFAULT_PROFILE_ID, errorMessageOf, HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol'
 import type { WorkflowPreset } from '../contracts.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES } from './budgets.js'
 import { assertBoundarySafe, precheckScriptSyntax, type WorkflowMeta } from './dsl/index.js'
@@ -14,7 +14,7 @@ export function automationTarget(preset: WorkflowPreset): { nodeId: string; cwd:
   const cwd = assertValidAbsoluteCwd(preset.cwd)
   if (cwd === undefined) throw new HelmxError('validation_error', `自动触发预设 ${preset.id} 需要指定绝对 cwd`, 400, { presetId: preset.id })
   // Explicit coordinates prevent delayed carrier creation or node execution from inheriting changed defaults.
-  return { nodeId: assertValidNodeIdOption(preset.nodeId) ?? 'local', cwd, profileId: preset.profileId ?? 'assistant' }
+  return { nodeId: assertValidNodeIdOption(preset.nodeId) ?? 'local', cwd, profileId: preset.profileId ?? DEFAULT_PROFILE_ID }
 }
 
 export function prepareAutomationBinding(

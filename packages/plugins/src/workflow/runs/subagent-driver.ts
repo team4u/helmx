@@ -33,7 +33,8 @@ import {
 } from './recovery.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
-import { applyNodeModelSpec, compactObj, newRunId } from './run-repository.js'
+import { compactObj, newRunId } from './run-repository.js'
+import { applyNodeModelSpec, executionHandle } from '../agent-execution.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec } from './spawn-bridge.js'
 import type {
   ActiveRun,
@@ -286,18 +287,15 @@ export class SubagentRunDriver {
       encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'background subagent execution info')
       const info = sanitizeAgentExecutionInfo(raw, { agentId: spec.agentId })
       state.execution = info
-      if (info.nodeId !== undefined) node.nodeId = info.nodeId
+      // Register the child for cancellation even if its worktree metadata fails validation.
+      Object.assign(node, executionHandle(info))
       if (info.conversationId !== undefined) {
-        node.conversationId = info.conversationId
         const resolvedSpec = readConversationModelSpec(host, info.conversationId)
         applyNodeModelSpec(node, resolvedSpec.model !== undefined ? redact(resolvedSpec.model) : undefined, resolvedSpec.thinkingLevel)
         this.core.recordChildConversation(run, info.conversationId)
         if (run.abort.signal.aborted && !this.core.isRunSuspending(run)) abortChildConversation(host, run, info.conversationId)
       }
-      if (info.executionId !== undefined) node.executionId = info.executionId
-      if (info.effectiveCwd !== undefined) node.effectiveCwd = info.effectiveCwd
-      const wt = extractWorktreeExecutionMeta(info)
-      if (wt.worktree !== undefined) node.worktree = wt.worktree
+      Object.assign(node, extractWorktreeExecutionMeta(info))
       header.execution = redactJsonValue(info, redact) as AgentExecutionInfo
       header.updatedAt = Date.now()
       void this.core.persistRun(run, true).catch((e) => writeRedactedStderr(redact, `workflow ${run.runId}: flush onResolved failed`, e))

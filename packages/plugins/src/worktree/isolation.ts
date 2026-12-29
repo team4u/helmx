@@ -6,6 +6,7 @@ import { pickDefinedFields, HelmxError, isValidNodeId, NODE_ID_PATTERN, type Age
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type Result } from '@earendil-works/pi-durable/env'
 import { errorMessageOf } from '../shared-helpers.js'
+import { matchesConversationEnvironment } from '../conversation-state.js'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from './worktree.js'
 import { WorktreeStore, type WorktreeLeaseRecord } from './worktree-store.js'
 import { normalizePathValue, probeLinkedWorktree, type WorktreeExecOptions, type WorktreeExecResult } from './worktree-git.js'
@@ -254,7 +255,7 @@ export class WorktreeIsolation {
       if (existing !== undefined) {
         const { onWorktree } = await this.allocator.verifyForAttach(existing, previous, signal)
         const current = this.deps.host.getConversation(conversationId)
-        if ((current.nodeId ?? 'local') !== previous.nodeId || current.cwd !== previous.cwd || current.profileId !== conv.profileId) {
+        if (!matchesConversationEnvironment(current, { ...previous, profileId: conv.profileId })) {
           throw new HelmxError('conversation_state_conflict', `会话 ${conversationId} 的执行环境在工作树校验期间已变更，请重试`, 409)
         }
         if (!onWorktree) await this.deps.host.updateConversation(conversationId, { nodeId: existing.nodeId, cwd: existing.path })

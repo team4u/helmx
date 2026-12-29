@@ -10,7 +10,6 @@ import {
   WorkflowDispatchError,
   executeSubagentDispatch,
   executeWorkflowGraphDispatch,
-  executionOf,
   presentationExecutionOf,
   subagentInputSchema,
   subagentOutputSchema,
@@ -20,8 +19,7 @@ import {
   workflowToolInputSchema,
 } from './dispatch-core.js'
 import { compactObj } from './runs/run-repository.js'
-
-export { executionOf }
+import { executionOf } from './agent-execution.js'
 
 export const SUBAGENT_TOOL_NAME = 'subagent' as const
 export const SUBAGENT_WORKFLOW_TOOL_NAME = 'SubagentWorkflow' as const

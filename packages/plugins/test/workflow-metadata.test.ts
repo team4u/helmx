@@ -77,6 +77,18 @@ describe('engine external spawn metadata', () => {
     assert.ok((failRes.nodes.filter((e) => e.kind === 'agent' && e.status === 'failed').at(-1)?.error ?? '').includes('tests failed'))
   })
 
+  it('preserves the external handle across partial updates and exposes only the worktree namespace', async () => {
+    const worktree = { id: 'gpu:/srv/tree', path: '/srv/tree', branch: 'wf/topic' }
+    const result = await runWorkflow({
+      script: `${META('external-snapshot')}return await agent.withMeta("extract")`,
+      host: engineHost(async req => {
+        req.onResolved?.({ nodeId: 'gpu', executionId: 'ext-1', meta: { 'builtin:worktree': { worktree }, 'test:other': { internal: true } } })
+        return { ok: true, text: 'done', executionInfo: { effectiveCwd: '/srv/tree' } }
+      }),
+    })
+    assert.deepEqual(result.value, { ok: true, output: 'done', attempts: 1, execution: { nodeId: 'gpu', executionId: 'ext-1', effectiveCwd: '/srv/tree', worktree } })
+  })
+
   it('metadata (executionId/worktree/prompt/schema) lands in node entries, not return value', async () => {
     const res = await runWorkflow({
       script: `${META('ext-meta')}return await agent("extract", { schema: { type: "object", properties: { answer: { type: "number" } }, required: ["answer"] } })`,

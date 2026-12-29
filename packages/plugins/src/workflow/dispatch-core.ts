@@ -20,7 +20,6 @@ import {
   WORKFLOW_DATE_RULES_SCHEMA,
   WORK_ID_INPUT,
   workIdentity,
-  extractWorktreeExecutionMeta,
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
@@ -29,17 +28,7 @@ import { canonicalJsonStringify, EFFORT_LEVELS, executionResumeRef, isValidAttac
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type PersistedSubagentSpec, type WorkflowService } from './runs/index.js'
 import { compactObj, subagentExecutionOf } from './runs/run-repository.js'
-
-export function executionOf(info: AgentExecutionInfo) {
-  const { worktree } = extractWorktreeExecutionMeta(info)
-  return compactObj({
-    nodeId: info.nodeId,
-    conversationId: info.conversationId,
-    executionId: info.executionId,
-    effectiveCwd: info.effectiveCwd,
-    worktree: worktree && { ...worktree },
-  })
-}
+import { executionOf } from './agent-execution.js'
 
 export function presentationExecutionOf(fields: ReturnType<typeof executionOf> | undefined) {
   if (!fields || Object.keys(fields).length === 0) return undefined

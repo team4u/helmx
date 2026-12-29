@@ -815,7 +815,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   assert.equal(parseBoardView(brokenView), undefined)
 
   const group = makeGroup({
-    id: 'grp_ret_1', coordinatorConversationId: 1,
+    id: 'grp_ret_1', coordinatorConversationId: 1, retainedWorktrees: [validRetained],
     members: [
       makeMember({ name: 'remote_a', conversationId: 21, nodeId: 'remote-a', cwd: '/srv/wt-a', worktreeId: 'remote-a:/srv/wt-a' }),
       makeMember({ name: 'remote_b', conversationId: 22, nodeId: 'remote-b', cwd: '/srv/wt-b', worktreeId: 'remote-b:/srv/wt-b' }),
@@ -836,7 +836,8 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
         return {
           exists: true, diffBase: 'baseCommit', scope: 'all', commits: [], commitsTruncated: false,
           summary: { totalFiles: 0, additions: 0, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 },
-          files: [], filesTruncated: false, unmergedCommits: isA ? 2 : 3, currentBranch: isA ? 'helmx/a' : 'helmx/b',
+          files: [], filesTruncated: false, commitsAhead: 8, unmergedCommits: wtId === validRetained.worktreeId ? 0 : isA ? 2 : 3,
+          currentBranch: isA ? 'helmx/a' : 'helmx/b',
           record: { id: wtId, nodeId: isA ? 'remote-a' : 'remote-b', branch: isA ? 'helmx/a' : 'helmx/b', path: isA ? '/srv/wt-a' : '/srv/wt-b' },
         }
       },
@@ -844,9 +845,9 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   })
   const fakeCoordinator = makeFakeGroupCoordinator(group, convMap)
   await createWorkerHandlers(fakeCtx, fakeCoordinator).archiveWorker({ groupId: 'grp_ret_1', name: 'remote_a', keepWorktree: true }, 1)
-  assert.deepEqual([group.retainedWorktrees?.length, group.retainedWorktrees?.[0]?.nodeId], [1, 'remote-a'])
+  assert.deepEqual(group.retainedWorktrees?.map(w => w.memberName).sort(), ['author', 'remote_a'])
   const closed = await createGroupHandlers(fakeCtx, fakeCoordinator).closeGroup({ groupId: 'grp_ret_1', keepWorktree: true }, 1)
-  assert.deepEqual(closed.retainedWorktrees.map((w) => [w.memberName, w.nodeId]).sort(), [['remote_a', 'remote-a'], ['remote_b', 'remote-b']])
+  assert.deepEqual(closed.retainedWorktrees.map(w => [w.memberName, w.nodeId, w.commitsAhead]).sort(), [['remote_a', 'remote-a', 2], ['remote_b', 'remote-b', 3]])
 })
 
 test('orphan cleanup protects pending dispatch and rechecks live members after each async cleanup', async (t) => {
@@ -1711,7 +1712,10 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
     },
   })
   const handlers = createWorkerHandlers(fakeCtx, makeFakeGroupCoordinator(baseGroup, convs, {
-    config: { maxWorkersPerGroup: 6 }, waitForWorkerSettled: async () => true,
+    config: { maxWorkersPerGroup: 6 }, waitForWorkerSettled: async ({ conversationId, minCompletionSeq }) => {
+      assert.deepEqual([conversationId, minCompletionSeq, convs.get(201)!.model, postedBriefs.length], [201, 2, 'anthropic/claude-opus-4-5', 0])
+      return true
+    },
     appendPost: async (_id, draft) => { postedBriefs.push({ to: draft['to'] as string[], body: draft['body'] as string, wake: draft['wake'] as boolean }); return { seq: nextSeq++ } },
   }))
 

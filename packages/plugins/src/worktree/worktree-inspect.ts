@@ -112,10 +112,7 @@ export async function inspectWorktree(
       mode: 'worktree', nodeId: record.nodeId, repoRoot: record.path, scope, baseCommit: record.baseCommit,
       ...(commit !== undefined ? { commit } : {}), signal,
     }).catch((err) => rethrowAsWorktreeCheckError(record, err)),
-    resolveMergeReferenceHead(ports, {
-      nodeId: record.nodeId, repoRoot: authority.mainPath, mainHead: authority.entries[0]!.head,
-      mergedInto: undefined, baseBranch: record.baseBranch, signal,
-    }),
+    resolveMergeReferenceHead(ports, record, authority, { signal }),
   ])
 
   const targetRef = summaryRes.currentBranch && summaryRes.currentBranch !== 'HEAD' ? summaryRes.currentBranch : summaryRes.currentHead
