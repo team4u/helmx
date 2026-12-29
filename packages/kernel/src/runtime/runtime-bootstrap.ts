@@ -334,7 +334,19 @@ export async function ensureInitialConversation(deps: {
   hasProvider?: (provider: string) => boolean
   cwd: string
 }): Promise<boolean> {
-  if (deps.store.isDeleted(ROOT_CONVERSATION_ID as number)) return false
+  const id = ROOT_CONVERSATION_ID as number
+  if (deps.store.isDeleted(id)) return false
+  if (!deps.store.getConv(id)) {
+    const existing = await getSdkConversation(deps.harness, id)
+    const hasHistory = existing && (await scanSdkEntries(existing, 'ascending', 1, undefined)).items.length > 0
+    if (hasHistory || await deps.store.hasPersistedConversationReferences(id)) {
+      throw new HelmxError(
+        'store_data_corrupted',
+        `conversation #${id} has persisted data but its helmx_conversations metadata row is missing`,
+        500, { conversationId: id },
+      )
+    }
+  }
   let deferredTierAlignment = false
   let resolved: ResolvedModelRef | undefined
   try {
@@ -347,13 +359,12 @@ export async function ensureInitialConversation(deps: {
   if (modelRef && deps.hasProvider?.(modelRef.provider) === false) deferredTierAlignment = true
   const thinking = await deps.conversations.resolveEffectiveThinkingLevel(undefined, DEFAULT_PROFILE_ID, modelRef, resolved?.tierThinkingLevel)
   const sdkThinking = asSdkThinkingLevel(thinking)
-  const root = await deps.harness.root(BACKGROUND_CONTEXT, {
+  await deps.harness.root(BACKGROUND_CONTEXT, {
     agent: {
       ...(modelRef ? { model: modelRef } : {}),
       ...(sdkThinking ? { thinkingLevel: sdkThinking } : {}),
     },
   })
-  const id = root.id as number
   if (deps.store.isDeleted(id)) return false
   if (!deps.store.getConv(id)) {
     const plan = deps.initialize()

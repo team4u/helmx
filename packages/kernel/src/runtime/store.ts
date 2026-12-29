@@ -88,20 +88,33 @@ export class HelmxStore {
   scanConversationParents(): Iterable<{ id: number; parentConversationId: number }> { return this.convRepo.scanParents() }
   conversationChildren(id: number) { return this.convRepo.childrenOf(id) }
   getConv(id: number): ConvMeta | undefined { return this.convRepo.get(id) }
+  async hasPersistedConversationReferences(id: number): Promise<boolean> {
+    // Session documents can outlive the plugin registration that defined their membership field.
+    const row = await this.db.get(`SELECT 1 FROM (SELECT ? AS id) AS target WHERE
+      EXISTS (SELECT 1 FROM helmx_plugin_session_docs WHERE conversation_id = target.id) OR
+      EXISTS (SELECT 1 FROM helmx_conversation_requests WHERE conversation_id = target.id) OR
+      EXISTS (SELECT 1 FROM helmx_asks WHERE conversation_id = target.id) OR
+      EXISTS (SELECT 1 FROM helmx_artifacts WHERE conversation_id = target.id) OR
+      EXISTS (SELECT 1 FROM helmx_fts_map WHERE conversation_id = target.id) OR
+      EXISTS (SELECT 1 FROM helmx_conversations WHERE parent_conversation_id = target.id) OR
+      EXISTS (SELECT 1 FROM helmx_tombstone_parents WHERE parent_conversation_id = target.id)`, id)
+    return row !== undefined
+  }
   setLastEntryId(id: number, lastEntryId: number): void { this.convRepo.setLastEntryId(id, lastEntryId) }
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {
     return this.convRepo.setOwnership(id, owner)
   }
   upsertConv(meta: ConvMeta, creationKey?: string, membership?: { pluginId: string; name: string; json: string }): void {
-    const writeDoc = membership && this.sessionDocRepo.stage(membership.pluginId, membership.name, meta.id, membership.json)
+    const id = meta.id
+    const doc = membership && this.sessionDocRepo.stage(membership.pluginId, membership.name, id, membership.json)
     this.convRepo.upsert(meta, {
       redactTitle: (t) => this.ftsRedact(t),
       recordTitleChangeOverlay: (id, t) => this.ftsRepo.recordTitleChangeOverlay(id, t),
       updateTitleInTx: (tx, id, t) => this.ftsRepo.updateTitleInTx(tx, id, t),
-    }, creationKey === undefined ? writeDoc : async tx => {
-      await writeDoc?.(tx)
-      await this.conversationRequests.bindCreationInTx(tx, creationKey, meta.id)
-    })
+    }, creationKey === undefined ? doc?.write : async tx => {
+      await doc?.write(tx)
+      await this.conversationRequests.bindCreationInTx(tx, creationKey, id)
+    }, doc?.publish)
   }
   deleteConv(id: number, opts?: { preserveArtifacts?: boolean }): void {
     this.queue.assertWritable()

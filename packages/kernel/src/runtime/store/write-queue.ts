@@ -7,8 +7,8 @@
  * - `flushPublic()` drains the FIFO tail chain and throws `HelmxError('store_flush_failed')` on any unsettled failure;
  * - A persistence failure stops the remaining writes. Failed and closed stores reject new writes;
  * - `close()` seals admission, drains accepted writes, and returns the first persistence error.
- * Repositories update their synchronous mirrors before enqueueing. Backpressure must precede those updates and any
- * associated SDK commit. Refusing or dropping work here would leave mirrors, FTS, or tombstones inconsistent.
+ * Most mirrors update before enqueueing. A new root with initial membership publishes both mirrors after commit.
+ * Backpressure must precede eager updates and any associated SDK commit to keep mirrors, FTS and tombstones consistent.
  */
 
 import { HelmxError } from '@helmx/protocol'
