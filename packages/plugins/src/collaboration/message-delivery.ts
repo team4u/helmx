@@ -1,16 +1,17 @@
-import { HelmxError, omitUndefined, type ConversationSubmissionInfo, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, omitUndefined, type ConversationSubmissionInfo, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
 import { isAwaitingAnswer } from '../conversation-state.js'
 import { compactOneLine } from '../search-utils.js'
 import type { MessageDirectory } from './message-scope.js'
 import { conflict, diagnostic, isReply, keyOf, route, type Envelope, type MessageStore } from './message-store.js'
-import { assertOnline, deliverToPeer, scopeChanged } from './message-target.js'
+import { assertAvailable, assertOnline, deliverToPeer, scopeChanged } from './message-target.js'
 
 export const inputKey = (row: Envelope) => `collaboration:message:${row.messageId}`
 const review = 'Quiet review. Check requirements and evidence with builtin:collaboration.messages. Correct privately with append. For a verified result, give one user-facing final answer directly. Keep private work out of that answer. For a concrete user decision on a blocker use builtin:collaboration.publish_reply with messageIds and needsUser=true. Never repeat an existing ask or quote internal reports.'
-function body(row: Envelope) {
+const update = 'Use this report for the current request. Verify the latest requirements and evidence with builtin:collaboration.messages. Keep internal details private. Never repeat an existing ask.'
+function body(row: Envelope, replyGuidance: string) {
   const actor = row.sentByConversationId ? `#${row.sentByConversationId} on behalf of #${row.sourceConversationId}` : `#${row.sourceConversationId}`
   const guidance = row.requireReply ? `Reply via collaboration_send with replyTo=${row.messageId}, intent=result and verified evidence, or intent=blocked for a concrete obstacle.` : 'No reply required.'
-  return `[${row.intent} from ${actor}, message ${row.messageId}${row.replyTo ? ` re ${row.replyTo}` : ''}]\n${row.text}\n\n${isReply(row) ? review : guidance}`
+  return `[${row.intent} from ${actor}, message ${row.messageId}${row.replyTo ? ` re ${row.replyTo}` : ''}]\n${row.text}\n\n${isReply(row) ? replyGuidance : guidance}`
 }
 
 export type Delivery = ReturnType<typeof createDelivery>
@@ -40,10 +41,10 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     }
     return false
   }
-  async function submit(rows: Envelope[], check: () => void) {
+  async function submit(rows: Envelope[], check: () => void, steerReply = false) {
     const row = rows[0]!
     const id = row.targetConversationId
-    const quiet = isReply(row)
+    const quiet = isReply(row) && !steerReply
     const target = host.getConversation(id)
     assertOnline(ctx, target.nodeId ?? 'local')
     const batch = rows.length > 1
@@ -51,9 +52,10 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     const requestId = batch ? `collaboration:batch:${keyOf(id, messageIds)}` : inputKey(row)
     const meta = batch ? { renderer: 'collaboration:batch', messageIds } : {
       renderer: 'collaboration:message', ...route(row), requireReply: row.requireReply,
-      ...(!quiet && { summary: compactOneLine(row.title ?? row.text, 120) }),
+      ...(!isReply(row) && { summary: compactOneLine(row.title ?? row.text, 120) }),
     }
-    const text = batch ? `${review}\n${JSON.stringify(rows.map(r => ({ ...route(r), text: compactOneLine(r.text, 300) })))}` : body(row)
+    const guidance = steerReply ? update : review
+    const text = batch ? `${guidance}\n${JSON.stringify(rows.map(r => ({ ...route(r), text: compactOneLine(r.text, 300) })))}` : body(row, guidance)
     // Keep the decision with this admission attempt, even if its receipt is recovered after another append.
     // A retry without a receipt gets a fresh decision. Readers still require confirmed placement.
     for (const item of rows) {
@@ -75,7 +77,7 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
       await deliverToPeer(host, target, text, {
         ...omitUndefined({ attachments: row.attachments, references: row.references, model: row.options?.nextTurnModel, thinkingLevel: row.options?.nextTurnThinkingLevel }),
         requestId, meta, ...(quiet ? { quiet: true } : { quietCompletion: true }),
-        whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'followUp',
+        whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'steer',
         ...(!row.creation && { preserveTitle: true }), assertBeforeCommit: checkCommit,
       })
     } catch (error) {
@@ -88,17 +90,27 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     if (!sub) throw conflict(`Missing receipt for ${requestId}`)
     for (const item of rows) await confirm(item, sub)
   }
-  function eligible(row: Envelope) {
+  function currentRequest(row: Envelope) {
     const request = store.resolve(row.replyTo!)
-    return request.replyConversationId === row.targetConversationId && request.handoffVersion === row.replyVersion && !request.stoppedWaiting
+    if (request.replyConversationId === row.targetConversationId && request.handoffVersion === row.replyVersion &&
+        !request.stoppedWaiting && store.answer(request) === row) return request
+  }
+  function canSteer(request: Envelope, target: ConversationSummary) {
+    return target.status === 'working' && !target.quiet && request.sourceConversationId === target.id &&
+      request.handoffVersion === 0 && request.sourceSubmissionId !== undefined &&
+      target.runSubmissionIds?.includes(request.sourceSubmissionId) && !store.superseded(request)
   }
   async function flush(id: number) {
     const pending: Envelope[] = []
+    // Select a single audience for the entire batch, even if a receipt lookup spans a turn boundary.
+    const target = directory.get(id)
+    const steer = target?.status === 'working'
     for (const row of store.incoming(id)) {
       if (!isReply(row) || row.delivery !== 'pending' || row.needsFiles || row.options?.attachments?.length && !row.attachments) continue
       try {
         if (row.inputId && await confirm(row)) continue
-        if (!eligible(row) || store.answer(store.resolve(row.replyTo!)) !== row) { row.delivery = 'stored'; await store.save(row); continue }
+        const request = currentRequest(row)
+        if (!request) { row.delivery = 'stored'; await store.save(row); continue }
         // Copies and references belong to this recipient. A new recipient needs a fresh, explicitly addressed reply.
         if ((row.attachments?.length || row.references?.length) && !directory.get(id)) {
           row.delivery = 'stored'
@@ -107,9 +119,9 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
           continue
         }
         if (!directory.allowed(id, row.targetScope) || !directory.visible(row)) throw scopeChanged()
-        const target = host.getConversation(id)
         const sender = directory.get(row.sourceConversationId)
-        if (target.status === 'working' || isAwaitingAnswer(target) || (sender && isAwaitingAnswer(sender))) continue
+        if (!target || isAwaitingAnswer(target) || (sender && isAwaitingAnswer(sender))) continue
+        if (steer && !canSteer(request, target)) continue
         if (row.attachments?.length || row.references?.length) {
           if (!pending.length) pending.push(row)
           break
@@ -124,14 +136,18 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     if (!pending.length) return
     try {
       await submit(pending, () => {
+        const current = host.getConversation(id)
+        assertAvailable(current, !steer)
         for (const row of pending) {
-          if (!eligible(row) || !directory.allowed(id, row.targetScope) || !directory.visible(row)) throw scopeChanged()
+          const request = currentRequest(row)
+          if (!request || !directory.allowed(id, row.targetScope) || !directory.visible(row)) throw scopeChanged()
+          if (steer && !canSteer(request, current)) throw new HelmxError('conversation_busy', 'The originating turn changed', 409)
           const sender = directory.get(row.sourceConversationId)
           if (sender && isAwaitingAnswer(sender)) throw new HelmxError('ask_pending', 'Await the existing approval', 409)
         }
-      })
+      }, steer)
     } catch (error) {
-      if (error instanceof HelmxError && ['conversation_busy', 'ask_pending'].includes(error.code)) return
+      if (error instanceof HelmxError && ['conversation_busy', 'ask_pending', 'state_seq_conflict'].includes(error.code)) return
       for (const row of pending) row.error = diagnostic(ctx, error)
       await store.save(...pending)
     }
