@@ -65,13 +65,30 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
     work.waits.refresh()
   }
 
-  async function closeTask(task: Work) {
+  async function closeTask(task: Work, recovering = false) {
     if (task.state === 'closed') return
-    if (task.submissionId) await work.withdraw(task, false)
+    const command = task.stopping?.stopWaiting
+    try {
+      if (command) await effects.cancelPending(task.workId)
+      if (task.submissionId) await work.withdraw(task, false)
+    } catch (error) {
+      if (!command) throw error
+      const stopping = { revision: task.revision, stopWaiting: command, error: dispatchDiagnostic(ctx, error) }
+      await ledger.save({ ...task, stopping })
+      changed(task.workId)
+      if (!recovering) throw error
+      return
+    }
+    const next: Work = { ...task, state: 'closed' }
+    if (command) {
+      next.lastCommand = command
+      next.stoppedWaiting = true
+      next.updatedAt = Date.now()
+      delete next.stopping
+    }
+    await endExecution(next)
     ledger.unwatch(task)
-    task.state = 'closed'
     clearProgress(task.workId)
-    await endExecution(task)
     await track(task)
     await drain(task)
     changed(task.workId)
@@ -99,6 +116,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
     ledger.unwatch(task)
     clearProgress(task.workId)
     if (!unfinished(task)) return
+    if (task.stopping?.stopWaiting) return closeTask(task)
     await effects.cancelPending(task.workId)
     // A pause can never be resumed after deletion. Keep the revision for acceptance
     // (which independently checks live executions), or for an explicit cancellation.
@@ -167,6 +185,11 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
   async function reconcile(progress: ReturnType<typeof createDispatchProgress>) {
     await effects.prune()
     for (const task of ledger.records.values()) {
+      // A withdrawn receipt may already be unplaced. Finish its original command before ordinary recovery.
+      if (task.stopping?.stopWaiting) {
+        await closeTask(task, true)
+        continue
+      }
       if (!exists(task.targetConversationId)) {
         await missingWorker(task)
         await reconcileMove(task)

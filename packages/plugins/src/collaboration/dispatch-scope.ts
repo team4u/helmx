@@ -23,7 +23,8 @@ export function createDispatchScope(ctx: HelmxPluginContext) {
       if (!scope) {
         const other = task.sourceScope ?? task.targetScope
         const member = getConversationOrUndefined(host, cid)
-        if (member && (other || task.independent)) {
+        // Dispatch without a directory also pins both endpoints to no project.
+        if (member) {
           const provider = scopeProvider(ctx, other?.pluginId)?.impl
           if (provider?.rootScopeId(cid)) return 'moved'
           if (member.hasGroupMembership || hiddenMembership(ctx, cid)) return 'unavailable'

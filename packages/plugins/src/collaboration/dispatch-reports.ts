@@ -51,7 +51,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: WorkLedge
     if (previous) {
       if (previous.revision !== input.revision || keyOf(previous.evidence) !== keyOf(input.evidence)
         || previous.kind !== input.kind || previous.entryId !== input.entryId || previous.summary !== summary) throw requestConflict()
-      await lifecycle.drain(task)
+      if (previous.revision === task.revision) await lifecycle.drain(task)
       return reportView(previous)
     }
 
@@ -112,16 +112,18 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: WorkLedge
     const task = index.resolve(input.workId)
     if (task.targetConversationId !== id) throw new HelmxError('conversation_scope_violation', `Work ${task.workId} is not assigned to #${id}`, 403)
     topLevel(ctx, id)
-    if (task.state === 'sending') await lifecycle.confirm(task)
     const requestId = keyOf('report', input.requestId ?? context.callId ?? keyOf(input.revision, input.kind, input.summary, input.entryId, input.evidence))
     const reportId = keyOf(task.workId, requestId)
     const previous = ledger.findReport(task, reportId)
     if (!previous) {
       if (input.revision > task.revision) assertRevision(task, input.revision)
-      const submission = await ledger.submissionFor(task)
-      if (submission?.unplaced) await lifecycle.closeTask(task)
-      if (input.revision === task.revision && ((!submission && !task.local) || submission?.unplaced || submission?.status === 'queued')) {
-        throw new HelmxError('dispatch_not_placed', 'The assigned input has not reached the target conversation.', 409)
+      if (input.revision === task.revision) {
+        if (task.state === 'sending') await lifecycle.confirm(task)
+        const submission = await ledger.submissionFor(task)
+        if (submission?.unplaced && active(task) && !task.wake) await lifecycle.closeTask(task)
+        if ((!submission && !task.local) || submission?.unplaced || submission?.status === 'queued') {
+          throw new HelmxError('dispatch_not_placed', 'The assigned input has not reached the target conversation.', 409)
+        }
       }
       if (input.entryId !== undefined) await ctx.host.invokeAction('core:conversations', 'entry', { conversationId: id, entryId: input.entryId })
     }
