@@ -37,7 +37,9 @@ export type Work = Pick<WorkDetail,
   lastIssue?: { key: string; value: DeliveryIssue }
   nudged?: number
   takeover?: { conversationId: number; scope?: DraftScope; version: number }
-  stopping?: { revision: number; cancel: boolean; error?: string }
+  stopping?: { revision: number; error?: string } & (
+    { cancel: boolean; stopWaiting?: never } | { stopWaiting: WorkCommand; cancel?: never }
+  )
   creation?: { bindingPending?: true; projectDefaults?: string; workspaceId?: string }
   completion?: { revision: number; seq: number }
   progressDue?: number

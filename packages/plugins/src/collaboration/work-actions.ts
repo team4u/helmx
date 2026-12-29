@@ -233,7 +233,7 @@ export function registerWorkActions(
     if (t.wake) keys.add(t.wake.key)
     for (const key of keys) {
       let sub = await host.getConversationSubmission(id, key)
-      if (!sub && key === t.wake?.key) continue
+      if (!sub && key === t.wake?.key && !t.wake.queued) continue
       if (!sub) throw invalidWork('Missing admission receipt. Inspect the worker before retrying.')
       if (sub.status === 'queued') {
         const result = (await host.invokeAction('core:conversations', 'withdraw', {
@@ -254,6 +254,7 @@ export function registerWorkActions(
   }
   // Check the entire dependency tree before persisting any stop intent or withdrawing inputs.
   function assertStoppable(t: Work, cancel: boolean, actor?: number) {
+    if (t.stopping?.stopWaiting) throw invalidWork('Withdrawal is still pending')
     const worker = getConversationOrUndefined(host, t.targetConversationId)
     if (!cancel && (t.state !== 'pending' || t.stopping?.cancel || !worker))
       throw invalidWork('Only work with an available execution conversation can be paused')
@@ -361,13 +362,23 @@ export function registerWorkActions(
       if (cached.fingerprint !== fingerprint) throw conflict()
       return index.view(current)
     }
+    const pending = current.stopping?.stopWaiting
+    if (pending) {
+      if (pending.key !== key) throw invalidWork('Retry the original stop_waiting request to confirm withdrawal')
+      if (pending.fingerprint !== fingerprint) throw conflict()
+      // A previous flush may have failed after publishing the head to the in-memory index.
+      await ledger.save(current)
+      await ports.closeTask(current)
+      return index.view(current)
+    }
     assertRevision(current, input.expectedRevision)
     assertOwnerVersion(current, input.expectedOwnerVersion)
     if (takeover && unfinished(current)) await ports.verifyReports(current)
     const t = { ...current }
     if (!unfinished(t) || !allowed(t)) throw invalidWork('Work is closed or unavailable')
     const owner = index.ownerOf(t)
-    if (ports.uncertain(t.workId)) throw invalidWork('Verify the external outcome before changing this work')
+    if (ports.uncertain(t.workId) && operation !== 'cancel' && operation !== 'stop_waiting')
+      throw invalidWork('Verify the external outcome before changing this work')
     const worker = participant === t.targetConversationId
     const owns = participant === owner
     if (!takeover && !owns && (!worker || (t.takeover && operation !== 'wait'))) {
@@ -392,7 +403,7 @@ export function registerWorkActions(
         throw invalidWork('The selected conversation changed projects. Review its new scope.', 'work_owner_conflict')
       t.takeover = { ...binding, version: version + 1 }
     } else if (operation === 'accept') {
-      if (!t.local && actor === t.targetConversationId && context.authKind !== 'user') {
+      if (actor === t.targetConversationId && (!t.local || actor !== owner) && context.authKind !== 'user') {
         throw new HelmxError('self_mutation_forbidden', 'The executing conversation cannot accept its own delegated work', 409)
       }
       const report = latestReport(t)
@@ -402,12 +413,6 @@ export function registerWorkActions(
       clearWake(t)
     } else if (operation === 'stop_waiting') {
       if (!owns) throw invalidWork('Only the owner can stop waiting for reports')
-      await withdraw(t, false)
-      if (index.ownerOf(t) !== participant || !index.view(t).operations.includes(operation)) throw invalidWork('Work changed during withdrawal')
-      clearWake(t)
-      ledger.unwatch(current)
-      t.state = 'closed'
-      t.stoppedWaiting = true
     } else if (operation === 'cancel' || operation === 'pause') {
       if (operation === 'cancel' && !owns) throw invalidWork('Only the owner can cancel work')
       const stopCaller = context.authKind === 'user' ? undefined : context.conversationId
@@ -448,7 +453,15 @@ export function registerWorkActions(
       actor,
       ...inputs,
     }
-    t.lastCommand = { key, fingerprint, change }
+    const command = { key, fingerprint, change }
+    if (operation === 'stop_waiting') {
+      // Reserve the request before touching approvals or the queue. Only closure commits the journal entry.
+      t.stopping = { revision: t.revision, stopWaiting: command }
+      await save(t)
+      await ports.closeTask(current)
+      return index.view(current)
+    }
+    t.lastCommand = command
     if (operation === 'amend') await ports.cancelEffect(t.workId)
     if (operation === 'amend' && context.conversationId === t.targetConversationId && context.turnInputs?.length) {
       // The executing conversation already received this change. Never echo it into a second turn.

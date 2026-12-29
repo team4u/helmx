@@ -27,7 +27,7 @@ export function registerCoordination(
   registerWorkOwnerCandidates(ctx, directory.resolveOwnerBinding)
   const index = createWorkIndex(ctx, ledger, {
     owner: directory.recipient, allowed, changed,
-    approval: id => effects.approval(id), uncertain: id => effects.uncertain(id),
+    approval: id => effects.approval(id), uncertain: id => effects.uncertain(id), executing: id => effects.executing(id),
   })
   const effects = registerWorkEffects(ctx, {
     delegatedWorker(id) {

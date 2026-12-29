@@ -7,12 +7,36 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking } from '../src/collaboration/contracts.js'
 import { createCollaborationPlugin } from '../src/collaboration.js'
+import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { WorkSummary } from '../src/collaboration/work-contracts.js'
 import { createLedger } from '../src/collaboration/work-ledger.js'
 import { registerCoordination, type DispatchReceipt, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { resolvePeer } from '../src/collaboration/dispatch-target.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
 import { assertRejectsCode, createGitTemplate, openMinimalRuntime, sameRealPath, createTempDir, waitFor } from './helpers/plugin-test-env.js'
+
+test('Projects 停用时的独立委托在 Collaboration 停用期间迁入项目，恢复后不再允许写入', async t => {
+  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t })
+  const source = await conversations.createConversation({})
+  const target = await conversations.createConversation({})
+  await plugins.disable(PROJECTS_PLUGIN_ID)
+  faux.setResponses([fauxAssistantMessage('Checking')])
+  const { workId } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+    targetConversationId: target.id, text: 'Review', requestId: 'review',
+  }, { conversationId: source.id }) as DispatchReceipt
+  await conversations.waitForIdle(target.id)
+  await plugins.disable(COLLABORATION_PLUGIN_ID)
+  await plugins.enable(PROJECTS_PLUGIN_ID)
+  const project = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
+  await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'attach', { projectId: project.id, conversationId: target.id })
+  await plugins.enable(COLLABORATION_PLUGIN_ID)
+  await assertRejectsCode(() => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
+    workId, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'pause', requestId: 'pause',
+  }, { conversationId: source.id }), 'work_conflict')
+  const detail = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_detail', { workId, range: 'global' }) as WorkSummary
+  assert.equal(detail.phase, 'cancelled')
+  assert.deepEqual(detail.operations, [])
+})
 
 async function setup(t: TestContext) {
   let ctx!: HelmxPluginContext

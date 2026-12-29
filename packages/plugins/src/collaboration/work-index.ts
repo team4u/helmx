@@ -40,6 +40,7 @@ export function createWorkIndex(
     allowed(task: Work): boolean
     approval(workId: string): string | undefined
     uncertain(workId: string): boolean
+    executing(workId: string): boolean
     changed(id: string): void
   },
 ) {
@@ -129,7 +130,7 @@ export function createWorkIndex(
   }
   // State-level choices shared by history and timeline. The caller, report and live dependencies are checked again at commit.
   function operations(task: Work, owner: number | undefined, phase: WorkPhase, hasRuns: boolean): WorkSummary['operations'] {
-    if (!unfinished(task) || !options.allowed(task)) return []
+    if (!unfinished(task) || !options.allowed(task) || task.stopping?.stopWaiting || options.executing(task.workId)) return []
     const choices: WorkSummary['operations'] = []
     if (canTransfer(task, owner)) choices.push('takeover')
     if (task.stopping) {
@@ -142,9 +143,9 @@ export function createWorkIndex(
       if (!task.wake && !task.pausedBy) choices.push(task.paused ? 'resume' : 'amend')
       if (!task.paused) choices.push('pause')
     }
-    if (owner && !task.local && active(task) && !task.waiting && !options.approval(task.workId) && !ledger.hasChildren(task)
-      && (phase === 'active' || phase === 'blocked')) choices.push('stop_waiting')
-    if (owner && phase !== 'uncertain') choices.push('cancel')
+    if (owner && !task.local && active(task) && !task.waiting && !ledger.hasChildren(task)
+      && (phase !== 'waiting' || options.approval(task.workId))) choices.push('stop_waiting')
+    if (owner) choices.push('cancel')
     return choices
   }
   function view(task: Work, runs?: ConversationExecution[], missing = false): WorkSummary {
@@ -166,7 +167,9 @@ export function createWorkIndex(
     const choices = operations(task, ownerConversationId, phase, missing || !!errors.length || executions.length > 0)
     const detail =
       task.stopping?.error ??
+      (task.stopping?.stopWaiting ? '正在确认撤回排队输入' : undefined) ??
       (task.stopping ? '正在确认执行是否已停止' : undefined) ??
+      (options.executing(workId) ? '外部操作执行中，等待回执' : undefined) ??
       (options.uncertain(workId) ? '外部操作结果待核实，禁止自动重试' : undefined) ??
       (interrupted ? '执行会话已删除，工作中断' : undefined) ??
       (unavailable ? '工作范围不可用' : undefined) ??

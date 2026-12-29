@@ -286,6 +286,105 @@ test('the durable submission boundary and the receipt flush fail closed on eithe
   assert.equal(f.uncertain(), false)
 })
 
+async function pendingWorkEffect(t: TestContext, execute: WorkEffectProvider['execute'], local = false) {
+  const plugin: PluginDefinition = {
+    id: pluginId, definePlugin(ctx) {
+      ctx.action({ id: 'send', description: 'Send', inputSchema: s.anyObject(), outputSchema: s.object({}),
+        handler() { assert.fail('Use the approval provider') } })
+      ctx.provide<WorkEffectProvider>(WORK_EFFECT_CAPABILITY_ID, {
+        actionId: 'send', target: () => 'recipient', execute,
+        async lookup(askId) { return { askId, receiptId: 'verified' } },
+      })
+    },
+  }
+  const dataDir = tempDir(t, 'work-stop-effects-')
+  const boot = () => openMinimalRuntime([createCollaborationPlugin(), plugin], { t, dataDir })
+  const { kernel: { plugins, conversations, asks }, faux, close } = await boot()
+  const source = (await conversations.createConversation({})).id
+  const worker = local ? source : (await conversations.createConversation({})).id
+  faux.setResponses([fauxAssistantMessage('Checking')])
+  const { workId } = (local
+    ? await plugins.invokeAction(owner, 'work_create', { conversationId: worker, title: 'Quote', text: 'Quote', requestId: 'quote' })
+    : await plugins.invokeAction(owner, 'dispatch', { sourceConversationId: source, targetConversationId: worker, text: 'Quote', requestId: 'quote' })) as WorkSummary
+  await conversations.waitForIdle(worker)
+  const effect = { ...draft, workId, conversationId: worker }
+  const pending = plugins.invokeAction(owner, 'work_effect', effect) as Promise<Result>
+  await waitFor(() => asks.listPendingByConversation(worker).length === 1)
+  const ask = asks.listPendingByConversation(worker)[0]!
+  const command = { workId, conversationId: source, requestId: 'stop', expectedRevision: 1, expectedOwnerVersion: 0 }
+  return { worker, plugins, asks, ask, pending, close, boot, effect, command }
+}
+
+for (const operation of ['cancel', 'stop_waiting']) test(`${operation} 拒绝在途外部操作，允许结束未知回执的跟进且保留防重和查证`, async t => {
+  const started = deferred<void>(), finish = deferred<void>()
+  const sent: string[] = []
+  const { worker, plugins, asks, ask, pending, close, boot, effect, command } = await pendingWorkEffect(t, async askId => {
+    sent.push(askId)
+    started.resolve()
+    await finish.promise
+    return undefined
+  })
+  const { id: askId, expectedStateSeq } = ask
+  const { workId, conversationId: source } = command
+  const stop = { ...command, operation }
+  const detail = () => plugins.invokeAction(owner, 'work_detail', { workId, range: 'global' }) as Promise<WorkSummary>
+  await asks.answerAsk(askId, { decision: 'approve', answers: {}, expectedStateSeq })
+  await started.promise
+  try {
+    assert.deepEqual((await detail()).operations, [])
+    await assertRejectsCode(() => plugins.invokeAction(owner, 'work_update', stop), 'work_conflict')
+  } finally { finish.resolve() }
+  assert.equal((await pending).status, 'uncertain')
+  const unknown = await detail()
+  assert.equal(unknown.phase, 'uncertain')
+  assert.deepEqual(unknown.operations.sort(), ['cancel', 'stop_waiting'])
+  await assertRejectsCode(() => plugins.invokeAction(owner, 'report', {
+    workId, revision: 1, conversationId: worker, kind: 'result', summary: 'sent',
+  }), 'work_conflict')
+  await assertRejectsCode(() => plugins.invokeAction(owner, 'work_update', {
+    ...stop, operation: 'takeover', conversationId: worker, expectedOwnerConversationId: source, expectedOwnerScope: null,
+  }), 'work_conflict')
+  const stopped = await plugins.invokeAction(owner, 'work_update', stop) as WorkSummary
+  assert.equal(stopped.phase, 'cancelled')
+  assert.equal(stopped.stoppedWaiting, operation === 'stop_waiting' ? true : undefined)
+  await close()
+  const next = await boot()
+  const host = next.kernel.plugins
+  assert.equal((await host.invokeAction(owner, 'work_effect', effect) as Result).status, 'uncertain')
+  await assertRejectsCode(() => host.invokeAction(owner, 'work_effect', { ...effect, requestId: 'again' }), 'work_effect_pending')
+  assert.equal((await host.invokeAction(owner, 'work_effect_check', { workId, conversationId: worker, askId }) as Result).receiptId, 'verified')
+  await assertRejectsCode(() => host.invokeAction(owner, 'work_effect', { ...effect, requestId: 'again', expectedRevision: stopped.revision }), 'work_conflict')
+  assert.deepEqual(sent, [askId])
+  await next.close()
+})
+
+test('本地工作重启后可取消未知结果，保留历史回执', async t => {
+  const { asks, ask, pending, close, boot, command, effect } = await pendingWorkEffect(t, async () => undefined, true)
+  await asks.answerAsk(ask.id, { decision: 'approve', answers: {}, expectedStateSeq: ask.expectedStateSeq })
+  assert.equal((await pending).status, 'uncertain')
+  await close()
+  const next = await boot()
+  const host = next.kernel.plugins
+  await assertRejectsCode(() => host.invokeAction(owner, 'work_update', { ...command, operation: 'stop_waiting' }), 'work_conflict')
+  const stopped = await host.invokeAction(owner, 'work_update', { ...command, operation: 'cancel' }) as WorkSummary
+  assert.equal(stopped.phase, 'cancelled')
+  assert.equal((await host.invokeAction(owner, 'work_effect', effect) as Result).askId, ask.id)
+  await next.close()
+})
+
+test('停止等待撤销尚未提交的外部审批，原卡片不能再执行', async t => {
+  const { plugins, asks, worker, ask, pending, command } = await pendingWorkEffect(t, async () => assert.fail('Approval revoked'))
+  try {
+    const stopped = await plugins.invokeAction(owner, 'work_update', { ...command, operation: 'stop_waiting' }) as WorkSummary
+    assert.equal(stopped.stoppedWaiting, true)
+    assert.equal(asks.listPendingByConversation(worker).length, 0)
+    assert.equal((await pending).status, 'superseded')
+  } finally {
+    if (asks.listPendingByConversation(worker).length) await asks.answerAsk(ask.id, { decision: 'decline', answers: {}, expectedStateSeq: ask.expectedStateSeq })
+    await pending
+  }
+})
+
 test('停止工作只撤销尚未提交的外部审批',async t => {
   const f = await setup(t)
   const submit = f.submit()

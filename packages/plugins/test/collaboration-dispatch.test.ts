@@ -44,6 +44,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   }
   const options = {
     guard: false, failLookup: false, missingPath: false, onCanonicalRoot: () => {},
+    withdraw: async (_id: number, _submissionId: number): Promise<'withdrawn' | 'already_placed'> => assert.fail('Unexpected withdrawal'),
     before: async (_delivery: Delivery) => {}, after: async (_delivery: Delivery) => {},
   }
   let conversations = new Map([peer(1), peer(2), peer(3), peer(4, { parentConversationId: 1 }), peer(5)].map(c => [c.id, c]))
@@ -90,6 +91,10 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
           coordination = registerCoordination({ ...ctx, host: {
             ...ctx.host,
             async invokeAction(plugin, action, input, context) {
+              if (plugin === 'core:conversations' && action === 'withdraw') {
+                const { conversationId, submissionId } = input as { conversationId: number; submissionId: number }
+                return { status: await options.withdraw(conversationId, submissionId) }
+              }
               if (plugin === 'core:conversations' && action === 'entry') {
                 const { conversationId, entryId } = input as { conversationId: number; entryId: number }
                 assert.equal(conversationId, 2)
@@ -930,6 +935,26 @@ dispatchTest('无范围提供者时可以新建和复用会话，拒绝无效工
   assert.equal(f.tracking.get(task.targetConversationId), 'open')
 })
 
+for (const moved of [1, 2]) dispatchTest(`无目录派工后 #${moved} 出现项目归属，无法核实期间冻结，核实迁入后关闭`, async ({ f, standalone: h }) => {
+  f.members.clear()
+  const { workId } = await h.dispatch()
+  await h.host.dispose()
+  h.conversations.get(moved)!.hasGroupMembership = true
+  const hidden = await f.boot(false)
+  const blocked = await hidden.detail(workId)
+  assert.equal(blocked.phase, 'blocked')
+  assert.deepEqual(blocked.operations, [])
+  await hidden.host.dispose()
+  f.members.set(moved, f.group)
+  const restored = await f.boot()
+  assert.equal((await restored.detail(workId)).phase, 'cancelled')
+  await assertRejectsCode(() => restored.work('update', {
+    workId, operation: 'amend', text: 'change', requestId: 'amend', expectedRevision: 1, expectedOwnerVersion: 0,
+  }), 'work_conflict')
+  await assertRejectsCode(() => restored.report(workId, 'late'), 'dispatch_not_pending')
+  assert.equal(f.sent.length, 1)
+})
+
 dispatchTest('提供者停用期间项目回报等待，直接委托独立运行，复启与重复通知仅送达一次', async ({ f, h }) => {
   const scoped = await h.dispatch()
   await h.host.disable(scope.pluginId)
@@ -1104,6 +1129,8 @@ dispatchTest('withdrawing the last ordinary queued input wakes just the affected
 })
 
 dispatchTest('a deletion queued during a scope provider change reacquires its lock and marks interrupted work', async ({ f, h }) => {
+  // Keep the surviving sender independent across the directory change.
+  f.members.delete(1)
   await h.host.disable(scope.pluginId)
   const first = await h.dispatch()
   const entered = deferred(), release = deferred()
@@ -1217,6 +1244,20 @@ dispatchTest('远程登记、查看、修订、等待和验收按指定参与方
   assert.equal(record.reports[0]?.reportedByConversationId, 3)
   assert.equal(record.decision?.actor, 3)
   assert.equal(record.ownerConversationId, 2)
+})
+
+dispatchTest('本地执行者仅在自己仍负责时可以验收，交接后不能切换参与方代签', async ({ h }) => {
+  const local = (requestId: string) => h.work('create', { title: 'local', text: 'local', requestId }, 2)
+  const own = await local('own')
+  const ownReport = await h.report(own.workId, 'done')
+  assert.equal((await h.accept(own.workId, ownReport.reportId, 2)).phase, 'completed')
+  const { workId } = await local('transfer')
+  await h.takeover(workId, 3, 2)
+  const { reportId } = await h.report(workId, 'ready')
+  await assertRejectsCode(() => h.work('update', {
+    workId, reportId, conversationId: 3, operation: 'accept', requestId: 'self', expectedOwnerVersion: 1, expectedRevision: 1,
+  }, 2), 'self_mutation_forbidden')
+  assert.equal((await h.accept(workId, reportId, 3)).phase, 'completed')
 })
 
 dispatchTest('委托执行方不能通过切换参与方验收自己的报告', async ({ h }) => {
@@ -1338,6 +1379,129 @@ dispatchTest('验收时重新核实在途执行、审批和执行目录，不能
   await assertRejectsCode(() => h.accept(workId, reportId), 'work_conflict')
   state = 'done'
   assert.equal((await h.accept(workId, reportId)).phase, 'completed')
+})
+
+async function queuedDispatch(h: DispatchHost, f: DispatchFixture) {
+  f.options.after = async ({ id, opts }) => {
+    const key = `${id}/${opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+  }
+  const { workId } = await h.dispatch()
+  f.options.after = async () => {}
+  const key = `2/${f.sent[0]!.opts.requestId}`
+  const receipt = f.submissions.get(key)!
+  f.options.withdraw = async (id, submissionId) => {
+    assert.deepEqual([id, submissionId], [2, receipt.id])
+    f.submissions.set(key, { ...receipt, status: 'unanswered', unplaced: true })
+    return 'withdrawn'
+  }
+  return { workId, key, receipt }
+}
+
+for (const placed of [false, true]) dispatchTest(`停止等待撤回响应丢失后按回执恢复，已转在途 ${placed}`, async ({ h, f }) => {
+  const { workId, key, receipt } = await queuedDispatch(h, f)
+  const input = { workId, operation: 'stop_waiting', text: 'end follow-up', requestId: 'stop', expectedRevision: 1, expectedOwnerVersion: 0 }
+  const withdraw = f.options.withdraw
+  const flushes = f.kv.flushCount
+  let head: unknown
+  let calls = 0
+  f.options.withdraw = async (id, submissionId) => {
+    assert.ok(f.kv.flushCount > flushes)
+    head = f.kv.getParsed(COLLABORATION_PLUGIN_ID, 'work', workId)
+    calls++
+    if (placed) {
+      f.submissions.set(key, { ...receipt, status: 'placed' })
+      Object.assign(h.conversations.get(2)!, { status: 'working', runSubmissionId: receipt.id })
+    } else await withdraw(id, submissionId)
+    throw new Error('lost withdrawal response')
+  }
+  await assert.rejects(h.work('update', input), /lost withdrawal response/)
+  await h.host.dispose()
+  // Restore only the head durable at withdrawal, before the caller could handle the error.
+  f.kv.setParsed(COLLABORATION_PLUGIN_ID, 'work', workId, head)
+  const next = await f.boot()
+  const detail = await next.detail(workId)
+  assert.equal(detail.stoppedWaiting, true)
+  assert.deepEqual(detail.changes.map(c => [c.operation, c.text]), [['stop_waiting', input.text]])
+  assert.equal((await next.work('update', input)).stoppedWaiting, true)
+  await assertRejectsCode(() => next.work('update', { ...input, text: 'other' }), 'request_id_conflict')
+  assert.equal(calls, 1)
+  if (placed) assert.equal(next.conversations.get(2)!.runSubmissionId, receipt.id)
+  assert.equal(f.tracking.size, 0)
+})
+
+dispatchTest('停止等待在回执暂不可查时保留意图，只有原命令可继续撤回', async ({ h, f }) => {
+  const { workId, key, receipt } = await queuedDispatch(h, f)
+  const input = { workId, operation: 'stop_waiting', requestId: 'stop', expectedRevision: 1, expectedOwnerVersion: 0 }
+  f.options.failLookup = true
+  await assert.rejects(h.work('update', input), /lookup failed/)
+  const next = await f.restart(h)
+  const pending = await next.detail(workId)
+  assert.equal(pending.phase, 'uncertain')
+  assert.match(pending.summary, /lookup failed/)
+  assert.deepEqual(pending.changes, [])
+  assert.deepEqual(pending.operations, [])
+  await assertRejectsCode(() => next.work('update', { ...input, operation: 'cancel' }), 'request_id_conflict')
+  await assertRejectsCode(() => next.takeover(workId, 3, 1), 'work_conflict')
+  f.options.failLookup = false
+  f.options.withdraw = async () => {
+    f.submissions.set(key, { ...receipt, status: 'placed' })
+    Object.assign(next.conversations.get(2)!, { status: 'working', runSubmissionId: receipt.id })
+    return 'already_placed'
+  }
+  assert.equal((await next.work('update', input)).stoppedWaiting, true)
+  assert.equal(next.conversations.get(2)!.runSubmissionId, receipt.id)
+  assert.equal((await next.detail(workId)).changes.length, 1)
+})
+
+dispatchTest('停止等待不能将已排队的修订回执缺失当作撤回成功', async ({ h, f }) => {
+  const { workId } = await h.dispatch()
+  f.options.after = async ({ id, opts }) => {
+    const key = `${id}/${opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+  }
+  await h.work('update', { workId, operation: 'amend', requestId: 'edit', text: 'edit', expectedRevision: 1, expectedOwnerVersion: 0 })
+  const key = `2/${f.sent[1]!.opts.requestId}`
+  const receipt = f.submissions.get(key)!
+  f.submissions.delete(key)
+  const input = { workId, operation: 'stop_waiting', requestId: 'stop', expectedRevision: 2, expectedOwnerVersion: 0 }
+  await assertRejectsCode(() => h.work('update', input), 'work_conflict')
+  assert.equal((await h.detail()).phase, 'uncertain')
+  f.submissions.set(key, { ...receipt, status: 'unanswered', unplaced: true })
+  const next = await f.restart(h)
+  assert.equal((await next.work('update', input)).stoppedWaiting, true)
+  assert.equal(f.sent.length, 2)
+})
+
+dispatchTest('暂停撤回排队输入后，旧版证据只追加历史，不关闭或唤醒新版工作', async ({ h, f }) => {
+  const { workId } = await queuedDispatch(h, f)
+  const base = { workId, expectedOwnerVersion: 0 }
+  await h.work('update', { ...base, operation: 'pause', expectedRevision: 1, requestId: 'pause' })
+  const late = { requestId: 'late', evidence: [{ conversationId: 2, entryId: 10 }] }
+  await assertRejectsCode(() => h.report(workId, 'bad', { evidence: [{ conversationId: 3, entryId: 10 }] }), 'work_conflict')
+  const report = await h.report(workId, 'late', late)
+  assert.equal(report.delivery, 'stored')
+  assert.equal((await h.detail(workId)).phase, 'paused')
+  const next = await f.restart(h)
+  await next.work('update', { ...base, operation: 'resume', expectedRevision: 2, requestId: 'resume' })
+  f.options.failLookup = true
+  assert.equal((await next.report(workId, 'late', late)).reportId, report.reportId)
+  assert.equal((await next.report(workId, 'more')).delivery, 'stored')
+  const detail = await next.detail(workId)
+  assert.equal(detail.phase, 'active')
+  assert.equal(detail.revision, 3)
+  assert.equal(detail.reports.length, 2)
+  assert.equal(f.sent.length, 2)
+  f.options.failLookup = false
+  await next.upsert(1, { status: 'working' })
+  const current = await next.report(workId, 'done', { revision: 3 })
+  assert.equal(current.delivery, 'pending')
+  next.conversations.get(1)!.status = 'idle'
+  await next.report(workId, 'late', late)
+  assert.equal(f.sent.length, 2)
+  assert.equal((await next.detail(workId)).delivery, 'pending')
+  await next.upsert(1, { status: 'idle' })
+  assert.equal((await next.detail(workId)).delivery, 'delivered')
 })
 
 dispatchTest('停止等待回报不终止在途回合，重试与重启保留停止原因，负责人往返使旧操作失效', async ({ h, f }) => {
