@@ -10,7 +10,7 @@ import {
   type Infer,
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts.js'
-import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
+import { assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
 import {
   normalizeWorkflowThinkingLevel,
   type InPlaceSubagentRestartOptions,
@@ -95,15 +95,6 @@ export async function switchWorkflowModel(
   const parentConvId = run.conversationId
   const parentOf = createSafeParentLookup((id) => ports.getConversation(id))
 
-  const caller = context.conversationId
-  assertCallerInRunScope(
-    'switch_model',
-    runId,
-    caller,
-    parentConvId,
-    parentOf,
-    `会话 ${caller} 无权切换运行 ${runId} 的模型：运行由会话 ${String(parentConvId ?? 'standalone')} 发起，仅其自身或祖先（或人工 HTTP/CLI）可操作`,
-  )
   if (parentConvId !== undefined && ports.isConversationCancelling(parentConvId)) {
     throw swErr('switch_model_run_cancelling', `运行 ${runId} 所在子树正在级联取消，拒绝切换模型`, 409, { runId, conversationId: parentConvId })
   }
@@ -151,6 +142,9 @@ export async function switchWorkflowModel(
       )
     }
     assertChildEligible(childId)
+    if (restart && childId === context.conversationId) {
+      throw swErr('self_mutation_forbidden', '不能重启当前会话', 409, { runId, childId })
+    }
     if (run.status !== 'running') {
       if (restart) {
         throw swErr('switch_model_run_not_running', `运行 ${runId} 已终态（status=${run.status}），不支持 restart: true；请省略 restart 原地改模型，或使用 resume 续跑`, 409, { runId, status: run.status })

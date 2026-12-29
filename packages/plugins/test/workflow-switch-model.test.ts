@@ -41,7 +41,7 @@ function makePorts(
 }
 
 describe('switchWorkflowModel contract', () => {
-  it('handles subagent live/idle switches and rejects invalid, cross-tree, ask_pending, and settled restart', async () => {
+  it('handles cross-tree live/idle switches and rejects self-restart, invalid, ask_pending, and settled restart', async () => {
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
       [10, makeConv({ id: 10, parentConversationId: 1 })],
@@ -69,7 +69,9 @@ describe('switchWorkflowModel contract', () => {
     assert.deepEqual(synced[0], { runId: 'wf_sub_1', nodeId: 'subagent-0', model: 'anthropic/claude-opus-4-5', thinkingLevel: 'high' })
 
     await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', prompt: 'hi' }, { conversationId: 1 }), 'validation_error', 400)
-    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5' }, { conversationId: 2 }), 'switch_model_out_of_scope', 403)
+    const switched = await switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5' }, { conversationId: 2 })
+    assert.deepEqual([switched.appliedMode, switched.conversationId], ['live', 10])
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', restart: true }, { conversationId: 10 }), 'self_mutation_forbidden', 409)
     pendingAskIds.add(10)
     await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5.2' }, { conversationId: 1 }), 'ask_pending', 409)
     pendingAskIds.clear()

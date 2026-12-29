@@ -124,6 +124,46 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     assert.equal(activity.ownsRun!(workId, 4, groupId, workerConversationId + 1), false)
   })
 
+  test('显式跨会话建组、派工与结单，保留真实发帖人、受限主体和自操作保护', async t => {
+    const env = await openSwarmEnv(useTempDir(t, 'swarm-cross-conversation-'), gitTemplate)
+    t.onTestFinished(() => env.close())
+    const [owner, caller] = await Promise.all([env.createCoord('Owner'), env.createCoord('Operator')])
+    const invoke = <T = unknown>(id: string, input: Record<string, unknown>) => env.invoke<T>(id, input, caller.id, { surface: 'run_action' })
+    const scoped = { surface: 'http', authKind: 'process', callerPrincipal: 'plugin:test:restricted' }
+    const create = { conversationId: owner.id, title: 'Remote board' }
+    await assertRejectsCode(() => env.invoke('create_group', create, caller.id, scoped), 'conversation_scope_violation', 403)
+    const { groupId } = await invoke<{ groupId: string }>('create_group', create)
+    assert.equal((await env.boardStatus(groupId, caller.id)).group.coordinatorConversationId, owner.id)
+    await assertRejectsCode(() => env.invoke('board_status', { groupId }, caller.id, scoped), 'conversation_scope_violation', 403)
+    await env.kernel.services.profiles.save({ id: 'restricted', name: 'Restricted', restrictToCwd: true })
+    const restricted = await env.createCoord('Restricted operator', { profileId: 'restricted' })
+    const dispatch = { groupId, name: 'reader', prompt: 'Inspect', wake: false }
+    await assertRejectsCode(() => env.invoke('dispatch_worker', dispatch, restricted.id), 'path_outside_workspace', 403)
+    const worker = await invoke<{ workerConversationId: number }>('dispatch_worker', dispatch)
+    const { workerConversationId } = worker
+    const members = await invoke<{ items: { id: string }[] }>('complete_board_members', { conversationId: owner.id })
+    assert.ok(members.items.some(m => m.id === 'reader'))
+    assert.equal((await invoke<{ groupId: string }>('inspect_worker', { workerConversationId })).groupId, groupId)
+    const post = { groupId, kind: 'comment', to: ['reader'], body: 'Review later' }
+    await assertRejectsCode(() => env.invoke('board_post', post, caller.id, scoped), 'conversation_scope_violation', 403)
+    await invoke('board_post', post)
+    const { posts } = await invoke<{ posts: BoardPost[] }>('board_read', { groupId })
+    assert.deepEqual(posts.map(p => p.from), [`conversation:${caller.id}`, `conversation:${caller.id}`])
+    for (const [id, input] of [
+      ['abort_worker', { workerConversationId }], ['archive_worker', { groupId, name: 'reader' }],
+      ['close_group', { groupId, abortRunning: true }], ['switch_worker_model', { workerConversationId, model: 'faux/faux-2', restart: true }],
+    ] as const) {
+      await assertRejectsCode(() => env.invoke(id, input, workerConversationId, { surface: 'run_action' }), 'self_mutation_forbidden', 409)
+    }
+    await invoke('switch_worker_model', { workerConversationId, model: 'faux/faux-2' })
+    await invoke('abort_worker', { workerConversationId })
+    await invoke('archive_worker', { groupId, name: 'reader' })
+    await invoke('close_group', { groupId })
+    assert.equal((await env.boardStatus(groupId, caller.id)).group.status, 'closed')
+    const completion = env.kernel.plugins.listActions().find(a => a.pluginId === SWARM_PLUGIN_ID && a.id === 'complete_board_members')
+    assert.deepEqual([completion?.visibility, completion?.scope, completion?.readOnly], ['public', undefined, true])
+  })
+
   describe('shared lifecycle runtime', { sequential: true }, () => {
     const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-lifecycle-shared-')
 
@@ -402,7 +442,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(update)
       assert.deepEqual(
         [update.visibility, update.scope, update.cli?.command, update.exposeAsTool, update.toolName, update.exposeToPrompt],
-        ['public', { tags: [COORDINATOR_TAG] }, ['swarm', 'update-group'], false, undefined, false],
+        ['public', undefined, ['swarm', 'update-group'], false, undefined, false],
       )
       env.faux.setResponses([
         fauxToolMsg('run_action', { actionId: 'builtin:swarm.update_group', input: { title: 'Presentation Squad v2' } }),
@@ -421,10 +461,9 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(dispatched.name, 'alpha')
       await waitSwarmIdle(kernel, workerId, coord.id)
 
-      await assertRejectsCode(
-        () => env.invoke('update_group', { groupId, title: 'Worker rename' }, workerId, { surface: 'run_action' }),
-        'conversation_scope_violation', 403,
-      )
+      await env.invoke('update_group', { groupId, title: 'Worker rename' }, workerId, { surface: 'run_action' })
+      assert.equal((await env.boardStatus(groupId, coord.id)).group.title, 'Worker rename')
+      await env.invoke('update_group', { title: 'Presentation Squad v2' }, coord.id)
       const longBody = `Detailed handoff payload\n${'界'.repeat(2048)}`
       const posted = await checkTool<{ post: BoardPost }>('swarm_board_post', { groupId, to: ['alpha'], kind: 'handoff', wake: false, body: longBody }, (o) => ({ groupId, postKind: 'handoff', seq: o.post.seq, postFrom: 'coordinator', postAudience: ['alpha'], wake: false, summary: { en: `Handoff → @alpha · #${o.post.seq}`, 'zh-CN': `交接 → @alpha · #${o.post.seq}` } }))
       assert.equal(posted.post.body, longBody)

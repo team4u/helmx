@@ -2,8 +2,8 @@ import { MAX_BOARD_PAGE_BYTES } from './board-storage.js'
 import { MAX_BOARD_POST_BYTES, postAdmissionBytes } from './admission.js'
 import { HelmxError, matchesSearchQuery, redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
 import {
-  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, swarmError,
-  type BoardPost, type BoardPostKind, type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type SwarmCoordinator, type WorktreeHandoffSnapshot,
+  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, managementSender, swarmError,
+  type BoardPost, type BoardPostKind, type BoardViewDoc, type CollabGroupRecord, type SwarmCoordinator, type WorktreeHandoffSnapshot,
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, truncateUtf8, type BoardCallerIdentity } from './board-router.js'
 import { inspectManagedWorktree, isIgnorableWorktreeError, toWorktreeHandoffSnapshot } from './worktree-bridge.js'
@@ -28,29 +28,24 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const kind = assertBoardPostKind(input.kind)
     if (kind === 'stall') throw new HelmxError('validation_error', "kind='stall' 为系统保留静默告警类型，禁止手动发布", 400, {})
 
-    let group: CollabGroupRecord | undefined, caller: BoardCallerIdentity, senderMember: GroupMemberState | undefined
-    if (conversationId !== undefined) {
-      const participant = groups.findGroupByParticipant(conversationId)
-      if (!participant) throw swarmError('conversation_scope_violation', `当前会话 #${conversationId} 未关联任何活跃协作组`, 403, { conversationId })
-      if (input.groupId !== undefined && assertGroupId(input.groupId) !== participant.group.id) {
-        throw swarmError('conversation_scope_violation', `会话 #${conversationId} 属于协作组 '${participant.group.id}'，无权写入 '${input.groupId}'`, 403, { conversationId, groupId: input.groupId })
-      }
-      group = participant.group
-      if (participant.role === 'worker') { senderMember = participant.member; caller = { role: 'worker', from: senderMember.name } }
-      else caller = { role: 'coordinator', from: 'coordinator' }
-    } else if (callerPrincipal !== undefined) {
-      throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权写入 Swarm 黑板`, 403, { callerPrincipal })
-    } else {
-      group = input.groupId?.trim() ? groups.getGroup(assertGroupId(input.groupId)) : undefined
-      if (!group) throw swarmError('swarm_group_not_found', '未找到活跃协作组；人工调用请显式指定 groupId', 404)
-      caller = { role: 'human', from: 'coordinator' }
+    const participant = conversationId === undefined ? undefined : groups.findGroupByParticipant(conversationId)
+    const groupId = input.groupId === undefined ? participant?.group.id : assertGroupId(input.groupId)
+    if (callerPrincipal && (!participant || participant.group.id !== groupId)) {
+      throw swarmError('conversation_scope_violation', '受限主体只能在所属活跃协作组发帖', 403)
+    }
+    if (!groupId) throw swarmError('swarm_group_not_found', '未找到关联的活跃协作组，请指定 groupId', 404)
+    const targetGroup = participant?.group.id === groupId ? participant.group : groups.getGroup(groupId)
+    if (!targetGroup) throw groupNotFoundError(groupId)
+    const senderMember = participant?.role === 'worker' && participant.group.id === groupId ? participant.member : undefined
+    const caller: BoardCallerIdentity = senderMember ? { role: 'worker', from: senderMember.name } : {
+      role: conversationId === targetGroup.coordinatorConversationId ? 'coordinator' : 'external',
+      from: managementSender(targetGroup, conversationId),
     }
 
     if (!Array.isArray(input.to) || !input.to.every((t) => typeof t === 'string') || (input.refs !== undefined && !Array.isArray(input.refs))) {
       throw new HelmxError('validation_error', 'to 必须是文本数组，refs 必须是正整数数组', 400, {})
     }
     const cost = postAdmissionBytes({ ...input, idempotencyKey })
-    const targetGroup = group
     const sampleWorktree = senderMember?.worktreeId !== undefined && (kind === 'handoff' || kind === 'done')
     return groups.admitPost(targetGroup.id, cost + (sampleWorktree ? MAX_BOARD_POST_BYTES : 0), async () => {
       if (idempotencyKey !== undefined) {
@@ -98,7 +93,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       const validId = assertGroupId(explicitGroupId)
       const group = groups.getGroup(validId)
       if (!group) throw groupNotFoundError(validId)
-      if (conversationId !== undefined && group.coordinatorConversationId !== conversationId && !groups.findMember(group, conversationId)) {
+      if (callerPrincipal && conversationId !== undefined && group.coordinatorConversationId !== conversationId && !groups.findMember(group, conversationId)) {
         throw swarmError('conversation_scope_violation', `会话 #${conversationId} 不属于协作组 '${group.id}'`, 403, { conversationId, groupId: group.id })
       }
       return group
@@ -168,8 +163,11 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return groups.buildBoardView(group.id, input.archivedBefore)
   }
 
-  const completeBoardMembers = (input: CompleterInput, contextConversationId: number | undefined): CompleterOutput => {
+  const completeBoardMembers = (input: CompleterInput, contextConversationId: number | undefined, callerPrincipal?: string): CompleterOutput => {
     const targetConvId = input.conversationId ?? contextConversationId
+    if (callerPrincipal && (targetConvId === undefined || targetConvId !== contextConversationId)) {
+      throw swarmError('conversation_scope_violation', '受限主体只能查询绑定会话的候选成员', 403)
+    }
     const participant = targetConvId !== undefined ? groups.findGroupByParticipant(targetConvId) : undefined
     if (!participant) return { items: [] }
     const redact = (text: string): string => (typeof ctx.host.redact === 'function' ? ctx.host.redact(text) : text)

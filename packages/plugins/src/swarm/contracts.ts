@@ -6,7 +6,7 @@ import {
 } from '@helmx/protocol'
 import { SWARM_PLUGIN_ID, WORK_ID_INPUT, workIdentity } from '../contracts.js'
 import {
-  BOARD_POST_KINDS, hasStandbyBrief, type StandbyMember, type MemberLiveState,
+  BOARD_POST_KINDS, hasStandbyBrief, isExternalSender, type StandbyMember, type MemberLiveState,
   type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc,
   type CollabGroupSummary, type GroupMemberState,
   type SwarmIndexDoc,
@@ -128,7 +128,7 @@ export interface CollabGroupRuntime {
     groupId: string,
     member: Omit<GroupMemberState, 'readCursorSeq' | 'pendingWakeupSeq' | 'lastWakeTaskSeq'>,
     briefPrompt: string,
-    options?: { wake?: boolean },
+    options?: { wake?: boolean; from?: string },
   ): Promise<{ group: CollabGroupRecord; member: GroupMemberState; post: BoardPost }>
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
   updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord, block: RecordBlocker) => MaybePromise<void | false>): Promise<boolean>
@@ -255,8 +255,14 @@ export const isPosIntId = (v: unknown): v is number => typeof v === 'number' && 
 export const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 export const isFiniteTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 export const isBoardPostKind = (v: unknown): v is BoardPostKind => typeof v === 'string' && (BOARD_POST_KINDS as readonly string[]).includes(v)
+// The colon cannot occur in a member name. Only the action context determines the sender.
+export function managementSender(group: CollabGroupRecord, caller?: number): string {
+  if (caller === group.coordinatorConversationId) return 'coordinator'
+  return caller === undefined ? 'external:unbound' : `conversation:${caller}`
+}
+
 export const isStandbyBriefPost = (post: Pick<BoardPost, 'from' | 'kind' | 'wake'>): boolean =>
-  post.from === 'coordinator' && post.kind === 'brief' && !post.wake
+  (post.from === 'coordinator' || isExternalSender(post.from)) && post.kind === 'brief' && !post.wake
 
 export function isMemberStandby(member: StandbyMember & { liveState?: MemberLiveState }): boolean {
   return (member.liveState === undefined || member.liveState === 'idle') && hasStandbyBrief(member)

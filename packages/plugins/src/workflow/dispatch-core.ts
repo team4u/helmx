@@ -291,6 +291,7 @@ export interface WorkflowDispatchDeps {
 }
 
 export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'conversationId' | 'callId' | 'signal'> {
+  callerConversationId?: number
   inputIds?: readonly string[]
   turnReferences?: PluginToolContext['turnReferences']
   onResolved?: (info: AgentExecutionInfo) => void
@@ -508,7 +509,7 @@ export async function executeSubagentDispatch(
 export async function executeWorkflowGraphDispatch(
   deps: Pick<WorkflowDispatchDeps, 'workflows' | 'assertCanSpawn' | 'resolveBackground'>,
   args: Record<string, unknown>,
-  execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal' | 'turnReferences' | 'inputIds'>,
+  execCtx: WorkflowDispatchCallContext,
 ) {
   const { workflows, assertCanSpawn, resolveBackground } = deps
   if (args['label'] !== undefined && (typeof args['label'] !== 'string' || args['label'].trim() === '')) {
@@ -542,7 +543,7 @@ export async function executeWorkflowGraphDispatch(
         resumeFromRunId: optionalString(args['resumeFromRunId']),
         conversationId,
       }),
-      compactObj({ parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
+      compactObj({ callerConversationId: execCtx.callerConversationId, parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
     )
     runId = started.id
   }

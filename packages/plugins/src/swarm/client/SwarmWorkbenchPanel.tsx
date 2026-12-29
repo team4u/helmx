@@ -8,6 +8,7 @@ import {
   Badge, Button, Callout, EmptyState, LoadingState, Select, Stack, StatusLight, Tooltip,
   formatCompactTimestamp, resolveLocalizedText, type LocalizedText, type SelectOption, type StatusLightTone,
 } from '@helmx/ui'
+import { externalConversationId } from '../contracts-types.js'
 import * as C from './copy.ts'
 import { formatSwarmGroupOptionLabels } from './board-model.ts'
 import { useSwarmPanelController } from './useSwarmPanelController.ts'
@@ -65,7 +66,8 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
   const { effectiveBoard, model } = s, currentConvId = s.conversationId
   const isCoordinatorActive = effectiveBoard.group.status === 'active' && currentConvId === effectiveBoard.group.coordinatorConversationId
   const headlineText = C.resolvePanelHeadlineText(effectiveBoard, s.locale)
-  const resolvePostConversationId = (post: { from: string }): number => post.from === 'coordinator' ? effectiveBoard.group.coordinatorConversationId : (s.memberConvByName.get(post.from) ?? currentConvId)
+  const resolvePostConversationId = ({ from }: { from: string }): number => from === 'coordinator'
+    ? effectiveBoard.group.coordinatorConversationId : externalConversationId(from) ?? s.memberConvByName.get(from) ?? currentConvId
   const statusLight: StatusLightTone = model.status === 'attention' ? 'blocked' : model.status === 'completed' ? 'done' : 'working'
   const statusLabel = C.panelStatusLabel(model.status, s.locale)
 

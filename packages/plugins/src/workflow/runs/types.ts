@@ -113,6 +113,8 @@ export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSum
   'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId' | 'trigger' | 'notify'
 > {
   kind: 'workflow'
+  /** The initiating conversation remains the actor for plugin actions even after recovery. */
+  callerConversationId?: number
   automationSourceHash?: string
   settledNodeCount?: number
   journalPath: string

@@ -134,10 +134,14 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
     assert.deepEqual({ resumed: secondOut.resumed.length, skipped: secondOut.skipped.length }, { resumed: 0, skipped: 5 })
 
     blockedConversationId = conv2
-    const blocked = await app.kernel.plugins.invokeAction('builtin:workflow', 'resume_failed', { conversationId: conv2 })
+    const resume = (input: Record<string, unknown>) => app.kernel.plugins.invokeAction('builtin:workflow', 'resume_failed', input, { conversationId: conv1 }, { surface: 'run_action' }) as Promise<{ resumed: WorkflowRunSummary[]; skipped: { runId: string }[] }>
+    const blocked = await resume({ conversationId: conv2 })
     assert.deepEqual(blocked, {
       resumed: [], skipped: [{ runId: 'wf_fail_conv2_06', reason: 'Conversation is blocked for resume', kind: 'failed' }],
     })
+    const all = await resume({ all: true })
+    assert.deepEqual(all.skipped.map(r => r.runId), [...firstOut.resumed.map(r => r.replayedFrom), 'wf_fail_uncertain_05', 'wf_fail_conv2_06'])
+    assert.equal((await resume({})).skipped.length, 5)
     blockedConversationId = undefined
 
     const globalCli = await runCli(['workflows', 'resume-failed', '--all', '--json'], cliEnv)
