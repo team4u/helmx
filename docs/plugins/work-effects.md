@@ -1,19 +1,16 @@
-# 工作中的外部操作与回执
+# 会话外部操作、审批与回执
 
-适用于显式走 `builtin:collaboration.work_effect` 的操作。渠道插件须主动接入。普通 action、shell、工作流脚本和渠道的直接调用仍由各自负责审批和去重。本模块没有预装外发渠道。
+`builtin:collaboration.effect` 让已接入的渠道在获得一次性批准后执行公开写操作。协作插件没有预装外发渠道。直接调用渠道、普通动作、Shell 或工作流脚本时，审批和去重由相应的执行方负责。
 
-## 接入工作
+## 提交一次操作
 
-在 `registerCoordination` 中调用一次 `registerWorkEffects(ctx, { check, changed })`。同步的 `check(workId, revision, conversationId)` 校验当前工作、准确版本、固定执行会话和可执行状态，失败抛错。登记时及批准落盘后、调用渠道前都会校验。`changed(workId)` 刷新工作投影。返回的 `uncertain(workId)` 为真时，应向用户显示结果未知，阻止按成功验收。允许停止跟进，保留原结果。核对历史回执无需重新开放旧版本的执行权限。
-
-三个动作均在原执行会话调用。上下文缺会话时传 `conversationId`，两者必须一致。示例中的渠道只用于说明协议。
+先核实渠道、账户、收件人和内容。为这次请求指定唯一的 `requestId`。下面用示例渠道演示 `run_action` 的输入。
 
 ```json
 {
-  "actionId": "builtin:collaboration.work_effect",
+  "actionId": "builtin:collaboration.effect",
   "input": {
-    "workId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "expectedRevision": 1,
+    "conversationId": 42,
     "requestId": "quote-1",
     "pluginId": "example:outbox",
     "actionId": "send",
@@ -22,18 +19,36 @@
 }
 ```
 
-- `work_effect` 等待原生 AskDoc 一次性批准。卡片展示工作版本、动作、目标与完整参数，使用 `expectedStateSeq`。批准只认原 `askId` 的 `approve` 决定。答复不能替换参数。宿主禁止调用会话自批，但允许其他会话按宿主权限答复。AskResult 不提供答复人身份，要求仅指定自然人签署的渠道必须自行核验。
-- `work_effects({ workId })` 仅读取本会话账本，返回 `items`，含 `requestId`、`askId`、目标、版本、状态和已核实的 `receiptId`。断线后先用它找原请求。`pending` 时在原 AskDoc 处理。改稿先拒绝或取消待批卡片，必要时修订工作，再换新请求号重批。`declined` 和 `superseded` 都未执行。相同请求号只重读原记录，修改版本、动作或参数会冲突。相同版本、动作、目标和参数已经确认过时，换号也会返回原凭据。
-- `work_effect_check({ workId, askId })` 仅对 `uncertain` 调用原渠道的回执查询。查无记录、异常或回执不匹配都保持未知。本次返回的 `issue` 可提示 `provider_error` 或 `invalid_receipt`。没有填写回执或强制重发的入口。渠道不可用时恢复插件后再查。`confirmed` 只证明回执所指的动作，例如发件，不能据此声称送达或已读。
+`conversationId` 选择保存回执的顶层会话，省略时使用当前会话。没有当前会话时须指定它。从会话 18 为会话 42 发起请求时，审批出现在会话 18，渠道按会话 18 的权限执行，回执保存在会话 42。结果中的 `approvalConversationId` 和 `conversationId` 分别标识这两个会话。
 
-## 渠道插件
+`effect` 等待原生 AskDoc 的决定。审批卡展示回执所属会话、请求号、渠道动作、实际目标和完整参数。答复时须提交卡片上的 `expectedStateSeq`。会话状态变化可能使审批失效，过期的答复不能授权执行。只有原 `askId` 的 `approve` 决定能授权一次，答复不能替换参数。宿主禁止调用会话自批，其他会话可按宿主权限答复。`AskResult` 不提供答复人身份，要求指定自然人签署的渠道须自行核验。
 
-在声明公开写动作的同一插件中，用 `ctx.provide('helmx.work-effect', …)` 为每个动作登记一个 `WorkEffectProvider`。下面的 `outbox` 代表该插件已有的业务实现。`target` 同步校验原调用者，解析实际账户与目标。固定影响执行的全部参数，禁止在审批后用可变草稿或默认收件人替换它们。
+## 断线、改稿与结果未知
+
+断线后先调用 `builtin:collaboration.effects`，传入同一个 `conversationId`。只读结果 `items` 包含请求号、审批编号、渠道动作、目标和状态。查询历史不会调用渠道。
+
+| `status` | 处理方式 |
+| --- | --- |
+| `pending` | 在原卡片处理。改稿前可调用 `effect_cancel({ conversationId, askId })` 撤销这一次审批。 |
+| `declined` | 审批被拒，操作未执行。确需再提交时使用新请求号重新审批。 |
+| `superseded` | 审批已取消、过期或提交前校验失败，操作未执行。原卡片不能复用。 |
+| `uncertain` | 操作可能已发生。仅用 `effect_check({ conversationId, askId })` 让原渠道查证。禁止重发。 |
+| `confirmed` | 渠道返回了匹配原审批的 `receiptId`。例如，发件回执仅证明发件，不能据此声称对方已收到或已读。 |
+
+同一会话内，相同请求号和参数返回原记录，改变插件、动作或参数会报 `request_id_conflict`。请求已确认后，相同动作、目标和参数即使换号也会复用原回执。审批、执行或查证期间，以及结果未知时，该会话的新提交会报 `effect_pending`。`effect_cancel` 无法撤销已提交的操作或清除未知结果，强行取消会报 `effect_submitted`。
+
+`effect_check` 只对 `uncertain` 查询渠道。查无记录、渠道异常或回执不匹配时仍为 `uncertain`。本次返回的 `issue` 可为 `provider_error` 或 `invalid_receipt`。渠道停用时恢复渠道后再查。没有手填回执、强制重发或后台重试入口。
+
+## 渠道插件接入
+
+在声明公开写动作的同一插件里，为该动作登记唯一的 `helmx.effect` 提供者。接口定义见 [EffectProvider](../../packages/plugins/src/collaboration/effects.ts)。示例中的 `outbox` 代表渠道已有的授权、执行和查证实现。
 
 ```ts
-ctx.provide('helmx.work-effect', {
+ctx.provide('helmx.effect', {
   actionId: 'send',
-  target(input, context) { return outbox.authorizedTarget(input, context) },
+  target(input, context) {
+    return outbox.authorizedTarget(input, context)
+  },
   async execute(askId, input, context) {
     const record = await outbox.sendOnce(input, context, askId)
     if (record) return { askId: record.requestId, receiptId: record.id }
@@ -42,10 +57,15 @@ ctx.provide('helmx.work-effect', {
     const record = await outbox.findAuthorizedReceipt(askId, context)
     if (record) return { askId: record.requestId, receiptId: record.id }
   },
-} satisfies WorkEffectProvider)
+} satisfies EffectProvider)
 ```
 
-- `execute` 与原动作共用鉴权和执行逻辑，保留原 `PluginActionContext`。`lookup` 只能查证，按原 `askId` 和真实外部记录返回非机密回执，证据不足返回 `undefined`。渠道负责记录外部请求键、校验回执真实性、控制超时及在自身 `liveTasks` 跟踪回调。接入类型定义见 [work-effect.ts](../../packages/plugins/src/collaboration/work-effect.ts)。
-- 协作插件按能力所有者匹配公开动作，校验会话范围、目标 action 的输入 Schema 和 guard。拒绝带 `callerPrincipal` 的受限令牌、核心动作、UI、内部、凭据类动作、声明为秘密的字段与已登记的机密。只调用显式提供的回调，不以协作插件身份转调任意 action。可信插件仍需拒绝未登记的机密、未授权的目标和任意命令转发。
-- 原 AskDoc 保存参数快照。执行会话的私有 `work-effects` sessionDoc 保存请求指纹、目标、原审批编号和结算状态。先持久写入 `uncertain` 再调用渠道。此后即使在调用前崩溃，也只能查证。该工作在结果未知期间换号、换版本均不能重发。没有后台重试或自动查询，停止跟进即可保留未知状态。
-- 重启或重新启用时从 sessionDoc 重建未决索引，启动时丢弃未完成的审批，原卡片由 `cancelOnRestart` 失效。执行会话删除时宿主级联清理，包括插件停用期间。删除会丢失本地凭据，无法撤回已发生的外部操作。去重范围限于该工作，外部系统的幂等和跨工作去重仍由渠道负责。
+- `target` 同步校验实际调用者，返回能确定账户与目标的非空文本。提交审批和执行前各检查一次，提供者、执行函数或目标改变会使批准失效。所有影响执行的参数都要固定，避免执行时引用可变草稿或默认收件人。
+- `execute` 与原动作共用鉴权和执行逻辑，保留真实调用上下文。渠道应以 `askId` 为外部幂等键，控制超时并在自身的 `liveTasks` 跟踪回调。`lookup` 只按该键核验真实记录，证据不足时返回 `undefined`。回执必须包含原 `askId` 和非空、非机密、最多 256 字符的 `receiptId`。
+- 协作插件校验能力所属插件、动作可见性、输入 Schema、会话范围和权限守卫，拒绝受限令牌、核心动作、内部或 UI 动作、只读动作、凭据类动作、声明为秘密的字段及已登记的机密。渠道仍须拒绝未登记的机密、未授权的目标和任意命令转发。
+
+## 持久化边界
+
+原 AskDoc 保存审批参数。会话私有的 `effects` sessionDoc 保存请求指纹、目标、审批编号和回执状态。插件在调用渠道前先持久写入 `uncertain`。若此后崩溃，即使渠道尚未收到请求，恢复后也只能查证原回执。重启时未完成的审批由 `cancelOnRestart` 作废，原请求标为 `superseded`。
+
+删除保存回执的会话会级联清除本地记录，插件停用期间也一样。删除记录无法撤回外部操作。协作插件的去重范围限于该会话，跨会话去重由渠道负责。
