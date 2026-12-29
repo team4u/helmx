@@ -4,11 +4,11 @@ import type { ScanPosts } from './board-storage.js'
  */
 import { setImmediate as retryAfterIo } from 'node:timers/promises'
 import type { ConversationEntry } from '@helmx/protocol'
-import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
+import { isConversationNotFoundError } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS, MAX_STATE_SEQ_CONFLICT_RETRIES, SILENT_EXIT_NUDGE_RENDERER,
+  ACTIONABLE_WAKE_KINDS, SILENT_EXIT_NUDGE_RENDERER,
   findActiveMember, hasPendingDeliverableWakeup, isIdleCatchupExhausted, isStatusActiveRun,
-  isLifecycleTeardownError, isStateSeqConflictError, memberDisplayRef, memberRuntimeKeyOf, withRetryAttemptSuffix,
+  memberDisplayRef, memberRuntimeKeyOf, withRetryAttemptSuffix,
   type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveState,
   type MemberRuntimeKey, type MemberTurnSettledInput, type SwarmCoordinator,
 } from './contracts.js'
@@ -16,7 +16,7 @@ import { computeActiveStallWatermark, evaluateGroupQuiescence, evaluateSilentExi
 import { truncateUtf8 } from './board-router.js'
 import {
   advanceWakeCursor, classifyInflightIntent, classifyMemberDetailOutcome, clearMemberTaskFields, clearWakeLatch,
-  collectMemberLastReplySummary, completeCoordinatorReport, hasUnresolvedTask, nextUnansweredRecovery, noteWakeLatch, submitWorkerInput,
+  collectMemberLastReplySummary, completeCoordinatorReport, hasUnresolvedTask, nextUnansweredRecovery, noteWakeLatch,
   isWakeCompletionLatchInFlight, type InflightIntentStatus,
 } from './recovery.js'
 import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge.js'
@@ -245,63 +245,35 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   const handleSilentExitNudge = async (
     input: MemberTurnSettledInput, member: GroupMemberState, taskSeq: number, prompt: string, isCurrent?: SettlementGuard,
   ): Promise<void> => {
+    const { groupId, memberName } = input
     const coord = ports.getCoordinator()
-    const attempt = member.nudgeRecovery !== undefined && !member.nudgeRecovery.exhausted && member.nudgeRecovery.toSeq === taskSeq ? member.nudgeRecovery.nextAttempt : 0
-    const requestId = withRetryAttemptSuffix(`swarm-nudge:${input.groupId}:${input.memberName}:${taskSeq}`, attempt)
-
-    await dispatcher.withLiveDelivery(requestId, async () => {
-      for (let casAttempt = 0; casAttempt <= MAX_STATE_SEQ_CONFLICT_RETRIES; casAttempt += 1) {
-        if (!ports.isAlive()) return
-        const currentGroup = ports.getGroup(input.groupId), currentMember = findActiveMember(currentGroup, input.memberName)
-        if (currentMember?.conversationId !== input.conversationId || hasPendingDeliverableWakeup(currentMember)) return
-        if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
-        const summary = coord.readConversationOrUndefined(currentMember.conversationId)
-        if (casAttempt > 0 && (summary === undefined || isStatusActiveRun(summary.status))) return
-        const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
-
-        const intent = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
-        if (!await ports.updateMember(input.groupId, currentMember, (t) => {
-          if (isCurrent?.(t) === false) return false
-          if (t.lastWakeTaskSeq !== currentMember.lastWakeTaskSeq || (t.lastPostSeq ?? 0) >= taskSeq || hasPendingDeliverableWakeup(t)) return false
-          t.silentExitNudgeSeq = taskSeq
-          t.inflightNudge = intent
-        })) return
-        try {
-          await submitWorkerInput(ports.ctx.host, currentMember.conversationId, prompt, requestId, summary?.stateChangeSeq, {
-            renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}),
-          })
-        } catch (err) {
-          const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
-          await ports.updateMember(input.groupId, currentMember, (t, block) => {
-            if (t.inflightNudge?.requestId !== requestId) return false
-            if (!teardown && !casConflict && attempt > 0) {
-              clearMemberTaskFields(t)
-              block(`Member @${input.memberName} silent-exit nudge recovery retry failed for task #${taskSeq}: ${truncateUtf8(ports.ctx.host.redact(errorMessageOf(err)), 4096)}`, taskSeq)
-            } else {
-              delete t.inflightNudge
-              if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
-              clearWakeLatch(t, { lastWakeCompletionSeq: baseCompletionSeq, lastWakeRequestId: requestId })
-            }
-          }).catch(() => {})
-          if (teardown) return
-          if (casConflict) {
-            if (ports.isAlive() && casAttempt < MAX_STATE_SEQ_CONFLICT_RETRIES) { await retryAfterIo(); continue }
-            coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催状态水位冲突`, err)
-            return
-          }
-          coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催失败`, err)
-          if (attempt > 0) await flushCoordinatorIfReady(input.groupId, input.memberKey)
-          return
-        }
-        await ports.updateMember(input.groupId, currentMember, (t) => {
-          if (t.inflightNudge?.requestId !== requestId) return false
-          delete t.inflightNudge
-          delete t.nudgeRecovery
-          noteWakeLatch(t, intent)
-        })
-        return
-      }
-    })
+    const retry = member.nudgeRecovery
+    const attempt = retry && !retry.exhausted && retry.toSeq === taskSeq ? retry.nextAttempt : 0
+    const requestId = withRetryAttemptSuffix(`swarm-nudge:${groupId}:${memberName}:${taskSeq}`, attempt)
+    using delivery = dispatcher.claim(requestId)
+    if (!delivery) return
+    for (let conflicts = 0; ports.isAlive(); conflicts++) {
+      const current = findActiveMember(ports.getGroup(groupId), memberName)
+      if (current?.conversationId !== input.conversationId || hasPendingDeliverableWakeup(current)) return
+      if (current.lastWakeTaskSeq === undefined || (current.lastPostSeq ?? 0) >= taskSeq) return
+      const summary = coord.readConversationOrUndefined(current.conversationId)
+      if (conflicts > 0 && (!summary || isStatusActiveRun(summary.status))) return
+      const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
+      const intent = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 && { attempt }) }
+      if (!await ports.updateMember(groupId, current, (t) => {
+        if (isCurrent?.(t) === false) return false
+        if (t.lastWakeTaskSeq !== current.lastWakeTaskSeq || (t.lastPostSeq ?? 0) >= taskSeq || hasPendingDeliverableWakeup(t)) return false
+        t.silentExitNudgeSeq = taskSeq
+        t.inflightNudge = intent
+      })) return
+      const result = await dispatcher.submitWorkerIntent(groupId, current, intent, {
+        text: prompt, expectedStateSeq: summary?.stateChangeSeq, conflicts,
+        meta: { renderer: SILENT_EXIT_NUDGE_RENDERER, groupId, workerName: memberName, taskSeq, ...(attempt > 0 && { attempt }) },
+      })
+      if (result === 'recovery_failed') await flushCoordinatorIfReady(groupId, input.memberKey)
+      if (result !== 'cas_retry') return
+      await retryAfterIo()
+    }
   }
 
   const settleCompletedInflightWakeup = async (

@@ -23,6 +23,7 @@ import {
 } from '../src/swarm.js'
 import { checkCoordinatorEligibility, registerSwarmActions } from '../src/swarm/actions.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
+import { WORK_BINDING_CAPABILITY_ID } from '../src/contracts.js'
 import { createGroupHandlers } from '../src/swarm/actions-group.js'
 import { createWorkerHandlers } from '../src/swarm/actions-worker.js'
 import { registerSwarmHooks } from '../src/swarm/hooks.js'
@@ -1579,6 +1580,32 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   assert.deepEqual(abortCalls, [{ id: 13, guard: { expectedOwnership: 'helmx', expectedStateSeq: 33 } }])
 })
 
+test.each(['wakeup', 'nudge'])('late %s success or failure cannot finalize a replacement intent', async kind => {
+  for (const fail of [false, true]) {
+    const nudge = kind === 'nudge'
+    const member = makeMember({ readCursorSeq: nudge ? 1 : 0, pendingWakeupSeq: 1, lastWakeTaskSeq: 1 })
+    const group = makeGroup({ headSeq: 1, members: [member] })
+    const posts = [makePost(1)]
+    const convs = new Map([[member.conversationId, { status: 'idle', completionSeq: 3 }]])
+    let submitted = 0
+    const { dispatcher, healing } = makeHealingHarness(group, convs, posts, { host: {
+      submitInputGuarded: async () => {
+        submitted++
+        if (nudge) member.inflightNudge = { ...member.inflightNudge!, requestId: 'next' }
+        else member.inflightWakeup = { ...member.inflightWakeup!, requestId: 'next' }
+        if (fail) throw new Error('late rejection')
+      },
+    } })
+    if (nudge) await healing.onMemberTurnSettled({
+      groupId: group.id, memberName: member.name, memberKey: `conv:${member.conversationId}`, conversationId: member.conversationId,
+      completionSeq: 3, outcome: 'completed', lastReplySummary: 'No post',
+    })
+    else await dispatcher.deliverWorkerWakeup(group.id, member.name)
+    const retained = nudge ? member.inflightNudge : member.inflightWakeup
+    assert.deepEqual([submitted, retained?.requestId, member.lastWakeRequestId, member.readCursorSeq, posts.length], [1, 'next', undefined, nudge ? 1 : 0, 1])
+  }
+})
+
 test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq, restore swept lastWakeTaskSeq, handle CAS abort boundaries, and format pausedWakeups', async () => {
   const convs = new Map<number, Record<string, unknown>>([
     [1, { id: 1, status: 'idle', tags: [COORDINATOR_TAG], completionSeq: 1, stateChangeSeq: 1 }],
@@ -1952,6 +1979,33 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   assert.ok(managedIds.includes(201) && managedIds.includes(301))
   await runtime.stopAndClear()
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
+})
+
+test('bound coordinator report keeps its watermark until a single active work provider authorizes delivery', async t => {
+  const dir = useTempDir(t, 'helmx-swarm-bound-report-')
+  const workId = 'a'.repeat(32)
+  const group = makeGroup({ workId, revision: 2, headSeq: 1, coordinatorPendingSeq: 1, members: [] })
+  writeGroupFixture(dir, group, [makePost(1, { from: 'author', to: ['coordinator'], kind: 'done' })])
+  const sent: Array<{ quiet?: boolean }> = []
+  let providers = 0, current = false
+  const settlement = (id: number, key: string, revision: number) => {
+    assert.deepEqual([id, key, revision], [group.coordinatorConversationId, workId, 2])
+    return current ? 'internal' : 'retain'
+  }
+  const { runtime } = makeMockCollabRuntime(t, dir, {
+    consume: id => id === WORK_BINDING_CAPABILITY_ID ? Array.from({ length: providers }, () => ({ impl: { settlement } })) : [],
+    host: { deliverAgentReport: async (_id: number, _text: string, opts: { quiet?: boolean }) => { sent.push(opts) } },
+  })
+  await runtime.loadAllFromDisk()
+  for (providers of [0, 2, 1]) {
+    await runtime.reconcileRecoveredGroups()
+    assert.deepEqual([sent.length, runtime.getGroup(group.id)?.coordinatorNotifiedSeq], [0, 0])
+  }
+  current = true
+  await runtime.reconcileRecoveredGroups()
+  await runtime.reconcileRecoveredGroups()
+  assert.deepEqual([sent.length, runtime.getGroup(group.id)?.coordinatorNotifiedSeq], [1, 1])
+  assert.equal(sent[0]?.quiet, true)
 })
 
 test('large persisted unread ranges deliver bounded wake and report receipts, with exact history and stable cursors', async (t) => {

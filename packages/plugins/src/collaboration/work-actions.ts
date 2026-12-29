@@ -17,12 +17,13 @@ import {
   type WorkBindingCapability,
 } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
-import { isAwaitingAnswer, isStatusActiveRun } from '../conversation-state.js'
+import { claimDelivery } from '../task-lifetime.js'
+import { isAwaitingAnswer, isStatusActiveRun, isSubmissionInFlight } from '../conversation-state.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
 import { active, clearWaitAndPause, clearWake, deliveryFailure, keyOf, latestReport, parentLink, submissionKey, unfinished, type Work, type WorkLedger, type Wake } from './work-ledger.js'
-import { dispatchDiagnostic } from './dispatch-actions.js'
+import { assertSameRequest, dispatchDiagnostic } from './dispatch-actions.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import { caller, memberId, topLevel } from './member.js'
 import { mutation, retryNotification, workCreate, workId, workUpdate, workSummary, type WorkChange, type WorkUpdate } from './work-contracts.js'
@@ -31,7 +32,7 @@ import { workExecutions } from './executions.js'
 import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.js'
 import { recordReview, registerWorkReplies } from './work-reply.js'
 import { readEntry } from './anchors.js'
-import { assertOnline, environmentOf, verifyEnvironment } from './dispatch-target.js'
+import { assertOnline, deliverWithReceipt, environmentOf, verifyEnvironment } from './dispatch-target.js'
 
 const publishInput = s.object({
   workIds: s.array(workId, { minItems: 1, maxItems: 50, uniqueItems: true }),
@@ -40,7 +41,6 @@ const publishInput = s.object({
 const waitInput = s.object({ ...mutation, wait: workWaitSchema })
 type WaitInput = Infer<typeof waitInput>
 type Index = ReturnType<typeof createWorkIndex>
-const conflict = () => new HelmxError('request_id_conflict', 'This request ID was already used with different parameters', 409)
 export function workReferences(...sets: (readonly ContextReference[] | undefined)[]) {
   const records = new Map<string, ContextReference>()
   for (const refs of sets) for (const ref of refs ?? []) records.set(contextReferenceKey(ref), ref)
@@ -157,9 +157,10 @@ export function registerWorkActions(
   const flushing = new Set<string>()
   async function flush(t: Work) {
     const wake = t.wake
-    if (!wake || !unfinished(t) || t.paused || t.stopping || !allowed(t) || flushing.has(wake.key)) return
+    if (!wake || !unfinished(t) || t.paused || t.stopping || !allowed(t)) return
+    using claim = claimDelivery(flushing, wake.key)
+    if (!claim) return
     const id = wake.recipient
-    flushing.add(wake.key)
     try {
       const target = topLevel(ctx, id)
       let receipt = await host.getConversationSubmission(id, wake.key)
@@ -173,8 +174,7 @@ export function registerWorkActions(
         const recheckEnvironment = await verifyEnvironment(ctx, t, target)
         if (!allowed(t)) throw invalidWork('Work scope unavailable')
         const content = wake.text ?? (wake.reason === 'amend' ? ledger.amendment(t) : t.requirement?.summary) ?? t.text
-        await host.deliverAgentReport(
-          id,
+        receipt = await deliverWithReceipt(host, target,
           `[Work ${t.workId} revision ${t.revision} · ${wake.reason}]\n${content}\nRead the original brief and all changes via work_detail before acting. Do not repeat unconfirmed external actions.`,
           {
             requestId: wake.key,
@@ -183,13 +183,10 @@ export function registerWorkActions(
               recheckEnvironment(topLevel(ctx, id))
             },
             ...(wake.reason === 'nudge' && { quiet: true }),
-            whenPendingAsk: 'reject',
             whenBusy: steer ? 'steer' : busy ? 'followUp' : 'reject',
-            expectedStateSeq: target.stateChangeSeq,
             meta: { renderer: 'collaboration:work', workId: t.workId, revision: t.revision, reason: wake.reason },
           },
         )
-        receipt = await host.getConversationSubmission(id, wake.key)
       }
       if (!receipt) throw invalidWork('Work notification not placed. Inspect before continuing.')
       await confirmWake(t, wake, receipt)
@@ -200,8 +197,6 @@ export function registerWorkActions(
       const failed = { ...t, wake: { ...wake, issue } }
       if (wake.issue?.error === error) await ledger.save(failed)
       else await save(failed)
-    } finally {
-      flushing.delete(wake.key)
     }
   }
   async function confirmWake(t: Work, wake: Wake, receipt: ConversationSubmissionInfo) {
@@ -215,8 +210,7 @@ export function registerWorkActions(
     const priorInputs = []
     for (const prior of inputsOf(t)) {
       if (prior.key === wake.key) continue
-      const prev = await host.getConversationSubmission(id, prior.key)
-      if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
+      if (isSubmissionInFlight(await host.getConversationSubmission(id, prior.key))) priorInputs.push(prior)
     }
     const next = { ...t, priorInputs, inputKey: wake.key }
     recordSubmission(next, receipt)
@@ -359,13 +353,13 @@ export function registerWorkActions(
     )
     const cached = ledger.command(key)
     if (cached) {
-      if (cached.fingerprint !== fingerprint) throw conflict()
+      assertSameRequest(cached, fingerprint)
       return index.view(current)
     }
     const pending = current.stopping?.stopWaiting
     if (pending) {
       if (pending.key !== key) throw invalidWork('Retry the original stop_waiting request to confirm withdrawal')
-      if (pending.fingerprint !== fingerprint) throw conflict()
+      assertSameRequest(pending, fingerprint)
       // A previous flush may have failed after publishing the head to the in-memory index.
       await ledger.save(current)
       await ports.closeTask(current)
@@ -541,7 +535,7 @@ export function registerWorkActions(
         const fingerprint = keyOf('local', input.title, input.text, input.parentWorkId, input.sourceEntryId)
         const previous = ledger.records.get(workId)
         if (previous) {
-          if (previous.fingerprint !== fingerprint) throw conflict()
+          assertSameRequest(previous, fingerprint)
           return index.view(previous)
         }
         assertNewRequest(id, fingerprint, context)

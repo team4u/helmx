@@ -57,7 +57,7 @@ import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay } from './launch.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
-import { applyTerminalResumability, inspectRunResumability, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
+import { applyTerminalResumability, inspectRunResumability, pendingSettlement, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
 import {
   assertValidAbsoluteCwd,
   assertValidNodeIdOption,
@@ -639,19 +639,16 @@ export class RunCoordinatorCore {
         run.settleError ??= settledError
       }
     }
-    if (run.header.kind === 'workflow' && run.header.notify !== undefined) {
-      try {
-        if (await this.notifyStandaloneSettlement(run.runId, getSummary)) await repo.flush()
-      } catch (error) {
-        writeRedactedStderr(redact, `workflow ${run.runId}: standalone settlement notification failed`, error)
-      }
-    }
-    if (!this.closed && !this.isHostClosing()) {
-      try {
-        if (await this.notifyParent(run.header, run.detail, getSummary, () => this.headerWithProgress(run))) await repo.flush()
-      } catch (error) {
-        writeRedactedStderr(redact, `workflow ${run.runId}: onBackgroundAgentSettled failed`, error)
-      }
+    const target = pendingSettlement(run.header)
+    if (!target || (target === 'parent' && (this.closed || this.isHostClosing()))) return
+    try {
+      const confirmed = target === 'standalone'
+        ? await this.notifyStandaloneSettlement(run.runId, getSummary)
+        : await this.notifyParent(run.header, run.detail, getSummary, () => this.headerWithProgress(run))
+      if (confirmed) await repo.flush()
+    } catch (error) {
+      const operation = target === 'standalone' ? 'standalone settlement notification' : 'onBackgroundAgentSettled'
+      writeRedactedStderr(redact, `workflow ${run.runId}: ${operation} failed`, error)
     }
   }
 

@@ -250,7 +250,7 @@ it('prepareRecovery 屏障：意外错误上抛可重试恢复；ownership_confl
 it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 steer；working+runtimeModelOverride 降级 followUp', async () => {
   const submits: Array<{ conversationId: number; text: string; opts: { whenBusy?: string; requestId: string; meta: Record<string, unknown> } }> = []
   const reporter = createBackgroundReporter({
-    getConversation: () => ({ id: 1 }), emitEvent: () => {}, isConversationCancelling: () => false, listActiveRuns: () => [],
+    getConversation: () => ({ status: 'idle' }), emitEvent: () => {}, isConversationCancelling: () => false, listActiveRuns: () => [],
     deliverAgentReport: async (conversationId, text, opts) => { submits.push({ conversationId, text, opts }) },
   })
   const kinds = ['subagent', 'workflow'] as const
@@ -294,12 +294,12 @@ it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 ste
   })
   assert.doesNotMatch(submits.at(-1)!.text, /acp:worker|tier\/requested|private prompt/)
 
-  for (const [idx, c] of [
+  for (const [idx, c] of ([
     { parent: { id: 1, status: 'working', runtimeModelOverride: true }, expected: 'followUp' },
     { parent: { id: 1, status: 'working', runtimeModelOverride: false }, expected: 'steer' },
     { parent: { id: 1, status: 'working' }, expected: 'steer' },
     { parent: { id: 1, status: 'idle', runtimeModelOverride: true }, expected: 'steer' },
-  ].entries()) {
+  ] as const).entries()) {
     const busySubmits: Array<{ whenBusy?: string }> = []
     const r = createBackgroundReporter({
       getConversation: () => c.parent, emitEvent: () => {}, isConversationCancelling: () => false, listActiveRuns: () => [],

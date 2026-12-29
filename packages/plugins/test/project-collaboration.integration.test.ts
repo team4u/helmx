@@ -290,6 +290,8 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
     const selected = { ...request, conversationId: assistant }
     const state = await call<{ status: string; executionConversationId: number }>('consult_status', selected, remote)
     assert.equal(state.status, 'running')
+    await assertRejectsCode(() => call('consult', { ...input, text: 'Changed while running' }), 'request_id_conflict')
+    assert.equal(faux.state.callCount, 1)
     const id = state.executionConversationId
     assert.equal(conversations.getConversation(id).ownedBy, 'helmx')
     for (const change of [

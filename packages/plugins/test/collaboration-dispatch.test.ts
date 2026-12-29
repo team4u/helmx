@@ -114,7 +114,8 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
               assert.equal(delivery.opts.whenPendingAsk, 'reject')
               assert.equal(delivery.opts.expectedStateSeq, conversations.get(id)?.stateChangeSeq)
               await options.before(delivery)
-              assertBeforeCommit?.()
+              assert.ok(assertBeforeCommit)
+              assertBeforeCommit()
               const key = `${id}/${opts.requestId}`
               assert.ok(!submissions.has(key), 'already admitted input was resubmitted')
               sent.push(delivery)

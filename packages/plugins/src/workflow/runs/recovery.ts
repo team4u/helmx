@@ -4,6 +4,7 @@
  */
 import { HelmxError, compareCodeUnit, errorMessageOf } from '@helmx/protocol'
 import { isWorkflowNonResumableCode } from '../../contracts.js'
+import { getConversationOrUndefined, isConversationNotFoundError } from '../../shared-helpers.js'
 import { automationSourceHash } from '../automation.js'
 import {
   journalCoordKey,
@@ -303,8 +304,12 @@ type RecoverySource =
 const isUnreadableDetail = (error: HelmxError): boolean =>
   error.code === 'workflow_detail_too_large' || error.code === 'workflow_record_corrupt'
 
-const isIgnorableAbortError = (error: unknown): error is HelmxError =>
-  error instanceof HelmxError && (error.code === 'not_found' || error.code === 'ownership_conflict')
+// A run has one notification destination and one durable acknowledgement, including suppressed notices.
+export function pendingSettlement(header: RunHeader) {
+  if (header.notifiedAt !== undefined) return
+  if (header.kind === 'workflow' && header.notify !== undefined) return 'standalone'
+  if (header.conversationId !== undefined && header.notifyParentOnSettle === true) return 'parent'
+}
 
 export class StartupRecoveryCoordinator {
   private recoveryPrepared = false
@@ -348,6 +353,14 @@ export class StartupRecoveryCoordinator {
       return { kind: 'workflow', header, detail, script: verdict.script, journal: verdict.journal }
     }
     throw new HelmxError('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', 409)
+  }
+
+  private async abortChild(id: number) {
+    try { await this.core.host.abortConversationGuarded(id) }
+    catch (error) {
+      if (error instanceof HelmxError && (error.code === 'not_found' || error.code === 'ownership_conflict')) return error.code
+      throw error
+    }
   }
 
   private async planRecovery(): Promise<void> {
@@ -411,15 +424,8 @@ export class StartupRecoveryCoordinator {
     }
 
     for (const id of abortChildIds) {
-      try {
-        await host.abortConversationGuarded(id)
-      } catch (error) {
-        if (isIgnorableAbortError(error)) {
-          process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${error.code})\n`)
-          continue
-        }
-        throw error
-      }
+      const skipped = await this.abortChild(id)
+      if (skipped) process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${skipped})\n`)
     }
 
     for (const id of abortChildIds) this.pendingSettlementChildIds.add(id)
@@ -438,13 +444,7 @@ export class StartupRecoveryCoordinator {
       if (nodeId && nodeId !== 'local') this.recoveryNodeIds.add(nodeId)
     }
     const addConvNode = (conversationId: number | undefined): void => {
-      if (conversationId === undefined) return
-      try {
-        addRemote(host.getConversation(conversationId).nodeId)
-      } catch (err) {
-        if (err instanceof HelmxError && (err.code === 'not_found' || err.status === 404)) return
-        throw err
-      }
+      if (conversationId !== undefined) addRemote(getConversationOrUndefined(host, conversationId)?.nodeId)
     }
     addConvNode(header.conversationId)
     if (header.kind === 'workflow') {
@@ -517,11 +517,7 @@ export class StartupRecoveryCoordinator {
   }
 
   private queueSettlement(header: RunHeader, settledDuringRecovery = false): void {
-    if (header.notifiedAt !== undefined) return
-    if ((header.kind === 'workflow' && header.notify !== undefined) ||
-      (header.conversationId !== undefined && header.notifyParentOnSettle === true)) {
-      this.pendingOutboxNotifies.push({ header, settledDuringRecovery })
-    }
+    if (pendingSettlement(header)) this.pendingOutboxNotifies.push({ header, settledDuringRecovery })
   }
 
   async init(): Promise<void> {
@@ -563,8 +559,7 @@ export class StartupRecoveryCoordinator {
               }
               for (const id of childIdsOfHeader(header)) {
                 this.pendingSettlementChildIds.add(id)
-                try { await this.core.host.abortConversationGuarded(id) }
-                catch (abortError) { if (!isIgnorableAbortError(abortError)) throw abortError }
+                await this.abortChild(id)
               }
             }
           }
@@ -584,10 +579,7 @@ export class StartupRecoveryCoordinator {
         if (reattachHorizons.length > 0) await Promise.allSettled(reattachHorizons)
         this.recovered = true
 
-        if (!this.core.deferReconcile) {
-          await this.awaitPreparedChildrenSettled()
-          await this.flushOutboxNotifies()
-        }
+        if (!this.core.deferReconcile) await this.flushOutboxNotifies()
       } catch (error) {
         this.recoveryPrepared = false
         this.plannedItems = []
@@ -604,7 +596,6 @@ export class StartupRecoveryCoordinator {
 
   async reconcile(): Promise<void> {
     this.core.runtimeReady.resolve()
-    await this.awaitPreparedChildrenSettled()
     await this.flushOutboxNotifies()
     if (this.core.closed) return
     const { host, repo } = this.core
@@ -613,7 +604,7 @@ export class StartupRecoveryCoordinator {
         host.getConversation(id)
         return true
       } catch (err) {
-        return !(err instanceof HelmxError && (err.status === 404 || err.code === 'not_found'))
+        return !isConversationNotFoundError(err)
       }
     }
     const excludeIds = new Set(this.core.live.keys())
@@ -621,18 +612,13 @@ export class StartupRecoveryCoordinator {
   }
 
   async awaitPreparedChildrenSettled(): Promise<void> {
-    const { host, redact } = this.core
-    const ids = [...this.pendingSettlementChildIds]
-    for (const id of ids) {
+    for (const id of [...this.pendingSettlementChildIds]) {
       try {
-        await host.abortConversationGuarded(id)
+        await this.abortChild(id)
+        this.pendingSettlementChildIds.delete(id)
       } catch (error) {
-        if (!isIgnorableAbortError(error)) {
-          writeRedactedStderr(redact, `workflow reconcile: guarded abort conversation ${id} failed`, error)
-          continue
-        }
+        writeRedactedStderr(this.core.redact, `workflow reconcile: guarded abort conversation ${id} failed`, error)
       }
-      this.pendingSettlementChildIds.delete(id)
     }
   }
 
@@ -668,6 +654,7 @@ export class StartupRecoveryCoordinator {
   }
 
   private async flushOutboxNotifies(): Promise<void> {
+    await this.awaitPreparedChildrenSettled()
     const { repo, redact } = this.core
     const notifies = this.pendingOutboxNotifies
     this.pendingOutboxNotifies = []

@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, isJsonObject, omitUndefined, pickDefinedFields, type ConversationSummary, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { hiddenMembership, matchesSourceScope, sameScope, scopeProvider } from './contracts.js'
-import { dispatchDiagnostic, dispatchMeta, requestConflict, type DispatchInput } from './dispatch-actions.js'
+import { assertSameRequest, dispatchDiagnostic, dispatchMeta, type DispatchInput } from './dispatch-actions.js'
 import { identity, keyOf, parentLink, submissionKey, type Work, type WorkLedger, type Draft } from './work-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
-import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, bindPeer, environmentOf, isolatePeer, resolvePeer, scopeChanged, selectTarget, verifyDispatchEnvironment } from './dispatch-target.js'
+import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, bindPeer, deliverToPeer, environmentOf, isolatePeer, resolvePeer, scopeChanged, selectTarget, verifyDispatchEnvironment } from './dispatch-target.js'
 import { memberId, topLevel } from './member.js'
 import { provenance, workReferences, type registerWorkActions } from './work-actions.js'
 import { invalidWork, type createWorkIndex } from './work-index.js'
@@ -191,11 +191,10 @@ async function sendToPeer(
       checkDestination(current.id)
       assertActive(topLevel(ctx, current.id))
     },
-    whenPendingAsk: 'reject' as const, expectedStateSeq: current.stateChangeSeq,
   }
   const sender = task.dispatchedByConversationId === undefined ? `#${source.id}`
     : `#${task.dispatchedByConversationId} on behalf of #${source.id}`
-  await host.deliverAgentReport(target.id, `[Dispatch from ${sender}]\n${task.text}\n\nWork ID ${workId}, revision ${task.revision}. ${guidance}`, opts)
+  await deliverToPeer(host, current, `[Dispatch from ${sender}]\n${task.text}\n\nWork ID ${workId}, revision ${task.revision}. ${guidance}`, opts)
 }
 
 export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: WorkLedger, deps: {
@@ -215,7 +214,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: WorkLed
   return async function dispatch(input: DispatchInput, context: PluginActionContext) {
     const request = dispatchRequest(ctx, ledger, input, context)
     const { source, provider, origin, workId, fingerprint, previous } = request
-    if (previous && previous.fingerprint !== fingerprint) throw requestConflict()
+    if (previous) assertSameRequest(previous, fingerprint)
     if (previous?.takeover && !matchesSourceScope(ctx, source.id, previous.scope ?? previous.sourceScope ?? null, provider, origin)) throw scopeChanged()
     if (previous?.state === 'closed' && directory.placement(previous) === 'moved') throw scopeChanged()
     if (previous && (previous.state === 'closed' || !directory.exists(previous.targetConversationId))) {

@@ -1,7 +1,7 @@
 import { posix, win32 } from 'node:path'
 import {
   DEFAULT_PROFILE_ID, FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, isConversationArchived, assertProfileId, deriveConversationTitle, pickDefinedFields,
-  type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxPluginContext, type Profile,
+  type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxAgentReportOptions, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import {
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_ATTACHMENT_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
@@ -150,6 +150,21 @@ export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number, act
 export function assertAvailable(target: ConversationSummary, rejectBusy: boolean) {
   if (isAwaitingAnswer(target)) throw new HelmxError('ask_pending', `Conversation #${target.id} is awaiting an answer`, 409)
   if (rejectBusy && target.status === 'working') throw new HelmxError('conversation_busy', `Conversation #${target.id} is busy`, 409)
+}
+
+type PeerReport = Omit<HelmxAgentReportOptions, 'whenPendingAsk' | 'expectedStateSeq'> &
+  Required<Pick<HelmxAgentReportOptions, 'whenBusy' | 'assertBeforeCommit'>>
+type Recipient = Pick<ConversationSummary, 'id' | 'stateChangeSeq'>
+
+// Bind the commit guard and the receipt lookup to the same recipient snapshot.
+export function deliverToPeer(host: HelmxPluginContext['host'], target: Recipient, text: string, opts: PeerReport) {
+  return host.deliverAgentReport(target.id, text, { ...opts, whenPendingAsk: 'reject', expectedStateSeq: target.stateChangeSeq })
+}
+
+export async function deliverWithReceipt(host: HelmxPluginContext['host'], target: Recipient, text: string, opts: PeerReport) {
+  const { id } = target
+  await deliverToPeer(host, target, text, opts)
+  return host.getConversationSubmission(id, opts.requestId)
 }
 
 export function assertOnline(ctx: HelmxPluginContext, nodeId: string) {

@@ -1,4 +1,11 @@
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSubmissionInfo, ConversationSummary } from '@helmx/protocol'
+
+// A queued input is still live, but may be withdrawn before reaching the conversation.
+export const isSubmissionInFlight = (receipt: ConversationSubmissionInfo | undefined) =>
+  receipt?.status === 'queued' || receipt?.status === 'placed'
+
+export const wasSubmissionPlaced = (receipt: ConversationSubmissionInfo) =>
+  receipt.status !== 'queued' && !receipt.unplaced
 
 // A blocked turn still occupies its worker and worktree. An ask can also exist outside a turn.
 export const isStatusActiveRun = (status: string | undefined): boolean => status === 'working' || status === 'blocked'

@@ -5,7 +5,7 @@ import { scopeProvider } from './contracts.js'
 import { dispatchDiagnostic, reportMeta } from './dispatch-actions.js'
 import { active, deliveryFailure, keyOf, latestReport, reportInputKey, unfinished, type Work, type WorkLedger, type Report } from './work-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
-import { assertAvailable, assertOnline, scopeChanged } from './dispatch-target.js'
+import { assertAvailable, assertOnline, deliverToPeer, scopeChanged } from './dispatch-target.js'
 import { topLevel } from './member.js'
 import { invalidWork, type createWorkIndex } from './work-index.js'
 
@@ -31,6 +31,11 @@ export function createReportOutbox(
   const { host } = ctx
   const { recipient, exists } = directory
   const received = (id: number, key: string) => exists(id) ? host.getConversationSubmission(id, key) : undefined
+
+  function recordFailure(report: Report, error: unknown) {
+    report.error = dispatchDiagnostic(ctx, error)
+    report.issue = deliveryFailure(report.issue, report.revision, 'report', report.error)
+  }
 
   function needsNotification(task: Work, report: Report) {
     if (report.revision !== task.revision || !unfinished(task) || task.paused || task.stopping) return false
@@ -58,13 +63,12 @@ export function createReportOutbox(
     const requestId = reportInputKey(report)
     const assertOwner = (): undefined => { if (id !== recipient(task)) throw scopeChanged() }
     assertOwner()
-    const opts = {
-      requestId, quiet: true, meta: reportMeta({ ...report, recipientConversationId: id }), assertBeforeCommit: assertOwner,
-      whenBusy: 'reject' as const, whenPendingAsk: 'reject' as const, expectedStateSeq: target.stateChangeSeq,
-    }
     const sender = report.reportedByConversationId === undefined ? `#${task.targetConversationId}`
       : `#${report.reportedByConversationId} on behalf of #${task.targetConversationId}`
-    await host.deliverAgentReport(id, `[${report.kind} from ${sender}]\n${report.summary}\n\nReport ${report.reportId} for work ${task.workId}, revision ${report.revision}. Quiet review. ${guidance}`, opts)
+    const text = `[${report.kind} from ${sender}]\n${report.summary}\n\nReport ${report.reportId} for work ${task.workId}, revision ${report.revision}. Quiet review. ${guidance}`
+    await deliverToPeer(host, target, text, {
+      requestId, quiet: true, whenBusy: 'reject', meta: reportMeta({ ...report, recipientConversationId: id }), assertBeforeCommit: assertOwner,
+    })
     const receipt = await received(id, requestId)
     if (!receipt) throw new HelmxError('report_not_admitted', `No submission recorded for report ${report.reportId}`, 409)
     admit(report, id, receipt)
@@ -97,8 +101,7 @@ export function createReportOutbox(
     } catch (error) {
       // A busy reviewer is ordinary backpressure, not a failed notification.
       if (!(error instanceof HelmxError && (error.code === 'conversation_busy' || error.code === 'ask_pending'))) {
-        report.error = dispatchDiagnostic(ctx, error)
-        report.issue = deliveryFailure(report.issue, report.revision, 'report', report.error)
+        recordFailure(report, error)
       }
     }
     await ledger.saveReport(task, report)
@@ -130,8 +133,8 @@ export function createReportOutbox(
     const rows: Array<{ task: Work; report: Report }> = []
     for (const task of ledger.outbox) {
       const report = latestReport(task)
-      if (recipient(task) !== id || task.targetConversationId === id || !unfinished(task) || task.paused || task.stopping) continue
       if (report?.delivery !== 'pending' || report.kind !== 'result' || report.attemptedConversationId !== undefined) continue
+      if (task.targetConversationId === id || !needsNotification(task, report) || recipient(task) !== id) continue
       if (task.reports.some(r => r !== report && r.delivery === 'pending')) continue
       rows.push({ task, report })
       if (rows.length === 16) break
@@ -146,16 +149,13 @@ export function createReportOutbox(
     const ownerChanged = () => rows.some(({ task }) => recipient(task) !== id)
     if (ownerChanged()) return
     try {
-      await host.deliverAgentReport(id, `Quiet review. Inspect each full report and requirement with work_detail. Accept or amend independently. ${guidance}\n${JSON.stringify(facts)}`, {
+      await deliverToPeer(host, target, `Quiet review. Inspect each full report and requirement with work_detail. Accept or amend independently. ${guidance}\n${JSON.stringify(facts)}`, {
         assertBeforeCommit: () => { if (ownerChanged()) throw scopeChanged() },
-        requestId, quiet: true, whenBusy: 'reject', whenPendingAsk: 'reject', expectedStateSeq: target.stateChangeSeq, meta: { renderer: 'collaboration:batch', workIds: rows.map(r => r.task.workId) },
+        requestId, quiet: true, whenBusy: 'reject', meta: { renderer: 'collaboration:batch', workIds: rows.map(r => r.task.workId) },
       })
     } catch (error) {
       // Individual drain rechecks the batch receipt even after an ambiguous transport error.
-      for (const { report } of rows) {
-        report.error = dispatchDiagnostic(ctx, error)
-        report.issue = deliveryFailure(report.issue, report.revision, 'report', report.error)
-      }
+      for (const { report } of rows) recordFailure(report, error)
     }
   }
   return { drain, verifyReports, batchResults }

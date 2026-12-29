@@ -29,6 +29,9 @@ const dispatchOutput = s.object({
   ...identity, worktreeId: s.optional(s.string()), revision: cid, ownerVersion, next,
 })
 export const requestConflict = () => new HelmxError('request_id_conflict', 'That requestId already identifies a different operation', 409)
+export function assertSameRequest(previous: { fingerprint: string }, fingerprint: string) {
+  if (previous.fingerprint !== fingerprint) throw requestConflict()
+}
 export function dispatchDiagnostic(ctx: HelmxPluginContext, error: unknown) {
   return ctx.host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
 }
