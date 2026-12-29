@@ -108,7 +108,7 @@ export const conversationTreeQueryResultSchema = s.object({
     activity: s.literal('native'), tracking: s.enum(['public', 'unavailable'] as const),
     unavailableDirectories: s.array(field.nonEmpty),
   }),
-  counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, quiet: COUNT, archived: COUNT }),
+  counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, idle: COUNT, archived: COUNT }),
   metadataRevision: s.optional(field.nonEmpty),
   nextMetadataOffset: field.optNonNegInt,
   options: s.optional(s.object({
