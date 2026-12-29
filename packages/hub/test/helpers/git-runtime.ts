@@ -11,7 +11,10 @@ import { createGitTemplate, type GitTemplate } from '@helmx/test-kit/git'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import { join } from 'node:path'
 import { beforeAll } from 'vitest'
-import { createHubTestApp } from './hub-test-env.js'
+import { createChangesPlugin } from '@helmx/plugins/changes'
+import { createWorkflowPlugin } from '@helmx/plugins/workflow'
+import { createWorktreePlugin } from '@helmx/plugins/worktree'
+import { openHubTestEnv } from './hub-test-env.js'
 
 export const worktreeOf = (info: AgentExecutionInfo | undefined) => info && extractWorktreeExecutionMeta(info).worktree
 export type GitRuntime = Awaited<ReturnType<typeof openGitRuntime>>
@@ -46,11 +49,13 @@ export function gitSuite(prefix: string) {
 
 async function openGitRuntime(dir: string, repo: string) {
   const dataDir = join(dir, 'data')
-  const { app, kernel, faux } = await createHubTestApp({ dataDir, cwd: repo })
+  const { kernel, faux, close } = await openHubTestEnv({
+    dataDir, cwd: repo, builtinFactories: [createWorkflowPlugin, createWorktreePlugin, createChangesPlugin],
+  })
   const action = <T>(plugin: string, id: string) => (input: Record<string, unknown>) =>
     kernel.plugins.invokeAction(plugin, id, input) as Promise<T>
   return {
-    dir, repo, dataDir, kernel, faux, close: app.close,
+    dir, repo, dataDir, kernel, faux, close,
     cleanupWorktree: action<CleanupResult>('builtin:worktree', 'cleanup_worktree'),
     listWorktrees: action<{ worktrees: ManagedWorktreeRecord[] }>('builtin:worktree', 'list_worktrees'),
     inspectWorktree: action<WorktreeInspectResult>('builtin:worktree', 'inspect_worktree'),

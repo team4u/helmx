@@ -15,7 +15,7 @@ HELMX_PORT=3202 pnpm dev        # 前后端一起（Web 3201 -> Hub 3202）
 HELMX_PORT=3202 pnpm dev:kernel # 只起内核（pnpm dev:web 只起前端）
 pnpm install --prefer-offline # 新建 worktree 后安装依赖，dev 直接运行源码
 pnpm build                    # 生成生产构建产物
-pnpm verify                    # 日常合入验收，按内容跨 worktree 复用构建、类型检查和已通过的测试
+pnpm verify                    # 日常合入验收，完整构建与静态检查，按 Git 变更范围和跨工作树缓存选测
 HELMX_TEST_CAS=0 pnpm verify   # 需要实跑全部测试时仍可复用构建和类型检查
 pnpm verify --force            # 排查构建缓存异常时清空 dist、重建并实跑全部测试
 ```
@@ -49,7 +49,7 @@ pnpm verify --force            # 排查构建缓存异常时清空 dist、重建
 ## 5. 测试分层与执行规范
 
 - **命令与分档**：`pnpm test:unit` / `test:integration` / `test:all`（`TEST_CONCURRENCY` 上限 16）；快速反馈用 `pnpm test:unit` 或 `pnpm check:changed`；单跑指定文件用 **`node scripts/run-tests.mjs <file...>`**（禁裸跑 `node --test` 或未经包装的裸 `vitest`、禁管道吞失败日志、不依赖 Unix `timeout`）。分档定义见 `scripts/test-suites.mjs` 与 `scripts/lib/workspace-meta.mjs`，跨档两档都跑，合并前跑 `test:all`/`verify`。改进程 env/信号的测试文件头标 `// @test-isolation: process` 并登记于 `vitest.config.ts` `isolated` 项目池。
-- **前台执行与 CI 等待**：长耗时构建/测试一律**前台设 `timeoutMs`** 运行，**严禁 `nohup`/`setsid`/`&` 丢后台后跨调用 `sleep`/`tail` 轮询或手动拆批并行丢后台**；并行分支/子代理迭代跑 **`pnpm check:changed`** 或目标包测试，全量 `pnpm verify` 留到集成合入 worktree 跑一次（避免多 worktree 并发踩踏）。等 GitHub Actions 先按目标 `headSha` 定位新 `runId`，再单次前台 `gh run watch <id> --exit-status`（超 600s 仍在跑则对同 ID 续调一次；顶层需并行干活时派后台 `subagent` 去 watch），禁反复 `sleep` + `gh run view/list` 轮询。
+- **前台执行与 CI 等待**：长耗时构建/测试一律**前台设 `timeoutMs`** 运行，**严禁 `nohup`/`setsid`/`&` 丢后台后跨调用 `sleep`/`tail` 轮询或手动拆批并行丢后台**；并行分支/子代理迭代跑 **`pnpm check:changed`** 或目标包测试，`pnpm verify` 留到集成合入 worktree 跑一次（避免多 worktree 并发踩踏）。等 GitHub Actions 先按目标 `headSha` 定位新 `runId`，再单次前台 `gh run watch <id> --exit-status`（超 600s 仍在跑则对同 ID 续调一次；顶层需并行干活时派后台 `subagent` 去 watch），禁反复 `sleep` + `gh run view/list` 轮询。
 - **`pnpm check:hygiene` 六红线**：① **禁引 `node:test`**（统一用 `vitest`，全局超时由 `vitest.config.ts` `60_000ms` 托管，无需每处手写 `{ timeout: 60_000 }`）；② `skip` 必经 `t.skip('理由')` 附非空理由（禁无理由 `test.skip`/`it.skip`/`describe.skip`/`*.skipIf`/`{ skip: true }`/`t.skip()`）；③ **禁设 `HELMX_TEST_SUITE_TIMEOUT_MS`**；④ **禁对 DOM/`Window` 调 `assert.equal`/`deepEqual`**（用 `assert.ok(a === b)`）；⑤ **禁跨包相对导入他包 `test/helpers`**；⑥ **CSS `:hover` 必位于 `@media (hover: hover)` 内**（或显式 `@media (hover: none)` 覆盖）。
 - **共享基座与三禁**：复用 `@helmx/test-kit`（仅 `devDependencies`/`test/`）与现有 harness，DOM 首行 `import './helpers/register-happy-dom.js'` + `ensureHappyDom()/resetHappyDom()`（禁裸 `GlobalRegistrator.register()`）；等待用 `deferred`/`waitFor`/可注入计时，禁长 `sleep`。**三禁**：禁已删功能墓碑测试、禁正则扫 CSS/TSX 脆弱断言、禁一两行碎片测试文件。
 - **缺陷沉淀阶梯**（修重复缺陷或重要故障时判断一次，由高到低命中即停）：① 消除设计成因（统一抽象 / 共享原语 / 单一真源，前端反复问题先改 `@helmx/ui` 与导航模型而非逐页打补丁）→ ② 类型 → ③ 回归测试 → ④ hygiene 静态检查 → ⑤ 架构契约测试 → ⑥ 专项技能（依赖判断的经验）→ ⑦ 本规约（长期全局原则）。前五层能根治的不写文档（技能中对应条目删除或缩成指针），⑥⑦ 只收判断型经验且已有规则不重复；**禁止每次修完自动向 `AGENTS.md` 或审查清单追加规则**。

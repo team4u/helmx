@@ -29,8 +29,6 @@ export const TEST_CAS_SCHEMA_VERSION = 2;
 export const TEST_CAS_NAMESPACE = 'test-pkg-pass';
 export const REPO_GUARDS_UNIT_ID = '__repo-guards';
 const MAX_TEST_CAS_ENTRIES = 128;
-/** Beyond this file count, invoke `test-suites.mjs all` to avoid long CLI arg lists on Windows. */
-const RUN_ALL_FILE_THRESHOLD = 450;
 
 /**
  * Repo-wide invariants and individual tests that reach beyond their package closure.
@@ -320,22 +318,8 @@ export function planTestCasRun(opts) {
     // Network acceptance must exercise the current registry even after a local pass.
     const networkSmoke = unit.id === 'payload' && env.PAYLOAD_NPM_SMOKE === '1';
     if (!bypassRead && !networkSmoke && casRoot) {
-      const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number, entries?: Record<string, string> } | null} */ (
-        readCasJson({
-          casRoot,
-          namespace: TEST_CAS_NAMESPACE,
-          key: `${unit.id}-${unit.fingerprint}`,
-        })
-      );
-      if (
-        rec &&
-        rec.schemaVersion === TEST_CAS_SCHEMA_VERSION &&
-        rec.pkg === unit.id &&
-        rec.fingerprint === unit.fingerprint &&
-        rec.fileCount === unit.files.length
-      ) {
-        pending = unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file]);
-      }
+      const rec = readPass(casRoot, unit);
+      if (rec) pending = unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file]);
     }
     if (pending.length === 0) cachedUnits.push(unit);
     else {
@@ -345,9 +329,6 @@ export function planTestCasRun(opts) {
   }
 
   filesToRun.sort(compareAscii);
-  const runAll =
-    filesToRun.length === allTestFiles.length ||
-    (process.platform === 'win32' && filesToRun.length >= RUN_ALL_FILE_THRESHOLD);
 
   return {
     casRoot,
@@ -358,33 +339,45 @@ export function planTestCasRun(opts) {
     cachedUnits,
     missedUnits,
     filesToRun,
-    runAll,
     computeMs: Math.round(performance.now() - startMs),
   };
+}
+
+function readPass(casRoot, unit) {
+  const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number, entries?: Record<string, string> } | null} */ (
+    readCasJson({ casRoot, namespace: TEST_CAS_NAMESPACE, key: `${unit.id}-${unit.fingerprint}` })
+  );
+  return rec?.schemaVersion === TEST_CAS_SCHEMA_VERSION && rec.pkg === unit.id &&
+    rec.fingerprint === unit.fingerprint && rec.fileCount === unit.files.length ? rec : null;
 }
 
 /**
  * Persist verified passing CAS entries for every unit executed in this run.
  * Must ONLY be called after Vitest exits with code 0.
  * @param {ReturnType<typeof planTestCasRun>} plan
+ * @param {string[]} [executed] Subset actually run by a local change-scoped verification.
  * @returns {number} Number of CAS entries written.
  */
-export function recordTestCasPass(plan) {
+export function recordTestCasPass(plan, executed) {
   if (!plan.allowWrite || !plan.casRoot) return 0;
-  const targets = plan.runAll ? plan.units : plan.missedUnits;
+  const ran = executed && new Set(executed);
   const passedAt = new Date().toISOString();
   let written = 0;
-  for (const unit of targets) {
+  for (const unit of plan.missedUnits) {
+    if (ran && !unit.files.some(file => ran.has(file))) continue;
+    const address = { casRoot: plan.casRoot, namespace: TEST_CAS_NAMESPACE, key: `${unit.id}-${unit.fingerprint}` };
+    // A peer may have published other files since planning. Preserve those exact passes only.
+    const prior = ran && readPass(plan.casRoot, unit);
+    const entries = ran ? Object.fromEntries(Object.entries(unit.entries).filter(([file, hash]) =>
+      ran.has(file) || prior?.entries?.[file] === hash)) : unit.entries;
     const ok = writeCasJson({
-      casRoot: plan.casRoot,
-      namespace: TEST_CAS_NAMESPACE,
-      key: `${unit.id}-${unit.fingerprint}`,
+      ...address,
       value: {
         schemaVersion: TEST_CAS_SCHEMA_VERSION,
         pkg: unit.id,
         fingerprint: unit.fingerprint,
         fileCount: unit.files.length,
-        entries: unit.entries,
+        entries,
         passedAt,
       },
       maxEntries: MAX_TEST_CAS_ENTRIES,

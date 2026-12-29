@@ -292,8 +292,14 @@ test('plugin publishes only an internal launch capability and tracks concurrent 
   const mutedFailure = await launch(trigger({ deliveryId: 'delivery-4' }), { fail: true }, 'never')
   const always = await launch(trigger({ kind: 'cron' }), undefined, 'always')
   const { run: manual } = (await action('run', { preset: presetId, wait: true })) as { run: WorkflowRunSummary }
-  await waitFor(() => [alert, failed, always].every(({ id }) => notices(id).length === 1))
-  await waitFor(async () => (await inspect(mutedFailure.id)).status === 'failed')
+  // The final update follows notification delivery, including for silent triggers.
+  await waitFor(() => [quiet, alert, failed, mutedFailure, always].every(({ id }) => backend.events.some(event => {
+    if (event.type !== 'workflow.updated') return false
+    const { run } = event.payload as { run: WorkflowRunSummary }
+    return run.id === id && run.status !== 'running'
+  })))
+  for (const { id } of [alert, failed, always]) assert.equal(notices(id).length, 1)
+  assert.equal((await inspect(mutedFailure.id)).status, 'failed')
   assert.deepEqual((await inspect(alert.id)).trigger, alertSource)
   assert.equal((await inspect(quiet.id)).result, null)
   assert.match(String(notices(alert.id)[0]?.body), /^Custom message( · .+)?$/)

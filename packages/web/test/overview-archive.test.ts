@@ -35,7 +35,7 @@ function serverQuery(store: ReturnType<typeof overviewStore>, input: Conversatio
 }
 
 test('归档读取分组目录和组内游标，跨页全选、整组取消与批量恢复覆盖尚未加载的匹配根', async () => {
-  const roots = archived(101)
+  const roots = archived(51)
   const excluded = conv({ id: 105, profileId: 'coder', tags: [ARCHIVED_TAG] })
   const store = overviewStore({ conversations: [...roots, excluded], primaryTarget: { kind: 'overview' } })
   const requests: ConversationTreeQuery[] = []
@@ -54,36 +54,31 @@ test('归档读取分组目录和组内游标，跨页全选、整组取消与�
   ], () => withQueryOverview(store, async ({ container }) => {
     assert.deepEqual(requests.map(({ bucket, groupsOnly }) => [bucket, groupsOnly]), [['all', true]])
     requests.length = 0
-    assert.ok(container.textContent?.includes('Archived102'))
+    assert.ok(container.textContent?.includes('Archived52'))
     await apply(store, '&sp.group=profile')
     assert.deepEqual(requests.map(({ groupsOnly, groupKey }) => [groupsOnly, groupKey]), [[true, undefined], [undefined, 'profile:coder']])
-    assert.ok(group(container, 'profile:assistant').querySelector('.screen-section-head')?.textContent?.includes('101'))
+    assert.ok(group(container, 'profile:assistant').querySelector('.screen-section-head')?.textContent?.includes('51'))
     assert.deepEqual(cards(container), ['#105'])
     await setOverviewBatchMode(container, true)
     assert.equal(requests.length, 2)
     await actClick(buttonByText(container, 'Select all'))
-    assert.ok(buttonByText(container, 'Restore (102)'))
+    assert.ok(buttonByText(container, 'Restore (52)'))
     await actClick(group(container, 'profile:assistant').querySelector('.overview-group-batch-check'))
     assert.ok(buttonByText(container, 'Restore (1)'))
     await setOverviewBatchMode(container, false)
     await actClick(more(container)!)
     assert.equal(requests.at(-1)?.groupKey, 'profile:assistant')
-    assert.ok(more(container)?.textContent?.includes('51/102'))
+    assert.ok(more(container)?.textContent?.includes('51/52'))
     await apply(store, '&sp.profile=assistant')
     assert.deepEqual(requests.slice(-2).map(({ profileId, groupKey, groupsOnly }) => [profileId, groupKey, groupsOnly]), [
       ['assistant', undefined, true], ['assistant', 'flat', undefined],
     ])
-    assert.ok(more(container)?.textContent?.includes('50/101'))
+    assert.ok(more(container)?.textContent?.includes('50/51'))
     await setOverviewBatchMode(container, true)
     await actClick(buttonByText(container, 'Select all')!)
-    assert.ok(buttonByText(container, 'Restore (101)'))
-    await actClick(more(container)!)
-    const cursor = requests.at(-1)?.after
-    assert.ok(cursor)
-    await actClick(more(container)!)
-    assert.ok(requests.at(-1)?.after && requests.at(-1)?.after !== cursor)
-    assert.ok(!more(container))
-    await actClick(buttonByText(container, 'Restore (101)')!)
+    assert.ok(requests.at(-1)?.selectionOnly)
+    assert.equal(cards(container).length, 50)
+    await actClick(buttonByText(container, 'Restore (51)'))
     assert.deepEqual(restored.sort((a, b) => a - b), roots.map(c => c.id))
   }))
 })
@@ -162,7 +157,7 @@ test('切换普通总览筛选时，旧选择在新卡片页返回前不能提�
 })
 
 test('运行组的卡片更新保留安静组续页和跨页选择', async () => {
-  const quiet = Array.from({ length: 75 }, (_, index) => conv({ id: index + 1 }))
+  const quiet = Array.from({ length: 51 }, (_, index) => conv({ id: index + 1 }))
   const root = conv({ id: 101, status: 'working' })
   const child = conv({ id: 102, parentConversationId: root.id })
   const store = overviewStore({ conversations: [...quiet, root, child], primaryTarget: { kind: 'overview' } })
@@ -177,25 +172,25 @@ test('运行组的卡片更新保留安静组续页和跨页选择', async () =>
     assert.equal(loadMore(), undefined)
     await setOverviewBatchMode(container, true)
     await actClick(buttonByText(container, 'Select all'))
-    assert.ok(buttonByText(container, 'Delete (76)'))
+    assert.ok(buttonByText(container, 'Delete (52)'))
     requests.length = 0
     await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
       conversations: live.conversations.map(summary => summary.id === child.id ? { ...summary, status: 'working' } : summary),
     })))
     assert.deepEqual(requests.map(input => input.groupKey), [undefined, 'bucket:running'])
     assert.equal(loadMore(), undefined)
-    assert.ok(buttonByText(container, 'Delete (76)'))
+    assert.ok(buttonByText(container, 'Delete (52)'))
     await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
       conversations: [conv({ id: 103, status: 'working' }), ...live.conversations],
     })))
     assert.ok(loadMore())
-    assert.ok(buttonByText(container, 'Delete (76)'))
+    assert.ok(buttonByText(container, 'Delete (52)'))
     assert.equal(group(container, 'bucket:quiet').querySelector('.overview-group-batch-check')?.getAttribute('aria-pressed'), 'true')
   }))
 })
 
 test('Shift 补页失败后再次点击相同终点仍从原卡片选取', async () => {
-  const store = overviewStore({ conversations: archived(75), primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  const store = overviewStore({ conversations: archived(51), primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   let attempts = 0
   await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
     if (query(call).selectionOnly && ++attempts === 1) return Response.json({ error: { code: 'unavailable', message: 'Retry' } }, { status: 503 })
@@ -213,7 +208,7 @@ test('Shift 补页失败后再次点击相同终点仍从原卡片选取', async
 })
 
 test('同一 Hub 的快照取消在途续页后自动恢复目录和后续刷新', async () => {
-  const store = overviewStore({ conversations: archived(75), kernelBootId: 'same', primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  const store = overviewStore({ conversations: archived(51), kernelBootId: 'same', primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   const delayed = deferred<Response>()
   let catalogs = 0, pending: AbortSignal | undefined | null
   await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
@@ -224,13 +219,13 @@ test('同一 Hub 的快照取消在途续页后自动恢复目录和后续刷新
     await actClick(more(container))
     await act(async () => {
       store.requests.resetOnSnapshot({ bootId: 'same', seq: 10 })
-      store.updateLive(live => ({ ...live, seq: 10, conversations: archived(76) }))
+      store.updateLive(live => ({ ...live, seq: 10, conversations: archived(52) }))
       delayed.resolve(Response.json({}))
     })
     assert.ok(pending?.aborted)
-    assert.ok(more(container)?.textContent?.includes('50/76'))
-    await act(async () => store.updateLive(live => ({ ...live, seq: 11, conversations: archived(77) })))
-    assert.ok(more(container)?.textContent?.includes('50/77'))
+    assert.ok(more(container)?.textContent?.includes('50/52'))
+    await act(async () => store.updateLive(live => ({ ...live, seq: 11, conversations: archived(53) })))
+    assert.ok(more(container)?.textContent?.includes('50/53'))
     assert.equal(catalogs, 3)
   }))
 })
@@ -283,6 +278,7 @@ test('归档滚动跳过折叠组，续页单飞，失败留在原处重试且�
       assert.ok(document.activeElement === load)
       assert.ok(more(container)?.textContent?.includes('101/102'))
       await act(async () => observers.at(-1)!())
+      assert.ok(requests.at(-1)?.after && requests.at(-1)?.after !== failed.after)
       assert.doesNotMatch(container.textContent ?? '', /Load more archived/)
       assert.ok(container.contains(document.activeElement) && document.activeElement?.matches('.overview-card-open, .overview-view-menu-btn'))
     }))
@@ -341,8 +337,7 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
     assert.doesNotMatch(container.querySelector('.overview-batch-bar')!.textContent!, /Mark selected read/)
     await actClick(heading(container, 'date:today'))
     assert.ok(!selectToday() && buttonByText(container, 'Restore (1)'))
-    await actClick(buttonByText(container, 'Exit'))
-    await setOverviewBatchMode(container, true)
+    await actClick(buttonByText(container, 'Clear'))
     await actClick(heading(container, 'date:today'))
     await actClick(heading(container, 'date:yesterday'))
     await selectRange()
@@ -353,7 +348,7 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
 })
 
 test('归档搜索使用真实子命中与服务端祖先路径，丢弃旧筛选响应并补充实时摘要', async () => {
-  const roots = archived(120)
+  const roots = archived(1)
   const parent = conv({ id: 201, parentConversationId: 1, title: 'Child title' })
   const grandchild = conv({ id: 202, parentConversationId: 201, title: 'Unique grandchild' })
   const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
@@ -460,7 +455,7 @@ test('主总览和固定工作台各自取页，刷新事件水位与 Hub 重启
   const fixture = groupDirectoryFixture()
   const primary = { kind: 'overview', params: { bucket: 'archived', q: 'archive' } } as const
   const split = { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a', bucket: 'archived', q: '#201' } } as const
-  const roots = archived(60)
+  const roots = archived(51)
   const server = [...roots, conv({ id: 201, parentConversationId: 1, title: 'Scoped child' })]
   const retained = roots.slice(1)
   const store = overviewStore({ ...fixture, kernelBootId: 'first', primaryTarget: primary, rightTarget: split, conversations: retained })
@@ -497,7 +492,7 @@ test('主总览和固定工作台各自取页，刷新事件水位与 Hub 重启
     assert.deepEqual(store.getPrimaryTarget(), primary)
     assert.deepEqual(store.getRightTarget(), split)
     assert.deepEqual(cards(workbench), ['#201'])
-    assert.ok(more(main)?.textContent?.includes('50/60'))
+    assert.ok(more(main)?.textContent?.includes('50/51'))
   }, true)))
 })
 

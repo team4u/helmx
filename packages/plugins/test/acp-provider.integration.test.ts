@@ -230,7 +230,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
     }
   })
 
-  test('T6: in-run steer relay keeps warm slot, followUp waits without cancel, promote triggers steer relay, and abortConversation hard-aborts', () =>
+  test('T6: in-run steer relay keeps warm slot, followUp waits without cancel, and promote triggers steer relay', () =>
     withStack('helmx-acp-t6-', async ({ kernel, rootDir, dataDir, rootConvId, save, getRuntime, getTurns }) => {
       const stateFile = join(rootDir, 't6-state.json')
       await save({ id: 'gated', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
@@ -271,22 +271,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await waitTrace(promoteFile, 'session/prompt')
       const qFollow = await kernel.conversations.submitInput(convP.id, 'promoted-to-steer-now', { whenBusy: 'followUp' })
       assert.equal(qFollow.status, 'accepted')
-      await new Promise((r) => setTimeout(r, 80))
       assert.equal(readStateEvents(promoteFile).filter((e) => e['event'] === 'session/cancel').length, 0)
       assert.deepEqual(await kernel.conversations.promoteQueuedInput(convP.id, { submissionId: Number(qFollow.submissionId) }), { status: 'promoted' })
       assert.ok((await pWait1).text.includes('promoted-to-steer-now'))
       assert.equal(readStateEvents(promoteFile).filter((e) => e['event'] === 'session/new').length, 1)
       assert.equal(readStateEvents(promoteFile).filter((e) => e['event'] === 'session/cancel').length, 1)
-
-      // Explicit abortConversation sends session/cancel
-      const abortFile = join(rootDir, 't6-abort.json')
-      await save({ id: 'hanging', env: { FAKE_ACP_STATE_FILE: abortFile, FAKE_ACP_HANG_MS: '8000' } })
-      const conv2 = await kernel.conversations.createConversation({ title: 'abort-test', model: 'acp/hanging/fake-model-1' })
-      await kernel.conversations.submitInput(conv2.id, 'hang-and-abort')
-      await waitTrace(abortFile, 'session/prompt')
-      await kernel.conversations.abortConversation(conv2.id)
-      await waitFor(() => ['idle', 'done'].includes(kernel.conversations.getConversation(conv2.id).status), { timeoutMs: 10_000 })
-      assert.ok(readStateEvents(abortFile).filter((e) => e['event'] === 'session/cancel').length >= 1)
     }))
 
   test('T7: side-effect non-replay guard stops auto-retry on post-dispatch crash; manual continue executes as new task', () =>
@@ -346,7 +335,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         catch (err) { if (err instanceof HelmxError && err.code === 'plugin_has_live_tasks') return false; throw err }
       }, { timeoutMs: 5_000 })
       assert.equal((await kernel.models.listModels()).models.some((m) => m.provider === 'acp'), false)
-    }, { fullHub: true }))
+    }, { hub: 'full' }))
 
   test('T13 & T14: probe contextWindow + full-lifecycle usage_update (live, idle, park, turn-2+ soft error, session/load, rewind/reset)', () =>
     withStack('helmx-acp-t13-14-', async ({ kernel, rootDir, dataDir, save, getRuntime, getTurns }) => {
@@ -467,7 +456,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.ok(planPrompt.includes('<plan_mode>') && !planPrompt.includes('<read_only_mode>'))
       for (const forbidden of ['ask_user', 'plan_save', 'plan_propose']) assert.equal(planPrompt.includes(forbidden), false)
       assert.equal(String(prompts[2]!['promptText']).includes('<plan_mode>'), false)
-    }, { fullHub: true }))
+    }, { hub: 'full' }))
 
   test('project memory changes invalidate the ACP binding before warm reuse or cold resume', () =>
     withStack('helmx-acp-projects-', async ({ kernel, rootDir, dataDir, save }) => {
@@ -535,7 +524,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await plugins.disable('builtin:projects')
       await turn('new')
       await turn('warm')
-    }, { fullHub: true }))
+    }, { hub: 'full' }))
 
   test('T17 & T18: first-turn session context, memory refresh, fork deep-copy, mcpAllowKey rebuild notice, and inline-suffixed effort lock in Hub catalog', () =>
     withStack('helmx-acp-t17-18-', async ({ kernel, rootDir, dataDir, notifications, save, getTurns }) => {
@@ -611,7 +600,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.equal((await playTurn(kernel, conv18.id, 'switch to model without thought_level', 2)).status, 'done')
       const prAll = readStateEvents(t18File).filter((e) => e['event'] === 'session/prompt')
       assert.deepEqual([prAll.length, prAll[1]!['sessionId'], prAll[1]!['model'], prAll[1]!['thinking']], [2, prAll[0]!['sessionId'], 'claude-fast', ''])
-    }, { fullHub: true }))
+    }, { hub: 'full' }))
 
   test('T19 E2E steer relay edge cases: rapid multi-steer batching, withdraw during cancel drain, hung cancel fallback, and awaiting_ask supersede', () =>
     withStack('helmx-acp-t19-', async ({ kernel, rootDir, save, getTurns }) => {
@@ -735,14 +724,30 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.deepEqual([getTurns(convT.id)!.turns[0]!.thinkingLevel, getTurns(convT.id)!.turns[0]!.steeredInputs?.length], ['high', 1])
     }))
 
-  test('T21: graceful Hub restart mid-flight preserves inFlight=true, skips phantom aborted archive, auto-resumes via session/resume, and distinguishes manual abort', async () => {
+  test('T21: Hub restart resumes in-flight work, supersedes pending permission and elicitation cards, and distinguishes manual abort', async () => {
     const rootDir = mkdtempSync(join(tmpdir(), 'helmx-acp-t21-'))
     const [dataDir, repoDir, stateFile, gateFile] = [join(rootDir, 'data'), join(rootDir, 'repo'), join(rootDir, 't21.json'), join(rootDir, 't21.gate')]
     try {
-      const stack1 = await openHubStack('helmx-acp-t21a-', { dataDir, repoDir, fullHub: true })
+      const stack1 = await openHubStack('helmx-acp-t21a-', { dataDir, repoDir, hub: 'restart' })
       const convId = stack1.rootConvId
       let originalSessionId = ''
+      const pendingAskIds: string[] = []
       try {
+        for (const [id, env, kind] of [
+          ['permission', { FAKE_ACP_PERMISSION: '1' }, 'approval'],
+          ['elicitation', { FAKE_ACP_ELICITATION: '1' }, 'question'],
+        ] as const) {
+          await stack1.save({ id, env, approvalMode: 'ask' })
+          const { conversations, asks } = stack1.kernel
+          const conv = await conversations.createConversation({ title: id, model: `acp/${id}/fake-model-1` })
+          await conversations.submitInput(conv.id, `Start ${id} request`)
+          await waitFor(() => asks.listPendingByConversation(conv.id).length === 1 &&
+            conversations.getConversation(conv.id).status === 'blocked', { timeoutMs: 10_000 })
+          const [ask] = asks.listPendingByConversation(conv.id)
+          assert.ok(ask)
+          assert.deepEqual([ask.kind, ask.cancelOnRestart], [kind, true])
+          pendingAskIds.push(ask.id)
+        }
         await stack1.save({ id: 'resumable-restart', env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_LIVE_GATE_FILE: gateFile } })
         await stack1.kernel.conversations.updateConversation(convId, { model: 'acp/resumable-restart/fake-model-1' })
 
@@ -754,8 +759,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
         rmSync(gateFile, { force: true })
         await stack1.kernel.conversations.submitInput(convId, 'turn-2-interrupted-by-restart')
-        await waitFor(() => stack1.getRuntime(convId)?.activeTurn?.status === 'running' && readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt').length >= 2, { timeoutMs: 10_000 })
-        await new Promise((r) => setTimeout(r, 180))
+        await waitTrace(stateFile, 'session/prompt', 2)
+        await waitFor(() => {
+          const turn = stack1.getRuntime(convId)?.activeTurn
+          return turn?.status === 'running' && turn.toolSteps.length > 0
+        })
       } finally {
         await stack1.close(true)
       }
@@ -766,8 +774,13 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.deepEqual([tShut.turns.length, tShut.turns[0]!.status], [1, 'completed'])
 
       writeFileSync(gateFile, 'OK', 'utf8')
-      const stack2 = await openHubStack('helmx-acp-t21b-', { dataDir, repoDir, fullHub: true })
+      const stack2 = await openHubStack('helmx-acp-t21b-', { dataDir, repoDir, hub: 'restart' })
       try {
+        const { asks } = stack2.kernel
+        for (const id of pendingAskIds) {
+          assert.equal(asks.getAsk(id)?.status, 'superseded')
+          await assertRejectsCode(() => asks.answerAsk(id, { answers: {} }), 'ask_already_settled', 409)
+        }
         assert.equal((await waitForConvIdle(stack2.kernel, convId, 2)).status, 'done')
         const evs = readStateEvents(stateFile)
         const resumes = evs.filter((e) => e['event'] === 'session/resume')
@@ -777,13 +790,16 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
         assert.ok(stack2.notifications.some((n) => n.conversationId === convId && n.level === 'warning' && localizedBodyText(n.body).includes('意外中断')))
         assert.equal((readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding).inFlight, false)
 
-        // Contrast with manual user abort
+        // Manual abort must send a new cancel even if shutdown already sent one.
+        const cancelCount = evs.filter((e) => e['event'] === 'session/cancel').length
         const notifBefore = stack2.notifications.length
         rmSync(gateFile, { force: true })
         await stack2.kernel.conversations.submitInput(convId, 'turn-3-manual-abort')
         await waitTrace(stateFile, 'session/prompt', 4)
         await stack2.kernel.conversations.abortConversation(convId)
-        await waitForConvIdle(stack2.kernel, convId, 3)
+        const aborted = await waitForConvIdle(stack2.kernel, convId, 3)
+        assert.ok(['idle', 'done'].includes(aborted.status))
+        await waitTrace(stateFile, 'session/cancel', cancelCount + 1)
         assert.equal((readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding).inFlight, false)
 
         writeFileSync(gateFile, 'OK', 'utf8')
@@ -796,37 +812,6 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       rmSync(rootDir, { recursive: true, force: true })
     }
   })
-
-  test('Hub restart supersedes pending ACP permission and elicitation cards', () =>
-    withStack('helmx-acp-ask-restart-', async (stack) => {
-      const asks = []
-      for (const [id, env, kind] of [
-        ['permission', { FAKE_ACP_PERMISSION: '1' }, 'approval'],
-        ['elicitation', { FAKE_ACP_ELICITATION: '1' }, 'question'],
-      ] as const) {
-        await stack.save({ id, env, approvalMode: 'ask' })
-        const conversation = await stack.kernel.conversations.createConversation({ title: id, model: `acp/${id}/fake-model-1` })
-        await stack.kernel.conversations.submitInput(conversation.id, `Start ${id} request`)
-        await waitFor(() => stack.kernel.asks.listPendingByConversation(conversation.id).length === 1 &&
-          stack.kernel.conversations.getConversation(conversation.id).status === 'blocked', { timeoutMs: 10_000 })
-        const [ask] = stack.kernel.asks.listPendingByConversation(conversation.id)
-        assert.ok(ask)
-        assert.equal(ask.kind, kind)
-        assert.equal(ask.cancelOnRestart, true)
-        asks.push(ask)
-      }
-
-      await stack.close(true)
-      const restarted = await openHubStack('helmx-acp-ask-reopened-', { dataDir: stack.dataDir, repoDir: stack.repoDir, fullHub: true })
-      try {
-        for (const ask of asks) {
-          assert.equal(restarted.kernel.asks.getAsk(ask.id)?.status, 'superseded')
-          await assertRejectsCode(() => restarted.kernel.asks.answerAsk(ask.id, { answers: {} }), 'ask_already_settled', 409)
-        }
-      } finally {
-        await restarted.close()
-      }
-    }, { fullHub: true }))
 
   test('T22 E2E external-agent context capability pipeline: memory (mounted vs unsupported), plan, swarm coordinator, worktree & forked subagent', () =>
     withStack('helmx-acp-t22-', async ({ kernel, faux, rootDir, repoDir, rootConvId, save, getRuntime }) => {
@@ -896,5 +881,5 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.equal(subRes.ok, true)
       const pFork = String(readStateEvents(files.fork).find((e) => e['event'] === 'session/prompt')!['promptText'])
       assert.ok(pFork.includes('<helmx_session_context>') && pFork.includes('<forked_subagent_context>'))
-    }, { fullHub: true }))
+    }, { hub: 'full' }))
 })

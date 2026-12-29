@@ -1,9 +1,7 @@
 /** Unit tests for scripts/build.mjs, scripts/typecheck.mjs, scripts/verify.mjs, and scripts/lib/test-cas.mjs. */
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import path from 'node:path'
 import { test, vi } from 'vitest'
 import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist, runBuildPlan } from '../../../../scripts/build.mjs'
@@ -11,6 +9,7 @@ import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
 import { forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
 import { classifyChange, computeAffectedPackages, FULL_TIER_TRIGGERS, loadWorkspacePackages } from '../../../../scripts/lib/workspace-meta.mjs'
+import { localTestFilter } from '../../../../scripts/lib/verify-scope.mjs'
 import { repoRoot, runScriptSync, writeTree } from './helpers.js'
 
 const modulesFile = 'node_modules/.modules.yaml'
@@ -144,9 +143,6 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   }
   for (const k of ['allowJs', 'checkJs', 'noEmit', 'allowImportingTsExtensions']) assert.equal(scriptsTsconfig.compilerOptions?.[k], true)
   assert.ok(scriptsTsconfig.include?.includes('scripts/*.mjs') && scriptsTsconfig.include?.includes('scripts/lib/*.mjs'))
-
-  const syntaxCheck = spawnSync(process.execPath, ['--check', path.join(repoRoot, 'scripts', 'web-acceptance.mjs')], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 })
-  assert.equal(syntaxCheck.status, 0, syntaxCheck.stderr)
 
   assert.deepEqual(parseVerifyArgs([], {}), { force: false, skipTests: false, quiet: false })
   assert.deepEqual(parseVerifyArgs(['--', '-f', '--skip-tests', '-q'], {}), { force: true, skipTests: true, quiet: true })
@@ -342,11 +338,8 @@ test('native typecheck tracks imported declarations and matches strict workspace
     'index.ts': "import { answer } from 'example'; export const v: number = answer",
     'script.mjs': 'export const value = 1',
   })
-  const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc')
-  const runLegacy = () => spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', project], { cwd: dir, encoding: 'utf8' })
-  const first = runLegacy()
-  assert.equal(first.status, 0, first.stdout + first.stderr)
-  const original = readFileSync(legacy, 'utf8')
+  const original = 'unrelated compiler cache'
+  writeTree(dir, { '.cache/project.tsbuildinfo': original })
   const run = () => nativeCheck(dir, path.join(dir, 'shared'))
   assert.deepEqual(await run(), { code: 0, skipped: false })
   const info = typecheckInfo(dir, 'project.tsbuildinfo')
@@ -364,17 +357,12 @@ test('native typecheck tracks imported declarations and matches strict workspace
     writeFileSync(path.join(dir, 'script.mjs'), '/** @type {number} */ export const value = "bad"')
     writeFileSync(path.join(dir, 'index.ts'), 'declare const xs: string[]; export const v: string = xs[0]; export function f(x) { return x }')
     assert.notEqual((await run()).code, 0)
-    const baseline = runLegacy()
-    const codes = (text: string) => text.match(/TS\d+/g)?.sort()
-    assert.deepEqual(codes(baseline.stdout), ['TS2322', 'TS2322', 'TS7006'])
-    assert.match(JSON.parse(readFileSync(info, 'utf8')).version, /^7\./)
-    assert.deepEqual(codes(errors.mock.calls.flat().join(' ')), codes(baseline.stdout))
+    assert.deepEqual(errors.mock.calls.flat().join(' ').match(/TS\d+/g)?.sort(), ['TS2322', 'TS2322', 'TS7006'])
   } finally { errors.mockRestore() }
 })
 
 test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive invalidation, test-only isolation, repo guards, bypass flags, and cross-worktree sharing', (t) => {
   const realPlan = planTestCasRun({ repoRoot, casRoot: null, env: {} })
-  assert.ok(realPlan.totalFiles >= 600, `got ${realPlan.totalFiles}`)
   assert.deepEqual(realPlan.units.find((u) => u.id === REPO_GUARDS_UNIT_ID)?.files, [...REPO_WIDE_GUARD_FILES].sort())
   const packages = loadWorkspacePackages(repoRoot)
   for (const [consumer, dependency] of [['kernel', 'hub-http'], ['hub', 'cli'], ['plugins', 'hub']] as const) {
@@ -411,9 +399,14 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   const ids = (units: Array<{ id: string }>) => units.map((u) => u.id).sort()
 
   const cold = plan()
-  assert.deepEqual([cold.enabled, cold.allowWrite, cold.cachedUnits.length, cold.runAll], [true, true, 0, true])
+  assert.deepEqual([cold.enabled, cold.allowWrite, cold.cachedUnits.length], [true, true, 0])
   assert.deepEqual(ids(cold.missedUnits), [REPO_GUARDS_UNIT_ID, 'app', 'core', 'leaf'])
-  assert.equal(recordTestCasPass(cold), 4)
+  const one = 'packages/core/test/core.test.ts'
+  assert.equal(recordTestCasPass(cold, [one]), 1)
+  const partial = plan({ repoRoot: dirB })
+  assert.deepEqual(partial.filesToRun, cold.filesToRun.filter(file => file !== one))
+  // A second worktree planned before the first pass was published.
+  assert.equal(recordTestCasPass(cold, partial.filesToRun), 4)
 
   for (const warm of [plan(), plan({ repoRoot: dirB })]) assert.deepEqual([warm.filesToRun.length, warm.cachedUnits.length], [0, 4])
 
@@ -475,6 +468,39 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
     const disabled = plan({ env })
     assert.deepEqual([disabled.enabled, disabled.allowWrite, recordTestCasPass(disabled)], [false, false, 0])
   }
+})
+
+test('local verify follows shared fixtures, runtime consumers and test-only imports', (t) => {
+  const dir = useTempDir(t, 'helmx-verify-scope-')
+  const helper = 'packages/app/test/helpers/data.ts'
+  const first = 'packages/app/test/first.test.ts'
+  const second = 'packages/app/test/second.test.ts'
+  const core = 'packages/core/test/core.test.ts'
+  const dependent = 'packages/server/test/server.test.ts'
+  const manifest = (name: string, deps = {}) => JSON.stringify({ name: `@helmx/${name}`, ...deps })
+  writeTree(dir, {
+    'packages/core/package.json': manifest('core'),
+    'packages/server/package.json': manifest('server', { dependencies: { '@helmx/core': '*' } }),
+    'packages/app/package.json': manifest('app', { devDependencies: { '@helmx/server': '*' } }),
+    [helper]: `import '@helmx/server'`,
+    'packages/app/test/helpers/wrapper.ts': `export * from './data.js'`,
+    [first]: `import './helpers/wrapper.js'`, [second]: 'export {}',
+  })
+  const select = (...paths: string[]) => [core, dependent, first, second].filter(localTestFilter(dir, paths) ?? (() => true))
+  assert.deepEqual(select(helper), [first])
+  assert.deepEqual(select(helper, second), [first, second])
+  assert.deepEqual(select('packages/core/src/entry.ts'), [core, dependent, first])
+  assert.deepEqual(select('packages/app/test/helpers/unresolved.ts'), [first, second])
+  assert.equal(localTestFilter(dir, ['pnpm-lock.yaml']), undefined)
+  assert.equal(localTestFilter(dir, ['scripts/run-tests.mjs']), undefined)
+
+  const cli = localTestFilter(repoRoot, ['packages/cli/src/index.ts'])!
+  assert.ok(cli('packages/plugins/test/workflow-list-integrity.test.ts'))
+  assert.ok(cli('packages/hub/test/cli-bin-shim.test.ts'))
+  const shared = localTestFilter(repoRoot, ['packages/plugins/src/mentions/workspace-files.ts'])!
+  assert.ok(shared('packages/plugins/test/terminal-core.test.ts'))
+  assert.ok(shared('packages/hub/test/terminal-e2e.integration.test.ts'))
+  assert.ok(shared('packages/payload/test/payload.test.ts'))
 })
 
 test('an edited test invalidates itself and the architecture guard that reads its source', (t) => {

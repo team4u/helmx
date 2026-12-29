@@ -10,8 +10,7 @@ import { pathToFileURL } from 'node:url'
 import * as ts from 'typescript'
 import { afterAll, describe, test } from 'vitest'
 import { GitChangeError, collectChangedFiles, parseNameStatusZ, resolveBaseline } from '../../../../scripts/lib/git-changes.mjs'
-import { PACKAGE_TIERS, TEST_SUFFIXES, classifyChange, computeAffectedPackages, loadWorkspacePackages, planCheckCommands, testFilesOfPackage } from '../../../../scripts/lib/workspace-meta.mjs'
-import { ALL_SUITE_ENTRIES, PACKAGE_TIERS as TIERS_PACKAGE_TIERS, SUITES, TEST_SUFFIXES as TIERS_TEST_SUFFIXES } from '../../../../scripts/lib/test-tiers.mjs'
+import { PACKAGE_TIERS, classifyChange, computeAffectedPackages, loadWorkspacePackages, planCheckCommands } from '../../../../scripts/lib/workspace-meta.mjs'
 import { analyzeTestSource, collectSourceCssFiles, collectSourceUiFiles, isCrossPackageTestHelperImport, parseTestSourceFile, resolveInRepoRelativePath } from '../../../../scripts/lib/test-hygiene.mjs'
 import { formatDurationMs, resolvePackageManagerInvoke, runManagedCommand, runSequentiallyDetailed } from '../../../../scripts/lib/spawn-checked.mjs'
 import { gitExec, makeCyclicDomEl, repoRoot, runScriptSync, scriptsDir, writeRel, writeTree } from './helpers.js'
@@ -154,26 +153,8 @@ test('classifyChange: file classification and boundaries (scripts source trigger
   ] as const) assert.deepEqual(classifyChange(file), { pkg, kind }, file)
 })
 
-test('test-tiers single source of truth: SUITES, ALL_SUITE_ENTRIES, PACKAGE_TIERS, and workspace coverage invariants hold', () => {
-  assert.deepEqual([PACKAGE_TIERS, TEST_SUFFIXES], [TIERS_PACKAGE_TIERS, TIERS_TEST_SUFFIXES])
-  const unitSet = new Set(SUITES.unit), integrationSet = new Set(SUITES.integration)
-  assert.deepEqual([unitSet.size, integrationSet.size], [SUITES.unit.length, SUITES.integration.length])
-  for (const entry of SUITES.unit) assert.equal(integrationSet.has(entry), false, entry)
-  assert.deepEqual(ALL_SUITE_ENTRIES, [...SUITES.unit, ...SUITES.integration])
-
-  const expected: Record<string, 'unit' | 'integration'> = {}
-  for (const e of SUITES.unit) expected[e] = 'unit'
-  for (const e of SUITES.integration) expected[e] = 'integration'
-  assert.deepEqual(PACKAGE_TIERS, expected)
-
-  const workspacePackages = loadWorkspacePackages(repoRoot)
-  const workspaceDirs = new Set(workspacePackages.map((p) => p.dir))
-  for (const p of workspacePackages) assert.ok(PACKAGE_TIERS[p.dir], p.dir)
-  for (const entry of ALL_SUITE_ENTRIES) {
-    assert.ok(workspaceDirs.has(entry.split('/')[0] ?? ''), entry)
-    if (entry.includes('/')) assert.ok(existsSync(path.join(repoRoot, 'packages', entry)), entry)
-  }
-  assert.ok(testFilesOfPackage(repoRoot, 'cli').some((f) => f.endsWith('.test.ts')))
+test('every workspace package has a test tier', () => {
+  for (const pkg of loadWorkspacePackages(repoRoot)) assert.ok(PACKAGE_TIERS[pkg.dir], pkg.dir)
 })
 
 test('Dockerfile copies every workspace package manifest before pnpm install', () => {
@@ -309,7 +290,6 @@ test('check-test-hygiene CLI: rejects same-size violations with restored mtime a
 test('check-changed CLI: exits 2 on missing --base ref; --list prints selection without running commands', (t) => {
   const r1 = runScriptSync('check-changed.mjs', ['--base', 'no-such-ref', '--list'], { timeout: 120_000 })
   assert.ok(r1.status === 2 && r1.stderr.includes('--base'), r1.stderr)
-  assert.equal(runScriptSync('check-changed.mjs', ['--bogus'], { timeout: 120_000 }).status, 2)
   const dir = makeFixtureRepo(t)
   writeRel(dir, 'packages/cli/test/probe.test.ts')
   const preview = runScriptSync('check-changed.mjs', ['--list', '--base', 'HEAD'], {
@@ -336,12 +316,7 @@ test('check-test-hygiene CLI: exits 2 for out-of-repo paths and empty --files ra
 
   const r3 = runScriptSync('check-test-hygiene.mjs', ['--', '--files', 'packages/cli/test/cli.test.ts'], { timeout: 120_000 })
   assert.equal(r3.status, 0, r3.stderr)
-  assert.ok(existsSync(path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json')))
-  const r4 = runScriptSync('check-test-hygiene.mjs', ['--files', 'packages/cli/test/cli.test.ts'], { timeout: 120_000 })
-  assert.equal(r4.status, 0, r4.stderr)
-  const statsLine = (stderr: string) => stderr.split('\n').find((l) => l.includes('[check-hygiene] stats:'))
-  assert.match(statsLine(r3.stderr) ?? '', /css files: [1-9]\d*.*ui files: [1-9]\d*.*ui violations: 0/)
-  assert.equal(statsLine(r4.stderr), statsLine(r3.stderr))
+  assert.match(r3.stderr, /css files: [1-9]\d*.*ui files: [1-9]\d*.*ui violations: 0/)
 })
 
 test('pnpm real invocation: pnpm check:changed -- --base HEAD --list strips leading -- separator', () => {

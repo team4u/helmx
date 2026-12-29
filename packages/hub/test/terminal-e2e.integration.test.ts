@@ -20,6 +20,7 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import {
+  createTerminalPlugin,
   TERMINAL_LAUNCH_DOC,
   TERMINAL_PLUGIN_ID,
   TERMINAL_PRESETS_DOC,
@@ -47,6 +48,10 @@ import {
   waitFor,
   type HubHttpTestEnv,
 } from './helpers/hub-test-env.js'
+
+const openTerminalHub = (dataDir: string, cwd: string) => openHubTestEnv({
+  transport: 'http', dataDir, cwd, builtinFactories: [createTerminalPlugin], swallowCloseError: true,
+})
 
 const IS_WIN32_HOST = process.platform === 'win32'
 const TMUX_AVAILABLE = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0
@@ -196,7 +201,7 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
     }
   })
 
-  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  hubEnv = await openTerminalHub(hubDir, workDir)
   const { kernel, hubUrl } = hubEnv
   const wsAttachUrl = attachUrl(hubUrl)
   const SECRET = 'sk-helmx-term-e2e-secret-99887766'
@@ -432,7 +437,7 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await daemon.close(); daemon = undefined
   await hubEnv.close(); hubEnv = undefined
 
-  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  hubEnv = await openTerminalHub(hubDir, workDir)
   const k2 = hubEnv.kernel
   assert.equal((await termAction<{ items: TerminalViewItem[] }>(k2, 'list', {})).items.find((i) => i.id === termLocal.id)?.processState, 'running')
   await termAction(k2, 'send', { id: termLocal.id, text: 'echo AFTER_HUB_RESTART_OK', enter: true })
@@ -457,7 +462,7 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
 // ===========================================================================
 
 test('builtin:terminal recent_workspaces aggregates terminals and profiles (excluding conversations) while enforcing Profile.restrictToCwd', async (t) => {
-  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-' })
+  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-', builtinFactories: [createTerminalPlugin] })
   const [dirA, dirB, dirConvOnly] = await Promise.all([makeTempDir('helmx-ws-a-'), makeTempDir('helmx-ws-b-'), makeTempDir('helmx-ws-conv-only-')])
   t.onTestFinished(async () => { await Promise.all([cleanupDir(dirA), cleanupDir(dirB), cleanupDir(dirConvOnly)]); await env.close() })
 
@@ -506,7 +511,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
     await cleanupDir(root)
   })
 
-  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  hubEnv = await openTerminalHub(hubDir, workDir)
   const { kernel, hubUrl } = hubEnv
   const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
   const startDaemon = async (targetHubUrl: string) => {
@@ -562,7 +567,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   for (const c of openWs) c.close()
   await daemon.close(); daemon = undefined
   await hubEnv.close(); hubEnv = undefined
-  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  hubEnv = await openTerminalHub(hubDir, workDir)
   const { kernel: k2, hubUrl: hubUrl2 } = hubEnv
   daemon = await startDaemon(hubUrl2)
   await waitFor(() => k2.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 20_000, intervalMs: 50 })

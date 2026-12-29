@@ -16,14 +16,20 @@ import {
 async function setupRelease(t: CleanupRegistrar, prefix: string, options?: { mode?: FakePayloadMode; version?: string }) {
   const root = makeDir(t, prefix);
   await commitFixtureRelease(root, options?.version ?? '1.0.0', { mode: options?.mode, payloadSubdir: 'fixture-payload' });
-  const port = await freePort();
+  let port = await freePort();
   const { io } = captureIo(sanitizedHostEnv());
   const start = async (extra?: Parameters<typeof startHub>[2]) => {
-    const s = await startHub(root, io, { flags: { port }, pollMs: 25, ...extra });
+    const launch = () => startHub(root, io, { pollMs: 25, ...extra, flags: { ...extra?.flags, port } });
+    // The launcher requires an explicit port. Another process can bind it after freePort closes.
+    const s = await launch().catch(async error => {
+      if (!(error instanceof Error) || !error.message.includes(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`)) throw error;
+      port = await freePort();
+      return launch();
+    });
     t.onTestFinished(() => cleanupPid(s.pid));
     return s;
   };
-  return { root, port, io, start };
+  return { root, get port() { return port }, io, start };
 }
 
 describe('launcher lifecycle', { concurrent: true }, () => {

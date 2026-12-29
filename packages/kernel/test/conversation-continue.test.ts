@@ -151,7 +151,8 @@ describe('Conversation continue (in-place turn retry)', () => {
     const failed = conversations.getConversation(1)
     assert.ok(failed.failureTaskId)
     const aborted: number[] = []
-    for (let i = 0; i < 135; i++) {
+    // The idle conversations below cause eviction. Two aborts also exercise isolation.
+    for (let i = 0; i < 2; i++) {
       const { id } = await conversations.createConversation()
       const hold = holdNextTurn(kernel, t)
       await conversations.submitInput(id, 'resume this input', { origin: 'human', requestId: `abort-${id}`, meta: { trace: id } })

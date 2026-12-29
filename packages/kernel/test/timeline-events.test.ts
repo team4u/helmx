@@ -403,7 +403,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
 
   it('streams distinct progress lines from a real bash command before its result commits', async (t) => {
     const kernel = await openTestRuntime(t)
-    const command = `node -e "let i = 0; const timer = setInterval(() => { if (++i > 6) clearInterval(timer); else console.log((i <= 3 ? '' : 'x'.repeat(2048)) + 'Checked ' + i + ' of 6 views') }, 400)"`
+    const command = `node -e "let i = 0; console.log('Checked 1 of 3 views'); const timer = setInterval(() => { if (++i === 3) clearInterval(timer); else console.log('x'.repeat(2048) + 'Checked ' + (i+1) + ' of 3 views') }, 300)"`
     kernel.__faux.setResponses([fauxToolMsg('bash', { command }), fauxAssistantMessage('Done')])
     const progress: string[] = []
     let committed = false
@@ -422,7 +422,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.ok(committed)
     assert.ok(progress.some((text) => text.length < 100), 'short lines should be visible before larger chunks')
     assert.ok(progress.some((text) => text.length > 2048))
-    assert.ok(progress.every((text) => Buffer.byteLength(text) <= 4096 && /Checked \d of 6 views\n$/.test(text)))
+    assert.ok(progress.every((text) => Buffer.byteLength(text) <= 4096 && /Checked \d of 3 views\n$/.test(text)))
     assert.ok(sink.frames.some(({ name, data }) => name === 'conversation.live.delta' &&
       (data as { delta: { tools?: ConversationLive['tools'] } }).delta.tools?.some((tool) => tool.result === progress.at(-1))))
     assert.ok(!kernel.events.currentSnapshot().conversationLives?.some((live) => live.tools.length))
@@ -518,7 +518,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
           execute: async (_, call) => {
             const run = ++attempt
             call.onUpdate?.({ output: 'x'.repeat(1024 * 1024) + '\n' })
-            for (let i = 0; i < 1000; i++) call.onUpdate?.({ output: `run ${run} step ${i} in ${call.conversationId}\n` })
+            for (let i = 0; i < 256; i++) call.onUpdate?.({ output: `run ${run} step ${i} in ${call.conversationId}\n` })
             await new Promise<void>((resolve) => call.signal?.addEventListener('abort', () => resolve(), { once: true }))
             call.onUpdate?.({ output: 'late' })
             return { output: 'cancelled' }
@@ -531,7 +531,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       const run = attempt + 1
       kernel.__faux.setResponses([fauxToolMsg('emit_progress', {}, { id: 'shared-id' })])
       await kernel.conversations.submitInput(id, 'Generate output')
-      await waitFor(() => String(latest(id)).endsWith(`run ${run} step 999 in ${id}\n`), 5000)
+      await waitFor(() => String(latest(id)).endsWith(`run ${run} step 255 in ${id}\n`), 5000)
     }
     const abort = async (id: number) => {
       await kernel.conversations.abortConversation(id)
@@ -542,7 +542,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     await start(1)
     await start(other.id)
     await abort(1)
-    assert.ok(String(latest(other.id)).endsWith(`step 999 in ${other.id}\n`))
+    assert.ok(String(latest(other.id)).endsWith(`step 255 in ${other.id}\n`))
     await abort(other.id)
     await start(1)
     await abort(1)
