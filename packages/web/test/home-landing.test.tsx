@@ -88,7 +88,7 @@ test.each([
     await withProbeApp(async (app) => {
       await app.waitFor(allReady)
       await app.waitFor((o) => o.primaryTarget.kind === 'agent')
-      assert.ok(window.location.hash === '#/a/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
+      assert.ok(/^#\/a\/assistant\?draft=[a-f0-9]{32}$/.test(window.location.hash) && app.probe().historyLength === histBoot && window.history.length === histBoot)
     })
   } finally { restore() }
 })
@@ -114,9 +114,8 @@ test.each(['#/assistant?right=overview', '#/overview?right=assistant'])('无有�
   window.history.replaceState(null, '', hash)
   const history = window.history.length
   await withProbeApp(async app => {
-    const expected = hash.replace('assistant', hash.startsWith('#/overview') ? 'a%2Fassistant' : 'a/assistant')
     await app.waitFor(allReady)
-    assert.equal(window.location.hash, expected)
+    assert.match(window.location.hash, hash.startsWith('#/overview') ? /^#\/overview\?right=a%2Fassistant%3Fdraft%3D[a-f0-9]{32}$/ : /^#\/a\/assistant\?draft=[a-f0-9]{32}&right=overview$/)
     assert.equal(window.history.length, history)
   })
 })
@@ -240,7 +239,7 @@ test('取消落地：就绪前已有导航优先；慢资产阻塞 assetsLoaded 
     await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.primaryTarget.kind === 'agent')
     await settle(25)
     const cur = app.probe()
-    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'agent' && window.location.hash === '#/a/assistant' && cur.historyLength === histBoot)
+    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'agent' && /^#\/a\/assistant\?draft=[a-f0-9]{32}$/.test(window.location.hash) && cur.historyLength === histBoot)
   })
 })
 
@@ -255,7 +254,7 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
       assert.equal(sawProfileCenter, false)
       await act(async () => { profGate.resolve() })
       await waitForCondition(() => host.querySelector('.agent-standby-pane') !== null, 10_000, 15)
-      assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && window.location.hash === '#/a/assistant')
+      assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && /^#\/a\/assistant\?draft=[a-f0-9]{32}$/.test(window.location.hash))
     } finally { obs.disconnect() }
   })
 

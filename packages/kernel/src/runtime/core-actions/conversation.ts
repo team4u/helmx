@@ -51,9 +51,11 @@ export type ConversationCommandsDeps = {
   readonly queryConversationTrees: (input: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>
 }
 
+const SCOPED_UPDATE_FIELDS = ['tags', 'pinned', 'unread', 'clearError', 'model', 'thinkingLevel']
+
 type MutationInput = { conversationId: number; expectedStateSeq?: number; expectedScope?: string | string[] }
 type MutationAccess = ConversationMutationAccess & { assertScope?: () => number }
-type SelfMutationAction = 'rewrite' | 'continue' | 'abort' | 'reset' | 'delete'
+type SelfMutationAction = 'continue' | 'abort' | 'reset' | 'delete'
 
 const settleSubmission = (
   deps: ConversationCommandsDeps,
@@ -100,9 +102,14 @@ export function createConversationCommands(
   const queued = fromValidated((body: ConversationWithdrawRequest) => body)
   const submitWith = (
     normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>,
-    selfAction?: SelfMutationAction,
-  ) =>
-    mutate(({ wait, ...body }) => ({ wait, parsed: normalize(body) }), async (id, { wait, parsed }, access, caller) => {
+    selfAction?: 'rewrite',
+  ): CoreOperationCommand<MutationInput & { requestId?: string; verifyOnly?: boolean; wait?: boolean }> =>
+    async ({ conversationId: id, expectedStateSeq, requestId, verifyOnly, wait, ...body }, caller) => {
+      if (verifyOnly && !requestId) throw new HelmxError('validation_error', 'verifyOnly requires requestId', 400)
+      if (selfAction) assertNotSelfConversationId(caller.conversationId, id, 'core:conversations.rewrite', { actionId: selfAction })
+      const parsed = normalize(body)
+      // A replay may itself have advanced the watermark. Keyed sends check CAS inside admission after lookup.
+      if (requestId === undefined) resolveConversationMutationAccess({ conversations }, id, { expectedStateSeq })
       if (wait === true && caller.conversationId === id) {
         throw new HelmxError('self_wait_forbidden', `conversation ${id} cannot wait for its own input to finish`, 409, { conversationId: id })
       }
@@ -110,10 +117,12 @@ export function createConversationCommands(
       const admission = await conversations.submitInput(id, text, {
         ...options,
         ...(caller.agentOrigin ? { origin: 'agent' } as const : {}),
-        ...(access.expectedStateSeq !== undefined ? { expectedStateSeq: access.expectedStateSeq } : {}),
+        ...(requestId !== undefined ? { clientRequestId: requestId } : {}),
+        ...(verifyOnly && { verifyOnly }),
+        ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
       })
       return settleSubmission(deps, caller, id, admission, wait)
-    }, selfAction)
+    }
   const acknowledge = (command: CoreOperationCommand<MutationInput>): CoreOperationCommand<MutationInput> => async (input, caller) => {
     await command(input, caller)
     return { ok: true }
@@ -146,11 +155,11 @@ export function createConversationCommands(
       return conversations.grepConversation(query, caller.signal)
     },
 
-    'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input)),
+    'conversations.create': (input, caller) => conversations.createConversation(normalizeConversationInit(input), caller.agentOrigin ? 'agent' : 'human'),
 
     'conversations.update': mutate(fromValidated(normalizeConversationPatch), (id, patch, access) => {
-      if (access.assertScope && Object.keys(patch).some(key => !['tags', 'pinned', 'unread', 'clearError'].includes(key))) {
-        throw new HelmxError('validation_error', 'expectedScope supports tags, pinned, unread and clearError updates', 400)
+      if (access.assertScope && Object.keys(patch).some(key => !SCOPED_UPDATE_FIELDS.includes(key))) {
+        throw new HelmxError('validation_error', `expectedScope only supports updates to ${SCOPED_UPDATE_FIELDS.join(', ')}`, 400)
       }
       return conversations.updateConversation(id, patch, commitOptions(access, access.assertScope))
     }),

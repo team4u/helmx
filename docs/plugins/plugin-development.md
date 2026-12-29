@@ -504,7 +504,12 @@ function PanelBody(): ReactNode {
 
 提供会话分组的 `sidebar.item` 可以用 `conversationGroups.membershipDoc` 指明存储成员关系的公开持久 `sessionDoc`。有归属时存入文档，解除归属时删除。宿主依据文档是否存在提供 `ConversationSummary.hasGroupMembership`，停用分组提供方期间也能核对。再声明 `membershipField` 可从会话文档的指定字符串字段读取组 ID。内核总览查询、输入归属校验和 `core:plugins.group_memberships` 使用该字段。总览查询只需目录的 `revision` 和 `groups`。`group_memberships` 仅接收声明了字段的活动目录，每次读取最多 100 个 ID。返回 `known` 且 `groupId: null` 表示确认无归属，`missing` 和 `child` 分别表示会话不存在和子会话。停用或不能读取的目录返回 `conversation_directory_unavailable`。删除会话时，宿主会拒绝修改已预约删除的会话归属。按范围删除子会话时，也会保护本次校验使用的根会话归属。写入受保护归属时返回 `conversation_scope_reserved`。
 
-需要确保输入只进入独立会话时，在 `meta` 传入 `[CORE_CONVERSATION_GROUPS]: { scopeId: null }`。宿主在输入钩子前和提交前各检查一次。删除会话或修改会话的标签、置顶、已读和错误状态时，可以传入 `expectedScope`。宿主按当前根会话归属复核范围，已移出的目标返回 `conversation_scope_changed`。
+需要确保输入只进入独立会话时，在 `meta` 传入 `[CORE_CONVERSATION_GROUPS]: { scopeId: null }`。宿主在输入钩子前和提交前各检查一次。
+
+首次发送或重试前，可在选择模型、设置思考等级和上传附件的请求中分别传入 `expectedScope`。独立会话使用 `independent`，分组会话使用 `groups:<plugin>/<doc>/<group>`。子会话按根会话的当前归属校验。归属不匹配时返回 `409 conversation_scope_changed`。
+
+- `PATCH /api/conversations/:id`（`core:conversations.update`）在请求体中接收 `expectedScope`。设置或清除 `model`、`thinkingLevel` 中的任一项或两项时，宿主在提交前复核归属。修改标签、置顶、已读、错误状态以及删除会话时也可指定范围。
+- `POST /api/conversations/:id/artifacts?expectedScope=<scope>` 接收单个 URL 编码的范围，二进制和 JSON 上传共用此参数。空值、格式错误或重复参数返回 `400 validation_error`。宿主在写文件前和异步写入完成后、登记元数据前各复核一次。第二次复核失败时，宿主删除本次写入的文件，保留已有产物。
 
 ### 宿主保留插槽（`HOST_SLOT_CATALOG`）
 

@@ -9,9 +9,11 @@ import { act } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type ConversationSummary, type PluginSummary, type Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
-import { COMPOSER_DRAFT_KEY, readSavedComposerDraft, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
+import { readSavedComposerDraft, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
+import type { AgentTarget } from '../src/lib/target-path-model.js'
+import { openNewTopic } from '../src/shell/new-topic-navigation.js'
 import {
-  getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
+  beginStandbySend, clearStandbyDraft, getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/agent-standby/standby-drafts.js'
 import { changeSummary } from '../src/lib/conversation-index.js'
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
@@ -105,11 +107,26 @@ const { App } = await import('../src/App.js')
 
 const e = React.createElement
 const convT = (conversationId: number): Extract<ResolvedTarget, { kind: 'conversation' }> => ({ kind: 'conversation', conversationId })
-const agentT = (profileId: string, extra: Partial<Extract<ResolvedTarget, { kind: 'agent' }>> = {}): ResolvedTarget => ({
+const agentT = (profileId: string, extra: Partial<AgentTarget> = {}): AgentTarget => ({
   kind: 'agent',
   profileId,
   ...extra,
 })
+const assistantDraft = { ...agentT('assistant'), draftId: 'a'.repeat(32) }
+const coderDraft = { ...agentT('coder'), draftId: 'c'.repeat(32) }
+const assistantKey = `agent:draft:${assistantDraft.draftId}`
+const coderKey = `agent:draft:${coderDraft.draftId}`
+
+function expectTopic(store: HelmxExternalStore, intent: AgentTarget, panel: 'primary' | 'split' = 'primary') {
+  const target = panel === 'primary' ? store.getPrimaryTarget() : store.getRightTarget()
+  assert.ok(target?.kind === 'agent' && target.draftId)
+  const id = target.draftId
+  assert.match(id, /^[0-9a-f]{32}$/)
+  assert.deepEqual(target, { ...intent, draftId: id })
+  const key = `${panel === 'primary' ? 'agent' : 'a'}:draft:${id}`
+  assert.equal(panel === 'primary' ? store.getWorkspaceTabs().strip.activeKey : store.getRightStage().activeKey, key)
+  return { target, id, key }
+}
 const screenT = (pluginId: string, screenId: string, params?: Record<string, string>): Extract<ResolvedTarget, { kind: 'screen' }> => ({
   kind: 'screen',
   pluginId,
@@ -226,7 +243,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     const catalog = makeCatalog()
     const keyCases: Array<[ResolvedTarget, string]> = [
       [convT(42), 'c/42'],
-      [agentT('assistant', { nodeId: 'dev', cwd: '/repo' }), 'agent:assistant'],
+      [{ ...assistantDraft, nodeId: 'dev', cwd: '/repo' }, assistantKey],
       [{ kind: 'overview', params: { bucket: 'running' } }, 'overview'],
       [notes({ note: 'todo.md', folder: 'work' }), 'screen:builtin:notes/library'],
       [{ kind: 'plugins', pluginId: 'builtin:notes' }, 'settings:plugins'],
@@ -280,12 +297,12 @@ describe('workspace-tabs-model (pure controller)', () => {
     state = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(state, convT(3), sentCatalog, { mode: 'preview' }), convT(4), sentCatalog, { mode: 'preview' })
     assert.deepEqual(tabPairs(state), [['c/1', false], ['settings:models', true], ['c/2', false], ['c/3', false], ['c/4', false]])
 
-    state = syncWorkspacePrimaryTarget(state, agentT('assistant'), sentCatalog)
-    assert.equal(getTab(state, 'agent:assistant')?.preview, true)
+    state = syncWorkspacePrimaryTarget(state, assistantDraft, sentCatalog)
+    assert.equal(getTab(state, assistantKey)?.preview, true)
     const committedCatalog = makeCatalog({
       conversations: [...sentCatalog.conversations, makeConv(99, { title: 'Fresh Thread', status: 'working', completionSeq: 0, updatedAt: 999 })],
     })
-    state = syncWorkspacePrimaryTarget(state, convT(99), committedCatalog, { replaceTabKey: 'agent:assistant', mode: 'pinned' })
+    state = syncWorkspacePrimaryTarget(state, convT(99), committedCatalog, { replaceTabKey: assistantKey, mode: 'pinned' })
     assert.deepEqual(
       state.strip.tabs.map((t) => [t.key, t.preview, t.label]),
       [['c/1', false, 'Topic 1'], ['settings:models', true, 'Models & credentials'], ['c/2', false, 'Topic 2'], ['c/3', false, 'Topic 3'], ['c/4', false, 'Topic 4'], ['c/99', false, 'Fresh Thread']],
@@ -392,13 +409,13 @@ describe('workspace-tabs-model (pure controller)', () => {
   test('WorkspaceScene + UiStateStore persistence: durable local baseline pinned-only, strict schema & error safety', () => {
     for (const [k, ok] of [
       ['c/1', true], ['overview', true], ['screen:builtin:notes/library', true], ['settings:plugins', true],
-      ['agent:assistant', false], ['c/0', false], ['c/-5', false], ['settings:invalid', false], ['__proto__', false],
+      [assistantKey, true], ['agent:draft:bad', false], ['c/0', false], ['c/-5', false], ['settings:invalid', false], ['__proto__', false],
     ] as const) assert.equal(isPersistableWorkspaceTabKey(k), ok)
 
     const catalog = makeCatalog()
     let state = pinWorkspaceTab(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog), 'c/1')
     state = pinWorkspaceTab(syncWorkspacePrimaryTarget(state, notes({ note: 'a.md' }), catalog), 'screen:builtin:notes/library')
-    state = pinWorkspaceTab(syncWorkspacePrimaryTarget(state, agentT('assistant'), catalog), 'agent:assistant')
+    state = pinWorkspaceTab(syncWorkspacePrimaryTarget(state, assistantDraft, catalog), assistantKey)
     state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog, { mode: 'preview' })
 
     assert.deepEqual(serializeWorkspaceSceneSnapshot({ workspaceTabs: state, tabRightMemory: new Map() }, 'local'), {
@@ -482,21 +499,21 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.deepEqual([tabKeys(closedOthers), closedOthers.strip.activeKey, closedOthers.strip.tabs[0]!.fixed], [['c/1'], 'c/1', false])
     assert.equal(closeWorkspaceTabSet(state, new Set(['c/1', 'overview', 'settings:profiles']), afterDisable).strip.tabs.length, 0)
 
-    const soleStandby = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), agentT('assistant'), afterDisable)
+    const soleStandby = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), assistantDraft, afterDisable)
     assert.deepEqual([soleStandby.strip.tabs[0]!.fixed, soleStandby.strip.tabs[0]!.preview], [true, false])
-    assert.equal(closeWorkspaceTabSet(soleStandby, new Set(['agent:assistant']), afterDisable), soleStandby)
+    assert.equal(closeWorkspaceTabSet(soleStandby, new Set([assistantKey]), afterDisable), soleStandby)
 
     const replacedByConv = syncWorkspacePrimaryTarget(soleStandby, convT(1), afterDisable)
     assert.deepEqual([tabKeys(replacedByConv), replacedByConv.strip.tabs[0]!.fixed], [['c/1'], false])
-    const replacedByProfile = syncWorkspacePrimaryTarget(soleStandby, agentT('coder'), afterDisable)
-    assert.deepEqual([tabKeys(replacedByProfile), replacedByProfile.strip.tabs[0]!.fixed], [['agent:coder'], true])
+    const replacedByProfile = syncWorkspacePrimaryTarget(soleStandby, coderDraft, afterDisable)
+    assert.deepEqual([tabKeys(replacedByProfile), replacedByProfile.strip.tabs[0]!.fixed], [[coderKey], true])
 
-    const withSecond = syncWorkspacePrimaryTarget(soleStandby, convT(1), afterDisable, { dirtyStandbyTabKeys: new Set(['agent:assistant']) })
-    assert.deepEqual(withSecond.strip.tabs.map((t) => [t.key, t.fixed, t.preview]), [['agent:assistant', false, false], ['c/1', false, false]])
+    const withSecond = syncWorkspacePrimaryTarget(soleStandby, convT(1), afterDisable, { dirtyStandbyTabKeys: new Set([assistantKey]) })
+    assert.deepEqual(withSecond.strip.tabs.map((t) => [t.key, t.fixed, t.preview]), [[assistantKey, false, false], ['c/1', false, false]])
     const backToSole = closeWorkspaceTabSet(withSecond, new Set(['c/1']), afterDisable)
-    assert.deepEqual(backToSole.strip.tabs.map((t) => [t.key, t.fixed, t.preview]), [['agent:assistant', true, false]])
+    assert.deepEqual(backToSole.strip.tabs.map((t) => [t.key, t.fixed, t.preview]), [[assistantKey, true, false]])
 
-    const seededStandby = seedSinglePreviewWorkspaceTab(agentT('assistant'), afterDisable)
+    const seededStandby = seedSinglePreviewWorkspaceTab(assistantDraft, afterDisable)
     const seededConv = seedSinglePreviewWorkspaceTab(convT(1), afterDisable)
     assert.deepEqual([seededStandby.strip.tabs[0]!.fixed, seededStandby.strip.tabs[0]!.preview], [true, false])
     assert.deepEqual([seededConv.strip.tabs[0]!.fixed, seededConv.strip.tabs[0]!.preview], [false, true])
@@ -507,8 +524,8 @@ describe('workspace-tabs-model (pure controller)', () => {
     const base = [1, 2, 3].reduce((s, id) => syncWorkspacePrimaryTarget(s, convT(id), catalog, { mode: 'pinned' }), createEmptyWorkspaceTabsState())
     assert.equal(closeWorkspaceTabSet(base, new Set(), catalog), base)
     assert.equal(closeWorkspaceTabSet(base, new Set(['c/999', 'overview']), catalog), base)
-    const soleStandby = seedSinglePreviewWorkspaceTab(agentT('assistant'), catalog)
-    assert.equal(closeWorkspaceTabSet(soleStandby, new Set(['agent:assistant']), catalog), soleStandby)
+    const soleStandby = seedSinglePreviewWorkspaceTab(assistantDraft, catalog)
+    assert.equal(closeWorkspaceTabSet(soleStandby, new Set([assistantKey]), catalog), soleStandby)
 
     const withFixed: WorkspaceTabsControllerState = { ...base, strip: { ...base.strip, tabs: base.strip.tabs.map((t) => (t.key === 'c/1' ? { ...t, fixed: true } : t)) } }
     const keptFixed = closeWorkspaceTabSet(withFixed, new Set(['c/1', 'c/2']), catalog)
@@ -676,12 +693,15 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         store.setLocale('en')
         store.actions.openTarget(agentT('assistant'))
       })
-      assert.ok(host.querySelector('[data-tab-key="agent:assistant"]') !== null)
+      const draft = expectTopic(store, agentT('assistant'))
+      assert.ok(host.querySelector(`[data-tab-key="${draft.key}"]`) !== null)
       await actDo(() => {
+        beginStandbySend(draft.id)
         store.updateLive((s) => ({ ...s, conversations: [...s.conversations, makeConv(99, { title: 'Committed Topic', status: 'working' })] }))
-        store.actions.openTarget(convT(99), { history: 'replace', tabMode: 'pinned', replaceTarget: agentT('assistant') })
+        clearStandbyDraft(draft.id)
+        assert.equal(store.settleTopicTab(draft.target, 99), true)
       })
-      assert.ok(host.querySelector('[data-tab-key="agent:assistant"]') === null)
+      assert.ok(host.querySelector(`[data-tab-key="${draft.key}"]`) === null)
       const committed = host.querySelector<HTMLElement>('[data-tab-key="c/99"]')!
       assert.equal(committed.getAttribute('data-preview'), null)
       assert.ok(committed.querySelector('.helmx-status-light-working .status-dot-working') !== null)
@@ -710,9 +730,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await closeEscapeMenu()
 
       await actClick(host.querySelector('[data-tab-key="c/1"] .helmx-tab-strip-close'))
-      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
-      assert.equal(formatLocationHash(store.getLocationState()), '#/a/coder')
-      const standbyTab = host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')!
+      const draft = expectTopic(store, agentT('coder'))
+      assert.equal(formatLocationHash(store.getLocationState()), `#/a/coder?draft=${draft.id}`)
+      const standbyTab = host.querySelector<HTMLElement>(`[data-tab-key="${draft.key}"]`)!
       assert.equal(standbyTab.getAttribute('data-fixed'), 'true')
       assert.ok(standbyTab.querySelector('.helmx-tab-strip-close') === null)
 
@@ -736,28 +756,30 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const addBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
       assert.equal(addBtn.getAttribute('aria-label'), 'New topic')
       await actClick(addBtn)
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      expectTopic(store, agentT('assistant'))
 
       const emptyProfilesStore = makeTestStore({ primaryTarget: { kind: 'overview' }, profiles: [] })
       await rerender(e(TooltipProvider, null, e(HelmxExternalStoreContext.Provider, { value: emptyProfilesStore }, e(WorkspaceTabBar))))
       assert.ok(host.querySelector('.workspace-tab-add-btn') === null)
     })
 
-    // Close All from [c/1, agent:coder (active)] settles on sole fixed agent:coder
+    // Close All keeps the active topic as the sole fixed tab.
     const closeAllStore = makeTestStore({
       locale: 'en', primaryTarget: convT(1),
       conversations: [makeConv(1, { title: 'Assistant Working', profileId: 'assistant', status: 'working' })], profiles,
     })
     await withTabBar(closeAllStore, async ({ host }) => {
       await actDo(() => closeAllStore.actions.openTarget(agentT('coder')))
-      assert.equal(host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')?.getAttribute('data-fixed'), null)
+      const draft = expectTopic(closeAllStore, agentT('coder'))
+      const selector = `[data-tab-key="${draft.key}"]`
+      assert.equal(host.querySelector<HTMLElement>(selector)?.getAttribute('data-fixed'), null)
       const closeAllItem = (await openPointerMenu(host.querySelector('.helmx-tab-strip-menu-btn')!)).find((el) => el.textContent?.trim() === 'Close all')
       await actClick(closeAllItem)
-      assert.deepEqual(closeAllStore.getPrimaryTarget(), agentT('coder'))
-      assert.equal(formatLocationHash(closeAllStore.getLocationState()), '#/a/coder')
+      assert.deepEqual(closeAllStore.getPrimaryTarget(), draft.target)
+      assert.equal(formatLocationHash(closeAllStore.getLocationState()), `#/a/coder?draft=${draft.id}`)
       assert.equal(host.querySelectorAll('[role="tab"]').length, 1)
-      assert.equal(host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')?.getAttribute('data-fixed'), 'true')
-      assert.ok(host.querySelector('[data-tab-key="agent:coder"] .helmx-tab-strip-close') === null)
+      assert.equal(host.querySelector<HTMLElement>(selector)?.getAttribute('data-fixed'), 'true')
+      assert.ok(host.querySelector(`${selector} .helmx-tab-strip-close`) === null)
     })
 
     // Sole non-escapable fallback tab marks fixed: true when profiles: [] and relaxes on 2nd tab / profile load
@@ -809,7 +831,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         assert.deepEqual(store.getLocationState().rightFrame, frame)
         assert.equal(store.getRightTarget(), null)
         assert.equal(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented, true)
-        assert.deepEqual(store.getRightTarget(), alphaTopic)
+        expectTopic(store, alphaTopic, 'split')
         assert.deepEqual(store.getPrimaryTarget(), convT(2))
       }
       store.actions.openRightWorkbench({ conversationId: 1, tab: workbench.tab })
@@ -827,7 +849,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.actions.setFocusedPanel('primary')
     await withMountedRoot(<><Shortcuts store={store} /><div role="dialog" className="right-stage-overlay-dialog" /></>, () => {
       assert.ok(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented)
-      assert.deepEqual(store.getRightTarget(), alphaTopic)
+      expectTopic(store, alphaTopic, 'split')
       assert.deepEqual(store.getPrimaryTarget(), convT(2))
     })
   })
@@ -837,7 +859,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const store = makeTestStore({ primaryTarget: convT(2), rightTarget: convT(1), focusedPanel: 'primary', profiles: topicProfiles, conversations: topicConversations })
     assert.equal(store.getFocusedPanel(), 'primary')
     await startNewTopic(store)
-    assert.deepEqual(store.getRightTarget(), agentT('coder'))
+    expectTopic(store, agentT('coder'), 'split')
     assert.deepEqual(store.getPrimaryTarget(), convT(2))
   })
 
@@ -868,7 +890,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await late
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
       await startNewTopic(store, { source: home('alpha') })
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant', alpha))
+      expectTopic(store, agentT('assistant', alpha))
     } finally { store.dispose() }
   })
 
@@ -910,7 +932,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getPrimaryTarget(), convT(child.id))
       waiting.resolve()
       await pending
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant', { draftScope: { pluginId: 'team', id: 'alpha' }, cwd: '/alpha' }))
+      expectTopic(store, agentT('assistant', { draftScope: { pluginId: 'team', id: 'alpha' }, cwd: '/alpha' }))
       store.actions.openTarget(convT(child.id))
       failure = true
       await startNewTopic(store)
@@ -919,7 +941,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       groupId = null
       failure = false
       await startNewTopic(store)
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      expectTopic(store, agentT('assistant'))
     } finally { stub.restore(); store.dispose() }
   })
 
@@ -939,7 +961,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       try {
         await withTabBar(store, async ({ host }) => {
           await actClick(host.querySelector('.workspace-tab-add-btn'))
-          assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { draftScope, cwd: '/updated' }))
+          expectTopic(store, agentT('coder', { draftScope, cwd: '/updated' }))
         })
       } finally { restore() }
       assert.deepEqual(contextualTopicTarget(store, { source: screenT('team', 'list', { team: 'alpha' }) }), agentT('assistant', { draftScope, cwd: '/updated' }))
@@ -949,14 +971,12 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     } finally { store.dispose() }
   })
 
-  test('trailing [+] opens the active or last created role in its default environment, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
+  test('trailing [+] follows the active or last created role, preserves each environment’s draft and keeps a single restore control', async () => {
     const profiles = coderProfiles
     const remote = makeConv(1, { title: 'Remote Work', profileId: 'assistant', nodeId: 'remote-box', cwd: '/srv/app' })
     const automated = makeConv(2, { title: 'Automation', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/auto', ownedBy: 'helmx', updatedAt: 9_000 })
     const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [remote, automated], profiles })
     const env = { nodeId: 'remote-box', cwd: '/srv/app' }
-    const defaultKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
-    const envKey = standbyDraftKey({ panel: 'primary', profileId: 'coder', ...env })
     const lastNotice = () => store.getNotices().at(-1)
 
     await withTabBar(store, async ({ host }) => {
@@ -964,37 +984,36 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => recordLastCreatedProfile(store.uiState, 'coder'))
       await actDo(() => store.actions.openTarget(convT(2)))
       await addBtn()
-      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
+      const initial = expectTopic(store, agentT('coder'))
       assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
 
       // An existing conversation supplies the role, but never a transient working directory.
       await actDo(() => store.actions.openTarget(convT(1)))
       await addBtn()
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      expectTopic(store, agentT('assistant'))
       await actDo(() => store.actions.openTarget({ kind: 'overview' }))
       await addBtn()
-      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
+      assert.deepEqual(store.getPrimaryTarget(), initial.target)
 
       // Repeating [+] on that very standby, even with its own unsent draft: same target, one tab,
       // draft untouched, nothing displaced and no notice.
-      act(() => { updateStandbyDraft(defaultKey, { text: 'unsent draft' }) })
+      act(() => { updateStandbyDraft(initial.id, { text: 'unsent draft' }) })
       const tabsBefore = tabKeys(store)
       const noticeBefore = lastNotice()?.id
       await addBtn()
-      assert.deepEqual([store.getPrimaryTarget(), tabKeys(store), getStandbyDraft(defaultKey).text, lastNotice()?.id], [agentT('coder'), tabsBefore, 'unsent draft', noticeBefore])
-      assert.ok(host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')?.getAttribute('data-preview') === null)
+      assert.deepEqual([store.getPrimaryTarget(), tabKeys(store), getStandbyDraft(initial.id).text, lastNotice()?.id], [initial.target, tabsBefore, 'unsent draft', noticeBefore])
+      assert.equal(host.querySelector(`[data-tab-key="${initial.key}"]`)?.getAttribute('data-preview'), null)
 
-      // An unsent draft on a standby page opened for another environment is not hidden by the
-      // re-targeting: [+] from that page moves the tab to the default environment and the notice
-      // leads back to the draft on its exact page.
       await actDo(() => store.actions.openTarget(agentT('coder', env)))
-      act(() => { updateStandbyDraft(envKey, { text: 'env draft' }) })
+      const remoteDraft = expectTopic(store, agentT('coder', env))
+      act(() => { updateStandbyDraft(remoteDraft.id, { text: 'env draft' }) })
       await addBtn()
-      const notice = lastNotice()!
-      assert.deepEqual([store.getPrimaryTarget(), getStandbyDraft(envKey).text, notice.id !== noticeBefore, notice.body], [agentT('coder'), 'env draft', true, 'coder still has an unsent draft on the standby page for remote-box · /srv/app. It was not brought into this new topic.'])
-      await actDo(() => { void notice.action!.onAction() })
-      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env))
-      act(() => { resetStandbyDrafts() })
+      assert.deepEqual(store.getPrimaryTarget(), remoteDraft.target)
+      await actDo(() => store.actions.activateWorkspaceTab(initial.key))
+      assert.deepEqual(store.getPrimaryTarget(), initial.target)
+      assert.equal(getStandbyDraft(initial.id).text, 'unsent draft')
+      assert.equal(getStandbyDraft(remoteDraft.id).text, 'env draft')
+      assert.equal(lastNotice()?.id, noticeBefore)
 
       // An overview in the right pane has its own restore control, independent of Workbench.
       await actDo(() => { store.actions.openTarget(convT(1)); store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
@@ -1009,113 +1028,71 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
-  test('openNewTopic keeps the resolved node/cwd and binds the recovery notice to the exact standby draft it displaces (three environments, repeated opens, split panel, chosen environment)', async () => {
-    const profiles = coderProfiles
-    const env = (cwd: string) => ({ nodeId: 'gpu', cwd })
-    const conversations = [1, 2, 3].map((n) => makeConv(n, { title: `Review ${n}`, profileId: 'coder', ...env(`/srv/review-${n}`) }))
-    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations, profiles })
-    recordLastCreatedProfile(store.uiState, 'coder')
-    const draftAt = (cwd: string) => standbyDraftKey({ panel: 'primary', profileId: 'coder', ...env(cwd) })
-    // Identical notices replace each other (same title + body), so "no new notice" is judged by the id of the last one.
-    const lastNotice = () => store.getNotices().at(-1)
-    const { describeStandbyEnvironment, openNewTopic } = await import('../src/shell/new-topic-navigation.js')
-    const en = createWebTranslator('en')
-    const bodyFor = (cwd: string) => `coder still has an unsent draft on the standby page for gpu · ${cwd}. It was not brought into this new topic.`
-
-    await withTabBar(store, async ({ host }) => {
-      const addBtn = () => actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
-      const review = (id: number) => `/srv/review-${id}`
-      const target = (id: number) => agentT('coder', env(review(id)))
-      const openConv = (id: number) => actDo(() => store.actions.openTarget(convT(id)))
-      const openDraft = (id: number) => actDo(() => store.actions.openTarget(target(id)))
-      const write = (id: number, text: string) => act(() => { updateStandbyDraft(draftAt(review(id)), { text }) })
-      const textAt = (id: number) => getStandbyDraft(draftAt(review(id))).text
-      // [+] never lends a conversation's environment. Plugin and deep-link opens do.
-      const openEnv = (id: number, panel: 'primary' | 'split' = 'primary') => actDo(() => openNewTopic({
-        target: target(id), panel, openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, store,
-      }))
-      const recover = () => actDo(() => { void lastNotice()!.action!.onAction() })
-      async function displace(id: number, open: () => Promise<void>) {
-        const previous = lastNotice()?.id
-        await open()
-        const notice = lastNotice()!
-        assert.notEqual(notice.id, previous)
-        assert.equal(notice.body, bodyFor(review(id)))
-        return notice
-      }
-
-      // Opening another environment and following its recovery notice must retain both drafts.
-      await openEnv(1)
-      for (const [id, text] of [[1, 'A'], [2, 'B']] as const) {
-        if (id === 1) assert.deepEqual(store.getPrimaryTarget(), target(id))
-        write(id, text)
-        if (id === 2) await openDraft(id)
-        const notice = await displace(id, () => openEnv(id + 1))
-        assert.deepEqual(store.getPrimaryTarget(), target(id + 1))
-        assert.deepEqual([notice.level, notice.title, notice.action?.label], ['warning', 'Unsent draft on the previous standby page', 'Open that draft'])
-        assert.equal(textAt(id), text)
-        await recover()
-        assert.deepEqual(store.getPrimaryTarget(), target(id))
-        assert.equal(textAt(id), text)
-        assert.equal(textAt(1), 'A')
-      }
-      // Repeated opens leave the same notice in place. [+] opens the default environment.
-      let previous = lastNotice()
-      await openEnv(2)
-      assert.deepEqual([store.getPrimaryTarget(), lastNotice()?.id], [target(2), previous?.id])
-      await openConv(2)
-      await displace(2, addBtn)
-      assert.deepEqual([store.getPrimaryTarget(), textAt(2)], [agentT('coder'), 'B'])
-      await recover()
-      assert.deepEqual(store.getPrimaryTarget(), target(2))
-
-      // Without an open standby tab nothing is displaced right now (the orphaned draft is untouched
-      // and simply shows up again when its page is reopened).
-      await openConv(3)
-      write(3, 'C')
-      await openDraft(3)
-      await actDo(() => store.actions.closeWorkspaceTab('agent:coder'))
-      previous = lastNotice()
-      await addBtn()
-      assert.deepEqual([store.getPrimaryTarget(), textAt(3), lastNotice()?.id], [agentT('coder'), 'C', previous?.id])
-      // A clean open standby (no text) is not reported either.
-      act(() => { resetStandbyDrafts() })
-      await openDraft(1)
-      await openConv(1)
-      await addBtn()
-      assert.deepEqual([store.getPrimaryTarget(), lastNotice()?.id], [agentT('coder'), previous?.id])
-
-      // Split panel: the right-stage `a:<profileId>` frame is displaced the same way (the primary
-      // stays on its own /srv/review-1 standby; the split moves from /srv/review-2 to /srv/review-3).
-      await openDraft(1)
-      await actDo(() => { store.actions.openTarget(target(2), { split: true }) })
-      act(() => { updateStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder', ...env('/srv/review-2') }), { text: 'split draft' }) })
-      await displace(2, () => openEnv(3, 'split'))
-      assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'agent' && f.cwd === '/srv/review-3'))
-      assert.deepEqual(store.getPrimaryTarget(), target(1))
-      await actDo(() => store.actions.closeRightStage())
-      act(() => { resetStandbyDrafts() })
-
-      // C → B → C round trip through the notices: a recovery action must read the live slot, so the
-      // draft it displaces on the way back gets its own notice instead of vanishing.
-      for (const [id, text] of [[1, 'A'], [2, 'B'], [3, 'C']] as const) {
-        write(id, text)
-        await openDraft(id)
-      }
-      for (const [open, id, text, displaced] of [
-        [() => openEnv(2), 2, 'B', 3], [recover, 3, 'C', 2], [recover, 2, 'B', 3],
-      ] as const) {
-        await displace(displaced, open)
-        assert.deepEqual([store.getPrimaryTarget(), textAt(id)], [target(id), text])
-      }
-      assert.deepEqual([textAt(1), textAt(3)], ['A', 'C'])
-      act(() => { resetStandbyDrafts() })
-
-      // An environment changed on the standby page itself is described as chosen, not as the route it was opened with.
-      assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder' }, { envCustomized: true, envNodeId: 'gpu', envCwd: '/srv/picked' }, en), 'gpu · /srv/picked')
-      assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder', nodeId: 'local', cwd: '/srv/route' }, { envCustomized: false, envNodeId: undefined, envCwd: undefined }, en), '/srv/route')
-      assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder' }, { envCustomized: false, envNodeId: undefined, envCwd: undefined }, en), 'the default environment')
+  test('openNewTopic keeps drafts in three environments available across repeated opens, close, reopen and split navigation', () => {
+    const store = chatStore([1], { profiles: coderProfiles })
+    const open = (n: number, panel: 'primary' | 'split' = 'primary') => {
+      const target = agentT('coder', { nodeId: 'gpu', cwd: `/srv/review-${n}` })
+      openNewTopic({ target, panel, openTarget: store.actions.openTarget, store })
+      return expectTopic(store, target, panel)
+    }
+    const drafts = [1, 2, 3].map(n => {
+      const draft = open(n)
+      updateStandbyDraft(draft.id, { text: `review ${n}` })
+      return draft
     })
+    const keys = drafts.map(d => d.key)
+    assert.deepEqual(tabKeys(store), ['c/1', ...keys])
+    for (const n of [2, 3, 2, 1]) assert.deepEqual(open(n), drafts[n - 1])
+    store.actions.closeWorkspaceTab(drafts[2]!.key)
+    assert.equal(store.getWorkspaceTabs().recentlyClosed[0]?.key, drafts[2]!.key)
+    assert.deepEqual(open(3), drafts[2])
+    assert.ok(!store.getWorkspaceTabs().recentlyClosed.some(entry => entry.key === drafts[2]!.key))
+    open(1)
+    store.actions.closeWorkspaceTab(drafts[1]!.key)
+    store.actions.closeWorkspaceTab(drafts[2]!.key)
+    const second = open(2, 'split')
+    const third = open(3, 'split')
+    assert.deepEqual(store.getPrimaryTarget(), drafts[0]!.target)
+    assert.deepEqual(store.getRightStage().tabs, [drafts[1]!.target, drafts[2]!.target])
+    assert.deepEqual(open(2, 'split'), second)
+    assert.deepEqual(open(3, 'split'), third)
+    assert.deepEqual(drafts.map(d => getStandbyDraft(d.id).text), ['review 1', 'review 2', 'review 3'])
+    assert.deepEqual(store.getNotices(), [])
+  })
+
+  test('new topic prefers a blank over a newer edit, then the most recently edited matching draft', async () => {
+    const store = chatStore([1])
+    const intent = agentT('assistant')
+    await startNewTopic(store)
+    const first = expectTopic(store, intent)
+    updateStandbyDraft(first.id, { text: 'first' })
+    assert.deepEqual(contextualTopicTarget(store), intent)
+    await startNewTopic(store, { blank: true })
+    const second = expectTopic(store, intent)
+    assert.notEqual(second.id, first.id)
+    assert.equal(getStandbyDraft(second.id).text, '')
+    store.actions.activateWorkspaceTab(first.key)
+    updateStandbyDraft(first.id, { text: 'first edited' })
+    await startNewTopic(store)
+    assert.deepEqual(store.getPrimaryTarget(), second.target)
+    await startNewTopic(store, { blank: true })
+    assert.deepEqual(store.getPrimaryTarget(), second.target)
+    updateStandbyDraft(second.id, { text: 'second' })
+    store.actions.activateWorkspaceTab(first.key)
+    await startNewTopic(store)
+    assert.deepEqual(store.getPrimaryTarget(), second.target)
+    updateStandbyDraft(first.id, { text: 'latest' })
+    await startNewTopic(store)
+    assert.deepEqual(store.getPrimaryTarget(), first.target)
+    assert.deepEqual(tabKeys(store), ['c/1', first.key, second.key])
+    updateStandbyDraft(first.id, { envCustomized: true, envNodeId: 'gpu', envCwd: '/picked' })
+    assert.deepEqual(contextualTopicTarget(store), agentT('assistant', { nodeId: 'gpu', cwd: '/picked' }))
+    await startNewTopic(store)
+    assert.deepEqual(store.getPrimaryTarget(), first.target)
+    await startNewTopic(store, { source: convT(1) })
+    assert.deepEqual(store.getPrimaryTarget(), second.target)
+    assert.deepEqual([getStandbyDraft(first.id).text, getStandbyDraft(second.id).text], ['latest', 'second'])
+    assert.deepEqual(store.getNotices(), [])
   })
 
   test('a conversation that is still loading or shows its load-error page keeps the tab-bar restore button: its own top bar (and Workbench toggle) is absent', async () => {
@@ -1181,14 +1158,17 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
   })
 
   test('recentlyClosed LIFO stack, composer-dirty auto-pin + logout reset, and store close-guard veto/force', () => {
-    // 1. recentlyClosed cap=10, standby exclusion, pruning, sp.* restore
+    // 1. recentlyClosed cap=10, topic recovery, pruning, sp.* restore
     const convs = Array.from({ length: 13 }, (_, idx) => makeConv(idx + 1))
     const catalog = makeCatalog({ conversations: convs })
-    let state = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog, { mode: 'pinned' }), agentT('assistant'), catalog)
+    let state = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog, { mode: 'pinned' }), assistantDraft, catalog, { mode: 'pinned' })
     for (let id = 2; id <= 12; id++) state = syncWorkspacePrimaryTarget(state, convT(id), catalog, { mode: 'pinned' })
     state = syncWorkspacePrimaryTarget(state, notes({ note: 'saved.md' }), catalog, { mode: 'pinned' })
-    state = closeWorkspaceTabSet(state, new Set(['agent:assistant']), catalog)
-    assert.equal(state.recentlyClosed.some((x) => x.key === 'agent:assistant'), false)
+    state = closeWorkspaceTabSet(state, new Set([assistantKey]), catalog)
+    assert.deepEqual(state.recentlyClosed[0]?.target, assistantDraft)
+    const restored = reopenClosedWorkspaceTab(state, catalog)
+    assert.equal(restored.state.strip.activeKey, assistantKey)
+    assert.deepEqual(resolveWorkspaceTabTarget(restored.state, assistantKey), assistantDraft)
     for (let id = 2; id <= 12; id++) state = closeWorkspaceTabSet(state, new Set([`c/${id}`]), catalog)
     state = closeWorkspaceTabSet(state, new Set(['screen:builtin:notes/library']), catalog)
     assert.deepEqual([state.recentlyClosed.length, state.recentlyClosed[0]?.key, state.recentlyClosed[1]?.key], [MAX_RECENTLY_CLOSED_WORKSPACE_TABS, 'screen:builtin:notes/library', 'c/12'])
@@ -1247,7 +1227,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     guardStore.actions.closeAllWorkspaceTabs()
     assert.deepEqual([guardCalls, tabKeys(guardStore), guardStore.getWorkspaceTabs().recentlyClosed, guardStore.getWorkspaceTabs().strip.activeKey], [3, ['c/1', 'c/2', 'c/3'], [], 'c/1'])
     guardStore.actions.closeAllWorkspaceTabs({ force: true })
-    assert.deepEqual([guardCalls, guardStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed === true]), guardStore.getWorkspaceTabs().recentlyClosed.map((x) => x.key)], [3, [['agent:assistant', true]], ['c/1', 'c/3', 'c/2']])
+    const fallback = expectTopic(guardStore, agentT('assistant'))
+    assert.deepEqual([guardCalls, guardStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed === true]), guardStore.getWorkspaceTabs().recentlyClosed.map((x) => x.key)], [3, [[fallback.key, true]], ['c/1', 'c/3', 'c/2']])
   })
 
   test.each(['close', 'edit', 'edit while saving', 'replace guard'] as const)(
@@ -1281,45 +1262,59 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     },
   )
 
-  test('a standby move transfers its full draft and refuses to overwrite a destination draft', () => {
-    const store = makeTestStore({ conversations: [makeConv(1)], profiles: DEFAULT_PROFILES })
-    const target = { kind: 'agent', profileId: 'assistant' } as const
-    const primary = standbyDraftKey({ ...target, panel: 'primary' })
-    const right = standbyDraftKey({ ...target, panel: 'split' })
-    store.actions.openTarget(target, { tabMode: 'pinned' })
-    updateStandbyDraft(primary, { text: 'first draft', model: 'example/model' })
+  test('moving an in-flight topic between panels keeps its send ticket and the other draft intact', async () => {
+    const store = chatStore([1])
+    const intent = agentT('assistant')
+    store.actions.openTarget(intent)
+    const first = expectTopic(store, intent)
+    updateStandbyDraft(first.id, { text: 'first draft', model: 'example/model' })
+    await startNewTopic(store, { blank: true })
+    const second = expectTopic(store, intent)
+    updateStandbyDraft(second.id, { text: 'second draft', model: 'example/other' })
+    const stale = beginStandbySend(second.id)
+    const sending = getStandbyDraft(second.id)
+    assert.equal(sending.sending, true)
+    assert.equal(standbyDraftKey({ ...second.target, panel: 'primary' }), second.id)
     store.actions.moveWorkspaceTabToRightStage()
-    assert.equal(getStandbyDraft(right).text, 'first draft')
-    assert.equal(getStandbyDraft(primary).text, '')
-    updateStandbyDraft(primary, { text: 'second draft' })
+    const moved = expectTopic(store, intent, 'split')
+    assert.deepEqual(moved.target, second.target)
+    assert.equal(standbyDraftKey({ ...moved.target, panel: 'split' }), second.id)
+    assert.deepEqual(tabKeys(store), ['c/1', first.key])
+    assert.equal(getStandbyDraft(second.id), sending)
+    assert.equal(stale(), false)
     store.actions.promoteRightTargetToPrimary()
-    assert.equal(getStandbyDraft(primary).text, 'second draft')
-    assert.equal(getStandbyDraft(right).text, 'first draft')
-    updateStandbyDraft(primary, { text: '' })
-    store.actions.promoteRightTargetToPrimary()
-    assert.equal(getStandbyDraft(primary).text, 'first draft')
-    assert.equal(getStandbyDraft(primary).model, 'example/model')
-    assert.equal(getStandbyDraft(right).text, '')
-    store.dispose()
-    resetStandbyDrafts()
+    assert.deepEqual(expectTopic(store, intent), second)
+    assert.deepEqual(tabKeys(store), ['c/1', first.key, second.key])
+    assert.equal(store.getRightStage().tabs.length, 0)
+    assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
+    assert.equal(getStandbyDraft(second.id), sending)
+    assert.equal(stale(), false)
+    assert.equal(getStandbyDraft(first.id).text, 'first draft')
+    assert.equal(getStandbyDraft(first.id).model, 'example/model')
+    assert.deepEqual(store.getNotices(), [])
   })
 
-  test('moving a previously saved standby draft under content protection keeps it in memory', () => {
+  test('a saved draft restored with content protection stays in memory across a move', () => {
     const protector = { ...makePlugin({ id: 'demo:protector', status: 'active' }), protectsContent: true as const }
-    const store = makeTestStore({ profiles: DEFAULT_PROFILES, plugins: [protector] })
-    const target = { kind: 'agent', profileId: 'assistant' } as const
-    const primary = standbyDraftScopeKey(standbyDraftKey({ ...target, panel: 'primary' }))
-    const rightKey = standbyDraftKey({ ...target, panel: 'split' })
-    const right = standbyDraftScopeKey(rightKey)
-    const draft = { text: 'draft saved before content protection', references: [], updatedAt: 1 }
-    store.actions.openTarget(target, { tabMode: 'pinned' })
-    store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: primary }, draft, { tier: 'session' })
-    store.actions.moveWorkspaceTabToRightStage()
-    assert.equal(getStandbyDraft(rightKey).text, draft.text)
-    assert.equal(readSavedComposerDraft(store.uiState, primary), null)
-    assert.equal(readSavedComposerDraft(store.uiState, right), null)
-    store.dispose()
+    const sessionStorage = createMemoryUiStateStorage()
+    const uiState = () => new UiStateStore({ sessionStorage, localStorage: createMemoryUiStateStorage(), autoBindUnload: false })
+    const writer = chatStore([1], { uiState: uiState() })
+    writer.actions.openTarget(agentT('assistant'), { tabMode: 'pinned' })
+    const draft = expectTopic(writer, agentT('assistant'))
+    const scope = standbyDraftScopeKey(draft.id)
+    const text = 'draft saved before content protection'
+    updateStandbyDraft(draft.id, { text })
+    assert.equal(readSavedComposerDraft(writer.uiState, scope)?.text, text)
+    writer.dispose()
     resetStandbyDrafts()
+    const store = chatStore([1], { primaryTarget: draft.target, plugins: [protector], uiState: uiState() })
+    assert.equal(store.getComposerPersistenceEpoch(), undefined)
+    assert.equal(getStandbyDraft(draft.id).text, text)
+    store.actions.moveWorkspaceTabToRightStage()
+    assert.deepEqual(store.getRightTarget(), draft.target)
+    assert.equal(getStandbyDraft(draft.id).text, text)
+    assert.equal(readSavedComposerDraft(uiState(), scope), null)
+    assert.equal(readSavedComposerDraft(store.uiState, scope), null)
   })
 
   test('a confirmation from the previous session cannot close a reopened tab', async () => {
@@ -1522,16 +1517,16 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
   test('a conversation created in another window cannot replace the draft or inherit its workbench', () => {
     const store = chatStore([1])
     store.actions.openTarget(agentT('assistant'))
-    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-    updateStandbyDraft(key, { text: 'private draft' })
+    const draft = expectTopic(store, agentT('assistant'))
+    updateStandbyDraft(draft.id, { text: 'private draft' })
     store.actions.openRightConversation(1)
     store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConv(2)] }))
     store.actions.openTarget('assistant', { tabMode: 'pinned' })
     assert.deepEqual(store.getPrimaryTarget(), convT(2))
-    assert.ok(tabKeys(store).includes('agent:assistant'))
+    assert.ok(tabKeys(store).includes(draft.key))
     assert.equal(store.getRightStage().tabs.length, 0)
-    store.actions.activateWorkspaceTab('agent:assistant')
-    assert.equal(getStandbyDraft(key).text, 'private draft')
+    store.actions.activateWorkspaceTab(draft.key)
+    assert.equal(getStandbyDraft(draft.id).text, 'private draft')
     assert.deepEqual(store.getRightTarget(), convT(1))
   })
 
@@ -1592,10 +1587,17 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const commitStore = chatStore([1])
     commitStore.actions.pinWorkspaceTab('c/1')
     commitStore.actions.openTarget(agentT('assistant'))
-    commitStore.actions.openTarget(convT(9), { history: 'replace', tabMode: 'pinned', replaceTarget: agentT('assistant') })
+    const source = expectTopic(commitStore, agentT('assistant'))
+    beginStandbySend(source.id)
+    clearStandbyDraft(source.id)
+    assert.equal(commitStore.settleTopicTab(source.target, 9), true)
+    assert.equal(commitStore.pendingHistoryMode, 'replace')
     assert.deepEqual(commitStore.getPrimaryTarget(), convT(9))
     commitStore.updateLive((s) => ({ ...s, conversations: [...s.conversations, makeConv(9, { title: 'Async Committed', status: 'working' })] }))
-    assert.deepEqual([commitStore.getWorkspaceTabs().strip.activeKey, tabKeys(commitStore).includes('agent:assistant'), getTab(commitStore, 'c/9')?.preview], ['c/9', false, false])
+    assert.deepEqual([commitStore.getWorkspaceTabs().strip.activeKey, tabKeys(commitStore).includes(source.key), getTab(commitStore, 'c/9')?.preview], ['c/9', false, false])
+    commitStore.actions.openTarget(agentT('assistant'))
+    assert.notEqual(expectTopic(commitStore, agentT('assistant')).id, source.id)
+    assert.ok(tabKeys(commitStore).includes('c/9'))
 
     const conv1 = makeConv(1, { title: 'Primary Idle', status: 'idle' })
     const conv2 = makeConv(2, { title: 'Split Idle', status: 'idle' })
@@ -1722,7 +1724,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.actions.openSpace('settings')
     store.actions.closeWorkspaceTab('c/1')
     store.actions.openSpace('conversations')
-    assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+    expectTopic(store, agentT('assistant'))
 
     // Desktop base directory turns into pinned child doc in-place, respects explicit directory pin, rail click returns when expanded
     const dirStore = makeTestStore({
@@ -1873,40 +1875,41 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     // 1. replaceWorkspaceTab invariants
     const [notesScreen] = makeMultiDocUi('builtin:notes', 'library', 'Notes')
     const catalog = makeCatalog({ conversations: [makeConv(1)], plugins: [mkPlugin('builtin:notes')], groupedUi: { screens: [notesScreen as WorkspaceTabsCatalog['groupedUi']['screens'][number]], sidebarItems: [] } })
-    let state = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog, { mode: 'pinned' }), agentT('assistant'), catalog)
-    state = syncWorkspacePrimaryTarget(state, agentT('coder'), catalog, { replaceTabKey: 'agent:assistant' })
-    assert.deepEqual(tabPairs(state), [['c/1', false], ['agent:coder', true]])
-    state = syncWorkspacePrimaryTarget(state, agentT('coder', { nodeId: 'remote-1', cwd: '/srv' }), catalog, { replaceTabKey: 'agent:coder' })
-    assert.deepEqual(state.targetByKey['agent:coder'], agentT('coder', { nodeId: 'remote-1', cwd: '/srv' }))
+    let state = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog, { mode: 'pinned' }), assistantDraft, catalog)
+    state = syncWorkspacePrimaryTarget(state, coderDraft, catalog, { replaceTabKey: assistantKey })
+    assert.deepEqual(tabPairs(state), [['c/1', false], [coderKey, true]])
+    const edited = { ...coderDraft, nodeId: 'remote-1', cwd: '/srv' }
+    state = syncWorkspacePrimaryTarget(state, edited, catalog, { replaceTabKey: coderKey })
+    assert.deepEqual(state.targetByKey[coderKey], edited)
 
     state = syncWorkspacePrimaryTarget(state, notes({ path: 'old.md' }), catalog, { mode: 'pinned' })
     const renamed = syncWorkspacePrimaryTarget(state, notes({ path: 'new.md' }), catalog, { replaceTabKey: 'screen:builtin:notes/library?path=old.md' })
     assert.deepEqual([tabKeys(renamed).includes('screen:builtin:notes/library?path=old.md'), getTab(renamed, 'screen:builtin:notes/library?path=new.md')?.preview, renamed.recentlyClosed.some((x) => x.key === 'screen:builtin:notes/library?path=old.md')], [false, false, false])
 
-    let mix = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog, { mode: 'pinned' }), agentT('assistant'), catalog, { mode: 'pinned' }), agentT('coder'), catalog)
-    const merged = syncWorkspacePrimaryTarget(mix, agentT('coder'), catalog, { replaceTabKey: 'agent:assistant' })
-    assert.deepEqual([tabPairs(merged), merged.strip.activeKey], [[['c/1', false], ['agent:coder', false]], 'agent:coder'])
+    const mix = syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), convT(1), catalog, { mode: 'pinned' }), assistantDraft, catalog, { mode: 'pinned' }), coderDraft, catalog)
+    const merged = syncWorkspacePrimaryTarget(mix, coderDraft, catalog, { replaceTabKey: assistantKey })
+    assert.deepEqual([tabPairs(merged), merged.strip.activeKey], [[['c/1', false], [coderKey, false]], coderKey])
 
     // 2. standby right-stage migration, draft auto-pin, dirty sole standby protection, pre-catalog demotion, narrow viewport
     let narrowViewport = false
     cleanups.push(mockMatchMedia((q) => (q.includes('max-width') ? narrowViewport : !narrowViewport)).restore)
-    const s1 = chatStore([1, 2], { primaryTarget: agentT('assistant') })
+    const s1 = chatStore([1, 2], { primaryTarget: assistantDraft })
     s1.actions.openRightConversation(2)
-    s1.actions.openTarget(agentT('coder'), { history: 'replace', replaceTarget: agentT('assistant') })
-    assert.deepEqual([tabKeys(s1), s1.getRightStage().tabs.length], [['agent:coder'], 1])
+    s1.actions.openTarget(coderDraft, { history: 'replace', replaceTarget: assistantDraft })
+    assert.deepEqual([tabKeys(s1), s1.getRightStage().tabs.length], [[coderKey], 1])
     s1.actions.openTarget(convT(1), { tabMode: 'pinned' })
     s1.actions.openTarget(agentT('assistant'))
-    assert.deepEqual(tabPairs(s1), [['c/1', false], ['agent:assistant', true]])
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { text: 'unsent draft' })
-    assert.deepEqual(tabPairs(s1), [['c/1', false], ['agent:assistant', false]])
+    assert.deepEqual(tabPairs(s1), [['c/1', false], [assistantKey, true]])
+    updateStandbyDraft(assistantDraft.draftId, { text: 'unsent draft' })
+    assert.deepEqual(tabPairs(s1), [['c/1', false], [assistantKey, false]])
     s1.actions.openTarget(convT(2))
-    assert.deepEqual(tabKeys(s1), ['c/1', 'agent:assistant', 'c/2'])
+    assert.deepEqual(tabKeys(s1), ['c/1', assistantKey, 'c/2'])
 
     resetStandbyDrafts()
-    const dirtySole = chatStore([1], { primaryTarget: agentT('assistant') })
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { text: '', conversationId: 77 })
+    const dirtySole = chatStore([1], { primaryTarget: assistantDraft })
+    updateStandbyDraft(assistantDraft.draftId, { text: '', conversationId: 77 })
     dirtySole.actions.openTarget(convT(1))
-    assert.deepEqual(dirtySole.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed, t.preview]), [['agent:assistant', false, false], ['c/1', false, false]])
+    assert.deepEqual(dirtySole.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed, t.preview]), [[assistantKey, false, false], ['c/1', false, false]])
 
     const twoPluginsUi: HelmxStoreValue['uiContributions'] = [
       ...makeMultiDocUi('builtin:notes', 'library', 'Notes', { clientExport: 'NotesScreen' }),
@@ -1944,15 +1947,15 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     resetStandbyDrafts()
     narrowViewport = true
     const mob = chatStore([1, 2])
-    mob.actions.openTarget(agentT('assistant'))
-    mob.actions.openTarget(agentT('coder'))
-    assert.deepEqual(tabPairs(mob), [['c/1', false], ['agent:coder', true]])
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder' }), { text: 'mobile draft' })
+    mob.actions.openTarget(assistantDraft)
+    mob.actions.openTarget(coderDraft)
+    assert.deepEqual(tabPairs(mob), [['c/1', false], [coderKey, true]])
+    updateStandbyDraft(coderDraft.draftId, { text: 'mobile draft' })
     mob.actions.openTarget(convT(1))
-    mob.actions.openTarget(agentT('assistant'))
-    assert.deepEqual(tabPairs(mob), [['c/1', false], ['agent:assistant', true], ['agent:coder', false]])
+    mob.actions.openTarget(assistantDraft)
+    assert.deepEqual(tabPairs(mob), [['c/1', false], [assistantKey, true], [coderKey, false]])
     mob.actions.openTarget(convT(2))
-    assert.deepEqual(tabPairs(mob), [['c/1', false], ['c/2', false], ['agent:coder', false]])
+    assert.deepEqual(tabPairs(mob), [['c/1', false], ['c/2', false], [coderKey, false]])
 
     // 3. reorderWorkspaceTab & reorderRightTab
     narrowViewport = false
@@ -2114,21 +2117,21 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     // Deleted profile auto-prunes clean agent tabs, protects dirty standby & load errors
     resetStandbyDrafts()
     const profStore = chatStore([1], { profiles: coderProfiles })
-    profStore.actions.openTarget(agentT('coder'), { tabMode: 'pinned' })
-    profStore.actions.openTarget(agentT('assistant'), { tabMode: 'pinned' })
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { text: 'unsaved draft' })
+    profStore.actions.openTarget(coderDraft, { tabMode: 'pinned' })
+    profStore.actions.openTarget(assistantDraft, { tabMode: 'pinned' })
+    updateStandbyDraft(assistantDraft.draftId, { text: 'unsaved draft' })
     profStore.actions.activateWorkspaceTab('c/1')
 
     profStore.runInBatch(() => {
       profStore.setLoadErrors({ 'assets:profiles': '500' })
       profStore.patchCatalog({ profiles: [], profilesLoaded: true })
     })
-    assert.deepEqual(tabKeys(profStore), ['c/1', 'agent:coder', 'agent:assistant'])
+    assert.deepEqual(tabKeys(profStore), ['c/1', coderKey, assistantKey])
     profStore.runInBatch(() => {
       const reviewer = { id: 'reviewer', name: 'Reviewer', systemPrompt: '' }
       profStore.setLoadErrors({})
       profStore.patchCatalog({ profiles: [reviewer], profilesLoaded: true })
     })
-    assert.deepEqual(tabKeys(profStore), ['c/1', 'agent:assistant'])
+    assert.deepEqual(tabKeys(profStore), ['c/1', assistantKey])
   })
 })

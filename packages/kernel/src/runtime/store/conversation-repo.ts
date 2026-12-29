@@ -172,7 +172,7 @@ export class ConversationRepo {
     return true
   }
 
-  upsert(meta: ConvMeta, fts: ConvTitleFtsBridge): void {
+  upsert(meta: ConvMeta, fts: ConvTitleFtsBridge, onRegistered?: (tx: SqliteExecutor) => Promise<void>): void {
     this.queue.assertWritable()
     if (this.isDeleted(meta.id)) throw new HelmxError('not_found', `conversation not found: ${meta.id}`, 404, { conversationId: meta.id })
     if (meta.lastEntryId !== undefined) assertValidLastEntryId(meta.lastEntryId)
@@ -204,11 +204,11 @@ export class ConversationRepo {
     this.queryVersion++
     if (titleChanged) fts.recordTitleChangeOverlay(id, fts.redactTitle(title))
     this.queue.enqueue(async () => {
-      if (!titleChanged) { await this.queue.db.run(sql.upsert, ...params); return }
-      const redactedTitle = fts.redactTitle(title)
+      if (!titleChanged && !onRegistered) { await this.queue.db.run(sql.upsert, ...params); return }
       await this.queue.db.transaction(async (tx) => {
         await tx.run(sql.upsert, ...params)
-        await fts.updateTitleInTx(tx, id, redactedTitle)
+        if (titleChanged) await fts.updateTitleInTx(tx, id, fts.redactTitle(title))
+        await onRegistered?.(tx)
       })
     })
   }

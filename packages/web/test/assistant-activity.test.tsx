@@ -1,5 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { act, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
@@ -154,9 +155,9 @@ test('assistant shortcut ignores other profiles, non-human roots, children, arch
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
   store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id < 7) }))
   store.actions.openTarget('assistant')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
   store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConversation(10)] }))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
 })
 
 test('a scoped assistant keeps project changes while the shortcut opens an independent conversation', async () => {
@@ -167,7 +168,7 @@ test('a scoped assistant keeps project changes while the shortcut opens an indep
     act(() => store.actions.openTarget('assistant'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
     await actClick(mustQuery(host, '.sidebar-new-topic-btn'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
   }, { tooltip: true })
 })
 

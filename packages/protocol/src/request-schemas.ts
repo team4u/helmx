@@ -43,6 +43,10 @@ export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
 })
 
 const IdString = field.pattern(REQUEST_SCHEMA_PATTERNS.id)
+const ConversationRequestId = s.optional(s.string({
+  pattern: REQUEST_SCHEMA_PATTERNS.id,
+  description: 'Client-generated UUID. Retry the same operation with the same requestId and payload after a lost response.',
+}))
 const ModelRefString = field.pattern(REQUEST_SCHEMA_PATTERNS.modelRef)
 const ThinkingLevelSchema = field.choice(['', ...MODEL_THINKING_LEVELS] as const)
 const PromptModelScopeSchema = field.choice(PROMPT_MODEL_SCOPES)
@@ -130,7 +134,7 @@ const queuedInputMutation = s.object({
 
 /** Single source of truth for validated HTTP request JSON schemas across kernel routes and boundary parsers. */
 export const REQUEST_SCHEMAS = Object.freeze({
-  conversationInit: s.object({ ...CONVERSATION_COMMON_PROPS, parentConversationId: field.optPosInt, model: s.optional(ModelRefString), ownedBy: s.optional(OwnershipSchema) }),
+  conversationInit: s.object({ ...CONVERSATION_COMMON_PROPS, requestId: ConversationRequestId, parentConversationId: field.optPosInt, model: s.optional(ModelRefString), ownedBy: s.optional(OwnershipSchema) }),
   conversationPatch: s.object({
     ...CONVERSATION_COMMON_PROPS,
     model: s.optional(s.union([ModelRefString, s.null()])),
@@ -145,6 +149,8 @@ export const REQUEST_SCHEMAS = Object.freeze({
   ),
   conversationInput: object({
     ...CONVERSATION_INPUT_PROPS,
+    requestId: ConversationRequestId,
+    verifyOnly: optional(s.boolean({ description: 'Only retrieve a previous send with the same requestId and payload. Never submit a new input.' })),
     whenBusy: optional(field.choice(['steer', 'followUp', 'reject'] as const)),
   }),
   conversationRewrite: s.object({ ...CONVERSATION_INPUT_PROPS, entryId: field.safePosInt }),

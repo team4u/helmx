@@ -159,6 +159,25 @@ export class UiStateStore {
     return this.read(normalizeAddress(this.keyPrefix, addr).canonicalKey, options) !== undefined
   }
 
+  /** Enumerate an owner's scoped values in write order, including unmounted editors. */
+  scopes(addr: Pick<UiStateAddress, 'owner' | 'key'>, tier: UiStateTier): string[] {
+    const { baseKey } = normalizeAddress(this.keyPrefix, addr)
+    const entries: Array<{ scope: string; ts: number }> = []
+    for (const key of this.collectCandidateKeys(`${baseKey}@`)) {
+      const scope = storedScope(this.keyPrefix, key)
+      const entry = scope && this.read(key, { tier })
+      if (scope && entry) entries.push({ scope, ts: entry.ts })
+    }
+    return entries.sort((a, b) => a.ts - b.ts).map(entry => entry.scope)
+  }
+
+  isSaved(addr: UiStateAddress, tier: 'session' | 'local'): boolean {
+    const { canonicalKey } = normalizeAddress(this.keyPrefix, addr)
+    const entry = this.read(canonicalKey, { tier })
+    const storage = tier === 'session' ? this.sessionStorage : this.localStorage
+    return !!entry && storage !== null && (entry.persistedTiers & tierMask(tier)) !== 0
+  }
+
   set<T>(addr: UiStateAddress, value: T, options?: UiStateReadWriteOptions<T>): void {
     const normalized = normalizeAddress(this.keyPrefix, addr)
     const tier = options?.tier ?? DEFAULT_TIER

@@ -10,12 +10,14 @@ import { openMockHubCli, pipedStdin } from './helpers/cli-harness.js'
 
 test('artifacts put: binary upload, encoded filename, human tag, --name/--mime-type/--current, local errors, and 413', async (t) => {
   const content = Buffer.from('# title\ncontent line', 'utf8')
+  const scope = 'groups:ext:test/roster/a+b&c/子组'
+  const scopedPath = `/api/conversations/7/artifacts?expectedScope=${encodeURIComponent(scope)}`
   const { dir, ok, json, humanError, rejectLocal, lastHit } = await openMockHubCli(t, {
     'POST /api/conversations/3/artifacts': (_b, req) => ({
       status: 201,
       body: { id: req.headers['x-artifact-filename'] === 'output.png' ? 'art-img-99' : 'art-1', conversationId: 3, kind: 'upload', name: decodeURIComponent(String(req.headers['x-artifact-filename'] ?? '')), size: content.byteLength, mimeType: 'text/markdown', createdAt: 1 },
     }),
-    'POST /api/conversations/7/artifacts': () => ({
+    [`POST ${scopedPath}`]: () => ({
       status: 201,
       body: { id: 'x', conversationId: 7, kind: 'upload', name: 'renamed.bin', path: 'artifacts/7/renamed.bin', mimeType: 'application/x-thing', size: 3, createdAt: 1 },
     }),
@@ -38,8 +40,8 @@ test('artifacts put: binary upload, encoded filename, human tag, --name/--mime-t
 
   const txtFile = path.join(dir, 'plain.txt')
   await fsp.writeFile(txtFile, 'abc')
-  await json(['artifacts', 'put', txtFile, '--current', '--name', 'renamed.bin', '--mime-type', 'application/x-thing'], { extraEnv: { HELMX_CONVERSATION_ID: '7' } })
-  assert.equal(lastHit()?.path, '/api/conversations/7/artifacts')
+  await json(['artifacts', 'put', txtFile, '--current', '--name', 'renamed.bin', '--mime-type', 'application/x-thing', '--expected-scope', scope], { extraEnv: { HELMX_CONVERSATION_ID: '7' } })
+  assert.equal(lastHit()?.path, scopedPath)
   assert.equal(lastHit()?.headers['x-artifact-filename'], 'renamed.bin')
   assert.equal(lastHit()?.headers['x-artifact-mime-type'], 'application/x-thing')
 

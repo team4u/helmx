@@ -15,6 +15,7 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
     CURRENT_CONVERSATION_FLAG,
     { name: 'name', type: 'string', help: 'custom artifact name (defaults to local filename)' },
     { name: 'mime-type', type: 'string', help: 'explicit MIME type' },
+    { name: 'expected-scope', type: 'string', help: 'require the root conversation to match independent or groups:<plugin>/<doc>/<group>' },
   ],
   positional: '<filePath> [id]',
   async run(ctx: CommandContext) {
@@ -34,7 +35,10 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
       if (err instanceof CliError) throw err
       throw new CliError(`failed to read upload file (${errMessage(err)})${diag}`, 'read_failed', 1, details)
     }
-    const metadata = await (await ctx.hub()).uploadArtifact(id, flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath), bytes, flagValue<string>(ctx.flags, 'mime-type'))
+    const metadata = await (await ctx.hub()).uploadArtifact(
+      id, flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath), bytes,
+      flagValue<string>(ctx.flags, 'mime-type'), flagValue<string>(ctx.flags, 'expected-scope'),
+    )
     printResult(ctx, metadata)
     if (!ctx.json) ctx.io.out(`[Artifact] id=${metadata.id} name=${metadata.name}\n`)
   },

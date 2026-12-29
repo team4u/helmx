@@ -348,12 +348,13 @@ describe('timeline-workbench-ux', () => {
     })
   })
 
-  test('会话顶栏 ··· 菜单「新建话题」与 /new 同一提交点：沿用会话角色落到默认环境，顶掉另一环境的待命草稿时给出回跳提示', async () => {
+  test('会话顶栏 ··· 菜单「新建话题」与 /new 同一提交点：沿用会话角色落到默认环境，保留另一环境的待命标签', async () => {
     const conv = makeConv(42, { title: '主会话', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/app/repo' })
     const store = makeTestStore({ locale: 'en', profiles: [{ id: 'coder', name: 'Coder', tags: [] }], conversations: [conv], conversationDetails: detailsMap([conv]) })
     // The same role keeps an open standby on another environment with an unsent draft; the conversation is the active tab.
     const envStandby = { kind: 'agent' as const, profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/draft' }
     store.actions.openTarget(envStandby)
+    const envTab = store.getWorkspaceTabs().strip.activeKey
     updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/draft' }), { text: 'unsent' })
     store.actions.openTarget({ kind: 'conversation', conversationId: 42 })
     const ui = await mountNode(store, e(ConversationPane, { conversationId: 42 }))
@@ -362,16 +363,13 @@ describe('timeline-workbench-ux', () => {
     assert.equal(items[0]?.textContent, 'New topic (/new)')
     assert.ok(ui.host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
 
-    // Neither gpu-box-1 nor /srv/draft is lent; the displaced draft is reported exactly like the tab bar `+` does.
     const noticeCountBefore = store.getNotices().length
     await actClick(items[0]!)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    const notice = store.getNotices().at(-1)
-    assert.deepEqual([store.getNotices().length, notice?.level, notice?.title, notice?.body], [
-      noticeCountBefore + 1, 'warning', 'Unsent draft on the previous standby page',
-      'coder still has an unsent draft on the standby page for gpu-box-1 · /srv/draft. It was not brought into this new topic.',
-    ])
-    assert.deepEqual(notice?.action?.label, 'Open that draft')
+    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId })
+    assert.notEqual(store.getWorkspaceTabs().strip.activeKey, envTab)
+    assert.ok(store.getWorkspaceTabs().targetByKey[envTab])
+    assert.equal(store.getNotices().length, noticeCountBefore)
   })
 
   test('RightStage 通用防套娃不变量：全 5 类主目标正反向切换与窄屏/放大/桌面内联行为', () => {

@@ -1212,7 +1212,7 @@ describe('sse-resume', () => {
       const standby = { kind: 'agent', profileId: 'assistant' } as const
       await actDo(() => {
         store.actions.openTarget(standby)
-        store.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { replaceTarget: standby, tabMode: 'pinned', history: 'replace' })
+        store.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { replaceTarget: store.getPrimaryTarget(), tabMode: 'pinned', history: 'replace' })
         sparse.send(eventFrame(3, { type: 'conversation.upsert', conversation: conv(1, 'Live update') }))
         sparse.send(eventFrame(4, { type: 'conversation.deleted', conversationId: 2 }))
       })
@@ -1222,7 +1222,7 @@ describe('sse-resume', () => {
       assert.equal(store.getConversationSummary(2), undefined)
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
       assert.ok(store.getWorkspaceTabs().targetByKey['c/3'])
-      assert.equal(store.getWorkspaceTabs().targetByKey['agent:assistant'], undefined)
+      assert.ok(!Object.values(store.getWorkspaceTabs().targetByKey).some(target => target.kind === 'agent'))
     })
   })
 
@@ -1361,7 +1361,9 @@ describe('sse-resume', () => {
         s2.send(snapFrame({ bootId: 'boot-del-2', conversations: [cs[3]!] }))
         await h.waitFor((o) => o.sseConnected && o.conversations.length === 1)
         await flushMacrotask(25)
-        assert.deepEqual(h.store().primaryTarget, { kind: 'agent', profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/p1' })
+        const fallback = h.store().primaryTarget
+        assert.ok(fallback.kind === 'agent' && fallback.draftId)
+        assert.deepEqual(fallback, { kind: 'agent', draftId: fallback.draftId, profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/p1' })
         assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
         assert.deepEqual(h.store().rightStage.tabs, [{ kind: 'conversation', conversationId: 4 }])
         assert.equal(h.store().activeModal, null)

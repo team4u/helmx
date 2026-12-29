@@ -12,6 +12,7 @@ import { flushSync } from 'react-dom'
 interface OpenStandbyFocusTarget {
   panel: FocusedPanel
   profileId: string
+  draftId?: string
   draftScope?: DraftScope
   caret?: 'start' | 'end'
 }
@@ -60,7 +61,7 @@ export function useOtherStandbyEditor({ host, topicSlot, key, panel, embedded, f
   return owner && owner !== editor ? owner : null
 }
 
-// The slot ignores environment changes. Ownership still follows the exact draft coordinates.
+// A project can host another draft with the same role. The caller checks its ID before focusing.
 export function embeddedTopicEditor(host: HelmxExternalStore, panel: FocusedPanel, slot: string) {
   const current = editors.getState()
   const embed = current.find(entry => entry.host === host && entry.panel === panel && entry.topicSlot === slot)

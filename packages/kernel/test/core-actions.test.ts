@@ -7,6 +7,7 @@
 import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it, vi } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -42,7 +43,7 @@ import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-conf
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { createBarrier, deferred, makeConversationSummary, waitFor, type CleanupRegistrar } from './helpers.js'
-import { harnessOf, pauseInput, pauseLookup, trackerOf } from './helpers/conv-fixture.js'
+import { assertThinking, harnessOf, pauseInput, pauseLookup, trackerOf } from './helpers/conv-fixture.js'
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -687,8 +688,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
   })
 
-  it('reads session-backed memberships by ID and rechecks group scope at mutation admission', async t => {
-    const k = await useCoreRuntime(t)
+  async function openScopedConversations(t: CleanupRegistrar) {
+    const k = await openTestRuntime(t, { fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] } })
     const pluginId = 'ext:session-directory'
     const name = 'directory'
     const scope = `groups:${pluginId}/${name}/a`
@@ -704,6 +705,70 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         doc: name, membershipDoc: 'members', membershipField: 'group', groupParam: 'group', label: 'Group',
       } })
     }))
+    return { k, pluginId, name, scope, first, root, child, move }
+  }
+
+  it('rechecks root scope before applying or clearing model and thinking overrides', async t => {
+    const { k, root, child, scope, move } = await openScopedConversations(t)
+    const path = `/api/conversations/${child.id}`
+    const selected = await expectApi(k, 'PATCH', path, { model: 'faux/faux-2', thinkingLevel: 'high', expectedScope: 'independent' })
+    assert.equal(selected.modelOverride, 'faux/faux-2')
+    await assertThinking(k, child.id, 'high', 'high')
+    move(root.id, 'a')
+    await apiErr(k, 'PATCH', path, 400, 'validation_error', { thinkingLevel: 'low', title: 'extra', expectedScope: scope })
+    const barrier = pauseLookup(t, k, 'conversation', child.id)
+    const changing = apiErr(k, 'PATCH', path, 409, 'conversation_scope_changed', { model: 'faux/faux-1', thinkingLevel: 'low', expectedScope: scope })
+    try {
+      await Promise.race([barrier.entered, changing])
+      move(root.id, 'b')
+    } finally { barrier.release() }
+    await changing
+    assert.equal(k.conversations.getConversation(child.id).modelOverride, 'faux/faux-2')
+    await assertThinking(k, child.id, 'high', 'high')
+    move(root.id, 'a')
+    await postOk(k, 'conversations', 'update', { conversationId: child.id, thinkingLevel: null, expectedScope: scope })
+    assert.equal(k.conversations.getConversation(child.id).thinkingLevelOverride, undefined)
+    const cleared = await expectApi(k, 'PATCH', path, { model: null, expectedScope: scope })
+    assert.equal(cleared.modelOverride, undefined)
+  })
+
+  it('rejects stale artifact uploads before writing and removes only the unregistered file if the root moves during upload', async t => {
+    const { k, root, child, scope, move } = await openScopedConversations(t)
+    const path = `/api/conversations/${child.id}/artifacts?expectedScope=`
+    const body = { name: 'report.txt', contentBase64: 'YWJj' }
+    const kept = await expectApi(k, 'POST', `${path}independent`, body, 201)
+    const files = await k.artifacts.listFiles(child.id)
+    move(root.id, 'a')
+    const rename = fsp.rename
+    let written = 0
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (src, dest) => {
+      await rename(src, dest)
+      if (String(dest).endsWith('-report.txt')) {
+        written++
+        move(root.id, 'b')
+      }
+    })
+    try {
+      await apiErr(k, 'POST', `${path}independent`, 409, 'conversation_scope_changed', body)
+      assert.equal(written, 0)
+      await apiErr(k, 'POST', path + encodeURIComponent(scope), 409, 'conversation_scope_changed', body)
+      assert.equal(written, 1)
+    } finally { spy.mockRestore() }
+    assert.deepEqual(await k.artifacts.listFiles(child.id), files)
+    assert.deepEqual((await k.artifacts.list(child.id)).map(item => item.id), [kept.id])
+    assert.equal(await k.artifacts.readContent(kept.id), 'abc')
+
+    move(root.id, 'a')
+    const response = await handleApi(new Request(`http://hub${path}${encodeURIComponent(scope)}&name=photo.bin`, {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([255, 0, 1]),
+    }), k)
+    assert.equal(response.status, 201)
+    const uploaded = await response.json() as { id: string }
+    assert.deepEqual([...await k.artifacts.readBuffer(uploaded.id)], [255, 0, 1])
+  })
+
+  it('reads session-backed memberships by ID and rechecks group scope at mutation admission', async t => {
+    const { k, pluginId, name, scope, first, root, child, move } = await openScopedConversations(t)
     const read = (conversationIds: number[]) => expectApi(k, 'POST', '/api/plugins/group-memberships', { pluginId, name, conversationIds })
     assert.deepEqual(await read([root.id, child.id, Number.MAX_SAFE_INTEGER]), { items: [
       { conversationId: root.id, status: 'known', groupId: null },
@@ -1362,7 +1427,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     await postErr(k, 'conversations', 'send', { conversationId: helmxCaller.id, text: 'self wait', wait: true }, 409, 'self_wait_forbidden', helmxCaller.id)
 
-    const withRequestId = { text: 'internal only', requestId: 'client-supplied' }
+    const withRequestId = { text: 'invalid key', requestId: ' ' }
     await postErr(k, 'conversations', 'send', { conversationId: helmxTarget.id, ...withRequestId }, 400, 'validation_error')
     await apiErr(k, 'POST', `/api/conversations/${helmxTarget.id}/input`, 400, 'validation_error', withRequestId)
 
@@ -1370,7 +1435,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const observedOrigins: string[] = []
     await k.plugins.register({ id: 'test:origin-spy', definePlugin: (ctx) => { ctx.hook.onInput((p) => { observedOrigins.push(p.input.origin) }) } })
     k.__faux.setResponses([fauxAssistantMessage('ack 1'), fauxAssistantMessage('ack 2'), fauxAssistantMessage('ack 3')])
-    await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from session', wait: true }, 1)
+    const keyed = { conversationId: helmxTarget.id, text: 'from session', requestId: 'client-supplied', wait: true }
+    const reply = await postOk(k, 'conversations', 'send', keyed, 1)
+    assert.deepEqual(await postOk(k, 'conversations', 'send', keyed, 1), reply)
+    await postErr(k, 'conversations', 'send', keyed, 409, 'request_id_conflict')
     assert.equal((await runActionTool(k, { actionId: 'core:conversations.send', input: { conversationId: helmxTarget.id, text: 'from run_action', wait: true } }, helmxCaller.id)).isError, undefined)
     await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from direct http', wait: true })
     assert.deepEqual(observedOrigins, ['agent', 'agent', 'human'])

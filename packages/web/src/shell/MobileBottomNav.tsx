@@ -27,7 +27,7 @@ import { CENTER_META, CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
 import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount } from './mobile-bottom-nav-model.js'
-import { defaultTopicProfile, startNewTopic } from './contextual-new-topic.js'
+import { defaultTopicProfile, startNewTopic, useCanOpenBlankTopic } from './contextual-new-topic.js'
 import { resolveSidebarBadgeStatusTone } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention, useScreenCatalog } from './use-attention-indicator.js'
 import { useGlobalActivity } from './use-global-activity.js'
@@ -62,7 +62,8 @@ export function MobileBottomNav({
 
   const [menu, setMenu] = useState<'new' | 'apps' | 'settings' | 'preferences' | null>(null)
   const createEntries = useMemo(() => buildMobileCreateEntries(groupedUi, locale), [groupedUi, locale])
-  const hasCreateMenu = createEntries.length > 0
+  const canOpenBlank = useCanOpenBlankTopic(externalStore)
+  const hasCreateMenu = canOpenBlank || createEntries.length > 0
   const chatsRef = useRef<HTMLButtonElement>(null)
   const settingsRef = useRef<HTMLButtonElement>(null)
   const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | null>(null)
@@ -146,6 +147,10 @@ export function MobileBottomNav({
               icon: 'message-square',
               onSelect: handleNewClick,
             },
+            ...(canOpenBlank ? [{
+              id: 'blank-topic', label: t('shell.topic.openBlank'), icon: 'plus',
+              onSelect: () => void startNewTopic(externalStore, { blank: true }),
+            }] : []),
             ...createEntries.map(({ key, label, title, icon, target }) => ({
               id: key, label, ariaLabel: title, icon, onSelect: () => openTarget(target),
             })),

@@ -1,7 +1,7 @@
 /** Agent standby pane: first send persists the conversation. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
+import { CORE_WORKSPACE_REF_PROVIDER, DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, isVisibleForInteraction, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
@@ -38,7 +38,7 @@ import {
 } from './agent-standby/standby-model.js'
 import {
   detachAnchoredStandbyDraft, isAnchoredConversationProgressed, standbyDraftKey, updateStandbyDraft,
-  useStandbyDraft,
+  getStandbyDraft, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
 import { focusComposerInput } from './composer-focus.js'
 import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
@@ -63,7 +63,10 @@ export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
 }
 
 export function AgentStandbyPane(props: AgentStandbyPaneProps) {
-  const pane = <StandbyPaneContent {...props} />
+  const { purpose, draftId, profileId, nodeId, cwd, draftScope } = props
+  const topicId = useMemo(() => purpose ? undefined : draftId ?? standbyDraftKey({ panel: 'primary', profileId, nodeId, cwd, draftScope }),
+    [purpose, draftId, profileId, nodeId, cwd, draftScope?.pluginId, draftScope?.id])
+  const pane = <StandbyPaneContent {...props} draftId={topicId} />
   if (!props.embedded) return pane
   // The composer owns its history and slots even inside a plugin's locked UI scope.
   return (
@@ -75,7 +78,7 @@ export function AgentStandbyPane(props: AgentStandbyPaneProps) {
   )
 }
 
-function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
+function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const { active } = useScreenTabHost()
   const displayModel = useModelDisplay()
@@ -94,16 +97,16 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const isMobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const panel: 'primary' | 'split' = isSplit ? 'split' : 'primary'
   const target = useMemo<AgentTarget>(() => ({
-    kind: 'agent', profileId, ...inheritedEnvOf({ nodeId, cwd }), ...(draftScope && { draftScope }),
-  }), [profileId, nodeId, cwd, draftScope])
-  const draftKey = standbyDraftKey({ panel, ...target, purpose: purpose?.key })
+    kind: 'agent', profileId, ...(draftId && { draftId }), ...inheritedEnvOf({ nodeId, cwd }), ...(draftScope && { draftScope }),
+  }), [profileId, nodeId, cwd, draftScope, draftId])
+  const draftKey = useMemo(() => standbyDraftKey({ panel, ...target, purpose: purpose?.key }), [panel, target, purpose?.key])
   const draft = resolveStandbyDraft(useStandbyDraft(draftKey), target)
   const projectName = useHelmxSelector(({ live, groupedUi }) => !embedded && draftScope && draftGroup(draftScope, groupedUi.sidebarItems, key => live.pluginDocs[key])?.label)
   const panelOpen = useHelmxSelector(({ nav }) => !isSplit || nav.rightOpen)
   const paneRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
-  const configLocked = draft.sending || draft.conversationId !== undefined
+  const configLocked = draft.sending || draft.conversationId !== undefined || !!draft.pendingRequest
 
   const action = purpose?.action
   const defaults = action?.defaults?.(profileId)
@@ -151,7 +154,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const label = profile?.name || profileId
 
   useStandbyFocus({
-    panel, profileId, draftScope, embedded, standbyIdentity: `${panel}:${draftKey}`, standbyReady, assetsLoaded, humanSelectable,
+    panel, profileId, draftScope, draftId, embedded, standbyIdentity: `${panel}:${draftKey}`, standbyReady, assetsLoaded, humanSelectable,
     sending: draft.sending, textareaRef, templateComposerRef: templateHandleRef, paneRef,
   })
 
@@ -175,9 +178,16 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
   const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
   // An embedded draft can switch profiles, models and directories after its source was verified.
-  const checkNode = purpose && !action?.inheritedEnvironment && !draft.conversationId && defaultEnv.nodeId !== 'local'
+  const checkNode = !action?.inheritedEnvironment && !draft.conversationId && defaultEnv.nodeId !== 'local' &&
+    (purpose || nodes.some(node => node.id === defaultEnv.nodeId))
   const offline = checkNode ? nodeIssue(nodes, defaultEnv.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
-  const envError = standbyEnvError(draft, t) ?? offline ?? null
+  const workspace = JSON.stringify([defaultEnv.nodeId, defaultEnv.cwd])
+  const hasWorkspaceReference = draft.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)
+  useEffect(() => {
+    if (standbyReady && hasWorkspaceReference && !draft.referenceEnvironment) updateStandbyDraft(draftKey, { referenceEnvironment: workspace })
+  }, [standbyReady, hasWorkspaceReference, draft.referenceEnvironment, draftKey, workspace])
+  const staleWorkspace = hasWorkspaceReference && draft.referenceEnvironment && draft.referenceEnvironment !== workspace
+  const envError = standbyEnvError(draft, t) ?? offline ?? (staleWorkspace ? t('composer.standby.workspaceChanged') : null)
   const hasUsableModel = useMemo(
     () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
     [hostModels],
@@ -205,9 +215,9 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
-  const canAutoSend = () => !action && envError === null && hasUsableModel && !commands.commandPendingRef.current
+  const canAutoSend = () => !action && !getStandbyDraft(draftKey).pendingRequest && envError === null && hasUsableModel && !commands.commandPendingRef.current
 
-  const { submitDraft } = useStandbySend({
+  const { submitDraft, historyId } = useStandbySend({
     draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
@@ -215,7 +225,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const draftActions = useStandbyDraftActions({
     draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend: submitDraft,
   })
-  const { resetEnvToDefault, switchProfile, setDraftScope } = useStandbyProfileNavigation({ draftKey, panel, target, embedded, purpose, pushNotice, t })
+  const { resetEnvToDefault, switchProfile, setDraftScope, carryDraft } = useStandbyProfileNavigation({ draftKey, panel, target, embedded, purpose, pushNotice, t })
   const returnFocusToTextarea = useCallback(
     (explicit = false): boolean => {
       if (embedded) return explicit
@@ -231,7 +241,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const isNoDefaultModelCta = modelReadiness === 'no-default-model'
 
   return (
-    <div ref={paneRef} inert={restoringTemplate} className={embedded ? 'agent-standby-embedded' : 'helmx-pane agent-standby-pane'} data-agent={profileId}>
+    <div ref={paneRef} data-draft-id={draftId} inert={restoringTemplate} className={embedded ? 'agent-standby-embedded' : 'helmx-pane agent-standby-pane'} data-agent={profileId}>
       {!embedded && (
         <header ref={headerRef} className="pane-topbar conversation-topbar">
           <div className="pane-title-group">
@@ -337,9 +347,11 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
         {standbyReady && profile !== undefined ? (
           <ComposerCommandContext.Provider value={commands.commandRegistry}>
             <StandbyComposer
+              historyId={historyId}
               action={action}
               draftScope={draftScope}
               setDraftScope={purpose ? undefined : setDraftScope}
+              carryDraft={carryDraft}
               draftKey={draftKey}
               draft={draft}
               profile={profile}

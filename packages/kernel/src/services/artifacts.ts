@@ -208,7 +208,7 @@ export class ArtifactService {
   async writeUploaded(
     conversationId: number,
     input: { name: string; bytes: Uint8Array; mimeType?: string },
-    deps?: { conversationExists(conversationId: number): boolean | Promise<boolean> },
+    deps?: { conversationExists(conversationId: number): boolean | Promise<boolean>; assertScope?: () => void },
   ): Promise<ArtifactMetadata> {
     this.options?.assertWritable?.()
     this.assertConversationId(conversationId)
@@ -217,7 +217,6 @@ export class ArtifactService {
     if (!(input.bytes instanceof Uint8Array)) throw new HelmxError('validation_error', 'artifact bytes must be a Uint8Array', 400)
     if (input.mimeType !== undefined && typeof input.mimeType !== 'string') throw new HelmxError('validation_error', 'artifact mimeType must be a string', 400)
     const detectedMime = detectMimeByExtension(input.name.trim()) ?? BINARY_MIME
-    const safeName = sanitizeUploadFilename(input.name, (t) => this.redactText(t, conversationId))
     if (input.bytes.byteLength > MAX_ARTIFACT_BYTES) {
       throw new HelmxError('artifact_too_large', `artifact size exceeds 15 MiB limit (${input.bytes.byteLength} > ${MAX_ARTIFACT_BYTES})`, 413, { maxBytes: MAX_ARTIFACT_BYTES, actualBytes: input.bytes.byteLength })
     }
@@ -229,24 +228,29 @@ export class ArtifactService {
         throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
       }
       const convDir = await this.resolveContainedWriteDir(conversationId)
+      // Capturing protected values can itself persist conversation data.
+      deps?.assertScope?.()
+      const safeName = sanitizeUploadFilename(input.name, (t) => this.redactText(t, conversationId))
       const id = randomUUID()
       const storedName = `${id}-${safeName}`
       const dest = join(convDir, storedName)
-      let size: number
       // A binary download can carry a text extension without being UTF-8 (for example, a GBK CSV).
       const utf8 = declaredText && rawMime !== BINARY_MIME
         ? Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength).toString('utf8')
         : declaredText || this.stash ? tryDecodeUtf8WithoutNul(input.bytes) : undefined
       const safe = utf8 === undefined ? undefined : this.redactText(utf8, conversationId)
-      if (safe !== undefined && safe !== utf8) {
-        await atomicWriteFile(dest, safe)
-        size = Buffer.byteLength(safe, 'utf8')
-      } else {
-        await atomicWriteFile(dest, input.bytes)
-        size = input.bytes.byteLength
-      }
+      const content = safe !== undefined && safe !== utf8 ? safe : input.bytes
+      const size = typeof content === 'string' ? Buffer.byteLength(content, 'utf8') : content.byteLength
+      await atomicWriteFile(dest, content)
       const metadata: ArtifactMetadata = { id, conversationId, kind: 'upload', name: safeName, path: artifactRelPath(conversationId, storedName), mimeType, size, createdAt: Date.now() }
-      this.repository.put(metadata)
+      try {
+        // Group changes are independent of the artifact write lock. Keep the recheck and registration synchronous.
+        deps?.assertScope?.()
+        this.repository.put(metadata)
+      } catch (error) {
+        await rm(dest, { force: true })
+        throw error
+      }
       return metadata
     })
   }

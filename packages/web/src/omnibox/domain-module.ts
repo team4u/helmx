@@ -29,6 +29,7 @@ export interface OmniboxDomainBuildContext {
   activeSurface: OmniboxSurfaceContext
   activeConversation: ConversationSummary | undefined
   recentAssistantId?: number
+  canOpenBlankTopic?: boolean
   workbenchOpen: boolean
   rightOpen: boolean
   rightLocked?: boolean

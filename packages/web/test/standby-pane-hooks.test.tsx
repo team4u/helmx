@@ -29,9 +29,9 @@ const { mountHook, unmountHooks } = conversationHooks()
 const t = createWebTranslator('zh-CN')
 
 function mountHarness(profileId = 'assistant', nodeId?: string) {
-  const target = { kind: 'agent' as const, profileId, ...(nodeId !== undefined ? { nodeId } : {}) }
+  const target = { kind: 'agent' as const, draftId: keyOf(profileId, nodeId), profileId, ...(nodeId !== undefined ? { nodeId } : {}) }
   const store = makeTestStore({ profiles, primaryTarget: target, rightTarget: null, focusedPanel: 'primary' })
-  const common = { draftKey: keyOf(profileId, nodeId), pushNotice: store.actions.pushNotice, t }
+  const common = { draftKey: target.draftId, pushNotice: store.actions.pushNotice, t }
   const textareaRef = { current: null as HTMLTextAreaElement | null }
   return mountHook(store, () => {
     const draftActions = useStandbyDraftActions({ ...common, textareaRef })
@@ -163,13 +163,14 @@ test('useStandbySend.submitDraft：/new 清空草稿，/clear /compact 提示需
   assert.equal(create.mock.calls.length, 0)
 })
 
-test('useStandbyProfileNavigation：resetEnvToDefault 与 switchProfile 迁移草稿并登记聚焦请求', async () => {
-  const defaultKey = keyOf()
+test('useStandbyProfileNavigation：resetEnvToDefault 与 switchProfile 保留草稿 ID 并登记聚焦请求', async () => {
   const custom = await mountHarness('assistant', 'remote-1')
-  updateStandbyDraft(keyOf('assistant', 'remote-1'), { text: '自定义环境草稿', envCustomized: true, envNodeId: 'remote-1' })
+  const draftId = keyOf('assistant', 'remote-1')
+  updateStandbyDraft(draftId, { text: '自定义环境草稿', envCustomized: true, envNodeId: 'remote-1' })
   act(() => custom.api().navigation.resetEnvToDefault())
-  assert.equal(getStandbyDraft(defaultKey).text, '自定义环境草稿')
-  assert.deepEqual(custom.store.getSnapshot().primaryTarget, { kind: 'agent', profileId: 'assistant' })
+  assert.equal(getStandbyDraft(draftId).text, '自定义环境草稿')
+  assert.equal(getStandbyDraft(draftId).envCustomized, false)
+  assert.deepEqual(custom.store.getSnapshot().primaryTarget, { kind: 'agent', profileId: 'assistant', draftId })
   custom.unmount()
 
   const h = await mountHarness('assistant')
@@ -177,11 +178,10 @@ test('useStandbyProfileNavigation：resetEnvToDefault 与 switchProfile 迁移�
   act(() => h.api().navigation.switchProfile('assistant', () => { closed += 1 }))
   assert.equal(closed, 1)
 
-  updateStandbyDraft(defaultKey, { text: '随行草稿' })
+  updateStandbyDraft(draftId, { text: '随行草稿' })
   act(() => h.api().navigation.switchProfile('coder'))
-  assert.equal(getStandbyDraft(keyOf('coder')).text, '随行草稿')
-  assert.equal(getStandbyDraft(defaultKey).text, '')
-  assert.deepEqual(h.store.getSnapshot().primaryTarget, { kind: 'agent', profileId: 'coder' })
+  assert.equal(getStandbyDraft(draftId).text, '随行草稿')
+  assert.deepEqual(h.store.getSnapshot().primaryTarget, { kind: 'agent', profileId: 'coder', draftId })
   const focus = getStandbyFocusRequest()
-  assert.ok(focus !== null && focus.profileId === 'coder' && focus.explicit)
+  assert.ok(focus !== null && focus.profileId === 'coder' && focus.draftId === draftId && focus.explicit)
 })

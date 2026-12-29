@@ -98,10 +98,12 @@ test('空间导航：深链恢复、固定标签跨空间 MRU 恢复、关闭不
     await app.pinTab('c/1')
     await app.openTarget({ kind: 'models' }, { tabMode: 'pinned' }); assert.equal(app.snap().hash, '#/settings/models')
     await app.rail('conversations'); assert.equal(app.snap().hash, '#/c/1')
-    await app.openTarget({ kind: 'agent', profileId: 'assistant' }, { tabMode: 'pinned' }); assert.equal(app.snap().hash, '#/a/assistant')
+    await app.openTarget({ kind: 'agent', profileId: 'assistant' }, { tabMode: 'pinned' })
+    const draftHash = app.snap().hash
+    assert.match(draftHash, /^#\/a\/assistant\?draft=[a-f0-9]{32}$/)
     await app.rail('settings'); assert.equal(app.snap().hash, '#/settings/models')
     await app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' }, { tabMode: 'pinned' }); assert.equal(app.snap().hash, '#/views/test:nav/detail')
-    await app.rail('conversations'); assert.equal(app.snap().hash, '#/a/assistant')
+    await app.rail('conversations'); assert.equal(app.snap().hash, draftHash)
     await app.rail('views'); assert.equal(app.snap().hash, '#/views/test:nav/detail')
     await app.rail('settings'); assert.equal(app.snap().hash, '#/settings/models')
 

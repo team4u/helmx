@@ -291,7 +291,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
       }
       await enqueue(async () => {
         const conversation = topLevel(conversationId)
-        const used = conversation.lastEntryId || conversation.completionSeq || conversation.status !== 'idle' || conversation.pendingAskCount
+        // A draft can outlive an explicit detach even if no message has reached the timeline yet.
+        const used = departed.get(conversationId) || conversation.lastEntryId || conversation.completionSeq || conversation.status !== 'idle' || conversation.pendingAskCount
         if (used && membership(conversationId)?.projectId !== scopeId) {
           throw new HelmxError('project_membership_conflict', 'Project scope is only accepted on the first input. Use projects.attach to change membership.', 409)
         }

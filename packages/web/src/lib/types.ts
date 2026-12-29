@@ -38,7 +38,7 @@ export type ResolvedTarget =
    * shareable, but never part of tab identity (`isSameResolvedTarget`, `targetByKey`, persisted scene tokens).
    */
   | { kind: 'conversation'; conversationId: number; entryId?: number }
-  | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string; draftScope?: DraftScope }
+  | { kind: 'agent'; draftId?: string; profileId: string; nodeId?: string; cwd?: string; draftScope?: DraftScope }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
   | { kind: 'assistant' }
   | { kind: 'overview'; params?: Record<string, string> }
@@ -171,7 +171,7 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
     case 'conversation': return a.conversationId === (b as typeof a).conversationId
     case 'agent': {
       const x = b as typeof a
-      return a.profileId === x.profileId && a.nodeId === x.nodeId && a.cwd === x.cwd &&
+      return a.draftId === x.draftId && a.profileId === x.profileId && a.nodeId === x.nodeId && a.cwd === x.cwd &&
         a.draftScope?.pluginId === x.draftScope?.pluginId && a.draftScope?.id === x.draftScope?.id
     }
     case 'screen': { const x = b as typeof a; return a.pluginId === x.pluginId && a.screenId === x.screenId && sameParams(a.params, x.params) }

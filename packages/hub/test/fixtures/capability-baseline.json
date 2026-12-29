@@ -254,6 +254,7 @@
         "ownedBy",
         "parentConversationId",
         "profileId",
+        "requestId",
         "tags",
         "title"
       ]
@@ -566,8 +567,10 @@
         "model",
         "modelScope",
         "references",
+        "requestId",
         "text",
         "thinkingLevel",
+        "verifyOnly",
         "wait",
         "whenBusy",
         "whenPendingAsk"
@@ -3641,6 +3644,7 @@
         "ownedBy",
         "parentConversationId",
         "profileId",
+        "requestId",
         "tags",
         "title"
       ]
@@ -3843,8 +3847,10 @@
         "model",
         "modelScope",
         "references",
+        "requestId",
         "text",
         "thinkingLevel",
+        "verifyOnly",
         "wait",
         "whenBusy",
         "whenPendingAsk"
