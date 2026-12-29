@@ -66,10 +66,10 @@ describe('triggers and cascading deletion', () => {
     const ctx = {
       store: {
         getConv: () => ({ id: 1 }),
-        *scanConversationParents() {
-          for (let id = 2; id <= depth; id++) yield { id, parentConversationId: id - 1 }
-          yield { id: 1, parentConversationId: depth }
-          yield { id: depth + 1, parentConversationId: 1 }
+        conversationChildren(id: number) {
+          if (id === 1) return [2, depth + 1]
+          if (id === depth) return [1]
+          if (id < depth) return [id + 1]
         },
       },
       assertNotDeleting() {},
