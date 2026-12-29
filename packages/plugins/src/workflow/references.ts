@@ -16,9 +16,15 @@ import {
   type ComposerCompletionItem,
   type ConversationSummary,
   type PluginContextResolver,
+  type PluginToolContext,
 } from '@helmx/protocol'
 import { workflowReference } from './reference-model.js'
 import type { WorkflowService } from './runs/index.js'
+
+// A forwarded reference also requires confirmation. Its sender cannot grant approval.
+export function launchReferences(context: Pick<PluginToolContext, 'turnInputs' | 'turnReferences'>) {
+  return context.turnInputs?.flatMap(input => input.references ?? []) ?? context.turnReferences
+}
 
 export const WORKFLOW_REFERENCE_INPUT = s.optional(s.string({
   minLength: 1,

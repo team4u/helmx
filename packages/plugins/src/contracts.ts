@@ -23,7 +23,6 @@ import {
   sanitizeAgentNamespacedMeta,
   type AgentExecutionInfo,
   type AgentNamespacedMeta,
-  type ContextReference,
   type HelmxPluginContext,
   type Infer,
   type JsonSafeObject,
@@ -132,7 +131,6 @@ export const WORKFLOW_DATE_RULES_SCHEMA = s.array(s.object({
 
 /** 工作流引擎运行请求（经 builtin:workflow 动作或内核编排调用）。 */
 export interface WorkflowRunRequest {
-  workId?: string
   /** 已保存工作流的名称。name、script、scriptPath、skill、preset、rerunFromRunId 与 resumeFromRunId 互斥。 */
   name?: string
   /** 已引用的保存定义名称。用于显式绑定对话中的运行确认。 */
@@ -630,39 +628,6 @@ export function collectCapabilityToolNames(
 
 export { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SLOT, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from './projects/contracts.js'
 
-export const WORK_BINDING_CAPABILITY_ID = 'helmx.work-binding' as const
-export const WORK_ID_PATTERN = /^[0-9a-f]{32}$/
-export const WORK_ID_INPUT = s.optional(s.string({
-  pattern: WORK_ID_PATTERN,
-  description: 'Work ID assigned to this conversation. Specify it when several work items are active.',
-}))
-
-export interface WorkBinding {
-  workId: string
-  revision: number
-  references?: readonly ContextReference[]
-}
-
-export interface WorkBindingCapability {
-  settlement(conversationId: number, workId: string, revision: number): 'internal' | 'direct' | 'retain'
-  resolve(conversationId: number, requestedWorkId?: string, inputIds?: readonly string[]): WorkBinding | undefined
-}
-
-/** An unbound report goes directly to its parent. Only a live assignment can authorize a bound wake. */
-export function workReportOptions(
-  ctx: Pick<HelmxPluginContext, 'consume'>, conversationId: number, { workId, revision }: Partial<WorkBinding>,
-): { quiet?: true } | undefined {
-  if (workId === undefined && revision === undefined) return {}
-  if (workId === undefined || revision === undefined) return
-  const providers = ctx.consume<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)
-  if (providers.length !== 1) return
-  switch (providers[0]!.impl.settlement(conversationId, workId, revision)) {
-    case 'direct': return {}
-    case 'internal': return { quiet: true }
-    case 'retain': return
-  }
-}
-
 export const EXECUTION_SOURCE_SCHEMA = s.union([
   s.object({
     conversationId: s.integer({ minimum: 1 }), requestId: s.string({ minLength: 1 }), inputId: s.string({ minLength: 1 }),
@@ -695,51 +660,30 @@ export function sameSource(a?: ExecutionSource, b?: ExecutionSource) {
   return sameInput(a, b) && a?.requestId === b?.requestId && a?.upstreamExecutionId === b?.upstreamExecutionId
 }
 
-export function assertIndependentBrief(ctx: HelmxPluginContext, conversationId: number, source: ExecutionSource | undefined, prompt: string, binding?: Partial<WorkBinding>) {
+export function assertIndependentBrief(ctx: HelmxPluginContext, conversationId: number, source: ExecutionSource | undefined, prompt: string) {
   if (!source) return
   const brief = ctx.host.redact(prompt.trim())
   for (const { pluginId, impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
-    if (pluginId !== ctx.pluginId && impl.hasBrief?.(conversationId, source, brief, binding)) {
+    if (pluginId !== ctx.pluginId && impl.hasBrief?.(conversationId, source, brief)) {
       throw new HelmxError('duplicate_assignment', `本次请求已有相同派工在 ${pluginId} 执行`, 409)
     }
   }
 }
 
-export function turnInputIds(context: { conversationId?: number; turnInputs?: readonly { id: string }[] }) {
-  return context.turnInputs?.map(input => input.id)
-}
-
-/** Only the provider can stamp a work revision. References stay in the launch path. */
-export function resolveWorkBinding(ctx: Pick<HelmxPluginContext, 'consume'>, conversationId: number, requestedWorkId?: string, inputIds?: readonly string[]): WorkBinding | undefined {
-  const providers = ctx.consume<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)
-  if (providers.length > 1) throw new HelmxError('work_binding_ambiguous', '无法确定唯一的工作归属服务', 409)
-  const binding = providers[0]?.impl.resolve(conversationId, requestedWorkId, inputIds)
-  if (binding === undefined) {
-    if (requestedWorkId !== undefined) throw new HelmxError('work_binding_unavailable', `会话 #${conversationId} 无法关联指定工作`, 409)
-    return undefined
-  }
-  if (typeof binding.workId !== 'string' || !WORK_ID_PATTERN.test(binding.workId) ||
-      (requestedWorkId !== undefined && requestedWorkId !== binding.workId) || !Number.isSafeInteger(binding.revision) || binding.revision < 1) {
-    throw new HelmxError('work_binding_invalid', `会话 #${conversationId} 的工作归属无效`, 409)
-  }
-  return { workId: binding.workId, revision: binding.revision, references: binding.references }
-}
-
-export function workIdentity(binding?: { workId?: string; revision?: number }) {
-  return binding?.workId === undefined ? {} : { workId: binding.workId, revision: binding.revision }
-}
-
-/** Cross-conversation projections and revision-scoped cancellation, without exposing journals or group internals. */
 export const CONVERSATION_ACTIVITY_CAPABILITY_ID = 'helmx.conversation-activity' as const
 export interface ConversationActivityCapability {
   /** Public session projections that signal changes to the owning conversation's executions. */
   readonly activityDocs: readonly string[]
   active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
-  abortWork?(workId: string, revision: number): Promise<void>
   parentExecutionId?(conversationId: number): string | undefined
-  hasBrief?(conversationId: number, source: ExecutionSource, brief: string, binding?: Partial<WorkBinding>): boolean
-  /** Includes settled records. When supplied, conversationId must be the direct parent or a recorded child. */
-  ownsRun?(workId: string, revision: number, runId: string, conversationId?: number): boolean
+  hasBrief?(conversationId: number, source: ExecutionSource, brief: string): boolean
+  /** Look up a live or settled execution by exact parent, execution ID and optionally child. */
+  lookup?(conversationId: number, executionId: string, childConversationId?: number): {
+    kind: ConversationExecution['kind']
+    status: WorkflowRunSummary['status'] | 'idle' | 'closed'
+    source?: ExecutionSource
+    guidance?: WorkflowRunSummary['guidance']
+  } | undefined
 }
 
 export { COLLABORATION_PLUGIN_ID, COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider, type Tracking, type ConversationReport } from './collaboration/contracts.js'

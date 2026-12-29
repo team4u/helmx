@@ -2,7 +2,8 @@
  * builtin:workflow 模型工具注册：subagent 与 SubagentWorkflow。
  */
 import { errorMessageOf, safeResultText, type AgentExecutionInfo, type HelmxPluginContext, type PluginToolContext } from '@helmx/protocol'
-import { turnInputIds, turnSource } from '../contracts.js'
+import { turnSource } from '../contracts.js'
+import { launchReferences } from './references.js'
 import { readConversationModelSpec } from './runs/index.js'
 import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
@@ -67,7 +68,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
       try {
         const payload = await executeSubagentDispatch(ctx, deps, args, {
           conversationId: context.conversationId,
-          source: turnSource(ctx, context), inputIds: turnInputIds(context),
+          source: turnSource(ctx, context),
           callId: context.callId,
           signal: context.signal,
           onResolved(info) {
@@ -111,7 +112,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
     presentationMetaSchema: workflowPresentationMetaSchema,
     async execute(args, context) {
       try {
-        const payload = await executeWorkflowGraphDispatch(deps, args, { ...context, source: turnSource(ctx, context), inputIds: turnInputIds(context) })
+        const payload = await executeWorkflowGraphDispatch(deps, args, { ...context, source: turnSource(ctx, context), turnReferences: launchReferences(context) })
         const { summary: run, background } = payload
         return {
           output: toolOutput(background ? payload : run, background ? run.status : undefined),

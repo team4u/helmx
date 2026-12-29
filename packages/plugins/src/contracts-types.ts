@@ -162,10 +162,8 @@ export type ExecutionSource = {
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */
 export interface WorkflowRunSummary {
   source?: ExecutionSource
-  /** Last parent correction placed in the child. Its proven input revision only routes review. */
+  /** Parent input behind the last correction placed in the child. */
   guidance?: { inputId: string }
-  workId?: string
-  revision?: number
   id: string
   name: string
   /** 关联父会话 ID；独立运行（standalone）时缺省。 */
@@ -285,8 +283,6 @@ export interface WorkflowPresetView extends WorkflowPreset {
 
 export interface ConversationExecution {
   source?: ExecutionSource
-  workId?: string
-  revision?: number
   childConversationIds?: number[]
   kind: 'workflow' | 'subagent' | 'swarm'
   id: string

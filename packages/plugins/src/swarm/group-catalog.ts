@@ -18,7 +18,7 @@ export function createGroupCatalog(db: DatabaseSync) {
   const getByName = db.prepare('SELECT json FROM members WHERE group_id = ? AND name = ? AND ordinal <= ?')
   const getByConversation = db.prepare('SELECT json FROM members WHERE group_id = ? AND conversation_id = ? AND ordinal <= ?')
   const recentClosed = db.prepare(`SELECT id, coordinator, created, updated,
-    json_extract(json, '$.source') AS source, json_extract(json, '$.workId') AS work_id, json_extract(json, '$.revision') AS revision,
+    json_extract(json, '$.source') AS source,
     json_extract(json, '$.title') AS title, json_extract(json, '$.headSeq') AS head,
     json_extract(json, '$.closedAt') AS closed_at, json_extract(json, '$.coordinatorDetached') AS detached
     FROM groups WHERE status = 'closed' ORDER BY updated DESC, created DESC, id LIMIT ?`)
@@ -89,7 +89,6 @@ export function createGroupCatalog(db: DatabaseSync) {
       return recentClosed.all(limit).map((row) => ({
         id: row.id as string, coordinatorConversationId: Number(row.coordinator), createdAt: Number(row.created), updatedAt: Number(row.updated),
         ...(typeof row.source === 'string' && { source: decodeSource(row.source) }),
-        ...(typeof row.work_id === 'string' ? { workId: row.work_id, revision: Number(row.revision) } : {}),
         title: row.title as string, status: 'closed', headSeq: Number(row.head), members: [],
         coordinatorPendingSeq: 0, coordinatorNotifiedSeq: 0,
         ...(typeof row.closed_at === 'number' ? { closedAt: row.closed_at } : {}),

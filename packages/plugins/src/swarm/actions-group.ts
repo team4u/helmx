@@ -1,5 +1,5 @@
 import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
-import { assertCanDispatch, type ExecutionSource, sameSource, workIdentity } from '../contracts.js'
+import { assertCanDispatch, type ExecutionSource, sameSource } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
@@ -66,7 +66,7 @@ export function createSwarmDispatchGuard() {
 }
 
 export interface EnsureCoordinatorGroupInput {
-  conversationId: number; title: string; objective?: string; source?: ExecutionSource; workId?: string; inputIds?: readonly string[]; reuseExisting?: boolean; createKey?: string
+  conversationId: number; title: string; objective?: string; source?: ExecutionSource; reuseExisting?: boolean; createKey?: string
 }
 
 export const buildWorkerCapacity = (
@@ -194,12 +194,11 @@ export async function ensureCoordinatorGroup(
     if (input.reuseExisting || input.createKey !== undefined) {
       const existing = groups.findActiveGroupByCoordinator(targetId)
       if (existing && (input.reuseExisting || existing.createKey === input.createKey)) {
-        if (input.workId !== undefined && input.workId !== existing.workId) throw swarmError('work_binding_conflict', '重放请求与已有协作组的工作归属不符', 409)
         return syncAndReturn(existing.id)
       }
     }
     const created = await groups.createGroup({
-      coordinatorConversationId: targetId, source: input.source, title: input.title.trim().slice(0, 120), workId: input.workId, inputIds: input.inputIds,
+      coordinatorConversationId: targetId, source: input.source, title: input.title.trim().slice(0, 120),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
     })
@@ -369,7 +368,7 @@ export function createGroupHandlers(
   const { enqueueDispatch, groups, readConversationOrUndefined } = coordinator
 
   const createGroup = async (
-    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string, inputIds?: readonly string[], source?: ExecutionSource,
+    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string, source?: ExecutionSource,
   ): Promise<GroupResult> => {
     if (callerPrincipal !== undefined && (contextConvId === undefined || (input.conversationId !== undefined && input.conversationId !== contextConvId))) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 只能在绑定会话创建协作组`, 403, { callerPrincipal })
@@ -379,7 +378,7 @@ export function createGroupHandlers(
     if (!isPosIntId(targetConvId)) throw new HelmxError('validation_error', 'create_group 需要有效的目标主控会话 conversationId', 400, {})
     assertCanDispatch(ctx, targetConvId, contextConvId)
     return ensureCoordinatorGroup(ctx, coordinator, {
-      conversationId: targetConvId, source, title: input.title, reuseExisting: false, workId: input.workId, inputIds: targetConvId === contextConvId ? inputIds : undefined,
+      conversationId: targetConvId, source, title: input.title, reuseExisting: false,
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(idempotencyKey ? { createKey: idempotencyKey } : {}),
     })
@@ -490,7 +489,7 @@ export function createGroupHandlers(
       if (input.coordinatorConversationId !== undefined && g.coordinatorConversationId !== input.coordinatorConversationId) continue
       const activeMembers = g.status === 'active' ? g.members.filter((m) => m.lifecycle === 'active') : []
       const summary: ListGroupSummary = {
-        ...(g.source && { source: g.source }), ...workIdentity(g),
+        ...(g.source && { source: g.source }),
         groupId: g.id, title: g.title, ...(g.objective !== undefined ? { objective: g.objective } : {}),
         status: g.status, coordinatorConversationId: g.coordinatorConversationId, headSeq: g.headSeq,
         memberCount: g.members.length + (g.archivedMemberCount ?? 0), activeMemberCount: activeMembers.length,

@@ -135,7 +135,6 @@ test('DSL action 派工持久记录直接上游，沿用真实消息来源且不
   assert.deepEqual(nested.source, { ...top.source, upstreamExecutionId: top.id })
   assert.deepEqual(child.source, { ...top.source, upstreamExecutionId: nested.id })
   assert.deepEqual(observed, [undefined, undefined])
-  assert.ok(runs.every(r => r.workId === undefined && r.revision === undefined))
 })
 
 test('DSL 内部异步 run 继承上游消息用于追溯，不重复唤醒原会话', async t => {

@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver } from '@helmx/protocol'
 import { test, vi, type TestContext } from 'vitest'
-import { createCollaborationPlugin } from '../src/collaboration.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type ConversationActivityCapability, type WorkBindingCapability, type WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import { WORKFLOW_PLUGIN_ID, workflowReference } from '../src/workflow/reference-model.js'
 import { readPersistedDetail } from './helpers/workflow-recovery-harness.js'
 import { assertRejectsCode, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
@@ -289,87 +288,18 @@ test('a pending approval leaves an unrelated scoped process launch free to compl
   assert.deepEqual((await runs(id)).map((run) => run.savedName), ['beta'])
 })
 
-test('委托工作引用在原生、Action 和进程启动时要求真实审批，撤销或修订后不能启动', async t => {
-  const { kernel, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
-  const workId = 'c'.repeat(32)
-  let revision = 1
-  await kernel.plugins.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
-    ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
-      settlement: () => 'direct',
-      resolve: () => ({ workId, revision, references: [alpha] }),
-    })
-  } })
-  const activity = kernel.plugins.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)[0]!.impl
+test('转发的消息引用只触发审批，拒绝后不产生运行', async t => {
+  const { kernel, conversations, newConversation, faux, modelCall, onlyAsk, answer, runs } = await fixture(t)
   for (const surface of ['native', 'run_graph', 'run'] as const) {
     const id = await newConversation()
-    await submitRun(id, surface, { name: 'alpha', workId, ...(surface === 'run' ? { wait: true } : { background: false }) }, [])
+    faux.setResponses([modelCall(surface, { name: 'alpha' }), fauxAssistantMessage('未启动')])
+    await conversations.submitInput(id, '请检查引用的流程', { origin: 'agent', references: [alpha], requestId: 'forwarded' })
     const ask = await onlyAsk(id)
     assert.deepEqual(await runs(id), [])
-    await activity.abortWork!(workId, revision + 1)
-    assert.equal(asks.listPendingByConversation(id)[0]?.id, ask.id)
-    if (surface === 'native') await activity.abortWork!(workId, revision)
-    else {
-      if (surface === 'run_graph') revision++
-      await answer(ask, 'run')
-    }
+    await assertRejectsCode(() => kernel.plugins.invokeAction('core:asks', 'answer', { id: ask.id, decision: 'run', answers: {} },
+      { conversationId: id }, { surface: 'http', authKind: 'process' }), 'self_mutation_forbidden')
+    await answer(ask, 'reject')
     await conversations.waitForIdle(id)
-    assert.deepEqual(asks.listPendingByConversation(id), [])
-    assert.deepEqual((await runs(id)).map(r => [r.workId, r.revision, r.status]), surface === 'run' ? [[workId, revision, 'completed']] : [])
+    assert.deepEqual(await runs(id), [])
   }
-  const id = await newConversation()
-  const pending = kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'alpha', wait: true },
-    { conversationId: id }, { surface: 'http', authKind: 'process' })
-  const refused = assertRejectsCode(() => pending, 'workflow_approval_not_granted')
-  await waitFor(() => asks.listPendingByConversation(id).length === 1)
-  await answer(asks.listPendingByConversation(id)[0]!, 'reject')
-  await refused
-  assert.deepEqual(await runs(id), [])
-})
-
-test('工作修订时新引用的工作流跨回合传递审批要求，拒绝后不产生运行', async t => {
-  const {kernel,conversations,newConversation,faux,submitRun,onlyAsk,answer,runs} = await fixture(t)
-  await kernel.plugins.register(createCollaborationPlugin())
-  kernel.refreshPluginTools()
-  const id = await newConversation()
-  const local = await kernel.plugins.invokeAction('builtin:collaboration','work_create',{conversationId:id,text:'审查发布流程',title:'发布预检',requestId:'new'}) as {workId:string}
-  faux.setResponses([fauxToolMsg('run_action',{actionId:'builtin:collaboration.work_update',input:{workId:local.workId,expectedOwnerVersion: 0, expectedRevision:1,operation:'amend',text:'补充工作流预检',requestId:'change'}}),fauxAssistantMessage('已更新')])
-  await conversations.submitInput(id,'请先用选定流程预检。',{references:[alpha]})
-  await conversations.waitForIdle(id)
-  const binding = kernel.plugins.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl.resolve(id,local.workId)!
-  assert.equal(binding.revision,2)
-  assert.deepEqual(binding.references?.map(r => r.id),['alpha'])
-  await submitRun(id,'native',{workId:local.workId,name:'alpha',background:false},[])
-  const ask = await onlyAsk(id)
-  assert.equal((await runs(id)).length,0)
-  await answer(ask,'reject')
-  await conversations.waitForIdle(id)
-  assert.equal((await runs(id)).length,0)
-})
-
-test('用户跨项目分享工作流后，重载协作仍需审批按名称启动，拒绝后零执行', async t => {
-  const { kernel, conversations, newConversation, faux, submitRun, onlyAsk, answer, runs } = await fixture(t)
-  const { createProjectsPlugin, PROJECTS_PLUGIN_ID } = await import('../src/projects.js')
-  const { plugins } = kernel
-  await plugins.register(createProjectsPlugin())
-  await plugins.register(createCollaborationPlugin())
-  kernel.refreshPluginTools()
-  const source = await newConversation()
-  const { id } = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
-  faux.setResponses([fauxAssistantMessage('Waiting for launch instructions.')])
-  const { workId, targetConversationId: worker } = await plugins.invokeAction('builtin:collaboration', 'dispatch', {
-    targetScope: { pluginId: PROJECTS_PLUGIN_ID, id }, requestId: 'share',
-    sourceConversationId: source, text: 'Review the workflow', references: [alpha],
-  }, {}, { surface: 'http', authKind: 'user' }) as { workId: string; targetConversationId: number }
-  await conversations.waitForIdle(worker)
-  await plugins.disable('builtin:collaboration')
-  await plugins.enable('builtin:collaboration')
-  kernel.refreshPluginTools()
-  const binding = plugins.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl.resolve(worker, workId)!
-  assert.deepEqual(binding.references?.map(r => r.id), ['alpha'])
-  await submitRun(worker, 'run_graph', { name: 'alpha', workId, background: false }, [])
-  const approval = await onlyAsk(worker)
-  assert.deepEqual(await runs(worker), [])
-  await answer(approval, 'reject')
-  await conversations.waitForIdle(worker)
-  assert.deepEqual(await runs(worker), [])
 })

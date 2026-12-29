@@ -39,15 +39,14 @@ class PresetPluginBackend extends WorkflowPluginBackendStub {
 const openPluginHost = (t: TestContext, prefix: string) =>
   workflowPluginFixture(t, prefix, new PresetPluginBackend({ initialConversations: [] })).open()
 
-test('同一消息下独立绑定的相同工作流并行，续跑关联旧请求，全新重跑使用新请求', async t => {
-  const svc = openTestService(t, { resolveWork: (_, workId) => workId ? { workId, revision: 1 } : undefined })
+test('同一消息下不同标签的相同工作流并行，续跑关联旧请求，全新重跑使用新请求', async t => {
+  const svc = openTestService(t)
   const source = { conversationId: 1, requestId: 'first', inputId: 'first' }
-  const start = (workId: string) => svc.run({ conversationId: 1, workId,
+  const start = (label: string) => svc.run({ conversationId: 1, label,
     script: 'export const meta = { name: "test", description: "test" }\nawait sleep(60000)',
   }, { source })
-  const a = 'a'.repeat(32), b = 'b'.repeat(32)
-  const [first, second] = await Promise.all([start(a), start(b)])
-  await assertRejectsCode(() => start(a), 'duplicate_workflow_call')
+  const [first, second] = await Promise.all([start('left'), start('right')])
+  await assertRejectsCode(() => start('left'), 'duplicate_workflow_call')
   await svc.abort(first.id)
   assert.equal(svc.getRun(second.id).status, 'running')
   const next = { conversationId: 1, requestId: 'next', inputId: 'next' }
@@ -55,7 +54,7 @@ test('同一消息下独立绑定的相同工作流并行，续跑关联旧请�
   assert.deepEqual(resumed.source, { ...source, inputId: 'next', upstreamExecutionId: first.id })
   const fresh = await svc.run({ rerunFromRunId: first.id }, { source: next })
   assert.deepEqual(fresh.source, next)
-  assert.deepEqual([fresh.workId, fresh.revision, fresh.replayedFrom], [undefined, undefined, undefined])
+  assert.equal(fresh.replayedFrom, undefined)
   await Promise.all([second, resumed, fresh].map(run => svc.abort(run.id)))
 })
 

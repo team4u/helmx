@@ -23,7 +23,6 @@ import {
 } from '../src/swarm.js'
 import { checkCoordinatorEligibility, registerSwarmActions } from '../src/swarm/actions.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
-import { WORK_BINDING_CAPABILITY_ID } from '../src/contracts.js'
 import { createGroupHandlers } from '../src/swarm/actions-group.js'
 import { createWorkerHandlers } from '../src/swarm/actions-worker.js'
 import { registerSwarmHooks } from '../src/swarm/hooks.js'
@@ -1942,31 +1941,20 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
 })
 
-test('bound coordinator report keeps its watermark until a single active work provider authorizes delivery', async t => {
-  const dir = useTempDir(t, 'helmx-swarm-bound-report-')
-  const workId = 'a'.repeat(32)
-  const group = makeGroup({ workId, revision: 2, headSeq: 1, coordinatorPendingSeq: 1, members: [] })
+test('recovery delivers a pending swarm report with the group source and advances the watermark once', async t => {
+  const dir = useTempDir(t, 'helmx-swarm-report-')
+  const source = { conversationId: 1, inputId: 'request', requestId: 'request' }
+  const group = makeGroup({ source, headSeq: 1, coordinatorPendingSeq: 1, members: [] })
   writeGroupFixture(dir, group, [makePost(1, { from: 'author', to: ['coordinator'], kind: 'done' })])
-  const sent: Array<{ quiet?: boolean }> = []
-  let providers = 0, current = false
-  const settlement = (id: number, key: string, revision: number) => {
-    assert.deepEqual([id, key, revision], [group.coordinatorConversationId, workId, 2])
-    return current ? 'internal' : 'retain'
-  }
+  const sent: unknown[] = []
   const { runtime } = makeMockCollabRuntime(t, dir, {
-    consume: id => id === WORK_BINDING_CAPABILITY_ID ? Array.from({ length: providers }, () => ({ impl: { settlement } })) : [],
-    host: { deliverAgentReport: async (_id: number, _text: string, opts: { quiet?: boolean }) => { sent.push(opts) } },
+    host: { deliverAgentReport: async (_id: number, _text: string, opts: { meta: { source?: unknown } }) => { sent.push(opts.meta.source) } },
   })
   await runtime.loadAllFromDisk()
-  for (providers of [0, 2, 1]) {
-    await runtime.reconcileRecoveredGroups()
-    assert.deepEqual([sent.length, runtime.getGroup(group.id)?.coordinatorNotifiedSeq], [0, 0])
-  }
-  current = true
   await runtime.reconcileRecoveredGroups()
   await runtime.reconcileRecoveredGroups()
-  assert.deepEqual([sent.length, runtime.getGroup(group.id)?.coordinatorNotifiedSeq], [1, 1])
-  assert.equal(sent[0]?.quiet, true)
+  assert.deepEqual(sent, [source])
+  assert.equal(runtime.getGroup(group.id)?.coordinatorNotifiedSeq, 1)
 })
 
 test('large persisted unread ranges deliver bounded wake and report receipts, with exact history and stable cursors', async (t) => {

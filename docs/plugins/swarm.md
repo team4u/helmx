@@ -47,7 +47,7 @@ helmx swarm close-group --group-id "$group_id" --abort-running --keep-worktree
 - **热分叉上下文边界（`forkFrom` / `forkEntryId`）**：支持从 `'coordinator'` 或既有成员名分叉（并可指定 `core:conversations.get` 返回的整数 `forkEntryId`）。分叉成员持久记录 `forked: true`，每回合注入 `<active_swarm_group>` 上下文边界规则（将分叉前历史视为只读背景，不再重放旧委托），且始终保持叶子收口。
 - **并行执行与深度上限**
   - 同一主控仍限一个活跃编组。主控可继续聊天、启动独立子代理和工作流、跨会话委托。成员的续接和工作树由所属组管理，独立子代理不能接管。先划分文件范围，避免并行改写同一文件。
-  - `board_status` 中的组和成员分别保留建组、招募时的消息来源 `source`。同一输入在组内招募成员后，重复启动相同说明的无标签子代理会被拒绝，反向派工也会检查。不同输入可使用相同说明。该检查只比较脱敏后去掉首尾空白的原始说明，无法识别同义改写。
+  - `board_status` 中的组和成员分别保留建组、招募时的消息来源 `source`。追加指令可用 `board_post` 发送，按帖子序号追溯来源。主控汇报携带组 ID、建组来源和本批帖子范围，重启后按汇报回执和通知游标补发。同一输入在组内招募成员后，重复启动相同说明的无标签子代理会被拒绝，反向派工也会检查。不同输入可使用相同说明。该检查只比较脱敏后去掉首尾空白的原始说明，无法识别同义改写。
   - Swarm 成员通过 `helmx.conversation-depth` 上报 `depth = 1`，复用 [`builtin:workflow`](workflow.md) 的 `maxSubagentDepth` 上限（默认 `1`，叶子收口）。
 
 ### 2. 共享黑板、对等寻址与正交唤醒

@@ -2,7 +2,7 @@
  * builtin:swarm single-point action & model-tool declarations.
  */
 import type { HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
-import { actionOrigin, turnInputIds, turnSource } from '../contracts.js'
+import { actionOrigin, turnSource } from '../contracts.js'
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
   BOARD_POST_LABELS, isMemberStandby, memberDisplayRef, readCallerPrincipal,
@@ -135,7 +135,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       'Once active, call load_skill({ skillId: "swarm" }) when available before dispatching workers via swarm_dispatch_worker.',
     ],
     inputSchema: Schemas.createGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
-    handler: (input, c) => createGroup(input, c.conversationId, callKeyOf(c), readCallerPrincipal(c), turnInputIds(c), turnSource(ctx, c)),
+    handler: (input, c) => createGroup(input, c.conversationId, callKeyOf(c), readCallerPrincipal(c), turnSource(ctx, c)),
     formatOutput: (_i, r) => `Created swarm group "${r.group.title}" (${r.groupId}, maxActiveWorkers=${r.maxWorkersPerGroup}).`,
     projectPresentationMeta: groupPresentation,
   })
@@ -348,5 +348,4 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     inputSchema: Schemas.completerInputSchema, outputSchema: Schemas.completerOutputSchema,
     handler: (input: Schemas.CompleterInput, c: PluginActionContext) => completeBoardMembers(input, c.conversationId, readCallerPrincipal(c)),
   })
-  return { closeGroup }
 }

@@ -23,10 +23,8 @@ import {
 } from '@helmx/protocol'
 import {
   EXECUTION_SOURCE_SCHEMA, HARD_MAX_SUBAGENT_DEPTH, sameInput, type ExecutionSource,
-  WORK_ID_PATTERN,
   WORKFLOW_NOTIFY_SCHEMA,
   type WorkflowTrigger,
-  workIdentity,
   isWorkflowNonResumableCode,
   extractWorktreeExecutionMeta,
   worktreeExecutionMeta,
@@ -364,9 +362,6 @@ function validateHeader(key: string, value: unknown): RunHeader {
     !Array.isArray(nesting.scripts) || !nesting.scripts.length || nesting.scripts.length > nesting.depth + 1 ||
     nesting.scripts.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) ||
     new Set(nesting.scripts).size !== nesting.scripts.length)) fail('workflow nesting invalid')
-  if (r['workId'] !== undefined || r['revision'] !== undefined) {
-    if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
-  }
   if (r['callerConversationId'] !== undefined && !isPosInt(r['callerConversationId'])) fail('callerConversationId invalid')
   if (r['carrierConversationId'] !== undefined && !isPosInt(r['carrierConversationId'])) fail('carrierConversationId invalid')
   if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) fail('nodeId invalid')
@@ -837,7 +832,7 @@ export class RunRepository {
       isInterrupted && resumable === false && resumedByRunId === undefined ? header.nonResumableCode : undefined
     const wf = header.kind === 'workflow' ? header : undefined
     return compactObj({
-      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, source: header.source, guidance: header.guidance, ...workIdentity(header),
+      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, source: header.source, guidance: header.guidance,
       runtime: wf?.runtime, savedName: wf?.savedName, presetId: wf?.presetId, presetName: wf?.presetName,
       notify: wf?.notify,
       trigger: wf?.trigger === undefined ? undefined : { ...wf.trigger },
