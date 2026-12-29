@@ -9,7 +9,7 @@ import {
   adviceSchema, assertExecutable, consultInput, createPeer, environment, prepareQuestion, receiptFields, route, selectedMessages, unavailable,
   type Advice, type ConsultInput, type Target,
 } from './consult-target.js'
-import { keyOf } from './dispatch-ledger.js'
+import { keyOf } from './work-ledger.js'
 import { assertOnline } from './dispatch-target.js'
 import { memberId } from './member.js'
 

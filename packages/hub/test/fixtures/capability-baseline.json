@@ -1577,15 +1577,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:close_dispatch",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "dispatchId",
-        "expectedRevision"
-      ]
-    },
-    {
       "qualifiedId": "builtin:collaboration:consult",
       "visibility": "public",
       "inputFields": [
@@ -1655,21 +1646,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:dispatches",
-      "visibility": "public",
-      "inputFields": [
-        "afterResult",
-        "dispatchId",
-        "limit",
-        "offset",
-        "orderBy",
-        "preview",
-        "scope",
-        "sourceConversationId",
-        "targetConversationId"
-      ]
-    },
-    {
       "qualifiedId": "builtin:collaboration:list_tracking",
       "visibility": "public",
       "inputFields": [
@@ -1683,13 +1659,13 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
-        "dispatchId",
         "entryId",
         "evidence",
         "kind",
         "requestId",
         "revision",
-        "summary"
+        "summary",
+        "workId"
       ]
     },
     {
@@ -1738,14 +1714,19 @@
       "qualifiedId": "builtin:collaboration:work",
       "visibility": "public",
       "inputFields": [
+        "afterResult",
         "conversationId",
         "includeClosed",
         "limit",
         "offset",
+        "orderBy",
+        "ownerConversationId",
         "phase",
         "q",
         "range",
         "scope",
+        "sourceConversationId",
+        "targetConversationId",
         "workId"
       ]
     },
@@ -1759,6 +1740,20 @@
         "sourceEntryId",
         "text",
         "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:work_detail",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "ownerConversationId",
+        "range",
+        "resultOnly",
+        "scope",
+        "sourceConversationId",
+        "targetConversationId",
+        "workId"
       ]
     },
     {
@@ -1815,6 +1810,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedOwnerVersion",
         "expectedRevision",
         "notificationId",
         "workId"
@@ -1842,6 +1838,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedOwnerVersion",
         "expectedRevision",
         "requestId",
         "wait",

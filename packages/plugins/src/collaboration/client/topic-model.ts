@@ -1,18 +1,16 @@
 import { isConversationArchived, type GroupMembershipDirectory, type GroupMembershipLookup } from '@helmx/plugin-client'
 import type { ProjectDirectory } from '../../projects/contracts.ts'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { DispatchList } from '../work-view.ts'
-import { currentReport, phaseStatus, type WorkView } from './work-model.ts'
-import type { useText } from './model.ts'
+import type { WorkDetail } from '../work-contracts.ts'
+import { currentReport, type WorkSummary } from './work-model.ts'
 import type { DiscussionTopic } from '../topics.ts'
 export type { DiscussionTopic }
-export type Request = DispatchList['dispatches'][number]
 export type Directory = Pick<ProjectDirectory, 'groups' | 'revision'> & GroupMembershipDirectory
 export type Membership = { pluginId: string; directory: Directory; get: GroupMembershipLookup; doc: string }
-type BranchRelation = DiscussionTopic | WorkView
-export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView; project?: string; restricted?: true }
+type BranchRelation = DiscussionTopic | WorkSummary
+export type Branch<T extends BranchRelation = BranchRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkSummary; project?: string; restricted?: true }
 export type Inbound = Branch<DiscussionTopic>
-export type WorkBranch = Branch<WorkView> & { work: WorkView }
+export type WorkBranch = Branch<WorkSummary> & { work: WorkSummary }
 
 function destination(scope: DiscussionTopic['targetScope'], target: number, members?: Membership) {
   if (!scope || scope.pluginId !== members?.pluginId || members.get(target) !== scope.id) return
@@ -50,7 +48,7 @@ export function branches(rows: readonly DiscussionTopic[], id: number, members: 
 }
 
 /** A handoff can assign an owner outside the original project. The worker stays in its project. */
-export function workBranches(items: WorkView[], current: ConversationSummary, members: Membership | undefined,
+export function workBranches(items: WorkSummary[], current: ConversationSummary, members: Membership | undefined,
   get: (id: number) => ConversationSummary | undefined) {
   const result: WorkBranch[] = []
   for (const work of items) {
@@ -100,31 +98,9 @@ export function topicKey(topic: DiscussionTopic) {
   return JSON.stringify([topic.sourceConversationId, topic.targetConversationId, topic.scope?.pluginId, topic.scope?.id, topic.targetScope?.pluginId, topic.targetScope?.id, topic.createdAt])
 }
 
-type Text = ReturnType<typeof useText>
-type Status = { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'err' }
-
-export function monitorsRequest(task: Request, worker: ConversationSummary): boolean {
-  if (task.requiresUser || task.executionFailed || task.phase && !['active', 'waiting', 'blocked'].includes(task.phase)) return false
+export function monitorsRequest(task: WorkDetail, worker: ConversationSummary): boolean {
+  if (task.requiresUser || task.executionFailed || !['active', 'waiting', 'blocked'].includes(task.phase)) return false
   return worker.id === task.targetConversationId && !task.turnEnded && !!(task.scope || task.independent)
     && !!task.submissionId && worker.runSubmissionId === task.submissionId
-    && (task.status === 'pending' || (task.status === 'blocked' && currentReport(task)?.automaticAsk === true))
-}
-
-export function requestStatus(task: Request, t: Text): Status {
-  if (task.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' }
-  if (task.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' }
-  if (task.status === 'failed' && task.phase === 'blocked') return { label: t('Dispatch failed', '委托失败'), tone: 'err' }
-  if (task.phase && task.phase !== 'active') return phaseStatus(task.phase, t)
-  switch (task.status) {
-    case 'preparing': return { label: t('Preparing', '准备中'), tone: 'neutral' }
-    case 'sending': return { label: t('Sending', '投递中'), tone: 'accent' }
-    case 'failed': return { label: t('Dispatch failed', '委托失败'), tone: 'err' }
-    case 'closed': return { label: t('Closed', '已结束'), tone: 'neutral' }
-    case 'result': return phaseStatus(task.phase ?? 'review', t)
-    case 'blocked':
-      if (!currentReport(task)?.automaticAsk) return phaseStatus('blocked', t)
-      break
-  }
-  if (task.phase && !task.turnEnded) return phaseStatus(task.phase, t)
-  return { label: task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'), tone: 'neutral' }
+    && (task.phase !== 'blocked' || currentReport(task)?.automaticAsk === true)
 }

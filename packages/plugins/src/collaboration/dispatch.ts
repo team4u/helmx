@@ -2,11 +2,11 @@ import type { ConversationTrackingDoc, HelmxPluginContext } from '@helmx/protoco
 import type { Coordination, FollowUps } from './contracts.js'
 import { registerDispatchActions } from './dispatch-actions.js'
 import { createDispatchAdmission } from './dispatch-admission.js'
-import type { DispatchLedger } from './dispatch-ledger.js'
+import type { WorkLedger } from './work-ledger.js'
 import { createDispatchLifecycle } from './dispatch-lifecycle.js'
 import { createReportOutbox } from './dispatch-outbox.js'
 import { createDispatchProgress } from './dispatch-progress.js'
-import { createDispatchQueries } from './dispatch-query.js'
+import { createCoordination } from './coordination.js'
 import { createDispatchReports } from './dispatch-reports.js'
 import { createDispatchRuntime, registerDispatchService } from './dispatch-runtime.js'
 import { createDispatchScope } from './dispatch-scope.js'
@@ -15,10 +15,10 @@ import { registerWorkEffects } from './work-effect.js'
 import { createWorkIndex } from './work-index.js'
 import { registerWorkOwnerCandidates } from './work-owner-candidates.js'
 
-export type { DispatchIdentity, DispatchList, ReportOutput } from './dispatch-actions.js'
+export type { DispatchReceipt, ReportOutput } from './dispatch-actions.js'
 
 export function registerCoordination(
-  ctx: HelmxPluginContext, followUps: FollowUps, ledger: DispatchLedger, changed: (dispatchId: string | string[]) => void,
+  ctx: HelmxPluginContext, followUps: FollowUps, ledger: WorkLedger, changed: (workId: string | string[]) => void,
 ): Coordination & { projection(): ConversationTrackingDoc['work'] } {
   const runtime = createDispatchRuntime(ctx)
   const directory = createDispatchScope(ctx)
@@ -26,7 +26,7 @@ export function registerCoordination(
   const { allowed, ownerBinding, exists } = directory
   registerWorkOwnerCandidates(ctx, directory.resolveOwnerBinding)
   const index = createWorkIndex(ctx, ledger, {
-    owner: directory.recipient, allowed, changed, blocked: task => ledger.visibleStatus(task) === 'blocked',
+    owner: directory.recipient, allowed, changed,
     approval: id => effects.approval(id), uncertain: id => effects.uncertain(id),
   })
   const effects = registerWorkEffects(ctx, {
@@ -56,12 +56,10 @@ export function registerCoordination(
     work, block, allowed, uncertain: effects.uncertain, running, background, closeTask: lifecycle.closeTask, changed,
   })
   const dispatch = createDispatchAdmission(ctx, ledger, { directory, index, work, confirm: lifecycle.confirm, changed })
-  const { list, coordination } = createDispatchQueries(ctx, ledger, index, directory, runtime.assertRunning)
+  const coordination = createCoordination(ctx, ledger, index, directory, runtime.assertRunning)
   registerDispatchActions(ctx, {
     dispatch: (input, context) => exclusive(() => dispatch(input, context)),
     report: (input, context) => exclusive(() => report(input, context)),
-    close: (input, context) => exclusive(() => lifecycle.close(input, context)),
-    list,
   })
   registerDispatchService(ctx, ledger, { runtime, work, progress, directory, lifecycle, batchResults: outbox.batchResults, changed })
   return coordination

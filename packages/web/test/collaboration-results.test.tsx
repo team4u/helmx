@@ -43,20 +43,22 @@ function fixture(routes?: Participants[], pointMembership = false) {
         worktrees: [{ id: worktreeId, nodeId: 'node', branch: 'review', path: '/repo/review #5', status: state.active ? 'active' : 'removed', createdAt: 1, parentConversationId: 2 }],
       }
       assert.equal(plugin, pluginId)
-      assert.equal(action, 'dispatches')
-      assert.equal(input.orderBy, 'resultAt')
+      if (action === 'work_detail') assert.equal(input.resultOnly, true)
+      else { assert.equal(action, 'work'); assert.equal(input.orderBy, 'resultAt') }
       const cursor = input.afterResult as { createdAt: number } | undefined
       const tasks = Array.from({ length: state.count }, (_, i) => ({
-        dispatchId: i.toString(16).padStart(32, '0'), ...(routes?.[i] ?? local),
-        status: 'result', revision: 1, phase: 'review', text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
-        reports: [{ kind: 'result', revision: 1, dispatchId: i.toString(16).padStart(32, '0'), summary: input.preview ? `结果 ${i}。` : `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
+        workId: i.toString(16).padStart(32, '0'), ...(routes?.[i] ?? local),
+        reportId: `report-${i}`, revision: 1, phase: 'review', reportAt: 1700000000000 - i, summary: `结果 ${i}。`,
+        delivery: i === 0 ? state.delivery : 'stored', recipientConversationId: state.delivery === 'delivered' && !i ? 3 : undefined, text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
+        reports: [{ ...(routes?.[i] ?? local), reportId: `report-${i}`, kind: 'result', revision: 1, workId: i.toString(16).padStart(32, '0'), summary: action === 'work' ? `结果 ${i}。` : `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
           delivery: i === 0 ? state.delivery : 'stored', recipientConversationId: state.delivery === 'delivered' && !i ? 3 : undefined,
           error: !i && state.delivery === 'pending' ? 'Recipient busy' : undefined, entryId: !i ? 21 : undefined }],
-      })).filter(task => (!input.dispatchId || task.dispatchId === input.dispatchId) && (routes || state.directory.byConversation[2] === scope.id)
+      })).filter(task => (!input.workId || task.workId === input.workId) && (routes || state.directory.byConversation[2] === scope.id)
         && (!cursor || task.reports[0]!.createdAt < cursor.createdAt) && (input.scope as typeof scope).id === scope.id)
       const offset = Number(input.offset ?? 0)
       await state.delay
-      return { total: tasks.length, dispatches: tasks.slice(offset, offset + Number(input.limit)) }
+      if (action === 'work_detail') return tasks[0]
+      return { total: tasks.length, items: tasks.slice(offset, offset + Number(input.limit)).map(({ reports, text, worktreeId, ...work }) => work), unavailable: [] }
     },
   })
   const changes = { ...h.ctx, pluginId: 'builtin:changes' }
@@ -105,7 +107,7 @@ test('打开回报后按页读取，详情读取完整结果并随投递状态�
     await actClick(buttonByText(dialog(), '打开目标会话'))
     assert.deepEqual(h.jumps, ['conversation:2?entry=21', 'conversation:2'])
     assert.deepEqual(h.logs.screens, [])
-    assert.ok(h.logs.actions.every(a => a.actionId === 'dispatches'))
+    assert.ok(h.logs.actions.every(a => a.actionId === 'work' || a.actionId === 'work_detail'))
     await openResults(container)
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 10)
   })
@@ -134,7 +136,7 @@ test('混合回报逐条核对发出、接收和交接方，翻页时排除无�
     await actClick(buttonByText(dialog(), '返回回报列表'))
     await actClick(mustQuery(dialog(), '[aria-label="下一页"]'))
     assert.match(dialog().textContent!, /结果 10。/)
-    assert.deepEqual(h.logs.actions.at(-1)?.input.afterResult, { createdAt: 1699999999991, dispatchId: '9'.padStart(32, '0') })
+    assert.deepEqual(h.logs.actions.at(-1)?.input.afterResult, { createdAt: 1699999999991, workId: '9'.padStart(32, '0') })
   })
 })
 
@@ -180,7 +182,7 @@ test('紧凑入口只有计数按钮，列表按页读取，返回保留页码�
     assert.equal(container.querySelectorAll('button').length, 1)
     await actClick(buttonByText(container, '最近回报 11'))
     await actClick(mustQuery(dialog(), '[aria-label="下一页"]'))
-    assert.deepEqual(h.logs.actions.at(-1)?.input, { scope, orderBy: 'resultAt', afterResult: { createdAt: 1699999999991, dispatchId: '9'.padStart(32, '0') }, preview: true, limit: 10 })
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { scope, orderBy: 'resultAt', afterResult: { createdAt: 1699999999991, workId: '9'.padStart(32, '0') }, limit: 10 })
     await actClick(buttonByText(dialog(), /结果 10。/))
     assert.match(dialog().textContent!, /回报已保存.*结果 10。/)
     await actClick(buttonByText(dialog(), '返回回报列表'))
@@ -240,7 +242,7 @@ test('只在有证据的详情检查登记状态，改动入口只打开仍有�
     h.port.getPluginsSnapshot = () => snapshot
     await rerender(<Results {...h.props} />)
     assert.doesNotMatch(dialog().textContent!, /查看改动/)
-    assert.ok(h.logs.actions.every(a => a.actionId === 'dispatches' || a.actionId === 'list_worktrees'))
+    assert.ok(h.logs.actions.every(a => a.actionId === 'work' || a.actionId === 'work_detail' || a.actionId === 'list_worktrees'))
     await rerender(<></>)
     assert.ok(!document.querySelector('[role="dialog"]'))
   })

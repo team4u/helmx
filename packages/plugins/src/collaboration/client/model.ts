@@ -1,6 +1,7 @@
 import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
 import { useConversationSummaries, usePluginClientHost, usePluginLocale } from '@helmx/plugin-client'
-import type { DispatchList, ReportOutput } from '../dispatch-actions.ts'
+import type { Report } from './work-model.ts'
+import type { ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
 
 export function usePeerSummary(id: number | undefined) {
@@ -39,7 +40,7 @@ export function useText() {
   return (en: string, zh: string) => locale === 'zh-CN' ? zh : en
 }
 
-export function reportSummary(report: DispatchList['dispatches'][number]['reports'][number], t: ReturnType<typeof useText>) {
+export function reportSummary(report: Report, t: ReturnType<typeof useText>) {
   const reporter = report.reportedByConversationId
   if (reporter !== undefined) return t(`Reported by #${reporter}`, `由会话 #${reporter} 代报`) + `\n${report.summary}`
   if (!report.automaticAsk) return report.summary

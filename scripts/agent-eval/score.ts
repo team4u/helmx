@@ -42,7 +42,7 @@ export function fits(rule: Rule, actionId: string, input: Fields, actor: number)
     args.conversationIds = [...args.conversationIds].sort((a, b) => a - b)
   }
   if (actionId.startsWith('builtin:collaboration.')) {
-    if (['work', 'work_create', 'work_update', 'work_wait', 'work_effect', 'work_effects', 'work_effect_check', 'report', 'consult']
+    if (['work', 'work_detail', 'work_create', 'work_update', 'work_wait', 'work_effect', 'work_effects', 'work_effect_check', 'report', 'consult']
       .some(a => actionId.endsWith(`.${a}`)) && args.conversationId === actor) delete args.conversationId
     if (actionId.endsWith('.dispatch')) {
       if (args.sourceConversationId === actor) delete args.sourceConversationId

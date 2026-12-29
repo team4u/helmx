@@ -35,7 +35,7 @@ const slots = [
   slot('builtin:notes', 'notes-picker', 'builtin:notes/picker', 'notes-picker.tsx', 'NotesPicker'),
   slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
   slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
-  slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'DispatchHistory'),
+  slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'WorkHistory'),
   slot(collaborationId, 'results', 'builtin:collaboration/results', 'results.tsx', 'RecentResults'),
 ]
 const registry = (enabled: boolean) => ({
@@ -156,7 +156,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         ] : [], hasMore: false }
         throw new Error(`Unexpected Notes action ${action}`)
       }
-      if (['dispatches', 'close_dispatch', 'track'].includes(action)) assert.equal(_id, collaborationId)
+      if (['work', 'work_detail', 'work_update', 'track'].includes(action)) assert.equal(_id, collaborationId)
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
         case 'list': return { projects: [archive, state.project], summaries }
@@ -170,11 +170,12 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         case 'create': return { ...project, name: args.name }
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
-        case 'close_dispatch': return { closed: true }
-        case 'dispatches': return args.orderBy === 'resultAt' ? { total: state.results.length, dispatches: state.results.slice(0, Number(args.limit)) }
+        case 'work_update': return { phase: 'cancelled', stoppedWaiting: true }
+        case 'work_detail': return state.results.find(r => 'workId' in r && r.workId === args.workId)
+        case 'work': return args.orderBy === 'resultAt' ? { total: state.results.length, items: state.results.slice(0, Number(args.limit)) }
           : args.targetConversationId === 4
-          ? { total: 1, dispatches: [{ dispatchId: 'review', ownerConversationId:1,revision:1, text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
-          : { total: 0, dispatches: [] }
+          ? { total: 1, items: [{ workId: 'review', ownerConversationId:1,revision:1, ownerVersion: 0, title: 'Review code', phase: 'active', operations: ['stop_waiting'], scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
+          : { total: 0, items: [] }
         case 'artifacts': return { total: 0, items: [] }
         case 'file_conversation': return { conversationId: args.resourceId === 'readme' ? 1 : null }
         case 'activity': {
@@ -460,9 +461,9 @@ test('conversation details support tracking, resolving, reopening and closing a 
     { conversationId: 2, tracking: 'open' }, { conversationId: 4, tracking: 'resolved' },
     { conversationId: 4, tracking: null }, { conversationId: 5, tracking: 'open' },
   ])
-  await manage(4, 'Close request')
-  await click('Close request', confirm())
-  assert.deepEqual(h.last('close_dispatch'), { dispatchId: 'review',conversationId:1,expectedRevision:1 })
+  await manage(4, 'Stop waiting for report')
+  await click('Stop waiting for report', confirm())
+  assert.deepEqual(h.last('work_update'), { workId: 'review', conversationId: 1, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'stop_waiting', requestId: 'stop-review-1-0' })
 })
 
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
@@ -1005,7 +1006,7 @@ test('workbench shows shared resources and compares anchored history results onl
   }
   await h.withMount(<Panel conversation={conversation} primaryConversationId={conversation.id} />, async ({ container }) => {
     assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
-    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 0 })
+    assert.deepEqual(h.last('work'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 0 })
     assert.match(container.textContent!, /Working directories/)
     assert.match(container.textContent!, /Reference materials/)
     assert.match(container.textContent!, /Recent artifacts/)
@@ -1315,10 +1316,11 @@ test('request history retains a transferred sender number without linking outsid
 
 test('project results open from resources and support back, deep links and source jumps', async () => {
   const h = setup()
-  const dispatchId = 'abc1'.repeat(8)
-  h.state.results = [{ dispatchId, scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
-    reports: [{ kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
-  const route = { ...detail, dialog: `results-2-${dispatchId}` }
+  const workId = 'abc1'.repeat(8)
+  h.state.results = [{ workId, scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
+    revision: 1, phase: 'review', reportId: 'ok', reportAt: 90, delivery: 'delivered', summary: 'Tests passed',
+    reports: [{ workId, targetConversationId: 2, revision: 1, reportId: 'ok', kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
+  const route = { ...detail, dialog: `results-2-${workId}` }
   const { container, setParams } = await mountPage(detail, h, <SplitProjects />)
   await click('Recent results 1', container)
   assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { dialog: 'results-all' }, push: true })
@@ -1342,8 +1344,10 @@ test('an unrelated directory revision keeps the active workbench report mounted 
   const h = setup()
   const assigned = { connected: true, hasValue: true, deleted: false, value: member }
   h.port.getSessionDocState = () => assigned
-  h.state.results = [{ dispatchId: 'a'.repeat(32), scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
-    reports: [{ kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
+  const workId = 'a'.repeat(32)
+  h.state.results = [{ workId, scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
+    revision: 1, phase: 'review', reportId: 'ok', reportAt: 90, delivery: 'delivered', summary: 'Tests passed',
+    reports: [{ workId, targetConversationId: 2, revision: 1, reportId: 'ok', kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
   await h.withMount(<Panel conversation={conversation} />, async () => {
     await click('Recent results 1')
     await click(/Tests passed/, dialog())

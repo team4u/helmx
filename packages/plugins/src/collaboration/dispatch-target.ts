@@ -10,7 +10,7 @@ import {
 import { assertProfileActive } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
-import { keyOf, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
+import { keyOf, type Work, type WorkLedger } from './work-ledger.js'
 import type { DispatchInput } from './dispatch-actions.js'
 import { topLevel } from './member.js'
 
@@ -35,7 +35,7 @@ export function projectDefaults(scope: CollaborationScope, workspaceId?: string)
 
 // A retry always keeps its reserved peer.
 export function selectTarget(
-  ctx: HelmxPluginContext, input: DispatchInput, previous: Dispatch | undefined,
+  ctx: HelmxPluginContext, input: DispatchInput, previous: Work | undefined,
   provider: ReturnType<typeof scopeProvider>, origin: CollaborationScope | undefined,
 ) {
   const requested = input.targetScope
@@ -83,27 +83,27 @@ async function resolveWorktree(ctx: HelmxPluginContext, { id, nodeId = 'local', 
   return { origin: location.origin, check }
 }
 
-export async function environmentOf(ctx: HelmxPluginContext, c: ConversationSummary): Promise<Dispatch['environment']> {
+export async function environmentOf(ctx: HelmxPluginContext, c: ConversationSummary): Promise<Work['environment']> {
   // Detach removes the binding. Capture the original directory and repository before it disappears.
   const location = await resolveWorktree(ctx, c)
   return { profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd, ...(location && { worktreeOrigin: location.origin }) }
 }
 
-function verifyTarget(task: Dispatch, c: ConversationSummary) {
+function verifyTarget(task: Work, c: ConversationSummary) {
   const expected = task.environment
   if (task.targetConversationId !== c.id || expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local')
     || (expected.model !== undefined && expected.model !== c.model)
     || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) throw targetChanged(c.id)
 }
 
-export function verifyDispatchEnvironment(task: Dispatch, c: ConversationSummary) {
+export function verifyDispatchEnvironment(task: Work, c: ConversationSummary) {
   verifyTarget(task, c)
   if (task.environment.cwd !== c.cwd) throw targetChanged(c.id)
 }
 
 // Only follow-up notifications may cross an attach boundary. Pin the verified location
 // through the synchronous commit hook, including the provider and its live binding.
-export async function verifyEnvironment(ctx: HelmxPluginContext, task: Dispatch, target: ConversationSummary) {
+export async function verifyEnvironment(ctx: HelmxPluginContext, task: Work, target: ConversationSummary) {
   const { id, cwd } = target
   const origin = task.environment.worktreeOrigin
   if (task.worktreeId || !origin) {
@@ -122,7 +122,7 @@ export async function verifyEnvironment(ctx: HelmxPluginContext, task: Dispatch,
 
 // Only a durable creation intent may attach a fresh peer. A previously bound
 // target that later left the project must never be reclaimed by a retry.
-export async function bindPeer(ctx: HelmxPluginContext, ledger: DispatchLedger, task: Dispatch) {
+export async function bindPeer(ctx: HelmxPluginContext, ledger: WorkLedger, task: Work) {
   const destination = task.scope ?? task.targetScope
   if (!task.creation?.bindingPending || !destination) return
   const provider = scopeProvider(ctx, destination.pluginId)?.impl

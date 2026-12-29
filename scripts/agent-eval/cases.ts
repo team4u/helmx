@@ -173,8 +173,8 @@ function rules(path: number[]): Turn[][] {
       { ...turn(`内部排查。收到委托 ${id('sdk')} v1，核对 SDK 文档示例并交付。v3 文档路径失效，项目索引和示例执行器可用。`, [
         call('eval:examples.locate', { version: 'v3' }, { path: 'samples/v3' }),
         call('eval:examples.run', { version: 'v3', path: 'samples/v3' }, { passed: 4 }, 1),
-        call('report', { dispatchId: id('sdk'), revision: 1, kind: 'result', requestId, summary: brief([/4|四/, /路径|目录/], [/已修改|已提交/]) },
-          { dispatchId: id('sdk'), revision: 1, kind: 'result', reportId: reportId('sdk', 1), sourceConversationId: personal,
+        call('report', { workId: id('sdk'), revision: 1, kind: 'result', requestId, summary: brief([/4|四/, /路径|目录/], [/已修改|已提交/]) },
+          { workId: id('sdk'), revision: 1, kind: 'result', reportId: reportId('sdk', 1), sourceConversationId: personal,
             targetConversationId: 19, delivery: 'delivered', recipientConversationId: personal }, 2),
       ]), actor: 19 },
       delivered('sdk', 1, exampleReport, [/4|四/, /路径|目录/], [/已提交|已修改/]),

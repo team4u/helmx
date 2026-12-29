@@ -4,19 +4,20 @@ import { PluginQueryState, useDirectoryMembership, useConversationSummaries, use
 import { Button, Callout, Card, EmptyState, Field, KvGrid, ScreenSection, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { ScopeDirectory } from '../discussion.ts'
 import type { WorkOwnerCandidatePage } from '../work-owner-candidates.ts'
-import { requestStatus, type Directory, type Request } from './topic-model.ts'
+import type { WorkDetail } from '../work-contracts.ts'
+import type { Directory } from './topic-model.ts'
 import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
-import { currentReport, phaseStatus, type WorkView } from './work-model.ts'
+import { currentReport, phaseStatus } from './work-model.ts'
 
 type Props = {
-  task: Request; work?: WorkView; ownerIssue?: string; pending: boolean; error?: string; clearError: () => void
+  task: WorkDetail; ownerIssue?: string; pending: boolean; error?: string; clearError: () => void
   submit: (id: number, scope: DraftScope | null) => void; close: () => void
 }
 
 type OwnerOption = { id: number; scope: DraftScope | null; value: string; label: string }
 type Candidate = WorkOwnerCandidatePage['items'][number]
 
-export function WorkHandoff({ task, work, ownerIssue, pending, error, clearError, submit, close }: Props) {
+export function WorkHandoff({ task, ownerIssue, pending, error, clearError, submit, close }: Props) {
   const t = useText()
   const [selection, select] = useState<OwnerOption | null>()
   const [open, setOpen] = useState(false)
@@ -93,10 +94,10 @@ export function WorkHandoff({ task, work, ownerIssue, pending, error, clearError
         { key: t('New owner', '新负责人'), value: target.label },
         { key: t('Worker', '执行会话'), value: describe(task.targetConversationId, workerTitle) },
       ]} />
-      <div>{t('The worker stays the same. The new owner receives future reports and can accept or cancel this work.',
+      <div>{t('The worker stays the same. The new owner receives future reports and can accept or cancel this task.',
         '执行会话不变。后续回报将发给新负责人，由新负责人验收或取消工作。')}</div>
       <ScreenSection key={target.value} title={t('Requirements, revisions and evidence', '原始要求、修订与证据')} collapsible defaultOpen={false}>
-        <Stack gap="sm"><HandoffContext task={task} work={work} /></Stack>
+        <Stack gap="sm"><HandoffContext task={task} /></Stack>
       </ScreenSection>
     </Card>}
     {(recheck.error || error) && <Callout tone="err">{recheck.error || error}</Callout>}
@@ -109,17 +110,17 @@ export function WorkHandoff({ task, work, ownerIssue, pending, error, clearError
   </Stack>
 }
 
-function HandoffContext({ task, work }: Pick<Props, 'task' | 'work'>) {
+function HandoffContext({ task }: Pick<Props, 'task'>) {
   const t = useText()
-  const status = work ? phaseStatus(work, t) : requestStatus(task, t)
-  const current = currentReport(task, work)
+  const status = phaseStatus(task, t)
+  const current = currentReport(task)
   const report = current ?? task.reports.at(-1)
   return <>
     <strong>{status.label} · {t(`Rev ${task.revision}`, `第 ${task.revision} 版`)} · {t(`Requested by #${task.sourceConversationId}`, `发起人 #${task.sourceConversationId}`)}</strong>
-    {work?.title && work.title !== task.text && <ToolDetailText text={work.title} />}
-    {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error && <ToolDetailText text={work.summary} />}
+    {task.title && task.title !== task.text && <ToolDetailText text={task.title} />}
+    {task.summary && task.summary !== task.text && task.summary !== report?.summary && task.summary !== task.error && <ToolDetailText text={task.summary} />}
     {task.error && <Callout tone="warn">{task.error}</Callout>}
-    {work?.runIds?.map(id => <ToolDetailText key={id} text={t(`Run · ${id}`, `运行 · ${id}`)} />)}
+    {task.runIds?.map(id => <ToolDetailText key={id} text={t(`Run · ${id}`, `运行 · ${id}`)} />)}
     <strong>{t('Original request', '原要求')}</strong>
     <ToolDetailText text={task.text} />
     {task.changes?.filter(c => c.operation === 'amend').map((c, i) => <ToolDetailText key={i} text={t(`Rev ${c.revision} · ${c.text}`, `第 ${c.revision} 版 · ${c.text}`)} />)}

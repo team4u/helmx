@@ -303,7 +303,7 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   const invoke = (owner: string, action: string, input: object) => plugins.invokeAction(owner, action, input, context, { surface: 'run_action' })
   for (const [owner, action, input] of [
     ['builtin:collaboration', 'work_create', { title: 'No work', text: 'probe', requestId: 'probe' }],
-    ['builtin:collaboration', 'work_wait', { workId: 'a'.repeat(32), expectedRevision: 1, wait: { kind: 'message' }, requestId: 'probe' }],
+    ['builtin:collaboration', 'work_wait', { workId: 'a'.repeat(32), expectedOwnerVersion: 0, expectedRevision: 1, wait: { kind: 'message' }, requestId: 'probe' }],
     ['builtin:collaboration', 'dispatch', { text: 'probe' }],
     ['builtin:workflow', 'run_graph', { script: 'return 1' }],
     ['builtin:workflow', 'subagent', { prompt: 'probe' }],

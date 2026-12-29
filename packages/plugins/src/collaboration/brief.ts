@@ -4,7 +4,7 @@ import {
 import { isPersonalAssistant } from '../assistant.js'
 import { readEntry } from './anchors.js'
 import { cid, hiddenMembership, scopeProvider, scopeSchema } from './contracts.js'
-import { keyOf } from './dispatch-ledger.js'
+import { keyOf } from './work-ledger.js'
 import { assertOnline } from './dispatch-target.js'
 import { memberId, topLevel } from './member.js'
 
@@ -17,7 +17,7 @@ const outputSchema = s.object({
 })
 const changed = () => new HelmxError('brief_route_changed', 'Check the source project and the explicitly addressed assistant conversation.', 409)
 
-/** A real user/trigger event can wake the assistant once. Dispatch results already have a recipient and their own outbox. */
+/** A real user/trigger event can wake the assistant once. Work results already have a recipient and their own outbox. */
 export function registerBrief(ctx: HelmxPluginContext) {
   const { host } = ctx
   const destinations = ctx.sessionDoc<Record<string, { target: number; fingerprint: string }>>('brief-destinations', {})

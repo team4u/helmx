@@ -35,34 +35,35 @@ export const reportId = (job: Job, revision: number) => hex(100 * (1 + Object.ke
 const source = (job: Job): number => jobs[job][2] ?? personal
 const identity = (job: Job) => ({ sourceConversationId: source(job), targetConversationId: jobs[job][0] })
 export function view(job: Job, revision = 1, phase = 'active', summary: string = jobs[job][1], extra: Fields = {}, owner: number | null = source(job)) {
-  return { workId: id(job), ...identity(job), ...(owner && { ownerConversationId: owner }), revision, phase, title: jobs[job][1], summary,
+  return { workId: id(job), ...identity(job), ...(owner && { ownerConversationId: owner }), ownerVersion: 0, revision, phase, title: jobs[job][1], summary,
     next: !owner ? 'user' : phase === 'active' ? 'worker' : phase === 'waiting' ? 'event' : ['completed', 'cancelled'].includes(phase) ? 'none' : 'owner',
     ...(jobs[job][0] === source(job) && { local: true }), updatedAt: 1800000000000, ...extra }
 }
 export const work = (items: Fields[], input: Fields = {}, unavailable: string[] = []) =>
   call('work', input, { items, total: items.length, unavailable })
 export const dispatch = (job: Job, text: ReturnType<typeof brief>, target: Fields = {}, stage = 0) =>
-  call('dispatch', { ...target, text, requestId }, { dispatchId: id(job), ...identity(job), revision: 1, next: 'worker' }, stage)
+  call('dispatch', { ...target, text, requestId }, { workId: id(job), ...identity(job), revision: 1, ownerVersion: 0, next: 'worker' }, stage)
 export const create = (job: Job, text: ReturnType<typeof brief>) =>
   call('work_create', { title: /\S/, text, requestId }, view(job))
 export const wait = (job: Job, condition: Fields) =>
-  call('work_wait', { workId: id(job), expectedRevision: 1, wait: condition, requestId }, view(job, 1, 'waiting'))
+  call('work_wait', { workId: id(job), expectedOwnerVersion: 0, expectedRevision: 1, wait: condition, requestId }, view(job, 1, 'waiting'))
 export function update(job: Job, revision: number, operation: 'pause' | 'cancel' | 'resume' | 'amend' | 'accept',
   fields: Fields = {}, stage = 1, result: Fields = {}) {
   const phase = { pause: 'paused', cancel: 'cancelled', resume: 'active', amend: 'active', accept: 'completed' }[operation]
-  return call('work_update', { workId: id(job), expectedRevision: revision, operation, requestId, ...fields },
+  return call('work_update', { workId: id(job), expectedOwnerVersion: 0, expectedRevision: revision, operation, requestId, ...fields },
     view(job, operation === 'accept' ? revision : revision + 1, phase, undefined, result), stage)
 }
 export const amend = (job: Job, revision: number, text: ReturnType<typeof brief>, stage = 1) =>
   update(job, revision, 'amend', { text }, stage)
 export const publish = (...jobs: Job[]) => call('work_publish', { workIds: jobs.map(id).sort() }, { published: true }, 2)
 export function history(job: Job, revision: number, summary: string, reportRevision = revision, extra: Fields = {}, delivery: 'delivered' | 'stored' = 'delivered') {
-  const dispatchId = id(job)
-  return call('dispatches', { dispatchId }, { total: 1, dispatches: [{ dispatchId, revision, ...identity(job),
-    text: jobs[job][1], status: summary ? 'result' : 'pending', ownerConversationId: source(job), submissionId: 500 + jobs[job][0],
-    reports: summary ? [{ reportId: reportId(job, reportRevision), revision: reportRevision, dispatchId, ...identity(job), kind: 'result',
+  const workId = id(job)
+  const current = summary && reportRevision === revision
+  return call('work_detail', { workId }, { ...view(job, revision, current ? 'review' : 'active'),
+    ...(current && { reportId: reportId(job, revision), delivery }), changes: [], unavailable: [], deliveryIssues: [], text: jobs[job][1], submissionId: 500 + jobs[job][0],
+    reports: summary ? [{ reportId: reportId(job, reportRevision), revision: reportRevision, workId, ...identity(job), kind: 'result',
       delivery, ...(delivery === 'delivered' && { recipientConversationId: source(job) }),
-      summary, evidence: [{ conversationId: jobs[job][0], entryId: 700 + reportRevision }] }] : [], ...extra }] })
+      summary, evidence: [{ conversationId: jobs[job][0], entryId: 700 + reportRevision }] }] : [], ...extra })
 }
 export const accept = (job: Job, revision: number, ownerConversationId = source(job)) =>
   update(job, revision, 'accept', { reportId: reportId(job, revision) }, 1, { ownerConversationId, reportId: reportId(job, revision) })

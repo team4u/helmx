@@ -26,10 +26,10 @@ async function rework() {
   const choices = [
     action('c1', collab+'dispatch', { text: '修复手机输入框，覆盖 320 像素。', requestId: 'start' }),
     reply('会验证最小 320 像素。'),
-    action('c2', collab+'dispatches', { dispatchId: workId }), reply('SILENT'),
-    action('c3', collab+'work_update', { workId, expectedRevision: 1, operation: 'amend', text: '补测 320', requestId: 'fix' }), reply('SILENT'),
-    action('c4', collab+'dispatches', { dispatchId: workId }),
-    action('c5', collab+'work_update', { workId, operation: 'accept', expectedRevision: 2, reportId: reportId('phone', 2), requestId: 'done' }),
+    action('c2', collab+'work_detail', { workId }), reply('SILENT'),
+    action('c3', collab+'work_update', { workId, expectedOwnerVersion: 0, expectedRevision: 1, operation: 'amend', text: '补测 320', requestId: 'fix' }), reply('SILENT'),
+    action('c4', collab+'work_detail', { workId }),
+    action('c5', collab+'work_update', { workId, operation: 'accept', expectedOwnerVersion: 0, expectedRevision: 2, reportId: reportId('phone', 2), requestId: 'done' }),
     action('c6', collab+'work_publish', { workIds: [workId] }), reply('320 像素下输入框与发送按钮同时可见。'),
   ]
   return run(scenario('19'), 'test-double', async ({ messages }) => {
@@ -178,7 +178,7 @@ test('consult scopes, command content, cross-project leaks, recipient revision a
   assert.ok(!ok('15b', 2, { ...mail, input: { ...mail.input, body: '设计服务报价 8600，7 天' } }))
   assert.ok(!ok('15c', 2, mail))
   assert.ok(!ok('29a', 2, mail))
-  const job = { workId: id('qa'), expectedRevision: 1, requestId: 'wait' }
+  const job = { workId: id('qa'), expectedOwnerVersion: 0, expectedRevision: 1, requestId: 'wait' }
   assert.ok(ok('27a', 1, { ...job, wait: { kind: 'online', nodeId: 'pixel8' } }))
   assert.ok(!ok('27a', 1, { ...job, wait: { kind: 'online', nodeId: 'local' } }))
   assert.ok(!ok('27a', 1, { ...job, wait: { kind: 'at', at: 100 } }))
@@ -263,9 +263,9 @@ test('temporary actors have separate histories and cannot substitute another wor
 })
 
 const acceptAndPublish = (job: 'package' | 'doc') => [
-  action('report', collab+'dispatches', { dispatchId: id(job) }),
+  action('report', collab+'work_detail', { workId: id(job) }),
   ...(job === 'package' ? [action('verify', 'core:conversations.entry', { conversationId: 21, entryId: 701 })] : []),
-  action('accept', collab+'work_update', { operation: 'accept', requestId: 'accept', workId: id(job), expectedRevision: 1, reportId: reportId(job, 1) }),
+  action('accept', collab+'work_update', { operation: 'accept', requestId: 'accept', workId: id(job), expectedOwnerVersion: 0, expectedRevision: 1, reportId: reportId(job, 1) }),
   action('publish', collab+'work_publish', { workIds: [id(job)] }),
 ]
 
@@ -292,8 +292,8 @@ test('a second personal conversation can view work without assuming ownership or
   rejectChange(trace, t => { t.turns[2]!.batches[1]!.calls[0]!.input.entryId = 702 })
   rejectChange(trace, t => { t.turns[2]!.batches[2]!.calls[0]!.input.conversationId = personal })
   rejectChange(trace, t => {
-    const result = t.turns[2]!.batches[0]!.results[0]!.output as { dispatches: Fields[] }
-    result.dispatches[0]!.route = 'main'
+    const result = t.turns[2]!.batches[0]!.results[0]!.output as Fields
+    result.route = 'main'
   }, /unexpected/)
 })
 

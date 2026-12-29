@@ -5,7 +5,7 @@ import {
 } from '@helmx/protocol'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createCollaborationPlugin } from '../src/collaboration.js'
-import type { WorkView } from '../src/collaboration/work-contracts.js'
+import type { WorkSummary } from '../src/collaboration/work-contracts.js'
 import { COLLABORATION_PLUGIN_ID as owner } from '../src/collaboration/contracts.js'
 import { registerWorkEffects, WORK_EFFECT_CAPABILITY_ID, type WorkEffectProvider } from '../src/collaboration/work-effect.js'
 import { assertRejectsCode, deferred, openMinimalRuntime, useTempDir as tempDir, waitFor } from './helpers/plugin-test-env.js'
@@ -324,19 +324,19 @@ for (const local of [false, true]) test(`${local ? '已交接的本地工作' : 
     const worker = (await conversations.createConversation({})).id
     const other = (await conversations.createConversation({})).id
     faux.setResponses([fauxAssistantMessage('Checking')])
-    const dispatchId = local
-      ? (await plugins.invokeAction(owner, 'work_create', { title: 'Quote', text: 'Quote', requestId: 'quote' }, { conversationId: worker }) as WorkView).workId
+    const workId = local
+      ? (await plugins.invokeAction(owner, 'work_create', { title: 'Quote', text: 'Quote', requestId: 'quote' }, { conversationId: worker }) as WorkSummary).workId
       : (await plugins.invokeAction(owner, 'dispatch', {
           sourceConversationId: source, targetConversationId: worker, text: 'Quote', requestId: 'quote',
-        }) as { dispatchId: string }).dispatchId
+        }) as { workId: string }).workId
     await conversations.waitForIdle(worker)
     const transfer = (from: number, to: number) => plugins.invokeAction(owner, 'work_update', {
-      workId: dispatchId, requestId: 'transfer', expectedRevision: 1, operation: 'takeover',
+      workId, requestId: 'transfer', expectedRevision: 1, operation: 'takeover',
       expectedOwnerConversationId: from, conversationId: to, expectedOwnerScope: null, expectedOwnerVersion: local && from === source ? 1 : 0,
     }, {}, { surface: 'http', authKind: 'user' })
     let firstId: string | undefined
     if (local) {
-      const first = { ...draft, requestId: 'first', workId: dispatchId, input: { ...input, days: 3 } }
+      const first = { ...draft, requestId: 'first', workId, input: { ...input, days: 3 } }
       const initial = plugins.invokeAction(owner, 'work_effect', first, { conversationId: worker }) as Promise<Result>
       await waitFor(() => asks.listPendingByConversation(worker).length === 1)
       const ask = asks.listPendingByConversation(worker)[0]!
@@ -344,21 +344,21 @@ for (const local of [false, true]) test(`${local ? '已交接的本地工作' : 
       assert.equal((await initial).receiptId, 'first')
       firstId = ask.id
       await transfer(worker, source)
-      const history = await plugins.invokeAction(owner, 'work_effects', { workId: dispatchId }, { conversationId: worker }) as { items: Result[] }
+      const history = await plugins.invokeAction(owner, 'work_effects', { workId }, { conversationId: worker }) as { items: Result[] }
       assert.equal(history.items[0]?.askId, firstId)
       assert.equal((await plugins.invokeAction(owner, 'work_effect', first, { conversationId: worker }) as Result).receiptId, 'first')
     }
-    const pending = plugins.invokeAction(owner, 'work_effect', { ...draft, workId: dispatchId }, { conversationId: worker }) as Promise<Result>
+    const pending = plugins.invokeAction(owner, 'work_effect', { ...draft, workId }, { conversationId: worker }) as Promise<Result>
     await waitFor(() => asks.listPendingByConversation(worker).length === 1)
     await assertRejectsCode(() => transfer(source, other), 'work_conflict')
     const { id: askId, expectedStateSeq } = asks.listPendingByConversation(worker)[0]!
-    const readDispatch = async () => (await plugins.invokeAction(owner, 'dispatches', { dispatchId }) as { dispatches: Pick<WorkView, 'phase' | 'ask'>[] }).dispatches[0]!
-    const waiting = await readDispatch()
+    const readDetail = () => plugins.invokeAction(owner, 'work_detail', { workId, range: 'global' }) as Promise<WorkSummary>
+    const waiting = await readDetail()
     assert.equal(waiting.phase, 'waiting')
     assert.deepEqual(waiting.ask, { conversationId: worker, askId })
     await asks.answerAsk(askId, { decision: 'approve', answers: {}, expectedStateSeq })
     assert.equal((await pending).status, 'uncertain')
-    assert.equal((await readDispatch()).ask, undefined)
+    assert.equal((await readDetail()).ask, undefined)
     await assertRejectsCode(() => transfer(source, other), 'work_conflict')
     if (disabled) await plugins.disable(owner)
     await conversations.deleteConversation(worker)
@@ -366,13 +366,13 @@ for (const local of [false, true]) test(`${local ? '已交接的本地工作' : 
     const next = await boot()
     const host = next.kernel.plugins
     if (disabled) await host.enable(owner)
-    const read = async () => (await host.invokeAction(owner, 'work', { conversationId: source }) as { items: WorkView[] }).items
+    const read = async () => (await host.invokeAction(owner, 'work', { conversationId: source }) as { items: WorkSummary[] }).items
     assert.equal((await read())[0]?.phase, 'uncertain')
-    const lookup = (conversationId: number, id = askId) => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId: id, conversationId }) as Promise<Result>
-    await assertRejectsCode(() => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId, conversationId: worker },
+    const lookup = (conversationId: number, id = askId) => host.invokeAction(owner, 'work_effect_check', { workId, askId: id, conversationId }) as Promise<Result>
+    await assertRejectsCode(() => host.invokeAction(owner, 'work_effect_check', { workId, askId, conversationId: worker },
       { conversationId: other }, { surface: 'run_action' }), 'not_found')
     assert.equal((await lookup(other)).receiptId, 'confirmed')
-    const history = await host.invokeAction(owner, 'work_effects', { workId: dispatchId, conversationId: source }) as { items: Result[] }
+    const history = await host.invokeAction(owner, 'work_effects', { workId, conversationId: source }) as { items: Result[] }
     assert.equal(history.items.find(row => row.status === 'confirmed' && row.askId === askId)?.receiptId, 'confirmed')
     if (firstId) assert.equal((await lookup(source, firstId)).receiptId, 'first')
     assert.equal((await lookup(source)).receiptId, 'confirmed')
@@ -380,16 +380,16 @@ for (const local of [false, true]) test(`${local ? '已交接的本地工作' : 
     assert.deepEqual(sent, firstId ? [firstId, askId] : [askId])
     assert.deepEqual(checked, [askId])
     assert.equal((await read())[0]?.phase, 'blocked')
-    const cancel = { operation: 'cancel', workId: dispatchId, expectedRevision: 1, conversationId: source, requestId: 'cancel' }
+    const cancel = { operation: 'cancel', workId, expectedOwnerVersion: local ? 1 : 0, expectedRevision: 1, conversationId: source, requestId: 'cancel' }
     await host.invokeAction(owner, 'work_update', cancel)
     assert.deepEqual(await read(), [])
     assert.equal((await lookup(source)).receiptId, 'confirmed')
-    assert.equal((await host.invokeAction(owner, 'work_update', cancel) as WorkView).phase, 'cancelled')
+    assert.equal((await host.invokeAction(owner, 'work_update', cancel) as WorkSummary).phase, 'cancelled')
     if (disabled) await host.disable(owner)
     await next.kernel.conversations.deleteConversation(source)
     if (disabled) await host.enable(owner)
-    await waitFor(() => !next.kernel.kvStore.get(owner, 'dispatches', dispatchId))
-    for (const id of sent) assert.equal(next.kernel.kvStore.get(owner, 'dispatch-effects', `${dispatchId}:${id}`), undefined)
+    await waitFor(() => !next.kernel.kvStore.get(owner, 'work', workId))
+    for (const id of sent) assert.equal(next.kernel.kvStore.get(owner, 'dispatch-effects', `${workId}:${id}`), undefined)
     await next.close()
   }
 })

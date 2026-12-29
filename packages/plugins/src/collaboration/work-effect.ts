@@ -7,7 +7,7 @@ import { isBlacklistedExternalMcpAction } from '../external-mcp-allowlist.js'
 import { asDeletedConversationId, getConversationOrUndefined } from '../shared-helpers.js'
 import { deferredTask, watchTask } from '../task-lifetime.js'
 import { cid } from './contracts.js'
-import { entries, keyOf } from './dispatch-ledger.js'
+import { entries, keyOf } from './work-ledger.js'
 import { caller, memberId, topLevel } from './member.js'
 
 export const WORK_EFFECT_CAPABILITY_ID = 'helmx.work-effect'
