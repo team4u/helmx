@@ -146,18 +146,18 @@ describe('conversation-archive-menu', () => {
   })
 
   const primaryCases = [
-    { id: 1, env: { cwd: '/tmp' }, hash: '#/a/assistant?cwd=%2Ftmp' },
-    { id: 3, env: { nodeId: 'remote-node', cwd: '/remote/work' }, hash: '#/a/assistant?node=remote-node&cwd=%2Fremote%2Fwork' },
+    { id: 1, env: { cwd: '/tmp' } },
+    { id: 3, env: { nodeId: 'remote-node', cwd: '/remote/work' } },
   ]
-  const expectStandby = ({ env, hash }: typeof primaryCases[number]) => {
-    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env })
-    hash = hash.replace('?', `?draft=${draftId}&`)
-    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', ...env, draftId })
+  const expectStandby = () => {
+    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const hash = `#/a/assistant?draft=${draftId}`
+    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', draftId })
     assert.deepEqual(historyLog.at(-1), { method: 'replace', hash })
     assert.equal(window.location.hash, hash)
   }
 
-  test.each(primaryCases)('明细菜单归档主屏会话 $id 后继承节点与目录', async target => {
+  test.each(primaryCases)('明细菜单归档主屏会话 $id 后沿用角色并使用默认环境', async target => {
     spyHistory()
     const tags = target.id === 1 ? ['important'] : []
     conversations = [summary(target.id, { ...target.env, tags })]
@@ -165,7 +165,7 @@ describe('conversation-archive-menu', () => {
     await archiveMenuAction('Archive conversation')
     assert.deepEqual(patchRequests, [{ url: `/api/conversations/${target.id}`, method: 'PATCH', body: { tags: [...tags, ARCHIVED_TAG], expectedStateSeq: 1 } }])
     assert.ok(observed?.notices.some(n => n.title === `Conversation #${target.id} archived`))
-    expectStandby(target)
+    expectStandby()
   })
 
   test.each([false, true])('右舞台单页归档替换为待命，堆叠时保留下层帧 (堆叠 %s)', async stacked => {
@@ -176,7 +176,7 @@ describe('conversation-archive-menu', () => {
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     if (stacked) assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
-    else assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp', draftId: standbyDraftKey({ panel: 'split', profileId: 'assistant', cwd: '/tmp' }) })
+    else assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'split', profileId: 'assistant' }) })
   })
 
   test('恢复已归档会话不导航', async () => {
@@ -282,12 +282,12 @@ describe('conversation-archive-menu', () => {
       assert.deepEqual(observed?.rightStage.tabs, [])
     })
 
-    test.each(primaryCases)('删除主屏会话 $id 后 replace 回原节点和目录的待命态', async target => {
+    test.each(primaryCases)('删除主屏会话 $id 后 replace 回默认环境的待命态', async target => {
       spyHistory()
       await mount(`#/c/${target.id}`)
       await clickDelete(0, target.id)
       await finishDelete()
-      expectStandby(target)
+      expectStandby()
     })
 
     test('删除请求等待期间用户切换会话，迟到的删除事件不覆盖新导航', async () => {

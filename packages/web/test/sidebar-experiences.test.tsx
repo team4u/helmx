@@ -114,15 +114,41 @@ async function selectFilter(container: HTMLElement, label: string, value: string
 const filterByProject = (container: HTMLElement, project: string) => selectFilter(container, 'Filter by project', project)
 const filterByProfile = (container: HTMLElement, role: string) => selectFilter(container, 'Filter by agent', role)
 
-test('统一侧栏混合独立和项目会话，项目标签原位筛选，底部直达全局总览', async () => {
+function withHomeProject() {
+  const fixture = groupDirectoryFixture()
+  const roster = fixture.pluginDocs['demo:teams/roster']
+  return { ...fixture, pluginDocs: { 'demo:teams/roster': { ...roster, defaultGroupId: 'home',
+    groups: [...roster.groups, { id: 'home', label: 'Home' }], byConversation: { ...roster.byConversation, 3: 'home', 5: 'home' },
+  } } }
+}
+
+test('只有个人空间时侧栏不重复显示归属和项目筛选，创建项目后可直接切换', async () => {
+  const fixture = withHomeProject()
+  const directory = fixture.pluginDocs['demo:teams/roster']
+  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, conversations: [conv({ id: 3 })],
+    pluginDocs: { 'demo:teams/roster': { ...directory, groups: directory.groups.filter(g => g.id === 'home') } } })
+  const container = await renderList(store)
+  await openFilters(container)
+  assert.ok(!queryByRole(container, 'combobox', { name: 'Filter by project' }))
+  assert.ok(!container.querySelector('.sidebar-project-tag'))
+  await actClick(container.querySelector('.sidebar-new-topic-btn'))
+  const target = store.getPrimaryTarget()
+  assert.ok(target.kind === 'agent' && target.draftScope?.id === 'home')
+  await act(async () => store.updateLive(s => ({ ...s, pluginDocs: fixture.pluginDocs })))
+  assert.equal(container.querySelector('.sidebar-project-tag')?.textContent, 'Home')
+  await filterByProject(container, 'Alpha')
+  assert.deepEqual(rootIds(container), [])
+})
+
+test('统一侧栏展示个人空间和其他项目会话，项目标签原位筛选，底部直达全局总览', async () => {
   const navigate = vi.fn()
   const initial = { kind: 'conversation' as const, conversationId: 3 }
-  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: initial,
+  const store = makeTestStore({ ...withHomeProject(), profiles: DEFAULT_PROFILES, primaryTarget: initial,
     conversations: [conv({ id: 1 }), conv({ id: 11, parentConversationId: 1, status: 'blocked' }), conv({ id: 2 }), conv({ id: 3 })],
   })
   const container = await renderList(store, navigate)
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
-  assert.ok(!container.querySelector('[data-conversation-id="3"] .sidebar-project-tag'))
+  assert.equal(container.querySelector('[data-conversation-id="3"] .sidebar-project-tag')?.textContent, 'Home')
   const projectTag = container.querySelector<HTMLButtonElement>('[data-conversation-id="1"] .sidebar-project-tag')!
   assert.equal(projectTag.textContent, 'Alpha')
   await actClick(projectTag)
@@ -139,7 +165,7 @@ test('统一侧栏混合独立和项目会话，项目标签原位筛选，底�
   assert.deepEqual(rootIds(container), [1])
   await actClick(getByRole(container, 'button', { name: 'Remove filter Project: Alpha' }))
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
-  await filterByProject(container, 'No project')
+  await filterByProject(container, 'Home')
   assert.deepEqual(rootIds(container), [3])
   await act(async () => store.updateLive(prev => ({ ...prev, plugins: prev.plugins.map(p => ({ ...p, enabled: false })) })))
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
@@ -167,7 +193,7 @@ test('项目筛选中的侧栏菜单按展示版本标记已读，置顶和滑�
 })
 
 test('侧栏按项目、角色和关键词叠加筛选根会话', async () => {
-  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
+  const store = makeTestStore({ ...withHomeProject(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 3 },
     conversations: [conv({ id: 1 }), conv({ id: 4, profileId: 'coder', title: 'Deploy' }), conv({ id: 3, pinned: true }),
       conv({ id: 5, profileId: 'coder', title: 'Deploy notes' }), conv({ id: 6, parentConversationId: 5, title: 'Deploy report' }),
       conv({ id: 7, parentConversationId: 4, title: 'Deploy checks' })],
@@ -185,7 +211,7 @@ test('侧栏按项目、角色和关键词叠加筛选根会话', async () => {
   assert.deepEqual(rootIds(container), [4])
   await actKey(input, 'Enter')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 4 })
-  await filterByProject(container, 'No project')
+  await filterByProject(container, 'Home')
   assert.deepEqual(rootIds(container), [5])
   await actClick(container.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
@@ -350,7 +376,7 @@ test('收起筛选保留条件，新话题使用选中的角色和项目', async
   await filterByProject(container, 'Alpha')
   await filterByProfile(container, '个人助理')
   await newTopic()
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' }, draftId: standbyDraftKey({ panel: 'primary', ...{ kind: 'agent', profileId: 'assistant', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } } }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId: 'demo:teams', id: 'a' }, draftId: standbyDraftKey({ panel: 'primary', ...{ kind: 'agent', profileId: 'assistant', draftScope: { pluginId: 'demo:teams', id: 'a' } } }) })
   await actClick(filterToggle(container))
   await actClick(buttonByText(container.querySelector('.sidebar-filter-chips')!, 'Alpha'))
   assert.ok(getByRole(document.body, 'option', { name: 'Beta' }))
@@ -427,7 +453,7 @@ test('项目筛选保留会话上限、编号搜索和全局总览', async () =>
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']
   const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, pluginDocs: { 'demo:teams/roster': {
-    ...directory, groups: [directory.groups[0]], byConversation: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 'a'])),
+    ...directory, byConversation: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 'a'])),
   } }, conversations: [
     conv({ id: 1, title: 'Design', pinned: true }), conv({ id: 13, title: 'Approval', parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }),
     ...Array.from({ length: 11 }, (_, i) => conv({ id: i + 2, title: `Build ${i + 2}` })), conv({ id: 20, title: 'Outside' }),
@@ -610,7 +636,7 @@ test('筛选项目可搜索工作目录，置顶排在最近项目之前', async
   const fixture = groupDirectoryFixture()
   const doc = fixture.pluginDocs['demo:teams/roster']
   const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, pluginDocs: { 'demo:teams/roster': { ...doc,
-    groups: [...doc.groups, { id: 'd', label: 'Delta' }],
+    groups: [...doc.groups, { id: 'd', label: 'Delta' }, { id: 'home', label: 'Home' }],
   } },
     conversations: [conv({ id: 1, updatedAt: 1 }), conv({ id: 2, updatedAt: 2, status: 'working' })],
   })
@@ -619,14 +645,14 @@ test('筛选项目可搜索工作目录，置顶排在最近项目之前', async
   const picker = () => getByRole(container, 'combobox', { name: 'Filter by project' })
   const options = () => [...document.body.querySelectorAll('[role="option"]')]
   await actClick(picker())
-  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['All projects', 'No project', 'Beta', 'Alpha', 'Delta'])
-  assert.ok(options()[2]?.querySelector('[data-tone="working"]'))
+  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['All projects', 'Beta', 'Alpha', 'Delta', 'Home'])
+  assert.ok(options()[1]?.querySelector('[data-tone="working"]'))
   await actType(document.body.querySelector<HTMLInputElement>('.helmx-select-popover input')!, '/work/tools')
   assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['Alpha'])
   await actClick(options()[0])
   await actClick(getByRole(container, 'button', { name: 'Pin Alpha' }))
   await actClick(picker())
-  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['All projects', 'No project', 'Alpha', 'Beta', 'Delta'])
+  assert.deepEqual(options().map(el => el.querySelector('.helmx-select-option-label')?.textContent), ['All projects', 'Alpha', 'Beta', 'Delta', 'Home'])
 })
 
 test('目录未就绪时仍显示全部会话，已选项目不会失去草稿或误开其他项目', async () => {
@@ -640,7 +666,7 @@ test('目录未就绪时仍显示全部会话，已选项目不会失去草稿�
   assert.deepEqual(rootIds(container).sort(), [1, 2])
   await openFilters(container)
   await actClick(getByRole(container, 'combobox', { name: 'Filter by project' }))
-  assert.equal(getByRole(document.body, 'option', { name: 'No project' }).getAttribute('aria-disabled'), 'true')
+  assert.ok(getByRole(document.body, 'option', { name: 'All projects' }))
   await actKey(getByRole(document.body, 'listbox', { name: 'Filter by project' }), 'Escape')
   const directory = fixture.pluginDocs['demo:teams/roster']
   await update(directory)
@@ -648,7 +674,8 @@ test('目录未就绪时仍显示全部会话，已选项目不会失去草稿�
   await act(async () => store.actions.openTarget(old))
   await act(async () => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...old }), { text: 'previous' }) })
   await actClick(container.querySelector('.sidebar-new-topic-btn'))
-  assert.deepEqual(store.getPrimaryTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools', draftId: standbyDraftKey({ panel: 'primary', ...{ ...old, nodeId: 'remote', cwd: '/work/tools' } }) })
+  const current = { kind: old.kind, profileId: old.profileId, draftScope: old.draftScope }
+  assert.deepEqual(store.getPrimaryTarget(), { ...current, draftId: standbyDraftKey({ panel: 'primary', ...current }) })
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
   const draftId = standbyDraftKey({ panel: 'primary', ...old })
   await act(async () => store.actions.activateWorkspaceTab(`agent:draft:${draftId}`))

@@ -70,7 +70,7 @@ export function retainConversationWorkingSet(state: LiveState, retained: Readonl
     required: [...retained, ...(changed === undefined ? [] : [changed])],
     isActive: summary => summary.status === 'working' || summary.status === 'blocked' || summary.status === 'error' ||
       summary.pendingAskCount > 0 || summary.contextUsage?.compacting === true || background.has(summary),
-    hasGroupMembership: summary => summary.hasGroupMembership === true,
+    inDefaultGroup: summary => summary.inDefaultGroup === true,
   })
   return ids.size === state.conversations.length ? state : { ...state, conversations: state.conversations.filter(summary => ids.has(summary.id)) }
 }

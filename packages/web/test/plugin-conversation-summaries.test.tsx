@@ -30,7 +30,7 @@ test('SDK paging follows row cursors and group slices in both directions, then r
   const cold = [makeConversation(1, { createdAt: 1 }), makeConversation(2, { createdAt: 2 }), makeConversation(3, { ownedBy: 'helmx' })]
   let page!: ReturnType<typeof useConversationQuery>
   function Probe({ revision }: { revision?: number }) {
-    page = useConversationQuery(revision ? { scope: 'independent', nodeId: 'local', limit: 1 } : undefined, revision)
+    page = useConversationQuery(revision ? { nodeId: 'local', limit: 1 } : undefined, revision)
     return null
   }
   const ids = () => page.rows?.map(row => row.root.id)
@@ -156,7 +156,7 @@ test('online releases a stranded request and late completion cannot replace the 
 test('SDK ignores a stale initial card, then keeps observing updates after automatic recovery', async () => {
   const store = makeTestStore()
   let page!: ReturnType<typeof useConversationQuery>
-  function Probe() { page = useConversationQuery({ scope: 'independent' }); return null }
+  function Probe() { page = useConversationQuery({ nodeId: 'local' }); return null }
   const old = makeConversation(9, { title: 'Before', stateChangeSeq: 1 })
   const delayed = deferred<Response>()
   let reads = 0
@@ -165,7 +165,7 @@ test('SDK ignores a stale initial card, then keeps observing updates after autom
     const rename = (title: string, stateChangeSeq: number) => store.updateLive(live => ({ ...live, conversations: [{ ...old, title, stateChangeSeq }] }))
     await act(async () => {
       rename('Current', 2)
-      delayed.resolve(jsonOk(archiveQueryFixture(store, { scope: 'independent' }, [old])))
+      delayed.resolve(jsonOk(archiveQueryFixture(store, { nodeId: 'local' }, [old])))
     })
     assert.equal(page.rows?.[0]?.root.title, 'Current')
     await act(async () => rename('Changed again', 3))
@@ -178,7 +178,7 @@ test('SDK discards an expired cursor, retries a host cancellation once and leave
   const store = makeTestStore()
   let page!: ReturnType<typeof useConversationQuery>
   function Probe() {
-    page = useConversationQuery({ scope: 'independent', limit: 1 })
+    page = useConversationQuery({ nodeId: 'local', limit: 1 })
     return null
   }
   const conversations = [makeConversation(1), makeConversation(2)]

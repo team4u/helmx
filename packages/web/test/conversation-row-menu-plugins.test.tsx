@@ -16,7 +16,7 @@ import { withOverviewStoreRoot } from './helpers/overview-harness.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 
 const projects = 'builtin:projects'
-const directory = { revision: 1, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: { 1: 'a', 2: 'a' } }
+const directory = { revision: 1, defaultGroupId: 'b', groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: { 1: 'a', 2: 'a', 3: 'b' } }
 const contributions = [
   [projects, 'composer.tsx', 'ProjectHeader'], ['test:titles', 'title.tsx', 'Title'],
 ] as const
@@ -70,10 +70,10 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     assert.ok(!host.querySelector('[data-plugin-id]'))
     await actPointerDown(more(2))
-    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Remove from project']) assert.ok(item(label), label)
+    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Move to another project']) assert.ok(item(label), label)
     assert.deepEqual(h.calls, [])
     await h.disable(projects)
-    assert.ok(!item('Remove from project') && item('Archive conversation'))
+    assert.ok(!item('Move to another project') && item('Archive conversation'))
     assert.equal(h.titleRenders(), 0)
   }, { tooltip: true })
 })
@@ -98,28 +98,9 @@ test('right-click project picker returns focus to the row, menu-button project m
     await actClick(buttonByText(confirm, 'Move'))
     await waitForCondition(() => document.activeElement === more(2))
     assert.deepEqual(h.calls, [
-      [projects, 'attach', { projectId: 'b', fromProjectId: 'a', conversationId: 2 }, 2],
+      [projects, 'move', { projectId: 'b', fromProjectId: 'a', conversationId: 2 }, 2],
     ])
     assert.deepEqual(h.targets, [])
-    assert.ok(!host.querySelector('[data-plugin-id]'))
-  }, { tooltip: true })
-})
-
-test('a pending row write stays locked across reopening and releases its component on completion', async () => {
-  const gate = deferred<void>()
-  const h = setup(gate.promise)
-  await withStoreRoot(h.store, h.view, async ({ host }) => {
-    await actPointerDown(more(1))
-    assert.ok(!host.querySelector('.project-title-prefix, .project-overview-trigger'))
-    await choose('Remove from project')
-    await rightClick(row(1))
-    assert.ok(item('Remove from project')?.hasAttribute('data-disabled'))
-    await act(async () => gate.resolve())
-    await choose('Remove from project')
-    assert.deepEqual(h.calls, [
-      [projects, 'detach', { projectId: 'a', conversationId: 1 }, 1],
-      [projects, 'detach', { projectId: 'a', conversationId: 1 }, 1],
-    ])
     assert.ok(!host.querySelector('[data-plugin-id]'))
   }, { tooltip: true })
 })
@@ -130,7 +111,7 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
     const h = setup()
     await withStoreRoot(h.store, h.view, async () => {
       await actPointerDown(more(3))
-      await choose('Link to project')
+      await choose('Move to another project')
       const alpha = () => buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha')
       const review = () => mustQuery(document.body, '[role="alertdialog"]')
       await actClick(alpha())
@@ -140,15 +121,15 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
       assert.equal(alpha().getAttribute('aria-pressed'), 'true')
       assert.deepEqual(h.calls, [])
       await actClick(alpha())
-      await actClick(buttonByText(review(), 'Link'))
-      assert.deepEqual(h.calls, [[projects, 'attach', { projectId: 'a', conversationId: 3 }, 3]])
+      await actClick(buttonByText(review(), 'Move'))
+      assert.deepEqual(h.calls, [[projects, 'move', { projectId: 'a', fromProjectId: 'b', conversationId: 3 }, 3]])
       assert.deepEqual(h.refreshed, [`${projects}/directory`])
       assert.equal(h.navigations(), 0)
       await rightClick(row(2))
       assert.ok(!item('View all conversations'))
       await actKey(document.querySelector('[role="menu"]'), 'Escape')
       await actPointerDown(more(3))
-      await choose('Link to project')
+      await choose('Move to another project')
       await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'New project'))
       assert.deepEqual(h.targets, [['screen:builtin:projects/projects?dialog=create', undefined]])
       assert.equal(h.navigations(), 1)
@@ -219,7 +200,7 @@ test('a directory update can move the row out of its group before the write sett
     await choose('Move to another project')
     await actClick(buttonByText(mustQuery(document.body, '[role="dialog"]'), 'Beta'))
     await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Move'))
-    assert.deepEqual(h.calls, [[projects, 'attach', { projectId: 'b', fromProjectId: 'a', conversationId: 2 }, 2]])
+    assert.deepEqual(h.calls, [[projects, 'move', { projectId: 'b', fromProjectId: 'a', conversationId: 2 }, 2]])
     await act(async () => h.store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
       [`${projects}/directory`]: { ...directory, revision: 2, byConversation: { 1: 'a', 2: 'b' } },
     } })))
@@ -241,7 +222,9 @@ test('a failed header module offers diagnostics alongside working actions and re
     assert.match(h.store.getNotices().at(-1)?.body ?? '', /ProjectHeader/)
     seedPluginClientModule(projects, 'composer.tsx', projectClient)
     await rightClick(row(2))
-    await choose('Remove from project')
-    assert.deepEqual(h.calls, [[projects, 'detach', { projectId: 'a', conversationId: 2 }, 2]])
+    await choose('Move to another project')
+    await actClick(buttonByText(document.body, 'Beta'))
+    await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Move'))
+    assert.deepEqual(h.calls, [[projects, 'move', { projectId: 'b', fromProjectId: 'a', conversationId: 2 }, 2]])
   }, { tooltip: true })
 })

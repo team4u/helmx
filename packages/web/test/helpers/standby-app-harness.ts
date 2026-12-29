@@ -37,7 +37,7 @@ const initialState = () => ({
   requests: [] as Array<{ operation: 'create' | 'submit'; requestId: unknown }>,
   createCalls: [] as Array<Record<string, unknown>>, submitCalls: [] as Array<{ id: number; body: Record<string, unknown> }>,
   patchCalls: [] as Array<{ id: number; body: Record<string, unknown> }>, uploadCalls: [] as Array<{ id: number; name: string }>,
-  uploadStarted: false, createGate: undefined as Gate | undefined, submitGate: undefined as Gate | undefined,
+  uploadScopes: [] as Array<string | undefined>, uploadStarted: false, createGate: undefined as Gate | undefined, submitGate: undefined as Gate | undefined,
   uploadGate: undefined as Gate | undefined, assetsGate: undefined as Gate | undefined, actionGate: undefined as Gate | undefined,
   createFailures: 0, submitFailures: 0, lostSubmission: false, inputHandled: false, uploadFailures: 0, profilesFail: false, resetCalls: [] as number[],
   profiles: undefined as Profile[] | undefined, skills: [] as SkillSummary[],
@@ -116,8 +116,9 @@ export function installStandbyFetch(): void {
       if (standbyState.submitFailures > 0) { standbyState.submitFailures--; return failJson('invalid_input', 'submit failed', 400) }
       return jsonResponse(standbyState.inputHandled ? { status: 'handled' } : { status: 'accepted', submissionId: 1 })
     }
-    if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts\?expectedScope=independent$/))) {
+    if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts(?:\?expectedScope=([^&]+))?$/))) {
       const [id, name] = [Number(hit[1]), decodeURIComponent(new Headers(init?.headers).get('X-Artifact-Filename') ?? 'attachment.bin')]
+      standbyState.uploadScopes.push(hit[2] && decodeURIComponent(hit[2]))
       standbyState.uploadStarted = true
       if (standbyState.uploadGate) await standbyState.uploadGate.promise
       standbyState.uploadCalls.push({ id, name })

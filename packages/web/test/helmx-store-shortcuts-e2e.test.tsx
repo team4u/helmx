@@ -26,7 +26,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       '#/a/assistant',
       () => findVisibleComposerEditor(harness.getHost()!, `[data-helmx-panel="primary"] ${selFor('assistant')}`) !== null &&
         harness.getHost()?.querySelector('button.agent-standby-profile-trigger') !== null,
-      { profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo' }], conversations: [] },
+      { profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }], conversations: [] },
     )
     const primaryPane = harness.getHost()!.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
     const editor = await waitForComposerEditor(primaryPane)

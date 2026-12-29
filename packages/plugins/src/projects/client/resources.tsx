@@ -3,7 +3,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryPickerModal, formatErrorMessage,
-  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
+  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
@@ -76,7 +76,7 @@ function ResourceConversationPicker({ members, source, select }: {
       <Button size="sm" disabled={!previous} onClick={previous}>{t('Previous page', '上一页')}</Button>
       <Button size="sm" disabled={!next} onClick={next}>{t('Next page', '下一页')}</Button>
     </Stack>}
-    {!options.length && !loading && !error && !next && <Callout tone="warn">{t('Link an active conversation to read this reference.', '请先关联一个未归档的项目会话，再读取此引用。')}</Callout>}
+    {!options.length && !loading && !error && !next && <Callout tone="warn">{t('Start an active conversation in this project to read this reference.', '请先在项目中新建一个会话，再读取此引用。')}</Callout>}
   </>
 }
 
@@ -159,18 +159,13 @@ function ActiveScopeRow({ resource, edit, onNavigate }: RowOptions & { resource:
   const { notify } = usePluginContext()
   const openLink = useProjectLink()
   const nodes = useHostNodes()
-  const profiles = useHostProfiles()
   const sources = usePluginDocState<NotesSourcesDoc>('sources', notesId)
   const { vault, nodeId, vaultPath, folder } = resource
   const source = sources.data?.vaults.find(v => v.id === vault)
-  const profile = profiles?.find(p => p.id === 'notes')
   const unavailable = t('Vault unavailable or changed', '笔记库不可用或已变更')
-  const changed = vault === 'default'
-    ? profile && (profile.nodeId || 'local') !== nodeId
-    : sources.data && (!source || source.nodeId !== nodeId || source.path !== vaultPath)
+  const changed = vault !== 'default' && sources.data && (!source || source.nodeId !== nodeId || source.path !== vaultPath)
   const issue = nodeIssue(nodes, nodeId, t) ?? (changed ? unavailable : undefined)
   const open = usePluginAction<NotesVaultsResult>({ notifyError: true, onSuccess: ({ vaults }) => {
-    // Compare resolved vault paths here. Profile cwd may use a different path spelling.
     const current = vaults.find(v => v.id === vault)
     if (!current?.online || !current.exists || current.nodeId !== nodeId || current.path !== vaultPath) {
       notify(unavailable, 'warning')

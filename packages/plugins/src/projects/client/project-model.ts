@@ -50,7 +50,8 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
     if (!project || issue) return false
     const options = {
       ...(split && { split: true }),
-      ...(workspace ? { nodeId: workspace.nodeId, cwd: cwd ?? workspace.cwd } : {}),
+      ...(selected && { nodeId: selected.nodeId, cwd: cwd ?? selected.cwd,
+        ...((!cwd || cwd === selected.cwd) && { workspaceId: selected.id }) }),
       draftScope: { pluginId: 'builtin:projects', id: project.id } as const,
     }
     try {

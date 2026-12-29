@@ -1,5 +1,5 @@
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_ENV_SLOT,
@@ -17,7 +17,6 @@ import {
   ComposerCommandContext,
   PluginSlot,
   createComposerCommandRegistry,
-  useHostModels,
   type ModelPickerNextTurnMode,
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -62,7 +61,7 @@ import { useComposerShellWiring, validateComposerTemplate } from './composer-she
 import { buildMergedInputHistory, conversationDraftScopeKey, useComposerInputHistory } from './composer-persistence.js'
 import { flushPendingComposerInserts, registerComposerInsertTarget } from './composer-inserts.js'
 import { focusComposerInput, useFocusComposerShortcut } from './composer-focus.js'
-import { resolveStandbyModelDefaultEnv } from './agent-standby/standby-model.js'
+import { ConversationActivityContext } from '../overview/use-conversation-activity.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
 import { entryEnd, isConversationTailTrimmed } from './entry-window-model.js'
@@ -84,7 +83,7 @@ export interface ComposerProps {
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
   onDraftTargetChange?: (target: ComposerDraftTarget) => void
-  independent?: boolean
+  personalAssistant?: boolean
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
   staged?: boolean
@@ -108,7 +107,7 @@ export const Composer = memo(function Composer({
   onEditingEntryIdChange,
   onSendingChange,
   onDraftTargetChange,
-  independent,
+  personalAssistant,
   onNewThread,
   isSplit = false,
   staged = true,
@@ -120,7 +119,7 @@ export const Composer = memo(function Composer({
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
   const displayModel = useModelDisplay()
-  const hostModels = useHostModels()
+  const project = useContext(ConversationActivityContext)?.scope?.project?.group
   const { locale, t } = useWebLocale()
   const collapseRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -182,7 +181,7 @@ export const Composer = memo(function Composer({
       prefill,
       onTimelineEditApplied,
       onSendingChange,
-      independent,
+      personalAssistant,
       onNewThread,
       textareaRef,
       slashPluginCommands,
@@ -352,13 +351,9 @@ export const Composer = memo(function Composer({
   const envNodeHostname = envNodeInfo?.hostname?.trim() || ''
   const envNodeTooltip = envNodeHostname && envNodeHostname !== envNodeLabel && envNodeHostname !== envNodeId ? `${envNodeLabel} (${envNodeHostname})` : envNodeLabel
   const envTelemetry = useMemo(() => {
-    const modelDefaultEnv = resolveStandbyModelDefaultEnv(conversation.effectiveModelRef || conversation.model, hostModels)
-    const defaultEnv = resolveConversationDefaultEnv({
-      profileNodeId: conversationProfile?.nodeId, profileCwd: conversationProfile?.cwd,
-      modelNodeId: modelDefaultEnv?.nodeId, modelCwd: modelDefaultEnv?.cwd,
-    })
+    const defaultEnv = resolveConversationDefaultEnv(project)
     return resolveComposerEnvTelemetry({ nodeId: envNodeId, cwd: conversation.cwd, defaultEnv, nodeOnline: envNodeInfo?.online })
-  }, [conversation.effectiveModelRef, conversation.model, conversation.cwd, conversationProfile, hostModels, envNodeId, envNodeInfo])
+  }, [conversation.cwd, project, envNodeId, envNodeInfo])
   const envTooltip = t('composer.env.subtitleTooltip', {
     profileLabel: conversationProfile?.name?.trim() || conversation.profileId,
     nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet'),
@@ -428,7 +423,7 @@ export const Composer = memo(function Composer({
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
               <AskDock conversationId={conversation.id} initialAskId={initialAskId} onAskSelect={onAskSelect} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
-                <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} resources={conversationProfile?.resources} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
+                <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
               ) : envTelemetry.visible || hasEnvSlot ? (
                 <div className="composer-env-telemetry-row" title={envTooltip} data-badge-only={!envTelemetry.visible || undefined}>
                   <div className="composer-env-telemetry">

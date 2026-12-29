@@ -158,7 +158,7 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
   await withStubbedQueueApi(async ({ promotes, withdraws, continues }) => {
     const editCalls: unknown[] = []
     await withTimeline({
-      conversation: makeConv({ status: 'idle' }), onRequestEdit: (t) => editCalls.push(t),
+      conversation: makeConv({ status: 'idle', inDefaultGroup: true }), onRequestEdit: (t) => editCalls.push(t),
       live: makeLive([{ id: 'q-human', submissionId: 31, text: '人类排队消息', mode: 'steer', origin: 'human', createdAt: 5 }, { id: 'q-agent', submissionId: 32, text: '子代理汇报', mode: 'steer', origin: 'agent', createdAt: 6 }], 9),
     }, async ({ host }) => {
       const discardBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Discard queued message"]')
@@ -168,7 +168,7 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
       assert.equal(editCalls.length, 0)
       const editBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Withdraw queue and edit"]')
       assert.equal(editBtns.length, 1); await actClick(editBtns[0]!)
-      assert.deepEqual(withdraws[1], { id: 1, submissionId: 31 }); assert.deepEqual(editCalls, [{ text: '人类排队消息', withdrawn: { groups: [], independent: true } }])
+      assert.deepEqual(withdraws[1], { id: 1, submissionId: 31 }); assert.deepEqual(editCalls, [{ text: '人类排队消息', withdrawn: { groups: [], personalAssistant: true } }])
       await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-label="Send the queued messages now"]'))
       assert.deepEqual(continues, [1])
     })

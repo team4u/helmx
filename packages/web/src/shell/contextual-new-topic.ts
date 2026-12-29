@@ -1,19 +1,17 @@
 import { matchingTopic, topicById } from '../conversation/agent-standby/standby-drafts.js'
 import { flushSync } from 'react-dom'
-import { isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
+import { DEFAULT_PROFILE_ID, isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget, draftGroupCatalog } from '../conversation/agent-standby/conversation-draft-scope.js'
-import { getLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { embeddedTopicEditor } from '../conversation/standby-focus.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isSameCommandFocus, resolveCommandFocus } from '../lib/command-focus.js'
 import { coreRpc } from '../lib/api.js'
-import { draftGroup } from '../lib/conversation-directory.js'
+import { defaultDraftScope, draftGroup } from '../lib/conversation-directory.js'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { agentSlot, agentStandbyTarget } from '../lib/target-path-model.js'
 import { isSameResolvedTarget, type FocusedPanel, type ResolvedTarget } from '../lib/types.js'
 import { readConversationDirectory, resolveConversationScope, scopedAgentTarget, type ConversationScope } from '../overview/conversation-groups.js'
-import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from './new-topic-navigation.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
@@ -21,8 +19,7 @@ import { resolveNewTopicTarget } from './shortcuts-model.js'
 interface TopicOptions {
   /** The surface issuing a local command. Global commands follow the focused pane. */
   source?: ResolvedTarget
-  /** A group row names its own destination. Explicit null starts outside all groups. */
-  scope?: ConversationScope | null
+  scope?: ConversationScope
   profileId?: string
   panel?: FocusedPanel
   onNavigate?: () => void
@@ -33,31 +30,31 @@ export function defaultTopicProfile(store: HelmxExternalStore) {
   const fallback = resolveNewTopicTarget({
     profiles: store.getProfilesSlice().profiles, conversations: store.getConversationWorkingSet(), plugins: store.getPlugins(),
     sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale(),
-  }, getLastCreatedProfileId(store.uiState))
+  }, DEFAULT_PROFILE_ID)
   return fallback.kind === 'agent' ? fallback.profileId : undefined
 }
 
-type TopicMembership = { source: ConversationSummary; rootId: number; memberships: ReadonlyMap<string, string | null> }
+type TopicMembership = { source: ConversationSummary; rootId: number; memberships: ReadonlyMap<string, string> }
 
 /** Resolve explicit membership from the directory provider. */
 export function contextualTopicTarget(store: HelmxExternalStore, options: TopicOptions = {}, lookup?: TopicMembership): ResolvedTarget | undefined {
   const source = options.source ?? resolveCommandFocus(store).target
   const items = store.getGroupedUi().sidebarItems
   const profile = options.profileId
-  const standalone = (preferred?: string): ResolvedTarget => {
-    const id = profile ?? preferred ?? defaultTopicProfile(store)
-    return id ? agentStandbyTarget(id) : { kind: 'profiles' }
+  const defaultTarget = (preferred?: string): ResolvedTarget | undefined => {
+    const scope = defaultDraftScope(items, store.getPluginDoc)
+    if (!scope && conversationDraftProviders(store).some(p => p.pointMembership)) return
+    const group = scope && draftGroup(scope, items, store.getPluginDoc)
+    const id = profile ?? preferred ?? group?.profileId ?? defaultTopicProfile(store)
+    return id ? agentStandbyTarget(id, scope) : { kind: 'profiles' }
   }
-  if (options.scope === null) return standalone()
   const fromScope = (scope: ConversationScope) => {
-    if (!scope.group) return standalone()
     const group = draftGroup({ pluginId: scope.directory.pluginId, id: scope.group.id }, items, store.getPluginDoc)
     if (!group || group.archived) return
     const id = profile ?? group.profileId ?? defaultTopicProfile(store)
     return id ? scopedAgentTarget(id, { ...scope, group }) : { kind: 'profiles' as const }
   }
   if (options.scope) return fromScope(options.scope)
-  if (source.kind === 'overview' && source.params?.scope === 'independent') return standalone()
   if (source.kind === 'conversation') {
     const c = store.getConversationSummary(source.conversationId) ?? store.getConversationDetail(source.conversationId) ?? lookup?.source
     if (!c) return
@@ -68,15 +65,14 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
   }
   if (source.kind === 'agent') {
     if (source.draftId && (!profile || profile === source.profileId)) {
-      // A session model can supply an environment that is absent from the URL.
       const current = topicById(source.draftId) ?? agentStandbyTarget(source.profileId, source.draftScope, source)
       if (!current.draftScope) return current
       const group = draftGroup(current.draftScope, items, store.getPluginDoc)
       return group && !group.archived ? current : undefined
     }
-    if (!source.draftScope) return standalone(source.profileId)
+    if (!source.draftScope) return defaultTarget(source.profileId)
     const group = draftGroup(source.draftScope, items, store.getPluginDoc)
-    return group && !group.archived ? agentStandbyTarget(profile ?? source.profileId, source.draftScope, group) : undefined
+    return group && !group.archived ? agentStandbyTarget(profile ?? source.profileId, source.draftScope, source) : undefined
   }
   if (source.kind === 'screen' || (source.kind === 'overview' && source.params?.scope)) {
     for (const item of items) {
@@ -96,19 +92,7 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
     }
     if (source.kind === 'overview') return
   }
-  const remembered = getLastCreatedDraftScope(store.uiState)
-  if (remembered) {
-    const providers = conversationDraftProviders(store).filter(({ pluginId }) => pluginId === remembered.pluginId)
-    if (providers.length) {
-      const group = draftGroup(remembered, items, store.getPluginDoc)
-      if (group && !group.archived) {
-        const id = profile ?? defaultTopicProfile(store)
-        return id ? agentStandbyTarget(id, remembered, group) : { kind: 'profiles' }
-      }
-      if (providers.some(p => !draftGroupCatalog(p, store.getPluginDoc(`${p.pluginId}/${p.doc}`)))) return
-    }
-  }
-  return standalone()
+  return defaultTarget()
 }
 
 /** The sidebar only opens primary targets. Keep the global action for a focused split. */
@@ -142,11 +126,11 @@ async function pointTopicMembership(store: HelmxExternalStore, sourceId: number)
       id = row.parentConversationId
     }
     if (!path.length || path.at(-1)?.parentConversationId !== undefined) return
-    const memberships = new Map<string, string | null>()
+    const memberships = new Map<string, string>()
     await Promise.all(point.map(async ({ pluginId, doc }) => {
       const { items } = await coreRpc.call('plugins.group_memberships', { pluginId, name: doc, conversationIds: [id] })
       const row = items[0]
-      if (items.length === 1 && row?.conversationId === id && row.status === 'known' && (row.groupId === null || typeof row.groupId === 'string')) {
+      if (items.length === 1 && row?.conversationId === id && row.status === 'known' && typeof row.groupId === 'string') {
         memberships.set(`${pluginId}/${doc}`, row.groupId)
       }
     }))

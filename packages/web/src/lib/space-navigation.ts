@@ -106,13 +106,9 @@ export function resolveSpaceSwitch(space: SidebarSpace, currentPrimary: Resolved
   return fallback ? { kind: 'navigate', target: fallback } : { kind: 'unavailable' }
 }
 
-export function standbyFallbackTarget(summary: Pick<ConversationSummary, 'profileId' | 'nodeId' | 'cwd'> | undefined): ResolvedTarget {
-  if (!summary) return { kind: 'profiles' }
-  return {
-    kind: 'agent', profileId: summary.profileId,
-    ...(summary.nodeId && summary.nodeId !== 'local' ? { nodeId: summary.nodeId } : {}),
-    ...(summary.cwd ? { cwd: summary.cwd } : {}),
-  }
+export function standbyFallbackTarget(summary: Pick<ConversationSummary, 'profileId'> | undefined): ResolvedTarget {
+  // Closing a conversation does not select its execution location for the next topic.
+  return summary ? { kind: 'agent', profileId: summary.profileId } : { kind: 'profiles' }
 }
 
 export function partitionScreenParamsPatch(patch: Record<string, string | undefined>): ScreenParamsPatchResult {

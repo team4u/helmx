@@ -19,7 +19,7 @@ import { PluginSlot, type ConversationDraftAction } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
-import { useConversationDetail, useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
+import { useConversationDetail, useStoreActions } from '../../lib/store-context.js'
 import { useHideKeyboardHints } from '../../lib/use-media-query.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
@@ -35,11 +35,11 @@ import {
   useComposerInputHistory,
 } from '../composer-persistence.js'
 import {
-  applyStandbyModelPatch, canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor, topicById,
+  canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor, topicById,
   setStandbyDraftInputMeta, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import { useComposerEdits } from '../use-composer-edits.js'
-import { resolveStandbyEffectiveModel, type StandbyModelDefaultEnv } from './standby-model.js'
+import { resolveStandbyEffectiveModel, type StandbyDefaultEnv } from './standby-model.js'
 import { StandbyModelPicker } from '../StandbyControls.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../TemplateSlotComposer.js'
 import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
@@ -53,7 +53,7 @@ interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScop
   profile: Profile
   modelDefaults: ModelCatalogDefaults
   effectiveModel?: string
-  modelDefaultEnv?: StandbyModelDefaultEnv
+  defaultEnv: StandbyDefaultEnv
   envError: string | null
   anchoredConversation: ConversationSummary | undefined
   standbyScopeTarget?: ConversationScopeTarget
@@ -77,7 +77,7 @@ export function StandbyComposer({
   profile,
   modelDefaults,
   effectiveModel: effectiveModelProp,
-  modelDefaultEnv,
+  defaultEnv,
   envError,
   anchoredConversation,
   standbyScopeTarget,
@@ -94,7 +94,6 @@ export function StandbyComposer({
   const { t } = useWebLocale()
   const hideShortcutHints = useHideKeyboardHints()
   const { openTarget, openArtifactPreview } = useStoreActions()
-  const store = useHelmxExternalStore()
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
   const historyConversation = action?.sourceConversationId ?? historyId
@@ -152,7 +151,7 @@ export function StandbyComposer({
     onPatch: patch => updateStandbyDraft(draftKey, patch),
     onClear() {
       const rollback = getStandbyDraft(draftKey).templateModelRollback
-      applyStandbyModelPatch(store, draftKey, { text: '', templateSession: undefined, ...rollback, templateModelRollback: undefined })
+      updateStandbyDraft(draftKey, { text: '', templateSession: undefined, ...rollback, templateModelRollback: undefined })
     },
   })
 
@@ -161,8 +160,8 @@ export function StandbyComposer({
     if (!sendDisabled && !verifySubmission) onSend()
   }, [draftKey, onSend, sendDisabled, templateHandleRef, verifySubmission])
 
-  const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
-  const standbyScope = useMemo(() => standbySkillScope(draft, profile), [draft.envCustomized, draft.envNodeId, draft.envCwd, profile])
+  const browseNodeId = defaultEnv.nodeId
+  const standbyScope = useMemo(() => standbySkillScope(draft, defaultEnv), [draft.envCustomized, draft.envNodeId, draft.envCwd, defaultEnv])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: anchoredConversation?.id, scopeTarget }
   const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, carryDraft, disabled: inFlight || anchored || !!unconfirmed }
 
@@ -262,7 +261,7 @@ export function StandbyComposer({
             <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
           ) : undefined,
         modelPicker: (
-          <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy || !!unconfirmed} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
+          <StandbyModelPicker draftKey={draftKey} draftScope={draftScope} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy || !!unconfirmed} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
         ),
         history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: edits.applyHistoryRecall },
         toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={draftSlotProps satisfies ComposerToolbarSlotProps} />,

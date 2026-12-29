@@ -81,16 +81,16 @@ function SelectionInstance({ source, bar, draftGroups, registerMenuItems, action
   if (onDismiss) {
     if (!current.ready) sourceIssue = t('shell.scope.loading')
     else if (!sameComposerGroups(original, current.groups)) {
-      const label = (groups: readonly DraftScope[]) => composerGroupLabels(store, groups) || t('composer.send.ungrouped')
+      const label = (groups: readonly DraftScope[]) => composerGroupLabels(store, groups) || t('composer.send.unknownGroup')
       const from = label(original), to = label(current.groups)
       sourceIssue = locale === 'zh-CN' ? `会话归属已从「${from}」变为「${to}」。请返回原会话核对后再操作。`
         : `This conversation moved from “${from}” to “${to}”. Review the source conversation before continuing.`
     } else if (current.groups.length > 1) sourceIssue = locale === 'zh-CN' ? '无法确定唯一的会话归属。' : 'This conversation belongs to multiple groups.'
   }
-  const expectedScope = original[0] ?? null
+  const expectedScope = original[0]
   return <>
-    <PluginSlot ownerPluginId="builtin:conversation" name={CONVERSATION_SELECTION_SLOT} className="conversation-header-slot" inline
-      conversationId={conversationId} slotProps={{ ...source, surface: bar ? 'selection' : 'draft', expectedScope, sourceIssue, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />
+    {expectedScope && <PluginSlot ownerPluginId="builtin:conversation" name={CONVERSATION_SELECTION_SLOT} className="conversation-header-slot" inline
+      conversationId={conversationId} slotProps={{ ...source, surface: bar ? 'selection' : 'draft', expectedScope, sourceIssue, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />}
     {onSelect && bar && <SelectionAskBar open={!!text} selectionText={text ?? ''} anchorRect={bar.anchorRect}
       issue={source.quotes[0] && selectionSizeIssue(source.quotes[0], locale)} placement={bar.placement} locale={locale} onAskSelection={bar.onAskSelection} onDismiss={() => bar.clear(true)}
       showActionLabels actions={current.ready ? actions.map(action => ({ ...action, onSelect: () => select(action) })) : []} />}

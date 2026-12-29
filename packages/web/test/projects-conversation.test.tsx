@@ -19,10 +19,10 @@ const pluginId = 'builtin:projects'
 const module = 'composer.tsx'
 const alpha = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'build', cwd: '/src' }
 const directory: ProjectDirectory = {
-  revision: 1, groups: [alpha, { id: 'beta', label: 'Beta' }, { id: 'old', label: 'Legacy', archived: true }],
+  revision: 1, defaultGroupId: 'beta', groups: [alpha, { id: 'beta', label: 'Beta' }, { id: 'old', label: 'Legacy', archived: true }],
   membership: 'session',
 }
-const conversations = ['Design', 'Review', 'Recent notes', 'Unassigned'].map((title, i) => makeConversation(i + 1, { title }))
+const conversations = ['Design', 'Review', 'Recent notes', 'Personal topic'].map((title, i) => makeConversation(i + 1, { title }))
 let client: Record<string, unknown>
 beforeAll(async () => {
   client = await importBuiltinClientModule(pluginId, module)
@@ -247,10 +247,8 @@ test('more menu binds membership changes to its own conversation and confirms a 
     await waitForCondition(() => !document.querySelector('[role="dialog"], [role="alertdialog"]'))
     await waitForCondition(() => document.activeElement === more(split!))
     assert.deepEqual(refreshed, [`${pluginId}/directory`])
-    await openMenu(split!, 'Remove from project')
     assert.deepEqual(calls, [
-      ['attach', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
-      ['detach', { projectId: 'alpha', conversationId: 2 }, 2],
+      ['move', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
     ])
   })
 })
@@ -260,7 +258,7 @@ const allConversations = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory
 
 async function checkMembershipMenu(root: ParentNode) {
   await openMenu(root)
-  assert.ok(menuItem('Move to another project') && menuItem('Remove from project'))
+  assert.ok(menuItem('Move to another project'))
   for (const label of ['View all conversations', 'Project conversation details']) assert.ok(!menuItem(label), label)
   await actKey(mustQuery(document.body, '[role="menu"]'), 'Escape')
   await waitForCondition(() => document.activeElement === more(root))
@@ -303,7 +301,7 @@ test('desktop preview links the overview from the title and keeps details in its
       if (label === 'View all conversations') await actClick(title)
       else {
         await openMenu(preview)
-        assert.ok(!menuItem('View all conversations') && menuItem('Move to another project') && menuItem('Remove from project'))
+        assert.ok(!menuItem('View all conversations') && menuItem('Move to another project'))
         await clickMenuItem(menuItem(label))
       }
       assert.ok(!preview.isConnected)
@@ -338,7 +336,7 @@ test('row assignment distinguishes a project named New project and discards a st
   const register = (next: readonly ConversationMenuItem[]) => { items = next; return () => { items = [] } }
   const row = (id: number) => <Header conversation={conversations[id - 1]!} menuOnly menuOpen mobile={false} isSplit={false} registerMenuItems={register} />
   await h.withMount(row(1), async ({ rerender }) => {
-    await act(async () => items.find(i => i.id === 'assign')!.onSelect())
+    await act(async () => items.find(i => i.id === 'move')!.onSelect())
     const picker = mustQuery(document.body, '[role="dialog"]')
     const search = mustQuery<HTMLInputElement>(picker, 'input')
     await actType(search, 'New')
@@ -363,7 +361,7 @@ test('row assignment distinguishes a project named New project and discards a st
   })
 })
 
-test('loading, unassigned and disabled states keep the original title and clean up open project surfaces on mobile', async () => {
+test('loading, personal and disabled states keep the original title and clean up open project surfaces on mobile', async () => {
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 360 }).restore)
   const { store, calls, targets, members } = setup(true)
   await withStoreRoot(store, <ConversationPane conversationId={4}/>, async ({ host }) => {
@@ -372,21 +370,22 @@ test('loading, unassigned and disabled states keep the original title and clean 
     await openMenu(host)
     assert.ok(menuItem('Loading projects…')?.hasAttribute('data-disabled'))
     const setDirectory = (data: ProjectDirectory) => act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: data } })))
+    members[4] = 'beta'
     await setDirectory(directory)
-    assert.ok(!prefix() && !menuItem('Move to another project'))
-    await clickMenuItem(menuItem('Link to project'), more(host))
+    await waitForCondition(() => !!menuItem('Move to another project'))
+    await clickMenuItem(menuItem('Move to another project'), more(host))
     const sheet = mustQuery(document.body, '.helmx-mobile-sheet')
     await actClick(buttonByText(sheet, 'Alpha'))
     const confirm = () => mustQuery(document.body, '[role="alertdialog"]')
-    assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#4 Unassigned.*Alpha/)
+    assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#4 Personal topic.*Alpha/)
     await actKey(confirm(), 'Escape')
     assert.deepEqual(calls, [])
     assert.equal(buttonByText(sheet, 'Alpha').getAttribute('aria-pressed'), 'true')
     await actClick(buttonByText(sheet, 'Alpha'))
-    await actClick(buttonByText(confirm(), 'Link'))
+    await actClick(buttonByText(confirm(), 'Move'))
     await waitForCondition(() => !document.querySelector('.helmx-mobile-sheet'))
     await flushMacrotask(0)
-    assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
+    assert.deepEqual(calls, [['move', { projectId: 'alpha', fromProjectId: 'beta', conversationId: 4 }, 4]])
     members[4] = 'alpha'
     await setDirectory({ ...directory, revision: 2 })
     const trigger = prefix()!
@@ -399,9 +398,9 @@ test('loading, unassigned and disabled states keep the original title and clean 
     assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
     await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
     assert.ok(!prefix() && !document.querySelector('.helmx-mobile-sheet'))
-    assert.equal(host.querySelector('.pane-title-btn')?.textContent, 'Unassigned')
+    assert.equal(host.querySelector('.pane-title-btn')?.textContent, 'Personal topic')
     await openMenu(host)
-    assert.ok(!menuItem('Remove from project') && !menuItem('Link to project'))
+    assert.ok(!menuItem('Move to another project'))
   })
 })
 
@@ -423,14 +422,14 @@ function standby(onAction: () => unknown = () => ({ resources: [{ id: 'doc', kin
 test('standby picker shows a text label, searches with the keyboard and creates a project', async () => {
   const { h, changes, picker } = standby()
   await h.withMount(picker(), async ({ container }) => {
-    const trigger = buttonByText(container, 'Choose project')
+    const trigger = buttonByText(container, 'Beta')
     await actClick(trigger)
     const search = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
     assert.ok(document.activeElement === search)
     assert.doesNotMatch(document.body.textContent!, /Move draft/)
-    assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['Alpha', 'Beta', 'New project'])
+    assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['Alpha', 'New project', 'Docslocal', 'Use project defaults'])
     await actKey(search, 'ArrowDown')
-    assert.equal(document.getElementById(search.getAttribute('aria-activedescendant')!)?.textContent, 'Beta')
+    assert.equal(document.getElementById(search.getAttribute('aria-activedescendant')!)?.textContent, 'New project')
     await actType(search, 'no match')
     assert.match(document.body.textContent!, /No matches/)
     await actKey(search, 'Escape')
@@ -443,14 +442,14 @@ test('standby picker shows a text label, searches with the keyboard and creates 
     await actKey(input, 'Enter', { isComposing: true })
     assert.deepEqual(changes, [])
     await actKey(input, 'Enter')
-    assert.deepEqual(changes, [[scope, { nodeId: 'build', cwd: '/src' }]])
+    assert.deepEqual(changes, [[scope, undefined]])
     await actClick(trigger)
     await actClick(button('New project'))
     assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create'])
   })
 })
 
-test('scoped standby offers another project, working directories, profile defaults and an independent draft together', async () => {
+test('scoped standby offers another project, working directories, project defaults and an explicit workspace', async () => {
   const { h, changes, picker } = standby()
   await h.withMount(picker(scope), async ({ container }) => {
     const trigger = buttonByText(container, 'Alpha')
@@ -459,32 +458,31 @@ test('scoped standby offers another project, working directories, profile defaul
     const search = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
     await actType(search, '/docs')
     await actKey(search, 'Enter')
-    for (const label of ['Use profile defaults', 'No project', 'Beta']) {
+    for (const label of ['Use project defaults', 'Beta']) {
       await actClick(trigger)
       await actClick(button(label))
     }
-    const defaults = { nodeId: undefined, cwd: undefined }
-    assert.deepEqual(changes, [[scope, { nodeId: 'local', cwd: '/docs' }], [scope, defaults], [undefined, defaults], [{ pluginId, id: 'beta' }, defaults]])
+    assert.deepEqual(changes, [[scope, { workspaceId: 'doc', nodeId: 'local', cwd: '/docs' }], [scope, undefined], [{ pluginId, id: 'beta' }, undefined]])
   })
 })
 
 const moveDraft = 'Move draft to another project'
 const draftReview = () => mustQuery<HTMLElement>(document.body, '[role="alertdialog"]')
 
-test('standby keeps ordinary switches isolated and moves an independent draft only after reviewing the destination', async () => {
+test('standby keeps ordinary switches isolated and moves a personal draft only after reviewing the destination', async () => {
   const { h, picker, changes, draft, moves } = standby()
   await h.withMount(picker(undefined, draft), async ({ container }) => {
-    const trigger = buttonByText(container, 'Choose project')
+    const trigger = buttonByText(container, 'Beta')
     const target = [scope, { nodeId: 'build', cwd: '/src' }]
     await actClick(trigger)
     await actClick(button('Alpha'))
-    assert.deepEqual(changes, [target])
+    assert.deepEqual(changes, [[scope, undefined]])
     await actClick(trigger)
     await actClick(button(moveDraft))
     const search = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
     await actType(search, 'alp')
     await actKey(search, 'Enter')
-    assert.match(draftReview().textContent!, /resources and access permissions.*No project.*Alpha.*build · \/src.*References2.*Attachments3/)
+    assert.match(draftReview().textContent!, /resources and access permissions.*Beta.*Alpha.*build · \/src.*References2.*Attachments3/)
     await actClick(buttonByText(draftReview(), 'Cancel'))
     assert.ok(!document.querySelector('[role="alertdialog"]'))
     assert.equal(search.value, 'alp')
@@ -493,12 +491,12 @@ test('standby keeps ordinary switches isolated and moves an independent draft on
     await actClick(button('Alpha'))
     await actClick(buttonByText(draftReview(), 'Move draft'))
     assert.deepEqual(moves, [target])
-    assert.deepEqual(changes, [target])
+    assert.deepEqual(changes, [[scope, undefined]])
     assert.equal(trigger.getAttribute('aria-expanded'), 'false')
   })
 })
 
-test('mobile draft move lists only other active projects, reviews profile defaults and lets the user go back', async () => {
+test('mobile draft move lists only other active projects, reviews system defaults and lets the user go back', async () => {
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
   const { h, picker, changes, draft, moves } = standby()
   await h.withMount(picker(scope, { ...draft, references: 0, files: 0 }), async ({ container }) => {
@@ -507,10 +505,10 @@ test('mobile draft move lists only other active projects, reviews profile defaul
     await actClick(buttonByText(sheet, moveDraft))
     assert.deepEqual([...sheet.querySelectorAll('[role="option"]')].map(row => row.textContent), ['Beta'])
     await actClick(buttonByText(sheet, 'Back'))
-    assert.ok(buttonByText(sheet, 'No project'))
+    assert.ok(buttonByText(sheet, 'Use project defaults'))
     await actClick(buttonByText(sheet, moveDraft))
     await actClick(buttonByText(sheet, 'Beta'))
-    assert.match(draftReview().textContent!, /FromAlpha.*To projectBeta.*Profile default.*References0.*Attachments0/)
+    assert.match(draftReview().textContent!, /FromAlpha.*To projectBeta.*System default.*References0.*Attachments0/)
     await actKey(draftReview(), 'Escape')
     assert.deepEqual(moves, [])
     assert.ok(sheet.isConnected)
@@ -530,18 +528,18 @@ test('a draft with bound data explains why it cannot move and still allows isola
     assert.match(document.body.textContent!, /references tied to a project or environment.*plugin metadata.*uploaded attachments.*leaves the draft here/)
     await actClick(button('Beta'))
     assert.deepEqual(moves, [])
-    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
+    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, undefined]])
   })
 })
 
 test('a changed destination, file count or host restriction invalidates the draft review', async () => {
   const { h, picker, changes, draft, moves } = standby()
   await h.withMount(picker(undefined, draft), async ({ container, rerender }) => {
-    await actClick(buttonByText(container, 'Choose project'))
+    await actClick(buttonByText(container, 'Beta'))
     await actClick(button(moveDraft))
     await actClick(button('Alpha'))
     assert.match(draftReview().textContent!, /\/src/)
-    await act(async () => h.publishDoc('directory', { ...directory, revision: 2, groups: [{ ...alpha, cwd: '/changed' }] }))
+    await act(async () => h.publishDoc('directory', { ...directory, revision: 2, groups: [{ ...alpha, cwd: '/changed' }, { id: 'beta', label: 'Beta' }] }))
     assert.ok(!document.querySelector('[role="alertdialog"]'))
     assert.match(document.body.textContent!, /Select again/)
     await actClick(button('Alpha'))
@@ -565,12 +563,12 @@ test('a changed destination, file count or host restriction invalidates the draf
 test('removing a destination in the confirmation click batch cannot move the draft', async () => {
   const { h, picker, changes, draft, moves } = standby()
   await h.withMount(picker(undefined, draft), async ({ container }) => {
-    await actClick(buttonByText(container, 'Choose project'))
+    await actClick(buttonByText(container, 'Beta'))
     await actClick(button(moveDraft))
     await actClick(button('Alpha'))
     const confirm = buttonByText(draftReview(), 'Move draft')
     await act(async () => {
-      h.publishDoc('directory', { ...directory, revision: 2, groups: directory.groups.filter(g => g.id !== 'alpha') })
+      h.publishDoc('directory', { ...directory, revision: 2, groups: [...directory.groups.filter(g => g.id !== 'alpha'), { id: 'gamma', label: 'Gamma' }] })
       confirm.click()
     })
     assert.match(document.body.textContent!, /Select again/)
@@ -598,33 +596,39 @@ test('mobile project sheet returns focus on Escape and preserves the destination
     await waitForCondition(() => document.activeElement === trigger)
     await actClick(trigger)
     await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
-    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
+    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, undefined]])
     editor.focus()
     await flushMacrotask()
     assert.ok(document.activeElement === editor)
   })
 })
 
-test('loading, archived and missing project scopes can return to an independent draft without fetching stale directories', async () => {
-  const { h, changes, picker } = standby()
-  let data: ProjectDirectory | undefined
-  h.port.getPluginDocValue = () => data
-  await h.withMount(picker(scope), async ({ container, rerender }) => {
-    await actClick(buttonByText(container, 'Loading project…'))
-    await actClick(button('No project'))
-    data = directory
-    await rerender(picker({ pluginId, id: 'old' }))
+test('only the default project suppresses switching until another active project exists', async () => {
+  const { h, picker, changes } = standby()
+  await h.withMount(picker(), async ({ container }) => {
+    await act(async () => h.publishDoc('directory', { ...directory, revision: 2, groups: directory.groups.filter(g => g.id !== 'alpha') }))
+    assert.ok(!container.querySelector('.project-composer-trigger'))
+    await act(async () => h.publishDoc('directory', { ...directory, revision: 3 }))
+    await actClick(buttonByText(container, 'Beta'))
+    await actClick(button('Alpha'))
+    assert.deepEqual(changes, [[scope, undefined]])
+  })
+})
+
+test('archived or missing scopes allow returning to the default project without loading stale directories', async () => {
+  const { h, picker, changes } = standby()
+  await h.withMount(picker({ pluginId, id: 'old' }), async ({ container, rerender }) => {
     await actClick(buttonByText(container, 'Archived · Legacy'))
-    await actClick(button('No project'))
+    await actClick(button('Beta'))
     await rerender(picker({ pluginId, id: 'deleted' }))
     await actClick(buttonByText(container, 'Project unavailable'))
-    await actClick(button('No project'))
-    assert.deepEqual(changes, Array(3).fill([undefined, { nodeId: undefined, cwd: undefined }]))
+    await actClick(button('Beta'))
+    assert.deepEqual(changes, Array(2).fill([{ pluginId, id: 'beta' }, undefined]))
     assert.equal(h.logs.actions.length, 0)
   })
 })
 
-test('standby can retry missing directory data and choose profile defaults for a project with no workspaces', async () => {
+test('standby can retry missing directory data and choose project defaults for a project with no workspaces', async () => {
   let retries = 0, requests = 0
   const { h, picker, changes } = standby(() => {
     if (++requests === 1) throw new Error('Could not load workspaces')
@@ -641,8 +645,8 @@ test('standby can retry missing directory data and choose profile defaults for a
     assert.equal(retries, 1)
     assert.match(document.body.textContent!, /Could not load workspaces/)
     await actClick(button('Retry'))
-    await actClick(button('Use profile defaults'))
-    assert.deepEqual(changes, [[scope, { nodeId: undefined, cwd: undefined }]])
+    await actClick(button('Use project defaults'))
+    assert.deepEqual(changes, [[scope, undefined]])
   })
 })
 
@@ -656,9 +660,9 @@ test('archiving a project while the picker is open discards late workspace resul
     await act(async () => h.publishDoc('directory', archived))
     await act(async () => request.resolve({ resources: [{ kind: 'workspace', id: 'late', name: 'Stale', cwd: '/late', nodeId: 'local' }] }))
     assert.equal(buttonByText(container, 'Archived · Alpha').getAttribute('aria-expanded'), 'true')
-    assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['No project', 'Beta', 'New project'])
+    assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['Beta', 'New project'])
     await actClick(button('Beta'))
-    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
+    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, undefined]])
   })
 })
 

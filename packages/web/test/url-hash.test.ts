@@ -266,6 +266,12 @@ test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解
   assert.equal(agentHash, '#/a/assistant?node=main-node&cwd=%2Fmain&right=a%2Fcoder%3Fnode%3Dremote-1%26cwd%3D%252Fremote%252Fwork')
   assert.deepEqual(parseLocationHash(agentHash), agentPair)
   assert.deepEqual(roundtrip(agentPair), agentPair)
+  const scoped = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'docs' }, workspaceId: 'repo', nodeId: 'r', cwd: '/code' }
+  const pair = primary(scoped, { rightFrame: { ...scoped, workspaceId: 'other' } })
+  assert.deepEqual(roundtrip(pair), pair)
+  for (const token of ['a/coder?workspace=repo', 'a/coder/scope/team/docs?workspace=', 'a/coder/scope/team/docs?workspace=repo&workspace=other']) {
+    assert.equal(parseRightFrameToken(token), null)
+  }
 
   // hashHasPrimaryTarget
   for (const raw of ['', '#', '#/', '#/?wb=artifacts', '#/xyz']) assert.equal(hashHasPrimaryTarget(raw), false, raw)

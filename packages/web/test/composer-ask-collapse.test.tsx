@@ -18,6 +18,7 @@ import { deferred, makeAsk, makeConversation, makeEntry, makePlugin, makeTestSto
 const { importBuiltinClientModule } = await import('./helpers/builtin-clients.js')
 const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { conversationsApi } = await import('../src/lib/api.js')
+const { ConversationAttentionHost } = await import('../src/overview/ConversationAttentionHost.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
 const COMPOSER_CSS = readFileSync(new URL('../src/styles/composer.css', import.meta.url), 'utf8')
@@ -186,7 +187,7 @@ describe('composer short-screen fold & env telemetry', () => {
   })
 
   test('read-only env telemetry stays silent for local default cwd, flags non-default / offline remote nodes, and never replaces the editable env bar', async () => {
-    const profile = { id: 'assistant', name: 'Assistant', model: 'faux/faux-1', cwd: '/root/code/helm' }
+    const profile = { id: 'assistant', name: 'Assistant', model: 'faux/faux-1' }
     const cases: Array<{ conv: Partial<ConversationSummary>; nodes?: NodeInfo[]; expect: 'hidden' | 'nonDefault' | 'offline' | 'remote' }> = [
       { conv: {}, expect: 'hidden' },
       { conv: { cwd: '/root/code/helm/' }, expect: 'hidden' },
@@ -197,8 +198,13 @@ describe('composer short-screen fold & env telemetry', () => {
     ]
     for (const { conv: extra, nodes, expect } of cases) {
       const c = conv(extra)
-      const store = makeTestStore({ conversations: [c], pendingAsks: [ask], profiles: [profile], nodes })
-      await withComposerEditor(store, c, async ({ host }) => {
+      const store = makeTestStore({ conversations: [c], pendingAsks: [ask], profiles: [profile], nodes,
+        plugins: [makePlugin({ id: 'team' })],
+        uiContributions: [{ pluginId: 'team', surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:team/list',
+          conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'id' } } }],
+        pluginDocs: { 'team/groups': { revision: 1, groups: [{ id: 'a', label: 'A', nodeId: 'local', cwd: '/root/code/helm' }], byConversation: { 1: 'a' } } },
+      })
+      await withStoreRoot(store, <ConversationAttentionHost conversationId={c.id}><Composer conversation={c} prefill={null} /></ConversationAttentionHost>, async ({ host }) => {
         const row = q<HTMLElement>(host, '.composer-env-telemetry-row')
         if (expect === 'hidden') { assert.ok(row === null, JSON.stringify(extra)); return }
         assert.ok(row !== null, JSON.stringify(extra))

@@ -7,7 +7,7 @@ import { beforeEach, test, vi } from 'vitest'
 import { coderConversation as conv } from './helpers/composer-app.js'
 import { conversationHooks } from './helpers/conversation-hooks.js'
 import { act } from 'react'
-import { selectionReference, CORE_CONVERSATION_GROUPS, type ConversationSummary } from '@helmx/protocol'
+import { selectionReference, type ConversationSummary } from '@helmx/protocol'
 import { createComposerCommandRegistry } from '@helmx/plugin-client'
 import { conversationsApi, coreRpc, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
@@ -156,7 +156,7 @@ function setGroup(h: Harness, group: string | null, active = true) {
       conversationGroups: { doc: 'directory', label: 'Team', groupParam: 'team' },
     } }],
     pluginDocs: { [`${pluginId}/directory`]: {
-      revision: 1, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: group ? { 1: group } : {},
+      revision: 1, defaultGroupId: 'home', groups: [{ id: 'home', label: 'Home' }, { id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: group ? { 1: group } : {},
     } },
   })))
 }
@@ -179,30 +179,30 @@ test('automatic history edits keep their original CAS and retain the draft after
   assert.deepEqual(api.submits, [[1, { text: 'Revised question', entryId: 9, expectedStateSeq: 8 }]])
 })
 
-test('the personal assistant checks independent membership on send, rewrite and explicit input', async () => {
+test('the personal assistant checks default group membership on send, rewrite and explicit input', async () => {
   const api = stubApi()
-  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })
-  setGroup(h, null)
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }), personalAssistant: true })
+  setGroup(h, 'home')
   act(() => h.api().setDraftState('hello'))
   await actSend(h)
   await h.rerender({ prefill: { text: 'edited', entryId: 9, tick: 1 } })
   await actSend(h)
   await act(async () => h.api().sendExplicit('explicit'))
-  assert.deepEqual(api.submits.map(([, message]) => message.meta), Array(3).fill({ [CORE_CONVERSATION_GROUPS]: { scopeId: null } }))
+  assert.deepEqual(api.submits.map(([, message]) => message.meta), Array(3).fill({ 'test:teams': { scopeId: 'home' } }))
 })
 
 test('an assistant draft stays private across edits, disabled groups and session restore, until cleared', async () => {
   const api = stubApi()
-  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }), personalAssistant: true })
   const moved = conv(1, { profileId: 'assistant', hasGroupMembership: true })
   const upload = vi.spyOn(conversationsApi, 'uploadArtifact')
   const check = vi.spyOn(coreRpc, 'call').mockResolvedValue(moved)
-  setGroup(h, null)
+  setGroup(h, 'home')
   act(() => h.api().setDraftState('private'))
-  setGroup(h, 'a', false)
-  await h.rerender({ independent: false, conversation: moved })
+  setGroup(h, 'a')
+  await h.rerender({ personalAssistant: false, conversation: moved })
   act(() => h.api().setDraftState('private notes'))
-  assert.deepEqual(h.api().draftGroups, [])
+  assert.deepEqual(h.api().draftGroups, [{ pluginId: 'test:teams', id: 'home' }])
   await actSend(h)
   assert.match(h.notices().at(-1)!.title, /unavailable/)
   await act(async () => h.api().uploadFiles([new File(['secret'], 'private.txt')]))
@@ -211,12 +211,13 @@ test('an assistant draft stays private across edits, disabled groups and session
   await h.rerender({ conversation: conv(2) })
   assert.equal(h.api().savedSessionDraft, null)
   await h.rerender({ conversation: moved })
-  assert.equal(h.api().savedSessionDraft?.independent, true)
+  assert.equal(h.api().savedSessionDraft?.personalAssistant, true)
   act(() => h.api().restoreSavedSessionDraft())
   await act(async () => assert.rejects(h.api().composer.submit(), /unavailable/))
   assert.equal(h.api().text, 'private notes')
-  // A stale local summary must still go through the independent upload check and kernel guard.
-  await h.rerender({ conversation: conv(1, { profileId: 'assistant' }) })
+  // A stale local summary must still go through the default group upload check and kernel guard.
+  setGroup(h, 'home')
+  await h.rerender({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }) })
   await act(async () => h.api().uploadFiles([new File(['secret'], 'private.txt')]))
   assert.equal(check.mock.calls.length, 1)
   assert.equal(upload.mock.calls.length, 0)
@@ -236,23 +237,25 @@ test('an assistant draft stays private across edits, disabled groups and session
 
 test('private rewrites keep their guard through a failed send and recovery in an ordinary tab', async () => {
   const api = stubApi()
-  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true, prefill: { entryId: 9, tick: 1, text: 'private edit' } })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }), personalAssistant: true })
+  setGroup(h, 'home')
+  await h.rerender({ prefill: { entryId: 9, tick: 1, text: 'private edit' } })
   const gate = deferred<typeof accepted>()
   api.submitInput.mockReturnValueOnce(gate.promise)
   let pending!: Promise<void>
   act(() => { pending = h.api().send() })
   const moved = conv(1, { profileId: 'assistant', hasGroupMembership: true })
-  await h.rerender({ independent: false, conversation: moved })
+  await h.rerender({ personalAssistant: false, conversation: moved })
   act(() => h.api().setDraftState('other'))
   await act(async () => { gate.reject(new Error('moved')); await pending })
   act(() => h.api().restoreRecoverableDraft())
   await actSend(h)
   assert.equal(api.submits.length, 1)
   assert.deepEqual([h.api().editingEntryId, h.api().text], [9, 'private edit'])
-  await h.rerender({ conversation: conv(1, { profileId: 'assistant' }) })
+  await h.rerender({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }) })
   await actSend(h)
   assert.deepEqual(api.submits[1]?.[1], { entryId: 9, expectedStateSeq: conv(1).stateChangeSeq, text: 'private edit',
-    meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } })
+    meta: { 'test:teams': { scopeId: 'home' } } })
 })
 
 test('a moved draft keeps its original group through edits, cancellation, session restore and failed submission', async () => {
@@ -279,10 +282,10 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
   assert.equal(h.api().text, 'first edited')
   assert.deepEqual(api.submits[0]?.[1], { text: 'first edited', meta: { 'test:teams': { scopeId: 'b' } } })
   api.submitInput.mockResolvedValue(accepted)
-  setGroup(h, null)
+  setGroup(h, 'home')
   await actSend(h)
-  assert.match(questions.at(-1)!, /Alpha.*No group/)
-  assert.deepEqual(api.submits[1]?.[1].meta, { 'test:teams': { scopeId: null } })
+  assert.match(questions.at(-1)!, /Alpha.*Home/)
+  assert.deepEqual(api.submits[1]?.[1].meta, { 'test:teams': { scopeId: 'home' } })
   assert.equal(h.api().text, '')
 })
 
@@ -293,23 +296,22 @@ test('references alone pin membership, and only real group changes require confi
   const reference = { provider: 'core:workspace-file', id: 'spec.md', label: 'Spec' }
   setGroup(h, 'a')
   act(() => h.api().stageReference(reference))
-  setGroup(h, null)
+  setGroup(h, 'home')
   await actSend(h)
-  assert.match(questions[0]!, /Alpha.*No group/)
+  assert.match(questions[0]!, /Alpha.*Home/)
   assert.deepEqual(h.api().references, [reference])
   assert.equal(api.submits.length, 0)
   act(() => h.api().removeReference(reference))
-  act(() => h.api().setDraftState('unlinked'))
+  act(() => h.api().setDraftState('home draft'))
   setGroup(h, 'b')
   await actSend(h)
-  assert.match(questions[1]!, /No group.*Beta/)
-  setGroup(h, null)
+  assert.match(questions[1]!, /Home.*Beta/)
+  setGroup(h, 'home')
   await actSend(h)
-  assert.deepEqual(api.submits[0]?.[1], { text: 'unlinked', meta: { 'test:teams': { scopeId: null } } })
+  assert.deepEqual(api.submits[0]?.[1], { text: 'home draft', meta: { 'test:teams': { scopeId: 'home' } } })
   act(() => h.api().setDraftState('ordinary'))
-  setGroup(h, 'a', false)
   await actSend(h)
-  assert.deepEqual(api.submits[1]?.[1], { text: 'ordinary' })
+  assert.deepEqual(api.submits[1]?.[1], { text: 'ordinary', meta: { 'test:teams': { scopeId: 'home' } } })
   setGroup(h, 'b')
   await h.rerender({ prefill: { text: 'edit', entryId: 8, tick: 1 } })
   await actSend(h)
@@ -659,6 +661,7 @@ test.each(['upload', 'submit', 'management', 'local', 'plugin'] as const)('prefi
   const commandRegistry = createComposerCommandRegistry()
   if (step === 'local') commandRegistry.register(pingCommand.pluginId, pingCommand.spec.id, () => gate.promise)
   const h = await mount({ commandRegistry, slashPluginCommands: [pingCommand] })
+  setGroup(h, 'a')
   const port = createPluginClientHostPort(h.store)
   const upload = vi.spyOn(conversationsApi, 'uploadArtifact').mockImplementation(async (conversationId, file) => {
     await gate.promise
@@ -699,11 +702,11 @@ test.each(['upload', 'submit', 'management', 'local', 'plugin'] as const)('prefi
 test.each([true, false])('a targeted prefill isolates the saved draft, current attachment and further edits (typing=%s)', async typing => {
   const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
   const api = stubApi()
-  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }), personalAssistant: true })
   const port = createPluginClientHostPort(h.store)
   const reference = { provider: 'core:workspace-file', id: 'private.md', label: 'Private' }
   act(() => { h.api().setDraftState('private'); h.api().stageReference(reference) })
-  await h.rerender({ conversation: conv(2), independent: false })
+  await h.rerender({ conversation: conv(2), personalAssistant: false })
   act(() => h.api().setDraftState('unrelated'))
   await act(async () => port.openTarget('conversation:1', { draft: { text: 'discussion' } }))
   assert.deepEqual([h.api().text, h.api().recoverableDraft], ['unrelated', null])
@@ -737,6 +740,7 @@ test('an explicit draft command owns its model overrides and cannot fall through
   const commandRegistry = createComposerCommandRegistry()
   const command = { ...pingCommand, spec: { ...pingCommand.spec, acceptsArgs: true, argField: 'question', requiresClient: true, composerDraft: true } } as const
   const h = await mount({ commandRegistry, slashPluginCommands: [command] })
+  setGroup(h, 'a')
   const handle = vi.fn(async () => {})
   const remove = commandRegistry.register(command.pluginId, 'ping', handle)
   for (const modelScope of ['session', 'nextTurn'] as const) {
@@ -747,7 +751,7 @@ test('an explicit draft command owns its model overrides and cannot fall through
     await actSend(h)
     assert.ok(handle.mock.calls.length > 0)
     assert.deepEqual(handle.mock.calls.at(-1), [{ args: 'Question', source: 'slash', draft: {
-      expectedScope: null, profileId: conv(1).profileId, ...(modelScope === 'session' ? { model: 'test/other', thinkingLevel: 'high' }
+      expectedScope: { pluginId: 'test:teams', id: 'a' }, profileId: conv(1).profileId, ...(modelScope === 'session' ? { model: 'test/other', thinkingLevel: 'high' }
         : { nextTurnModel: 'test/other', nextTurnThinkingLevel: 'high' }),
     } }])
     assert.equal(h.api().modelOverride, undefined)
@@ -771,6 +775,7 @@ test('draft command settles only submitted content when references change in fli
   const commandRegistry = createComposerCommandRegistry()
   const cmd = { ...pingCommand, spec: { ...pingCommand.spec, acceptsArgs: true, composerDraft: true } } as const
   const h = await mount({ commandRegistry, slashPluginCommands: [cmd] })
+  setGroup(h, 'a')
   const gate = deferred<void>()
   commandRegistry.register(cmd.pluginId, 'ping', () => gate.promise)
   const ref = { id: 'one', label: 'File', provider: 'test:files' }
@@ -786,6 +791,7 @@ test.each([false, true])('late command completion clears only its own saved draf
   const commandRegistry = createComposerCommandRegistry()
   const cmd = { ...pingCommand, spec: { ...pingCommand.spec, acceptsArgs: true, composerDraft: true } } as const
   const h = await mount({ commandRegistry, slashPluginCommands: [cmd] })
+  setGroup(h, 'a')
   const gate = deferred<void>()
   commandRegistry.register(cmd.pluginId, 'ping', () => gate.promise)
   act(() => h.api().setDraftState('Question'))
@@ -845,10 +851,9 @@ test('retrying a failed upload preserves the project captured when selecting the
     id: 'spec', conversationId, kind: 'upload', name: file.name, path: file.name, mimeType: 'text/plain', size: file.size, createdAt: 1,
   })
   await act(async () => h.api().retryUpload(h.api().uploadTasks[0]!.key))
-  await actSend(h)
-  assert.match(h.confirmation.questions[0]!, /Alpha.*Beta/)
+  assert.equal(h.api().uploadTasks[0]?.status, 'failed')
+  assert.equal(h.api().attachments.length, 0)
   assert.equal(api.submits.length, 0)
-  assert.equal(h.api().attachments[0]?.artifactId, 'spec')
 })
 
 test.each(['working', 'ask'] as const)('group confirmation rechecks the temporary model when %s starts', async change => {

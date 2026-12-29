@@ -335,7 +335,7 @@ describe('mobile-bottom-nav', () => {
     await checkFocus()
     await openListboxAndClick((await openDrawer(host)).querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitForCondition(() => !!host.querySelector('.agent-standby-pane[data-agent="assistant"]'))
-    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/demo:teams\/a\?draft=[a-f0-9]{32}&node=remote&cwd=%2Fwork%2Ftools$/)
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/demo:teams\/a\?draft=[a-f0-9]{32}$/)
   })
 
   test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {

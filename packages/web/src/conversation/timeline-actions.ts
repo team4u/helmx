@@ -21,8 +21,8 @@ export type TimelineEntryActions = ReturnType<typeof useTimelineEntryActions>
 
 /** Both ArrowUp and the row action must use the complete server input, including a late placement. */
 export async function withdrawForEdit(
-  { store, conversation, independent, pushNotice, t }: {
-    store: HelmxExternalStore | null; conversation: ConversationSummary; independent?: boolean
+  { store, conversation, personalAssistant, pushNotice, t }: {
+    store: HelmxExternalStore | null; conversation: ConversationSummary; personalAssistant?: boolean
     pushNotice: HelmxStoreActions['pushNotice']; t: WebMessageTranslator
   },
   submissionId: number, preview: EditRequestTarget, restore: (target: EditRequestTarget) => boolean,
@@ -35,8 +35,8 @@ export async function withdrawForEdit(
     pushNotice({ type: 'notification', level: 'warning', target, title: t('composer.command.checkGroup') })
     return
   }
-  const personal = independent || (store && canUseAssistant(store.zustand.getState(), conversationId, conversation))
-  const withdrawn: EditRequestTarget['withdrawn'] = { groups: membership.groups, ...(personal && { independent: true }) }
+  const personal = personalAssistant || (store && canUseAssistant(store.zustand.getState(), conversationId, conversation))
+  const withdrawn: EditRequestTarget['withdrawn'] = { groups: membership.groups, ...(personal && { personalAssistant: true }) }
   try {
     const { status, entryId, input } = await conversationsApi.withdraw(conversationId, submissionId)
     if (stale()) return

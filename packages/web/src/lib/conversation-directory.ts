@@ -32,6 +32,7 @@ export function readGroupCatalog(doc: unknown): ReadonlyMap<string, Conversation
     if (!isGroup(group) || groups.has(group.id)) return
     groups.set(group.id, group)
   }
+  if (doc.defaultGroupId !== undefined && (!nonBlank(doc.defaultGroupId) || !groups.has(doc.defaultGroupId) || groups.get(doc.defaultGroupId)?.archived)) return
   catalogs.set(doc, groups)
   return groups
 }
@@ -65,8 +66,22 @@ export function draftGroup(scope: DraftScope, items: ReadonlyArray<{ pluginId: s
   }
 }
 
-export function readSessionGroup(value: unknown, field: string): string | null | undefined {
-  if (value === null) return null
+export function defaultDraftScope(items: ReadonlyArray<{ pluginId: string; spec: SidebarItemSpec }>, getDoc: (key: string) => unknown): DraftScope | undefined {
+  for (const { pluginId, spec } of items) {
+    const name = spec.conversationGroups?.doc
+    if (!name) continue
+    const doc = getDoc(`${pluginId}/${name}`)
+    if (isRecord(doc) && nonBlank(doc.defaultGroupId) && readGroupCatalog(doc)) return { pluginId, id: doc.defaultGroupId }
+  }
+}
+
+export function hasProjectChoice(groups: ReadonlyMap<string, ConversationGroup>) {
+  let count = 0
+  for (const group of groups.values()) if (!group.archived && ++count > 1) return true
+  return false
+}
+
+export function readSessionGroup(value: unknown, field: string): string | undefined {
   const group = isPlainObject(value) ? value[field] : undefined
   return typeof group === 'string' && group.length ? group : undefined
 }

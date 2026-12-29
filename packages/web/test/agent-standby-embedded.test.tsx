@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { act } from 'react'
 import { afterEach, test } from 'vitest'
-import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
 import { ScreenHostContext, UiScope, UiStateScope, UiStateStore } from '@helmx/ui'
 import { getStandbyDraft, resolveTopicDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { getStandbyFocusRequest, requestStandbyFocus } from '../src/conversation/standby-focus.js'
@@ -12,8 +11,7 @@ import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import type { AgentTarget } from '../src/lib/target-path-model.js'
 import { makePlugin } from './helpers/fixtures.js'
-import { createMemoryUiStateStorage, makeTestStore } from './helpers/store.js'
-import { getLastCreatedDraftScope } from '../src/conversation/last-created-draft-scope.js'
+import { makeTestStore } from './helpers/store.js'
 import {
   DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
 } from './helpers/standby-app-harness.js'
@@ -45,7 +43,7 @@ async function mountProject(split = false, uiState?: UiStateStore) {
       { pluginId: 'team', surface: 'screen', spec: { id: 'list', label: 'Projects', client: { module: 'index.tsx', export: 'List' } } },
       { pluginId: 'team', surface: 'sidebar.item', spec: { id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
     ],
-    pluginDocs: { 'team/groups': { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }], byConversation: {} } },
+    pluginDocs: { 'team/groups': { revision: 1, defaultGroupId: 'personal', groups: [{ id: 'alpha', label: 'Alpha', nodeId: 'remote-1', cwd: '/project' }, { id: 'personal', label: 'My space' }], byConversation: {} } },
     primaryTarget: split ? { kind: 'conversation', conversationId: 1 } : project,
     rightTarget: split ? project : null, focusedPanel: split ? 'split' : 'primary', uiState,
   })
@@ -74,46 +72,20 @@ function assertDraftMoved(store: ReturnType<typeof makeTestStore>, source: strin
   assert.equal(getStandbyFocusRequest()?.draftId, next.draftId)
 }
 
-test('personal retry checks server membership before reupload, retains the draft and submits with an independent guard after detach', async () => {
-  installStandbyFetch()
-  const target = resolveTopicDraft({ kind: 'agent', profileId: 'assistant' })
-  const store = makeTestStore({
-    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: target,
-    models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
-    modelDefaults: { defaultModel: 'test/model' },
-  })
-  mounted = await mountDomRoot(<HostStoreProviders value={store}><AgentStandbyPane {...target} /></HostStoreProviders>)
-  const editor = await waitForComposerEditor(mounted.host)
-  const personal = target.draftId
+test('retrying an upload keeps the creation scope before a membership event arrives', async () => {
+  const { key } = await mountProject()
   const file = new File(['private'], 'private.txt', { type: 'text/plain' })
-  await actType(editor, 'private draft')
-  act(() => updateStandbyDraft(personal, { localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }))
+  act(() => updateStandbyDraft(key, { text: 'draft', localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }))
   state.uploadFailures = 1
   await actClick(q('.btn-send'))
   await waitForCondition(() => !!q('.agent-standby-error'))
-  assert.equal(state.uploadCalls.length, 1)
-  assert.equal(getStandbyDraft(personal).conversationId, 9)
-  // No directory or SSE update in the sending window.
-  const setMembership = (member: boolean) => {
-    state.conversations = state.conversations.map(c => c.id === 9 ? { ...c, hasGroupMembership: member } : c)
-  }
-  setMembership(true)
-  await actClick(q('.agent-standby-error button'))
-  await waitForCondition(() => !!q('.agent-standby-error')?.textContent?.includes('belongs to a group'))
-  assert.equal(state.uploadCalls.length, 1)
-  assert.deepEqual(state.submitCalls, [])
-  assert.equal(getStandbyDraft(personal).text, 'private draft')
-  assert.ok(getStandbyDraft(personal).localFiles[0]?.file === file)
-  setMembership(false)
+  assert.equal(getStandbyDraft(key).conversationId, 9)
+  assert.ok(getStandbyDraft(key).localFiles[0]?.file === file)
   await actClick(q('.agent-standby-error button'))
   await waitForCondition(() => state.submitCalls.length === 1)
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
-  assert.equal(store.pendingHistoryMode, 'replace')
+  assert.deepEqual(state.uploadScopes, ['groups:team/groups/alpha', 'groups:team/groups/alpha'])
   assert.equal(state.createCalls.length, 1)
-  assert.deepEqual(state.submitCalls, [{ id: 9, body: {
-    text: 'private draft', attachments: ['art-2'], meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } },
-  } }])
-  assert.equal(getStandbyDraft(personal).text, '')
+  assert.deepEqual(state.submitCalls[0]?.body, { text: 'draft', attachments: ['art-2'], meta: { team: { scopeId: 'alpha' } } })
 })
 
 test('assistant standby uses the full editor, keeps a private draft across panels and replaces only the split on first send', async () => {
@@ -149,24 +121,9 @@ test('assistant standby uses the full editor, keeps a private draft across panel
   assert.equal(store.pendingHistoryMode, 'replace')
 })
 
-test('an embedded editor waits for the catalog to separate two model destinations', async () => {
-  const { store, root } = await mountProject()
-  const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: draft.draftScope }
-  const models = [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] },
-    { id: 'test/alternate', provider: 'test', modelId: 'alternate', defaultCwd: '/other', available: true, thinkingLevels: ['off'] }]
-  act(() => {
-    store.patchCatalog({ models })
-    updateStandbyDraft(resolveTopicDraft(target, store)!.draftId, { text: 'AAA', model: 'test/alternate' })
-    updateStandbyDraft(resolveTopicDraft(target, store)!.draftId, { text: 'BBB' })
-    store.patchCatalog({ assetsLoaded: false })
-  })
-  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
-  act(() => store.patchCatalog({ assetsLoaded: true, models }))
-  assert.equal((await waitForComposerEditor(root.host)).value, 'BBB')
-})
-
 test('group host follows changed defaults only after the current draft is clear', async () => {
-  const { store, root, key } = await mountProject()
+  const { store, root } = await mountProject()
+  const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: draft.draftScope })
   const setDefault = (profileId: string, cwd: string) => act(async () => store.updateLive(s => ({ ...s,
     pluginDocs: { 'team/groups': { revision: 2, byConversation: {}, groups: [{ id: 'alpha', label: 'Alpha', profileId, nodeId: 'remote-1', cwd }] } },
   })))
@@ -188,41 +145,14 @@ test('group host follows changed defaults only after the current draft is clear'
   assert.equal(getStandbyDraft(other.draftId).text, 'draft at a different path')
 })
 
-test('a profile directory overrides the explicit project environment only on selection and keeps the project on first send', async () => {
-  const { store, key } = await mountProject()
-  await act(async () => {
-    store.patchCatalog({ profiles: [{ id: 'assistant', nodeId: 'local', cwd: '/default', restrictToCwd: true, resources: [
-      { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' },
-      { kind: 'workspace', id: 'offline', name: 'Staging', nodeId: 'away', cwd: '/offline' },
-      { kind: 'workspace', id: 'gone', name: 'Missing', nodeId: 'gone', cwd: '/gone' },
-      { kind: 'workspace', id: 'remote', name: 'Build', nodeId: 'remote-2', cwd: '/src' },
-      { kind: 'workspace', id: 'local', name: 'Local', nodeId: 'local', cwd: '/src' },
-    ] }] })
-    store.updateLive(live => ({ ...live, nodes: [
-      { id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: true },
-      { id: 'remote-2', kind: 'byom', online: true }, { id: 'away', kind: 'byom', online: false },
-    ] }))
-  })
-  await actType(q<HTMLTextAreaElement>('textarea.composer-textarea'), 'Build this')
-  await actClick(q('.agent-standby-env-bar'))
+test('the embedded editor previews the project workspace and leaves its resolution to the server', async () => {
+  const { store, root } = await mountProject()
+  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
+  await actType(await waitForComposerEditor(root.host), 'Build this')
   assert.equal(q('.agent-standby-env-bar').title, 'remote-1 · /project')
-  const selector = q('button[aria-label="Profile directory"]')
-  await actClick(selector)
-  const options = [...document.querySelectorAll('[role="option"]')]
-  assert.equal(options.length, 4)
-  assert.equal(options[0]?.getAttribute('aria-disabled'), 'true')
-  assert.equal(options[1]?.getAttribute('aria-disabled'), 'true')
-  await actClick(options[0])
-  assert.equal(getStandbyDraft(key).envCustomized, false)
-  await actClick(options.find(o => o.textContent?.includes('Build')))
-  assert.equal(selector.textContent, 'Build · remote-2 · /src')
-  assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input').value, '/src')
-  await actClick(q('.agent-standby-env-actions button:last-child'))
-  assert.deepEqual(store.getPrimaryTarget(), project)
-  assert.equal(q('.agent-standby-env-bar').title, 'remote-2 · /src')
   await actClick(q('.btn-send'))
   await waitForCondition(() => state.submitCalls.length === 1)
-  assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-2', cwd: '/src' }])
+  assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: draft.draftScope }])
   assert.deepEqual(state.submitCalls[0], { id: 9, body: { text: 'Build this', meta: { team: { scopeId: 'alpha' } } } })
 })
 
@@ -245,7 +175,7 @@ test('embedded first send leaves focus alone, retains the anchored draft on fail
   assert.deepEqual(store.getPrimaryTarget(), project)
   await actClick(q('.agent-standby-error button'))
   await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-  assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-1', cwd: '/project' }])
+  assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: draft.draftScope, nodeId: 'remote-1', cwd: '/project' }])
   assert.deepEqual(state.submitCalls[1], { id: 9, body: { text: 'review project', meta: { team: { scopeId: 'alpha' } } } })
   assert.equal(getStandbyDraft(key).text, '')
   assert.equal(store.pendingHistoryMode, 'push')
@@ -259,40 +189,16 @@ test('embedded first send leaves focus alone, retains the anchored draft on fail
   assert.match(q('.composer-history-item').textContent!, /review project/)
 })
 
-test('new topic restores the last created project across reloads and clears it when an independent conversation is created', async () => {
-  const localStorage = createMemoryUiStateStorage()
-  const newUiState = () => new UiStateStore({ localStorage, sessionStorage: null, autoBindUnload: false })
-  const { store, root } = await mountProject(false, newUiState())
+test('global new topic uses the default directory entry after creating a project conversation', async () => {
+  const { store, root } = await mountProject()
   await actType(await waitForComposerEditor(root.host), 'project topic')
   await actClick(q('.btn-send'))
   await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-
-  const reloaded = newUiState()
-  try { assert.deepEqual(getLastCreatedDraftScope(reloaded), draft.draftScope) }
-  finally { reloaded.dispose() }
-  const source = { kind: 'overview' } as const
   await root.rerender(<HostStoreProviders value={store}><div /></HostStoreProviders>)
-  await act(async () => {
-    store.actions.openTarget(source)
-    await startNewTopic(store)
-  })
+  await act(async () => startNewTopic(store, { source: { kind: 'overview' } }))
   const scoped = store.getPrimaryTarget()
   assert.ok(scoped.kind === 'agent' && scoped.draftId)
-  assert.deepEqual(scoped, { kind: 'agent', profileId: 'assistant', draftScope: draft.draftScope, draftId: scoped.draftId })
-
-  await act(async () => startNewTopic(store, { source, scope: null }))
-  const standalone = store.getPrimaryTarget()
-  assert.ok(standalone.kind === 'agent' && standalone.draftId)
-  assert.deepEqual(standalone, { kind: 'agent', profileId: 'assistant', draftId: standalone.draftId })
-  assert.notEqual(standalone.draftId, scoped.draftId)
-  await root.rerender(<HostStoreProviders value={store}><AgentStandbyPane {...standalone} /></HostStoreProviders>)
-  await actType(await waitForComposerEditor(root.host), 'independent topic')
-  await actClick(q('.btn-send'))
-  await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-  await act(async () => startNewTopic(store, { source }))
-  const next = store.getPrimaryTarget()
-  assert.ok(next.kind === 'agent' && next.draftId)
-  assert.deepEqual(next, { kind: 'agent', profileId: 'assistant', draftId: next.draftId })
+  assert.deepEqual(scoped.draftScope, { pluginId: 'team', id: 'personal' })
 })
 
 test('restoring a template inside a screen leaves the existing input focused and makes slots editable', async () => {

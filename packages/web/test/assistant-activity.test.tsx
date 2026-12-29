@@ -25,7 +25,7 @@ afterEach(() => { resetPluginClientCache(); vi.restoreAllMocks(); viewport.resto
 
 const pluginId = 'team'
 const directory = {
-  revision: 1, groups: [{ id: 'one', label: 'Alpine' }, { id: 'two', label: 'Canyon' }],
+  revision: 1, defaultGroupId: 'home', groups: [{ id: 'home', label: 'My space' }, { id: 'one', label: 'Alpine' }, { id: 'two', label: 'Canyon' }],
   byConversation: { 1: 'one', 3: 'one', 4: 'two' },
 }
 function setup(point = false) {
@@ -43,7 +43,7 @@ function setup(point = false) {
     conversations: [
       makeConversation(1, { title: 'Release' }), child, done, makeConversation(4, { title: 'Cross-team request', status: 'blocked' }),
       makeConversation(5, { title: 'Standalone', profileId: 'coder' }), makeConversation(6, { title: 'Lint', parentConversationId: 5, status: 'error', lastError: 'Missing types' }),
-      makeConversation(7, { title: 'Another', status: 'done', unread: true }), makeConversation(8, { title: 'Check back', updatedAt: 100 }), makeConversation(9, { title: 'Settled' }),
+      makeConversation(7, { hasGroupMembership: true, inDefaultGroup: true, title: 'Another', status: 'done', unread: true }), makeConversation(8, { hasGroupMembership: true, inDefaultGroup: true, title: 'Check back', updatedAt: 100 }), makeConversation(9, { hasGroupMembership: true, inDefaultGroup: true, title: 'Settled' }),
     ],
     pendingAsks: [
       makeAsk({ conversationId: 2, id: 'a', title: 'Older', createdAt: 80 }),
@@ -56,8 +56,8 @@ function setup(point = false) {
 
 test('the assistant route reuses one real conversation tab and one ordinary sidebar row', async () => {
   viewport.set(1280)
-  const linked = makeConversation(7, { title: 'Linked', status: 'working', updatedAt: 100 })
-  const store = makeTestStore({ conversations: [linked, makeConversation(8, { title: 'Independent', updatedAt: 90 })], primaryTarget: { kind: 'conversation', conversationId: 8 } })
+  const linked = makeConversation(7, { hasGroupMembership: true, inDefaultGroup: true, title: 'Linked', status: 'working', updatedAt: 100 })
+  const store = makeTestStore({ conversations: [linked, makeConversation(8, { hasGroupMembership: true, inDefaultGroup: true, title: 'Independent', updatedAt: 90 })], primaryTarget: { kind: 'conversation', conversationId: 8 } })
   await withStoreRoot(store, <Sidebar />, async ({ host }) => {
     assert.match(host.textContent!, /Independent/)
     assert.equal(host.querySelectorAll('[data-conversation-id="7"]').length, 1)
@@ -77,7 +77,7 @@ test('the assistant route reuses one real conversation tab and one ordinary side
 
 test('assistant chat, changes and workbench share the same tab, timeline and composer on mobile', async () => {
   viewport.set(390)
-  const conv = makeConversation(7, { title: 'Long running chat' })
+  const conv = makeConversation(7, { hasGroupMembership: true, inDefaultGroup: true, title: 'Long running chat' })
   const store = makeTestStore({ primaryTarget: { kind: 'assistant' }, conversations: [conv],
     conversationDetails: { 7: makeConversationDetail({ ...conv, entries: [makeUserEntry('Earlier input', { id: 11 })] }) },
     plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
@@ -103,13 +103,13 @@ test('assistant chat, changes and workbench share the same tab, timeline and com
 
 test('assistant aliases resolve after the directory arrives, including a retained split and the locked source', () => {
   const store = setup()
-  store.updateLive(s => ({ ...s, pluginDocs: {} }))
+  store.setSseConnected(false)
   store.actions.openTarget('assistant', { split: true })
   store.actions.openTarget({ kind: 'overview' })
   store.actions.openTarget('assistant')
   store.actions.openTarget({ kind: 'models' }, { split: true })
   store.actions.setRightLocked(true)
-  store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': directory } }))
+  store.setSseConnected(true)
   assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/8')
   assert.equal(store.getNavSlice().rightLockKey, 'c/8')
   assert.equal(store.getRightTarget()?.kind, 'models')
@@ -120,7 +120,7 @@ test('assistant aliases resolve after the directory arrives, including a retaine
 })
 
 test('a delayed catalog merges an existing conversation tab and preserves both workbenches without switching the selected frame', () => {
-  const store = makeTestStore({ conversations: [makeConversation(1)] })
+  const store = makeTestStore({ conversations: [makeConversation(1, { inDefaultGroup: true })] })
   store.setSseConnected(false)
   store.actions.openRightWorkbench({ tab: 'artifacts' })
   store.actions.openTarget('assistant')
@@ -143,7 +143,7 @@ test('assistant shortcut ignores other profiles, non-human roots, children, arch
     makeConversation(1, { updatedAt: 99 }), makeConversation(2, { updatedAt: 98, parentConversationId: 1 }),
     makeConversation(3, { updatedAt: 97, hasGroupMembership: true }), makeConversation(4, { updatedAt: 96, ownedBy: 'helmx' }),
     makeConversation(5, { updatedAt: 95, tags: [ARCHIVED_TAG] }), makeConversation(6, { updatedAt: 94, profileId: 'coder' }),
-    makeConversation(7, { pinned: true }), makeConversation(8, { updatedAt: 3 }), makeConversation(9, { updatedAt: 3 }),
+    makeConversation(7, { hasGroupMembership: true, inDefaultGroup: true, pinned: true }), makeConversation(8, { hasGroupMembership: true, inDefaultGroup: true, updatedAt: 3 }), makeConversation(9, { hasGroupMembership: true, inDefaultGroup: true, updatedAt: 3 }),
   ] }))
   store.actions.openTarget('assistant')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
@@ -153,12 +153,12 @@ test('assistant shortcut ignores other profiles, non-human roots, children, arch
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
   store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id < 7) }))
   store.actions.openTarget('assistant')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' }, draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'home' } }) })
   store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConversation(10)] }))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' }, draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'home' } }) })
 })
 
-test('a scoped assistant keeps project changes while the shortcut opens an independent conversation', async () => {
+test('a scoped assistant keeps project changes while the shortcut opens a personal conversation', async () => {
   const store = setup()
   store.actions.openTarget('conversation:1')
   await withStoreRoot(store, <><Sidebar /><ChangesButton conversationId={1} /></>, async ({ host }) => {
@@ -166,22 +166,22 @@ test('a scoped assistant keeps project changes while the shortcut opens an indep
     act(() => store.actions.openTarget('assistant'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
     await actClick(mustQuery(host, '.sidebar-new-topic-btn'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' }, draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'home' } }) })
   }, { tooltip: true })
 })
 
 test('offline assistant waits for a fresh snapshot before resolving the shortcut', async () => {
-  const store = makeTestStore({ conversations: [makeConversation(7)], primaryTarget: { kind: 'assistant' }, sseConnected: false })
+  const store = makeTestStore({ conversations: [makeConversation(7, { hasGroupMembership: true, inDefaultGroup: true })], primaryTarget: { kind: 'assistant' }, sseConnected: false })
   await withStoreRoot(store, <AssistantShortcut />, async ({ host }) => {
     assert.ok(!host.querySelector('textarea'))
-    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(8)] })))
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(8, { hasGroupMembership: true, inDefaultGroup: true })] })))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'assistant' })
     act(() => store.setSseConnected(true))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
   })
 })
 
-test('an independent assistant includes unrelated trees and opens the original child approval without a work record', async () => {
+test('a personal assistant includes unrelated trees and opens the original child approval without a work record', async () => {
   const store = setup()
   store.actions.openTarget('conversation:8')
   await withFetchJson({}, async stub => withStoreRoot(store, <ChangesButton conversationId={8} />, async ({ host }) => {
@@ -200,7 +200,7 @@ test('an independent assistant includes unrelated trees and opens the original c
   }))
 })
 
-test('project from descendant, global and independent counts follow directory membership, blockers and active requests', async () => {
+test('project from descendant, global and default project counts follow directory membership, blockers and active requests', async () => {
   const store = setup()
   viewport.set(390)
   await withStoreRoot(store, <><ChangesButton /><ChangesButton conversationId={2} /><ChangesButton conversationId={5} /></>, async ({ host }) => {
@@ -275,7 +275,7 @@ test('only the current related scope excludes the viewer across status changes, 
 })
 
 test('the personal assistant stays in Global and never appears in its own related list', async () => {
-  const store = makeTestStore({ conversations: [makeConversation(1, { status: 'working' })] })
+  const store = makeTestStore({ conversations: [makeConversation(1, { status: 'working', inDefaultGroup: true })] })
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
     await actClick(mustQuery(host, 'button'))
     const dialog = mustQuery(document, '[role="dialog"]')
@@ -441,6 +441,15 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
   })
 })
 
+function assignPeers(store: ReturnType<typeof makeTestStore>, ...ids: number[]) {
+  store.updateLive(s => ({ ...s,
+    uiContributions: [...s.uiContributions, { pluginId, surface: 'sidebar.item', spec: {
+      id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' },
+    } }],
+    pluginDocs: { 'team/groups': { ...directory, byConversation: Object.fromEntries(ids.map(id => [id, 'one'])) } },
+  }))
+}
+
 function mountThreads(store: ReturnType<typeof makeTestStore>, Threads: (props: ConversationThreadsSlotProps) => React.ReactNode) {
   seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
   store.updateLive(s => ({ ...s, plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
@@ -456,6 +465,7 @@ test('header registration counts a request needing attention once alongside a co
   const archived = makeConversation(4, { tags: [ARCHIVED_TAG] })
   const store = makeTestStore({ conversations: [owner, done, running, archived],
     conversationDetails: { 1: makeConversationDetail(owner) } })
+  assignPeers(store, 1, 2, 3, 4)
   mountThreads(store, function Threads({ registerRelated }) {
     useLayoutEffect(() => registerRelated?.([1, 2, 3, 4], [], [1, 3, 4]), [registerRelated])
     useLayoutEffect(() => registerRelated?.([3], [], [3]), [registerRelated])
@@ -530,9 +540,10 @@ test('related cards keep requests visible and follow the conversation when viewe
   })
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(native)
   const call = vi.spyOn(coreRpc, 'call')
+  assignPeers(store, 1, 2, 3)
   const related = { ids: new Set([1, 2, 3]), completed: new Map() }
   await withStoreRoot(store, <ChangesButton conversationId={1} related={related} />, async ({ host }) => {
-    await actClick(mustQuery(host, '[aria-label="Related · This conversation 1"]'))
+    await actClick(mustQuery(host, 'button'))
     const dialog = mustQuery(document, '[role="dialog"]')
     const check = (bucket: string, light?: string) => {
       const card = mustQuery(dialog, `[data-section="bucket:${bucket}"] [data-conversation-id="2"]`)
@@ -547,7 +558,7 @@ test('related cards keep requests visible and follow the conversation when viewe
     check('idle')
     assert.equal(call.mock.calls.length, 0)
     await actClick(buttonByText(dialog, 'Mark all read (1)'))
-    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 12 }]])
+    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 12, expectedScope: 'groups:team/groups/one' }]])
     const update = (changes: Partial<typeof peer>) => act(() => store.updateLive(s => ({ ...s, conversations: [owner, { ...peer, ...changes }, native] })))
     update({ status: 'working', quiet: true, doing: 'Private progress' })
     check('running', 'working')
@@ -565,8 +576,9 @@ test('related cards keep requests visible and follow the conversation when viewe
 
 test('relation urgency combines with native child activity, preserves source order and hides restricted signals', async () => {
   const conversations = Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, { profileId: 'coder' }))
-  const store = makeTestStore({ conversations: [...conversations, makeConversation(8, { parentConversationId: 3, status: 'working' }),
-    makeConversation(9, { parentConversationId: 4, status: 'error', lastError: 'Tree error' })] })
+  const store = makeTestStore({ conversations: [...conversations, makeConversation(8, { hasGroupMembership: true, inDefaultGroup: true, parentConversationId: 3, status: 'working' }),
+    makeConversation(9, { hasGroupMembership: true, inDefaultGroup: true, parentConversationId: 4, status: 'error', lastError: 'Tree error' })] })
+  assignPeers(store, 1, 2, 3, 4, 5, 6, 7)
   mountThreads(store, function Threads({ registerChanges }) {
     useLayoutEffect(() => registerChanges?.([
       { conversationId: 2, activity: 'running', updatedAt: 1 },
@@ -597,7 +609,7 @@ test('relation urgency combines with native child activity, preserves source ord
 
 test.each([true, false])('sparse wide range pages idle roots on demand only, project=%s', async project => {
   const store = setup()
-  const owner = makeConversation(project ? 1 : 8)
+  const owner = makeConversation(project ? 1 : 8, { inDefaultGroup: !project })
   const live = [owner, makeConversation(3, { status: 'working' })]
   const cold = Array.from({ length: CONVERSATION_TREE_DEFAULT_LIMIT + 1 }, (_, i) => makeConversation(100 + i, { title: `Older ${i}`, createdAt: 100 + i }))
   const byConversation = { ...directory.byConversation, ...Object.fromEntries(cold.map(c => [c.id, 'one'])) }
@@ -664,6 +676,7 @@ test('the related dialog retains an older source outside the live set, opens its
     uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
       client: { module: 'threads.tsx', export: 'Threads' } } }],
   })
+  assignPeers(store, 1, 42)
   const cold = makeConversation(42, { title: 'Original discussion' })
   await withFetchJson([{ match: 'GET /api/conversations', respond: () => ({ conversations: [cold], watermark: { bootId: 'sparse', seq: 1 } }) }], async ({ calls }) => {
     await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
@@ -698,6 +711,7 @@ test('a plugin-rendered completion keeps the host read actions without a second 
   }
   seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
   const call = vi.spyOn(coreRpc, 'call')
+  assignPeers(store, 1, 2)
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue({ ...done, unread: false })
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
     await actClick(mustQuery(host, 'button'))
@@ -708,7 +722,7 @@ test('a plugin-rendered completion keeps the host read actions without a second 
     assert.equal(call.mock.calls.length, 0)
     assert.ok(buttonByText(card, 'View result'))
     await actClick(buttonByText(card, 'Mark read'))
-    assert.deepEqual(patch.mock.calls, [[2, { unread: false, expectedStateSeq: 18 }]])
+    assert.deepEqual(patch.mock.calls, [[2, { unread: false, expectedStateSeq: 18, expectedScope: 'groups:team/groups/one' }]])
   })
 })
 
@@ -1004,7 +1018,7 @@ test('a failed read stays visible with a diagnostic, and a broken directory cann
   })
 })
 
-test('an independent child only sees its own execution subtree, even when siblings need attention', async () => {
+test('a personal child only sees its own execution subtree, even when siblings need attention', async () => {
   const store = makeTestStore({ conversations: [
     makeConversation(1), makeConversation(2, { parentConversationId: 1 }),
     makeConversation(3, { parentConversationId: 1, status: 'error', lastError: 'Unrelated' }),
