@@ -59,8 +59,8 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     for (const item of rows) {
       if (item.intent !== 'result') continue
       const owner = store.resolve(item.replyTo!)
-      delete item.resultRead
-      if (owner.requireReply && owner.delivery === 'delivered' && !await supersededAtAdmission(owner)) item.resultRead = false
+      if (await supersededAtAdmission(owner)) item.supersededAtAdmission = true
+      else delete item.supersededAtAdmission
     }
     for (const item of rows) {
       item.inputId = requestId

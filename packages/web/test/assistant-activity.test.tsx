@@ -449,7 +449,7 @@ function mountThreads(store: ReturnType<typeof makeTestStore>, Threads: (props: 
   }))
 }
 
-test('header registration deduplicates unread peers across native completions and clears them on unregister', async () => {
+test('header registration counts a request needing attention once alongside a conversation completion', async () => {
   const owner = makeConversation(1, { profileId: 'coder' })
   const done = makeConversation(2, { status: 'done', unread: true })
   const running = makeConversation(3, { status: 'working' })
@@ -457,7 +457,7 @@ test('header registration deduplicates unread peers across native completions an
   const store = makeTestStore({ conversations: [owner, done, running, archived],
     conversationDetails: { 1: makeConversationDetail(owner) } })
   mountThreads(store, function Threads({ registerRelated }) {
-    useLayoutEffect(() => registerRelated?.([1, 2, 3, 4], [], [1, 2, 2, 3, 4]), [registerRelated])
+    useLayoutEffect(() => registerRelated?.([1, 2, 3, 4], [], [1, 3, 4]), [registerRelated])
     useLayoutEffect(() => registerRelated?.([3], [], [3]), [registerRelated])
     return null
   })
@@ -465,13 +465,13 @@ test('header registration deduplicates unread peers across native completions an
     const badge = () => host.querySelector('.conversation-changes-trigger .badge')?.textContent
     await waitForCondition(() => badge() === '2')
     act(() => store.updateLive(s => ({ ...s, conversations: [owner, { ...done, unread: false }, running, archived] })))
-    assert.equal(badge(), '2')
+    assert.equal(badge(), '1')
     act(() => store.updateLive(s => ({ ...s, uiContributions: [] })))
     assert.equal(badge(), undefined)
   })
 })
 
-test('the header checks cold unread peers in one membership batch and does not load histories', async () => {
+test('the header checks cold peers needing attention in one membership batch and does not load histories', async () => {
   const store = setup(true)
   const doc = { groups: directory.groups, membership: 'session', revision: 1 }
   const owner = makeConversation(1, { profileId: 'coder' })
@@ -512,14 +512,14 @@ test('a cold viewer resolves its own project before showing any related peer', a
   })
 })
 
-test('message results survive viewing and a new run, and only native unread targets participate in read actions', async () => {
+test('related cards keep requests visible and follow the conversation when viewed, running, waiting or completed', async () => {
   const owner = makeConversation(1, { profileId: 'coder' })
   const peer = makeConversation(2, { status: 'done', unread: true, lastEntryId: 15 })
   const native = makeConversation(3, { status: 'done', unread: true, stateChangeSeq: 12 })
   const store = makeTestStore({ conversations: [owner, peer, native], primaryTarget: { kind: 'conversation', conversationId: 2 } })
   const rows: ConversationRelation[] = [
     { conversationId: 1, source: true, activity: 'needs_attention', updatedAt: 1 },
-    { conversationId: 2, activity: 'unread_done', unreadCount: 2, requestCount: 3, updatedAt: 2 },
+    { conversationId: 2, activity: 'idle', requestCount: 3, updatedAt: 2 },
     { conversationId: 2, activity: 'idle', updatedAt: 1 },
     { conversationId: 3, activity: 'idle', updatedAt: 3 },
   ]
@@ -530,22 +530,21 @@ test('message results survive viewing and a new run, and only native unread targ
   })
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(native)
   const call = vi.spyOn(coreRpc, 'call')
-  const related = { ids: new Set([1, 2, 3]), completed: new Map(), changeIds: new Set([1, 2]) }
+  const related = { ids: new Set([1, 2, 3]), completed: new Map() }
   await withStoreRoot(store, <ChangesButton conversationId={1} related={related} />, async ({ host }) => {
-    await actClick(mustQuery(host, '[aria-label="Related · This conversation 2"]'))
+    await actClick(mustQuery(host, '[aria-label="Related · This conversation 1"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
-    const check = (bucket: string, light: string) => {
+    const check = (bucket: string, light?: string) => {
       const card = mustQuery(dialog, `[data-section="bucket:${bucket}"] [data-conversation-id="2"]`)
-      assert.ok(card.querySelector(`.overview-card-status-slot [data-tone="${light}"]`))
+      assert.equal(card.querySelector('.overview-card-status-slot [data-tone]')?.getAttribute('data-tone'), light)
       assert.ok(buttonByText(card, 'Show requests'))
       assert.match(card.textContent!, /Message results/)
-      assert.ok(!card.querySelector('.overview-unread-mark-btn, .overview-unread-jump-btn'))
+      assert.equal(!!card.querySelector('.overview-unread-mark-btn'), bucket === 'unread_done')
       assert.equal(dialog.querySelectorAll('article[data-conversation-id="2"]').length, 1)
       assert.ok(!dialog.querySelector('[data-conversation-id="1"]'))
-      assert.ok(host.querySelector('[aria-label="Related · This conversation 2"]'))
     }
     await waitForCondition(() => !!dialog.querySelector('.assistant-card-actions button'))
-    check('unread_done', 'done')
+    check('idle')
     assert.equal(call.mock.calls.length, 0)
     await actClick(buttonByText(dialog, 'Mark all read (1)'))
     assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 12 }]])
@@ -555,8 +554,11 @@ test('message results survive viewing and a new run, and only native unread targ
     assert.doesNotMatch(dialog.textContent!, /Private progress/)
     update({ status: 'blocked', pendingAskCount: 1 })
     check('needs_attention', 'blocked')
-    update({ unread: false })
+    act(() => store.actions.openTarget('conversation:1'))
+    update({ status: 'done' })
     check('unread_done', 'done')
+    update({ unread: false })
+    check('idle')
     assert.equal(patch.mock.calls.length, 1)
   })
 })
@@ -567,12 +569,12 @@ test('relation urgency combines with native child activity, preserves source ord
     makeConversation(9, { parentConversationId: 4, status: 'error', lastError: 'Tree error' })] })
   mountThreads(store, function Threads({ registerChanges }) {
     useLayoutEffect(() => registerChanges?.([
-      { conversationId: 2, activity: 'running', unreadCount: 1, updatedAt: 1 },
-      { conversationId: 3, activity: 'unread_done', updatedAt: 1 },
+      { conversationId: 2, activity: 'running', updatedAt: 1 },
+      { conversationId: 3, activity: 'idle', updatedAt: 1 },
       { conversationId: 4, activity: 'running', updatedAt: 1 },
       { conversationId: 5, activity: 'needs_attention', failed: true, updatedAt: 1 },
-      { conversationId: 6, activity: 'needs_attention', failed: true, restricted: true, unreadCount: 2, updatedAt: 1 },
-      { conversationId: 7, activity: 'unread_done', source: true, updatedAt: 1 },
+      { conversationId: 6, activity: 'needs_attention', failed: true, restricted: true, updatedAt: 1 },
+      { conversationId: 7, activity: 'idle', source: true, updatedAt: 1 },
     ]), [registerChanges])
     return null
   })

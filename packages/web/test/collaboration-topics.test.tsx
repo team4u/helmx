@@ -55,7 +55,6 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
         return { items: state.relations, requests }
       }
       if (action === 'messages') return { items: state.messages.filter(m => m.messageId === input.messageId), total: 1, unavailable: [] }
-      if (action === 'mark_result_read') return { messageId: input.messageId, read: true }
       if (action === 'topics') {
         if (input.peerConversationId) return { topics: state.fullTopics ?? [] }
         const snapshot = state.topics
@@ -348,13 +347,13 @@ test('messages and discussions share one source card, while message-only peers r
   })
 })
 
-test('同会话按需展开分页，打开一条结果仅确认对应消息，刷新分组保留正文', async () => {
-  const peer = { conversationId: 4, updatedAt: 10, requestCount: 9, unreadCount: 2, activity: 'unread_done' }
+test('同会话按需展开分页，查看结果按消息定位，刷新分组保留正文和证据', async () => {
+  const peer = { conversationId: 4, updatedAt: 10, requestCount: 9, activity: 'running' }
   const h = fixture([], [peer, { conversationId: 5, restricted: true, requestCount: 1, updatedAt: 8 }])
   h.state.requests = Array.from({ length: 9 }, (_, n) => ({ rootMessageId: `root${n}`, latestMessageId: `append${n}`,
     sourceConversationId: 1, targetConversationId: 4, sourceEntryId: n + 10, updatedAt: 12, title: `Draft ${n}`,
-    activity: n < 2 ? 'unread_done' : n === 2 ? 'running' : 'idle', waiting: n >= 2, unread: n < 2, resultMessageId: n < 2 ? `answer${n}` : undefined }))
-  h.state.messages = [0, 1].map(n => ({ messageId: `answer${n}`, intent: 'result', unread: true, text: `Verified ${n}`,
+    activity: n === 2 ? 'running' : 'idle', waiting: n >= 2, resultMessageId: n < 2 ? `answer${n}` : undefined }))
+  h.state.messages = [0, 1].map(n => ({ messageId: `answer${n}`, intent: 'result', text: `Verified ${n}`,
     sourceConversationId: 4, targetConversationId: 1, sourceEntryId: 50 + n, evidence: [{ conversationId: 4, entryId: 70 + n }] }))
   await h.withMount(<Related />, async ({ container }) => {
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
@@ -372,14 +371,13 @@ test('同会话按需展开分页，打开一条结果仅确认对应消息，�
     const first = container.querySelector<HTMLElement>('.collab-requests .helmx-list-row')!
     await actClick(buttonByText(first, '原问题'))
     assert.deepEqual(h.logs.previews, [[1, 10]])
-    await actClick(buttonByText(first, '未读结果'))
-    const reads = () => h.logs.actions.filter(a => a.actionId === 'mark_result_read').map(a => a.input)
-    assert.deepEqual(reads(), [{ conversationId: 1, messageId: 'answer0' }])
-    h.state.relations = [{ ...peer, unreadCount: 1 }]
-    h.state.messages = h.state.messages.map(m => ({ ...m, unread: m.messageId !== 'answer0' }))
+    const prior = h.logs.actions.length
+    await actClick(buttonByText(first, '查看结果'))
+    assert.deepEqual(h.logs.actions.slice(prior).map(a => [a.actionId, a.input.messageId]), [['messages', 'answer0']])
+    h.state.relations = [{ ...peer, activity: 'idle' }]
     await h.revise()
     assert.match(document.body.textContent!, /Verified 0/)
-    assert.equal(reads().length, 1)
+    assert.ok(rows(container, 'idle').includes(rowFor(container, 'Phone')))
     await actClick(buttonByText(document.body, /证据 #4/))
     assert.deepEqual(h.logs.previews.at(-1), [4, 70])
   })
@@ -406,7 +404,7 @@ test('阻塞单独计入角标，刷新期间保留冷会话登记，原问题�
 })
 
 test('跨范围后丢弃迟到的请求页，恢复后不显示上次展开的旧正文', async () => {
-  const peer = { conversationId: 4, updatedAt: 1, requestCount: 1, unreadCount: 0, activity: 'idle' }
+  const peer = { conversationId: 4, updatedAt: 1, requestCount: 1, activity: 'idle' }
   const h = fixture([], [peer])
   const old = deferred<void>()
   h.state.requestDelay = old.promise

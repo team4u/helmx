@@ -10,7 +10,7 @@ export function useActivity(activity: ConversationActivity, related?: ReadonlySe
   const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, related, completed, viewed, asks }),
     [scope, directoryIssue, trees, directories, pending, background, viewed, asks, related, completed])
   const count = useMemo(() => {
-    // Keep each pending decision addressable, but count a peer's message receipts only once.
+    // Count each pending decision, then add peers needing attention outside the live list.
     const extra = new Set(changeIds)
     let changes = 0
     for (const item of items) {

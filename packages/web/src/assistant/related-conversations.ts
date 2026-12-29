@@ -43,17 +43,12 @@ export function peerInScope(activity: ConversationActivity, directories: readonl
     (project ? !!directory : !viewer.hasGroupMembership && !peer.hasGroupMembership) && (!include || include(peer))
 }
 
-export function hasUnreadMessage(row: ConversationRelation) {
-  return !row.restricted && (row.unreadCount === undefined ? row.activity === 'unread_done' : row.unreadCount > 0)
-}
-
 export interface RelatedDetails {
   root: ConversationSummary
   items: ActivityItem[]
   requests: (ActivityItem & { ask: NonNullable<ActivityItem['ask']> })[]
-  result?: ActivityItem
+  hasResult?: boolean
   resultShown?: boolean
-  unread?: boolean
   running?: boolean
   waiting?: boolean
   failed?: boolean
@@ -64,7 +59,6 @@ export interface RelatedDetails {
 export function relatedConversations(items: ActivityItem[], relations: readonly ConversationRelation[],
   t: WebMessageTranslator, sources: ConversationActivity, profiles: ReadonlyMap<string, string>, include?: readonly ConversationSummary[], currentId?: number,
   descendantCounts?: ReadonlyMap<number, number>) {
-  const { viewed } = sources
   const roots = sources.byRoot
   const cards = new Map<number, RelatedDetails>()
   const sourceIds = new Set<number>()
@@ -83,7 +77,6 @@ export function relatedConversations(items: ActivityItem[], relations: readonly 
     const card = add(root, !row.restricted)
     card.related = true
     if (!row.restricted) {
-      card.unread ||= hasUnreadMessage(row)
       card.running ||= row.activity === 'running'
       card.waiting ||= row.activity === 'needs_attention' && !row.failed
       card.failed ||= row.failed
@@ -97,20 +90,19 @@ export function relatedConversations(items: ActivityItem[], relations: readonly 
       card.requests.push({ ...item, ask: item.ask })
       continue
     }
-    if (item.kind === 'done') card.result = item
+    if (item.kind === 'done') card.hasResult = true
     if (item.kind === 'blocked') card.items.push(item)
   }
   for (const root of include ?? []) add(root, true)
   if (currentId !== undefined) cards.delete(currentId)
-  const selected = [...cards.values()].map(({ root, visible, result, running, unread, failed, waiting }) => {
+  const selected = [...cards.values()].map(({ root, visible, hasResult = false, running, failed, waiting }) => {
     const tree = visible ? roots.get(root.id) ?? childActivity(root, sources)
-      : restrictedTree(root, !!result)
+      : restrictedTree(root, hasResult)
     const card = cardFromTree(tree, visible ? sources.background : emptyBackground, visible ? profiles.get(root.profileId) ?? root.profileId : '', t)
-    // Viewing a conversation only suppresses its own receipt. Never mutate the cached overview card.
+    // collectChanges already checked viewing and scope before exposing a completion.
     const hasError = tree.hasError || !!failed
     const hasWaiting = tree.hasWaiting || !!waiting
-    const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive: tree.hasMachineActive || !!running },
-      !!unread || tree.bucket === 'unread_done' && !viewed.has(root.id))
+    const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive: tree.hasMachineActive || !!running }, hasResult)
     const serverDescendantCount = visible ? descendantCounts?.get(root.id) : undefined
     return bucket === card.bucket && hasError === card.hasError && hasWaiting === card.hasWaiting && serverDescendantCount === undefined
       ? card : { ...card, bucket, hasError, hasWaiting, serverDescendantCount }

@@ -325,18 +325,18 @@ test('静默复核期间用户插话独立排队，不把内部复核或下一�
     assert.equal(conversations.getConversation(source).quiet, true)
     const review = await card()
     assert.equal(review.items[0]?.activity, 'running')
-    assert.equal(review.requests?.[0]?.unread, true)
+    assert.ok(review.requests?.[0]?.resultMessageId)
     const human = await conversations.submitInput(source, '下一问', { whenBusy: 'steer' })
     assert.equal(human.status, 'accepted')
     assert.equal((await conversations.readQueuedInput(source, human.submissionId))?.mode, 'followUp')
   } finally { resume.resolve() }
-  await delivered
+  const receipt = await delivered
   await conversations.waitForIdle(source)
   assert.deepEqual(await visible(), ['构建验证通过。', '这是下一问的回答。'])
   const result = (await card()).requests?.[0]
-  assert.equal(result?.activity, 'unread_done')
-  await call('mark_result_read', { conversationId: source, messageId: result?.resultMessageId })
-  assert.equal((await card()).items[0]?.activity, 'idle')
+  assert.equal(result?.activity, 'idle')
+  assert.equal(result?.resultMessageId, receipt.messageId)
+  assert.equal(conversations.getConversation(source).unread, true)
 })
 
 test('忙时积压的独立结果合并复核，主会话普通对话和最终结论各出现一次', async t => {
@@ -414,9 +414,11 @@ test('复核期间发起追加，不公开内部返工说明，新要求收到�
 
 test('阻塞默认静默，需要用户决定时只公开一次明确的问题', async t => {
   const first = await reviewFixture(t)
+  assert.equal(first.conversations.getConversation(first.source).unread, true)
   first.faux.setResponses([fauxAssistantMessage('正在检查阻塞')])
   await first.reply('blocked')
   assert.deepEqual(await first.visible(), [])
+  assert.equal(first.conversations.getConversation(first.source).unread, true)
   await assertRejectsCode(() => first.call('publish_reply', { messageIds: [first.row.messageId] }, first.source), 'message_conflict')
   const next = await reviewFixture(t)
   next.faux.setResponses([async () => {

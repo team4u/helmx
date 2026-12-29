@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
 import { ExecutionRows, MarkdownView, PluginQueryState, PluginSlot, truncateText, useConversationPreview, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, List, ListRow, MonoId, SearchBox, SegmentedControl, Stack, CopyButton, ToolDetailSection, formatTime } from '@helmx/ui'
@@ -8,19 +8,14 @@ import { MessageHandoff } from './handoff.tsx'
 import { useConversationLink, useText } from './model.ts'
 import { Pager } from './pager.tsx'
 
-export function MessageDetails({ item, close, refresh, actor, selected }: {
-  item: Message; close: () => void; refresh: () => void; actor?: number; selected?: boolean
+export function MessageDetails({ item, close, refresh, actor }: {
+  item: Message; close: () => void; refresh: () => void; actor?: number
 }) {
   const t = useText(), preview = useConversationPreview(), jump = useConversationLink(), ctx = usePluginContext()
   const [confirm, setConfirm] = useState<'stop_waiting' | 'withdraw' | 'handoff'>()
   const action = usePluginAction({ onSuccess: () => { setConfirm(undefined); refresh() } })
   const { messageId, sourceConversationId: from, targetConversationId: to, sourceEntryId, replyConversationId = from } = item
   const command = { messageId, conversationId: actor }
-  // A timeline batch can render multiple details. Only a deliberate single selection acknowledges a result.
-  const { run } = usePluginAction({ notifyError: true })
-  useEffect(() => {
-    if (selected && item.unread && actor === to && item.intent === 'result') void run('mark_result_read', { conversationId: actor, messageId })
-  }, [actor, to, messageId, selected, item.unread, item.intent, run])
   const canManage = actor === replyConversationId && item.waiting
   const withdraw = confirm === 'withdraw'
   const title = withdraw ? t('Withdraw queued message', '撤回排队消息') : t('Stop waiting for a reply', '停止等待回复')
@@ -84,7 +79,7 @@ export function MessageHistory({ targetConversationId, scope, close = () => {}, 
     </Stack>}
     <PluginQueryState query={changes.status === 'ready' ? query : changes} />
     {!!data?.unavailable.length && <Callout tone="warn">{data.unavailable.join(' · ')}</Callout>}
-    {item && <MessageDetails key={item.messageId} selected item={item} actor={targetConversationId} close={close} refresh={query.retry} />}
+    {item && <MessageDetails key={item.messageId} item={item} actor={targetConversationId} close={close} refresh={query.retry} />}
     {!selected && data && <><List label={title} density="compact">{data.items.map(m => <ListRow key={m.messageId} title={m.title || truncateText(m.text, 100)}
       description={`#${m.sourceConversationId} → #${m.targetConversationId} · ${formatTime(m.createdAt)}`} onSelect={() => select(m.messageId)} />)}</List>
       <Pager page={page} more={(page + 1) * limit < data.total} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} /></>}

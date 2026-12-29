@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { EmptyState, IconButton, List, StatusLight, VirtualRows } from '@helmx/ui'
+import { EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
@@ -80,7 +80,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   const sections = useMemo(() => conversationSections(model.cards, t, { sources: model.sources, collapsed: collapsed ?? new Set() }), [model, t, collapsed])
   const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => {
     const card = details.get(c.root.id)
-    return c.bucket === 'unread_done' && card?.result && card.visible && !card.resultShown
+    return c.bucket === 'unread_done' && card?.visible && !card.resultShown
   }).map(c => c.root.id)).slice(0, 4))
   const toggle = (key: string) => setCollapsed(new Set(sections.filter(section => section.key === key ? !section.collapsed : section.collapsed).map(section => section.key)))
   const open = (id: number, entry?: number) => {
@@ -93,18 +93,15 @@ export function RelatedConversations({ items, relations, actions, include, sourc
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
       embedded={{ ...expandedCards, viewerId: sources.scope?.id, directories: sources.directories,
-        hasNativeResult: id => !!details.get(id)?.result,
         receipt: id => {
           const card = details.get(id)
           return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
         },
         preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
-        supplement: ({ root, bucket }) => {
+        supplement: ({ root }) => {
           const card = details.get(root.id)!
           return {
             restricted: !card.visible,
-            status: bucket === 'unread_done' && card.unread && !card.result
-              ? <StatusLight size="sm" tone="done" role="status" aria-label={t('status.completed')} title={t('status.completed')} /> : undefined,
             previewResult: card.visible && !card.resultShown && previews.has(root.id),
             actions: <>
               {card.related && <CardActions id={root.id} attach={actions.attachActions} />}
