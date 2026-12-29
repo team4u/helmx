@@ -154,8 +154,8 @@ describe('right-stage-draft-guard', () => {
     // Dirty frames are never evicted; clean evicted frames fall back to their document title.
     await actType(draftInput('第二篇笔记.md'), 'unsaved draft')
     await waitForCondition(() => q(`.helmx-tab-strip-item[data-tab-key="${frameKey('第二篇笔记.md')}"]`)?.getAttribute('data-dirty') === 'true')
-    for (const p of ['a3.md', 'a4.md', 'a5.md', 'a6.md', 'a7.md', 'a8.md', 'a9.md']) await openDoc(p)
-    assert.equal(S().rightStage.tabs.length, 10)
+    for (let i = 3; i <= 7; i++) await openDoc(`a${i}.md`)
+    assert.equal(S().rightStage.tabs.length, 8)
     assert.deepEqual(mountedPaths().includes('第二篇笔记.md'), true)
     // The clean frames were evicted; the edited preview (dirty) survived too.
     assert.deepEqual([mountedPaths().includes('test.md'), mountedPaths().includes('preview.md')], [false, true])
@@ -165,12 +165,17 @@ describe('right-stage-draft-guard', () => {
     assert.equal(tabLabel('a3.md'), 'a3.md')
     assert.equal(qa('.right-stage-tab-bar .helmx-tab-strip-label').some((el) => el.textContent === 'Drafts'), false)
 
-    for (const p of ['a10.md', 'a11.md', 'a12.md', 'a13.md', 'a14.md']) await openDoc(p)
+    // Evict test.md, then force the tab cap to skip both older dirty documents.
+    await doAndSettle(() => {
+      for (let i = 8; i <= 13; i++) S().openTarget({ kind: 'screen', pluginId: PLUGIN, screenId: 'docs', params: { path: `a${i}.md` } }, { split: true })
+    })
     assert.equal(S().rightStage.tabs.length, 12)
+    assert.ok(!openPaths().includes('a3.md') && openPaths().includes('a13.md'))
     assert.equal(draftInput('preview.md').value, 'unsaved preview text')
     assert.equal(draftInput('第二篇笔记.md').value, 'unsaved draft')
 
     // Re-activating an evicted document remounts it and the live title takes over again.
+    assert.ok(!mountedPaths().includes('a7.md'))
     await selectDoc('a7.md')
     await waitForCondition(() => tabLabel('a7.md') === 'a7' && visibleDocPath() === 'a7.md')
     assert.equal(qa('[data-testid="doc-path"]').filter((el) => el.textContent === 'a7.md').length, 1)
