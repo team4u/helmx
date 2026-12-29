@@ -448,7 +448,10 @@ dispatchTest('only top-level peers can delegate or report, and the dispatch guar
   assert.equal(f.sent[0]?.opts.whenBusy, 'steer')
   await assertRejectsCode(() => h.report(dispatchId, 'x', {}, 3), 'conversation_scope_violation')
   assert.ok(h.coordination.pending(2))
-  assert.equal((await h.report(dispatchId, 'x', { conversationId: 2 }, 3)).targetConversationId, 2)
+  const receipt = await h.report(dispatchId, 'x', { conversationId: 2 }, 3)
+  assert.equal(receipt.targetConversationId, 2)
+  assert.equal(receipt.reportedByConversationId, 3)
+  assert.match(f.sent.at(-1)!.text, /from #3 on behalf of #2/)
 })
 
 dispatchTest('reports are durable before delivery and follow an explicit takeover across deletion and reboot, with no reply loop', async ({ f, h }) => {
@@ -1199,6 +1202,7 @@ dispatchTest('远程登记、查看、修订、等待和验收按指定参与方
   assert.equal((await h.work('update', accept, 3)).phase, 'completed')
   const record = (await h.list()).dispatches[0]!
   assert.deepEqual(record.changes?.map(c => c.actor), [3, 3, 3])
+  assert.equal(record.reports[0]?.reportedByConversationId, 3)
   assert.equal(record.decision?.actor, 3)
   assert.equal(record.ownerConversationId, 2)
 })

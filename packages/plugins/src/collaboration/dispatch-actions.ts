@@ -34,7 +34,7 @@ const listInput = s.object({
   limit: s.optional(s.integer({ minimum: 0, maximum: 100 })), offset: s.optional(s.integer({ minimum: 0 })),
 })
 const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid }
-const reportKeys = { reportId: id, kind, entryId }
+const reportKeys = { reportId: id, kind, entryId, reportedByConversationId: s.optional(cid) }
 const recipientConversationId = s.optional(cid)
 const reportFields = {
   ...identity, ...reportKeys, revision: cid, evidence: s.optional(evidence), delivery: s.enum(['pending', 'delivered', 'stored']),
@@ -90,7 +90,7 @@ export function dispatchMeta(task: Route) {
 export function reportMeta(report: Omit<ReportOutput, 'next'>) {
   return {
     renderer: 'collaboration:report', ...dispatchRoute(report), reportId: report.reportId, kind: report.kind,
-    ...pickDefinedFields(report, 'entryId', 'recipientConversationId'),
+    ...pickDefinedFields(report, 'entryId', 'recipientConversationId', 'reportedByConversationId'),
   }
 }
 
