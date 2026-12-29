@@ -29,6 +29,7 @@ import {
   saveFileToCas,
 } from '../../../scripts/lib/shared-cas.mjs';
 import { withFlight } from '../../../scripts/lib/singleflight.mjs';
+import { withWorkBudget } from '../../../scripts/lib/worktree-concurrency.mjs';
 
 const SCHEMA_VERSION = 2;
 /** Dependency, VCS and nested dist directories are never web build inputs or outputs (pruned at every depth). */
@@ -370,7 +371,8 @@ export async function runWebBuild(options = {}) {
       }
     });
 
-  const build = () => buildWebDist({ runVite, distDir, publicDir, cacheFile, cas, force, quiet });
+  const build = () => withWorkBudget({ repoRoot, env, signal, weight: 2 }, () =>
+    buildWebDist({ runVite, distDir, publicDir, cacheFile, cas, force, quiet }));
   if (!flightRoot) return build();
   return withFlight({ casRoot, key: `${cas.namespace}:${cas.key}`, signal }, () => restore() ?? build());
 }

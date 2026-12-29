@@ -25,6 +25,7 @@ import { collectFilesSorted, hashDirectoryInto, hashFileInto, isRegularFile } fr
 import { pruneDist, resolveTsBuildInfoFile } from './lib/prune-dist.mjs';
 import { readCasJson, resolveSharedCasRoot, restoreDirectoryFromCas, saveDirectoryToCas, writeCasJson } from './lib/shared-cas.mjs';
 import { acquireFlight, tryAcquireFlight } from './lib/singleflight.mjs';
+import { withWorkBudget } from './lib/worktree-concurrency.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import { pruneStalePluginDistDirs } from '../packages/plugins/scripts/clean-dist.mjs';
 
@@ -362,14 +363,15 @@ export async function runBuildPlan(plan, options, checks) {
     }
     return res.code;
   };
-  const compile = () => compileBackend(repoRoot, plan, { env, quiet, signal }, () => command(plan.tscCommand));
+  const budgeted = (cmd, weight = 1) => withWorkBudget({ repoRoot, env, signal, weight }, () => command(cmd));
+  const compile = () => compileBackend(repoRoot, plan, { env, quiet, signal }, () => budgeted(plan.tscCommand, 2));
 
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   try {
     const start = Date.now();
     const gates = checks ? [
-      step('lint', () => command(checks.lint)),
+      step('lint', () => budgeted(checks.lint)),
       step('hygiene', () => command(checks.hygiene)),
       step('typecheck-early', () => checks.typecheck(true, signal)),
     ] : [];

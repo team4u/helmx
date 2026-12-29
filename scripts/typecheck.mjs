@@ -34,6 +34,7 @@ import {
   writeCasJson,
 } from './lib/shared-cas.mjs';
 import { withFlight } from './lib/singleflight.mjs';
+import { withWorkBudget } from './lib/worktree-concurrency.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -385,7 +386,8 @@ export async function runParallelTypecheck(options = {}) {
     if (!force && meta && reuse(cachedEntry)) return skipped();
     const run = () => {
       if (!force && meta && sharedEntries().some(reuse)) return skipped();
-      return compileTarget({ target, meta, infoFile, seedHash, sharedKey, sharedEntries });
+      return withWorkBudget({ repoRoot, env, signal: controller.signal }, () =>
+        compileTarget({ target, meta, infoFile, seedHash, sharedKey, sharedEntries }));
     };
     if (!casRoot || !meta || force || env.CI === 'true' || env.CI === '1') return run();
     // Cold checkouts only know the project roots. Recheck the complete resolved

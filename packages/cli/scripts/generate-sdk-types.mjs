@@ -1179,9 +1179,11 @@ async function runSnapshotBuild() {
   const { cas, force, restore, generate } = prepareSnapshotWrite({ force: process.argv.includes('--force') });
   const hit = restore();
   if (hit) return hit;
-  if (force || !cas.casRoot || process.env.CI === 'true' || process.env.CI === '1') return generate();
+  const { withWorkBudget } = await import('../../../scripts/lib/worktree-concurrency.mjs');
+  const build = () => withWorkBudget({ repoRoot: defaultRepoRoot }, generate);
+  if (force || !cas.casRoot || process.env.CI === 'true' || process.env.CI === '1') return build();
   const { withFlight } = await import('../../../scripts/lib/singleflight.mjs');
-  return withFlight({ casRoot: cas.casRoot, key: `${cas.namespace}:${cas.key}` }, () => restore() ?? generate());
+  return withFlight({ casRoot: cas.casRoot, key: `${cas.namespace}:${cas.key}` }, () => restore() ?? build());
 }
 
 if (import.meta.main) {

@@ -61,6 +61,7 @@ import {
   saveDirectoryToCas,
 } from '../../../scripts/lib/shared-cas.mjs';
 import { withFlight } from '../../../scripts/lib/singleflight.mjs';
+import { withWorkBudget } from '../../../scripts/lib/worktree-concurrency.mjs';
 
 const SCHEMA_VERSION = 3;
 const PACKAGE_DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides'];
@@ -626,13 +627,13 @@ export async function copyAndPrebuildPluginClients(options = {}) {
         }
         const buildBundle = options.buildBundle ?? (await import('@helmx/plugin-build')).buildPluginClientBundleDir;
         const modules = [...new Set(buildRefs.map((r) => r.module))];
-        const built = await buildBundle({
+        const built = await withWorkBudget({ repoRoot, env, signal: options.signal }, () => buildBundle({
           pluginId: buildDef.id,
           clientRoot: buildDef.clientRoot,
           outDir,
           modules,
           npmRoots: clientNpmRootsOf(buildDef.npmDependencies),
-        });
+        }));
 
         for (const ref of buildRefs) {
           const entry = built.manifest.modules[ref.module];
