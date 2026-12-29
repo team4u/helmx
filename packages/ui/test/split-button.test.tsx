@@ -9,7 +9,7 @@ import { afterEach, test } from 'vitest'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
-import { actClick, actKey, actPointer, actRender, assertIncludesAll, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actPointer, actRender, assertIncludesAll, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 
 const { DropdownMenuItem, SplitButton } = await import('../src/index.js')
 afterEach(() => resetHappyDom())
@@ -37,6 +37,7 @@ test('触屏轻点结束才打开菜单，取消触摸不展开，选项需要�
       await actPointer(item, 'pointerup', touch)
       await actClick(item)
       assert.equal(selections, 1)
+      await waitForCondition(() => document.activeElement === trigger && trigger.getAttribute('aria-expanded') === 'false')
       await actKey(trigger, 'Enter')
       assert.ok(document.querySelector('[role="menu"]'))
     },

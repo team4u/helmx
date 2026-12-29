@@ -1,6 +1,6 @@
 import {
-  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, type ConversationSummary, type ConversationTracking,
-  type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
+  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, CONVERSATION_TREE_STATUS_GROUPS, conversationStatusGroup,
+  type ConversationSummary, type ConversationTracking, type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
 } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
@@ -117,7 +117,8 @@ export const OVERVIEW_DESCENDANT_LIMIT = 5
 export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope', 'fixed'] as const
 export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
-const STATUS_GROUPS = ['needs_attention', 'unread_done', 'running', 'following', 'quiet', 'resolved', 'archived'] as const
+const STATUS_GROUPS = CONVERSATION_TREE_STATUS_GROUPS.flatMap(status =>
+  status === 'quiet' ? [status, 'resolved'] as const : status)
 type StatusGroup = (typeof STATUS_GROUPS)[number]
 const compareBuckets = (a: OverviewCard, b: OverviewCard) => CONVERSATION_TREE_BUCKETS.indexOf(a.bucket) - CONVERSATION_TREE_BUCKETS.indexOf(b.bucket)
 const BUCKET_LABEL_KEYS: Record<StatusGroup, WebMessageKey> = {
@@ -320,8 +321,9 @@ function statusGroup(status: StatusGroup, t: WebMessageTranslator) {
 function groupByStatus(cards: readonly OverviewCard[], t: WebMessageTranslator, list: 'related' | 'sidebar', tracking?: Tracking) {
   const groups = new Map<StatusGroup, OverviewCard[]>()
   for (const card of cards) {
-    const state = card.bucket === 'quiet' && tracking?.get(card.root.id)
-    const key = state === 'open' ? 'following' : state === 'resolved' && list === 'related' ? 'resolved' : card.bucket
+    const state = tracking?.get(card.root.id)
+    const status = conversationStatusGroup(card.bucket, state)
+    const key = list === 'related' && status === 'quiet' && state === 'resolved' ? 'resolved' : status
     const group = groups.get(key)
     if (group) group.push(card)
     else groups.set(key, [card])

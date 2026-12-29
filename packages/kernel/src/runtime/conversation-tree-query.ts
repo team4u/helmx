@@ -1,7 +1,7 @@
 import { createHash, hash } from 'node:crypto'
 import {
   ARCHIVED_TAG, CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
-  collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection,
+  CONVERSATION_TREE_STATUS_GROUPS, collectBackgroundBadgeDocs, collectBackgroundBadgePanels, conversationStatusGroup, createPluginBackgroundActivityProjection,
   normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive, OVERVIEW_CARD_META_SLOT,
   isPlainObject, isRecord, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution, readConversationTrackingHistory,
   projectConversationAttention, projectConversationTracking, resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
@@ -433,6 +433,8 @@ function treeSearch(query: Query, snapshot: QuerySnapshot) {
   }
 }
 
+const statusGroupKeys = CONVERSATION_TREE_STATUS_GROUPS.map(status => `bucket:${status}`)
+
 function treeGrouping(query: Query, { directories: { directories, unavailableDirectories }, redact }: QuerySnapshot) {
   const { groupBy, scope, source, needle, date } = query
   const linked = directories.get(groupBy)
@@ -443,7 +445,6 @@ function treeGrouping(query: Query, { directories: { directories, unavailableDir
   const flat = groupBy === 'status' && query.bucket !== 'all' || groupBy === 'profile' && query.profileId ||
     groupBy === 'node' && query.nodeId || groupBy === 'project' && query.project || linked && scope?.startsWith(`${linked.key}/`)
   return ({ root, representative, bucket, profile, label, node, project, tracking }: Tree, child: boolean): Omit<Group, 'count'> => {
-    if (query.recentQuiet) return { key: 'bucket:quiet', kind: 'bucket' }
     if (source === 'all' && root.ownedBy === 'helmx') return { key: 'partition:automated', kind: 'source' }
     if (flat) return { key: 'flat', kind: 'flat' }
     if (linked) {
@@ -457,8 +458,7 @@ function treeGrouping(query: Query, { directories: { directories, unavailableDir
       const time = needle && !child ? root.updatedAt : Math.max(root.updatedAt, representative.updatedAt)
       return { key: `date:${date!.classify(time)}`, kind: 'date' }
     }
-    const status = bucket === 'quiet' && tracking ? tracking === 'open' ? 'following' : 'resolved' : bucket
-    return { key: `bucket:${status}`, kind: 'bucket' }
+    return { key: `bucket:${conversationStatusGroup(bucket, tracking)}`, kind: 'bucket' }
   }
 }
 
@@ -533,7 +533,7 @@ function rowIndex(query: Query, snapshot: QuerySnapshot) {
   }
   function finish() {
     const order = query.groupBy === 'date' ? ['date:today', 'date:yesterday', 'date:earlier'] : query.groupBy === 'status'
-      ? ['bucket:needs_attention', 'bucket:unread_done', 'bucket:running', 'bucket:following', 'bucket:quiet', 'bucket:resolved', 'bucket:archived'] : []
+      ? statusGroupKeys : []
     const sorted = [...sections.values()].sort((a, b) => Number(a.group.kind === 'source') - Number(b.group.kind === 'source') ||
       order.indexOf(a.group.key) - order.indexOf(b.group.key) || comparePosition(a.first, b.first))
     const revision = createHash('sha256').update(query.digest)
@@ -585,7 +585,7 @@ export function indexConversationTreeQuery(query: Query, snapshot: QuerySnapshot
     if (!archived) counts.all += hits.length
     if (query.bucket === 'all' ? archived : query.bucket !== tree.bucket) continue
     if (!query.recentQuiet) rows.append(tree, hits)
-    else if (tree.bucket === 'quiet' && !root.pinned && tree.tracking !== 'open') {
+    else if (!root.pinned && conversationStatusGroup(tree.bucket, tree.tracking) === 'quiet') {
       tree.position = [tree.position[0], 0, -root.updatedAt, -root.createdAt, -root.id]
       if (recent.length === query.recentQuiet && comparePosition(tree.position, recent.at(-1)!.position) >= 0) continue
       recent.push(tree)
