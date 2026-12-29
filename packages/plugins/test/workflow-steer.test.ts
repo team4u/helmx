@@ -306,7 +306,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
 })
 
 it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一子代理在挂起期间收到追加要求，结算只唤醒父会话一次（%s）', async (mode, t) => {
-  const app = await openWorkflowRuntime({ t, autoStart: true, prefix: 'wf-steer-native-' })
+  const app = await openWorkflowRuntime({ t, autoStart: true, prefix: 'wf-steer-native-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] } })
   const parentEntered = deferred<void>(), parentRelease = deferred<void>()
   const { faux } = app
   let releaseTool!: () => void
@@ -321,7 +321,7 @@ it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一�
         })
       },
     })
-    let sawSteer = false
+    let sawSteer = false, receivedReport = false
     faux.setResponses([
       fauxToolMsg('hold_for_steer', {}),
       async () => {
@@ -337,11 +337,7 @@ it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一�
     )) as { structuredOutput: { runId: string; execution: { conversationId: number } } }
     const { conversations, plugins } = app.kernel
     await waitFor(() => conversations.getConversation(childId).doing?.startsWith('hold_for_steer:') === true)
-    if (mode === 'busy') {
-      const parent = await conversations.setConversationRuntimeModel(1, { model: conversations.getConversation(1).model, thinkingLevel: 'low' })
-      assert.equal(parent.runtimeModelOverride, true)
-    }
-    await conversations.submitInput(1, '改用方案B', { requestId: 'ordinary' })
+    await conversations.submitInput(1, '改用方案B', { requestId: 'ordinary', ...(mode === 'busy' && { model: 'faux/faux-2' }) })
     await parentEntered.promise
     const correction = (await conversations.getConversationDetail(1)).entries.findLast(e => e.kind === 'helmx.input')!.data as { id: string }
     if (mode === 'parallel') {
@@ -365,7 +361,10 @@ it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一�
         sawSteer = ctx.messages.some((m) => m.role === 'user' && JSON.stringify(m.content).includes('改用方案B'))
         return fauxAssistantMessage('已按方案B完成')
       },
-      fauxAssistantMessage('主会话收到最终结果'),
+      ctx => {
+        receivedReport = ctx.messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('已按方案B完成'))
+        return fauxAssistantMessage('主会话收到最终结果')
+      },
     ])
     releaseTool()
     await app.kernel.conversations.waitForIdle(childId)
@@ -373,6 +372,7 @@ it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一�
     // The live summary can report completion before the result is persisted and delivered.
     await waitFor(() => !!readPersistedHeader(app.kernel, runId).notifiedAt)
     if (mode === 'busy') {
+      assert.partialDeepStrictEqual(conversations.getConversation(1), { model: 'faux/faux-2', runtimeModelOverride: true })
       const receipt = await conversations.getConversationSubmission(1, `helmx:subagent-report:${runId}`)
       assert.ok(receipt)
       assert.equal((await conversations.readQueuedInput(1, receipt.id))?.mode, 'steer')
@@ -382,7 +382,9 @@ it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一�
     const run = await inspectRun(app.kernel, runId)
     assert.equal(run.status, 'completed')
     assert.deepEqual(run.guidance, { inputId: correction.id })
-    assert.equal(conversations.getConversation(1).completionSeq, parentSeq + 1)
+    assert.partialDeepStrictEqual(conversations.getConversation(1), { completionSeq: parentSeq + 1, status: 'done', model: 'faux/faux-1' })
+    assert.equal(conversations.getConversation(1).runtimeModelOverride, undefined)
+    assert.equal(receivedReport, true)
     assert.equal(run.result, '已按方案B完成')
     const detail = await conversations.getConversationDetail(childId)
     assert.equal(detail.entries.filter(e => e.kind === 'helmx.input' && (e.data as { meta?: { runId?: string } })?.meta?.runId === runId).length, 1)

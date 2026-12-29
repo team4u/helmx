@@ -67,6 +67,7 @@ flowchart LR
 - **主控汇报投递（`deliverAgentReport`）**：主控 `<swarm_board_report>` 汇总经 50ms 微批窗口合并，通过 `ctx.host.deliverAgentReport` 投递，主控普通回合忙时默认插话。成员唤醒仍等成员空闲后合并投递。
   - `blocker` 与 `stall` 无论 `to` 或 `wake` 如何，均强制立即上报主控；
   - 寻址含 `coordinator` 且 `wake: true` 的非 `done` 消息（`handoff` / `review` / `brief` / 显式唤醒 `comment`）立即触发主控汇报冲刷，不阻塞发帖成员同回合继续工作；
+  - 主控有待答审批时暂存汇报，审批解除后重新投递。混合批次中先投递阻塞等已就绪的消息，记录尚未结算的 `done` 序号，重启后按回执恢复。
   - 寻址含 `coordinator` 且 `wake: true` 的 `done` 仅等待发帖成员自身回合结束即上报主控（不必等其他慢成员，主控可先着手审阅或合入切片；若当时仍有活跃成员且后者随后被动结束，全组空闲时自动补发 `idleCatchup` 汇报）。
 
 ### 3. 工作台深度协同、时间线与 Diff 直达

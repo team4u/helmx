@@ -394,6 +394,12 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       const affected = new Set<number>()
       for (const g of groupsById.values()) if (g.coordinatorConversationId === id || g.members.some((m) => m.conversationId === id)) affected.add(g.coordinatorConversationId)
       for (const coordId of affected) syncCoordinatorProjectionSafely(coordId)
+      // Approvals outside a running turn can clear without a turn_settled event.
+      const group = findActiveGroupByCoordinator(id)
+      if (group && !group.inflightReport && (group.coordinatorPendingSeq > group.coordinatorNotifiedSeq || group.lastReportHadActiveWorkers) &&
+          getCoordinator().readConversationOrUndefined(id)?.status !== 'blocked' && dispatcher.canFlushCoordinator(group)) {
+        void dispatcher.scheduleCoordinatorReport(group.id, COORDINATOR_BATCH_WINDOW_MS)
+      }
     },
 
     async onConversationDeleted(id: number) {

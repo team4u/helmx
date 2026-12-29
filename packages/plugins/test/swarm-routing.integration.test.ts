@@ -125,18 +125,20 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       await env.closeGroup({ groupId }, coord.id)
     })
 
-    test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', async () => {
+    test('swarm-int6: two independent done reports reach one busy coordinator turn after each worker settles', async () => {
       const env = getEnv()
       const { kernel } = env
       let groupId = '', coordId = 0
       const started = deferred<void>(), release = deferred<void>()
+      let consumed = ''
       try {
         ;({ coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Handover Coord', 'Handover Squad'))
         setSwarmRoleResponses(env.faux, {
           coder: [fauxBash('echo step one'), fauxBash('echo step two'), fauxBoardPost(['coordinator'], 'done', 'Shipped after two tool rounds.'), fauxAssistantMessage('Final summary.')],
+          tester: [fauxBoardPost(['coordinator'], 'done', 'Checks passed.'), fauxAssistantMessage('Test summary.')],
           coordinator: [
             async () => { started.resolve(); await release.promise; return fauxToolMsg('swarm_board_status', {}) },
-            fauxAssistantMessage('Coordinator received the final done report.'),
+            (ctx) => { consumed = extractUserText(ctx.messages); return fauxAssistantMessage('Coordinator received both reports.') },
           ],
         })
         await kernel.conversations.submitInput(coordId, 'Review the board while the worker is running.')
@@ -145,10 +147,14 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         await env.waitIdle(worker.workerConversationId)
         const reports = () => kernel.events.currentSnapshot().conversationLives?.find(l => l.conversationId === coordId)?.queuedInputs
         await waitFor(() => !!reports()?.length)
-        assert.deepEqual(reports()?.map(q => q.mode), ['steer'])
+        const tester = await env.dispatchWorker({ prompt: 'Run the checks.', name: 'tester' }, coordId)
+        await env.waitIdle(tester.workerConversationId)
+        await waitFor(() => reports()?.length === 2)
+        assert.deepEqual(reports()?.map(q => q.mode), ['steer', 'steer'])
         release.resolve()
-        await waitSwarmIdle(kernel, worker.workerConversationId, coordId)
-        assert.equal(kernel.conversations.getConversation(coordId).completionSeq, 1)
+        await waitSwarmIdle(kernel, worker.workerConversationId, tester.workerConversationId, coordId)
+        assert.partialDeepStrictEqual(kernel.conversations.getConversation(coordId), { completionSeq: 1, status: 'done' })
+        assertMatches(consumed, [/Shipped after two tool rounds/, /Checks passed/])
 
         const posts = await readBoardPosts(kernel, groupId)
         assert.equal(posts.filter((p) => p.from === 'system').length, 0)
@@ -156,7 +162,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         const workerDetail = await kernel.conversations.getConversationDetail(worker.workerConversationId, { limit: 50 })
         assert.equal(workerDetail.entries.some((e) => JSON.stringify(e.data ?? '').includes('swarm_silent_exit_nudge')), false)
         const reportInputs = await getBoardReportEntries(kernel, coordId)
-        assert.equal(reportInputs.length, 1)
+        assert.equal(reportInputs.length, 2)
         assert.match(JSON.stringify(reportInputs[0]!.data ?? ''), /\[done\] @coder/)
       } finally {
         release.resolve()
