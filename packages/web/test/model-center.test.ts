@@ -211,7 +211,7 @@ test('ModelCenter SSR: en/zh-CN chrome, drawer deep-link, empty/split, defaults 
     models: [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }), makeModel('openai', 'gpt-4o')],
   }, true)
   assertMatches(defaultsHtml, [
-    'Global model rules', 'The inheritance chain for new conversations', 'Save',
+    'Global model rules', 'After saving, conversations', 'Save',
     'aria-label="Global default model"', 'aria-label="Global compaction model"',
     'Not set (inherits system baseline)', 'Not set (use current conversation model)',
     'helmx-model-picker-field', 'helmx-model-picker-trigger', 'composer-model-button',
@@ -255,11 +255,13 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       await withModelCenter(e(ModelCenter, { inlineDialog: true }), {
         primaryTarget: { kind: 'models', tab: 'defaults' },
         models: [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }), makeModel('openai', 'gpt-4o-mini', { thinkingLevels: ['off', 'low', 'medium'] })],
-        modelDefaults: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high', defaultCompactionModel: 'openai/gpt-4o-mini', defaultCompactionThinkingLevel: 'low' },
+        modelDefaults: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high', defaultCompactionModel: 'openai/gpt-4o-mini', defaultCompactionThinkingLevel: 'low', modelThinkingLevels: { 'other/unused': 'off' } },
       }, async (m) => {
         assertMatches(m.container.textContent ?? '', ['Compaction:', 'openai/gpt-4o-mini'])
         assertMatches(m.container.querySelector('#model-defaults-model')!.textContent ?? '', ['claude-3-7-sonnet', 'high'])
         assertMatches(m.container.querySelector('#model-defaults-compaction-model')!.textContent ?? '', ['gpt-4o-mini', 'low'])
+        assert.ok(buttonByText(m.container, /^Save$/)?.disabled)
+        await actClick(m.container.querySelector<HTMLButtonElement>('button[aria-label="Remove this entry"]')!)
         await actClick(buttonByText(m.container, /^Save$/)!)
         assert.deepEqual(putBodies, [{ model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', compactionModel: 'openai/gpt-4o-mini', compactionThinkingLevel: 'low', modelThinkingLevels: {} }])
       })
@@ -308,7 +310,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
   )
 
   const cat = magpieCatalog(3)
-  const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], cat, enT)
+  const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [makeModel('magpie', 'gateway-model')], cat, enT)
   const writes: string[] = []
   await withFetchStub(
     async (input, init) => {
@@ -321,7 +323,9 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       await withModelCenter(e(ModelCenter, { providers: merged, inlineDialog: true }), { primaryTarget: { kind: 'models', providerId: 'magpie' } }, async (m) => {
         assert.ok(m.container.querySelector('input#model-drawer-base-url') === null)
         assert.match(m.container.textContent ?? '', /This endpoint is managed by the configuration of plugin builtin:magpie/)
+        await actClick(buttonByText(m.container, 'Disable all')!)
         await actClick(buttonByText(m.container, /^Save$/)!)
+        assert.ok(writes.length > 0)
         assert.equal(writes.filter((w) => w.includes('/api/providers')).length, 0)
       })
     },

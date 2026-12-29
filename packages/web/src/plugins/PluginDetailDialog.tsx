@@ -1,6 +1,6 @@
-import React, { useRef } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isPluginSummaryActive, resolveLocalizedText, type PluginSummary, type SkillSummary } from '@helmx/protocol/browser'
-import { Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, EmptyState, HelmxIcon, HelperText, KvGrid, LoadingState, MonoId, Stack } from '@helmx/ui'
+import { Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, EmptyState, HelmxIcon, HelperText, KvGrid, LoadingState, MonoId, ScreenSection, Stack, isImeComposingEvent } from '@helmx/ui'
 import { CollapsibleSettingsGroup, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useOptionalProfiles } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -8,18 +8,24 @@ import { useOptionalGroupedUi, useOptionalModels, useOptionalNodes, useOptionalP
 import type { ResolvedTarget } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
+import { DiscardChangesDialog } from '../ui/ResourceEditorDialogs.js'
 import { getPluginDescription, pluginErrorStageLabel } from './plugin-card-model.js'
 import { PluginScreenActions } from './PluginCard.js'
 import { isPluginFailed } from './plugin-center-model.js'
 import { formatInstalledAt, isInstallSourceSubmittable, pluginSourceBadgeLabel, pluginSourceDisplayText } from './plugin-package-model.js'
 import { PluginDoctorChecks, PluginSourceInput } from './PluginDoctorChecks.js'
 import { PluginCapabilitiesCard } from './plugin-detail/PluginCapabilitiesCard.js'
-import { PluginConfigForm } from './plugin-detail/PluginConfigForm.js'
+import { PluginConfigForm, type PluginEditState } from './plugin-detail/PluginConfigForm.js'
 import { pluginDrawerScreens, pluginDrawerSettingsPanels, pluginDrawerTitle, pluginDrawerVersionLabel } from './plugin-detail/plugin-detail-model.js'
 import { analyzePluginDependencies, analyzePluginExposure, evaluatePluginReadinessChecks } from './plugin-detail/plugin-security-model.js'
 import { usePluginConfigLoader, usePluginDiagnostics, usePluginDialogActions } from './plugin-detail/use-plugin-dialog-actions.js'
 
 export { PluginConfigForm, type PluginConfigFormProps } from './plugin-detail/PluginConfigForm.js'
+
+// Local editors handle their own shortcuts. Never submit another editor from here.
+function isolateSubmit(event: React.KeyboardEvent) {
+  if (event.key === 'Enter' && event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && !isImeComposingEvent(event)) event.preventDefault()
+}
 
 export interface PluginDetailDialogProps {
   plugin: PluginSummary | null; open: boolean; onClose: () => void
@@ -41,13 +47,35 @@ export function PluginDetailDialog({
   const nodes = useOptionalNodes() ?? []
   const models = useOptionalModels() ?? []
   const profiles = useOptionalProfiles() ?? []
-  const configLoader = usePluginConfigLoader(open, plugin?.id)
+  const configLoader = usePluginConfigLoader(open, plugin)
   const configSubmitRef = useRef<(() => void) | null>(null)
   useSearchFocusAnchor()
 
   const ops = usePluginDialogActions({ open, plugin, toggling, externalUpdating, actions, locale, t, onToggleEnabled, onPackageChanged, onRemoved })
   const diagnostics = usePluginDiagnostics(open, plugin, { actions, locale, t, onPackageChanged })
-  const settingsPanels = pluginDrawerSettingsPanels(groupedUi, plugin)
+  const [configState, setConfigState] = useState<PluginEditState>('idle')
+  const [panelStates, setPanelStates] = useState<Record<string, PluginEditState>>({})
+  const settingsPanels = useMemo(() => pluginDrawerSettingsPanels(groupedUi, plugin).map(panel => ({
+    ...panel,
+    onEditStateChange: (state: PluginEditState) => setPanelStates(prev =>
+      (prev[panel.spec.id] ?? 'idle') === state ? prev : { ...prev, [panel.spec.id]: state }),
+  })), [groupedUi, plugin])
+  const [pendingExit, setPendingExit] = useState<(() => void) | null>(null)
+  useEffect(() => { setPendingExit(null) }, [plugin?.id, open])
+  const busy = configState === 'busy' || settingsPanels.some(panel => panelStates[panel.spec.id] === 'busy')
+  const panelDirty = settingsPanels.some(panel => panelStates[panel.spec.id] === 'dirty')
+  const dirty = configState === 'dirty' || panelDirty ||
+    (ops.editingSource && ops.sourceDraft !== plugin?.managed?.source.raw)
+  const requestExit = (leave: () => void) => {
+    if (busy) return
+    if (dirty) setPendingExit(() => leave)
+    else leave()
+  }
+  const togglePlugin = (target: PluginSummary) => {
+    const toggle = () => void ops.handleToggle(target, !target.enabled)
+    if (target.enabled && panelDirty) requestExit(toggle)
+    else toggle()
+  }
   const pluginScreens = pluginDrawerScreens(plugin, groupedUi)
   const primaryScreen = pluginScreens[0] ?? null
   const pluginTitle = pluginDrawerTitle(plugin, locale, t)
@@ -69,13 +97,8 @@ export function PluginDetailDialog({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} onClose={onClose} title={pluginTitle}
-        onSubmit={() => {
-          if (ops.editingSource) {
-            const trimmed = ops.sourceDraft.trim()
-            if (!ops.actionBusy && trimmed && isInstallSourceSubmittable(trimmed)) void ops.handleUpdatePackage()
-          } else configSubmitRef.current?.()
-        }}
+        open={open} inline={inline} closeWatcher={false} onClose={() => requestExit(onClose)} closeDisabled={busy} title={pluginTitle}
+        onSubmit={() => { if (!busy) configSubmitRef.current?.() }}
         titleExtra={
           <>
             {versionLabel && <Badge tone="neutral" mono title={t('common.version', { version: versionLabel })}>{versionLabel}</Badge>}
@@ -95,7 +118,7 @@ export function PluginDetailDialog({
           <>
             <Card variant="subtle">
               <Stack direction="horizontal" gap="md" align="center" justify="between" wrap>
-                <Stack direction="horizontal" gap="sm" align="center" className="plugin-dialog-status-wrap">
+                <Stack direction="horizontal" gap="sm" align="center" wrap className="plugin-dialog-status-wrap">
                   <span className="text-subtle">{t('plugins.drawer.currentStatus')}</span>
                   {isPluginFailed(plugin) ? <Badge tone="err" icon="alert-circle" title={t('plugins.drawer.errorBadgeTitle')}>{t('plugins.status.error')}</Badge>
                     : isPluginSummaryActive(plugin) ? <Badge tone="ok" icon="check">{t('status.enabled')}</Badge>
@@ -104,7 +127,7 @@ export function PluginDetailDialog({
                   {providerLinks.map((provider) => (
                     <Button key={provider.id} variant="inline" size="xs" icon="arrow-up-right" className="plugin-dialog-provider-link"
                       title={t('plugins.drawer.openProviderTitle', { name: provider.name || provider.id, id: provider.id })}
-                      onClick={() => (navigate ? navigate({ kind: 'models', providerId: provider.id }) : actions?.openTarget({ kind: 'models', providerId: provider.id }))}>
+                      onClick={() => requestExit(() => (navigate ?? actions?.openTarget)?.({ kind: 'models', providerId: provider.id }))}>
                       {t('plugins.drawer.openProvider', { name: provider.name || provider.id })}
                     </Button>
                   ))}
@@ -112,14 +135,14 @@ export function PluginDetailDialog({
                 <Stack direction="horizontal" gap="xs" align="center" justify="end" wrap className="plugin-dialog-screen-actions">
                   {primaryScreen && (
                     <PluginScreenActions
-                      screen={primaryScreen}
+                      screen={primaryScreen} requestExit={requestExit}
                       title={pluginScreens.length > 1
                         ? t('plugins.drawer.openMainViewMultiTitle', { screenId: primaryScreen.screenId, count: pluginScreens.length })
                         : t('plugins.drawer.openMainViewTitle')}
                     />
                   )}
                   {plugin.required ? <Badge tone="neutral">{t('plugins.status.required')}</Badge> : (
-                    <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy} onClick={() => void ops.handleToggle(plugin, !plugin.enabled)}>
+                    <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy || busy} onClick={() => togglePlugin(plugin)}>
                       {t(plugin.enabled ? 'plugins.drawer.disablePlugin' : 'plugins.drawer.enablePlugin')}
                     </Button>
                   )}
@@ -140,8 +163,31 @@ export function PluginDetailDialog({
             {ops.actionSuccess && <StatusCallout tone="ok" role="status">{ops.actionSuccess}</StatusCallout>}
             {ops.actionError && <StatusCallout tone="err" selectable>{ops.actionError}</StatusCallout>}
 
+            {(configLoader.error || (activeConfig && Object.keys(activeConfig.schema.properties ?? {}).length > 0) || settingsPanels.length === 0) && (
+              <Card variant="subtle" title={<SectionTitle icon="sliders" label={t('plugins.drawer.configuration')} />}>
+                {configLoader.error && (
+                  <StatusCallout tone="err" selectable onRetry={configLoader.reload} retryLabel={t('common.retry')} retryIcon="rotate-cw" retryDisabled={busy}>{configLoader.error}</StatusCallout>
+                )}
+                {activeConfig ? (
+                  <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline}
+                    submitRef={configSubmitRef} onSaved={configLoader.reload} onEditStateChange={setConfigState} />
+                ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
+              </Card>
+            )}
+
+            {settingsPanels.map(({ spec, onEditStateChange }) => {
+              const label = resolveLocalizedText(spec.label, locale) || spec.id
+              const showTitle = settingsPanels.length > 1 || label !== pluginTitle
+              return (
+                <ScreenSection key={`${plugin.id}/${spec.id}`} data-search-anchor={`panel:${plugin.id}/${spec.id}`}
+                  title={showTitle ? label : undefined} rule={showTitle} aria-label={label} onKeyDown={isolateSubmit}>
+                  <PluginUiView pluginId={plugin.id} spec={spec} slotProps={{ onEditStateChange }} label={t('plugins.drawer.settingsPanelLabel', { id: spec.id })} />
+                </ScreenSection>
+              )
+            })}
+
             {managed && (
-              <Card variant="subtle" title={<SectionTitle icon="boxes" label={t('plugins.package.sectionTitle')} />}>
+              <Card variant="subtle" title={<SectionTitle icon="boxes" label={t('plugins.package.sectionTitle')} />} onKeyDown={isolateSubmit}>
                 <KvGrid className="plugin-package-meta" items={[
                   {
                     key: t('plugins.package.sourceLabel'),
@@ -150,13 +196,13 @@ export function PluginDetailDialog({
                         <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-package-source-row">
                           <Badge tone="neutral" mono data-source-kind={managed.source.kind}>{pluginSourceBadgeLabel(managed.source, t)}</Badge>
                           <span className="mono selectable plugin-package-source-text">{pluginSourceDisplayText(managed.source)}</span>
-                          <Button variant="ghost" size="xs" disabled={ops.actionBusy} onClick={() => ops.patch({ editingSource: !ops.editingSource, sourceDraft: ops.editingSource ? '' : managed.source.raw })}>
+                          <Button variant="ghost" size="xs" disabled={busy || ops.actionBusy} onClick={() => ops.patch({ editingSource: !ops.editingSource, sourceDraft: ops.editingSource ? '' : managed.source.raw })}>
                             {t(ops.editingSource ? 'common.cancel' : 'plugins.package.changeSource')}
                           </Button>
                         </Stack>
                         {ops.editingSource && (
                           <Stack direction="vertical" gap="xs" className="plugin-package-source-editor">
-                            <PluginSourceInput value={ops.sourceDraft} onChange={(sourceDraft) => ops.patch({ sourceDraft })} onSubmit={() => void ops.handleUpdatePackage()} disabled={ops.actionBusy} placeholder={t('plugins.package.newSourcePlaceholder')} ariaLabel={t('plugins.package.changeSource')} t={t} />
+                            <PluginSourceInput value={ops.sourceDraft} onChange={(sourceDraft) => ops.patch({ sourceDraft })} onSubmit={() => void ops.handleUpdatePackage()} disabled={busy || ops.actionBusy} placeholder={t('plugins.package.newSourcePlaceholder')} ariaLabel={t('plugins.package.changeSource')} t={t} />
                           </Stack>
                         )}
                       </Stack>
@@ -167,10 +213,10 @@ export function PluginDetailDialog({
                 ]} />
                 <Stack direction="horizontal" gap="sm" align="center" wrap className="plugin-package-actions">
                   <Button size="sm" icon={<HelmxIcon name="refresh-cw" size={12} className={updating ? 'spin' : undefined} />}
-                    disabled={ops.actionBusy || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => void ops.handleUpdatePackage()}>
+                    disabled={busy || ops.actionBusy || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => void ops.handleUpdatePackage()}>
                     {t(updating ? 'plugins.package.updating' : 'plugins.package.updatePlugin')}
                   </Button>
-                  <Button variant="danger" size="sm" icon="trash-2" disabled={ops.actionBusy} onClick={() => ops.patch({ confirmRemoveOpen: true })}>
+                  <Button variant="danger" size="sm" icon="trash-2" disabled={busy || ops.actionBusy} onClick={() => ops.patch({ confirmRemoveOpen: true })}>
                     {t(removing ? 'plugins.package.uninstalling' : 'plugins.package.uninstallPlugin')}
                   </Button>
                 </Stack>
@@ -186,7 +232,7 @@ export function PluginDetailDialog({
                   <ul className="plugin-inuse-list flex-col-xs text-sm">{ops.inUseConfirm.usages.map((u) => <li key={`${u.kind}/${u.id}`} title={`${u.kind}/${u.id}`}>{u.label}</li>)}</ul>
                   <Stack direction="horizontal" gap="sm" align="center" justify="end" className="plugin-inuse-actions">
                     <Button variant="ghost" size="sm" onClick={() => ops.patch({ inUseConfirm: null })}>{t('common.cancel')}</Button>
-                    <Button variant="danger" size="sm" icon="square" disabled={ops.actionBusy} onClick={() => void ops.handleForceDisable()}>{t('plugins.drawer.forceDisable')}</Button>
+                    <Button variant="danger" size="sm" icon="square" disabled={busy || ops.actionBusy} onClick={() => void ops.handleForceDisable()}>{t('plugins.drawer.forceDisable')}</Button>
                   </Stack>
                 </div>
               </Callout>
@@ -207,7 +253,7 @@ export function PluginDetailDialog({
                               <span className="text-subtle mono text-xs">{dep.id}</span>
                               <Badge tone={dep.state === 'active' ? 'ok' : dep.state === 'disabled' ? 'neutral' : 'err'}>{t(`plugins.dependencies.state.${dep.state}`)}</Badge>
                             </Stack>
-                            {dep.state !== 'missing' && actions && <Button size="xs" variant="ghost" icon="arrow-up-right" onClick={() => actions.openTarget({ kind: 'plugins', pluginId: dep.id })}>{t('plugins.dependencies.openPlugin')}</Button>}
+                            {dep.state !== 'missing' && actions && <Button size="xs" variant="ghost" icon="arrow-up-right" onClick={() => requestExit(() => actions.openTarget({ kind: 'plugins', pluginId: dep.id }))}>{t('plugins.dependencies.openPlugin')}</Button>}
                           </div>
                         ))}
                       </div>
@@ -218,7 +264,7 @@ export function PluginDetailDialog({
                     <div className="plugin-capability-group flex-col">
                       <span className="plugin-capability-group-title text-xs font-medium mono">{t('plugins.dependencies.dependentsLabel')}</span>
                       <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-capability-tags">
-                        {depAnalysis.dependents.map((item) => <Button key={item.id} variant="secondary" size="xs" icon="arrow-up-right" onClick={() => actions?.openTarget({ kind: 'plugins', pluginId: item.id })}><span>{item.name}</span></Button>)}
+                        {depAnalysis.dependents.map((item) => <Button key={item.id} variant="secondary" size="xs" icon="arrow-up-right" onClick={() => requestExit(() => actions?.openTarget({ kind: 'plugins', pluginId: item.id }))}><span>{item.name}</span></Button>)}
                       </Stack>
                     </div>
                   )}
@@ -230,7 +276,7 @@ export function PluginDetailDialog({
               <Stack direction="vertical" gap="sm">
                 <Stack direction="horizontal" gap="xs" align="center" wrap>
                   <Button size="sm" variant="secondary" icon="play" disabled={diagnostics.testing} onClick={() => void diagnostics.runQuickTest()}>{t(diagnostics.testing ? 'plugins.diagnostics.runningQuickTest' : 'plugins.diagnostics.runQuickTest')}</Button>
-                  {isExternalPlugin && <Button size="sm" variant="secondary" icon="rotate-cw" disabled={diagnostics.reloading || toggling} onClick={() => void diagnostics.handleReloadPlugin()}>{t(diagnostics.reloading ? 'plugins.diagnostics.reloadingPlugin' : 'plugins.diagnostics.reloadPlugin')}</Button>}
+                  {isExternalPlugin && <Button size="sm" variant="secondary" icon="rotate-cw" disabled={busy || diagnostics.reloading || toggling} onClick={() => void diagnostics.handleReloadPlugin()}>{t(diagnostics.reloading ? 'plugins.diagnostics.reloadingPlugin' : 'plugins.diagnostics.reloadPlugin')}</Button>}
                 </Stack>
                 <HelperText>{t(isExternalPlugin ? 'plugins.diagnostics.quickTestDesc' : 'plugins.diagnostics.builtinDoctorNote')}</HelperText>
                 {diagnostics.testError && <StatusCallout tone="err" selectable>{diagnostics.testError}</StatusCallout>}
@@ -273,32 +319,13 @@ export function PluginDetailDialog({
               </Card>
             )}
 
-            <PluginCapabilitiesCard plugin={plugin} skills={skills} onOpenSkill={onOpenSkill} actions={actions} />
-
-            {(settingsPanels.length === 0 || !activeConfig || Object.keys(activeConfig.schema.properties ?? {}).length > 0 || configLoader.error) && (
-              <Card variant="subtle" title={<SectionTitle icon="sliders" label={t('plugins.drawer.configuration')} />}>
-                {configLoader.error && (
-                  <StatusCallout tone="err" selectable onRetry={configLoader.reload} retryLabel={t('common.retry')} retryIcon="rotate-cw">{configLoader.error}</StatusCallout>
-                )}
-                {activeConfig ? (
-                  <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={configLoader.reload} />
-                ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
-              </Card>
-            )}
-
-            {settingsPanels.length > 0 && (
-              <Card variant="subtle" title={<SectionTitle icon="layout" label={settingsPanels.length > 1 ? t('plugins.drawer.settingsPanelsCount', { count: settingsPanels.length }) : resolveLocalizedText(settingsPanels[0]!.spec.label, locale) || t('plugins.drawer.settingsPanels')} />}>
-                {settingsPanels.map((panel) => (
-                  <div key={`${panel.pluginId}/${panel.spec.id}`} className="plugin-settings-panels" data-search-anchor={`panel:${plugin.id}/${panel.spec.id}`}>
-                    {settingsPanels.length > 1 && <div className="plugin-settings-panel-title">{resolveLocalizedText(panel.spec.label, locale) || panel.spec.id}</div>}
-                    <PluginUiView pluginId={plugin.id} spec={panel.spec} label={t('plugins.drawer.settingsPanelLabel', { id: panel.spec.id })} />
-                  </div>
-                ))}
-              </Card>
-            )}
+            <PluginCapabilitiesCard plugin={plugin} skills={skills} actions={actions}
+              onOpenSkill={id => requestExit(() => onOpenSkill ? onOpenSkill(id) : actions?.openTarget({ kind: 'skills', skillId: id }))} />
           </>
         )}
       </ModalDialog>
+      <DiscardChangesDialog open={open && pendingExit !== null} inline={inline} onCancel={() => setPendingExit(null)}
+        onDiscard={() => { setPendingExit(null); if (!busy) pendingExit?.() }} />
       <ConfirmDialog
           open={ops.confirmRemoveOpen && Boolean(plugin?.managed)} inline={inline} contentClassName="plugin-remove-confirm"
           onOpenChange={(isOpen) => { if (!isOpen && !removing) ops.patch({ confirmRemoveOpen: false }) }}

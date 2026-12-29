@@ -1,11 +1,11 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, type ModelProviderTestResult } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, ConfirmDialog, EditorActions, ModalDialog, EmptyState, Field, HelperText,
-  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect, useModelDisplay,
+  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useModelDisplay,
 } from '@helmx/ui'
-import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
+import { GuidedStepStrip, StatusCallout } from '../centers/CenterPrimitives.js'
 import { notify, useDialogTasks, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
@@ -13,6 +13,7 @@ import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context
 import type { ResolvedTarget } from '../lib/types.js'
 import { DiscardChangesDialog } from '../ui/ResourceEditorDialogs.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
+import { mergeUneditedFields } from '../ui/use-resource-editor.js'
 import {
   buildProviderSetupSteps, isProviderFilterEligible, listProviderDefaultCandidates,
   parseCustomModelIds, resolveKnownModelProviderId, resolveModelErrorRemediation,
@@ -61,25 +62,41 @@ const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): Pr
         apiKey: '', baseUrl: provider.baseUrl ?? '', models: provider.models ? provider.models.map((m) => ({ ...m })) : [],
       }
 
-export function ModelDetailDialog({
+function refreshDraft(draft: ProviderDraft, baseline: ProviderDraft, next: ProviderDraft): ProviderDraft {
+  const merged = mergeUneditedFields(draft, baseline, next)
+  const changes = new Map(draft.models.filter((model, i) => model.enabled !== baseline.models[i]?.enabled).map(model => [model.id, model.enabled]))
+  merged.models = next.models.map(model => ({ ...model, enabled: changes.get(model.id) ?? model.enabled }))
+  return merged
+}
+
+export function ModelDetailDialog(props: ModelDetailDialogProps): React.JSX.Element {
+  return <ProviderEditor key={JSON.stringify([props.open, props.isNewCustom ?? false, props.provider?.id])} {...props} />
+}
+
+function ProviderEditor({
   provider, isNewCustom = false, existingProviderIds = [], initialSuccess, open, onClose, inline = false,
   availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection, navigate,
 }: ModelDetailDialogProps): React.JSX.Element {
   const storeModels = useOptionalModels()
   const modelDefaults = useOptionalModelDefaults()
   const actions = useOptionalStoreActions()
-  const jump = useCallback((target: ResolvedTarget) => (navigate ? navigate(target) : actions?.openTarget(target)), [navigate, actions])
   const { t } = useWebLocale()
-  const { pending, execute } = useDialogTasks<ProviderBusyFlag>(JSON.stringify([open, isNewCustom, provider?.id]))
+  const { pending, execute } = useDialogTasks<ProviderBusyFlag>('provider')
+  const busy = pending.size > 0
+  const locked = pending.has('saving') || pending.has('deleting')
   const displayModel = useModelDisplay()
   const catalogModels = availableModels ?? storeModels ?? []
-  const providerRef = useRef(provider)
-  providerRef.current = provider
-
-  const [draft, setDraft] = useState<ProviderDraft>(() => toInitialDraft(provider, isNewCustom))
-  const baseline = useRef(draft)
-  const [asyncState, setAsyncState] = useState<ProviderAsyncState>(INITIAL_ASYNC)
-  const [confirmDialog, setConfirmDialog] = useState<'none' | 'credential' | 'gateway' | 'discard'>('none')
+  const [form, setForm] = useState(() => {
+    const draft = toInitialDraft(provider, isNewCustom)
+    return { provider, draft, baseline: draft }
+  })
+  const { draft, baseline } = form
+  if (provider !== form.provider) {
+    const next = toInitialDraft(provider, isNewCustom)
+    setForm({ provider, draft: refreshDraft(draft, baseline, next), baseline: next })
+  }
+  const [asyncState, setAsyncState] = useState<ProviderAsyncState>({ ...INITIAL_ASYNC, success: initialSuccess ?? null })
+  const [confirmDialog, setConfirmDialog] = useState<'none' | 'credential' | 'gateway' | { discardTo?: ResolvedTarget }>('none')
   const [catalogView, setCatalogView] = useState({ filter: '', expanded: false })
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [selectedDefaultId, setSelectedDefaultId] = useState('')
@@ -87,40 +104,46 @@ export function ModelDetailDialog({
 
   const endpointEditable = isNewCustom || provider?.custom === true
   const canTestConnection = Boolean(!isNewCustom && provider && (onTestConnection || provider.dynamic || provider.configured || provider.custom === true))
-  const hasUnsavedConnectionEdits = Boolean(!isNewCustom && provider && (draft.apiKey !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())))
+  const hasUnsavedConnectionEdits = !isNewCustom && provider && (draft.apiKey !== '' || (provider.custom && (
+    draft.baseUrl !== baseline.baseUrl || draft.customProtocol !== baseline.customProtocol || draft.customModelsText !== baseline.customModelsText)))
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
-  useIsomorphicLayoutEffect(() => {
-    setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
-    if (!open) return
-    baseline.current = toInitialDraft(providerRef.current, isNewCustom)
-    setDraft(baseline.current)
-    setCatalogView({ filter: '', expanded: false })
-  }, [open, provider?.id, isNewCustom, initialSuccess])
-
-  const requestClose = () => {
-    const saved = baseline.current
-    const edited = draft.apiKey !== saved.apiKey || draft.baseUrl !== saved.baseUrl || draft.customId !== saved.customId ||
-      draft.customLabel !== saved.customLabel || draft.customProtocol !== saved.customProtocol || draft.customModelsText !== saved.customModelsText ||
-      draft.models.some((model, index) => model.enabled !== saved.models[index]?.enabled)
-    if (edited) setConfirmDialog('discard')
-    else onClose()
+  const dirty = draft.apiKey !== baseline.apiKey || draft.baseUrl !== baseline.baseUrl || draft.customId !== baseline.customId ||
+    draft.customLabel !== baseline.customLabel || draft.customProtocol !== baseline.customProtocol || draft.customModelsText !== baseline.customModelsText ||
+    draft.models.some((model, index) => model.enabled !== baseline.models[index]?.enabled)
+  const saveDisabled = !dirty || busy || confirmDialog !== 'none' || (isNewCustom ? !onCreateCustomGateway : !provider)
+  const leave = (target?: ResolvedTarget) => {
+    if (!target) onClose()
+    else if (navigate) navigate(target)
+    else actions?.openTarget(target)
   }
+  const requestLeave = (target?: ResolvedTarget) => {
+    if (locked) return
+    if (dirty) setConfirmDialog({ discardTo: target })
+    else leave(target)
+  }
+  const requestClose = () => requestLeave()
 
   const runOp = (kind: ProviderBusyFlag, task: (current: () => boolean) => Promise<void>) =>
     execute(kind, async (current) => {
       setAsyncState((prev) => ({ testResult: kind === 'testing' ? null : prev.testResult, saveError: null, success: null }))
       await task(current)
-    }, (saveError) => setAsyncState((prev) => ({ ...prev, saveError })))
+    }, (saveError) => {
+      if (kind === 'deleting') setConfirmDialog('none')
+      setAsyncState((prev) => ({ ...prev, saveError }))
+    })
 
   const reportSuccess = (isCurrent: () => boolean, message: string) => {
     if (isCurrent()) setAsyncState((p) => ({ ...p, success: message }))
     else notify(actions?.pushNotice, 'success', message)
   }
 
-  const patchDraft = (p: Partial<ProviderDraft>) => setDraft((prev) => ({ ...prev, ...p }))
+  const patchDraft = (p: Partial<ProviderDraft>) => {
+    setAsyncState(prev => ({ ...INITIAL_ASYNC, testResult: p.models ? prev.testResult : null }))
+    setForm(prev => ({ ...prev, draft: { ...prev.draft, ...p } }))
+  }
   const setModelsEnabled = (ids: ReadonlySet<string> | null, enabled: boolean) =>
-    setDraft((prev) => ({ ...prev, models: prev.models.map((m) => (ids === null || ids.has(m.id) ? { ...m, enabled } : m)) }))
+    patchDraft({ models: draft.models.map(m => ids === null || ids.has(m.id) ? { ...m, enabled } : m) })
 
   const handleTest = async () => {
     if (!provider) return
@@ -152,6 +175,7 @@ export function ModelDetailDialog({
   }, t), [isNewCustom, provider?.custom, provider?.id, draft.customId, draft.baseUrl, draft.customModelsText, draft.apiKey, existingProviderIds, t])
 
   const handleSaveProvider = async (): Promise<boolean> => {
+    if (saveDisabled) return false
     setSubmitAttempted(true)
     if (draftValidation.firstError !== null) { setAsyncState((p) => ({ ...p, saveError: draftValidation.firstError })); return false }
     if (isNewCustom) {
@@ -176,7 +200,14 @@ export function ModelDetailDialog({
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
         await actions?.refreshAssets?.()
       } else return
-      if (isCurrent()) baseline.current = draft
+      if (isCurrent()) {
+        // The key is write-only. Do not keep it as a baseline or resend it on later model changes.
+        setForm(current => {
+          const saved = { ...current.draft, apiKey: '' }
+          return { ...current, baseline: saved, draft: saved }
+        })
+        setSubmitAttempted(false)
+      }
       reportSuccess(isCurrent, t('models.notice.providerUpdated', { name: (provider.custom && draft.customLabel.trim()) || provider.name || provider.id }))
     })
   }
@@ -188,12 +219,10 @@ export function ModelDetailDialog({
       await runOp('deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id, isCurrent); if (isCurrent()) setConfirmDialog('none') })
       return
     }
+    if (confirmDialog !== 'credential') return
     await runOp('deleting', async (isCurrent) => {
       await coreRpc.call('credentials.delete', { id: provider.id })
-      if (isCurrent()) {
-        baseline.current = { ...baseline.current, apiKey: '' }
-        patchDraft({ apiKey: '' })
-      }
+      if (isCurrent()) patchDraft({ apiKey: '' })
       await actions?.refreshAssets?.()
       reportSuccess(isCurrent, t('models.notice.secretDeleted', { name: provider.name }))
       if (isCurrent()) setConfirmDialog('none')
@@ -232,6 +261,8 @@ export function ModelDetailDialog({
     hasDefaultModel: currentDefaultBelongsHere,
   }, t), [provider, isNewCustom, asyncState.testResult?.success, draft.models.length, defaultCandidates.length, currentDefaultBelongsHere, modelDefaults?.defaultModel, t])
 
+  const canDeleteCredential = !isNewCustom && provider?.configured && !provider.pluginId
+  const canDeleteGateway = !isNewCustom && provider?.custom && onDeleteCustomGateway !== undefined
   const report = asyncState.testResult?.report
   const testRemediation = asyncState.testResult && !asyncState.testResult.success ? resolveModelErrorRemediation(asyncState.testResult.message ?? '', t) : undefined
 
@@ -239,9 +270,9 @@ export function ModelDetailDialog({
     <>
       <ModalDialog size="lg"
         open={open} inline={inline} closeWatcher={false} onClose={requestClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
-        onSubmit={() => { if (!pending.has('saving') && (isNewCustom || provider !== null)) void handleSaveProvider() }}
+        onSubmit={() => { void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
-        titleExtra={isNewCustom ? <Badge tone="neutral">{t('models.customBadge')}</Badge> : (
+        titleExtra={!isNewCustom && (
           <>
             <Badge tone={provider?.configured ? 'ok' : 'neutral'}>{t(provider?.configured ? 'status.configured' : 'status.notConfigured')}</Badge>
             {provider?.dynamic && <Badge tone="neutral">{t('models.dynamicSyncBadge')}</Badge>}
@@ -252,85 +283,78 @@ export function ModelDetailDialog({
         aria-label={isNewCustom ? t('models.custom.drawerTitle') : provider ? t('models.drawer.ariaSelected', { name: provider.name }) : t('models.drawer.ariaDefault')}
         closeLabel={t('common.close')}
         footer={
-          <EditorActions saving={pending.has('saving')} onSave={handleSaveProvider} saveDisabled={!isNewCustom && !provider}
+          <EditorActions busy={busy} saving={pending.has('saving')} onSave={handleSaveProvider} saveDisabled={saveDisabled}
+            remove={canDeleteCredential || canDeleteGateway ? {
+              label: t(canDeleteCredential ? 'models.credentials.delete' : 'models.custom.deleteAction'),
+              onClick: () => setConfirmDialog(canDeleteCredential ? 'credential' : 'gateway'),
+            } : undefined}
             saveLabel={t(pending.has('saving') ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.save')}
             onCancel={requestClose} cancelLabel={t('common.cancel')}
-            leading={asyncState.saveError
-              ? <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>
-              : asyncState.success && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>} />
+            leading={<>
+              {canDeleteCredential && canDeleteGateway && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('gateway')} disabled={busy}>{t('models.custom.deleteAction')}</Button>}
+              {asyncState.saveError
+                ? <StatusCallout tone="err" breakWord remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>
+                : asyncState.success && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>}
+            </>} />
         }
       >
         {!isNewCustom && !provider ? <EmptyState title={t('models.drawer.noSelection')} /> : (
-          <>
+          <Stack gap="md">
             <GuidedStepStrip steps={setupSteps} ariaLabel={t('models.guide.ariaLabel')} />
-            <Card
-              variant="subtle" title={<SectionTitle icon="key" size={14} label={t('models.drawer.credentialsSection')} />}
-              actions={!isNewCustom && provider?.dynamic ? (
-                <Button variant="ghost" size="xs" icon={<HelmxIcon name="refresh-cw" size={12} className={pending.has('refreshingCatalog') ? 'spin' : undefined} />} onClick={() => void handleRefreshCatalog()} disabled={pending.has('refreshingCatalog')} title={t('models.drawer.resyncTitle')}>
-                  {t(pending.has('refreshingCatalog') ? 'models.refreshing' : 'models.refreshCatalog')}
-                </Button>
-              ) : undefined}
-            >
-              <Stack direction="vertical" gap="md">
-                {isNewCustom && (
-                  <Field label={t('models.custom.idLabel')} htmlFor="model-drawer-custom-id" required error={visibleFieldErrors.customId} layout="horizontal">
-                    <Input id="model-drawer-custom-id" mono invalid={Boolean(visibleFieldErrors.customId)} value={draft.customId} onChange={(e) => patchDraft({ customId: e.target.value })} placeholder={t('models.custom.idPlaceholder')} autoComplete="off" />
+            {endpointEditable && (
+              <Card variant="subtle" title={t('models.custom.section')}>
+                <Stack gap="md">
+                  {isNewCustom && (
+                    <Field label={t('models.custom.idLabel')} htmlFor="model-drawer-custom-id" required error={visibleFieldErrors.customId} layout="horizontal">
+                      <Input id="model-drawer-custom-id" mono disabled={locked} invalid={Boolean(visibleFieldErrors.customId)} value={draft.customId} onChange={(e) => patchDraft({ customId: e.target.value })} placeholder={t('models.custom.idPlaceholder')} autoComplete="off" />
+                    </Field>
+                  )}
+                  <Field label={t('models.custom.labelLabel')} htmlFor="model-drawer-custom-label" layout="horizontal">
+                    <Input id="model-drawer-custom-label" disabled={locked} value={draft.customLabel} onChange={(e) => patchDraft({ customLabel: e.target.value })} placeholder={t('models.custom.labelPlaceholder')} autoComplete="off" />
                   </Field>
-                )}
-                {endpointEditable && (
-                  <>
-                    <Field label={t('models.custom.labelLabel')} htmlFor="model-drawer-custom-label" layout="horizontal">
-                      <Input id="model-drawer-custom-label" value={draft.customLabel} onChange={(e) => patchDraft({ customLabel: e.target.value })} placeholder={t('models.custom.labelPlaceholder')} autoComplete="off" />
-                    </Field>
-                    <Field label={t('models.custom.protocolLabel')} htmlFor="model-drawer-custom-protocol" layout="horizontal">
-                      <Select value={draft.customProtocol} inline={inline} options={[{ value: 'openai', label: t('models.custom.protocolOpenai') }, { value: 'anthropic', label: t('models.custom.protocolAnthropic') }]} onChange={(e) => patchDraft({ customProtocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })} />
-                    </Field>
-                  </>
-                )}
+                  <Field label={t('models.custom.protocolLabel')} htmlFor="model-drawer-custom-protocol" layout="horizontal">
+                    <Select id="model-drawer-custom-protocol" disabled={locked} value={draft.customProtocol} inline={inline} options={[{ value: 'openai', label: t('models.custom.protocolOpenai') }, { value: 'anthropic', label: t('models.custom.protocolAnthropic') }]} onChange={(e) => patchDraft({ customProtocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })} />
+                  </Field>
+                  <Field label={t('models.custom.modelsLabel')} htmlFor="model-drawer-custom-models" hint={t('models.custom.modelsHint')} error={visibleFieldErrors.customModelsText} required layout="horizontal">
+                    <Textarea id="model-drawer-custom-models" mono disabled={locked} invalid={Boolean(visibleFieldErrors.customModelsText)} rows={4} value={draft.customModelsText} onChange={(e) => patchDraft({ customModelsText: e.target.value })} placeholder={t('models.custom.modelsPlaceholder')} />
+                  </Field>
+                </Stack>
+              </Card>
+            )}
+            <Card variant="subtle" title={t('models.drawer.credentialsSection')}>
+              <Stack gap="md">
                 {!isNewCustom && provider?.pluginId ? (
                   <Field label={t('models.apiKey')} htmlFor={false} hint={t('models.apiKey.pluginManagedHint')} layout="horizontal">
                     <Stack direction="vertical" gap="xs">
                       <div className="provider-readonly-value" title={t('models.apiKey.pluginKeyTitle')}>{t('models.apiKey.pluginManaged', { pluginId: provider.pluginId })}</div>
-                      {actions !== null && <div><Button variant="secondary" size="xs" icon="puzzle" onClick={() => jump({ kind: 'plugins', pluginId: provider.pluginId! })}>{t('models.plugin.openSettings', { pluginId: provider.pluginId })}</Button></div>}
+                      {actions !== null && <div><Button variant="secondary" size="sm" disabled={locked} icon="puzzle" onClick={() => requestLeave({ kind: 'plugins', pluginId: provider.pluginId! })}>{t('models.plugin.openSettings', { pluginId: provider.pluginId })}</Button></div>}
                     </Stack>
                   </Field>
                 ) : (
                   <Field label={t('models.apiKey')} htmlFor="model-drawer-api-key" hint={t(apiKeyHasOuterWhitespace ? 'models.errors.apiKeyWhitespaceTrimHint' : 'models.apiKey.secretHint')} error={visibleFieldErrors.apiKey} layout="horizontal">
-                    <Input id="model-drawer-api-key" type="password" invalid={Boolean(visibleFieldErrors.apiKey)} value={draft.apiKey} onChange={(e) => patchDraft({ apiKey: e.target.value })} autoComplete="off" placeholder={t(!isNewCustom && provider?.configured ? 'models.apiKey.placeholderConfigured' : 'models.apiKey.placeholderEnter')} />
+                    <Input id="model-drawer-api-key" type="password" disabled={locked} invalid={Boolean(visibleFieldErrors.apiKey)} value={draft.apiKey} onChange={(e) => patchDraft({ apiKey: e.target.value })} autoComplete="off" placeholder={t(!isNewCustom && provider?.configured ? 'models.apiKey.placeholderConfigured' : 'models.apiKey.placeholderEnter')} />
                   </Field>
                 )}
                 <Field label={t('models.endpoint')} htmlFor={endpointEditable ? 'model-drawer-base-url' : false} hint={endpointEditable ? t('models.endpoint.hintCustom') : provider?.pluginId ? t('models.endpoint.hintPlugin', { pluginId: provider.pluginId }) : t('models.endpoint.hintBuiltIn')} error={visibleFieldErrors.baseUrl} required={endpointEditable} layout="horizontal">
                   {endpointEditable ? (
-                    <Input id="model-drawer-base-url" mono invalid={Boolean(visibleFieldErrors.baseUrl)} value={draft.baseUrl} onChange={(e) => patchDraft({ baseUrl: e.target.value })} placeholder={provider?.baseUrl || (provider?.type === 'local' ? 'http://127.0.0.1:11434' : t('models.endpoint.defaultUrlPlaceholder'))} />
+                    <Input id="model-drawer-base-url" mono disabled={locked} invalid={Boolean(visibleFieldErrors.baseUrl)} value={draft.baseUrl} onChange={(e) => patchDraft({ baseUrl: e.target.value })} placeholder={provider?.baseUrl || (provider?.type === 'local' ? 'http://127.0.0.1:11434' : t('models.endpoint.defaultUrlPlaceholder'))} />
                   ) : (
                     <div className="provider-readonly-value mono break-word selectable" title={t('models.endpoint.readOnlyTitle')}>{provider?.baseUrl || '—'}</div>
                   )}
                 </Field>
-                {endpointEditable && (
-                  <Field label={t('models.custom.modelsLabel')} htmlFor="model-drawer-custom-models" hint={t('models.custom.modelsHint')} error={visibleFieldErrors.customModelsText} required layout="horizontal">
-                    <Textarea id="model-drawer-custom-models" mono invalid={Boolean(visibleFieldErrors.customModelsText)} rows={4} value={draft.customModelsText} onChange={(e) => patchDraft({ customModelsText: e.target.value })} placeholder={t('models.custom.modelsPlaceholder')} />
-                  </Field>
-                )}
-              </Stack>
-
-              {!isNewCustom && provider && (canTestConnection || hasUnsavedConnectionEdits || provider.configured || (provider.custom === true && onDeleteCustomGateway !== undefined)) && (
-                <Stack direction="horizontal" gap="sm" align="center" justify="between" wrap>
+                {!isNewCustom && !canTestConnection && <HelperText>{t('models.test.saveCredentialsToTest')}</HelperText>}
+                {canTestConnection && hasUnsavedConnectionEdits && !onTestConnection && <HelperText>{t('models.test.savedHint')}</HelperText>}
+                {(canTestConnection || hasUnsavedConnectionEdits) && (
                   <Stack direction="horizontal" gap="sm" align="center" wrap>
-                    {canTestConnection && <Button size="sm" icon="activity" pending={pending.has('testing')} onClick={() => void handleTest()}>{t(pending.has('testing') ? 'models.test.testing' : 'models.test.action')}</Button>}
+                    {canTestConnection && <Button size="sm" icon="activity" disabled={busy} pending={pending.has('testing')} onClick={() => void handleTest()}>{t(pending.has('testing') ? 'models.test.testing' : 'models.test.action')}</Button>}
                     {hasUnsavedConnectionEdits && !onTestConnection && (
-                      <Button size="sm" variant="secondary" icon="check" disabled={pending.has('saving') || pending.has('testing')} onClick={async () => { const id = provider?.id; if ((await handleSaveProvider()) && id && providerRef.current?.id === id) await handleTest() }}>
+                      <Button size="sm" icon="check" disabled={saveDisabled} onClick={async () => { if (await handleSaveProvider()) await handleTest() }}>
                         {t('models.test.saveAndTest')}
                       </Button>
                     )}
                   </Stack>
-                  <Stack direction="horizontal" gap="sm" align="center">
-                    {provider.configured && !provider.pluginId && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('credential')} disabled={pending.has('deleting')}>{t('models.credentials.delete')}</Button>}
-                    {provider.custom === true && onDeleteCustomGateway !== undefined && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('gateway')} disabled={pending.has('deleting')}>{t('models.custom.deleteAction')}</Button>}
-                  </Stack>
-                </Stack>
-              )}
-
-              {!isNewCustom && provider && !canTestConnection && <HelperText className="model-test-static-note">{t('models.test.saveCredentialsToTest')}</HelperText>}
+                )}
+              </Stack>
 
               {asyncState.testResult && (
                 <StatusCallout tone={asyncState.testResult.success ? 'ok' : report?.status === 'unsupported' || report?.status === 'model_unavailable' ? 'warn' : 'err'} role={asyncState.testResult.success ? 'status' : 'alert'} selectable>
@@ -359,15 +383,20 @@ export function ModelDetailDialog({
             {!isNewCustom && provider && (
               <>
                 <PluginSlot ownerPluginId="builtin:model" name={MODEL_PROVIDER_DETAIL_SECTION_SLOT} slotProps={{ providerId: provider.id, ...(provider.pluginId ? { pluginId: provider.pluginId } : {}), isDynamic: provider.dynamic === true, isNew: false } satisfies ModelProviderDetailSlotProps} />
-                <Card variant="subtle" title={<SectionTitle icon="cpu" size={14} label={t('models.models.section')} />} actions={<Badge tone="neutral" mono className="tabular-nums">{t('models.models.countBadge', { enabled: enabledCount, total: draft.models.length })}</Badge>}>
-                  <HelperText>{t(filterEligible ? 'models.models.hint' : 'models.models.filterRequiresConfig')}</HelperText>
+                <Card variant="subtle" title={t('models.models.section')} subtitle={t(filterEligible ? 'models.models.hint' : 'models.models.filterRequiresConfig')}
+                  actions={provider.dynamic && (
+                    <Button variant="ghost" size="sm" icon="refresh-cw" pending={pending.has('refreshingCatalog')} onClick={() => void handleRefreshCatalog()} disabled={busy} title={t('models.drawer.resyncTitle')}>
+                      {t(pending.has('refreshingCatalog') ? 'models.refreshing' : 'models.refreshCatalog')}
+                    </Button>
+                  )}>
                   {draft.models.length === 0 ? <HelperText>{t(provider.dynamic ? 'models.models.emptyDynamic' : 'models.models.emptyStatic')}</HelperText> : (
-                    <div className="models model-chips-container flex-col">
+                    <Stack gap="md">
                       <div className="mbulk model-chips-toolbar flex-row flex-wrap">
+                        <Badge tone="neutral" mono className="tabular-nums">{t('models.models.countBadge', { enabled: enabledCount, total: draft.models.length })}</Badge>
                         <SearchBox size="sm" className="flex-1" inputRef={modelFilterInputRef} value={catalogView.filter} onChange={(filter) => setCatalogView((p) => ({ ...p, filter }))} clearOnEscape={catalogView.filter !== ''} placeholder={t('models.models.filterPlaceholder')} ariaLabel={t('models.models.filterAria')} />
                         <div className="model-chips-actions flex-row">
                           {([[true, 'models.models.enableMatchesTitle', 'models.models.enableMatches', 'models.models.enableAll'], [false, 'models.models.disableMatchesTitle', 'models.models.disableMatches', 'models.models.disableAll']] as const).map(([enabled, matchTitle, matchLabel, allLabel]) => (
-                            <Button key={String(enabled)} variant="secondary" size="sm" disabled={!filterEligible} onClick={() => setModelsEnabled(matchedIds, enabled)} title={t(hasModelFilter ? matchTitle : allLabel)}>
+                            <Button key={String(enabled)} variant="secondary" size="sm" disabled={locked || !filterEligible} onClick={() => setModelsEnabled(matchedIds, enabled)} title={t(hasModelFilter ? matchTitle : allLabel)}>
                               {hasModelFilter ? t(matchLabel, { count: filteredModels.length }) : t(allLabel)}
                             </Button>
                           ))}
@@ -375,8 +404,8 @@ export function ModelDetailDialog({
                       </div>
                       <ToggleChipGroup className={`mchips${catalogView.expanded ? ' is-expanded' : ''}`} label={t('models.models.selectAria')}>
                         {visibleModels.length === 0 ? <HelperText>{t('models.models.noMatches')}</HelperText> : visibleModels.map((model) => (
-                          <ToggleChip key={model.id} role="checkbox" aria-checked={Boolean(model.enabled)} size="xs" selected={Boolean(model.enabled)} disabled={!filterEligible}
-                            onClick={() => setDraft((p) => ({ ...p, models: p.models.map((m) => (m.id === model.id ? { ...m, enabled: !m.enabled } : m)) }))}
+                          <ToggleChip key={model.id} role="checkbox" aria-checked={Boolean(model.enabled)} size="xs" selected={Boolean(model.enabled)} disabled={locked || !filterEligible}
+                            onClick={() => setModelsEnabled(new Set([model.id]), !model.enabled)}
                             title={t(model.enabled ? 'models.models.chipTitleDisable' : 'models.models.chipTitleEnable', { name: model.name, id: model.id })}>
                             <span>{model.name}</span>
                             {model.tags?.map((tag) => <Badge key={tag} tone="neutral">{tag}</Badge>)}
@@ -389,18 +418,17 @@ export function ModelDetailDialog({
                           <HelmxIcon name={catalogView.expanded ? 'chevron-up' : 'chevron-down'} size={12} />
                         </Button>
                       )}
-                    </div>
+                    </Stack>
                   )}
-                  {(defaultCandidates.length > 0 || currentDefaultBelongsHere || actions !== null) && (
-                    <div className="model-dialog-default-bar">
-                      <div className="model-dialog-default-bar-head">
-                        <span className="model-dialog-default-bar-title">{t('models.drawer.defaultModelTitle')}</span>
-                        {currentDefaultBelongsHere && modelDefaults?.defaultModel && <Badge tone="ok" mono>{t('models.drawer.currentGlobalDefault', { model: displayModel(modelDefaults.defaultModel).title })}</Badge>}
-                      </div>
+                </Card>
+                {(defaultCandidates.length > 0 || currentDefaultBelongsHere || actions !== null) && (
+                  <Card variant="subtle" title={t('models.drawer.defaultModelTitle')} subtitle={defaultCandidates.length > 0 ? t('models.drawer.defaultHint') : undefined}>
+                    <Stack gap="md">
+                      {currentDefaultBelongsHere && modelDefaults?.defaultModel && <div><Badge tone="ok" mono>{t('models.drawer.currentGlobalDefault', { model: displayModel(modelDefaults.defaultModel).title })}</Badge></div>}
                       {defaultCandidates.length > 0 && (
                         <Stack direction="horizontal" gap="sm" align="center" wrap>
                           <Select className="flex-1 mono" size="sm" inline={inline} aria-label={t('models.drawer.defaultSelectAria')} value={resolvedSelectedDefaultId} options={defaultCandidates.map((c) => ({ value: c.id, label: c.label }))} onChange={(e) => setSelectedDefaultId(e.target.value)} />
-                          <Button variant="secondary" size="sm" icon="check" pending={pending.has('settingDefault')} disabled={!resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
+                          <Button variant="secondary" size="sm" icon="check" pending={pending.has('settingDefault')} disabled={busy || !resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
                             onClick={() => void runOp('settingDefault', async (isCurrent) => {
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
                               await actions?.refreshAssets?.()
@@ -410,22 +438,23 @@ export function ModelDetailDialog({
                           </Button>
                         </Stack>
                       )}
-                      {actions !== null && <div><Button variant="inline" size="xs" icon="sliders" onClick={() => jump({ kind: 'models', tab: 'defaults' })}>{t('models.drawer.openDefaultsLink')}</Button></div>}
-                    </div>
-                  )}
-                </Card>
+                      {actions !== null && <div><Button variant="inline" size="sm" icon="sliders" disabled={locked} onClick={() => requestLeave({ kind: 'models', tab: 'defaults' })}>{t('models.drawer.openDefaultsLink')}</Button></div>}
+                    </Stack>
+                  </Card>
+                )}
               </>
             )}
-          </>
+          </Stack>
         )}
       </ModalDialog>
 
-      <DiscardChangesDialog open={confirmDialog === 'discard'} inline={inline} onCancel={() => setConfirmDialog('none')} onDiscard={onClose} />
+      <DiscardChangesDialog open={typeof confirmDialog === 'object'} inline={inline} onCancel={() => setConfirmDialog('none')}
+        onDiscard={() => { if (typeof confirmDialog === 'object') leave(confirmDialog.discardTo) }} />
       <ConfirmDialog
         open={confirmDialog === 'gateway' || confirmDialog === 'credential'} onOpenChange={(next) => { if (!next) setConfirmDialog('none') }}
         title={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmTitle' : 'models.confirm.title')}
         description={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmBody' : 'models.confirm.body', { name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider') })}
-        confirmText={t('common.confirmDeletion')} cancelText={t('common.cancel')} danger inline={inline}
+        confirmText={t('common.confirmDeletion')} cancelText={t('common.cancel')} danger inline={inline} pending={pending.has('deleting')}
         onConfirm={handleConfirmDelete} onCancel={() => setConfirmDialog('none')}
       />
     </>

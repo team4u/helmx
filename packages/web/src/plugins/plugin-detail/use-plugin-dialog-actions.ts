@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  isPluginSummaryActive, resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
+  isPluginSummaryActive, resolveLocalizedText, sameJsonValue, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
 } from '@helmx/protocol/browser'
 import { useResourceRead } from '../../ui/use-resource-read.js'
 import { notify, useAsyncOps, usePendingActions } from '../../centers/center-hooks.js'
@@ -16,9 +16,20 @@ import {
 type PluginDialogAction = 'toggle' | 'update' | 'remove'
 export interface PluginInUseConfirm { plugin: PluginSummary; usages: PluginUsageItem[] }
 
-export function usePluginConfigLoader(open: boolean, pluginId: string | undefined) {
-  const load = useCallback(() => pluginsApi.getConfig(pluginId!), [pluginId])
-  return useResourceRead(open && pluginId ? pluginId : null, load, { keepOnError: true, initialLoading: false })
+export function usePluginConfigLoader(open: boolean, plugin: PluginSummary | null) {
+  const key = open ? plugin?.id ?? null : null
+  const load = useCallback((signal: AbortSignal) => pluginsApi.getConfig(key!, { signal }), [key])
+  const result = useResourceRead(key, load, { keepOnError: true })
+  const { reload } = result
+  // The public projection signals a change but lacks secret markers and field sources.
+  const publicConfig = plugin?.publicConfig
+  const previous = useRef({ key, publicConfig })
+  useEffect(() => {
+    const before = previous.current
+    previous.current = { key, publicConfig }
+    if (key && before.key === key && !sameJsonValue(before.publicConfig, publicConfig)) void reload()
+  }, [key, publicConfig, reload])
+  return result
 }
 
 interface DialogActionsState {

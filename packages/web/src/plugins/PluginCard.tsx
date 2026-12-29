@@ -11,10 +11,11 @@ import { useOptionalGroupedUi, useOptionalStoreActions } from '../lib/store-cont
 import { getPluginDescription, listPluginScreens, type PluginScreenRef } from './plugin-card-model.js'
 import { isPluginFailed } from './plugin-center-model.js'
 
-export function PluginScreenActions({ screen, title, cardName }: {
+export function PluginScreenActions({ screen, title, cardName, requestExit }: {
   screen: PluginScreenRef
   title: string
   cardName?: string
+  requestExit?: (leave: () => void) => void
 }) {
   const { t } = useWebLocale()
   const actions = useOptionalStoreActions()
@@ -29,7 +30,9 @@ export function PluginScreenActions({ screen, title, cardName }: {
         aria-label={card ? t('plugins.card.openViewAria', { name: cardName }) : undefined}
         onClick={(event) => {
           event.stopPropagation()
-          actions.openTarget(target, isSplitOpenClick(event) ? { split: true } : undefined)
+          if (isSplitOpenClick(event)) actions.openTarget(target, { split: true })
+          else if (requestExit) requestExit(() => actions.openTarget(target))
+          else actions.openTarget(target)
         }}
       >
         {t('common.openView')}

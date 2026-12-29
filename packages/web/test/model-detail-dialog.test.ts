@@ -223,6 +223,7 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
 
     const pendingSave = deferred<void>()
     await rerender(drawerEl({ provider: makeProvider(), onSave: () => pendingSave.promise }))
+    await actClick(buttonByText(container, 'Disable all')!)
     await actClick(buttonByText(container, /^Save$/)!)
     await rerender(drawerEl({ provider: makeProvider({ id: 'anthropic', name: 'Anthropic' }) }))
     await act(async () => pendingSave.resolve())
@@ -299,6 +300,64 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
   })
 })
 
+
+test('provider footer and shortcut share dirty and pending guards, and a saved credential is never resubmitted', async () => {
+  const gate = deferred<void>()
+  const saves: Array<string | undefined> = []
+  let closes = 0
+  const opened: unknown[] = []
+  await withDrawer({ provider: makeProvider(), onClose: () => { closes++ }, navigate: target => opened.push(target),
+    onSave: async (_id, data) => { saves.push(data.apiKey); await gate.promise } }, {}, async ({ container }) => {
+    const key = container.querySelector<HTMLInputElement>('#model-drawer-api-key')!
+    const save = buttonByText(container, /^Save$/)!
+    const chip = container.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+    assert.ok(save.disabled)
+    await actKey(key, 'Enter', { ctrlKey: true })
+    assert.deepEqual(saves, [])
+    await actClick(chip)
+    assert.ok(!save.disabled)
+    await actClick(chip)
+    assert.ok(save.disabled)
+    await actType(key, 'replacement')
+    await actClick(save)
+    assert.ok(key.disabled && save.disabled && chip.disabled && buttonByText(container, 'Cancel')?.disabled)
+    await actKey(key, 'Enter', { ctrlKey: true })
+    await actKey(key, 'Escape')
+    assert.equal(closes, 0)
+    assert.deepEqual(saves, ['replacement'])
+    await act(async () => gate.resolve())
+    assert.ok(!key.disabled && key.value === '' && save.disabled)
+    await actClick(chip)
+    await actClick(save)
+    assert.deepEqual(saves, ['replacement', undefined])
+    await actType(key, 'another')
+    await actClick(buttonByText(container, 'All defaults')!)
+    await actClick(buttonByText(container, 'Keep editing')!)
+    assert.deepEqual(opened, [])
+    assert.equal(key.value, 'another')
+    await actClick(buttonByText(container, 'All defaults')!)
+    await actClick(buttonByText(container, 'Discard changes')!)
+    assert.deepEqual(opened, [{ kind: 'models', tab: 'defaults' }])
+  })
+})
+
+test('provider refresh updates untouched fields and follows local model changes by ID across reorder', async () => {
+  const provider = makeProvider({ custom: true, baseUrl: 'https://old.example.com', gatewayModels: ['gpt-4o'] })
+  await withDrawer({ provider }, {}, async ({ container, rerender }) => {
+    const label = container.querySelector<HTMLInputElement>('#model-drawer-custom-label')!
+    const endpoint = container.querySelector<HTMLInputElement>('#model-drawer-base-url')!
+    await actType(label, 'My name')
+    await actClick(buttonByText(container, 'Disable all'))
+    await rerender(drawerEl({ provider: { ...provider, name: 'New name', baseUrl: 'https://new.example.com',
+      models: [{ id: 'extra', name: 'Extra', enabled: true }, ...provider.models!] } }))
+    assert.equal(label.value, 'My name')
+    assert.equal(endpoint.value, 'https://new.example.com')
+    assert.deepEqual([...chipCheckedMap(container)], [['extra', true], ['gpt-4o', false]])
+    await actType(label, 'New name')
+    await actClick(buttonByText(container, 'Enable all'))
+    assert.ok(buttonByText(container, /^Save$/).disabled)
+  })
+})
 
 test('provider draft survives cancelled dismissal and closes directly after save', async () => {
   let closes = 0

@@ -307,6 +307,8 @@ try {
   await browser('wait', visibleToast)
   await click('Open provider configuration')
   await toastIsHidden()
+  await browser('wait', '[role="dialog"] .helmx-editor-submit button.btn-primary:disabled')
+  await browser('click', '[role="dialog"] button[role="checkbox"]')
   await click('Save')
   await browser('wait', '--text', 'Saved provider configuration for Fixture provider')
   assert.match(await browser('snapshot', '-s', '[role="dialog"]'), /Saved provider configuration for Fixture provider/)
@@ -314,6 +316,26 @@ try {
   await browser('wait', visibleToast)
   assert.doesNotMatch(await browser('snapshot', '-s', visibleToast), /Saved provider configuration for Fixture provider/)
   console.log('Toast modal, local save, keyboard Undo and preview dismissal: passed')
+
+  await browser('open', 'http://127.0.0.1:3201/?notice=0.14.1#/settings/models/defaults')
+  await browser('wait', '.model-defaults-panel')
+  for (const [width, height, scrollable] of [[1440, 1100, false], [1280, 560, true], [390, 700, true]]) {
+    await browser('set', 'viewport', String(width), String(height))
+    const bounds = JSON.parse(await browser('eval', `(() => {
+      const body = document.querySelector('[data-view="model-center"] .screen-host-body');
+      const footer = body.querySelector('.helmx-editor-actions[data-sticky]');
+      const distance = body.scrollHeight - body.clientHeight;
+      const offsets = [0, 0.5, 1].map(fraction => {
+        body.scrollTop = distance * fraction;
+        return footer.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom;
+      });
+      return { distance, offsets, overflow: body.scrollWidth - body.clientWidth };
+    })()`))
+    assert.equal(bounds.distance > 0, scrollable)
+    assert.equal(bounds.overflow, 0)
+    assert.ok(bounds.offsets.every(offset => Math.abs(offset) <= 1), `Model defaults at ${width}×${height}: ${JSON.stringify(bounds)}`)
+  }
+  console.log('Model defaults footer stays at the bottom of the host scroll area: passed')
 
   // Mount the real app and reproduce the update notice with system chrome at either edge.
   for (const { width, height, titlebar } of cases) {

@@ -1,4 +1,4 @@
-import type { ConversationModelOverrideCounts, HostModelsSlice, ModelDisplayResolver, Profile } from '@helmx/protocol/browser'
+import { isRecord, type ConversationModelOverrideCounts, type HostModelsSlice, type ModelDisplayResolver, type Profile } from '@helmx/protocol/browser'
 import type { OverrideChainLayer } from '../centers/CenterPrimitives.js'
 import { resolveTierModelTarget } from '../centers/center-utils.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -6,6 +6,29 @@ import { resolveEffectiveProfileModel } from '../profiles/profile-center-model.j
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 export interface ModelThinkingRow { model: string; level: string }
+export interface DefaultsEdits {
+  conversation?: ModelThinkingRow
+  compaction?: ModelThinkingRow
+  rows?: Array<ModelThinkingRow & { key: number }>
+}
+
+export function parseDefaultsEdits(value: unknown): DefaultsEdits | undefined {
+  const isChoice = (v: unknown): v is ModelThinkingRow => isRecord(v) && typeof v.model === 'string' && typeof v.level === 'string'
+  if (!isRecord(value)) return
+  const { conversation, compaction, rows } = value
+  if (conversation !== undefined && !isChoice(conversation)) return
+  if (compaction !== undefined && !isChoice(compaction)) return
+  if (rows !== undefined) {
+    if (!Array.isArray(rows)) return
+    let previous = -1
+    for (const row of rows) {
+      if (!isChoice(row) || !('key' in row) || typeof row.key !== 'number' || !Number.isSafeInteger(row.key) || row.key <= previous) return
+      previous = row.key
+    }
+  }
+  return { conversation, compaction, rows }
+}
+
 export type ModelThinkingRowIssue = { kind: 'missingLevel'; model: string } | { kind: 'duplicate'; model: string }
 export type GlobalDefaultsSettingSectionId = 'override' | 'defaultModel' | 'compaction' | 'perModel'
 export interface GlobalDefaultsOverrideOverview {
@@ -52,9 +75,9 @@ export function matchGlobalDefaultsSections(query: string, t: WebMessageTranslat
   const m = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)
   return {
     override: m([t('models.defaults.overrideTitle'), t('models.defaults.inheritanceChain'), 'global', 'profile', 'session', 'temporary', 'override', '覆盖', '继承', '全局', '角色', '会话', '临时']),
-    defaultModel: m([t('models.defaults.modelLabel'), t('models.defaults.modelHint'), 'defaultModel', 'thinking', '默认模型']),
-    compaction: m([t('models.defaults.compactionLabel'), t('models.defaults.compactionHint'), t('models.defaults.advancedTitle'), 'compaction', '压缩', '高级']),
-    perModel: m([t('models.defaults.perModelTitle'), t('models.defaults.perModelHelp'), t('models.defaults.advancedTitle'), 'thinking', 'per-model', '思考', '高级']),
+    defaultModel: m([t('models.defaults.section'), t('models.defaults.modelLabel'), t('models.defaults.modelHint'), 'defaultModel', 'thinking', '默认模型']),
+    compaction: m([t('models.defaults.compactionLabel'), t('models.defaults.compactionHint'), t('models.defaults.section'), 'advanced', 'compaction', '压缩', '高级']),
+    perModel: m([t('models.defaults.perModelTitle'), t('models.defaults.perModelHelp'), 'advanced', 'thinking', 'per-model', '思考', '高级']),
   }
 }
 
