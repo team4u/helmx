@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { useEditorSections } from '../ui/use-editor-sections.js'
 import { isPluginSummaryActive, resolveLocalizedText, type PluginSummary, type SkillSummary } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, EmptyState, HelmxIcon, HelperText, KvGrid, LoadingState, MonoId, ScreenSection, Stack, isImeComposingEvent } from '@helmx/ui'
 import { CollapsibleSettingsGroup, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
@@ -54,17 +55,12 @@ export function PluginDetailDialog({
   const ops = usePluginDialogActions({ open, plugin, toggling, externalUpdating, actions, locale, t, onToggleEnabled, onPackageChanged, onRemoved })
   const diagnostics = usePluginDiagnostics(open, plugin, { actions, locale, t, onPackageChanged })
   const [configState, setConfigState] = useState<PluginEditState>('idle')
-  const [panelStates, setPanelStates] = useState<Record<string, PluginEditState>>({})
-  const settingsPanels = useMemo(() => pluginDrawerSettingsPanels(groupedUi, plugin).map(panel => ({
-    ...panel,
-    onEditStateChange: (state: PluginEditState) => setPanelStates(prev =>
-      (prev[panel.spec.id] ?? 'idle') === state ? prev : { ...prev, [panel.spec.id]: state }),
-  })), [groupedUi, plugin])
+  const panels = useEditorSections()
+  const settingsPanels = pluginDrawerSettingsPanels(groupedUi, plugin)
   const [pendingExit, setPendingExit] = useState<(() => void) | null>(null)
   useEffect(() => { setPendingExit(null) }, [plugin?.id, open])
-  const busy = configState === 'busy' || settingsPanels.some(panel => panelStates[panel.spec.id] === 'busy')
-  const panelDirty = settingsPanels.some(panel => panelStates[panel.spec.id] === 'dirty')
-  const dirty = configState === 'dirty' || panelDirty ||
+  const busy = configState === 'busy' || panels.busy
+  const dirty = configState === 'dirty' || panels.dirty ||
     (ops.editingSource && ops.sourceDraft !== plugin?.managed?.source.raw)
   const requestExit = (leave: () => void) => {
     if (busy) return
@@ -73,7 +69,7 @@ export function PluginDetailDialog({
   }
   const togglePlugin = (target: PluginSummary) => {
     const toggle = () => void ops.handleToggle(target, !target.enabled)
-    if (target.enabled && panelDirty) requestExit(toggle)
+    if (target.enabled && panels.dirty) requestExit(toggle)
     else toggle()
   }
   const pluginScreens = pluginDrawerScreens(plugin, groupedUi)
@@ -175,13 +171,13 @@ export function PluginDetailDialog({
               </Card>
             )}
 
-            {settingsPanels.map(({ spec, onEditStateChange }) => {
+            {settingsPanels.map(({ spec }) => {
               const label = resolveLocalizedText(spec.label, locale) || spec.id
               const showTitle = settingsPanels.length > 1 || label !== pluginTitle
               return (
                 <ScreenSection key={`${plugin.id}/${spec.id}`} data-search-anchor={`panel:${plugin.id}/${spec.id}`}
                   title={showTitle ? label : undefined} rule={showTitle} aria-label={label} onKeyDown={isolateSubmit}>
-                  <PluginUiView pluginId={plugin.id} spec={spec} slotProps={{ onEditStateChange }} label={t('plugins.drawer.settingsPanelLabel', { id: spec.id })} />
+                  <PluginUiView pluginId={plugin.id} spec={spec} slotProps={{ registerEditSection: panels.registerEditSection }} label={t('plugins.drawer.settingsPanelLabel', { id: spec.id })} />
                 </ScreenSection>
               )
             })}

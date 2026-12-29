@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react'
+import { useEditorSections } from '../ui/use-editor-sections.js'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, type ModelProviderTestResult } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -82,8 +83,9 @@ function ProviderEditor({
   const actions = useOptionalStoreActions()
   const { t } = useWebLocale()
   const { pending, execute } = useDialogTasks<ProviderBusyFlag>('provider')
-  const busy = pending.size > 0
-  const locked = pending.has('saving') || pending.has('deleting')
+  const sections = useEditorSections()
+  const busy = pending.size > 0 || sections.busy
+  const locked = pending.has('saving') || pending.has('deleting') || sections.busy
   const displayModel = useModelDisplay()
   const catalogModels = availableModels ?? storeModels ?? []
   const [form, setForm] = useState(() => {
@@ -119,7 +121,7 @@ function ProviderEditor({
   }
   const requestLeave = (target?: ResolvedTarget) => {
     if (locked) return
-    if (dirty) setConfirmDialog({ discardTo: target })
+    if (dirty || sections.dirty) setConfirmDialog({ discardTo: target })
     else leave(target)
   }
   const requestClose = () => requestLeave()
@@ -269,7 +271,7 @@ function ProviderEditor({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} onClose={requestClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
+        open={open} inline={inline} closeWatcher={false} closeDisabled={locked} onClose={requestClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
         onSubmit={() => { void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleExtra={!isNewCustom && (
@@ -305,17 +307,17 @@ function ProviderEditor({
               <Card variant="subtle" title={t('models.custom.section')}>
                 <Stack gap="md">
                   {isNewCustom && (
-                    <Field label={t('models.custom.idLabel')} htmlFor="model-drawer-custom-id" required error={visibleFieldErrors.customId} layout="horizontal">
+                    <Field label={t('models.custom.idLabel')} htmlFor="model-drawer-custom-id" required error={visibleFieldErrors.customId}>
                       <Input id="model-drawer-custom-id" mono disabled={locked} invalid={Boolean(visibleFieldErrors.customId)} value={draft.customId} onChange={(e) => patchDraft({ customId: e.target.value })} placeholder={t('models.custom.idPlaceholder')} autoComplete="off" />
                     </Field>
                   )}
-                  <Field label={t('models.custom.labelLabel')} htmlFor="model-drawer-custom-label" layout="horizontal">
+                  <Field label={t('models.custom.labelLabel')} htmlFor="model-drawer-custom-label">
                     <Input id="model-drawer-custom-label" disabled={locked} value={draft.customLabel} onChange={(e) => patchDraft({ customLabel: e.target.value })} placeholder={t('models.custom.labelPlaceholder')} autoComplete="off" />
                   </Field>
-                  <Field label={t('models.custom.protocolLabel')} htmlFor="model-drawer-custom-protocol" layout="horizontal">
+                  <Field label={t('models.custom.protocolLabel')} htmlFor="model-drawer-custom-protocol">
                     <Select id="model-drawer-custom-protocol" disabled={locked} value={draft.customProtocol} inline={inline} options={[{ value: 'openai', label: t('models.custom.protocolOpenai') }, { value: 'anthropic', label: t('models.custom.protocolAnthropic') }]} onChange={(e) => patchDraft({ customProtocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })} />
                   </Field>
-                  <Field label={t('models.custom.modelsLabel')} htmlFor="model-drawer-custom-models" hint={t('models.custom.modelsHint')} error={visibleFieldErrors.customModelsText} required layout="horizontal">
+                  <Field label={t('models.custom.modelsLabel')} htmlFor="model-drawer-custom-models" hint={t('models.custom.modelsHint')} error={visibleFieldErrors.customModelsText} required>
                     <Textarea id="model-drawer-custom-models" mono disabled={locked} invalid={Boolean(visibleFieldErrors.customModelsText)} rows={4} value={draft.customModelsText} onChange={(e) => patchDraft({ customModelsText: e.target.value })} placeholder={t('models.custom.modelsPlaceholder')} />
                   </Field>
                 </Stack>
@@ -324,18 +326,18 @@ function ProviderEditor({
             <Card variant="subtle" title={t('models.drawer.credentialsSection')}>
               <Stack gap="md">
                 {!isNewCustom && provider?.pluginId ? (
-                  <Field label={t('models.apiKey')} htmlFor={false} hint={t('models.apiKey.pluginManagedHint')} layout="horizontal">
+                  <Field label={t('models.apiKey')} htmlFor={false} hint={t('models.apiKey.pluginManagedHint')}>
                     <Stack direction="vertical" gap="xs">
                       <div className="provider-readonly-value" title={t('models.apiKey.pluginKeyTitle')}>{t('models.apiKey.pluginManaged', { pluginId: provider.pluginId })}</div>
                       {actions !== null && <div><Button variant="secondary" size="sm" disabled={locked} icon="puzzle" onClick={() => requestLeave({ kind: 'plugins', pluginId: provider.pluginId! })}>{t('models.plugin.openSettings', { pluginId: provider.pluginId })}</Button></div>}
                     </Stack>
                   </Field>
                 ) : (
-                  <Field label={t('models.apiKey')} htmlFor="model-drawer-api-key" hint={t(apiKeyHasOuterWhitespace ? 'models.errors.apiKeyWhitespaceTrimHint' : 'models.apiKey.secretHint')} error={visibleFieldErrors.apiKey} layout="horizontal">
+                  <Field label={t('models.apiKey')} htmlFor="model-drawer-api-key" hint={t(apiKeyHasOuterWhitespace ? 'models.errors.apiKeyWhitespaceTrimHint' : 'models.apiKey.secretHint')} error={visibleFieldErrors.apiKey}>
                     <Input id="model-drawer-api-key" type="password" disabled={locked} invalid={Boolean(visibleFieldErrors.apiKey)} value={draft.apiKey} onChange={(e) => patchDraft({ apiKey: e.target.value })} autoComplete="off" placeholder={t(!isNewCustom && provider?.configured ? 'models.apiKey.placeholderConfigured' : 'models.apiKey.placeholderEnter')} />
                   </Field>
                 )}
-                <Field label={t('models.endpoint')} htmlFor={endpointEditable ? 'model-drawer-base-url' : false} hint={endpointEditable ? t('models.endpoint.hintCustom') : provider?.pluginId ? t('models.endpoint.hintPlugin', { pluginId: provider.pluginId }) : t('models.endpoint.hintBuiltIn')} error={visibleFieldErrors.baseUrl} required={endpointEditable} layout="horizontal">
+                <Field label={t('models.endpoint')} htmlFor={endpointEditable ? 'model-drawer-base-url' : false} hint={endpointEditable ? t('models.endpoint.hintCustom') : provider?.pluginId ? t('models.endpoint.hintPlugin', { pluginId: provider.pluginId }) : t('models.endpoint.hintBuiltIn')} error={visibleFieldErrors.baseUrl} required={endpointEditable}>
                   {endpointEditable ? (
                     <Input id="model-drawer-base-url" mono disabled={locked} invalid={Boolean(visibleFieldErrors.baseUrl)} value={draft.baseUrl} onChange={(e) => patchDraft({ baseUrl: e.target.value })} placeholder={provider?.baseUrl || (provider?.type === 'local' ? 'http://127.0.0.1:11434' : t('models.endpoint.defaultUrlPlaceholder'))} />
                   ) : (
@@ -382,7 +384,7 @@ function ProviderEditor({
 
             {!isNewCustom && provider && (
               <>
-                <PluginSlot ownerPluginId="builtin:model" name={MODEL_PROVIDER_DETAIL_SECTION_SLOT} slotProps={{ providerId: provider.id, ...(provider.pluginId ? { pluginId: provider.pluginId } : {}), isDynamic: provider.dynamic === true, isNew: false } satisfies ModelProviderDetailSlotProps} />
+                <PluginSlot ownerPluginId="builtin:model" name={MODEL_PROVIDER_DETAIL_SECTION_SLOT} slotProps={{ providerId: provider.id, ...(provider.pluginId ? { pluginId: provider.pluginId } : {}), isDynamic: provider.dynamic === true, isNew: false, registerEditSection: sections.registerEditSection } satisfies ModelProviderDetailSlotProps} />
                 <Card variant="subtle" title={t('models.models.section')} subtitle={t(filterEligible ? 'models.models.hint' : 'models.models.filterRequiresConfig')}
                   actions={provider.dynamic && (
                     <Button variant="ghost" size="sm" icon="refresh-cw" pending={pending.has('refreshingCatalog')} onClick={() => void handleRefreshCatalog()} disabled={busy} title={t('models.drawer.resyncTitle')}>

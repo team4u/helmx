@@ -23,7 +23,7 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   remove?: (item: TItem) => Promise<unknown>
   onSaved?: (saved: TItem) => void
   onDeleted?: (item: TItem) => void
-  hasUnsavedSections?: () => boolean
+  sections?: { dirty: boolean; busy: boolean }
   onClose: () => void
 }
 
@@ -82,7 +82,7 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
 
   const isDirty = spec.isDirty(draft, baseline, isNew)
   const mutate = useStableCallback(async (kind: 'save' | 'delete') => {
-    if (isBusy()) return
+    if (isBusy() || spec.sections?.busy) return
     const { settle } = spec
     if (kind === 'save') {
       if (!isNew && !isDirty) return
@@ -117,7 +117,7 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
   })
 
   return {
-    draft, setDraft, patch, isDirty, saving: pending.get('form') === 'save', deleting: pending.get('form') === 'delete', busy: pending.size > 0, error,
+    draft, setDraft, patch, isDirty, saving: pending.get('form') === 'save', deleting: pending.get('form') === 'delete', busy: pending.size > 0 || spec.sections?.busy === true, error,
     canDelete: spec.remove !== undefined && !isNew && item !== null,
     showDeleteConfirm: confirm === 'delete',
     requestDelete: () => setConfirm('delete'),
@@ -125,8 +125,8 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
     confirmDelete: () => mutate('delete'),
     showDiscardConfirm: confirm === 'discard',
     requestClose: () => {
-      if (isBusy()) return
-      if (isDirty || spec.hasUnsavedSections?.()) setConfirm('discard')
+      if (isBusy() || spec.sections?.busy) return
+      if (isDirty || spec.sections?.dirty) setConfirm('discard')
       else spec.onClose()
     },
     discard: () => { setConfirm(null); spec.onClose() },

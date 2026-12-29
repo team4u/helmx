@@ -20,7 +20,7 @@ afterEach(resetHappyDom)
 const { PluginClientContext } = await import('@helmx/plugin-client')
 const PLUGIN_ID = 'builtin:privacy'
 const { PrivacySettings, PrivacyProviderSection } = await loadBuiltinExports<{
-  PrivacySettings: ComponentType<{ onEditStateChange?: (state: string) => void }>
+  PrivacySettings: ComponentType<import('@helmx/protocol/browser').EditorSectionProps>
   PrivacyProviderSection: ComponentType<ModelProviderDetailSlotProps>
   PrivacyReceipt: ComponentType<ContextReceiptDetailSlotProps>
 }>(PLUGIN_ID, { PrivacySettings: 'index.tsx', PrivacyProviderSection: 'index.tsx', PrivacyReceipt: 'index.tsx' }, true)
@@ -135,8 +135,8 @@ test('privacy drafts survive failed and successful refreshes, cancel restores cu
     if (action === 'save') return save.promise
     return { config: baseline, revision: 'revision' }
   } })
-  const onEditStateChange = (state: string) => { states.push(state) }
-  const render = (callAction: typeof host.ctx.callAction) => e(PluginClientContext.Provider, { value: { ...host.ctx, callAction } }, e(PrivacySettings, { onEditStateChange }))
+  const registerEditSection = (state: string) => { states.push(state); return () => { states.push('idle') } }
+  const render = (callAction: typeof host.ctx.callAction) => e(PluginClientContext.Provider, { value: { ...host.ctx, callAction } }, e(PrivacySettings, { registerEditSection }))
   await host.withMount(render(host.ctx.callAction), async ({ container, rerender }) => {
     const words = () => textarea(container, 'Sensitive words')
     await choose(container, 'Email address', 'Warn')

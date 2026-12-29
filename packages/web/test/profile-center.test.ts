@@ -240,23 +240,26 @@ test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, restrictToCw
 
 test('independent profile sections protect their drafts without enabling the profile save', async () => {
   const pluginId = 'test:settings'
-  let register: (() => () => void) | undefined
+  let register: import('@helmx/protocol').EditorSectionProps['registerEditSection']
   seedPluginClientModule(pluginId, 'settings.tsx', {
-    Section: (props: import('@helmx/protocol').ProfileDetailSlotProps) => { register = props.registerUnsavedSection; return null },
+    Section: (props: import('@helmx/protocol').ProfileDetailSlotProps) => { register = props.registerEditSection; return null },
   })
   let closes = 0
   await withTestStore(drawerEl({ onClose: () => { closes++ } }), {
     uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'settings', target: PROFILE_DETAIL_SECTION_SLOT, client: { module: 'settings.tsx', export: 'Section' } } }],
   }, async ({ container }) => {
     assert.ok(register)
-    const release = register()
-    const second = register()
-    second()
+    const start = register
+    let release!: () => void
+    let finish!: () => void
+    await act(() => { release = start('dirty'); finish = start('busy') })
+    assert.ok(buttonByText(container, /^Cancel$/).disabled)
+    await act(() => finish())
     assert.ok(buttonByText(container, /^Save$/).disabled)
     await actClick(buttonByText(container, /^Cancel$/))
     assert.equal(closes, 0)
     await actClick(buttonByText(container, /^Keep editing$/))
-    release()
+    await act(() => release())
     await actClick(buttonByText(container, /^Cancel$/))
     assert.equal(closes, 1)
   })

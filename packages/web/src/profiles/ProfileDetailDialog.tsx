@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorSections } from '../ui/use-editor-sections.js'
 import { PROFILE_DETAIL_SECTION_SLOT } from '@helmx/protocol/browser'
 import { PluginSlot, useHostModels } from '@helmx/plugin-client'
 import {
@@ -45,18 +46,13 @@ export function ProfileDetailDialog({
 
   const [saveFeedback, setSaveFeedback] = useState<{ id: string; message: string } | null>(null)
   useEffect(() => { if (!open) setSaveFeedback(null) }, [open])
-  const unsavedSections = useRef(new Set<symbol>())
-  const registerUnsavedSection = React.useCallback(() => {
-    const section = Symbol()
-    unsavedSections.current.add(section)
-    return () => { unsavedSections.current.delete(section) }
-  }, [])
+  const sections = useEditorSections()
   const editor = useResourceEditor<Profile, ProfileFormState>({
     item: profile, isNew, open, scopeKey: profile?.id ?? '', onClose,
     toDraft: (item, baseline) => createInitialForm(item, isNew, baseline),
     load: { fetch: (item) => profilesApi.get(item.id), merge: mergeHydratedDetailPreservingEdits },
     refresh: mergeHydratedDetailPreservingEdits,
-    isDirty: isProfileFormDirty, hasUnsavedSections: () => unsavedSections.current.size > 0,
+    isDirty: isProfileFormDirty, sections,
     validate: (draft) => validateProfileForm(draft, isNew, t) ?? (isNew && existingProfileIds.includes(draft.id.trim()) ? t('profiles.drawer.error.idDuplicate', { id: draft.id.trim() }) : null),
     save: (draft) => saveProfileForm(draft, isNew),
     settle: settleProfileForm,
@@ -153,7 +149,7 @@ export function ProfileDetailDialog({
         )}
 
         {matchedSections.system && <ProfileSystemPromptCard system={form.system} disabled={editor.busy} onSystemChange={(text) => patch({ system: text, systemEdited: true })} onSave={submitProfile} />}
-        <PluginSlot ownerPluginId="builtin:profile" name={PROFILE_DETAIL_SECTION_SLOT} slotProps={{ profileId: form.id.trim(), isNew, disabled: editor.busy, registerUnsavedSection }} />
+        <PluginSlot ownerPluginId="builtin:profile" name={PROFILE_DETAIL_SECTION_SLOT} slotProps={{ profileId: form.id.trim(), isNew, disabled: editor.busy, registerEditSection: sections.registerEditSection }} />
         {matchedSections.starters && <ProfileStartersCard starters={form.starters} disabled={editor.busy} onStartersChange={(starters) => patch({ starters })} onAdd={() => setForm((p) => ({ ...p, starters: [...p.starters, newStarterItem()] }))} />}
 
         {matchedSections.skills && (

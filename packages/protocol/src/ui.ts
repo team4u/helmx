@@ -306,7 +306,12 @@ type _AssertAllHostSlotsCataloged = Exclude<HostSlotTarget, (typeof HOST_SLOT_CA
 const _assertAllHostSlotsCataloged: _AssertAllHostSlotsCataloged = true
 void _assertAllHostSlotsCataloged
 
-export interface ModelProviderDetailSlotProps {
+export interface EditorSectionProps {
+  /** Return the release callback from an effect while an independent editor has edits or is writing. */
+  registerEditSection?: (state: 'dirty' | 'busy') => () => void
+}
+
+export interface ModelProviderDetailSlotProps extends EditorSectionProps {
   providerId: string
   pluginId?: string
   isDynamic: boolean
@@ -356,12 +361,10 @@ export interface SkillDetailSlotProps {
   skill: SkillSummary
 }
 
-export interface ProfileDetailSlotProps {
+export interface ProfileDetailSlotProps extends EditorSectionProps {
   profileId: string
   isNew: boolean
   disabled: boolean
-  /** Register an independently edited draft while dirty. Release it on save, discard or unmount. */
-  registerUnsavedSection?: () => () => void
 }
 
 export interface ConversationMenuItem {

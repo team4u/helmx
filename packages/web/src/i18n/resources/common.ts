@@ -40,6 +40,5 @@ export const commonMessages = defineMessages({
   'common.tabs': ['Tabs', '标签页'],
   'common.views': ['Views', '视图'],
   'common.settings': ['Settings', '设置'],
-  'common.saveConfiguration': ['Save configuration', '保存配置'],
   'common.rename': ['Rename', '重命名'],
 })

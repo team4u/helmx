@@ -206,11 +206,11 @@ function MemoryEditorBody(props: {
   )
 }
 
-export function ProfileMemorySection({ profileId, isNew, disabled, registerUnsavedSection }: ProfileDetailSlotProps): ReactNode {
+export function ProfileMemorySection({ profileId, isNew, disabled, registerEditSection }: ProfileDetailSlotProps): ReactNode {
   const t = usePluginTranslator()
   if (isNew) return <Card variant="subtle" title={t(C.sectionTitle)}><HelperText>{t(C.newProfileHint)}</HelperText></Card>
   const id = profileId.trim()
-  return id ? <MemorySection key={id} scope={{ profileId: id }} disabled={disabled} registerUnsavedSection={registerUnsavedSection} /> : null
+  return id ? <MemorySection key={id} scope={{ profileId: id }} disabled={disabled} registerEditSection={registerEditSection} /> : null
 }
 
 type DirtyHandler = (dirty: boolean) => void
@@ -252,9 +252,9 @@ function ProjectDreamSummary({ view }: { view: PanelState }) {
   return <span className="memory-project-dream tabular-nums" title={view.dreamError ?? summary}>Dream · {summary}</span>
 }
 
-function MemorySection({ scope, disabled, onDirtyChange, registerUnsavedSection }: {
+function MemorySection({ scope, disabled, onDirtyChange, registerEditSection }: {
   scope: MemoryScope; disabled: boolean; onDirtyChange?: DirtyHandler
-  registerUnsavedSection?: ProfileDetailSlotProps['registerUnsavedSection']
+  registerEditSection?: ProfileDetailSlotProps['registerEditSection']
 }): ReactNode {
   const { callAction } = usePluginContext()
   const locale = usePluginLocale()
@@ -262,7 +262,10 @@ function MemorySection({ scope, disabled, onDirtyChange, registerUnsavedSection 
   const projectId = 'projectId' in scope ? scope.projectId : undefined
   const [view, setView] = useState(emptyPanel)
   const dirty = [...view.editors.values()].some(isDirty) || !!(view.creating?.slug || view.creating?.description || view.creating?.content)
-  useEffect(() => { if (dirty) return registerUnsavedSection?.() }, [dirty, registerUnsavedSection])
+  const writing = view.busy === 'save' || view.busy === 'topic-delete'
+  useEffect(() => {
+    if (writing || dirty) return registerEditSection?.(writing ? 'busy' : 'dirty')
+  }, [dirty, writing, registerEditSection])
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
   useKeepAliveCleanup(() => onDirtyChange?.(false))
   const panel = useRef(view)

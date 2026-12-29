@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { Button, Card, EditorActions, ErrorText, LoadingState, Stack, isImeComposingEvent } from '@helmx/ui'
 import { C } from './copy.js'
+import type { EditorSectionProps } from '@helmx/protocol/browser'
 import { getConfig, saveConfig } from './model.js'
 import type { Config } from './types.js'
 
@@ -71,12 +72,15 @@ export function PrivacyError({ message, retry }: { message: string; retry: () =>
   )
 }
 
-export function ConfigSection({ label, status, dirty, disabled, onSave, onCancel, children }: {
+export function ConfigSection({ label, status, dirty, disabled, onSave, onCancel, children, registerEditSection }: EditorSectionProps & {
   label?: string; status: ConfigEditorState['status']; dirty: boolean; disabled?: boolean
   onSave: () => void; onCancel: () => void; children: ReactNode
 }) {
   const t = usePluginTranslator()
   const saving = status === 'saving'
+  useEffect(() => {
+    if (saving || dirty) return registerEditSection?.(saving ? 'busy' : 'dirty')
+  }, [saving, dirty, registerEditSection])
   return (
     <Card variant="subtle" onKeyDown={event => {
       if (event.defaultPrevented || event.key !== 'Enter' || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey || isImeComposingEvent(event)) return

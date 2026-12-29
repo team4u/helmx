@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import type { EditorSectionProps } from '@helmx/protocol/browser'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { Badge, Card, ErrorText, Field, HelperText, ScreenSection, Select, Stack, Textarea } from '@helmx/ui'
 import { ConfigEditor, ConfigSection, type ConfigEditorState } from './ConfigEditor.js'
@@ -7,15 +8,11 @@ import { ACTIONS, applySettingsDraft, CONFIG_LISTS, DEFAULT_ACTION, KINDS, PROVI
 import { PrivacyPreview } from './PrivacyPreview.js'
 import type { Action, Config } from './types.js'
 
-interface PrivacySettingsProps {
-  onEditStateChange?: (state: 'idle' | 'dirty' | 'busy') => void
+export function PrivacySettings({ registerEditSection }: EditorSectionProps) {
+  return <ConfigEditor>{state => <SettingsForm {...state} registerEditSection={registerEditSection} />}</ConfigEditor>
 }
 
-export function PrivacySettings({ onEditStateChange }: PrivacySettingsProps) {
-  return <ConfigEditor>{state => <SettingsForm {...state} onEditStateChange={onEditStateChange} />}</ConfigEditor>
-}
-
-function SettingsForm({ config, status, save, clearStatus, onEditStateChange }: ConfigEditorState & PrivacySettingsProps) {
+function SettingsForm({ config, status, save, clearStatus, registerEditSection }: ConfigEditorState & EditorSectionProps) {
   const t = usePluginTranslator()
   const [baseline, setBaseline] = useState(config)
   const [actions, setActions] = useState<Config['actions']>()
@@ -35,9 +32,6 @@ function SettingsForm({ config, status, save, clearStatus, onEditStateChange }: 
   const providersDirty = PROVIDER_LISTS.some(key => !sameEntries(draft[key], baseline[key]))
   const dirty = actionsDirty || rulesDirty || providersDirty
   const saving = status === 'saving'
-  const state = saving ? 'busy' : dirty ? 'dirty' : 'idle'
-  useEffect(() => { onEditStateChange?.(state) }, [onEditStateChange, state])
-  useEffect(() => () => onEditStateChange?.('idle'), [onEditStateChange])
 
   if (baseline !== config) {
     const merged = applySettingsDraft(config, baseline, draft)
@@ -81,15 +75,15 @@ function SettingsForm({ config, status, save, clearStatus, onEditStateChange }: 
 
   return (
     <Stack gap="md">
-      <ConfigSection status={status} dirty={dirty} disabled={providerConflict} onSave={() => void saveDraft()}
+      <ConfigSection registerEditSection={registerEditSection} status={status} dirty={dirty} disabled={providerConflict} onSave={() => void saveDraft()}
         onCancel={() => { clearStatus(); resetDraft() }}>
         <ScreenSection title={t(C.actions)} titleExtra={actionsDirty && unsaved} collapsible rule>
-          <Stack gap="sm">
+          <Stack gap="md">
             <HelperText>{t(C.actionHint)}</HelperText>
             {KINDS.map(kind => (
-              <Field key={kind} label={t(KIND_LABEL[kind])} layout="horizontal">
+              <Field key={kind} label={t(KIND_LABEL[kind])}>
                 <Select<Action | 'default'>
-                  size="sm" value={draft.actions[kind] ?? 'default'} disabled={saving}
+                  value={draft.actions[kind] ?? 'default'} disabled={saving}
                   options={[{ value: 'default', label: t(C.defaultAction(t(ACTION_LABEL[DEFAULT_ACTION[kind]]))) }, ...actionOptions]}
                   onChange={({ target: { value } }) => {
                     clearStatus()
@@ -104,13 +98,13 @@ function SettingsForm({ config, status, save, clearStatus, onEditStateChange }: 
           </Stack>
         </ScreenSection>
         <ScreenSection title={t(C.rules)} titleExtra={rulesDirty && unsaved} collapsible rule>
-          <Stack gap="sm">
+          <Stack gap="md">
             <HelperText>{t(C.rulesHint)}</HelperText>
             {RULE_LISTS.map(renderList)}
           </Stack>
         </ScreenSection>
         <ScreenSection title={t(C.providers)} titleExtra={providersDirty && unsaved} collapsible rule defaultOpen={false}>
-          <Stack gap="sm">
+          <Stack gap="md">
             <HelperText>{t(C.providersHint)}</HelperText>
             {PROVIDER_LISTS.map(renderList)}
           </Stack>

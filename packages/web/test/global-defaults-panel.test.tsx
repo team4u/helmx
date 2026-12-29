@@ -125,7 +125,7 @@ test('GlobalDefaultsPanel: per-model rows, validation block, precedence, tier cl
   })
 
   await withDefaultsPanel({}, {}, async (panel) => {
-    await actClick(buttonByText(panel.container, /Add model default/)!)
+    await actClick(buttonByText(panel.container, /^Add$/)!)
     await pickModelOption(panel.container.querySelector<HTMLButtonElement>('#model-defaults-permodel-0')!, 'claude-3-7-sonnet')
     const saveBtn = findSaveBtn(panel.container)
     await actClick(saveBtn)
@@ -266,7 +266,7 @@ test('GlobalDefaultsPanel: sticky actions survive filtering, drafts survive navi
     assert.ok(body.lastElementChild?.matches('.helmx-editor-actions[data-sticky]'))
     assert.equal(body.querySelectorAll('.model-defaults-panel > .helmx-card-subtle').length, 3)
     assert.ok(findSaveBtn(container).disabled)
-    await actClick(buttonByText(container, 'Add model default')!)
+    await actClick(buttonByText(container, 'Add')!)
     assert.ok(findSaveBtn(container).disabled)
     await actClick(buttonByText(container, 'Cancel')!)
     assert.ok(!container.querySelector('.model-defaults-row'))

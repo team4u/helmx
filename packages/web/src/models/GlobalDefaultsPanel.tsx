@@ -125,7 +125,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
             <Stack gap="md">
               {sec.defaultModel && (
                 <div data-search-anchor="models:defaults.model">
-                  <Field label={t('models.defaults.modelLabel')} htmlFor="model-defaults-model" hint={t('models.defaults.modelHint')} layout="horizontal">
+                  <Field label={t('models.defaults.modelLabel')} htmlFor="model-defaults-model" hint={t('models.defaults.modelHint')}>
                     <CenterModelPicker buttonId="model-defaults-model" ariaLabel={t('models.defaults.modelAria')} placeholder={t('models.defaults.optionUnset')} model={conversation.model} thinkingLevel={conversation.level} omitOpenModelsCenter disabled={saving}
                       onApply={(model, level) => patch({ conversation: choice(model, level) })} onReset={() => patch({ conversation: choice() })} />
                   </Field>
@@ -133,7 +133,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
               )}
               {sec.compaction && (
                 <div data-search-anchor="models:defaults.compaction">
-                  <Field label={t('models.defaults.compactionLabel')} htmlFor="model-defaults-compaction-model" hint={t('models.defaults.compactionHint')} layout="horizontal">
+                  <Field label={t('models.defaults.compactionLabel')} htmlFor="model-defaults-compaction-model" hint={t('models.defaults.compactionHint')}>
                     <CenterModelPicker buttonId="model-defaults-compaction-model" ariaLabel={t('models.defaults.compactionAria')} placeholder={t('models.defaults.compactionOptionUnset')} model={compaction.model} thinkingLevel={compaction.level} chain="compaction" excludeAgentTurnModels omitOpenModelsCenter disabled={saving}
                       onApply={(model, level) => patch({ compaction: choice(model, level) })} onReset={() => patch({ compaction: choice() })} />
                   </Field>
@@ -144,7 +144,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
         )}
         {sec.perModel && (
           <Card variant="subtle" className={matchClass} data-search-anchor="models:defaults.perModel" title={t('models.defaults.perModelTitle')} subtitle={t('models.defaults.perModelHelp')}
-            actions={<Button variant="ghost" size="sm" icon="plus" disabled={saving} onClick={() => patch({ rows: [...rows, { key: (rows.at(-1)?.key ?? -1) + 1, ...choice() }] })}>{t('models.defaults.perModelAdd')}</Button>}>
+            actions={<Button variant="ghost" size="sm" icon="plus" aria-label={t('models.defaults.perModelAdd')} disabled={saving} onClick={() => patch({ rows: [...rows, { key: (rows.at(-1)?.key ?? -1) + 1, ...choice() }] })}>{t('common.add')}</Button>}>
             {rows.length === 0 && <HelperText>{t('models.defaults.perModelEmpty')}</HelperText>}
             {rows.map((row, index) => (
               <div className={`model-defaults-row flex-row-md${invalidRowIndices.has(index) ? ' is-invalid' : ''}`} key={row.key}>
@@ -159,7 +159,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
           <Card variant="subtle" className={matchClass} data-search-anchor="models:defaults.override" title={t('models.defaults.overrideTitle')}>
             <Stack gap="md">
               {profiles.length > 0 && (
-                <Field label={t('models.defaults.previewProfileLabel')} htmlFor="model-defaults-preview-profile" layout="horizontal">
+                <Field label={t('models.defaults.previewProfileLabel')} htmlFor="model-defaults-preview-profile">
                   <Select id="model-defaults-preview-profile" value={previewProfileId}
                     options={[{ value: '', label: t('models.defaults.previewAllProfiles') }, ...profiles.map((p) => ({ value: p.id, label: p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id }))]}
                     onChange={(e) => setPreviewProfileId(e.target.value)} />

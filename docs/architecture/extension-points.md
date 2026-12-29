@@ -161,9 +161,9 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 
 | 常量标识 | 插槽 ID | 传入 Props 类型 | 会话上下文要求 | 挂载位置说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`, `registerUnsavedSection?`) | `none` | Profile 详情弹窗扩展分区（如关联知识库/记忆配置） |
+| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`, `registerEditSection?`) | `none` | Profile 详情弹窗扩展分区（如关联知识库/记忆配置） |
 | `PROFILE_RESOURCE_PICKER_SLOT` | `builtin:profile/resource-picker` | `ResourcePickerSlotProps` | `none` | 角色资料引用选择，由当前可用的首个提供方挂载，保存前复核选项有效性。 |
-| `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `ModelProviderDetailSlotProps` (`providerId`, `pluginId?`, `isDynamic`, `isNew`) | `none` | 模型中心 Provider 详情区扩展分区（如分层路由或自定义网关配置） |
+| `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `ModelProviderDetailSlotProps` (`providerId`, `pluginId?`, `isDynamic`, `isNew`, `registerEditSection?`) | `none` | 模型中心 Provider 详情区扩展分区（如分层路由或自定义网关配置） |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情弹窗扩展分区（如端口转发列表、远端探测工具） |
 | `SKILL_CATALOG_SLOT` | `builtin:skill/catalog` | `SkillCatalogSlotProps` | `none` | 技能中心按作用域挂载一次，提供目录级提示和文件分组。技能预览只传当前技能供文件分组。 |
 | `SKILL_BADGE_SLOT` | `builtin:skill/badge` | `SkillBadgeSlotProps` | `none` | 技能卡片和详情标题的只读徽标。 |

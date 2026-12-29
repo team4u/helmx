@@ -512,8 +512,8 @@ function PanelBody(): ReactNode {
 
 | 协议常量 | 目标标识 | 会话上下文 | 组件接收 Props 与使用纪律 |
 | :--- | :--- | :--- | :--- |
-| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `none` | `ProfileDetailSlotProps` (`{ profileId, isNew, disabled, registerUnsavedSection? }`)。独立保存的分区有草稿时调用 `registerUnsavedSection?.()`，保存、放弃或卸载时调用返回的释放函数。关闭角色弹窗会检查所有已登记草稿。 |
-| `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `none` | `ModelProviderDetailSlotProps` (`{ providerId, pluginId?, isDynamic, isNew }`)；新建自定义供应商或含密钥字段时保持克制，不直接回显 API Key |
+| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `none` | `ProfileDetailSlotProps` (`{ profileId, isNew, disabled, registerEditSection? }`) |
+| `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `none` | `ModelProviderDetailSlotProps` (`{ providerId, pluginId?, isDynamic, isNew, registerEditSection? }`)；新建自定义供应商或含密钥字段时保持克制，不直接回显 API Key |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `none` | `NodeDetailSlotProps` (`{ nodeId, isLocal, isOnline, isNew }`)；不接收或泄露节点接入令牌，新建节点表单应跳过 |
 | `SKILL_CATALOG_SLOT` | `builtin:skill/catalog` | `none` | `SkillCatalogSlotProps` 在 `center` 模式接收未过滤的 `skills`、`scope` 和 `revision`，在 `preview` 模式只接收当前技能。两种模式都能在布局效果中调用 `registerFiles` 登记按技能 ID 和相对路径索引的文件分组，返回注销函数。已分组的文件单独计数。 |
 | `SKILL_BADGE_SLOT` | `builtin:skill/badge` | `none` | `SkillBadgeSlotProps` 接收 `scope`、`skill` 和 `placement`（`card` 或 `detail`）。只展示徽标，复用目录查询结果。 |
@@ -539,7 +539,9 @@ function PanelBody(): ReactNode {
 
 ### `settingsPanel` 只放真正的设置，不重复导航
 
-`ctx.ui.settingsPanel` 渲染在插件中心详情弹窗底部。插件详情顶部已有「打开视图 / 右屏打开」直达 `ctx.ui.screen`，因此**不要注册只含计数概览 + 「打开管理页」按钮的设置面板**（同屏重复导航）；管理页本身就是入口，模型档位、端口映射、触发器与外部 ACP 代理均只保留管理页。`settingsPanel` 仅用于真正落在插件详情里的设置，例如终端的本地偏好（字号、主题、按键栏）。与模型网关相关的状态 / 配额面板只挂在 `MODEL_PROVIDER_DETAIL_SECTION_SLOT`（模型中心供应商抽屉）一处，插件详情由宿主按清单 `providers` 自动提供「模型中心：<供应商>」链接：内核清单只投影当前激活注册（停用时 providers 为空），因此宿主在插件激活态翻转时重新读取清单并丢弃在途旧响应，初始停用的插件在同一抽屉内启用后入口即出现、停用即时消失；跳转经所属中心的 `navigate` 传递，右侧分屏内保持同面板，不替换主屏。
+角色详情、模型供应商详情与插件设置面板共享 `@helmx/protocol/browser` 的 `EditorSectionProps`。独立保存的分区通过 `useEffect(() => state ? registerEditSection?.(state) : undefined, [state, registerEditSection])` 登记状态。`state` 为 `dirty` 时关闭需要确认，`busy` 时禁止关闭。其余时间设为 `null`，React 在状态切换和卸载时释放登记。宿主的「保存」只提交主表单。
+
+`ctx.ui.settingsPanel` 渲染在插件中心详情弹窗的配置区。插件详情顶部已有「打开视图 / 右屏打开」直达 `ctx.ui.screen`，因此**不要注册只含计数概览 + 「打开管理页」按钮的设置面板**（同屏重复导航）；管理页本身就是入口，模型档位、端口映射、触发器与外部 ACP 代理均只保留管理页。`settingsPanel` 仅用于真正落在插件详情里的设置，例如终端的本地偏好（字号、主题、按键栏）。与模型网关相关的状态 / 配额面板只挂在 `MODEL_PROVIDER_DETAIL_SECTION_SLOT`（模型中心供应商抽屉）一处，插件详情由宿主按清单 `providers` 自动提供「模型中心：<供应商>」链接：内核清单只投影当前激活注册（停用时 providers 为空），因此宿主在插件激活态翻转时重新读取清单并丢弃在途旧响应，初始停用的插件在同一抽屉内启用后入口即出现、停用即时消失；跳转经所属中心的 `navigate` 传递，右侧分屏内保持同面板，不替换主屏。
 
 ### 插件命令、快捷键（`Ctrl+.` 等）与待命页对齐（Standby Parity）
 

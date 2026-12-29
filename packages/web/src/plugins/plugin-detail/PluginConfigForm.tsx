@@ -238,12 +238,12 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   )
 
   return (
-    <Stack direction="vertical" gap="sm">
+    <Stack gap="md">
       {countFields(controls) >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('common.clearSearch')} />}
       {visibleFields.length === 0 ? (
         <EmptyState compact icon="search" title={t('plugins.config.searchEmpty')} action={<Button size="xs" icon="rotate-ccw" onClick={() => setSearchQuery('')}>{t('plugins.center.resetSearch')}</Button>} />
       ) : (
-        <Stack direction="vertical" gap="sm">
+        <Stack gap="md">
           {primaryFields.length > 0 && renderSchema(primaryFields)}
           {optionalFields.length > 0 && (
             <CollapsibleSettingsGroup title={t('plugins.config.optionalGroupTitle')}
