@@ -589,7 +589,8 @@ test('running overview shows one active call with its original name independentl
   const store = overviewStore({
     locale: 'zh-CN',
     primaryTarget: { kind: 'overview' },
-    conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 })],
+    conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 }),
+      conv({ id: 2, status: 'working', quiet: true, runStartedAt: now - 10_000, doing: 'Private review' })],
     conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now, tools: [
       { callId: 'verify', toolName: 'bash', input: { command: 'cd /work/helm && pnpm verify' }, status: 'running', startedAt: now - 6000, result: 'Running 15/30 tests' },
       { callId: 'read', toolName: 'read', input: { path: '/work/helm/AGENTS.md' }, status: 'done' },
@@ -602,6 +603,10 @@ test('running overview shows one active call with its original name independentl
     const card = cardById(container, 1)!
     const activity = card.querySelector('.overview-running-activity')!
     assert.equal(card.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #1')
+    const review = cardById(container, 2)!
+    assert.equal(review.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #2')
+    assert.doesNotMatch(review.textContent!, /Private review/)
+    assert.match(review.textContent!, /已运行/)
     const toolNames = () => Array.from(activity.querySelectorAll('.conv-activity-label'), label => label.textContent)
     assert.deepEqual(toolNames(), ['bash'])
     assert.equal(activity.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')

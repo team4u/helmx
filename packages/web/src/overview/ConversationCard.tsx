@@ -1,5 +1,6 @@
 import type { ComponentProps, MouseEventHandler } from 'react'
-import { Button, ScreenSection, StatusLight, TriageCard, type StatusLightTone } from '@helmx/ui'
+import { Button, ScreenSection, StatusLight, TriageCard } from '@helmx/ui'
+import { conversationTone } from '../shell/conversation-status-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { OverviewCardBucket } from './overview-model.js'
 
@@ -16,14 +17,10 @@ export function ConversationCard({ conversationId, bucket, ...props }: Component
     subtitleClassName="overview-card-sub" contextClassName="overview-card-context" {...props} />
 }
 
-const sectionTone: Partial<Record<OverviewCardBucket, StatusLightTone>> = {
-  needs_attention: 'blocked', running: 'working', unread_done: 'done',
-}
-
 export function ConversationSection({ bucket, leading, className, ...props }: ComponentProps<typeof ScreenSection> & {
   bucket?: OverviewCardBucket
 }) {
-  const tone = bucket && sectionTone[bucket]
+  const tone = bucket && bucket !== 'archived' && conversationTone(bucket)
   return <ScreenSection collapsible rule
     className={`overview-section${bucket ? ` overview-section-bucket overview-section-${bucket}` : ''}${className ? ` ${className}` : ''}`}
     leading={tone ? <StatusLight tone={tone} size="sm" decorative /> : leading}

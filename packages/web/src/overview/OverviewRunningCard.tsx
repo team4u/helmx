@@ -25,7 +25,7 @@ export function OverviewRunningActivity({ rootId, conversation, showProgress, ov
     : overview ? t('shell.overview.runningInBackground') : publicLine(background?.summary) || t('shell.activity.bucketRunning')
   return <>
     {source && <div className="overview-running-source truncate" title={source}>{source}</div>}
-    {showActivity && showProgress && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_PROGRESS_SLOT}
+    {running && showProgress && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_PROGRESS_SLOT}
       conversationId={conversation.id} slotProps={{ conversation }} mode="single" className="overview-card-progress-slot" />}
     {showActivity
       ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" compact />

@@ -1,5 +1,5 @@
 import {
-  pickDefinedFields,
+  CONVERSATION_ACTIVITY_BUCKETS, pickDefinedFields,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -21,7 +21,7 @@ import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenA
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 import { buildStatusSearchAliases } from './workspace-tabs-omnibox.js'
 
-export type GlobalActivityBucket = 'needs_attention' | 'unread_done' | 'running'
+export type GlobalActivityBucket = Exclude<(typeof CONVERSATION_ACTIVITY_BUCKETS)[number], 'idle'>
 export type GlobalActivitySourceKind = 'conversation' | 'plugin'
 export type ActiveActivityStatusTone = Exclude<StatusLightTone, 'aborted' | 'pending' | 'idle'>
 
@@ -96,7 +96,7 @@ const DEFAULT_ASSISTANT_LABEL: LocalizedText = { en: 'Personal Assistant', 'zh-C
 const EMPTY_VIEWED_CONVS: ReadonlySet<number> = new Set()
 const EMPTY_VIEWED_SCREENS: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>> = []
 const EMPTY_OPEN_TABS: ReadonlySet<string> = new Set()
-const BUCKET_ORDER: ReadonlyArray<GlobalActivityBucket> = ['needs_attention', 'running', 'unread_done']
+const BUCKET_ORDER = CONVERSATION_ACTIVITY_BUCKETS.filter(bucket => bucket !== 'idle')
 const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'status.error' | 'status.awaitingConfirmation' | 'status.completed' | 'status.running'> = {
   failed: 'status.error',
   blocked: 'status.awaitingConfirmation',

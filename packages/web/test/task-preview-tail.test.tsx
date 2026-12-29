@@ -38,6 +38,24 @@ test('assistant activity readers share a compact tail, preserve unread and cance
   }
 })
 
+test('a quiet review longer than the compact window still locates the public result and rejects a stale page', async () => {
+  const { coreRpc } = await import('../src/lib/api.js')
+  const { resolveUnreadFinalResultTarget } = await import('../src/overview/overview-actions-model.js')
+  const conversation = makeConversation(1, { lastEntryId: 53, status: 'done', unread: true, quiet: true })
+  const detail = makeConversationDetail({ ...conversation, entries: [makeAssistantEntry('Public reply', { id: 5 })] })
+  const call = vi.spyOn(coreRpc, 'call').mockResolvedValue(detail)
+  const store = makeTestStore({ conversations: [conversation] })
+  try {
+    await withStoreRoot(store, <Tail />, async ({ container }) => {
+      assert.deepEqual(call.mock.calls[0]?.[1], { conversationId: 1, view: 'dialogue', turns: 1 })
+      assert.equal(container.textContent, '5')
+      assert.equal(resolveUnreadFinalResultTarget(conversation, detail).highlightEntryId, 5)
+      await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...conversation, lastEntryId: 54 }] })))
+      assert.equal(container.textContent, '')
+    })
+  } finally { call.mockRestore(); store.dispose() }
+})
+
 test('compact replies stay local and a failed refresh clears stale entries', async () => {
   const { coreRpc } = await import('../src/lib/api.js')
   const conversation = makeConversation(1, { lastEntryId: 5, status: 'done' })

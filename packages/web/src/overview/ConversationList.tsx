@@ -1,4 +1,4 @@
-import { useOverviewResultTail } from './use-overview-result-tail.js'
+import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
 import type { TrackedWork } from './tracked-work.js'
 import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
@@ -276,7 +276,8 @@ const OverviewCardView = memo(function OverviewCardView({
   const needsAttention = card.bucket === 'needs_attention'
   const running = card.bucket === 'running'
   const result = unreadResultTarget(card)
-  const tail = useOverviewResultTail(!ctx.embedded || extra?.previewResult ? result : undefined)
+  const preview = !ctx.embedded || extra?.previewResult ? result : undefined
+  const tail = useTaskPreviewTail(preview?.id, preview)
   const summary = useMemo(() => {
     if (!result || !tail) return
     const text = resultPreview({ source: result, work: extra?.work }, tail)?.text
@@ -284,7 +285,7 @@ const OverviewCardView = memo(function OverviewCardView({
   }, [result, extra?.work, tail])
   const resultTarget = (conv: ConversationSummary) => extra?.work?.resultEntryId
     ? { conversationId: conv.id, highlightEntryId: extra.work.resultEntryId, hasAssistantResult: true }
-    : resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : getDetail?.(conv.id))
+    : resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : conv.quiet ? undefined : getDetail?.(conv.id))
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const requests = extra?.requests ?? cardPendingAsks.map(ask => ({ ask }))
   const firstRequest = !ctx.embedded && cardPendingAsks.reduce<AskSpec | undefined>((first, ask) =>

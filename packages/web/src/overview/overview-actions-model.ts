@@ -58,17 +58,17 @@ export function resolveErrorJumpTarget(
 }
 
 export function resolveUnreadFinalResultTarget(
-  conv: Pick<ConversationSummary, 'id' | 'lastEntryId' | 'status'>,
+  conv: Pick<ConversationSummary, 'id' | 'lastEntryId' | 'status' | 'quiet'>,
   detail?: Pick<ConversationDetail, 'entries'>,
 ): UnreadResultOpenRequest {
   const lastId = isPositiveSafeInt(conv.lastEntryId) ? conv.lastEntryId : undefined
   if (conv.status === 'error') return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
-  if (detail?.entries.length && (!lastId || hasDialogueEntry(detail.entries, lastId))) {
+  if (detail?.entries.length && (!lastId || conv.quiet || hasDialogueEntry(detail.entries, lastId))) {
     const tail = findEntryByLastId(detail.entries, conv.lastEntryId)
     if (tail?.kind === 'pi.assistant' && !isQuiet(tail)) return { conversationId: conv.id, highlightEntryId: tail.id, hasAssistantResult: true }
     const latest = findLatestAssistantInActiveRound(detail.entries)
     if (latest) return { conversationId: conv.id, highlightEntryId: latest.id, hasAssistantResult: true }
-    return { conversationId: conv.id, ...(lastId && !isQuiet(tail) ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
+    return { conversationId: conv.id, ...(lastId && !conv.quiet && !isQuiet(tail) ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
   }
   if (isQuiet(conv)) return { conversationId: conv.id, hasAssistantResult: false }
   return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: lastId !== undefined }

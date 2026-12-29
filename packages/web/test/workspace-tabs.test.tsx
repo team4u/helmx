@@ -1535,7 +1535,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual(store.getRightTarget(), convT(1))
   })
 
-  test('tracking doc events alone update both tab strips, with live execution and native failures taking precedence', async () => {
+  test('both tab strips prioritize actionable work over live execution and retain native failures', async () => {
     const pluginId = 'ext:tasks'
     const first = makeConv(1, { status: 'done', unread: true })
     const second = makeConv(2, { status: 'idle' })
@@ -1576,7 +1576,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(blocked(), [undefined, 'Needs attention'])
       await update('assign', 'assign')
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [{ ...first, status: 'working' }, { ...second, status: 'error' }, makeConv(3)] })))
+      assert.ok(light('c/1', 'blocked') && light('c:2', 'failed'))
+      await update('review', 'assign')
       assert.ok(light('c/1', 'working') && light('c:2', 'failed'))
+      await update('assign', 'assign')
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [first, second, makeConv(3)] })))
       assert.deepEqual(blocked(), ['Needs attention', 'Needs attention'])
       await update()

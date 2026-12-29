@@ -15,7 +15,7 @@
 .overview-grid-next { padding-top: 12px; }
 .overview-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .overview-section-icon { flex-shrink: 0; color: var(--fg-muted); }
-.overview-section-quiet .screen-section-title-text { color: var(--fg-secondary); }
+.overview-section-idle .screen-section-title-text { color: var(--fg-secondary); }
 .overview-section .screen-section-head .screen-subtitle { order: 2; flex-shrink: 0; }
 .overview-card[data-batch] { user-select: none; }
 .overview-card-batch-check { display: inline-flex; align-items: center; flex-shrink: 0; cursor: pointer; }
