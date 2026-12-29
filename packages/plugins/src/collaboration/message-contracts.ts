@@ -1,4 +1,4 @@
-import { SCHEMA_PRIMITIVES, s, type Infer } from '@helmx/protocol'
+import { CONVERSATION_ACTIVITY_BUCKETS, SCHEMA_PRIMITIVES, s, type Infer } from '@helmx/protocol'
 import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 import { executionSchema } from './executions.js'
@@ -32,7 +32,7 @@ export const messageReceipt = s.object({
 export const message = s.extend(messageReceipt, {
   worktreeBoundAt: s.optional(cid), targetEntryId: conversationId, text: s.string(), title: s.optional(s.string()), attachments: draftInputFields.attachments, references: draftInputFields.references,
   evidence: materials.evidence, replyMessageId: s.optional(messageId), waiting: s.boolean(), automatic: s.optional(s.literal(true)),
-  executions: s.optional(s.array(executionSchema)),
+  executions: s.optional(s.array(executionSchema)), unread: s.optional(s.literal(true)),
 })
 export const messageQuery = s.object({
   conversationId, range: s.optional(s.enum(['related', 'project', 'global'])), scope, sourceConversationId: conversationId, targetConversationId: conversationId,
@@ -44,7 +44,24 @@ export const messagePage = s.object({ items: s.array(message), total: s.integer(
 export const messageCommand = s.object({ messageId, conversationId })
 export const handoffInput = s.object({ messageId, conversationId, expectedHandoffVersion: version, expectedReplyConversationId: cid,
   targetConversationId: cid, targetScope: s.nullable(scopeSchema) })
-export const relationPage = s.object({ items: s.array(s.object({ conversationId: cid, source: s.optional(s.literal(true)), restricted: s.optional(s.literal(true)), updatedAt: cid })) })
+export const relationQuery = s.object({ conversationId: cid, peerConversationId: conversationId,
+  offset: s.optional(version), limit: s.optional(s.integer({ minimum: 0, maximum: 100 })) })
+const relationActivity = s.enum(CONVERSATION_ACTIVITY_BUCKETS)
+const failed = s.optional(s.literal(true))
+const relationRequest = s.object({
+  rootMessageId: messageId, title: s.string(), activity: relationActivity, failed, waiting: s.boolean(), unread: s.boolean(),
+  resultMessageId: s.optional(messageId), latestMessageId: messageId, targetConversationId: cid, sourceConversationId: cid,
+  attentionConversationId: conversationId, sourceEntryId: conversationId, targetEntryId: conversationId, updatedAt: cid,
+})
+export const relationPage = s.object({
+  items: s.array(s.object({ conversationId: cid, source: s.optional(s.literal(true)), restricted: s.optional(s.literal(true)), updatedAt: cid,
+    activity: s.optional(relationActivity), unreadCount: s.optional(version), requestCount: s.optional(version), failed })),
+  requests: s.optional(s.array(relationRequest)),
+})
+export const markResultReadInput = s.object({ conversationId: cid, messageId })
+export const markResultReadOutput = s.object({ messageId, read: s.literal(true) })
+export type RelationQuery = Infer<typeof relationQuery>
+export type RelationRequest = Infer<typeof relationRequest>
 export type RelationPage = Infer<typeof relationPage>
 export type SendInput = Infer<typeof sendInput>
 export type MessageReceipt = Infer<typeof messageReceipt>

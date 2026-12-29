@@ -1,27 +1,36 @@
-import { HelmxError, pickDefinedFields, redactJsonValue, s, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, pickDefinedFields, redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
-import { cid, sameScope, scopeProvider, type ConversationReport, type Collaboration } from './contracts.js'
+import { sameScope, scopeProvider, type ConversationReport, type Collaboration } from './contracts.js'
 import { memberId, topLevel } from './member.js'
-import { messagePage, messageQuery, relationPage, type MessagePage, type MessageQuery, type RelationPage } from './message-contracts.js'
-import type { MessageDirectory } from './message-scope.js'
+import { messagePage, messageQuery, type MessagePage, type MessageQuery } from './message-contracts.js'
+import { canReadResult, type MessageDirectory } from './message-scope.js'
 import { chronological, diagnostic, isReply, receipt, type Envelope, type MessageStore } from './message-store.js'
 
 // An execution may have been continued or steered. Only the recorded input and its
 // proven descendants belong to the message. A shared target alone proves nothing.
-export function executionsFor(row: Envelope, runs: ConversationExecution[]) {
-  const result = new Map<string, ConversationExecution>()
-  if (!row.inputId) return []
-  let size: number
-  do {
-    size = result.size
-    for (const run of runs) {
-      const source = run.source
-      if (source && ((source.conversationId === row.targetConversationId && (source.requestId === row.inputId || source.inputId === row.inputId)) ||
-        (source.upstreamExecutionId && result.has(source.upstreamExecutionId)))) result.set(run.id, run)
-    }
-  } while (result.size !== size)
-  return [...result.values()]
+function indexExecutions(runs: readonly ConversationExecution[]) {
+  const byInput = new Map<string, ConversationExecution[]>()
+  const downstream = new Map<string, ConversationExecution[]>()
+  function add(index: Map<string, ConversationExecution[]>, id: string, run: ConversationExecution) {
+    const group = index.get(id)
+    if (group) group.push(run)
+    else index.set(id, [run])
+  }
+  for (const run of runs) {
+    const source = run.source
+    if (!source) continue
+    if (source.requestId) add(byInput, `${source.conversationId}:${source.requestId}`, run)
+    if (source.inputId && source.inputId !== source.requestId) add(byInput, `${source.conversationId}:${source.inputId}`, run)
+    if (source.upstreamExecutionId) add(downstream, source.upstreamExecutionId, run)
+  }
+  return (row: Envelope) => {
+    const direct = row.inputId && byInput.get(`${row.targetConversationId}:${row.inputId}`)
+    if (!direct) return []
+    const result = new Map(direct.map(run => [run.id, run]))
+    for (const id of result.keys()) for (const child of downstream.get(id) ?? []) result.set(child.id, child)
+    return [...result.values()]
+  }
 }
 export function sample(ctx: HelmxPluginContext, rows: Envelope[], unavailable: string[]) {
   let ids = new Set(rows.map(r => r.targetConversationId))
@@ -44,7 +53,7 @@ export function sample(ctx: HelmxPluginContext, rows: Envelope[], unavailable: s
     }
     ids = children
   }
-  return (row: Envelope) => executionsFor(row, runs)
+  return indexExecutions(runs)
 }
 
 export function createCoordination(ctx: HelmxPluginContext, store: MessageStore, directory: MessageDirectory, assertRunning: () => void) {
@@ -88,6 +97,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       const reply = store.answer(row)
       return { ...receipt(row), text: row.text, ...pickDefinedFields(row, 'title', 'references', 'attachments', 'evidence', 'automatic', 'targetEntryId', 'worktreeBoundAt'),
         waiting: store.waiting(row), ...(reply && { replyMessageId: reply.messageId }),
+        ...(id && row.resultRead === false && canReadResult(store, directory, row, id) && { unread: true as const }),
         ...(executions.length && { executions: redactJsonValue(executions, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] }) }
     })
     return { items, total: rows.length, unavailable }
@@ -101,27 +111,6 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       topLevel(ctx, id)
       if (context.callerPrincipal && (input.scope || input.range && input.range !== 'related')) throw new HelmxError('forbidden', 'Scoped callers can read related messages only', 403)
       return query({ ...input, conversationId: id })
-    },
-  })
-  ctx.action({
-    id: 'relations', readOnly: true, idempotent: true, exposeToPrompt: false, inputSchema: s.object({ conversationId: cid }), outputSchema: relationPage,
-    description: 'List distinct peers linked by messages. Restricted peers have no shared activity.',
-    handler({ conversationId }: { conversationId: number }, context): RelationPage {
-      const id = memberId(conversationId, context)
-      topLevel(ctx, id)
-      const items = new Map<number, RelationPage['items'][number]>()
-      for (const row of store.related(id)) {
-        if (row.intent !== 'request' && row.intent !== 'append' || !['queued', 'delivered'].includes(row.delivery)) continue
-        const source = row.targetConversationId === id
-        if (!source && row.sourceConversationId !== id && row.replyConversationId !== id) continue
-        const peer = source ? row.sourceConversationId : row.targetConversationId
-        if (!directory.get(peer) || !directory.visible(row)) continue
-        if (!source && row.sourceConversationId !== id && directory.placement(id, row.replyScope) !== 'current') continue
-        const restricted = !sameScope(source || row.sourceConversationId === id ? row.sourceScope : row.replyScope, row.targetScope)
-        const old = items.get(peer)
-        items.set(peer, { conversationId: peer, ...(source || old?.source ? { source: true } : {}), ...(restricted && { restricted: true }), updatedAt: Math.max(old?.updatedAt ?? 0, row.createdAt) })
-      }
-      return { items: [...items.values()].sort((a, b) => b.updatedAt - a.updatedAt) }
     },
   })
   const coordination: Collaboration = {
@@ -146,10 +135,11 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
     },
     needsAttention(id, scope, executions) {
       assertRunning()
+      const runs = executions && indexExecutions(executions)
       for (const row of store.incoming(id)) {
         if (isReply(row) || scope && !sameScope(row.targetScope, scope) || !directory.visible(row) || row.stoppedWaiting) continue
         if (row.delivery === 'failed' || store.answer(row)?.automatic && !store.superseded(row)) return true
-        if (executions && executionsFor(row, [...executions]).some(e => e.childConversationIds?.some(child => directory.get(child)?.pendingAskCount))) return true
+        if (runs && runs(row).some(e => e.childConversationIds?.some(child => directory.get(child)?.pendingAskCount))) return true
       }
       return false
     },

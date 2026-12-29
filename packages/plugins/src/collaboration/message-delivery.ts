@@ -23,7 +23,14 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     const delivery = submission.unplaced ? 'withdrawn' : submission.status === 'queued' ? 'queued' : 'delivered'
     const ended = !submission.unplaced && (submission.status === 'done' || submission.status === 'unanswered')
     if (row.delivery === delivery && (!ended || row.endedAt) && !row.error) return true
+    const placed = row.delivery !== 'delivered' && delivery === 'delivered'
     row.delivery = delivery
+    if (placed && row.intent === 'result' && row.replyTo) {
+      const owner = store.records.get(row.replyTo)
+      if (owner?.requireReply && owner.delivery === 'delivered' && !owner.stoppedWaiting && store.answer(owner) === row && !store.superseded(owner)) {
+        row.resultRead ??= false
+      }
+    }
     row.submissionId = submission.id
     if (ended) row.endedAt ??= Date.now()
     delete row.error

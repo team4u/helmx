@@ -99,6 +99,18 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
     await store.remove(obsolete)
     for (const recipient of recipients) await delivery.flush(recipient)
   }
+  // Invalidate on summary and execution changes only. Live text deltas are not activity changes.
+  function related(id: number, parent?: number) {
+    if (!store.records.size) return false
+    const seen = new Set<number>()
+    while (!store.hasParticipant(id)) {
+      if (!parent || seen.has(parent)) return false
+      seen.add(parent)
+      id = parent
+      parent = directory.get(id)?.parentConversationId
+    }
+    return true
+  }
   function refresh(id?: number) {
     if (!store.records.size) return
     if (id && !store.related(id).some(row => (row.targetConversationId === id || row.sourceConversationId === id) &&
@@ -119,7 +131,15 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
             if (rows.length) await store.save(...rows)
           })
         }),
-        host.onEvent('conversation.upsert', ({ conversation }) => refresh(conversation.id)),
+        host.onEvent('conversation.upsert', ({ conversation }) => {
+          if (related(conversation.id, conversation.parentConversationId)) changed()
+          return refresh(conversation.id)
+        }),
+        host.onEvent('plugin.session_doc.updated', ({ doc }) => {
+          if (!store.records.size || !ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+            .some(p => p.pluginId === doc.pluginId && p.impl.activityDocs.includes(doc.name))) return
+          if (related(doc.conversationId, directory.get(doc.conversationId)?.parentConversationId)) changed()
+        }),
         host.onEvent('conversation.live', ({ live }) => refresh(live.conversationId)),
         host.onEvent('conversation.deleted', payload => {
           const id = asDeletedConversationId(payload)
