@@ -41,7 +41,6 @@ import { compactObj } from './run-repository.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import type { ActiveRun, BackgroundReportInfo, DslWorkflowRunHeader, WorkflowServiceHost } from './types.js'
 
-export { normalizeThinkingLevel as normalizeWorkflowThinkingLevel }
 export type { WorkflowServiceHost } from './types.js'
 
 export const BUILTIN_ENV_EXEC_PLUGIN = 'env'

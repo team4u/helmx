@@ -6,8 +6,10 @@
  */
 import { hold } from '../../task-lifetime.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WORKFLOW_BUDGET_EXCEEDED } from '../budgets.js'
-import { errorMessageOf, type AgentExecutionInfo } from '@helmx/protocol'
+import { DEFAULT_PROFILE_ID, errorMessageOf, type AgentExecutionInfo } from '@helmx/protocol'
 import { extractWorktreeExecutionMeta, type WorkflowNodeState } from '../../contracts.js'
+import { normalizeThinkingLevel } from '../../shared-helpers.js'
+import { applyNodeModelSpec, executionHandle } from '../agent-execution.js'
 import {
   agentRetryPrompt,
   applyGate,
@@ -27,7 +29,6 @@ import type { CompletedChild, WorkflowRunState } from './runtime.js'
 import type {
   AgentWithMetaResult,
   CompiledSchema,
-  JournalAgentExecution,
   JournalWriteInput,
   ResumeAgentOptions,
   WorkerAgentCallPayload,
@@ -41,15 +42,6 @@ type AgentAttemptRecord = Omit<
   Extract<JournalWriteInput, { type: 'agent' }>,
   'type' | 'seq' | 'scopePath' | 'scopeCallIndex'
 >
-
-function applyModelAndThinking(node: WorkflowNodeState, model?: string, thinkingLevel?: string): void {
-  if (model !== undefined && model.trim() !== '') node.model = model.trim()
-  if (thinkingLevel !== undefined) {
-    const trimmed = thinkingLevel.trim()
-    if (trimmed !== '' && trimmed !== 'off') node.thinkingLevel = trimmed
-    else delete node.thinkingLevel
-  }
-}
 
 function setNodeOutput(node: WorkflowNodeState, text: string, compiledSchema?: CompiledSchema): unknown {
   if (compiledSchema === undefined) {
@@ -67,21 +59,14 @@ function setNodeOutput(node: WorkflowNodeState, text: string, compiledSchema?: C
 
 function applyExecutionToNode(
   node: WorkflowNodeState,
-  info: AgentExecutionInfo | JournalAgentExecution = {},
+  info?: AgentExecutionInfo,
   resolvedModel?: string,
   resolvedThinkingLevel?: string,
 ): void {
-  if (info.nodeId !== undefined) node.nodeId = info.nodeId
-  if (info.conversationId !== undefined) node.conversationId = info.conversationId
-  if (info.executionId !== undefined) node.executionId = info.executionId
-  if (info.effectiveCwd !== undefined) node.effectiveCwd = info.effectiveCwd
-  applyModelAndThinking(node, resolvedModel, resolvedThinkingLevel)
-  if ('meta' in info && info.meta !== undefined) {
-    const wt = extractWorktreeExecutionMeta(info)
-    if (wt.worktree !== undefined) node.worktree = wt.worktree
-  } else if ('worktree' in info && info.worktree !== undefined) {
-    node.worktree = info.worktree as WorkflowNodeState['worktree']
-  }
+  if (info) Object.assign(node, executionHandle(info))
+  applyNodeModelSpec(node, resolvedModel?.trim() || undefined,
+    resolvedThinkingLevel === undefined ? node.thinkingLevel : normalizeThinkingLevel(resolvedThinkingLevel))
+  if (info) Object.assign(node, extractWorktreeExecutionMeta(info))
 }
 
 function prepareAgentCall(run: WorkflowRunState, callId: number, payload: WorkerAgentCallPayload) {
@@ -131,7 +116,7 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
   if (!call) return
   const { opts, scope, resumed, compiledSchema, workflowRootPath } = call
   const label = opts.label ?? resumed?.label ?? derivedLabel(opts.prompt)
-  const agentType = resumed?.agentType ?? opts.agentType ?? 'assistant'
+  const agentType = resumed?.agentType ?? opts.agentType ?? DEFAULT_PROFILE_ID
   const { model, isolation } = resumed ?? opts
   const slot = run.allocateSlot(callId, 'agent', label, payload, label, {
     agentType, prompt: opts.prompt, model, schema: compiledSchema?.schema, gateCommand: opts.gate,
@@ -200,9 +185,7 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
     const preserveLiveModel = (): void => {
       const latest = run.nodeAt(index)
       if (latest?.conversationId === undefined || latest.conversationId !== node.conversationId) return
-      if (latest.model !== undefined) node.model = latest.model
-      if (latest.thinkingLevel !== undefined) node.thinkingLevel = latest.thinkingLevel
-      else delete node.thinkingLevel
+      applyNodeModelSpec(node, latest.model, latest.thinkingLevel)
     }
     const onGateResult = (gateResult: WorkflowGateResult): void => {
       if (!accepting || run.workerStopped) return
@@ -291,7 +274,8 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
     if (cached) {
       const { type: _type, v: _v, seq: _seq, scopePath: _path, scopeCallIndex: _call, ...rest } = cached
       entry = { ...rest, index: attemptIndex }
-      applyExecutionToNode(node, cached.execution, cached.model)
+      if (cached.execution) Object.assign(node, executionSnapshotOf(cached.execution))
+      applyNodeModelSpec(node, cached.model?.trim() || undefined, node.thinkingLevel)
       if (cached.gate !== undefined) node.gate = cached.gate
       node.cached = true
       node.attempt = attempt

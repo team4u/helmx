@@ -17,6 +17,7 @@ import {
   type WorkBindingCapability,
 } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
+import { isAwaitingAnswer, isStatusActiveRun } from '../conversation-state.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
@@ -164,7 +165,7 @@ export function registerWorkActions(
       let receipt = await host.getConversationSubmission(id, wake.key)
       if (!receipt) {
         if (wake.queued) throw invalidWork('Missing queued notification receipt. Inspect before continuing.')
-        if (target.pendingAskCount || target.status === 'blocked') return
+        if (isAwaitingAnswer(target)) return
         const busy = target.status === 'working'
         if (busy && wake.reason !== 'amend') return
         const steer = busy && !!target.runSubmissionId && target.runSubmissionId === t.submissionId
@@ -246,7 +247,7 @@ export function registerWorkActions(
       }
       if (!abort || sub.status !== 'placed') continue
       const worker = topLevel(ctx, id)
-      if (worker.status !== 'working' && worker.status !== 'blocked') continue
+      if (!isStatusActiveRun(worker.status)) continue
       if (actor === id) throw new HelmxError('self_mutation_forbidden', 'Cannot abort your own executing conversation', 409)
       if (worker.runSubmissionId !== sub.id) throw invalidWork('Shared execution cannot be stopped safely. Inspect the target first.')
       await host.abortAgentSubmission(id, key, worker.stateChangeSeq)

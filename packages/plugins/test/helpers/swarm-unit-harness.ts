@@ -205,7 +205,7 @@ export function makeFakeGroupCoordinator(
     config?: Record<string, unknown>
     settlingWorkers?: Iterable<string>
     reportError?: (title: string, detail?: unknown) => void
-    waitForWorkerSettled?: (input: { conversationId?: number; memberName: string }) => Promise<boolean>
+    waitForWorkerSettled?: SwarmCoordinator['waitForWorkerSettled']
     addMemberWithBrief?: (groupId: string, member: GroupMemberState, prompt: string) => Promise<{ post: { seq: number } }>
     appendPost?: (groupId: string, draft: Record<string, unknown>) => Promise<{ seq: number }>
     groups?: Record<string, unknown>

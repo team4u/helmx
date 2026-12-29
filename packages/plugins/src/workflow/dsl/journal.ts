@@ -7,6 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 
 import { appendFile, open, type FileHandle } from 'node:fs/promises'
 import { errorMessageOf, type AgentSpawnRequest } from '@helmx/protocol'
 import { createSerialQueue } from '../../shared-helpers.js'
+import { EXECUTION_FIELDS } from '../agent-execution.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_JOURNAL_BYTES, MAX_JOURNAL_LINE_BYTES, MAX_JOURNAL_ROWS, WorkflowBudgetError } from '../budgets.js'
 import { canonicalJsonStringify, hasValidScopeIdentity, omitUndefined, redactPlainValue } from './boundary.js'
 import type {
@@ -68,7 +69,7 @@ const isOptTrue = (v: unknown): boolean => v === undefined || v === true
 const onlyKeys = (obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean =>
   Object.keys(obj).every((k) => allowed.has(k))
 
-const EXEC_KEYS = new Set(['nodeId', 'conversationId', 'executionId', 'effectiveCwd', 'worktree'])
+const EXEC_KEYS = new Set([...EXECUTION_FIELDS, 'worktree'])
 const GATE_KEYS = new Set(['ok', 'output', 'exitCode', 'timedOut'])
 
 const isExecShape = (v: unknown): v is JournalAgentExecution =>

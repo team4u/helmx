@@ -1,9 +1,10 @@
 import { assertBoardBodySize, postAdmissionBytes } from './admission.js'
+import { optionalModelCatalog, switchChildModel } from '../conversation-guards.js'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
   omitUndefined,
-  HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
-  type ConversationSummary, type HelmxPluginContext, type ModelCatalog,
+  DEFAULT_PROFILE_ID, HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
+  type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import { MODEL_MCP_READINESS_CAPABILITY_ID, type AcquireWorktreeResult, type ModelMcpReadinessCapability } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
@@ -21,7 +22,7 @@ import {
 import { computeActiveStallWatermark } from './board-stall.js'
 import { findMemberBrief } from './board-router.js'
 import {
-  WORKTREE_PLUGIN_ID, checkMemberWorktree, hasUnmergedWork, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
+  WORKTREE_PLUGIN_ID, checkMemberWorktree, memberHoldId, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
 import type {
   AbortWorkerResult, ArchiveWorkerInput, ArchiveWorkerResult, DispatchInput, InspectWorkerResult, SwitchModelInput, SwitchModelResult, WorkerIdInput,
@@ -33,18 +34,10 @@ interface ResolvedWorkerModel {
   readonly canonicalModel: string; readonly tierThinkingLevel?: string; readonly defaultNodeId?: string; readonly defaultCwd?: string
 }
 
-async function tryListModels(ctx: Pick<HelmxPluginContext, 'host'>): Promise<ModelCatalog | undefined> {
-  if (typeof ctx.host.listModels !== 'function') return undefined
-  try { return await ctx.host.listModels() } catch (err) {
-    if (err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported')) return undefined
-    throw err
-  }
-}
-
 async function resolveEffectiveWorkerModel(
   ctx: Pick<HelmxPluginContext, 'host'>, requested?: string,
 ): Promise<ResolvedWorkerModel | undefined> {
-  const catalog = await tryListModels(ctx)
+  const catalog = await optionalModelCatalog(ctx.host)
   const raw = requested || catalog?.defaultModel?.trim()
   if (!raw) return undefined
   const tierId = parseModelTierRef(raw)
@@ -170,7 +163,7 @@ export function createWorkerHandlers(
 
     const sourceSummary = sourceConvId !== undefined ? readConversationOrUndefined(sourceConvId) : undefined
     const coordSummary = readConversationOrUndefined(group.coordinatorConversationId)
-    let targetProfile = sourceSummary?.profileId ?? coordSummary?.profileId ?? 'assistant'
+    let targetProfile = sourceSummary?.profileId ?? coordSummary?.profileId ?? DEFAULT_PROFILE_ID
     if (input.profileId !== undefined) {
       if (typeof input.profileId !== 'string') throw new HelmxError('validation_error', 'profileId 必须是字符串', 400, {})
       assertProfileId(input.profileId)
@@ -286,7 +279,7 @@ export function createWorkerHandlers(
             WORKTREE_PLUGIN_ID, 'acquire_worktree',
             {
               ...spawnTarget, conversationId: created.id,
-              hold: { holdId: `${groupId}:${memberName}`, label: `Swarm group "${title}" (${groupId}) member @${memberName} (#${created.id})` },
+              hold: { holdId: memberHoldId(groupId, memberName), label: `Swarm group "${title}" (${groupId}) member @${memberName} (#${created.id})` },
             },
             signal ? { signal } : undefined,
           )) as AcquireWorktreeResult
@@ -362,10 +355,8 @@ export function createWorkerHandlers(
       const summary = readConversationOrUndefined(workerConversationId)
       if (!summary) throw new HelmxError('not_found', `会话 #${workerConversationId} 不存在`, 404, { workerConversationId })
 
-      const makeRes = (c: ConversationSummary, appliedMode: 'live' | 'restarted' | 'idle', postSeq?: number) => {
-        const effectiveEffort = normalizeThinkingLevel(c.thinkingLevel)
-        return { workerConversationId: c.id, model: c.model, name: member.name, ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}), appliedMode, ...(postSeq !== undefined ? { postSeq } : {}) }
-      }
+      const makeRes = (c: { model: string; thinkingLevel?: string }, appliedMode: SwitchModelResult['appliedMode'], postSeq?: number) =>
+        omitUndefined({ workerConversationId, model: c.model, name: member.name, effort: normalizeThinkingLevel(c.thinkingLevel), appliedMode, postSeq })
 
       if (idempotencyKey) {
         const existing = groups.findPostByKey(group.id, idempotencyKey)
@@ -376,7 +367,7 @@ export function createWorkerHandlers(
       await assertModelMcpReady(ctx, resolvedTargetModel?.canonicalModel ?? requestedModel, summary.nodeId || member.nodeId || 'local')
 
       const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || (summary.pendingAskCount ?? 0) > 0
-      let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
+      let appliedMode: SwitchModelResult['appliedMode'] = busy ? 'live' : 'idle'
       if (restart && busy) {
         const { settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
         if (!settled) {
@@ -389,11 +380,8 @@ export function createWorkerHandlers(
         appliedMode = 'restarted'
       }
 
-      const updated = await ctx.host.updateConversationGuarded(
-        workerConversationId, { model: requestedModel, ...(effort ? { thinkingLevel: effort } : {}) },
-        { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
-      )
-      const nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
+      const updated = await switchChildModel(ctx.host, workerConversationId, requestedModel, effort, appliedMode)
+      const nextThinkingLevel = updated.thinkingLevel
       const effectiveBrief = prompt ?? (appliedMode === 'restarted'
         ? `模型已切换至 ${updated.model}${nextThinkingLevel !== undefined ? `（思考等级 ${nextThinkingLevel}）` : ''}，请基于当前工作区与黑板状态继续未完成任务。`
         : undefined)
@@ -445,12 +433,12 @@ export function createWorkerHandlers(
 
       let retainedEntry: RetainedWorktreeInfo | undefined, uncleanedWorktree: UncleanedWorktreeInfo | undefined
       const wt = await checkMemberWorktree(ctx, freshMember, signal)
-      if (wt && input.keepWorktree !== true && input.force !== true && hasUnmergedWork(wt)) {
-        const branch = wt.inspected.currentBranch ?? wt.inspected.record.branch
+      if (wt?.retained && input.keepWorktree !== true && input.force !== true) {
+        const { branch, path, worktreeId, commitsAhead } = wt.retained
         throw swarmError(
           'swarm_worktree_unmerged',
-          `成员 @${freshMember.name} 的工作树 ${wt.worktreeId} (branch: ${branch}) 存在未提交改动(${wt.inspected.summary.dirtyFileCount})或未合入提交(${wt.unmergedCommits})；请先合入或传 keepWorktree: true / force: true`,
-          409, { groupId: group.id, memberName: freshMember.name, worktreeId: wt.worktreeId, branch, path: wt.inspected.record.path, dirtyCount: wt.inspected.summary.dirtyFileCount, commitsAhead: wt.unmergedCommits },
+          `成员 @${freshMember.name} 的工作树 ${worktreeId} (branch: ${branch}) 存在未提交改动(${wt.dirtyCount})或未合入提交(${commitsAhead})；请先合入或传 keepWorktree: true / force: true`,
+          409, { groupId: group.id, memberName: freshMember.name, worktreeId, branch, path, dirtyCount: wt.dirtyCount, commitsAhead },
         )
       }
       if (wt) {

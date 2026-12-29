@@ -5,7 +5,7 @@
  */
 import { escapeXml } from '@helmx/protocol'
 import {
-  isStandbyBriefPost, memberRuntimeKeyOf, type BoardPost, type CollabGroupRecord, type GroupMemberState,
+  isStandbyBriefPost, isStatusActiveRun, memberRuntimeKeyOf, type BoardPost, type CollabGroupRecord, type GroupMemberState,
   type MemberLiveState, type MemberRuntimeKey, type SwarmCoordinator,
 } from './contracts.js'
 
@@ -134,13 +134,13 @@ export function evaluateGroupQuiescence(
     const snap = snapByName.get(m.name)
     if (
       m.pendingWakeupSeq > m.readCursorSeq || snap === undefined || snap.isSettling ||
-      snap.liveState === 'working' || snap.liveState === 'blocked' || snap.liveState === 'missing' ||
+      isStatusActiveRun(snap.liveState) || snap.liveState === 'missing' ||
       (snap.lastWakeCompletionSeq !== undefined && snap.completionSeq <= snap.lastWakeCompletionSeq)
     ) return { shouldEmitStall: false }
   }
 
   if (
-    !coordinatorState.exists || coordinatorState.liveState === 'working' || coordinatorState.liveState === 'blocked' ||
+    !coordinatorState.exists || isStatusActiveRun(coordinatorState.liveState) ||
     group.coordinatorPendingSeq > group.coordinatorNotifiedSeq
   ) return { shouldEmitStall: false }
 

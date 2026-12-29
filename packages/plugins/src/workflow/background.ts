@@ -5,7 +5,7 @@ import { HelmxError, safeResultText, type HelmxAgentReportOptions } from '@helmx
 import { workIdentity, type WorkflowRunSummary } from '../contracts.js'
 import { compactObj } from './runs/run-repository.js'
 import type { BackgroundReportInfo } from './runs/types.js'
-import { executionOf } from './tools.js'
+import { executionOf } from './agent-execution.js'
 
 export const BACKGROUND_REPORT_RENDERER = 'workflow:background-report'
 

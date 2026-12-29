@@ -218,7 +218,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     for (const m of group.members) {
       if (m.lifecycle !== 'active') continue
       const live = ports.resolveMemberLive(m)
-      if (live.liveState === 'working' || live.liveState === 'blocked') activeWorkingMembers.push(m.name)
+      if (isStatusActiveRun(live.liveState)) activeWorkingMembers.push(m.name)
       else if (live.liveState === 'idle' || live.liveState === 'done') idleMembers.push(isMemberStandby({ ...m, ...live }) ? `@${m.name} (standby)` : `@${m.name}`)
     }
     const envelope = formatCoordinatorReportEnvelope({ group, posts: selected.posts, postCount: selected.count, fromSeq, toSeq, preferredSeq: selected.preferredSeq, activeWorkingMembers, idleMembers, maxWorkersPerGroup: cfg.maxWorkersPerGroup })

@@ -2,6 +2,7 @@
  * `agent_spawn` 隔离生命周期流程：新建 / resume / reattach 共享统一元数据注入与租约收尾。
  */
 import {
+  DEFAULT_PROFILE_ID,
   HelmxError,
   isValidNodeId,
   NODE_ID_PATTERN,
@@ -104,7 +105,7 @@ export async function spawnWithWorktree(
     parentConversationId: request.parentConversationId,
     ...(request.fork === true
       ? { fork: true, ...(explicitProfileId !== undefined ? { profileId: explicitProfileId } : {}) }
-      : { profileId: explicitProfileId ?? 'assistant' }),
+      : { profileId: explicitProfileId ?? DEFAULT_PROFILE_ID }),
     ...(request.nodeId !== undefined ? { requestNodeId: request.nodeId } : {}),
     ...(request.cwd !== undefined ? { requestCwd: request.cwd } : {}),
   })

@@ -41,15 +41,6 @@ export interface RepoAuthority {
 export type GitOkResult = { ok: true; output: string }
 type GitResult = GitOkResult | { ok: false; output: string; exitCode: number | null }
 
-export interface MergeReferenceQuery {
-  nodeId: string
-  repoRoot: string
-  mainHead: string
-  mergedInto: string | undefined
-  baseBranch: string | undefined
-  signal?: AbortSignal
-}
-
 const redactOf = (ports: WorktreeNodePorts) => ports.redact ?? ((t: string) => t)
 const checkFailed = (message: string, details?: Record<string, unknown>) =>
   new HelmxError('worktree_check_failed', message, 502, details)
@@ -279,9 +270,11 @@ async function verifyCommitRef(
   return verify.ok && COMMIT_HEX_RE.test(commit) ? commit : undefined
 }
 
-export async function resolveMergeReferenceHead(ports: WorktreeNodePorts, query: MergeReferenceQuery): Promise<string> {
+export async function resolveMergeReferenceHead(
+  ports: WorktreeNodePorts, { nodeId, baseBranch }: ManagedWorktreeRecord, { mainPath: repoRoot, entries }: RepoAuthority,
+  { mergedInto, signal }: { mergedInto?: string; signal?: AbortSignal },
+): Promise<string> {
   const redact = redactOf(ports)
-  const { nodeId, repoRoot, mainHead, mergedInto, baseBranch, signal } = query
   if (mergedInto !== undefined) {
     const commit = await verifyCommitRef(ports, nodeId, repoRoot, `${mergedInto}^{commit}`, signal)
     if (commit === undefined) {
@@ -298,7 +291,7 @@ export async function resolveMergeReferenceHead(ports: WorktreeNodePorts, query:
     const commit = await verifyCommitRef(ports, nodeId, repoRoot, `refs/heads/${baseBranch}^{commit}`, signal)
     if (commit !== undefined) return commit
   }
-  return mainHead
+  return entries[0]!.head
 }
 
 export async function countUnmergedCommits(

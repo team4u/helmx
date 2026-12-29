@@ -54,7 +54,6 @@ export {
   createWorkflowEngineHost,
   deriveSubagentNameFromPrompt,
   invokeEngineAction,
-  normalizeWorkflowThinkingLevel,
   prepareEngineAction,
   readConversationModelSpec,
   resolveActionId,

@@ -4,25 +4,17 @@
 import {
   HelmxError,
   s,
-  type ConversationPatch,
   type ConversationSummary,
-  type GuardedMutationExpectation,
+  type HelmxHostApi,
   type Infer,
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts.js'
 import { assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
-import {
-  normalizeWorkflowThinkingLevel,
-  type InPlaceSubagentRestartOptions,
-  type InPlaceSubagentRestartResult,
-} from './runs/index.js'
+import { switchChildModel } from '../conversation-guards.js'
+import type { InPlaceSubagentRestartOptions, InPlaceSubagentRestartResult } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 
-export interface SwitchModelHostPorts {
-  getConversation(id: number): ConversationSummary
-  getConversationOwnership(id: number): 'helmx' | 'human'
-  updateConversationGuarded(id: number, patch: ConversationPatch, guard?: GuardedMutationExpectation): Promise<ConversationSummary>
-}
+export type SwitchModelHostPorts = Pick<HelmxHostApi, 'getConversation' | 'getConversationOwnership' | 'updateConversationGuarded'>
 
 export interface SwitchModelRunPorts {
   getRun(runId: string): WorkflowRunSummary
@@ -112,12 +104,10 @@ export async function switchWorkflowModel(
       cancellingMessage: (id) => `子会话 ${id} 正在取消，拒绝切换模型`,
     }).childSummary
 
-  const patch: ConversationPatch = compactObj({ model, thinkingLevel: effort })
   const applyGuardedModelSwitch = async (childId: number, nodeId: string, appliedMode: 'live' | 'idle'): Promise<SwitchModelActionOutput> => {
-    const updated = await ports.updateConversationGuarded(childId, patch, { expectedOwnership: 'helmx', rejectIfPendingAsk: true })
-    const effectiveEffort = normalizeWorkflowThinkingLevel(updated.thinkingLevel)
-    await ports.syncNodeModel(runId, nodeId, compactObj({ model: updated.model, thinkingLevel: effectiveEffort }))
-    return compactObj({ switched: true as const, runId, nodeId, conversationId: childId, model: updated.model, effort: effectiveEffort, appliedMode })
+    const updated = await switchChildModel(ports, childId, model, effort, appliedMode)
+    await ports.syncNodeModel(runId, nodeId, updated)
+    return compactObj({ switched: true as const, runId, nodeId, conversationId: childId, model: updated.model, effort: updated.thinkingLevel, appliedMode })
   }
 
   const nodes = run.nodes ?? []
@@ -158,10 +148,7 @@ export async function switchWorkflowModel(
           model,
           effort,
           prompt,
-          applyModelUpdate: async (resolvedChildId: number) => {
-            const updated = await ports.updateConversationGuarded(resolvedChildId, patch, { expectedOwnership: 'helmx' })
-            return compactObj({ model: updated.model, thinkingLevel: normalizeWorkflowThinkingLevel(updated.thinkingLevel) })
-          },
+          applyModelUpdate: (id: number) => switchChildModel(ports, id, model, effort, 'restarted'),
         }),
       )
       return compactObj({

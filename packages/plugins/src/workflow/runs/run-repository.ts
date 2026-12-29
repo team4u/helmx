@@ -291,16 +291,6 @@ export async function assertValidProfileId(
   return trimmed
 }
 
-export function applyNodeModelSpec(
-  node: WorkflowNodeState,
-  model: string | undefined,
-  thinkingLevel: string | undefined,
-): void {
-  if (model !== undefined) node.model = model
-  if (thinkingLevel !== undefined) node.thinkingLevel = thinkingLevel
-  else delete node.thinkingLevel
-}
-
 export function patchSubagentModel(spec: PersistedSubagentSpec | undefined, model: string | undefined, effort: string | undefined): void {
   if (spec === undefined) return
   if (model !== undefined) spec.model = model

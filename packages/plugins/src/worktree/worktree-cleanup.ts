@@ -17,6 +17,7 @@ import {
   resolveMergeReferenceHead,
   resolveRepoAuthority,
   resolveRepoCommonDir,
+  type RepoAuthority,
 } from './worktree-git.js'
 import { validateWorktreeSelector, type ManagedWorktreeRecord, type WorktreeStore } from './worktree-store.js'
 import { ownerMismatchError } from './worktree-inspect.js'
@@ -167,18 +168,15 @@ function markRecordRemoved(
   })
 }
 
-async function deleteBranchAgainstAuthority(
-  deps: WorktreeAllocatorDeps,
-  record: ManagedWorktreeRecord,
-  mainPath: string,
-  mainHead: string,
-  input: CleanupInput,
-): Promise<{ deleted: boolean; failureOutput?: string }> {
-  const referenceHead = await resolveMergeReferenceHead(deps, {
-    nodeId: record.nodeId, repoRoot: mainPath, mainHead, mergedInto: input.mergedInto, baseBranch: record.baseBranch, signal: input.signal,
-  })
-  const merged = (await countUnmergedCommits(deps, record.nodeId, mainPath, referenceHead, record.branch, input.signal)) === 0
-  return deleteManagedBranch(deps, record.nodeId, mainPath, record.branch, input.force === true || merged, input.signal)
+async function checkRegisteredBranch(deps: WorktreeAllocatorDeps, record: ManagedWorktreeRecord, authority: RepoAuthority, input: CleanupInput) {
+  const referenceHead = await resolveMergeReferenceHead(deps, record, authority, input)
+  const unmergedCommits = await countUnmergedCommits(deps, record.nodeId, authority.mainPath, referenceHead, record.branch, input.signal)
+  return { referenceHead, unmergedCommits }
+}
+
+async function deleteBranchAgainstAuthority(deps: WorktreeAllocatorDeps, record: ManagedWorktreeRecord, authority: RepoAuthority, input: CleanupInput) {
+  const { unmergedCommits } = await checkRegisteredBranch(deps, record, authority, input)
+  return deleteManagedBranch(deps, record.nodeId, authority.mainPath, record.branch, input.force === true || unmergedCommits === 0, input.signal)
 }
 
 async function verifyAuthorityOwnership(
@@ -230,7 +228,7 @@ async function verifyAuthorityOwnership(
       throw ownerMismatchError(fresh, 'symlink_redirect', `经真实路径解析指向其他工作树 ${redact(other.path)}（登记路径可能已被软链替换）`, { redirectedTo: redact(other.path) })
     }
   }
-  return { locked, mainEntry }
+  return locked
 }
 
 async function forceClearMissingRegistration(
@@ -256,7 +254,7 @@ async function forceClearMissingRegistration(
     assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
     const pruned = await pruneWorktreeRegistrations(deps, fresh.nodeId, authority.mainPath, input.signal)
     const branch = input.deleteBranch && !fresh.branchDeleted
-      ? await deleteBranchAgainstAuthority(deps, fresh, authority.mainPath, authority.entries[0]!.head, input)
+      ? await deleteBranchAgainstAuthority(deps, fresh, authority, input)
       : { deleted: fresh.branchDeleted === true }
     const removedReason = 'directory_missing_forced'
     markRecordRemoved(store, fresh.id, {
@@ -294,7 +292,7 @@ export async function cleanupWorktree(
       if (!input.deleteBranch || record.branchDeleted) return cleanupResult(record, { removed: false, branchDeleted: record.branchDeleted === true })
       const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
       return withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
-        const del = await deleteBranchAgainstAuthority(deps, record, authority.mainPath, authority.entries[0]!.head, input)
+        const del = await deleteBranchAgainstAuthority(deps, record, authority, input)
         const failure = del.failureOutput ?? ''
         store.updateRecord(record.id, ({ branchDeleteError: _ignored, ...clean }) => ({
           ...clean, branchDeleted: del.deleted, ...(!del.deleted && { branchDeleteError: failure.slice(0, 2000) }),
@@ -326,9 +324,9 @@ export async function cleanupWorktree(
       if (fresh.status === 'removed') return cleanupResult(record, { removed: false, branchDeleted: fresh.branchDeleted === true })
       assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
 
-      const { locked, mainEntry } = await verifyAuthorityOwnership(deps, redact, fresh, commonDir, input.signal)
+      const locked = await verifyAuthorityOwnership(deps, redact, fresh, commonDir, input.signal)
 
-      let unmergedCommits = 0
+      let merged = false
       if (input.force !== true) {
         const status = await gitExec(deps, fresh.nodeId, fresh.path, ['status', '--porcelain', '--untracked-files=all'], input.signal)
         if (!status.ok) {
@@ -337,10 +335,8 @@ export async function cleanupWorktree(
           })
         }
         const dirtyFiles = status.output.trim().split('\n').map((l) => l.trim()).filter(Boolean)
-        const referenceHead = await resolveMergeReferenceHead(deps, {
-          nodeId: fresh.nodeId, repoRoot: locked.mainPath, mainHead: mainEntry.head, mergedInto: input.mergedInto, baseBranch: fresh.baseBranch, signal: input.signal,
-        })
-        unmergedCommits = await countUnmergedCommits(deps, fresh.nodeId, locked.mainPath, referenceHead, fresh.branch, input.signal)
+        const { referenceHead, unmergedCommits } = await checkRegisteredBranch(deps, fresh, locked, input)
+        merged = unmergedCommits === 0
         if (dirtyFiles.length > 0 || unmergedCommits > 0) {
           throw new HelmxError(
             'worktree_dirty',
@@ -362,7 +358,7 @@ export async function cleanupWorktree(
       }
 
       const branch = input.deleteBranch === true
-        ? await deleteManagedBranch(deps, fresh.nodeId, locked.mainPath, fresh.branch, input.force === true || unmergedCommits === 0, input.signal)
+        ? await deleteManagedBranch(deps, fresh.nodeId, locked.mainPath, fresh.branch, input.force === true || merged, input.signal)
         : undefined
       const failure = branch && !branch.deleted ? branch.failureOutput ?? '' : undefined
       markRecordRemoved(store, fresh.id, {

@@ -3,6 +3,7 @@
  * 基于 `ctx.kv` 三命名空间（`worktrees`、`leases`、`agent-bindings`）单键独立读写。
  */
 import { createKeyedMutex } from '@helmx/env-io'
+import { isStatusActiveRun } from '../conversation-state.js'
 import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type PluginKvHandle } from '@helmx/protocol'
 import { createHash, randomUUID } from 'node:crypto'
 import { extractWorktreeExecutionMeta, type ManagedWorktreeHold, type ManagedWorktreeRecord } from '../contracts.js'
@@ -347,7 +348,7 @@ export class WorktreeStore {
   isConversationWorking(id: number): boolean {
     if (this.host === undefined) return false
     const status = this.host.getConversation(id).status
-    return status === 'working' || status === 'blocked'
+    return isStatusActiveRun(status)
   }
 
   leasePathOf(lease: WorktreeLeaseRecord, nodeId: string): string | undefined {

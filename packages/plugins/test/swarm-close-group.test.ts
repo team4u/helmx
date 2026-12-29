@@ -5,7 +5,7 @@ import { HelmxError } from '@helmx/protocol'
 import { assertRejectsCode } from '@helmx/test-kit'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG, nativeRuntimeKey,
-  type CollabGroupRecord, type GroupMemberState,
+  type CollabGroupRecord, type GroupMemberState, type WaitForWorkerSettledInput,
 } from '../src/swarm/contracts.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
 import { createGroupHandlers, createSwarmDispatchGuard } from '../src/swarm/actions-group.js'
@@ -21,7 +21,7 @@ interface HarnessOptions {
   getGroup?: (active: CollabGroupRecord, call: number) => CollabGroupRecord | undefined
   onAbortGuarded?: (id: number, opts: GuardOpts) => Promise<void>
   keepBusyAfterAbort?: number[]
-  onWaitForWorkerSettled?: (input: { conversationId: number; memberName: string }) => Promise<boolean>
+  onWaitForWorkerSettled?: (input: WaitForWorkerSettledInput) => Promise<boolean>
 }
 
 const makeMember = (over: Partial<GroupMemberState>): GroupMemberState =>
@@ -37,7 +37,7 @@ function makeHarness(options: HarnessOptions = {}) {
     const status = options.statusById?.[id]
     if (status !== undefined) {
       convs.set(id, {
-        id, tags: [WORKER_TAG], status, stateChangeSeq: options.stateSeqById?.[id] ?? 100 + id,
+        id, tags: [WORKER_TAG], status, completionSeq: id, stateChangeSeq: options.stateSeqById?.[id] ?? 100 + id,
         ...(id === 11 ? { model: 'openai/gpt-5' } : id === 12 ? { model: 'anthropic/claude-sonnet-4-5' } : {}),
       })
     }
@@ -59,7 +59,8 @@ function makeHarness(options: HarnessOptions = {}) {
         abortGuards.push({ id, ...opts })
         if (options.onAbortGuarded) await options.onAbortGuarded(id, opts)
         calls.push(`abort:${id}:${opts.expectedOwnership}`)
-        if (!options.keepBusyAfterAbort?.includes(id)) { const cur = convs.get(id); if (cur) convs.set(id, { ...cur, status: 'idle' }) }
+        const cur = convs.get(id)
+        if (cur && !options.keepBusyAfterAbort?.includes(id)) convs.set(id, { ...cur, status: 'idle', completionSeq: Number(cur.completionSeq) + 1 })
       },
       invokeAction: async (_p: string, actionId: string) => { calls.push(`action:${actionId}`); return {} },
     },
@@ -68,7 +69,7 @@ function makeHarness(options: HarnessOptions = {}) {
     config: { maxWorkersPerGroup: 8, maxPeerHopsWithoutCoordinator: 4 },
     settlingWorkers: (options.settlingWorkers ?? []).map((id) => nativeRuntimeKey(id)),
     ...(options.onWaitForWorkerSettled
-      ? { waitForWorkerSettled: async (input) => { calls.push(`wait:${input.conversationId}`); return options.onWaitForWorkerSettled!({ conversationId: input.conversationId!, memberName: input.memberName }) } }
+      ? { waitForWorkerSettled: async (input) => { calls.push(`wait:${input.conversationId}`); return options.onWaitForWorkerSettled!(input) } }
       : {}),
     groups: {
       getGroup: (id: string) => (id !== group.id ? undefined : options.getGroup ? options.getGroup(group, ++getGroupCalls) : (++getGroupCalls, group)),
@@ -123,7 +124,13 @@ test('closeGroup：入队后复核已结单直接返回；CAS state_seq_conflict
   await assertRejectsCode(() => casConflict.handlers.closeGroup({ groupId: GROUP_ID, abortRunning: true }, 1), 'state_seq_conflict', 409)
   assert.deepEqual([casConflict.abortGuards, casConflict.group.status, casConflict.dispatchGuard.isClosing(GROUP_ID)], [[{ id: 11, expectedOwnership: 'helmx', expectedStateSeq: 42 }], 'active', false])
 
-  const twoPhase = makeHarness({ statusById: { 11: 'working', 12: 'blocked', 13: 'idle' }, onWaitForWorkerSettled: async () => true })
+  const twoPhase = makeHarness({
+    statusById: { 11: 'working', 12: 'blocked', 13: 'idle' },
+    onWaitForWorkerSettled: async ({ memberKey, conversationId, minCompletionSeq }) => {
+      assert.deepEqual([memberKey, minCompletionSeq], [nativeRuntimeKey(conversationId), conversationId + 1])
+      return true
+    },
+  })
   await twoPhase.handlers.closeGroup({ groupId: GROUP_ID, abortRunning: true }, 1)
   const [a11, a12, w11, w12] = ['abort:11:helmx', 'abort:12:helmx', 'wait:11', 'wait:12'].map((k) => twoPhase.calls.indexOf(k))
   assert.ok(a11! >= 0 && a12! > a11! && w11! > a12! && w12! > a12!, twoPhase.calls.join(' | '))

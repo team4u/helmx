@@ -1,4 +1,5 @@
 import type { ScanPosts } from './board-storage.js'
+import { isStatusActiveRun } from '../conversation-state.js'
 import {
   HelmxError, isJsonObject, s, validateOrThrow,
   type ConversationScope, type ConversationSummary, type HelmxPluginContext,
@@ -13,7 +14,7 @@ import {
 } from './contracts-types.js'
 
 export * from './contracts-types.js'
-export { SWARM_PLUGIN_ID }
+export { SWARM_PLUGIN_ID, isStatusActiveRun }
 export { normalizeThinkingLevel } from '../shared-helpers.js'
 
 export const SWARM_SKILL_ID = 'swarm'
@@ -69,8 +70,6 @@ export interface AppendPostDraft extends Omit<BoardPost, 'seq' | 'groupId' | 'cr
   deferDelivery?: boolean
 }
 export type MemberRuntimeKey = string
-
-export const isStatusActiveRun = (status: string | undefined): boolean => status === 'working' || status === 'blocked'
 
 export function findActiveMember(group: CollabGroupRecord | undefined, name: string): GroupMemberState | undefined {
   return group?.status === 'active' ? group.members.find((m) => m.name === name && m.lifecycle === 'active') : undefined
@@ -318,7 +317,7 @@ export function snapshotMemberTiming(
   if (summary === undefined) return {}
   const settledMs = isFiniteTime(summary.runDurationMs) ? Math.trunc(summary.runDurationMs) : undefined
   const activeDeltaMs =
-    (summary.status === 'working' || summary.status === 'blocked') &&
+    isStatusActiveRun(summary.status) &&
     isFiniteTime(summary.runStartedAt) && isFiniteTime(now) && now >= summary.runStartedAt
       ? Math.trunc(now - summary.runStartedAt) : 0
   const runDurationMs = settledMs !== undefined || activeDeltaMs > 0 ? (settledMs ?? 0) + activeDeltaMs : undefined

@@ -1,19 +1,19 @@
 import { trackLatest } from '../task-lifetime.js'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
-import { workIdentity, type WorktreeInspectResult } from '../contracts.js'
+import { workIdentity } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
   memberDisplayRef, memberRuntimeKeyOf, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
   type CollabGroupRecord, type GroupMemberState,
-  type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
+  type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo, type WaitForWorkerSettledInput,
 } from './contracts.js'
 import type {
   CloseGroupInput, CreateGroupInput, GroupResult, DispatchWorkerResult, ListGroupSummary, ListGroupsInput, UpdateGroupInput,
 } from './action-schemas.js'
 import { clearMemberTaskFields } from './recovery.js'
 import {
-  checkMemberWorktree, hasUnmergedWork, unmergedCount, inspectManagedWorktree, isIgnorableWorktreeError, settleMemberWorktree, toRetainedWorktreeInfo,
+  checkMemberWorktree, isIgnorableWorktreeError, settleMemberWorktree,
   type CheckedMemberWorktree,
 } from './worktree-bridge.js'
 
@@ -118,7 +118,7 @@ export function assertOtherWorker(caller: number | undefined, workerId: number):
 
 export const isWorkerBusy = (
   coordinator: Pick<SwarmCoordinator, 'readConversationOrUndefined' | 'settlingWorkers' | 'groups'>,
-  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
+  member: Worker,
   status?: string,
   groupId?: string,
 ): boolean =>
@@ -221,49 +221,41 @@ interface GroupClosing {
 const MAX_ABORT_CAS_RETRIES = 2
 const CLOSE_ABORT_SETTLE_TIMEOUT_MS = 5_000
 
-export interface AbortAttemptResult {
+interface AbortAttemptResult {
   aborted: boolean; beforeCompletionSeq: number
   /** True when a newer turn (completionSeq > beforeCompletionSeq) was observed already running on CAS conflict; must NOT be killed behind CAS's back. */
   newerTurnStarted?: boolean
 }
 
-export async function abortWorkerTurnWithCasRetry(
-  ctx: HelmxPluginContext,
-  coordinator: SwarmCoordinator,
-  groupId: string,
-  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
-  options?: { signal?: AbortSignal; skipPreDrain?: boolean },
-): Promise<AbortAttemptResult> {
-  const { readConversationOrUndefined, settlingWorkers, groups, waitForWorkerSettled } = coordinator
-  const memberKey = memberRuntimeKeyOf(member)
-  const requireSummary = (): ConversationSummary => {
-    const s = readConversationOrUndefined(member.conversationId)
-    if (!s) throw new HelmxError('not_found', `会话 #${member.conversationId} 不存在`, 404, { workerConversationId: member.conversationId })
-    return s
-  }
-  let summary = requireSummary()
+type Worker = Pick<GroupMemberState, 'name' | 'conversationId'>
 
-  if (!options?.skipPreDrain && !isStatusActiveRun(summary.status) && (settlingWorkers.has(memberKey) || groups.hasInflightWakeup(groupId, member.name))) {
-    if (waitForWorkerSettled) {
-      await waitForWorkerSettled({ groupId, memberName: member.name, memberKey, conversationId: member.conversationId, ...(options?.signal ? { signal: options.signal } : {}) })
-    } else {
-      await groups.awaitInflightWakeup(groupId, member.name)
-    }
-    summary = requireSummary()
-  }
+function settlement(groupId: string, member: Worker, signal?: AbortSignal): WaitForWorkerSettledInput {
+  return { groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: member.conversationId, ...(signal && { signal }) }
+}
+
+// The host may publish completion before the Swarm settlement hook drains.
+function afterAbort(coordinator: SwarmCoordinator, wait: WaitForWorkerSettledInput, attempt: AbortAttemptResult) {
+  const current = coordinator.readConversationOrUndefined(wait.conversationId)
+  if (current && current.completionSeq > attempt.beforeCompletionSeq) wait.minCompletionSeq = current.completionSeq
+  return current
+}
+
+async function abortWorkerTurnWithCasRetry(
+  ctx: HelmxPluginContext, coordinator: SwarmCoordinator, id: number, summary: ConversationSummary,
+): Promise<AbortAttemptResult> {
   if (!isStatusActiveRun(summary.status)) return { aborted: false, beforeCompletionSeq: summary.completionSeq }
 
   const beforeCompletionSeq = summary.completionSeq
   for (let attempt = 0; ; attempt += 1) {
     const attemptedSeq = summary.stateChangeSeq
     try {
-      await ctx.host.abortConversationGuarded(member.conversationId, {
+      await ctx.host.abortConversationGuarded(id, {
         expectedOwnership: 'helmx', ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
       })
       return { aborted: true, beforeCompletionSeq }
     } catch (err) {
       if (!isStateSeqConflictError(err)) throw err
-      const fresh = readConversationOrUndefined(member.conversationId)
+      const fresh = coordinator.readConversationOrUndefined(id)
       if (!fresh) throw err
       if (!isStatusActiveRun(fresh.status)) return { aborted: false, beforeCompletionSeq }
       if (fresh.completionSeq > beforeCompletionSeq) return { aborted: false, beforeCompletionSeq, newerTurnStarted: true }
@@ -279,21 +271,27 @@ export async function abortAndWaitForWorkerSettled(
   ctx: HelmxPluginContext,
   coordinator: SwarmCoordinator,
   groupId: string,
-  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
+  member: Worker,
   signal?: AbortSignal,
 ): Promise<{ attempt: AbortAttemptResult; settled: boolean }> {
-  const attempt = await abortWorkerTurnWithCasRetry(ctx, coordinator, groupId, member, signal ? { signal } : undefined)
+  const { groups, waitForWorkerSettled } = coordinator
+  const wait = settlement(groupId, member, signal)
+  const requireSummary = () => {
+    const s = coordinator.readConversationOrUndefined(member.conversationId)
+    if (!s) throw new HelmxError('not_found', `会话 #${member.conversationId} 不存在`, 404, { workerConversationId: member.conversationId })
+    return s
+  }
+  let summary = requireSummary()
+  if (!isStatusActiveRun(summary.status) && isWorkerBusy(coordinator, member, summary.status, groupId)) {
+    if (waitForWorkerSettled) await waitForWorkerSettled(wait)
+    else await groups.awaitInflightWakeup(groupId, member.name)
+    summary = requireSummary()
+  }
+  const attempt = await abortWorkerTurnWithCasRetry(ctx, coordinator, member.conversationId, summary)
   if (attempt.newerTurnStarted) return { attempt, settled: false }
-  const afterSummary = coordinator.readConversationOrUndefined(member.conversationId)
-  const minCompletionSeq = afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq ? afterSummary.completionSeq : undefined
-  const busy = isWorkerBusy(coordinator, member, afterSummary?.status, groupId)
-  const settled =
-    coordinator.waitForWorkerSettled && (minCompletionSeq !== undefined || busy)
-      ? await coordinator.waitForWorkerSettled({
-          groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: member.conversationId,
-          ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}), ...(signal ? { signal } : {}),
-        })
-      : !busy
+  const after = afterAbort(coordinator, wait, attempt)
+  const busy = isWorkerBusy(coordinator, member, after?.status, groupId)
+  const settled = waitForWorkerSettled && (wait.minCompletionSeq !== undefined || busy) ? await waitForWorkerSettled(wait) : !busy
   return { attempt, settled }
 }
 
@@ -311,36 +309,29 @@ async function abortOrRejectBusyMembers(closing: GroupClosing, freshGroup: Colla
   if (busyMembers.length === 0) return
   if (!closing.abortRunning) throw busyMemberError(freshGroup, busyMembers[0]!)
 
-  const toWait: Array<{ member: GroupMemberState; minCompletionSeq?: number }> = []
+  const toWait: WaitForWorkerSettledInput[] = []
   const deferredMembers: GroupMemberState[] = []
-  const abortOpts = { ...(closing.signal ? { signal: closing.signal } : {}), skipPreDrain: true as const }
 
   const abortIfRunning = async (m: GroupMemberState, onIdle: () => void): Promise<void> => {
     const s = readConversationOrUndefined(m.conversationId)
     if (!s) return
     if (!isStatusActiveRun(s.status)) { onIdle(); return }
-    const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, abortOpts)
+    const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, m.conversationId, s)
     if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
-    const after = readConversationOrUndefined(m.conversationId)
-    const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
-    toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
+    const wait = settlement(freshGroup.id, m, closing.signal)
+    afterAbort(coordinator, wait, res)
+    toWait.push(wait)
   }
 
   for (const m of busyMembers) await abortIfRunning(m, () => deferredMembers.push(m))
   if (deferredMembers.length > 0) {
     await Promise.all(deferredMembers.map((m) => groups.hasInflightWakeup(freshGroup.id, m.name) ? groups.awaitInflightWakeup(freshGroup.id, m.name) : Promise.resolve()))
-    for (const m of deferredMembers) await abortIfRunning(m, () => toWait.push({ member: m }))
+    for (const m of deferredMembers) await abortIfRunning(m, () => toWait.push(settlement(freshGroup.id, m, closing.signal)))
   }
 
   if (waitForWorkerSettled && toWait.length > 0) {
     const deadline = Date.now() + CLOSE_ABORT_SETTLE_TIMEOUT_MS
-    await Promise.all(toWait.map(({ member, minCompletionSeq }) =>
-      waitForWorkerSettled({
-        groupId: freshGroup.id, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: member.conversationId,
-        ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
-        timeoutMs: Math.max(0, deadline - Date.now()), ...(closing.signal ? { signal: closing.signal } : {}),
-      }),
-    ))
+    await Promise.all(toWait.map(wait => waitForWorkerSettled({ ...wait, timeoutMs: Math.max(0, deadline - Date.now()) })))
   }
 
   for (const m of activeMembers) {
@@ -356,33 +347,23 @@ async function abortOrRejectBusyMembers(closing: GroupClosing, freshGroup: Colla
 }
 
 async function inspectRetainedWorktree(closing: GroupClosing, prev: RetainedWorktreeInfo): Promise<RetainedWorktreeInfo | undefined> {
-  let inspected: WorktreeInspectResult
-  try { inspected = await inspectManagedWorktree(closing.ctx, prev.worktreeId, closing.signal) } catch (err) {
+  try {
+    return (await checkMemberWorktree(closing.ctx, { ...prev, name: prev.memberName }, closing.signal))?.retained
+  } catch (err) {
     if (!isIgnorableWorktreeError(err)) throw err
-    return undefined
   }
-  const unmergedCommits = unmergedCount(inspected)
-  return inspected.exists && (inspected.summary.dirtyFileCount > 0 || unmergedCommits > 0)
-    ? toRetainedWorktreeInfo(prev.memberName, prev.nodeId, prev.worktreeId, inspected, unmergedCommits)
-    : undefined
 }
 
 function assertNoUnmergedWorktrees(closing: GroupClosing, freshGroup: CollabGroupRecord, checks: CheckedMemberWorktree[]): void {
   if (closing.keepWorktree || closing.force) return
-  const unmerged = checks.filter(hasUnmergedWork)
-  if (unmerged.length === 0) return
-  const branches = unmerged.map((i) => `@${i.member.name}:${i.inspected.currentBranch ?? i.inspected.record.branch}`).join(', ')
+  const unmergedWorktrees = checks.flatMap(({ retained, dirtyCount }) => retained ? [{ ...retained, dirtyCount }] : [])
+  if (!unmergedWorktrees.length) return
+  const branches = unmergedWorktrees.map(w => `@${w.memberName}:${w.branch}`).join(', ')
   throw swarmError(
     'swarm_worktree_unmerged',
     `协作组 '${freshGroup.id}' 含未合入或脏工作树分支（${branches}）；请传 keepWorktree: true 解锁主控合入收尾后再清理，或显式传 force: true 放弃未合入内容直接收尾`,
     409,
-    {
-      groupId: freshGroup.id,
-      unmergedWorktrees: unmerged.map((i) => ({
-        ...toRetainedWorktreeInfo(i.member.name, i.member.nodeId, i.worktreeId, i.inspected, i.unmergedCommits),
-        dirtyCount: i.inspected.summary.dirtyFileCount,
-      })),
-    },
+    { groupId: freshGroup.id, unmergedWorktrees },
   )
 }
 

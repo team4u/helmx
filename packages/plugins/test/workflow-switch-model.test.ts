@@ -29,6 +29,7 @@ function makePorts(
     },
     getConversationOwnership: (id) => (convs.get(id)?.ownedBy === 'human' ? 'human' : 'helmx'),
     updateConversationGuarded: async (id, patch, guard) => {
+      assert.equal(guard?.expectedOwnership, 'helmx')
       if (guard?.rejectIfPendingAsk === true && opts.pendingAskIds?.has(id)) {
         throw new HelmxError('ask_pending', `ask pending on ${id}`, 409)
       }
@@ -74,9 +75,9 @@ describe('switchWorkflowModel contract', () => {
     await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', restart: true }, { conversationId: 10 }), 'self_mutation_forbidden', 409)
     pendingAskIds.add(10)
     await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5.2' }, { conversationId: 1 }), 'ask_pending', 409)
-    pendingAskIds.clear()
-
     runs.set('wf_sub_1', { ...runs.get('wf_sub_1')!, status: 'failed' })
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5-mini' }, {}), 'ask_pending', 409)
+    pendingAskIds.clear()
     assert.deepEqual(
       await switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5-mini', effort: 'off' }, { conversationId: 1 }),
       { switched: true, runId: 'wf_sub_1', nodeId: 'subagent-0', conversationId: 10, model: 'openai/gpt-5-mini', appliedMode: 'idle' },

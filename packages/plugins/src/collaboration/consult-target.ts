@@ -3,6 +3,7 @@ import {
   type ConversationActionGuardCapability, type ConversationSummary, type ConversationDetail, type ConversationEntry, type DraftScope, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { isConsultation } from '../projects/visibility.js'
+import { conversationEnvironment } from '../conversation-state.js'
 import { lastAssistantText, truncate } from '../entry-text.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, projectIdSchema, type ProjectContextCapability } from '../projects/contracts.js'
 import { cid, hiddenMembership, sameScope, scopeProvider, scopeSchema } from './contracts.js'
@@ -32,8 +33,8 @@ export type Advice = Infer<typeof adviceSchema>
 export type Target = Pick<ConsultInput, 'targetScope' | 'targetConversationId' | 'workspaceId' | 'entryIds'>
 export const unavailable = () => new HelmxError('consult_unavailable', 'Consultation target or membership changed. Verify the current conversation and scope.', 409)
 
-export function environment({ profileId, nodeId, cwd, model }: ConversationSummary) {
-  return { profileId, nodeId: nodeId ?? 'local', cwd, model }
+export function environment(c: ConversationSummary) {
+  return { ...conversationEnvironment(c), model: c.model }
 }
 
 function endpoint(ctx: HelmxPluginContext, id: number) {

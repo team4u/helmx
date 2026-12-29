@@ -8,6 +8,7 @@ import {
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability, type WorktreeAttachmentCapability,
 } from '../contracts.js'
 import { assertProfileActive } from '../shared-helpers.js'
+import { conversationEnvironment, isAwaitingAnswer, matchesConversationEnvironment } from '../conversation-state.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
 import { keyOf, type Work, type WorkLedger } from './work-ledger.js'
@@ -86,19 +87,18 @@ async function resolveWorktree(ctx: HelmxPluginContext, { id, nodeId = 'local', 
 export async function environmentOf(ctx: HelmxPluginContext, c: ConversationSummary): Promise<Work['environment']> {
   // Detach removes the binding. Capture the original directory and repository before it disappears.
   const location = await resolveWorktree(ctx, c)
-  return { profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd, ...(location && { worktreeOrigin: location.origin }) }
+  return { ...conversationEnvironment(c), ...(location && { worktreeOrigin: location.origin }) }
 }
 
-function verifyTarget(task: Work, c: ConversationSummary) {
+function verifyTarget(task: Work, c: ConversationSummary, cwd: string) {
   const expected = task.environment
-  if (task.targetConversationId !== c.id || expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local')
+  if (task.targetConversationId !== c.id || !matchesConversationEnvironment(c, { ...expected, cwd })
     || (expected.model !== undefined && expected.model !== c.model)
     || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) throw targetChanged(c.id)
 }
 
 export function verifyDispatchEnvironment(task: Work, c: ConversationSummary) {
-  verifyTarget(task, c)
-  if (task.environment.cwd !== c.cwd) throw targetChanged(c.id)
+  verifyTarget(task, c, task.environment.cwd)
 }
 
 // Only follow-up notifications may cross an attach boundary. Pin the verified location
@@ -110,12 +110,11 @@ export async function verifyEnvironment(ctx: HelmxPluginContext, task: Work, tar
     verifyDispatchEnvironment(task, target)
     return (current: ConversationSummary) => verifyDispatchEnvironment(task, current)
   }
-  verifyTarget(task, target)
+  verifyTarget(task, target, cwd)
   const location = await resolveWorktree(ctx, target)
   if (!location || location.origin.cwd !== origin.cwd || location.origin.repoRoot !== origin.repoRoot) throw targetChanged(id)
   return (current: ConversationSummary) => {
-    verifyTarget(task, current)
-    if (current.cwd !== cwd) throw targetChanged(id)
+    verifyTarget(task, current, cwd)
     location.check()
   }
 }
@@ -149,7 +148,7 @@ export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number, act
 }
 
 export function assertAvailable(target: ConversationSummary, rejectBusy: boolean) {
-  if (target.pendingAskCount > 0 || target.status === 'blocked') throw new HelmxError('ask_pending', `Conversation #${target.id} is awaiting an answer`, 409)
+  if (isAwaitingAnswer(target)) throw new HelmxError('ask_pending', `Conversation #${target.id} is awaiting an answer`, 409)
   if (rejectBusy && target.status === 'working') throw new HelmxError('conversation_busy', `Conversation #${target.id} is busy`, 409)
 }
 
@@ -186,19 +185,19 @@ export async function resolvePeer(
   const profileId = existing?.profileId ?? input.profileId ?? scope?.defaultProfileId ?? (projectCreation ? DEFAULT_PROFILE_ID : source.profileId)
   assertProfileId(profileId)
   const { host } = ctx
-  const profile = await host.profiles.get(profileId)
-  if (!profile) throw new HelmxError('not_found', `Profile ${profileId} not found`, 404)
-  assertProfileActive(host, profile)
-  const parent = profileId === source.profileId ? profile : await host.profiles.get(source.profileId)
-  if (!parent) throw new HelmxError('not_found', `Profile ${source.profileId} not found`, 404)
-  assertProfileActive(host, parent)
+  async function activeProfile(id: string) {
+    const profile = await host.profiles.get(id)
+    if (!profile) throw new HelmxError('not_found', `Profile ${id} not found`, 404)
+    assertProfileActive(host, profile)
+    return profile
+  }
+  const profile = await activeProfile(profileId)
+  const parent = profileId === source.profileId ? profile : await activeProfile(source.profileId)
   // Selecting a different business source cannot widen the caller's workspace.
   const restricted = parent.restrictToCwd ? [source] : []
   if (actor !== source.id) {
     const caller = topLevel(ctx, actor)
-    const callerProfile = await host.profiles.get(caller.profileId)
-    if (!callerProfile) throw new HelmxError('not_found', `Profile ${caller.profileId} not found`, 404)
-    assertProfileActive(host, callerProfile)
+    const callerProfile = await activeProfile(caller.profileId)
     if (callerProfile.restrictToCwd) restricted.push(caller)
   }
   if (input.isolation === 'worktree') {
