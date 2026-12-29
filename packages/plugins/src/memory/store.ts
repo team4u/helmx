@@ -265,7 +265,7 @@ export class MemoryStore {
       if (conventionGuard && `\n${current}\n`.includes(`\n${text}\n`)) return current
       const next = this.redactBounded(key, combineText(current, text, mode), mode, text)
       this.projects?.assertContentScope(key, { text: next })
-      const removes = mode === 'replace' && current !== MEMORY_DEFAULT && removesText(current, next)
+      const removes = mode === 'replace' && (!next.trim() || (current !== MEMORY_DEFAULT && removesText(current, next)))
       await this.editLocked(key, removes, () => this.host.atomicWriteFile(memory, next))
       return next
     })
@@ -294,7 +294,8 @@ export class MemoryStore {
           throw new HelmxError('validation_error', `topic description exceeds ${MAX_TOPIC_DESCRIPTION_CHARS} chars (got ${redactedDesc.length})`, 400, { topic: slug, length: redactedDesc.length, limit: MAX_TOPIC_DESCRIPTION_CHARS })
         }
         description = redactedDesc || deriveTopicDescription(body)
-      } else if (parsedExisting?.hasFrontmatter && parsedExisting.description !== '') {
+      } else if (parsedExisting?.hasFrontmatter && parsedExisting.description !== '' &&
+          (input.mode === 'append' || parsedExisting.description !== deriveTopicDescription(parsedExisting.body))) {
         description = collapseTopicDescription(this.host.redact(parsedExisting.description)).slice(0, MAX_TOPIC_DESCRIPTION_CHARS)
       } else {
         description = deriveTopicDescription(body)
@@ -317,10 +318,15 @@ export class MemoryStore {
     return this.write(key, memory, 'edit', async () => {
       await assertNotSymlink(dir)
       await assertNotSymlink(path)
-      if (await readMemoryFileOrUndefined(path) === undefined) {
-        throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { ...memoryTarget(key), topic: slug })
+      try {
+        await stat(path)
+        await this.editLocked(key, true, () => unlink(path))
+      } catch (err) {
+        if (isEnoent(err) && (err as NodeJS.ErrnoException).path === path) {
+          throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { ...memoryTarget(key), topic: slug })
+        }
+        throw err
       }
-      await this.editLocked(key, true, () => unlink(path))
       return { deleted: true, topic: slug }
     })
   }

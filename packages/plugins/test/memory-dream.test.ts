@@ -251,6 +251,14 @@ test('dream 纯函数：输出解析/预算/候选选送/噪声剥离/低价值�
   assert.deepEqual(selectCandidatesForDream([mk('n1', 7, 'one'), mk('n2', 7, 'two'), mk('n3', 7, 'three')], 100_000).map((x) => x.id), ['n1', 'n2', 'n3'])
   assert.deepEqual(selectCandidatesForDream([a, mk('huge', 0, 'h'.repeat(30_000))], 5_000).map((x) => x.id), ['huge'])
   assert.deepEqual(selectCandidatesForDream([], 20_000), [])
+  const earlier = Array.from({ length: 13 }, (_, i) => mk(`earlier-${i}`, i, 'x'.repeat(1499)))
+  const proposal = mk('proposal', 13, '以后周五发布'.padEnd(499))
+  const cancel = mk('cancel', 14, '别记了')
+  const pair = [proposal, cancel]
+  assert.deepEqual(selectCandidatesForDream([...earlier, ...pair], 20_000), earlier)
+  assert.deepEqual(selectCandidatesForDream(pair, 20_000), pair)
+  assert.deepEqual(selectCandidatesForDream([...earlier, proposal, { ...a, collectedAt: 14, conversationId: 2 }, cancel], 20_000), earlier)
+  assert.deepEqual(selectCandidatesForDream([...earlier, proposal, { ...cancel, conversationId: 2 }], 20_000), [...earlier, proposal])
   assert.deepEqual(pruneCandidatesToCap([mk('t1', 1, 'a'), mk('t2', 2, 'b'), mk('t3', 3, 'c'), mk('t4', 4, 'd')], 3).map((x) => x.id), ['t2', 't3', 't4'])
   assert.deepEqual(pruneCandidatesToCap([mk('t1', 1, 'a'), mk('t2', 2, 'b')], 3).map((x) => x.id), ['t1', 't2'])
 
@@ -472,14 +480,69 @@ test('短纠正和撤回与同轮原话按序送给 Dream，长输入末尾的�
   await settle('这次的处理方式以后照旧' + '背景'.repeat(900), '撤回')
   await settle('用中文')
   await settle('不要记')
+  await settle('以后默认用英文')
+  await settle('改成法语')
+  await settle('默认周五发', '改成周六')
   await settle('好。', '嗯', '谢谢！')
   const texts = readCandidates(h.dataDir, 'assistant').map(c => c.humanText)
   assert.deepEqual(texts.slice(0, 2), ['以后发布都写中文说明\n别记了', '默认发英文邮件\n仅这次'])
   assert.ok(texts[2]!.length <= MAX_CANDIDATE_HUMAN_CHARS && texts[2]!.endsWith('\n撤回'))
-  assert.deepEqual(texts.slice(3), ['用中文', '不要记'])
+  assert.deepEqual(texts.slice(3), ['用中文', '不要记', '以后默认用英文', '改成法语', '默认周五发\n改成周六'])
   await dream(h)
   const { text } = h.controls.completeTextCalls[0]!
   for (const excerpt of texts) assert.ok(text.includes(excerpt))
+})
+
+test('独立会话只接纳有连续同源前文的省略主语更正，项目讨论或消费后断开', async t => {
+  const h = await projectHarness(t)
+  const profileId = 'assistant'
+  h.directory.get(projectA)!.name = '灯塔'
+  const settle = (text: string, conv = 4) => seedCandidate(h, profileId, text, conv)
+  await settle('我以后周五做周报')
+  await settle('改成周六', 5)
+  await settle('灯塔这个项目每周日发版')
+  await settle('改成周一')
+  await settle('我偏好周日写日记')
+  await settle('改成周三')
+  assert.deepEqual(readCandidates(h.dataDir, profileId).map(c => c.humanText), ['我以后周五做周报', '我偏好周日写日记', '改成周三'])
+  await h.store.ensureMemory(profileId)
+  await dream(h)
+  await settle('改成周四')
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+})
+
+test('显式清空空白主记忆也会关闭此前的候选，保留同轮较新的独立输入', async t => {
+  const h = await makeHarness(t)
+  const profileId = 'assistant'
+  await h.store.ensureMemory(profileId)
+  await seedCandidate(h, profileId, '以前的周报用表格')
+  await act(h, 'set', { profileId, text: '' })
+  assert.deepEqual(readCandidates(h.dataDir, profileId), [])
+  await h.clock.advance(1)
+  await h.host.runHook('turn_settled', {
+    ...makeSettled(makeConversationSummary({ id: 1, title: '周报表格' }), '', { assistantText: '已忘记表格要求' }),
+    inputs: [{ ...message('忘记表格要求'), createdAt: T0 }, { ...message('以后摘要先写结论'), createdAt: T0 + 1 }],
+  })
+  const rows = readCandidates(h.dataDir, profileId)
+  assert.deepEqual(rows.map(c => [c.humanText, c.assistantText, c.conversationTitle]), [['以后摘要先写结论', undefined, '']])
+})
+
+test('记忆提交成功但清理队列失败时报告零消费并可重试', async t => {
+  const h = await makeHarness(t)
+  await h.store.ensureMemory('assistant')
+  await seedCandidate(h, 'assistant')
+  const write = h.controls.atomicWriteImpl
+  h.controls.atomicWriteImpl = async (file, text) => {
+    if (file.endsWith('candidates.json')) throw new Error('cannot consume')
+    await write(file, text)
+  }
+  const result = await dream(h)
+  assert.deepEqual([result.applied, result.consumed], [true, 0])
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  assert.ok(h.notifications.some(n => n.body.includes('cannot consume')))
+  h.controls.atomicWriteImpl = write
+  assert.equal((await dream(h)).consumed, 1)
+  assert.deepEqual(readCandidates(h.dataDir, 'assistant'), [])
 })
 
 test('在途整理遇到同一会话撤回或先删后恢复的相同文件时放弃草稿', async t => {
@@ -544,6 +607,11 @@ test('主动修订保留新增和追加之前的候选，提交失败恢复候�
   await reopened.host.executeTool('update_memory', { target: 'notes', mode: 'replace', text: '排版风格' }, { conversationId: 1 })
   assert.deepEqual(readCandidates(h.dataDir, profileId), [])
   assert.equal(await reopened.store.getMemory(profileId), next)
+  assert.equal((await reopened.store.getTopic(profileId, 'notes')).description, '排版风格')
+  const custom = { profileId, topic: 'custom' }
+  await reopened.host.invokeAction('builtin:memory', 'set', { ...custom, description: '格式偏好', text: '列表' })
+  await reopened.host.invokeAction('builtin:memory', 'set', { ...custom, text: '表格' })
+  assert.equal((await reopened.store.getTopic(profileId, 'custom')).description, '格式偏好')
 })
 
 test('dream 执行：空候选/无会话/成功 CAS/坏输出/CAS 冲突/目标校验/脱敏诊断/腐败文件', async (t) => {
@@ -933,6 +1001,7 @@ test('dream 引擎级调度与取消：补跑/重启/stop/TTL/发送预算/无�
   await Promise.all([c1, c2])
   await hConc.engine.settle()
   assert.deepEqual(hConc.engine.liveTasks(), [])
+  assert.deepEqual(readCandidates(hConc.dir, 'assistant').map(c => c.humanText), ['记住我喜欢使用 TypeScript 严格模式开发项目', '另外记住测试超时统一显式设置为六十秒'])
 })
 
 // ---------------------------------------------------------------------------

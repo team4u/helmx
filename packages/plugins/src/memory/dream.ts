@@ -3,15 +3,16 @@
  * Collects bounded, redacted settled-turn excerpts and consolidates L0 `MEMORY.md` +
  * L1 `memory/<topic>.md` via conservative, budget-aware `completeText`.
  */
-import type { DreamCandidate, DreamCandidates } from './candidates.js'
 import { randomUUID } from 'node:crypto'
+import { createKeyedMutex } from '@helmx/env-io'
+import type { DreamCandidate, DreamCandidates } from './candidates.js'
 import {
   HelmxError, isJsonObject, type HelmxHostApi,
   type ModelCatalog, type PluginDocHandle, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { dreamScopeCheck } from './dream-scope.js'
 import { MEMORY_ADMISSION, MEMORY_EXCLUSIONS, MEMORY_REVISION } from './guidance.js'
-import { memoryTarget, outsideScope, projectIdOf, projectKey, referencesOtherProject, type ProjectMemory } from './project.js'
+import { isContextualEdit, memoryTarget, outsideScope, projectIdOf, projectKey, referencesOtherProject, type ProjectMemory } from './project.js'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
 import { agentTurnModel } from '../conversation-guards.js'
 import { errorMessageOf, isTopLevelHumanConversation } from '../shared-helpers.js'
@@ -227,7 +228,21 @@ export function selectCandidatesForDream(candidates: DreamCandidate[], budgetCha
     remaining -= size
     if (remaining <= 0) break
   }
-  return chosen
+  // A brief follow-up can revoke the preceding turn. Keep the pair together even
+  // when another conversation is interleaved. Always make progress on long chains.
+  if (chosen.length === ordered.length) return chosen
+  const previous = new Map<number, number>()
+  const pairs: Array<[number, number]> = []
+  for (const [i, { conversationId, humanText }] of ordered.entries()) {
+    const prior = previous.get(conversationId)
+    if (prior !== undefined && (humanText.length <= 24 || isContextualEdit(humanText))) pairs.push([prior, i])
+    previous.set(conversationId, i)
+  }
+  let end = chosen.length
+  for (const [prior, i] of pairs.reverse()) {
+    if (i >= end && prior < end) end = prior
+  }
+  return end ? chosen.slice(0, end) : chosen
 }
 
 function tokenizeKeywords(text: string): Set<string> {
@@ -414,6 +429,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   }>()
   const collecting = new Map<Promise<void>, number>()
   const projects = ports.projects
+  // Reserve arrival order before path resolution, which can complete out of order.
+  const collectionQueue = createKeyedMutex<string>()
   const lastAutoFailureAt = new Map<string, number>()
 
   // Every queued write is awaited by its run, collection or scheduler sweep.
@@ -705,8 +722,17 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (change && projectId && projects?.provider?.get(projectId)) {
       await bestEffort('change preview', async () => projects.update(projectId, { lastChange: { ...change, at: scheduler.clock.now() } }))
     }
-    const consumed = new Set(sent.map((c) => c.id))
-    await bestEffort('candidate consumption', () => retainCandidates(key, c => !consumed.has(c.id)))
+    const sentIds = new Set(sent.map(c => c.id))
+    let consumed = 0
+    await bestEffort('candidate consumption', async () => {
+      let removed = 0
+      await retainCandidates(key, c => {
+        if (!sentIds.has(c.id)) return true
+        removed++
+        return false
+      })
+      consumed = removed
+    })
 
     const stats = {
       ran: true, applied: true, ...baseOpts,
@@ -717,13 +743,18 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       trigger,
     }
     await bestEffort('run record', () => recordRun(key, { lastRunAt: now, ...stats }))
-    return { profileId: key, sentCount: sent.length, consumed: sent.length, ...stats }
+    return { profileId: key, sentCount: sent.length, consumed, ...stats }
   }
 
   const collectFromSettledTurn = async (payload: TurnSettledPayload): Promise<void> => {
-    if (scheduler.isStopping() || payload.outcome !== 'completed') return
     const conv = payload.conversation
-    if (!isTopLevelHumanConversation(conv)) return
+    if (scheduler.isStopping() || !isTopLevelHumanConversation(conv)) return
+    // A skipped turn breaks the link. Never attach an ambiguous change to an older,
+    // unrelated preference just because the intervening project turn was excluded.
+    const links = projects?.priorProfileCandidate
+    const prior = links?.get(conv.id)
+    if (prior) links?.delete(conv.id)
+    if (payload.outcome !== 'completed') return
     // Freeze ownership before any await. Unknown membership must never default to the Profile.
     const projectId = projects?.resolve(conv.id)
     if (projectId === null || (!projectId && conv.hasGroupMembership)) return
@@ -732,29 +763,19 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (payload.inputs.some(i => i.origin !== 'human') || referencesOtherProject(payload.inputs, projectId)) return
     const key = projectId ? projectKey(projectId) : conv.profileId
     if (!ports.isMemoryEnabled(key)) return
-    const humanText = payload.inputs
-      .map((i) => stripExcerptNoise(i.text.trim()))
-      .filter((t) => t !== '' && !looksLikeLowValueHumanInput(t))
-      .join('\n')
-      .trim()
-    if (!humanText) return
-    if (payload.inputs.some(i => outsideScope(i.text, projectId, projects, 'input'))) return
+    const inputs = payload.inputs.map(i => ({ text: stripExcerptNoise(i.text), createdAt: i.createdAt }))
+      .filter(i => !looksLikeLowValueHumanInput(i.text))
+    if (!inputs.length) return
+    if (payload.inputs.some(i => outsideScope(i.text, projectId, projects))) return
     if (payload.assistantText && outsideScope(payload.assistantText, projectId, projects)) return
     // Titles can outlive the cross-project discussion. Do not let an old title taint a new preference.
     const title = outsideScope(conv.title, projectId, projects) ? '' : conv.title
     const cleanedAssistant = typeof payload.assistantText === 'string' && payload.assistantText.trim() !== '' ? stripExcerptNoise(payload.assistantText.trim()) : ''
 
-    const task = (async () => {
-      const now = scheduler.clock.now()
-      // Redact full text BEFORE truncation so secrets straddling the cap cannot survive as fragments.
-      const redactedAssistant = cleanedAssistant ? boundHeadTailExcerpt(ports.redact(cleanedAssistant), MAX_CANDIDATE_ASSISTANT_CHARS) : ''
-      const candidate: DreamCandidate = {
-        id: randomUUID(), conversationId: conv.id,
-        conversationTitle: boundExcerpt(ports.redact(title), MAX_TITLE_CHARS),
-        humanText: boundHeadTailExcerpt(ports.redact(humanText), MAX_CANDIDATE_HUMAN_CHARS),
-        ...(redactedAssistant ? { assistantText: redactedAssistant } : {}),
-        collectedAt: now,
-      }
+    const now = scheduler.clock.now()
+    const id = randomUUID()
+    if (!projectId) links?.set(conv.id, id)
+    const task = collectionQueue.run(key, async () => {
       try {
         if (projectId && projects && !projects.read(projectId).initialized) {
           await ports.store.ensureMemory(key)
@@ -762,11 +783,25 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         }
         const writtenList = await mutateCandidates(key, ({ candidates: cur, discardThrough }) => {
           if (!ports.isMemoryEnabled(key)) return undefined
-          if (discardThrough !== undefined && payload.inputs.some(i => i.createdAt <= discardThrough)) return undefined
-          // A → B → A is a revision. Deduplicating against the entire backlog loses the last word.
+          const eligible = discardThrough === undefined ? inputs : inputs.filter(i => i.createdAt > discardThrough)
+          if (!eligible.length) return undefined
           const fresh = cur.filter(c => isFresh(c, now))
+          if (!projectId && isContextualEdit(eligible[0]!.text) && !fresh.some(c => c.id === prior && c.conversationId === conv.id)) return undefined
+          // The shared reply and title can restate an earlier, forgotten input.
+          const mixed = discardThrough !== undefined && payload.inputs.some(i => i.createdAt <= discardThrough)
+          const humanText = eligible.map(i => i.text).join('\n')
+          const candidate: DreamCandidate = {
+            id, conversationId: conv.id, collectedAt: now,
+            conversationTitle: mixed ? '' : boundExcerpt(ports.redact(title), MAX_TITLE_CHARS),
+            humanText: boundHeadTailExcerpt(ports.redact(humanText), MAX_CANDIDATE_HUMAN_CHARS),
+            ...(!mixed && cleanedAssistant ? { assistantText: boundHeadTailExcerpt(ports.redact(cleanedAssistant), MAX_CANDIDATE_ASSISTANT_CHARS) } : {}),
+          }
+          // A → B → A is a revision. Deduplicating against the entire backlog loses the last word.
           const last = fresh.at(-1)
-          if (last?.conversationId === conv.id && last.humanText === candidate.humanText && last.assistantText === candidate.assistantText) return undefined
+          if (last?.conversationId === conv.id && last.humanText === candidate.humanText && last.assistantText === candidate.assistantText) {
+            if (links?.get(conv.id) === id) links.set(conv.id, last.id)
+            return undefined
+          }
           return pruneCandidatesToCap([...fresh, candidate])
         })
         if (writtenList) {
@@ -778,7 +813,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       } catch (err) {
         ports.emitError(`memory dream candidate collection of conversation ${conv.id} failed`, err)
       }
-    })()
+    })
 
     collecting.set(task, conv.id)
     try { await task } finally { collecting.delete(task) }
