@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { createFollowUpPlugin } from '@helmx/plugins/follow-up'
+import { createMemoryPlugin } from '@helmx/plugins/memory'
+import { createProjectsPlugin } from '@helmx/plugins/projects'
 import type { ModelThinkingLevel } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { test } from 'vitest'
@@ -9,7 +12,7 @@ const PLUGIN = 'builtin:follow-up'
 const ROUTE = '/api/actions/builtin%3Afollow-up/generate?intent=query'
 
 test('builtin follow-up uses the dialogue anchor and forwards HTTP cancellation to the dedicated model', async () => {
-  const env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-follow-up-http-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })
+  const env = await openHubTestEnv({ transport: 'http', builtinFactories: [createFollowUpPlugin], prefix: 'helmx-follow-up-http-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })
   const { kernel, faux } = env
   const held = deferred<ReturnType<typeof fauxAssistantMessage>>()
   try {
@@ -70,7 +73,7 @@ test('builtin follow-up uses the dialogue anchor and forwards HTTP cancellation 
 
 test('follow-up inherits model thinking defaults and cancels an old request when the same model changes effort', async () => {
   const env = await openHubTestEnv({
-    transport: 'http', prefix: 'helmx-follow-up-thinking-',
+    transport: 'http', builtinFactories: [createFollowUpPlugin], prefix: 'helmx-follow-up-thinking-',
     fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast', reasoning: true }] },
   })
   const { kernel, faux } = env
@@ -131,7 +134,7 @@ test('follow-up inherits model thinking defaults and cancels an old request when
 })
 
 test('follow-up receives only enabled memory for the current Profile and project', async () => {
-  const env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-follow-up-memory-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })
+  const env = await openHubTestEnv({ transport: 'http', builtinFactories: [createProjectsPlugin, createMemoryPlugin, createFollowUpPlugin], prefix: 'helmx-follow-up-memory-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'fast' }] } })
   const { kernel, faux } = env
   try {
     const { id, profileId } = await kernel.conversations.createConversation({ title: 'Memory scope' })

@@ -6,6 +6,7 @@ import { createPluginDoctorHost } from '@helmx/kernel'
 import { createPluginBuildProvider, doctorPluginDir } from '@helmx/plugin-build'
 import { HelmxError as HostHelmxError, type PluginBuildProvider, type PluginReloadResult, type PluginRescanResult } from '@helmx/protocol'
 import assert from 'node:assert/strict'
+import { createMentionsPlugin } from '@helmx/plugins/mentions'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -120,7 +121,7 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
 })
 
 describe.sequential('shared hub env', () => {
-beforeAll(async () => { env = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-plugin-dx-' }) })
+beforeAll(async () => { env = await openHubTestEnv({ builtinFactories: [createMentionsPlugin], transport: 'handler', prefix: 'helmx-plugin-dx-' }) })
 afterAll(async () => { await env?.close().catch(() => {}) })
 
 test('rescan 与 reload 全路径：增量注册、热重载代际推进、预检失败保活、403/404/409 门禁、停用保持与冲突回滚', async () => {
@@ -297,9 +298,9 @@ test('受管包 HTTP 路由：install / update / remove / 同源幂等重装 / �
   // 4. 跨重启恢复
   const restartDir = join(useTempDir(t, 'helmx-pkg-restart-'), 'hub')
   const srcR = writeLocalPackage(srcParent, 'restart-demo')
-  const app1 = await createHubTestApp({ dataDir: restartDir, cwd: restartDir })
+  const app1 = await createHubTestApp({ builtinFactories: [], dataDir: restartDir, cwd: restartDir })
   try { await managementOf(app1.kernel).install(srcR) } finally { await app1.app.close() }
-  const app2 = await createHubTestApp({ dataDir: restartDir, cwd: restartDir })
+  const app2 = await createHubTestApp({ builtinFactories: [], dataDir: restartDir, cwd: restartDir })
   try {
     const summary = app2.kernel.plugins.list().find((p) => p.id === 'restart-demo')
     assert.equal(summary?.managed?.source.kind, 'local')

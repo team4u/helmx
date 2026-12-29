@@ -16,6 +16,7 @@ import {
 } from '@helmx/protocol'
 import type { PluginHost } from '@helmx/kernel'
 import {
+  createMemoryPlugin,
   MAX_MEMORY_CHARS,
   MAX_TOPIC_CHARS,
   MAX_TOPIC_DESCRIPTION_CHARS,
@@ -213,9 +214,10 @@ describe('memory 插件行为', () => {
   })
 })
 
-test('memory 真实 createHelmx：单 Profile 开关跨重启持久 + 受管技能生命周期', async (t) => {
+test('memory 真实 Hub：单 Profile 开关跨重启持久 + 受管技能生命周期', async (t) => {
   const dir = useTempDir(t, 'helmx-memory-persist-')
-  const first = await openHelmxApp({ t, dataDir: dir })
+  const open = () => openHelmxApp({ t, dataDir: dir, builtinFactories: [createMemoryPlugin] })
+  const first = await open()
   const { kernel } = first
   // 受管技能自举/停用/恢复
   const memSkill = (await kernel.skills.list()).find((s) => s.id === MEMORY_SKILL_ID)
@@ -240,13 +242,13 @@ test('memory 真实 createHelmx：单 Profile 开关跨重启持久 + 受管技�
   await invokeMem(kernel.plugins, 'configure', { profileId: 'assistant', enabled: false })
   await first.close()
 
-  const second = await openHelmxApp({ t, dataDir: dir })
+  const second = await open()
   const got = await invokeMem<{ enabled: boolean; content: string }>(second.kernel.plugins, 'get', { profileId: 'assistant' })
   assert.deepEqual({ enabled: got.enabled, content: got.content }, { enabled: false, content: '# 助理记忆\n偏好中文回复。' })
   await invokeMem(second.kernel.plugins, 'configure', { profileId: 'assistant', enabled: true })
   await second.close()
 
-  const third = await openHelmxApp({ t, dataDir: dir })
+  const third = await open()
   assert.equal((await invokeMem<{ enabled: boolean }>(third.kernel.plugins, 'get', { profileId: 'assistant' })).enabled, true)
 })
 

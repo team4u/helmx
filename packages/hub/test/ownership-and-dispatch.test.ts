@@ -55,7 +55,7 @@ function makeManagedAssetsPlugin(dataDir: string, onStarted?: (ids: { routerId: 
 }
 
 let env: HubTestEnv
-beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-ownership-' }) })
+beforeAll(async () => { env = await openHubTestEnv({ builtinFactories: [], prefix: 'helmx-ownership-' }) })
 afterAll(async () => { await env?.close() })
 
 test('ownedBy 实时投射与事件广播及插件受管 Profile/Skill 自举标记', async () => {
@@ -96,7 +96,7 @@ test('ownedBy 实时投射与事件广播及插件受管 Profile/Skill 自举标
 })
 
 test('既有自定义 Profile/Skill 逐字节保持且仅补齐缺失文件（partial-start 幂等，零迁移回填）', async () => {
-  const custom = await openHubTestEnv({ prefix: 'helmx-ownership-custom-' })
+  const custom = await openHubTestEnv({ builtinFactories: [], prefix: 'helmx-ownership-custom-' })
   try {
     const profileJsonRaw = `${JSON.stringify({ id: 'managed-hub', name: 'I custom hub', model: 'faux/faux-1' }, null, 2)}\n`
     const systemMdRaw = '# I custom hub hint\n'

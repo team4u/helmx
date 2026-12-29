@@ -3,6 +3,7 @@
  */
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import assert from 'node:assert/strict'
+import { createMagpiePlugin } from '@helmx/plugins/magpie'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
@@ -12,7 +13,7 @@ type CatalogBody = { models: Array<{ provider: string; modelId: string; disabled
 
 let env: HubHttpTestEnv
 beforeAll(async () => {
-  env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-models-filter-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }, { id: 'nested/model' }] } })
+  env = await openHubTestEnv({ transport: 'http', builtinFactories: [], prefix: 'helmx-models-filter-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }, { id: 'nested/model' }] } })
 })
 afterEach(async () => { if (env) await env.call('PUT', '/api/models/filter', { disabledModels: [] }) })
 afterAll(async () => { await env?.close() })
@@ -23,7 +24,7 @@ test('PUT /api/models/filter 设置与清空、GET /api/models 标注、config.j
   const seenEvents: Array<{ providers: unknown }> = []
   const off = env.kernel.events.subscribe((f) => {
     const ev = f.event as { type: string; payload?: { providers?: unknown } }
-    if (ev.type === 'models.changed' && !(Array.isArray(ev.payload?.providers) && ev.payload.providers.length === 1 && ev.payload.providers[0] === 'magpie')) {
+    if (ev.type === 'models.changed') {
       seenEvents.push(ev.payload as { providers: unknown })
     }
   })
@@ -105,7 +106,7 @@ test('禁用模型执行门禁：会话/默认模型/Profile/原生 spawn 三路
 test('多 provider 隔离、重启恢复、config_corrupt 与 providers/models 互斥', async (t) => {
   const multiDir = join(useTempDir(t, 'helmx-models-multi-'), 'hub')
   const multiEnv = await openHubTestEnv({
-    transport: 'http',
+    transport: 'http', builtinFactories: [],
     dataDir: multiDir, cwd: multiDir,
     providers: [fauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] }).provider, fauxProvider({ provider: 'faux-b', models: [{ id: 'other-1' }] }).provider],
   })
@@ -118,7 +119,7 @@ test('多 provider 隔离、重启恢复、config_corrupt 与 providers/models �
     await multiEnv.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
   } finally { await multiEnv.close() }
 
-  const restarted = await createHubTestApp({ dataDir: multiDir, cwd: multiDir, fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] } })
+  const restarted = await createHubTestApp({ builtinFactories: [], dataDir: multiDir, cwd: multiDir, fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] } })
   try {
     assert.equal((await restarted.kernel.models.listModels()).models.find((m) => m.modelId === 'faux-2')?.disabled, true)
     await assert.rejects(() => restarted.kernel.conversations.createConversation({ model: 'faux/faux-2' }), { code: 'model_disabled' })
@@ -126,13 +127,13 @@ test('多 provider 隔离、重启恢复、config_corrupt 与 providers/models �
 
   const corruptDir = useTempDir(t, 'helmx-models-corrupt-')
   writeFileSync(join(corruptDir, 'config.json'), JSON.stringify({ disabledModels: { faux: 'not-an-array' } }))
-  await assert.rejects(() => createHubTestApp({ dataDir: corruptDir, cwd: corruptDir }), { code: 'config_corrupt' })
+  await assert.rejects(() => createHubTestApp({ builtinFactories: [], dataDir: corruptDir, cwd: corruptDir }), { code: 'config_corrupt' })
   assert.equal(existsSync(join(corruptDir, 'config.json')), true)
 
   const mutexDir = useTempDir(t, 'helmx-models-mutex-')
   const { models, faux } = makeFauxModels()
-  await assert.rejects(() => createHubTestApp({ dataDir: mutexDir, cwd: mutexDir, models, providers: [faux.provider] }), isHelmxErr('validation_error', 400))
-  const { app } = await createHubTestApp({ dataDir: mutexDir, cwd: mutexDir })
+  await assert.rejects(() => createHubTestApp({ builtinFactories: [], dataDir: mutexDir, cwd: mutexDir, models, providers: [faux.provider] }), isHelmxErr('validation_error', 400))
+  const { app } = await createHubTestApp({ builtinFactories: [createMagpiePlugin], dataDir: mutexDir, cwd: mutexDir })
   try {
     const ids = app.kernel.models.listModelProviders().map((p) => p.id)
     assert.ok(ids.includes('faux') && ids.includes('magpie'))

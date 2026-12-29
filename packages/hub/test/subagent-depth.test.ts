@@ -10,6 +10,8 @@ import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { withWorkflowSpawnMeta } from '@helmx/plugins/contracts'
+import { createMentionsPlugin } from '@helmx/plugins/mentions'
+import { createSwarmPlugin } from '@helmx/plugins/swarm'
 import { createWorkflowPlugin } from '@helmx/plugins/workflow'
 import { HelmxError } from '@helmx/protocol'
 import assert from 'node:assert/strict'
@@ -73,7 +75,10 @@ function captureModelRequest(messages: readonly unknown[]) {
 }
 
 async function openDepthApp(dir: string, faux = makeFauxProvider()) {
-  const { app } = await createHubTestApp({ dataDir: dir, cwd: dir, providers: [faux.provider] })
+  const { app } = await createHubTestApp({
+    builtinFactories: [createMentionsPlugin, createWorkflowPlugin, createSwarmPlugin],
+    dataDir: dir, cwd: dir, providers: [faux.provider],
+  })
   return { app, faux }
 }
 

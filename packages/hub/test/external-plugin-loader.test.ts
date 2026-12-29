@@ -8,6 +8,8 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
+import { createMemoryPlugin } from '@helmx/plugins/memory'
+import { createMentionsPlugin } from '@helmx/plugins/mentions'
 import { cleanupDir, createHubTestApp, makeTempDir, useTempDir, type HubTestApp } from './helpers/hub-test-env.js'
 
 const CONVENTION_PLUGIN_SRC = (id = 'demo-external') => `export default {
@@ -77,7 +79,7 @@ beforeAll(async () => {
   writeTree(join(pluginsDir, 'empty-name'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': "export default { id: 'empty-name', name: '', definePlugin() {} }\n" })
   writeTree(join(pluginsDir, 'no-setup'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': 'export default { id: "no-setup", name: "without entry" }' })
 
-  sharedApp = (await createHubTestApp({ dataDir: sharedDataDir, cwd: sharedDataDir })).app
+  sharedApp = (await createHubTestApp({ builtinFactories: [createMentionsPlugin, createMemoryPlugin], dataDir: sharedDataDir, cwd: sharedDataDir })).app
 })
 
 afterAll(async () => {
@@ -155,7 +157,7 @@ test('scanExternalPlugins 直调与 pluginEnabled 跨重启恢复', async (t) =>
   const dataDir = join(useTempDir(t, 'helmx-ext-restart-'), 'hub')
   writeManifestPlugin(join(dataDir, 'installed-plugins'), 'stay-on')
   writeManifestPlugin(join(dataDir, 'installed-plugins'), 'stay-off')
-  const first = await createHubTestApp({ dataDir, cwd: dataDir })
+  const first = await createHubTestApp({ builtinFactories: [], dataDir, cwd: dataDir })
   try {
     await first.kernel.plugins.enable('stay-on')
     await first.kernel.plugins.enable('stay-off')
@@ -164,7 +166,7 @@ test('scanExternalPlugins 直调与 pluginEnabled 跨重启恢复', async (t) =>
     assert.deepEqual([persisted?.['stay-on'], persisted?.['stay-off']], [true, false])
   } finally { await first.app.close() }
 
-  const second = await createHubTestApp({ dataDir, cwd: dataDir })
+  const second = await createHubTestApp({ builtinFactories: [], dataDir, cwd: dataDir })
   try {
     assert.equal(second.kernel.plugins.list().find((p) => p.id === 'stay-on')?.enabled, true)
     assert.deepEqual(await second.kernel.plugins.invokeAction('stay-on', 'bump', { step: 2 }), { count: 2 })
