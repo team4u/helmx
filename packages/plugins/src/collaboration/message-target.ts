@@ -5,26 +5,28 @@ import {
 } from '@helmx/protocol'
 import {
   WORKTREE_ATTACHMENT_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
-  type AcquireWorktreeResult, type WorktreeAttachmentCapability,
+  type AcquireWorktreeResult, type WorktreeAttachmentCapability, type ManagedWorktreeRecord,
 } from '../contracts.js'
 import { assertProfileActive } from '../shared-helpers.js'
 import { conversationEnvironment, isAwaitingAnswer, matchesConversationEnvironment } from '../conversation-state.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
-import { keyOf, type Work, type WorkLedger } from './work-ledger.js'
-import type { DispatchInput } from './dispatch-actions.js'
+import { keyOf, type Envelope } from './message-store.js'
+import type { SendInput } from './message-contracts.js'
 import { topLevel } from './member.js'
 
-export const scopeChanged = () => new HelmxError('dispatch_scope_changed', 'Scope changed during dispatch. Review the target and start a new request.', 409)
+type PeerInput = Omit<SendInput, 'requestId'>
+
+export const scopeChanged = () => new HelmxError('message_scope_changed', 'Scope changed during message delivery. Review the target and start a new request.', 409)
 
 export function assertActive(conversation: ConversationSummary) {
-  if (isConsultation(conversation)) throw new HelmxError('consult_transient', 'A temporary consultation cannot own or receive ongoing work.', 409)
-  if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${conversation.id} before dispatching`, 409)
+  if (isConsultation(conversation)) throw new HelmxError('consult_transient', 'A temporary consultation cannot own or receive messages.', 409)
+  if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${conversation.id} before sending messages`, 409)
 }
 
 export function assertFreshPeer(peer: ConversationSummary) {
   if (peer.ownedBy !== 'human' || peer.forkedFrom || peer.lastEntryId || peer.completionSeq || peer.pendingAskCount || peer.status !== 'idle') {
-    throw new HelmxError('dispatch_target_changed', 'The reserved conversation is no longer fresh. Review it before dispatching.', 409)
+    throw new HelmxError('message_target_changed', 'The reserved conversation is no longer fresh. Review it before sending messages.', 409)
   }
 }
 
@@ -36,7 +38,7 @@ export function projectDefaults(scope: CollaborationScope, workspaceId?: string)
 
 // A retry always keeps its reserved peer.
 export function selectTarget(
-  ctx: HelmxPluginContext, input: DispatchInput, previous: Work | undefined,
+  ctx: HelmxPluginContext, input: PeerInput, previous: Envelope | undefined,
   provider: ReturnType<typeof scopeProvider>, origin: CollaborationScope | undefined,
 ) {
   const requested = input.targetScope
@@ -44,13 +46,13 @@ export function selectTarget(
   if (requested && requested.pluginId !== provider?.pluginId) throw scopeChanged()
   const project = requested && directory?.get(requested.id)
   if (requested && project?.id !== requested.id) throw scopeChanged()
-  if (project?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
+  if (project?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before sending messages', 409)
   const id = previous?.targetConversationId ?? input.targetConversationId
   const existing = id === undefined ? undefined : topLevel(ctx, id)
   const member = existing && directory?.resolve(existing.id)
   // An explicit source scope also pins the recipient unless a target project is named.
   const destination = project ?? (input.targetConversationId === undefined || input.expectedScope !== undefined ? origin : member)
-  if (member?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
+  if (member?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before sending messages', 409)
   if (existing) {
     assertActive(existing)
     if (directory?.rootScopeId(existing.id) !== member?.id || (!directory && hiddenMembership(ctx, existing.id))) throw scopeChanged()
@@ -70,7 +72,7 @@ export function selectTarget(
   return { existing, destination, defaults, checkDestination }
 }
 
-const targetChanged = (id: number) => new HelmxError('dispatch_target_changed', `The environment of conversation #${id} changed. Review it before starting a new request.`, 409)
+const targetChanged = (id: number) => new HelmxError('message_target_changed', `The environment of conversation #${id} changed. Review it before starting a new request.`, 409)
 
 async function resolveWorktree(ctx: HelmxPluginContext, { id, nodeId = 'local', cwd }: ConversationSummary) {
   const provider = () => ctx.consume<WorktreeAttachmentCapability>(WORKTREE_ATTACHMENT_CAPABILITY_ID).find(p => p.pluginId === WORKTREE_PLUGIN_ID)?.impl
@@ -84,31 +86,31 @@ async function resolveWorktree(ctx: HelmxPluginContext, { id, nodeId = 'local', 
   return { origin: location.origin, check }
 }
 
-export async function environmentOf(ctx: HelmxPluginContext, c: ConversationSummary): Promise<Work['environment']> {
+export async function environmentOf(ctx: HelmxPluginContext, c: ConversationSummary): Promise<NonNullable<Envelope['environment']>> {
   // Detach removes the binding. Capture the original directory and repository before it disappears.
   const location = await resolveWorktree(ctx, c)
   return { ...conversationEnvironment(c), ...(location && { worktreeOrigin: location.origin }) }
 }
 
-function verifyTarget(task: Work, c: ConversationSummary, cwd: string) {
-  const expected = task.environment
+function verifyTarget(task: Envelope, c: ConversationSummary, cwd: string) {
+  const expected = task.environment!
   if (task.targetConversationId !== c.id || !matchesConversationEnvironment(c, { ...expected, cwd })
     || (expected.model !== undefined && expected.model !== c.model)
     || (expected.thinkingLevel !== undefined && expected.thinkingLevel !== c.thinkingLevel)) throw targetChanged(c.id)
 }
 
-export function verifyDispatchEnvironment(task: Work, c: ConversationSummary) {
-  verifyTarget(task, c, task.environment.cwd)
+export function verifyPeer(task: Envelope, c: ConversationSummary) {
+  verifyTarget(task, c, task.environment!.cwd)
 }
 
-// Only follow-up notifications may cross an attach boundary. Pin the verified location
+// A follow-up may cross a verified attach boundary. Pin the verified location
 // through the synchronous commit hook, including the provider and its live binding.
-export async function verifyEnvironment(ctx: HelmxPluginContext, task: Work, target: ConversationSummary) {
+export async function verifyEnvironment(ctx: HelmxPluginContext, task: Envelope, target: ConversationSummary) {
   const { id, cwd } = target
-  const origin = task.environment.worktreeOrigin
-  if (task.worktreeId || !origin) {
-    verifyDispatchEnvironment(task, target)
-    return (current: ConversationSummary) => verifyDispatchEnvironment(task, current)
+  const origin = task.environment!.worktreeOrigin
+  if (!origin) {
+    verifyPeer(task, target)
+    return (current: ConversationSummary) => verifyPeer(task, current)
   }
   verifyTarget(task, target, cwd)
   const location = await resolveWorktree(ctx, target)
@@ -117,27 +119,6 @@ export async function verifyEnvironment(ctx: HelmxPluginContext, task: Work, tar
     verifyTarget(task, current, cwd)
     location.check()
   }
-}
-
-// Only a durable creation intent may attach a fresh peer. A previously bound
-// target that later left the project must never be reclaimed by a retry.
-export async function bindPeer(ctx: HelmxPluginContext, ledger: WorkLedger, task: Work) {
-  const destination = task.scope ?? task.targetScope
-  if (!task.creation?.bindingPending || !destination) return
-  const provider = scopeProvider(ctx, destination.pluginId)?.impl
-  const project = provider?.get(destination.id)
-  if (!provider || !project || project.archived) throw scopeChanged()
-  if (task.creation.projectDefaults && projectDefaults(project, task.creation.workspaceId) !== task.creation.projectDefaults) throw scopeChanged()
-  const peer = topLevel(ctx, task.targetConversationId)
-  assertActive(peer)
-  verifyDispatchEnvironment(task, peer)
-  const member = provider.resolve(peer.id)
-  if (member && member.id !== destination.id) throw scopeChanged()
-  assertFreshPeer(peer)
-  if (!member) await provider.attach(destination.id, peer.id)
-  if (scopeProvider(ctx, destination.pluginId)?.impl !== provider || provider.resolve(peer.id)?.id !== destination.id) throw scopeChanged()
-  delete task.creation.bindingPending
-  await ledger.save(task)
 }
 
 export function assertAvailable(target: ConversationSummary, rejectBusy: boolean) {
@@ -171,7 +152,7 @@ function contains(root: string, cwd: string) {
 }
 
 // When a same-node Profile has no cwd, the host would inherit even a temporary worktree.
-function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary, profile: Profile, input: DispatchInput) {
+function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary, profile: Profile, input: PeerInput) {
   const nodeId = source.nodeId ?? 'local'
   if (input.cwd !== undefined || profile.id !== source.profileId || (input.nodeId ?? profile.nodeId ?? nodeId) !== nodeId) return
   if (profile.cwd !== undefined && (profile.nodeId ?? nodeId) === nodeId) return
@@ -182,7 +163,7 @@ function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary,
 }
 
 export async function resolvePeer(
-  ctx: HelmxPluginContext, scope: CollaborationScope | undefined, source: ConversationSummary, input: DispatchInput,
+  ctx: HelmxPluginContext, scope: CollaborationScope | undefined, source: ConversationSummary, input: PeerInput,
   existing: ConversationSummary | undefined, create: (init: ConversationInit) => Promise<ConversationSummary>, signal?: AbortSignal, actor = source.id,
 ) {
   const explicit = input.nodeId !== undefined || input.cwd !== undefined
@@ -247,6 +228,15 @@ export async function resolvePeer(
   }
   signal?.throwIfAborted()
   return create({ ...init, nodeId, cwd })
+}
+
+export async function pinWorktree(ctx: HelmxPluginContext, peer: ConversationSummary, id: string) {
+  const { worktrees } = await ctx.host.invokeAction(WORKTREE_PLUGIN_ID, 'list_worktrees', {}) as { worktrees: ManagedWorktreeRecord[] }
+  const active = worktrees.find(w => w.id === id && w.status === 'active' && w.conversationId === peer.id && w.nodeId === (peer.nodeId ?? 'local'))
+  if (!active || !contains(active.path, peer.cwd)) throw targetChanged(peer.id)
+  const location = await resolveWorktree(ctx, peer)
+  if (!location || location.origin.cwd === peer.cwd) throw targetChanged(peer.id)
+  return location.check
 }
 
 export async function isolatePeer(ctx: HelmxPluginContext, peer: ConversationSummary, signal?: AbortSignal) {

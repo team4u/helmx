@@ -4,9 +4,8 @@ import {
 import { isPersonalAssistant } from '../assistant.js'
 import { readEntry } from './anchors.js'
 import { cid, hiddenMembership, scopeProvider, scopeSchema } from './contracts.js'
-import { assertSameRequest } from './dispatch-actions.js'
-import { keyOf } from './work-ledger.js'
-import { assertOnline, deliverWithReceipt } from './dispatch-target.js'
+import { assertSameRequest, keyOf } from './message-store.js'
+import { assertOnline, deliverWithReceipt } from './message-target.js'
 import { memberId, topLevel } from './member.js'
 
 const inputSchema = s.object({
@@ -18,7 +17,7 @@ const outputSchema = s.object({
 })
 const changed = () => new HelmxError('brief_route_changed', 'Check the source project and the explicitly addressed assistant conversation.', 409)
 
-/** A real user/trigger event can wake the assistant once. Work results already have a recipient and their own outbox. */
+/** A real user/trigger event can wake the assistant once. Result messages already have a recipient. */
 export function registerBrief(ctx: HelmxPluginContext) {
   const { host } = ctx
   const destinations = ctx.sessionDoc<Record<string, { target: number; fingerprint: string }>>('brief-destinations', {})
@@ -42,7 +41,7 @@ export function registerBrief(ctx: HelmxPluginContext) {
       const data = event.data
       if (event.kind !== 'helmx.input' || !isJsonObject(data) || (data.origin !== 'human' && data.origin !== 'trigger') ||
         (context.callerPrincipal && !context.turnInputs?.some(i => i.origin === data.origin && i.id === data.id))) {
-        throw new HelmxError('brief_source_invalid', 'Cite the original human or trigger input. Use report for delegated work.', 409)
+        throw new HelmxError('brief_source_invalid', 'Cite the original human or trigger input. Use send with replyTo for collaboration results.', 409)
       }
       // Verify the address on the original input before reserving its one delivery slot.
       if (data.origin === 'trigger') {
