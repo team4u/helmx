@@ -20,26 +20,26 @@ beforeAll(async () => {
 })
 beforeEach(() => resetHappyDom())
 const props = { conversationId: 1, callId: 't1', status: 'done' as const, onClose() {} }
-const identity = { sourceConversationId: 1, targetConversationId: 2, dispatchId: '1'.repeat(32) }
+const identity = { sourceConversationId: 1, targetConversationId: 2, workId: '1'.repeat(32) }
 const request = { ...identity, renderer: 'collaboration:dispatch' }
 const blocker = { ...identity, revision: 1, recipientConversationId: 1, kind: 'blocked', reportId: 'b'.repeat(32), delivery: 'delivered', summary: 'Missing test device', entryId: 17 }
 const result = { ...blocker, kind: 'result', reportId: 'a'.repeat(32), entryId: 26, summary: 'Passed on tablet' }
-const dispatch = { ...identity, revision: 1, ownerConversationId: 1, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true; scope?: { pluginId: string; id: string } })[] }
-const second = { ...dispatch, submissionId: 23, dispatchId: '2'.repeat(32), text: 'Verify billing' }
-const input = (meta: typeof request & { scope?: { pluginId: string; id: string } }, id = 1) => ({ id, kind: 'helmx.input', data: { id: `collaboration:dispatch:${meta.dispatchId}`, origin: 'agent', meta } })
+const dispatch = { ...identity, revision: 1, ownerConversationId: 1, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', phase: 'active', reports: [] as (typeof blocker & { automaticAsk?: true; scope?: { pluginId: string; id: string } })[] }
+const second = { ...dispatch, submissionId: 23, workId: '2'.repeat(32), text: 'Verify billing' }
+const input = (meta: typeof request & { scope?: { pluginId: string; id: string } }, id = 1) => ({ id, kind: 'helmx.input', data: { id: `collaboration:dispatch:${meta.workId}`, origin: 'agent', meta } })
 
 function fixture(canCompare = false) {
   let revision = { generation: 'one', revision: 1, recent: [] as string[] }
   const directory = { byConversation: {} as Record<string, string>, groups: [] as { id: string }[] }
-  const state = { task: dispatch as typeof dispatch & { phase?: string; sourceEntryId?: number; scope?: { pluginId: string; id: string } }, delay: undefined as Promise<void> | undefined }
+  const state = { task: dispatch as typeof dispatch & { sourceEntryId?: number; scope?: { pluginId: string; id: string } }, delay: undefined as Promise<void> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN',
     conversations: [makeConversation(1, { title: 'Planning' }), makeConversation(2, { title: 'Release targets' }), makeConversation(3, { title: 'Review' })],
     onAction: async (_, action, input) => {
-      assert.equal(action, 'dispatches')
-      const task = input.dispatchId === second.dispatchId ? second : state.task
-      assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
+      assert.equal(action, 'work_detail')
+      const task = input.workId === second.workId ? second : state.task
+      assert.deepEqual(input, { workId: task.workId, range: 'global' })
       await state.delay
-      return { dispatches: [task], total: 1 }
+      return { ...task, reportId: task.reports.at(-1)?.reportId, ownerVersion: 0, unavailable: [], operations: [], changes: [], deliveryIssues: [], phase: task.phase }
     },
   })
   const navigation = { active: false, canCompare, toggle() {}, openIfEmpty: () => false }
@@ -55,7 +55,7 @@ function fixture(canCompare = false) {
     for (const listener of listeners) listener()
   })
   h.port.subscribePluginDoc = (_, listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }
-  const revise = (id = identity.dispatchId, gap = 1, generation = revision.generation) => act(async () => {
+  const revise = (id = identity.workId, gap = 1, generation = revision.generation) => act(async () => {
     revision = { generation, revision: revision.revision + gap, recent: [...revision.recent, id].slice(-64) }
     for (const listener of listeners) listener()
   })
@@ -88,7 +88,7 @@ test('dispatch details separate verified progress and delivery from the initial 
     assert.match(container.textContent!, /本轮结束.*等待回报/)
     assert.doesNotMatch(container.textContent!, /Running device tests/)
     for (const report of [blocker, result]) {
-      h.state.task = { ...dispatch, scope, status: report.kind, reports: [{ ...report, scope, delivery: 'pending' }] }
+      h.state.task = { ...dispatch, scope, phase: report.kind === 'result' ? 'review' : 'blocked', reports: [{ ...report, scope, delivery: 'pending' }] }
       await h.revise()
       assert.match(container.textContent!, /Check release/)
       assert.match(container.textContent!, /待投递/)
@@ -126,7 +126,7 @@ async function openMessage(container: HTMLElement) {
 
 test('incoming rows open details, keep each routed receipt and close before jumps to verified conversations or entries', async () => {
   const h = fixture()
-  const entry = (meta: object, id = 'reportId' in meta ? `collaboration:report:${meta.reportId}` : `collaboration:dispatch:${identity.dispatchId}`) =>
+  const entry = (meta: object, id = 'reportId' in meta ? `collaboration:report:${meta.reportId}` : `collaboration:dispatch:${identity.workId}`) =>
     ({ id: 4, kind: 'helmx.input', data: { id, origin: 'agent', meta, text: 'Full message' } })
   h.state.task = { ...dispatch, sourceEntryId: 9 }
   await h.withMount(<Message entry={entry(request)} conversationId={2} />, async ({ container, rerender }) => {
@@ -140,7 +140,7 @@ test('incoming rows open details, keep each routed receipt and close before jump
     await actClick(buttonByText(await openMessage(container), '查看原文'))
     assert.ok(!document.querySelector('[role="dialog"]'))
     const routed = { ...blocker, recipientConversationId: 3 }
-    h.state.task = { ...dispatch, status: 'result', reports: [routed, result] }
+    h.state.task = { ...dispatch, phase: 'review', reports: [routed, result] }
     await h.revise()
     assert.match(container.textContent!, /工作委托.*Planning.*Check release/)
     assert.doesNotMatch(container.textContent!, /工作回报|Passed on tablet|查看原文/)
@@ -185,14 +185,14 @@ test('direct incoming messages require a matching owner, origin and delivered re
   const message = (conversationId: number, origin = 'agent') => <Message conversationId={conversationId} entry={{
     id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${result.reportId}`, origin, meta: { ...result, renderer: 'collaboration:report' } },
   }} />
-  h.state.task = { ...dispatch, status: 'result', reports: [{ ...result, delivery: 'pending' }] }
+  h.state.task = { ...dispatch, phase: 'review', reports: [{ ...result, delivery: 'pending' }] }
   await h.withMount(message(3), async ({ container, rerender }) => {
     await rerender(message(1, 'human'))
     assert.deepEqual(h.logs.actions, [])
     await rerender(message(1))
     const receipt = await openMessage(container)
     assert.doesNotMatch(receipt.textContent!, /查看原文|打开会话|Passed on tablet/)
-    h.state.task = { ...dispatch, status: 'result', reports: [result] }
+    h.state.task = { ...dispatch, phase: 'review', reports: [result] }
     await h.revise()
     assert.match(dialog().textContent!, /查看原文.*Passed on tablet/)
     await h.remove(2)
@@ -205,7 +205,7 @@ test('received report verification drops stale links, retries in the open detail
   const scope = { pluginId: 'test:scope', id: 'team' }
   await h.group(scope)
   const report = { ...result, summary: 'First line\n' + 'Long result '.repeat(500) + 'Last line', scope }
-  h.state.task = { ...dispatch, scope, status: 'result', reports: [report] }
+  h.state.task = { ...dispatch, scope, phase: 'review', reports: [report] }
   const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${report.reportId}`, origin: 'agent', meta: { ...report, renderer: 'collaboration:report' } } }
   h.port.subscribeConversationDetail = h.port.subscribeConversationLive = h.port.subscribeConversationPendingAsks = () => assert.fail('Unexpected content subscription')
   h.port.loadConversationDetail = h.port.getConversationDetail = () => assert.fail('Unexpected conversation history read')
@@ -238,8 +238,8 @@ test('received report verification drops stale links, retries in the open detail
 test('native, run_action and ACP reports verify the ledger before linking and never dispatch work', async () => {
   for (const toolName of ['collaboration_report', 'mcp__helmx__collaboration_report', 'run_action', 'helmx_action', 'mcp__helmx__helmx_action']) {
     const h = fixture()
-    h.state.task = { ...dispatch, status: 'result', reports: [blocker, result] }
-    const input = toolName.endsWith('action') ? { actionId: 'builtin:collaboration.report', input: { dispatchId: identity.dispatchId } } : { dispatchId: identity.dispatchId }
+    h.state.task = { ...dispatch, phase: 'review', reports: [blocker, result] }
+    const input = toolName.endsWith('action') ? { actionId: 'builtin:collaboration.report', input: { workId: identity.workId } } : { workId: identity.workId }
     const closedAt: number[] = []
     const row = { ...props, toolName, conversationId: 2, input, onClose() { closedAt.push(h.logs.screens.length) }, presentationMeta: toolName === 'collaboration_report' ? result : undefined, result: JSON.stringify(result) }
     await h.withMount(<Detail {...row} />, async ({ container, rerender }) => {
@@ -249,13 +249,13 @@ test('native, run_action and ACP reports verify the ledger before linking and ne
       assert.deepEqual(h.logs.screens, ['conversation:1'])
       assert.deepEqual(h.logs.previews, [[2, 26]])
       assert.deepEqual(closedAt, [0, 1])
-      await rerender(<Detail {...row} input={{ actionId: 'builtin:collaboration.report', input: { dispatchId: second.dispatchId } }} />)
+      await rerender(<Detail {...row} input={{ actionId: 'builtin:collaboration.report', input: { workId: second.workId } }} />)
       assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
       await rerender(<Detail {...row} conversationId={1} />)
       assert.doesNotMatch(container.textContent!, /查看原文|Passed on tablet/)
       await rerender(<Detail {...row} status="error" result="Failed to deliver" />)
       assert.doesNotMatch(container.textContent!, /已送达|查看原文/)
-      assert.deepEqual(h.logs.actions.map(a => a.actionId), ['dispatches'])
+      assert.deepEqual(h.logs.actions.map(a => a.actionId), ['work_detail'])
       assert.deepEqual(h.logs.submissions, [])
     })
   }
@@ -266,7 +266,7 @@ test('a pending or stored report does not imply that the original sender receive
     const h = fixture()
     const receipt = { ...result, delivery }
     Reflect.deleteProperty(receipt, 'recipientConversationId')
-    h.state.task = { ...dispatch, status: 'result', reports: [receipt] }
+    h.state.task = { ...dispatch, phase: 'review', reports: [receipt] }
     await h.withMount(<Detail {...props} conversationId={2} toolName="collaboration_report" presentationMeta={receipt} />, async ({ container }) => {
       assert.match(container.textContent!, /Passed on tablet/)
       assert.match(container.textContent!, delivery === 'pending' ? /待投递/ : /已保存/)
@@ -295,7 +295,7 @@ test('revision invalidates stale navigation until the scoped request and actual 
   const h = fixture()
   const scope = { pluginId: 'builtin:projects', id: 'alpha' }
   const routed = { ...result, scope, recipientConversationId: 3 }
-  const scoped = { ...dispatch, scope, status: 'result', reports: [routed] }
+  const scoped = { ...dispatch, scope, phase: 'review', reports: [routed] }
   await h.group(scope)
   h.state.task = scoped
   const row = { ...props, conversationId: 2, toolName: 'collaboration_report', presentationMeta: { ...routed, recipientConversationId: 1 } }
@@ -332,7 +332,7 @@ test('a direct request never displays the other conversation’s unrelated work'
 for (const historical of [false, true]) {
   test(`${historical ? 'a historical report' : 'an unmatched request'} never adopts another turn’s status or light`, async () => {
     const h = fixture()
-    if (historical) h.state.task = { ...dispatch, status: 'result', reports: [result] }
+    if (historical) h.state.task = { ...dispatch, phase: 'review', reports: [result] }
     const row = historical
       ? <Message conversationId={1} entry={{ id: 3, kind: 'helmx.input', data: { id: `collaboration:report:${result.reportId}`, origin: 'agent', meta: { ...result, renderer: 'collaboration:report' } } }} />
       : <Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />
@@ -360,7 +360,7 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
   await h.withMount(<>{outgoing}{outgoing}{incoming}</>, async ({ container, rerender }) => {
     assert.equal(h.logs.actions.length, 1)
     assert.match(container.textContent!, /Check release.*工作委托/)
-    h.state.task = { ...dispatch, status: 'result', reports: [result] }
+    h.state.task = { ...dispatch, phase: 'review', reports: [result] }
     await h.revise()
     assert.equal(h.logs.actions.length, 2)
     assert.equal(subscriptions, 0)
@@ -368,10 +368,10 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
     await rerender(<>{outgoing}{report}{incoming}</>)
     assert.equal(h.logs.actions.length, 2)
     assert.match(container.textContent!, /Check release.*已送达 #1.*Passed on tablet.*工作委托/)
-    for (const id of ['', second.dispatchId, '', 'a'.repeat(32)]) await h.revise(id)
+    for (const id of ['', second.workId, '', 'a'.repeat(32)]) await h.revise(id)
     assert.equal(h.logs.actions.length, 2)
     assert.equal(subscriptions, 0)
-    await h.revise(second.dispatchId, 100)
+    await h.revise(second.workId, 100)
     assert.equal(h.logs.actions.length, 3)
     await h.revise('', 0, 'restart')
     assert.equal(h.logs.actions.length, 4)
@@ -385,7 +385,7 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
 
 test('only the current verified dispatch offers question navigation and releases it when the detail closes', async () => {
   const h = fixture()
-  const meta = { ...request, dispatchId: second.dispatchId }
+  const meta = { ...request, workId: second.workId }
   await h.group({ pluginId: 'test:scope', id: 'elsewhere' }, [])
   const detail = makeConversationDetail(2, { lastEntryId: 3, nextCursor: 'older', entries: [input(meta, 3)] })
   h.port.getConversationDetail = () => detail
@@ -442,9 +442,9 @@ test('only the current verified dispatch offers question navigation and releases
     assert.ok(subscriptions > 0)
     assert.doesNotMatch(container.textContent!, /Checking invoices|进行中/)
     assert.equal(h.logs.actions.length, 2)
-    await h.revise(second.dispatchId)
+    await h.revise(second.workId)
     assert.equal(h.logs.actions.length, 3)
-    assert.equal(h.logs.actions.at(-1)?.input.dispatchId, second.dispatchId)
+    assert.equal(h.logs.actions.at(-1)?.input.workId, second.workId)
   })
   assert.equal(subscriptions, 0)
 })
@@ -453,7 +453,7 @@ test('an answered automatic blocker remains a historical report and closing the 
   const h = fixture()
   await h.group({ pluginId: 'test:scope', id: 'elsewhere' }, [])
   const auto = { ...blocker, automaticAsk: true as const }
-  h.state.task = { ...dispatch, status: 'blocked', reports: [auto] }
+  h.state.task = { ...dispatch, phase: 'blocked', reports: [auto] }
   const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${auto.reportId}`, origin: 'agent', meta: { ...auto, renderer: 'collaboration:report' } } }
   await h.withMount(<><section><Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section><Message entry={entry} conversationId={1} /></>, async ({ container }) => {
     const row = container.querySelector('section')!
@@ -465,10 +465,10 @@ test('an answered automatic blocker remains a historical report and closing the 
     await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Testing again' }))
     assert.match(row.textContent!, /进行中.*Testing again/)
     assert.doesNotMatch(row.textContent!, /前往回答|Confirm release/)
-    h.state.task = { ...h.state.task, status: 'pending' }
+    h.state.task = { ...h.state.task, phase: 'active' }
     await h.revise()
     assert.doesNotMatch(row.textContent!, /阻塞|Missing test device|等待答复/)
-    h.state.task = { ...h.state.task, status: 'closed' }
+    h.state.task = { ...h.state.task, phase: 'cancelled' }
     await h.revise()
     assert.match(row.textContent!, /Check release/)
     assert.doesNotMatch(row.textContent!, /Testing again|查看原文|收到回报/)
@@ -487,7 +487,7 @@ test('a changed directory, lost identity or outdated response cannot restore a s
   const scope = { pluginId: 'test:scope', id: 'beta' }
   await h.group(scope)
   const routed = { ...result, scope, recipientConversationId: 3 }
-  h.state.task = { ...dispatch, scope, status: 'result', reports: [routed] }
+  h.state.task = { ...dispatch, scope, phase: 'review', reports: [routed] }
   let authenticated = true
   const listeners = new Set<() => void>()
   h.port.getAuthenticated = () => authenticated
@@ -506,7 +506,7 @@ test('a changed directory, lost identity or outdated response cannot restore a s
     await h.revise()
     await auth(false)
     h.state.delay = undefined
-    h.state.task = { ...dispatch, scope, status: 'closed' }
+    h.state.task = { ...dispatch, scope, phase: 'cancelled' }
     await auth(true)
     await act(async () => delayed.resolve())
     assert.match(container.textContent!, /Check release/)
@@ -547,7 +547,7 @@ test('a failed shared refresh drops old links and a retry updates all copies wit
     assert.doesNotMatch(container.textContent!, /Check release/)
     assert.doesNotMatch(container.textContent!, /打开会话/)
     h.state.delay = undefined
-    h.state.task = { ...dispatch, status: 'closed', text: 'Updated request' }
+    h.state.task = { ...dispatch, phase: 'cancelled', text: 'Updated request' }
     await actClick(buttonByText(container, '重试'))
     await act(async () => stale.resolve())
     assert.equal(container.textContent!.match(/Updated request/g)?.length, 2)
@@ -620,7 +620,7 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
     assert.deepEqual(jumps.at(-1), ['conversation:4', true, undefined])
     await h.updateConversation({ ...child, status: 'error', lastError: 'Tablet offline' })
     assert.match(container.textContent!, /出错.*Tablet offline/)
-    h.state.task = { ...dispatch, scope, status: 'result', reports: [{ ...result, scope, delivery: 'stored' }] }
+    h.state.task = { ...dispatch, scope, phase: 'review', reports: [{ ...result, scope, delivery: 'stored' }] }
     await h.revise()
     assert.match(container.textContent!, /已保存.*Passed on tablet/)
     assert.doesNotMatch(container.textContent!, /Tablet offline|查看会话/)
@@ -629,19 +629,16 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
 })
 
 test('work commands and wake messages resolve local work by ID, ignoring untrusted result text and other conversations', async () => {
-  const work = { workId: identity.dispatchId, revision: 2, sourceConversationId: 1, targetConversationId: 1, ownerConversationId: 1,
+  const work = { workId: identity.workId, revision: 2, sourceConversationId: 1, targetConversationId: 1, ownerConversationId: 1,
     local: true, ownerVersion: 0, operations: ['accept', 'cancel', 'takeover'], title: '本地核对', phase: 'review', next: 'owner', summary: '复核通过', reportId: result.reportId }
-  const task = { ...work, dispatchId: work.workId, text: '对照设备', status: 'result', reports: [{ ...result, targetConversationId: 1,
+  const task = { ...work, text: '对照设备', reports: [{ ...result, targetConversationId: 1,
     revision: 2, evidence: [{ conversationId: 3, entryId: 78 }] }] }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN', conversations: [makeConversation(1), makeConversation(3)],
     docs: { revision: { generation: 'one', revision: 1, recent: [] } },
     onAction: (_, action, args) => {
-      if (action === 'work') {
-        assert.equal(args.workId, work.workId)
-        return { total: 1, items: [work], unavailable: [] }
-      }
-      assert.equal(action, 'dispatches')
-      return { dispatches: [task], total: 1 }
+      assert.equal(args.workId, work.workId)
+      assert.equal(action, 'work_detail')
+      return { ...task, unavailable: [], changes: [], deliveryIssues: [] }
     } })
   const row = { ...props, toolName: 'run_action', input: { actionId: 'builtin:collaboration.work_create', input: {} },
     result: JSON.stringify({ workId: work.workId, title: 'Wrong work' }) }
@@ -667,7 +664,7 @@ test('a verified handoff receipt can reach an independent owner while the worker
   const scope = { pluginId: 'test:scope', id: 'alpha' }
   await h.group(scope, [1, 2])
   const receipt = { ...result, scope, recipientConversationId: 3 }
-  h.state.task = { ...dispatch, scope, status: 'result', ownerConversationId: 3, reports: [receipt] }
+  h.state.task = { ...dispatch, scope, phase: 'review', ownerConversationId: 3, reports: [receipt] }
   const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${receipt.reportId}`, origin: 'agent', meta: { ...receipt, renderer: 'collaboration:report' } } }
   await h.withMount(<Message entry={entry} conversationId={3} />, async ({ container }) => {
     assert.match((await openMessage(container)).textContent!, /Passed on tablet.*负责人 #3/)

@@ -1,15 +1,17 @@
 import { truncateText } from '@helmx/plugin-client'
-import type { WorkPhase, WorkView } from '../work-view.ts'
-import type { Request } from './topic-model.ts'
-import { sameScope, type useText } from './model.ts'
+import type { WorkDetail, WorkPhase, WorkSummary } from '../work-contracts.ts'
+import type { useText } from './model.ts'
 
-export type { WorkView }
-export type WorkPage = { items: WorkView[]; total: number; unavailable: string[] }
-export type Report = Request['reports'][number]
+export type { WorkSummary }
+export type { WorkPage } from '../work-contracts.ts'
+export type Report = WorkDetail['reports'][number]
 type Text = ReturnType<typeof useText>
 
-export function phaseStatus(work: WorkView | WorkPhase, t: Text) {
+export function phaseStatus(work: WorkSummary | WorkPhase, t: Text) {
   const phase = typeof work === 'string' ? work : work.phase
+  if (typeof work !== 'string' && work.stoppedWaiting) return { label: t('Stopped waiting for report', '已停止等待回报'), tone: 'neutral' } as const
+  if (typeof work !== 'string' && work.admission === 'preparing') return { label: t('Preparing', '准备中'), tone: 'neutral' } as const
+  if (typeof work !== 'string' && work.admission === 'sending') return { label: t('Sending', '投递中'), tone: 'accent' } as const
   if (typeof work !== 'string' && work.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' } as const
   if (typeof work !== 'string' && work.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' } as const
   if (phase === 'active' && typeof work !== 'string' && work.runIds?.length) return { label: t('In progress', '进行中'), tone: 'accent' } as const
@@ -25,7 +27,7 @@ export function phaseStatus(work: WorkView | WorkPhase, t: Text) {
   } as const)[phase]
 }
 
-export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId' | 'targetConversationId'> & { next?: WorkView['next']; phase?: WorkPhase }, t: Text, ownerTitle?: string) {
+export function workMeta(work: WorkSummary, t: Text, ownerTitle?: string) {
   const { revision, ownerConversationId: owner, targetConversationId: worker, next } = work
   const who = work.phase !== 'paused' && next && {
     user: t('Your turn', '等你处理'), event: t('Waiting for event', '等待外部条件'), none: '',
@@ -35,31 +37,20 @@ export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId'
   return [t(`Rev ${revision}`, `第 ${revision} 版`), responsible, ownerTitle && truncateText(ownerTitle, 48), who].filter(Boolean).join(' · ')
 }
 
-export function workParticipants({ sourceConversationId, targetConversationId }: Request, t: Text) {
+export function workParticipants({ sourceConversationId, targetConversationId }: WorkSummary, t: Text) {
   return t(`Requested by #${sourceConversationId} · Worker #${targetConversationId}`, `发起人 #${sourceConversationId} · 执行方 #${targetConversationId}`)
 }
 
-export function matchesWork(task: Request, work: WorkView) {
-  return task.dispatchId === work.workId && task.sourceConversationId === work.sourceConversationId
-    && task.targetConversationId === work.targetConversationId && task.revision === work.revision
-    // Ownership can change without a new revision.
-    && task.ownerConversationId === work.ownerConversationId && task.ownerVersion === work.ownerVersion
-    && sameScope(task.scope, work.scope) && sameScope(task.sourceScope, work.sourceScope) && sameScope(task.targetScope, work.targetScope)
+export function currentReport(task: WorkDetail) {
+  return task.reports.find(r => r.reportId === task.reportId && r.revision === task.revision && r.workId === task.workId
+    && r.sourceConversationId === task.sourceConversationId && r.targetConversationId === task.targetConversationId)
 }
 
-export function currentReport(task: Request, work?: WorkView) {
-  return task.reports.findLast(r => r.revision === task.revision && (!work?.reportId || r.reportId === work.reportId))
+// Withdrawal must be resumable from either view after reload, even if the first response was lost.
+export function stopRequestId(item: WorkSummary) {
+  return `stop-${item.workId}-${item.revision}-${item.ownerVersion}`
 }
 
-// A new owner only has the work summary until the detail lookup verifies the report.
-export function canReviewWork(item: WorkView | Request, conversationId: number) {
-  return item.ownerConversationId === conversationId && item.phase === 'review' && !!item.operations?.includes('accept')
-    && (!('workId' in item) || (!!item.reportId && item.delivery !== 'pending' && !item.runIds?.length))
-}
-
-export function canAcceptWork(item: WorkView | Request, conversationId: number, report?: Report) {
-  return canReviewWork(item, conversationId) && report?.kind === 'result' && !!report.reportId && report.delivery !== 'pending'
-    && report.revision === item.revision && report.sourceConversationId === item.sourceConversationId
-    && report.targetConversationId === item.targetConversationId && ('workId' in item
-      ? report.dispatchId === item.workId && item.reportId === report.reportId : report.dispatchId === item.dispatchId)
+export function canReviewWork(item: WorkSummary, conversationId: number) {
+  return item.ownerConversationId === conversationId && item.operations.includes('accept') && !!item.reportId && item.delivery !== 'pending'
 }

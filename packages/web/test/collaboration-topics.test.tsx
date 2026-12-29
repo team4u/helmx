@@ -27,7 +27,7 @@ const directory = { revision: 1, groups: [{ id: 'alpha', label: 'Design' }], byC
 const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100, scope, canRemember: true }
 const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet approved', entryId: 72, remembered: true, createdAt: 107 } }
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
-const task = { ...topic, revision: 1, ownerConversationId: 1, dispatchId: 'a'.repeat(32), text: 'Test the layout', reports: [], status: 'pending', submissionId: 15 }
+const task = { ...topic, revision: 1, ownerConversationId: 1, workId: 'a'.repeat(32), text: 'Test the layout', reports: [], phase: 'active', submissionId: 15 }
 function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
   const state = { topics, tasks, unavailable: [] as string[], onPage: (_offset: number) => {}, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false, failIncoming: false,
@@ -56,29 +56,22 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         await state.delay
         return { topics: snapshot }
       }
-      if (action === 'work') {
+      if (action === 'work' || action === 'work_detail') {
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
         state.onPage(Number(input.offset ?? 0))
         const items = state.tasks.map(row => {
-          const d = row as Omit<typeof task, 'reports'> & { phase?: string; executionFailed?: true; requiresUser?: true; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
+          const d = row as Omit<typeof task, 'reports'> & { executionFailed?: true; requiresUser?: true; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
           const r = d.reports.at(-1)
-          const phase = d.phase ?? ({ result: 'review', blocked: 'blocked', failed: 'blocked', closed: 'cancelled' }[d.status] ?? 'active')
           return { sourceConversationId: d.sourceConversationId, sourceEntryId: d.sourceEntryId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
-            ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations, phase, workId: d.dispatchId,
+            ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations ?? [], phase: d.phase, workId: d.workId,
             executionFailed: d.executionFailed, requiresUser: d.requiresUser, runIds: d.runIds, completionSeq: d.completionSeq, submissionId: d.submissionId, delivery: r?.delivery, reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
         }).filter(w => (!input.workId || w.workId === input.workId) && (!input.q || w.title.includes(String(input.q)) || w.summary.includes(String(input.q))))
+        if (action === 'work_detail') return { ...state.tasks.find(d => 'workId' in d && d.workId === input.workId), ...items[0],
+          changes: [], deliveryIssues: [], unavailable: state.unavailable, ownerVersion: 0 }
         const offset = Number(input.offset ?? 0)
         return { total: items.length, items: items.slice(offset, offset + Number(input.limit)), unavailable: state.unavailable }
-      }
-      if (action === 'dispatches') {
-        if (input.dispatchId) {
-          const dispatches = state.tasks.filter(d => 'dispatchId' in d && d.dispatchId === input.dispatchId)
-          return { total: dispatches.length, dispatches }
-        }
-        const offset = Number(input.offset ?? 0)
-        return { total: state.tasks.length, dispatches: state.tasks.slice(offset, offset + Number(input.limit)) }
       }
       if (action === 'artifacts') return { total: 1, items: [{ artifact: { id: 'file1', name: 'Preview.html', conversationId: 2, mimeType: 'text/html', size: 35 } }] }
       assert.equal(action, 'bring_back')
@@ -112,8 +105,8 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
 
 test('header anchors and inline cards share reads, partition by call or entry and exclude rendered delegations', async () => {
   const h = fixture([returned, { ...topic, sourceCallId: 'c2', targetConversationId: 4 }, { ...topic, targetConversationId: 5 }, incoming],
-    [{ ...task, sourceEntryId: 11 }, { ...task, dispatchId: 'manual', submissionId: 12, text: 'From editor' },
-      { ...task, dispatchId: 'other', text: 'Already rendered' }])
+    [{ ...task, sourceEntryId: 11 }, { ...task, workId: 'manual', submissionId: 12, text: 'From editor' },
+      { ...task, workId: 'other', text: 'Already rendered' }])
   const registered: Anchors[] = []
   let released = 0
   const registerAnchors = (anchors: Anchors) => { registered.push(anchors); return () => { released++ } }
@@ -181,7 +174,7 @@ test('timeline discussions put the signal after navigation and expose status in 
 test('changes follows direct edges only, shows delivery separately from status and opens files on demand', async () => {
   const report = { ...task, kind: 'result', delivery: 'stored', reportId: 'r1', summary: 'Ready to ship', entryId: 83, createdAt: 120 }
   const h = fixture([returned, incoming, { ...topic, targetConversationId: 4 }, { ...topic, sourceConversationId: 4, targetConversationId: 5 }],
-    [{ ...task, status: 'result', reports: [report] }], 'en')
+    [{ ...task, phase: 'review', reports: [report] }], 'en')
   h.setConversationSummary(makeConversation(2, { title: 'Tablet', status: 'done' }))
   const previews: unknown[] = []
   h.port.openArtifactPreview = (...args) => previews.push(args)
@@ -331,7 +324,7 @@ test('membership changes remove stale links, dialogs and late results', async ()
 })
 
 test('discussion anchors deduplicate entries and calls without paging through work history', async () => {
-  const history = Array.from({ length: 100 }, (_, i) => ({ ...task, dispatchId: String(i) }))
+  const history = Array.from({ length: 100 }, (_, i) => ({ ...task, workId: String(i) }))
   const h = fixture([returned, { ...topic, targetConversationId: 5, sourceEntryId: 8 },
     { ...topic, sourceCallId: 'same', targetConversationId: 4 }, { ...topic, sourceCallId: 'same', targetConversationId: 3 }],
     [...history, { ...task, sourceEntryId: 12 }])
@@ -408,9 +401,9 @@ function relatedView(facts?: ReadonlyMap<number, ConversationAttention>, mobile 
   </ConversationAttentionContext.Provider>
 }
 function result(n: number, targetConversationId = 4, delivery = 'delivered') {
-  const dispatchId = `task-${n}`
-  return { ...task, completionSeq: n, targetConversationId, dispatchId, text: `[${n}]`, phase: 'completed', status: 'result', createdAt: 100 - n,
-    reports: [{ scope, revision: 1, sourceConversationId: 1, dispatchId, targetConversationId, reportId: `report-${n}`, kind: 'result', summary: `Ready [${n}]`, delivery, createdAt: n }] }
+  const workId = `task-${n}`
+  return { ...task, completionSeq: n, targetConversationId, workId, text: `[${n}]`, phase: 'completed', createdAt: 100 - n,
+    reports: [{ scope, revision: 1, sourceConversationId: 1, workId, targetConversationId, reportId: `report-${n}`, kind: 'result', summary: `Ready [${n}]`, delivery, createdAt: n }] }
 }
 const rows = (container: Element, group?: string) => Array.from(container.querySelectorAll<HTMLElement>(group ? `[data-section="bucket:${group}"] [role=article]` : '[role=article]' ))
 const rowFor = (container: Element, text: string) => {
@@ -505,12 +498,12 @@ test('discussion groups observe child signals, silent turns and follow-up change
 
 test('one worker can have a live submission, a queued request, paused and waiting work, review and history', async () => {
   const h = fixture([{ ...topic, targetConversationId: 3 }], [
-    { ...task, title: 'Live' }, { ...task, dispatchId: 'queue', title: 'Queue', submissionId: 16 },
-    { ...task, dispatchId: 'pause', title: 'Pause', phase: 'paused', submissionId: 13 },
-    { ...task, dispatchId: 'wait', title: 'Wait', phase: 'waiting', submissionId: 14 },
-    { ...task, dispatchId: 'run', title: 'Background', submissionId: undefined, runIds: ['wf_1'], turnEnded: true },
+    { ...task, title: 'Live' }, { ...task, workId: 'queue', title: 'Queue', submissionId: 16 },
+    { ...task, workId: 'pause', title: 'Pause', phase: 'paused', submissionId: 13 },
+    { ...task, workId: 'wait', title: 'Wait', phase: 'waiting', submissionId: 14 },
+    { ...task, workId: 'run', title: 'Background', submissionId: undefined, runIds: ['wf_1'], turnEnded: true },
     { ...result(3, 2), title: 'Review', phase: 'review' }, { ...result(2, 2), title: 'Read' },
-    { ...result(4), title: 'Unread' }, { ...task, title: 'Broken', dispatchId: 'failed', submissionId: undefined, status: 'failed', executionFailed: true },
+    { ...result(4), title: 'Unread' }, { ...task, title: 'Broken', workId: 'failed', submissionId: undefined, phase: 'blocked', executionFailed: true },
   ])
   h.setConversationSummary(makeConversation(4, { status: 'done', unread: true, completionSeq: 4 }))
   h.publishDoc('tracking-index', { byConversation: { 2: 'open' }, work: [{ workId: 'failed', title: 'Broken', phase: 'blocked', sourceConversationId: 1, targetConversationId: 2, scope, updatedAt: 130, executionFailed: true }] })
@@ -535,7 +528,7 @@ test('one worker can have a live submission, a queued request, paused and waitin
 })
 
 test('unread belongs to the matching completion, even when another submission uses the same worker', async () => {
-  const h = fixture([], [result(1), result(2), { ...task, targetConversationId: 4, dispatchId: 'queued', title: 'Queued' }])
+  const h = fixture([], [result(1), result(2), { ...task, targetConversationId: 4, workId: 'queued', title: 'Queued' }])
   const worker = makeConversation(4, { status: 'done', unread: true, completionSeq: 1 })
   h.setConversationSummary(worker)
   await h.withMount(relatedView(new Map([[4, { ...quiet, hasUnread: true }]])), async ({ container }) => {
@@ -559,7 +552,7 @@ test('unread belongs to the matching completion, even when another submission us
 
 test('all results remain reachable, cross-scope requests never read an unrelated activity tree', async () => {
   const h = fixture([incoming], [result(7), result(2), result(5), result(3), result(10, 4, 'stored'), result(11, 4, 'pending'),
-    { ...result(12), phase: 'cancelled', status: 'closed' }, { ...result(14), sourceConversationId: 3, targetConversationId: 1 },
+    { ...result(12), phase: 'cancelled' }, { ...result(14), sourceConversationId: 3, targetConversationId: 1 },
     { ...result(15, 2), scope: undefined }])
   h.publishDoc('groups', { ...directory, byConversation: { ...directory.byConversation, 2: 'beta' },
     groups: [...directory.groups, { id: 'beta', label: 'Other' }] }, scope.pluginId)
@@ -658,7 +651,7 @@ test('an expanded conclusion editor keeps both draft and identity as a discussio
 })
 
 test('only current outgoing records link a verified descendant ask and release it during a ledger refresh', async () => {
-  const h = fixture([returned], [task, { ...task, dispatchId: 'older', submissionId: 9, text: 'Older' }])
+  const h = fixture([returned], [task, { ...task, workId: 'older', submissionId: 9, text: 'Older' }])
   const facts = new Map<number, ConversationAttention>([[2, { ...question, targets: [
     { reason: 'question', since: 40, conversationId: 21, askId: 'earlier' }, ...question.targets,
   ] }]])
@@ -684,7 +677,7 @@ test('only current outgoing records link a verified descendant ask and release i
     await actClick(buttonByText(request, '前往回答'))
     assert.deepEqual(jumps, [['conversation:21', undefined, 'earlier'], ['conversation:22', true, 'ask']])
     h.state.incomingDelay = gate.promise
-    h.state.tasks = [{ ...task, status: 'closed' }]
+    h.state.tasks = [{ ...task, phase: 'cancelled' }]
     await h.revise()
     assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
     await act(async () => gate.resolve())
@@ -864,7 +857,7 @@ test('a new ledger generation and a failed page refresh do not erase folded resu
 
 
 test('a blocker replaces the request text while a delivery failure and the full details stay accessible', async () => {
-  const blocked = { ...result(8, 2, 'pending'), phase: 'blocked', status: 'blocked', text: 'Original task' }
+  const blocked = { ...result(8, 2, 'pending'), phase: 'blocked', text: 'Original task' }
   const report = { ...blocked.reports[0], kind: 'blocked', summary: 'No build slot', error: 'Recipient offline' }
   const h = fixture([], [{ ...blocked, reports: [report] }])
   h.setConversationSummary(makeConversation(2))
@@ -920,14 +913,14 @@ test('a standalone owner sees the original project request and follows only the 
     assert.doesNotMatch(container.textContent!, /前往回答|Other question|Use the simulator/)
     await openFiles(rowFor(container, '接手测试'))
     assert.match(dialog().textContent!, /#3 → #2.*负责人 #1.*Test the layout/)
-    assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 1)
+    assert.equal(h.logs.actions.filter(a => a.input.workId === routed.workId).length, 1)
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const report = { ...routed, reportId: 'review', kind: 'result', delivery: 'stored', summary: 'Check tablet' }
-    h.state.tasks = [{ ...routed, status: 'result', phase: 'review', operations: ['accept'], reports: [report] }]
+    h.state.tasks = [{ ...routed, phase: 'review', operations: ['accept'], reports: [report] }]
     await h.revise()
     await actClick(buttonByText(container, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Check tablet/)
-    assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 2)
+    assert.equal(h.logs.actions.filter(a => a.input.workId === routed.workId).length, 2)
   })
 })
 
@@ -955,7 +948,7 @@ test('related cards use the exact cross-project approval and omit stored automat
   const targetScope = { ...scope, id: 'delivery' }
   const approval = makeAsk({ id: 'current', kind: 'approval', conversationId: 2, title: 'Allow quote?' })
   const automatic = { ...result(1).reports[0], revision: 1, kind: 'blocked', automaticAsk: true, delivery: 'stored' }
-  const request = { ...task, scope: undefined, targetScope, phase: 'waiting', status: 'blocked',
+  const request = { ...task, scope: undefined, targetScope, phase: 'waiting',
     ask: { conversationId: 2, askId: approval.id }, reports: [automatic] }
   const h = fixture([], [request])
   h.publishDoc('groups', { ...directory, groups: [...directory.groups, { id: targetScope.id, label: 'Delivery' }],
@@ -972,7 +965,7 @@ test('related cards use the exact cross-project approval and omit stored automat
       await actClick(buttonByText(row, '前往审批'))
     }
     assert.deepEqual(jumps, [['conversation:2', 'current']])
-    h.state.tasks = [{ ...request, ask: undefined, phase: 'active', status: 'pending' }]
+    h.state.tasks = [{ ...request, ask: undefined, phase: 'active' }]
     await h.revise()
     assert.doesNotMatch(container.textContent!, /前往审批|Allow quote|回报已保存|发起了答复请求/)
   })
@@ -982,8 +975,8 @@ test('changes labels personal cross-project links and work by verified destinati
   const targetScope = { ...scope, id: 'beta' }
   const cross = { ...task, scope: undefined, targetScope, title: 'Verify design', text: 'Review screens' }
   const h = fixture([{ ...topic, targetScope, canRemember: false }], [cross, cross,
-    { ...cross, dispatchId: 'unrelated', title: 'Unrelated', sourceConversationId: 3, ownerConversationId: 3 },
-    { ...cross, dispatchId: 'wrong', title: 'Other project', targetScope: scope }])
+    { ...cross, workId: 'unrelated', title: 'Unrelated', sourceConversationId: 3, ownerConversationId: 3 },
+    { ...cross, workId: 'wrong', title: 'Other project', targetScope: scope }])
   const groups = [...directory.groups, { id: 'beta', label: 'Delivery' }]
   h.publishDoc('groups', { ...directory, groups, byConversation: { ...directory.byConversation, 2: 'beta' } }, scope.pluginId)
   await h.withMount(<Related />, async ({ container }) => {
@@ -1024,7 +1017,7 @@ test('progress opens the worker, while review opens the current evidence and kee
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const report = { ...task, reportId: 'report', kind: 'result', entryId: 83, delivery: 'delivered', summary: 'Tablet OK',
       evidence: [{ conversationId: 2, entryId: 71 }] }
-    const review = { ...task, sourceEntryId: 12, phase: 'review', status: 'result', operations: ['amend', 'accept'], reports: [report] }
+    const review = { ...task, sourceEntryId: 12, phase: 'review', operations: ['amend', 'accept'], reports: [report] }
     h.state.tasks = [review]
     await h.revise()
     card = rows(container)[0]!
@@ -1114,7 +1107,7 @@ test('header counts exact unread receipts for non-inline work and drops archived
 
 test('verified sources precede status groups, merge work and discussion, and retain each original after acceptance', async () => {
   const received = { ...result(20), targetConversationId: 1, sourceConversationId: 3, ownerConversationId: 4, title: 'First request', sourceEntryId: 88 }
-  const second = { ...received, title: 'Second request', dispatchId: 'another', sourceEntryId: 89 }
+  const second = { ...received, title: 'Second request', workId: 'another', sourceEntryId: 89 }
   const h = fixture([incoming, { ...incoming, sourceConversationId: 5 }, topic], [received, second])
   await h.withMount(relatedView(), async ({ container }) => {
     assert.deepEqual(sections(container), ['来源会话2', '进行中1'])
@@ -1145,7 +1138,7 @@ test('verified sources precede status groups, merge work and discussion, and ret
 })
 
 test('an earlier work failure does not become a new submission’s execution error', async () => {
-  const failure = { ...task, dispatchId: 'failed', title: 'Earlier', executionFailed: true, phase: 'blocked', submissionId: undefined }
+  const failure = { ...task, workId: 'failed', title: 'Earlier', executionFailed: true, phase: 'blocked', submissionId: undefined }
   const h = fixture([], [failure, { ...task, title: 'Current' }])
   h.setConversationSummary(makeConversation(2, { status: 'working', runStartedAt: 100, updatedAt: 120, runSubmissionId: 15, doing: 'Current progress' }))
   h.publishDoc('tracking-index', { byConversation: { 2: 'open' }, work: [{ ...failure, workId: 'failed', ownerScope: scope, updatedAt: 80 }] })
@@ -1161,8 +1154,8 @@ test('an earlier work failure does not become a new submission’s execution err
 
 test('internal notifications, owner blockers and reviews stay neutral while a failure outranks an actionable approval', async () => {
   const report = { ...result(9, 2, 'pending').reports[0], error: 'Offline', kind: 'blocked' }
-  const blocker = { ...task, status: 'blocked', phase: 'blocked', title: 'Blocked', reports: [report] }
-  const h = fixture([], [blocker, { ...result(8, 2), title: 'Review', phase: 'review' }, { ...task, phase: 'uncertain', title: 'Checking', dispatchId: 'uncertain' }])
+  const blocker = { ...task, phase: 'blocked', title: 'Blocked', reports: [report] }
+  const h = fixture([], [blocker, { ...result(8, 2), title: 'Review', phase: 'review' }, { ...task, phase: 'uncertain', title: 'Checking', workId: 'uncertain' }])
   h.setConversationSummary(makeConversation(2))
   h.track({ 2: 'open' })
   await h.withMount(relatedView(), async ({ container }) => {
@@ -1173,8 +1166,8 @@ test('internal notifications, owner blockers and reviews stay neutral while a fa
     await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const approval = makeAsk({ id: 'review-now', kind: 'approval', conversationId: 2, title: 'Approve?' })
     act(() => h.store.updateLive(s => ({ ...s, pendingAsks: [approval] })))
-    act(() => h.publishDoc('tracking-index', { byConversation: { 2: 'open' }, work: [{ workId: task.dispatchId, sourceConversationId: 1, targetConversationId: 2, title: 'Blocked', scope, phase: 'blocked', executionFailed: true, updatedAt: 120 }] }))
-    h.state.tasks = [{ ...blocker, executionFailed: true }, { ...task, phase: 'waiting', dispatchId: 'ask-task', ask: { askId: approval.id, conversationId: 2 } }]
+    act(() => h.publishDoc('tracking-index', { byConversation: { 2: 'open' }, work: [{ workId: task.workId, sourceConversationId: 1, targetConversationId: 2, title: 'Blocked', scope, phase: 'blocked', executionFailed: true, updatedAt: 120 }] }))
+    h.state.tasks = [{ ...blocker, executionFailed: true }, { ...task, phase: 'waiting', workId: 'ask-task', ask: { askId: approval.id, conversationId: 2 } }]
     await h.revise()
     assert.deepEqual(sections(container), ['需处理1'])
     assert.ok(container.querySelector('.overview-card-status-slot [data-tone=failed]'))
@@ -1185,7 +1178,7 @@ test('internal notifications, owner blockers and reviews stay neutral while a fa
 test('a compact card counts both directions beyond page one and searches only its own history', async () => {
   const long = '统一会话状态，' + '核对执行状态和确认位置。'.repeat(10)
   const items = Array.from({ length: 103 }, (_, i) => ({ ...result(i + 1), title: i === 100 ? '远端匹配' : long }))
-  const request = (id: string) => ({ ...task, dispatchId: id, title: `请求 ${id}`, targetConversationId: 4,
+  const request = (id: string) => ({ ...task, workId: id, title: `请求 ${id}`, targetConversationId: 4,
     phase: 'waiting', ask: { conversationId: 4, askId: id } })
   const h = fixture([], [{ ...result(400, 3), title: '其他会话匹配' }, ...items,
     { ...result(104), sourceConversationId: 4, targetConversationId: 1, title: '收到的匹配' }, request('A'), request('B')])
@@ -1200,7 +1193,7 @@ test('a compact card counts both directions beyond page one and searches only it
     assert.match(rowFor(card, '请求 A').textContent!, /2 项需处理.*全部 106 项/)
     assert.doesNotMatch(card.textContent!, /核对执行状态|其他会话匹配/)
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work').map(a => a.input.offset), [undefined, 100])
-    assert.ok(!h.logs.actions.some(a => a.actionId === 'dispatches'))
+    assert.ok(!h.logs.actions.some(a => a.actionId === 'work_detail'))
     await actClick(buttonByText(card, '全部 106 项'))
     assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
     assert.match(dialog().textContent!, /#1 ↔ #4.*请求 A.*请求 B/)

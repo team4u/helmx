@@ -104,7 +104,6 @@ function relatedStore(closed = false) {
       calls.push({ action, input, id })
       if (action === 'topics') return { topics: [] }
       if (action === 'work') return { total: Number(closed), items: closed ? [work] : [], unavailable: [] }
-      if (action === 'dispatches') return { total: 0, dispatches: [] }
       assert.fail(`Unexpected ${action}`)
     } },
   })

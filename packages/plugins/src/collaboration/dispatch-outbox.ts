@@ -3,7 +3,7 @@ import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { scopeProvider } from './contracts.js'
 import { dispatchDiagnostic, reportMeta } from './dispatch-actions.js'
-import { active, deliveryFailure, keyOf, latestReport, reportInputKey, unfinished, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
+import { active, deliveryFailure, keyOf, latestReport, reportInputKey, unfinished, type Work, type WorkLedger, type Report } from './work-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertAvailable, assertOnline, scopeChanged } from './dispatch-target.js'
 import { topLevel } from './member.js'
@@ -25,14 +25,14 @@ function admit(report: Report, id: number, receipt: ConversationSubmissionInfo) 
 }
 
 export function createReportOutbox(
-  ctx: HelmxPluginContext, ledger: DispatchLedger, directory: DispatchScope,
+  ctx: HelmxPluginContext, ledger: WorkLedger, directory: DispatchScope,
   index: ReturnType<typeof createWorkIndex>, changed: (id: string) => void,
 ) {
   const { host } = ctx
   const { recipient, exists } = directory
   const received = (id: number, key: string) => exists(id) ? host.getConversationSubmission(id, key) : undefined
 
-  function needsNotification(task: Dispatch, report: Report) {
+  function needsNotification(task: Work, report: Report) {
     if (report.revision !== task.revision || !unfinished(task) || task.paused || task.stopping) return false
     // A directly actionable AskDoc already reaches the user through the work projection.
     if (report.askKey && index.view(task).ask) return false
@@ -41,7 +41,7 @@ export function createReportOutbox(
   }
 
   // Persist the recipient and exact submission key before admission, for both single and batch sends.
-  function beginAttempt(task: Dispatch, report: Report, id: number, batchKey?: string) {
+  function beginAttempt(task: Work, report: Report, id: number, batchKey?: string) {
     if (batchKey) report.batchKey = batchKey
     else delete report.batchKey
     report.ownerVersion = task.takeover?.version ?? 0
@@ -49,7 +49,7 @@ export function createReportOutbox(
     return ledger.saveReport(task, report)
   }
 
-  async function send(task: Dispatch, report: Report, id: number) {
+  async function send(task: Work, report: Report, id: number) {
     const target = topLevel(ctx, id)
     assertAvailable(target, true)
     assertOnline(ctx, target.nodeId ?? 'local')
@@ -64,13 +64,13 @@ export function createReportOutbox(
     }
     const sender = report.reportedByConversationId === undefined ? `#${task.targetConversationId}`
       : `#${report.reportedByConversationId} on behalf of #${task.targetConversationId}`
-    await host.deliverAgentReport(id, `[${report.kind} from ${sender}]\n${report.summary}\n\nReport ${report.reportId} for work ${task.dispatchId}, revision ${report.revision}. Quiet review. ${guidance}`, opts)
+    await host.deliverAgentReport(id, `[${report.kind} from ${sender}]\n${report.summary}\n\nReport ${report.reportId} for work ${task.workId}, revision ${report.revision}. Quiet review. ${guidance}`, opts)
     const receipt = await received(id, requestId)
     if (!receipt) throw new HelmxError('report_not_admitted', `No submission recorded for report ${report.reportId}`, 409)
     admit(report, id, receipt)
   }
 
-  async function deliver(task: Dispatch, report: Report, verifyOnly = false) {
+  async function deliver(task: Work, report: Report, verifyOnly = false) {
     const previousError = report.error
     try {
       const prior = report.attemptedConversationId
@@ -102,11 +102,11 @@ export function createReportOutbox(
       }
     }
     await ledger.saveReport(task, report)
-    if (report.delivery !== 'pending' || report.error !== previousError) changed(task.dispatchId)
+    if (report.delivery !== 'pending' || report.error !== previousError) changed(task.workId)
   }
 
   // Submission keys are local to a conversation. Resolve every earlier attempt before changing recipients.
-  async function verifyReports(task: Dispatch) {
+  async function verifyReports(task: Work) {
     for (const report of task.reports) {
       if (report.delivery !== 'pending' || report.attemptedConversationId === undefined) continue
       await deliver(task, report, true)
@@ -114,7 +114,7 @@ export function createReportOutbox(
     }
   }
 
-  async function drain(task: Dispatch) {
+  async function drain(task: Work) {
     for (const report of task.reports) {
       if (report.delivery !== 'pending') continue
       await deliver(task, report)
@@ -127,7 +127,7 @@ export function createReportOutbox(
   async function batchResults(id: number) {
     const target = getConversationOrUndefined(host, id)
     if (!target || target.pendingAskCount || target.status === 'working' || target.status === 'blocked' || !host.nodeIpc.isOnline(target.nodeId ?? 'local')) return
-    const rows: Array<{ task: Dispatch; report: Report }> = []
+    const rows: Array<{ task: Work; report: Report }> = []
     for (const task of ledger.outbox) {
       const report = latestReport(task)
       if (recipient(task) !== id || task.targetConversationId === id || !unfinished(task) || task.paused || task.stopping) continue
@@ -139,16 +139,16 @@ export function createReportOutbox(
     if (rows.length < 2) return
     const requestId = `collaboration:batch:${keyOf(id, rows.map(r => r.report.reportId))}`
     const facts = rows.map(({ task, report }) => ({
-      workId: task.dispatchId, revision: task.revision, reportId: report.reportId, summary: compactOneLine(report.summary, 300),
+      workId: task.workId, revision: task.revision, reportId: report.reportId, summary: compactOneLine(report.summary, 300),
       reportedByConversationId: report.reportedByConversationId ?? task.targetConversationId,
     }))
     for (const { task, report } of rows) await beginAttempt(task, report, id, requestId)
     const ownerChanged = () => rows.some(({ task }) => recipient(task) !== id)
     if (ownerChanged()) return
     try {
-      await host.deliverAgentReport(id, `Quiet review. Inspect each full report and requirement with dispatches. Accept or amend independently. ${guidance}\n${JSON.stringify(facts)}`, {
+      await host.deliverAgentReport(id, `Quiet review. Inspect each full report and requirement with work_detail. Accept or amend independently. ${guidance}\n${JSON.stringify(facts)}`, {
         assertBeforeCommit: () => { if (ownerChanged()) throw scopeChanged() },
-        requestId, quiet: true, whenBusy: 'reject', whenPendingAsk: 'reject', expectedStateSeq: target.stateChangeSeq, meta: { renderer: 'collaboration:batch', workIds: rows.map(r => r.task.dispatchId) },
+        requestId, quiet: true, whenBusy: 'reject', whenPendingAsk: 'reject', expectedStateSeq: target.stateChangeSeq, meta: { renderer: 'collaboration:batch', workIds: rows.map(r => r.task.workId) },
       })
     } catch (error) {
       // Individual drain rechecks the batch receipt even after an ambiguous transport error.

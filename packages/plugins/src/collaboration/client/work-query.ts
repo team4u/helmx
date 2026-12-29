@@ -2,7 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { formatErrorMessage, usePluginClientHost, usePluginContext, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { WorkPage } from './work-model.ts'
-import type { DispatchList, WorkView } from '../work-view.ts'
+import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 
 export type QueryRevision = CollaborationRevision & { directoryRevision?: number }
 type Snapshot = { ready?: boolean; data?: unknown; error?: string }
@@ -18,8 +18,8 @@ function valid(query: Query, revision: QueryRevision, id?: string) {
   return gap === 0 || (id !== undefined && gap > 0 && gap <= revision.recent.length && !revision.recent.slice(-gap).includes(id))
 }
 
-export function useDispatchQuery(id: string, revision: QueryRevision) {
-  return useSharedQuery<DispatchList>('dispatches', { dispatchId: id, limit: 1 }, revision, id)
+export function useWorkDetail(id: string, revision: QueryRevision) {
+  return useSharedQuery<WorkDetail>('work_detail', { workId: id, range: 'global' }, revision, id)
 }
 
 export function useSharedQuery<T>(action: string, input: object | null, revision: QueryRevision, id?: string, delay = 0) {
@@ -67,7 +67,7 @@ export function useSharedQuery<T>(action: string, input: object | null, revision
       const first = await callAction(action, args, { intent: 'query' })
       if (id || action !== 'work') return first
       // Only summaries span pages. Detail records are fetched on demand by ID.
-      const all = new Map<string, WorkView>()
+      const all = new Map<string, WorkSummary>()
       const unavailable = new Set<string>()
       let page = first as WorkPage
       const total = page.total

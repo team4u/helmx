@@ -7,12 +7,36 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking } from '../src/collaboration/contracts.js'
 import { createCollaborationPlugin } from '../src/collaboration.js'
-import type { WorkView } from '../src/collaboration/work-contracts.js'
-import { createLedger } from '../src/collaboration/dispatch-ledger.js'
-import { registerCoordination, type DispatchIdentity, type ReportOutput } from '../src/collaboration/dispatch.js'
+import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
+import type { WorkSummary } from '../src/collaboration/work-contracts.js'
+import { createLedger } from '../src/collaboration/work-ledger.js'
+import { registerCoordination, type DispatchReceipt, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { resolvePeer } from '../src/collaboration/dispatch-target.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
 import { assertRejectsCode, createGitTemplate, openMinimalRuntime, sameRealPath, createTempDir, waitFor } from './helpers/plugin-test-env.js'
+
+test('Projects 停用时的独立委托在 Collaboration 停用期间迁入项目，恢复后不再允许写入', async t => {
+  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t })
+  const source = await conversations.createConversation({})
+  const target = await conversations.createConversation({})
+  await plugins.disable(PROJECTS_PLUGIN_ID)
+  faux.setResponses([fauxAssistantMessage('Checking')])
+  const { workId } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+    targetConversationId: target.id, text: 'Review', requestId: 'review',
+  }, { conversationId: source.id }) as DispatchReceipt
+  await conversations.waitForIdle(target.id)
+  await plugins.disable(COLLABORATION_PLUGIN_ID)
+  await plugins.enable(PROJECTS_PLUGIN_ID)
+  const project = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
+  await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'attach', { projectId: project.id, conversationId: target.id })
+  await plugins.enable(COLLABORATION_PLUGIN_ID)
+  await assertRejectsCode(() => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
+    workId, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'pause', requestId: 'pause',
+  }, { conversationId: source.id }), 'work_conflict')
+  const detail = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_detail', { workId, range: 'global' }) as WorkSummary
+  assert.equal(detail.phase, 'cancelled')
+  assert.deepEqual(detail.operations, [])
+})
 
 async function setup(t: TestContext) {
   let ctx!: HelmxPluginContext
@@ -89,11 +113,11 @@ async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isol
   const existing = mode === 'configured' ? undefined : await conversations.createConversation({ cwd })
   if (existing && mode === 'attached') await attach(existing.id)
   faux.setResponses([fauxAssistantMessage('Started')])
-  const { dispatchId: workId, targetConversationId: id } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+  const { workId, targetConversationId: id } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
     text: 'Review the release', requestId: 'review',
     ...(existing ? { targetConversationId: existing.id } : { cwd, model: 'faux/faux-1', thinkingLevel: 'low' }),
     ...(mode === 'isolated' && { isolation: 'worktree' }),
-  }, { conversationId: source.id }) as DispatchIdentity
+  }, { conversationId: source.id }) as DispatchReceipt
   await conversations.waitForIdle(id)
   const current = () => conversations.getConversation(id)
   const detach = async () => {
@@ -106,8 +130,8 @@ async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isol
   const amend = async (expectedRevision = 1) => {
     faux.setResponses([fauxAssistantMessage('Received')])
     const view = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
-      workId, expectedRevision, operation: 'amend', text: `Check build ${expectedRevision}`, requestId: `edit-${expectedRevision}`,
-    }, { conversationId: source.id }) as WorkView
+      workId, expectedOwnerVersion: 0, expectedRevision, operation: 'amend', text: `Check build ${expectedRevision}`, requestId: `edit-${expectedRevision}`,
+    }, { conversationId: source.id }) as WorkSummary
     await conversations.waitForIdle(id)
     const entries = (await conversations.getConversationDetail(id)).entries
     const amendments = entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).meta?.reason === 'amend')
@@ -259,13 +283,13 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
   const peer = await conversations.createConversation({})
   const next = await conversations.createConversation({})
   faux.setResponses([fauxAssistantMessage('Started'), fauxAssistantMessage('Received')])
-  const { dispatchId } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+  const { workId } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
     sourceConversationId: source.id, targetConversationId: peer.id, text: 'Check the release',
-  }) as DispatchIdentity
+  }) as DispatchReceipt
   await conversations.waitForIdle(peer.id)
   await plugins.disable(providerId)
   const report = () => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'report', {
-    revision: 1, dispatchId, conversationId: peer.id, kind: 'result', summary: 'Verified', requestId: 'result',
+    revision: 1, workId, conversationId: peer.id, kind: 'result', summary: 'Verified', requestId: 'result',
   }) as Promise<ReportOutput>
   assert.equal((await report()).delivery, 'pending')
   await plugins.enable(providerId)
@@ -275,7 +299,7 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
   const receipt = await report()
   assert.equal(receipt.delivery, 'delivered')
   assert.equal(receipt.recipientConversationId, source.id)
-  await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:source.id})
+  await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { workId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedOwnerVersion: 0, expectedRevision:1 }, {conversationId:source.id})
   assert.equal((await inputs(next.id)).length, 0)
   assert.equal((await inputs(source.id)).length, 1)
   assert.equal(tracking.get(peer.id), 'resolved')

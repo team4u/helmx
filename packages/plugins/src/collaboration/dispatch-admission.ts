@@ -3,7 +3,7 @@ import { HelmxError, isJsonObject, omitUndefined, pickDefinedFields, type Conver
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { hiddenMembership, matchesSourceScope, sameScope, scopeProvider } from './contracts.js'
 import { dispatchDiagnostic, dispatchMeta, requestConflict, type DispatchInput } from './dispatch-actions.js'
-import { identity, keyOf, parentLink, status, submissionKey, type Dispatch, type DispatchLedger, type Draft } from './dispatch-ledger.js'
+import { identity, keyOf, parentLink, submissionKey, type Work, type WorkLedger, type Draft } from './work-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, bindPeer, environmentOf, isolatePeer, resolvePeer, scopeChanged, selectTarget, verifyDispatchEnvironment } from './dispatch-target.js'
 import { memberId, topLevel } from './member.js'
@@ -43,7 +43,7 @@ function fingerprintOf(input: DispatchInput, context: PluginActionContext) {
     input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
 }
 
-function dispatchRequest(ctx: HelmxPluginContext, ledger: DispatchLedger, params: DispatchInput, context: PluginActionContext) {
+function dispatchRequest(ctx: HelmxPluginContext, ledger: WorkLedger, params: DispatchInput, context: PluginActionContext) {
   const input = { ...params, whenBusy: params.whenBusy ?? 'followUp', isolation: params.isolation ?? 'inherit' }
   const sourceConversationId = memberId(input.sourceConversationId, context)
   const source = topLevel(ctx, sourceConversationId)
@@ -63,16 +63,16 @@ function dispatchRequest(ctx: HelmxPluginContext, ledger: DispatchLedger, params
       throw new HelmxError('conversation_state_conflict', 'Source changed during dispatch preparation', 409)
     }
   }
-  const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
+  const workId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
   const fingerprint = fingerprintOf(input, context)
-  return { source, provider, origin, assertSource, input, context, dispatchId, fingerprint, previous: ledger.records.get(dispatchId) }
+  return { source, provider, origin, assertSource, input, context, workId, fingerprint, previous: ledger.records.get(workId) }
 }
 
 type DispatchRequest = ReturnType<typeof dispatchRequest>
 
 function planDispatch(
-  ctx: HelmxPluginContext, ledger: DispatchLedger, index: ReturnType<typeof createWorkIndex>, work: ReturnType<typeof registerWorkActions>,
-  { source, provider, origin, assertSource, input, context, dispatchId, fingerprint, previous }: DispatchRequest,
+  ctx: HelmxPluginContext, ledger: WorkLedger, index: ReturnType<typeof createWorkIndex>, work: ReturnType<typeof registerWorkActions>,
+  { source, provider, origin, assertSource, input, context, workId, fingerprint, previous }: DispatchRequest,
 ) {
   const { host } = ctx
   if (previous?.takeover || previous?.stopping) throw invalidWork('A transferred or stopping dispatch cannot be submitted again')
@@ -80,8 +80,8 @@ function planDispatch(
   const { existing, destination, defaults, checkDestination } = selectTarget(ctx, input, previous, provider, origin)
   if (existing?.id === source.id) throw new HelmxError('validation_error', 'Dispatch requires a different target conversation', 400)
   const bound = context.conversationId === source.id ? index.boundTask(source.id, context.turnInputs?.map(i => i.id), input.parentWorkId) : undefined
-  if (bound && input.parentWorkId && input.parentWorkId !== bound.dispatchId) throw invalidWork('Parent does not match the assigned input')
-  const parent = work.validateParent(input.parentWorkId ?? bound?.dispatchId, source.id, existing?.id)
+  if (bound && input.parentWorkId && input.parentWorkId !== bound.workId) throw invalidWork('Parent does not match the assigned input')
+  const parent = work.validateParent(input.parentWorkId ?? bound?.workId, source.id, existing?.id)
   if (existing && previous) verifyDispatchEnvironment(previous, existing)
   const shared = destination?.id === origin?.id ? origin : undefined
   const scope = shared && provider ? { pluginId: provider.pluginId, id: shared.id } : undefined
@@ -103,7 +103,7 @@ function planDispatch(
     } }),
     ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
     ...(independent && { independent: true }),
-    ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId: source.id,
+    ...(scope && { scope }), workId, fingerprint, sourceConversationId: source.id,
     ...(context.conversationId !== undefined && context.conversationId !== source.id && { dispatchedByConversationId: context.conversationId }),
     createdAt: Date.now(), updatedAt: Date.now(), text, state: 'preparing', revision: 1,
     ...(title && { named: true }),
@@ -122,7 +122,7 @@ function planDispatch(
   const resolve = (target?: ConversationSummary) => resolvePeer(ctx, destination, source, { ...input, title: draft.title }, target,
     init => ledger.createPeer(draft, init, checkCreation), context.signal, context.conversationId)
   // Check the snapshot before every mutation and again after reading source files.
-  function checkTarget(task: Dispatch, target: ConversationSummary) {
+  function checkTarget(task: Work, target: ConversationSummary) {
     context.signal?.throwIfAborted()
     assertSource()
     const current = topLevel(ctx, target.id)
@@ -142,8 +142,8 @@ function planDispatch(
 }
 
 async function sendToPeer(
-  ctx: HelmxPluginContext, ledger: DispatchLedger, task: Dispatch, peer: ConversationSummary,
-  { source, assertSource, input, context, dispatchId }: DispatchRequest,
+  ctx: HelmxPluginContext, ledger: WorkLedger, task: Work, peer: ConversationSummary,
+  { source, assertSource, input, context, workId }: DispatchRequest,
   { checkCreation, checkTarget, checkDestination, destination, resolve }: ReturnType<typeof planDispatch>,
 ) {
   const { host } = ctx
@@ -195,26 +195,26 @@ async function sendToPeer(
   }
   const sender = task.dispatchedByConversationId === undefined ? `#${source.id}`
     : `#${task.dispatchedByConversationId} on behalf of #${source.id}`
-  await host.deliverAgentReport(target.id, `[Dispatch from ${sender}]\n${task.text}\n\nDispatch ID ${dispatchId}, revision ${task.revision}. ${guidance}`, opts)
+  await host.deliverAgentReport(target.id, `[Dispatch from ${sender}]\n${task.text}\n\nWork ID ${workId}, revision ${task.revision}. ${guidance}`, opts)
 }
 
-export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: DispatchLedger, deps: {
+export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: WorkLedger, deps: {
   directory: DispatchScope
   index: ReturnType<typeof createWorkIndex>
   work: ReturnType<typeof registerWorkActions>
-  confirm(task: Dispatch): Promise<boolean>
+  confirm(task: Work): Promise<boolean>
   changed(id: string): void
 }) {
   const { host } = ctx
   const { directory, index, work, confirm, changed } = deps
-  function receipt(task: Dispatch) {
+  function receipt(task: Work) {
     if (task.state === 'closed') throw closed()
-    return { ...identity(task), revision: task.revision, next: index.view(task).next }
+    return { ...identity(task), revision: task.revision, ownerVersion: task.takeover?.version ?? 0, next: index.view(task).next }
   }
 
   return async function dispatch(input: DispatchInput, context: PluginActionContext) {
     const request = dispatchRequest(ctx, ledger, input, context)
-    const { source, provider, origin, dispatchId, fingerprint, previous } = request
+    const { source, provider, origin, workId, fingerprint, previous } = request
     if (previous && previous.fingerprint !== fingerprint) throw requestConflict()
     if (previous?.takeover && !matchesSourceScope(ctx, source.id, previous.scope ?? previous.sourceScope ?? null, provider, origin)) throw scopeChanged()
     if (previous?.state === 'closed' && directory.placement(previous) === 'moved') throw scopeChanged()
@@ -228,7 +228,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
     }
     assertCanDispatch(ctx, source.id, context.conversationId)
     if (previous && (previous.state === 'pending' || await confirm(previous))) {
-      if (status(previous) === 'closed') throw closed()
+      if (previous.state === 'closed') throw closed()
       topLevel(ctx, previous.targetConversationId)
       if (input.expectedScope !== undefined) {
         request.assertSource()
@@ -243,7 +243,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
     const { draft, existing, resolve } = plan
     if (!draft.parentWorkId && (humanSource || draft.inputIds?.length)) draft.userRequested = true
     const peer = await resolve(existing)
-    const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: await environmentOf(ctx, peer), reports: [] }
+    const task: Work = previous ?? { ...draft, targetConversationId: peer.id, environment: await environmentOf(ctx, peer), reports: [] }
     // A tier resolves to a concrete model. Compare the host's snapshot on retries, never the tier name.
     if (input.model !== undefined) task.environment.model ??= peer.model
     if (!draft.independent) delete task.independent
@@ -251,16 +251,16 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
 
     try {
       await sendToPeer(ctx, ledger, task, peer, request, plan)
-      if (!await confirm(task)) throw new HelmxError('dispatch_not_admitted', `No submission recorded for dispatch ${dispatchId}`, 409)
+      if (!await confirm(task)) throw new HelmxError('dispatch_not_admitted', `No submission recorded for dispatch ${workId}`, 409)
     } catch (error) {
       if (task.state === 'sending' && await confirm(task)) return receipt(task)
-      if (task.state !== 'pending' && status(task) !== 'closed') {
+      if (task.state !== 'pending' && task.state !== 'closed') {
         task.state = 'failed'
         task.error = dispatchDiagnostic(ctx, error)
         await ledger.save(task)
       }
       throw error
-    } finally { if (task.state === 'failed' || task.state === 'sending') changed(task.dispatchId) }
+    } finally { if (task.state === 'failed' || task.state === 'sending') changed(task.workId) }
     return receipt(task)
   }
 }

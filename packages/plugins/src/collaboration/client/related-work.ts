@@ -1,11 +1,11 @@
 import type { ConversationSummary, ConversationTrackingDoc } from '@helmx/protocol/browser'
 import type { ConversationAttention } from '@helmx/plugin-client'
 import { previewConversation, topicKey, type Branch, type DiscussionTopic, type WorkBranch } from './topic-model.ts'
-import { phaseStatus, type WorkView } from './work-model.ts'
+import { phaseStatus, type WorkSummary } from './work-model.ts'
 import type { useText } from './model.ts'
 import type { useAttentionTarget } from './use-attention-target.ts'
 
-type Assignment = Pick<WorkView, 'workId' | 'targetConversationId' | 'submissionId'> & { phase?: string }
+type Assignment = Pick<WorkSummary, 'workId' | 'targetConversationId' | 'submissionId'> & { phase?: string }
 
 // The public index also includes assignments from other owners that are absent from this page.
 export function submissionOwners(items: readonly Assignment[], index?: ConversationTrackingDoc['work']) {
@@ -60,7 +60,7 @@ export function relatedRows(topics: Branch<DiscussionTopic>[], workBranches: Wor
   return { discussions, assignments }
 }
 
-export function workRowStatus(work: WorkView, worker: ConversationSummary | undefined,
+export function workRowStatus(work: WorkSummary, worker: ConversationSummary | undefined,
   attention: ReturnType<typeof useAttentionTarget>, completionSeq: number | undefined, t: ReturnType<typeof useText>) {
   if (work.executionFailed) return { label: phaseStatus(work, t).label, signal: 'failed' }
   if (attention) return { label: attention.label, signal: attention.failed ? 'failed' : 'blocked' }
@@ -74,7 +74,7 @@ export function workRowStatus(work: WorkView, worker: ConversationSummary | unde
 }
 
 // Active summaries may be the original requirement, and a blocked target's text may be live activity.
-export function workRowSummary(work: WorkView, attention: ReturnType<typeof useAttentionTarget>, peer: ConversationSummary, restricted?: boolean) {
+export function workRowSummary(work: WorkSummary, attention: ReturnType<typeof useAttentionTarget>, peer: ConversationSummary, restricted?: boolean) {
   if (attention) return attention.action?.askId || attention.failed ? attention.text : undefined
   if (work.phase === 'blocked' || work.phase === 'uncertain') return work.summary
   if (!work.reportId || (work.phase !== 'completed' && work.phase !== 'review')) return
@@ -92,7 +92,7 @@ function priority({ change, live, branch: { work } }: AssignmentRow) {
 }
 
 export function groupAssignments(rows: AssignmentRow[], current: number) {
-  const groups = new Map<number, { row: AssignmentRow; items: WorkView[]; transfers: WorkView[]; urgent: number; transferUrgent: number; unread?: string }>()
+  const groups = new Map<number, { row: AssignmentRow; items: WorkSummary[]; transfers: WorkSummary[]; urgent: number; transferUrgent: number; unread?: string }>()
   for (const row of rows) {
     const { peer, work } = row.branch
     let group = groups.get(peer.id)
