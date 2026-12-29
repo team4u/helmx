@@ -85,6 +85,21 @@ test('createPlatform assembles services, persists under dataDir, publishes chang
   assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' })
 })
 
+test('ProfileService persists file pointers and policy independently of execution location', async t => {
+  const dir = useTempDir(t, 'helmx-profile-resources-')
+  const profiles = new ProfileService(dir)
+  const resources = [{ id: 'guide', kind: 'file', name: 'Guide', nodeId: 'remote', path: '/docs/guide.md' }] as const
+  const profile = { id: 'reviewer', resources: [...resources], restrictToCwd: true }
+  await profiles.createProfile(profile)
+  for (const fields of [{ nodeId: 'remote' }, { cwd: '/repo' }, { resources: [{ kind: 'workspace', id: 'repo', name: 'Repo', nodeId: 'local', cwd: '/repo' }] }]) {
+    await assert.rejects(profiles.save({ ...profile, ...fields }), /unknown field|resources/)
+  }
+  for (const fields of [{ nodeId: 'remote' }, { cwd: '/repo' }]) {
+    await assert.rejects(profiles.patchProfile(profile.id, { name: 'Changed', ...fields }, { id: profile.id, name: 'Changed' }), isHelmx('validation_error'))
+  }
+  assert.deepEqual(await new ProfileService(dir).get(profile.id), profile)
+})
+
 test('new profile prompts keep shared file guidance, distinguish the built-in assistant and preserve edits', async (t) => {
   const profiles = new ProfileService(useTempDir(t, 'helmx-profile-prompts-'))
   await profiles.ensureDefault()

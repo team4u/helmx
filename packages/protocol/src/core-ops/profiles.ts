@@ -15,7 +15,7 @@ import {
 } from './types.js'
 
 const ID_PATH = { pathValidators: { id: 'id' as const }, methodNotAllowed: true }
-const PROFILE_FLAGS = { nodeId: 'node', thinkingLevel: 'thinking' } as const
+const PROFILE_FLAGS = { thinkingLevel: 'thinking' } as const
 
 export const PROFILE_CORE_OPERATIONS = [
   defineCoreOp('profiles.list', {

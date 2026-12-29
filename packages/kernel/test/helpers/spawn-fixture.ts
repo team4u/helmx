@@ -19,7 +19,7 @@ import { readLatestAssistantText } from '../../src/runtime/conversation-tracker-
 import { parseModelRef } from '../../src/runtime/models.js'
 import { getSdkConversation } from '../../src/runtime/sdk-ids.js'
 import { RuntimeAgentSpawn } from '../../src/runtime/runtime-agent-spawn.js'
-import { runNativeSpawn, type NativeSpawnDeps } from '../../src/runtime/spawn.js'
+import { runNativeSpawn, type NativeSpawnDeps, type ResolvedProfile } from '../../src/runtime/spawn.js'
 import type { TrustedPlatformHost } from '../../src/runtime/target-cwd.js'
 import { ArtifactService, SecretStash } from '../../src/services/index.js'
 import { makeConversationSummary, makeFauxModels, useTempDir as allocTempDir, type CleanupRegistrar } from '../helpers.js'
@@ -27,7 +27,7 @@ import { makeConversationSummary, makeFauxModels, useTempDir as allocTempDir, ty
 export interface NativeSpawnEnvOptions {
   platforms?: Record<string, string>
   hubPlatform?: string
-  profiles?: Record<string, { model?: string; cwd?: string; nodeId?: string; runtime?: { kind: string; agent: string } }>
+  profiles?: Record<string, ResolvedProfile>
   remoteDirs?: ReadonlySet<string>
   envFor?: (nodeId: string, cwd: string) => unknown
   prefix?: string
@@ -158,8 +158,7 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
 /** Minimal `RuntimeAgentSpawn` stub for `resolveSpawnTarget` and entry-guard unit tests. */
 export function createSpawnTargetStub(options: {
   parent: { id?: number; cwd?: string; nodeId?: string; profileId?: string }
-  profiles?: Record<string, { cwd?: string; nodeId?: string }>
-  fallbackMissingProfileToEmpty?: boolean
+  profiles?: Record<string, ResolvedProfile>
   platforms?: Record<string, string>
   hubPlatform?: string
   restricted?: boolean
@@ -173,7 +172,7 @@ export function createSpawnTargetStub(options: {
     conversations: {
       readProfile: async (id: string) => {
         readProfileCalls.push(id)
-        return profiles.get(id) ?? (options.fallbackMissingProfileToEmpty ? {} : undefined)
+        return profiles.get(id)
       },
     } as never,
     envFabric: platformHostOf(options.platforms ?? {}, options.hubPlatform ?? 'linux') as unknown as ExecutionTargetPort,

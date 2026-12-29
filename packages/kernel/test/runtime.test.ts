@@ -271,26 +271,27 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     assert.deepEqual(deletedRows.map((r) => r.id).sort((a, b) => a - b), [orphanId, forkOrphanId].sort((a, b) => a - b))
   })
 
-  it('createConversation isolates cwd across nodes and supports portable profile / local fallback', async (t) => {
+  it('createConversation inherits only same-node parent directories, independent of profile', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-cross-node-')
     const kernel = await openTestRuntime(t, { dir })
-    await kernel.services.profiles.save({ id: 'node-a-prof', name: 'node A profile', nodeId: 'node-a', cwd: '/node-a/prof' })
-    await kernel.services.profiles.save({ id: 'portable-prof', name: 'portable profile', cwd: '/portable/ws' })
+    await kernel.services.profiles.save({ id: 'worker', restrictToCwd: true })
     const localParent = await kernel.conversations.createConversation({ title: 'local parent', cwd: dir })
     const remoteParent = await kernel.conversations.createConversation({ title: 'remote parent', nodeId: 'node-a', cwd: '/node-a/parent' })
 
     for (const badInit of [
       { nodeId: '../bad', cwd: '/work' },
       { parentConversationId: localParent.id, nodeId: 'node-b' },
-      { profileId: 'node-a-prof', parentConversationId: remoteParent.id, nodeId: 'node-b' },
+      { profileId: 'worker', parentConversationId: remoteParent.id, nodeId: 'node-b' },
     ]) {
       await assertRejectsCode(() => kernel.conversations.createConversation(badInit), 'validation_error', 400)
     }
 
     const checks: Array<[Parameters<typeof kernel.conversations.createConversation>[0], string, string]> = [
-      [{ profileId: 'portable-prof', parentConversationId: localParent.id, nodeId: 'node-b' }, 'node-b', '/portable/ws'],
+      [{ profileId: 'worker' }, 'local', dir],
+      [{ profileId: 'worker', parentConversationId: remoteParent.id }, 'node-a', '/node-a/parent'],
+      [{ profileId: 'worker', parentConversationId: localParent.id, nodeId: 'node-b', cwd: '/node-b/ws' }, 'node-b', '/node-b/ws'],
       [{ parentConversationId: remoteParent.id, nodeId: 'node-a' }, 'node-a', '/node-a/parent'],
-      [{ profileId: 'node-a-prof', parentConversationId: remoteParent.id, nodeId: 'local' }, 'local', dir],
+      [{ profileId: 'worker', parentConversationId: remoteParent.id, nodeId: 'local' }, 'local', dir],
     ]
     for (const [init, nodeId, cwd] of checks) {
       const c = await kernel.conversations.createConversation(init)

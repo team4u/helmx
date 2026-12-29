@@ -50,11 +50,11 @@ test('resolveSpawnTarget strictly enforces parent Profile.restrictToCwd for exte
   assert.deepEqual(readProfileCalls, [])
 })
 
-test('resolveSpawnTarget remote missing-cwd error omits Profile.cwd for external runtimes and keeps it for native profiles', async () => {
+test('resolveSpawnTarget requires a directory for both native and external cross-node requests', async () => {
   const { resolve } = externalTarget({ code2: 'linux' })
 
-  for (const [profileId, hint] of [['acp:code2-agy', 'runtime default cwd'], ['assistant', 'compatible Profile.cwd']] as const) {
-    const err = await rejectsCode(resolve({ parentConversationId: 1, profileId, requestNodeId: 'code2' }), 'validation_error', 400, hint)
-    assert.equal(err.message.includes('Profile.cwd'), profileId === 'assistant')
+  for (const profileId of ['acp:code2-agy', 'assistant']) {
+    const err = await rejectsCode(resolve({ parentConversationId: 1, profileId, requestNodeId: 'code2' }), 'validation_error', 400, 'Specify cwd explicitly')
+    assert.deepEqual(err.details, { nodeId: 'code2' })
   }
 })

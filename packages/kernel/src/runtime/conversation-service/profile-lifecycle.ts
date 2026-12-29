@@ -172,11 +172,10 @@ const isMetadataOnlyPatch = (p: ConversationPatch): boolean =>
   p.cwd === undefined && p.model === undefined && p.thinkingLevel === undefined
 
 function resolveInitialCwd(
-  ctx: ConversationCtx, init: ConversationInit, nodeId: string, profile: Profile | undefined, parentMeta: ConvMeta | undefined,
+  ctx: ConversationCtx, init: ConversationInit, nodeId: string, parentMeta: ConvMeta | undefined,
 ): string {
   const inheritedCwd =
     init.cwd ??
-    (profile !== undefined && (profile.nodeId === undefined || profile.nodeId === nodeId) ? profile.cwd : undefined) ??
     (parentMeta !== undefined && (parentMeta.nodeId ?? 'local') === nodeId ? parentMeta.cwd : undefined)
   const normalize = (raw: string): string =>
     normalizeSessionCwd(raw, { nodeId, trustedPlatform: ctx.trustedPlatformOf, entry: 'conversation.create' })
@@ -184,7 +183,7 @@ function resolveInitialCwd(
   if (nodeId === 'local') return normalize(ctx.toolDeps.defaultCwd)
   throw new HelmxError(
     'validation_error',
-    `conversation targets remote node ${nodeId} without a cwd (Profile.cwd / parent conversation cwd / init.cwd are all unset; blind execution in node default directory is rejected)`,
+    `conversation targets remote node ${nodeId} without a cwd. Specify cwd explicitly when there is no same-node parent directory.`,
     400, { nodeId },
   )
 }
@@ -224,8 +223,8 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   if (init.nodeId !== undefined && !isValidNodeId(init.nodeId)) {
     throw new HelmxError('validation_error', `nodeId must match ${NODE_ID_PATTERN} (received ${String(init.nodeId)})`, 400, { nodeId: init.nodeId })
   }
-  const nodeId = init.nodeId ?? profile.nodeId ?? parentMeta?.nodeId ?? 'local'
-  const effectiveCwd = resolveInitialCwd(ctx, init, nodeId, profile, parentMeta)
+  const nodeId = init.nodeId ?? parentMeta?.nodeId ?? 'local'
+  const effectiveCwd = resolveInitialCwd(ctx, init, nodeId, parentMeta)
   const clampedTierThinkingOverride = initTierThinking !== undefined ? clampThinkingLevelForModel(ctx.registry.models, effectiveRef, initTierThinking) : undefined
   const effectiveThinking = await resolveEffectiveThinkingLevel(ctx, clampedTierThinkingOverride, profileId, effectiveRef, initTierThinking ?? effectiveDetails?.tierThinkingLevel)
   const sdkThinking = asSdkThinkingLevel(effectiveThinking)

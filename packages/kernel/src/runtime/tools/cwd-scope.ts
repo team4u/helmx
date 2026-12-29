@@ -6,9 +6,8 @@
  * Honesty contract: this is a model-facing boundary, not an OS sandbox —
  * - purely lexical containment against the target path shape (single source `isStrictlyInsideRoot`): symlinks
  *   inside cwd remain the user's filesystem reality (same privilege boundary as bash, whose commands keep running);
- * - host/plugin-directed rewrites (workflow worktree isolation via `agent_spawn` hooks) run after the spawn-entry
- *   check and are trusted capabilities, not model cwd choices;
- * - hard isolation for untrusted roles belongs to node-level deployment (bind the Profile to a dedicated node).
+ * - native spawn checks the final target again when an `agent_spawn` hook rewrites it;
+ * - hard isolation for untrusted roles belongs to node-level deployment (run the conversation on a dedicated node).
  */
 import { targetPathShape, type TargetPlatform } from '@helmx/protocol'
 import { isStrictlyInsideRoot, resolveTargetPath } from './target-path.js'

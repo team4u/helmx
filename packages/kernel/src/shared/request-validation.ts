@@ -211,8 +211,6 @@ export function normalizeProfileBody(
     name: parsed.name,
     model: parsed.model !== undefined && parsed.model !== '' ? parsed.model : undefined,
     thinkingLevel: parsed.thinkingLevel !== undefined && parsed.thinkingLevel !== '' ? parsed.thinkingLevel : undefined,
-    nodeId: parsed.nodeId,
-    cwd: parsed.cwd,
     tags: parsed.tags ? [...parsed.tags] : undefined,
     skills: parsed.skills ? [...new Set(parsed.skills)] : undefined,
     managedByPlugin: parsed.managedByPlugin,

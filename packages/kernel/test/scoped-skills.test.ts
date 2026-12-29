@@ -746,6 +746,29 @@ test('a readable skill body remains available when its reference directory canno
   assert.deepEqual(await env.scopedSkills.loadSkillForConversation(1, { skillId: 'entry' }), { text: body })
 })
 
+test('a shared profile discovers skills in each conversation directory and switching profiles reapplies the allowlist in place', async t => {
+  const kernel = await openTestRuntime(t)
+  await kernel.profiles.save({ id: 'reviewer', restrictToCwd: true, skills: ['review'] })
+  await kernel.profiles.save({ id: 'chat', skills: [] })
+  const conversations = []
+  for (const name of ['alpha', 'beta']) {
+    const cwd = allocTempDir(t, `helmx-skills-${name}-`)
+    const text = SKILL_MD('Review', name)
+    writeNodeSkill(cwd, 'review', text)
+    const conversation = await kernel.conversations.createConversation({ profileId: 'reviewer', cwd })
+    conversations.push({ conversation, text })
+  }
+  for (const { conversation, text } of conversations) {
+    const { id, cwd, nodeId } = conversation
+    const load = () => kernel.scopedSkills.loadSkillForConversation(id, { skillId: 'review' })
+    assert.equal((await load()).text, text)
+    const updated = await kernel.conversations.updateConversation(id, { profileId: 'chat' })
+    assert.deepEqual([updated.nodeId, updated.cwd], [nodeId, cwd])
+    assert.deepEqual((await kernel.scopedSkills.listCatalog({ conversationId: id })).skills, [])
+    await assertRejectsCode(load, 'skill_not_available', 403)
+  }
+})
+
 test('managed registration and plugin lifecycle control visibility across scoped and Hub reads', async (t) => {
   const cwd = allocTempDir(t, 'helmx-managed-skill-project-')
   const kernel = await openTestRuntime(t, { cwd, autoResume: false })

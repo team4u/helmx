@@ -7,8 +7,7 @@ import { assertMatches, openMockHubCli } from './helpers/cli-harness.js'
 
 test('profiles --starters: create/update/clear/normalization, 20-item limit, validation, and templates CRUD', async (t) => {
   const existing = {
-    id: 'worker', name: 'Worker', model: 'openai/gpt-4o', nodeId: 'gpu-box', cwd: '/workspace',
-    tags: ['worker'], runtime: { kind: 'herdr', agent: 'agy' },
+    id: 'worker', name: 'Worker', model: 'openai/gpt-4o', tags: ['worker'],
     starters: [{ label: 'Old starter', prompt: 'Old prompt' }],
   }
   const savedTemplates = [
@@ -49,7 +48,7 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
     [['--starters', '[]'], { starters: [] }],
     [['--name', 'New Name'], { starters: [{ label: 'Old starter', prompt: 'Old prompt' }], name: 'New Name' }],
   ] as const) {
-    assert.deepEqual(await requestBody(['profiles', 'update', 'worker', ...args]), { ...existing, nodeId: 'gpu-box', tags: ['worker'], ...patch })
+    assert.deepEqual(await requestBody(['profiles', 'update', 'worker', ...args]), { ...existing, ...patch })
   }
 
   // Local validation rejects invalid starters with zero Hub hits

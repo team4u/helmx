@@ -1,6 +1,6 @@
 /** Ordinary event envelopes and inferred DTO types. */
 import type { AskAnswers, AskSpec } from './ask.js'
-import { profileResourcesSchema } from './resources.js'
+import { REQUEST_SCHEMAS } from './request-schemas.js'
 import type { Profile, PromptTemplate } from './assets.js'
 import type { ConversationEntry, ConversationSummary } from './conversation.js'
 import type { NodeInfo } from './env-rpc.js'
@@ -54,19 +54,8 @@ export function defineEventPayloads(nested: {
       removed: s.optional(bool),
     }),
     profileChanged: openObject({
-      profile: eventDto<Profile>(openObject({
-        id: nonEmpty,
-        name: s.optional(str),
-        model: s.optional(str),
-        thinkingLevel: s.optional(str),
-        nodeId: s.optional(str),
-        cwd: s.optional(str),
-        tags: s.optional(s.array(str)),
-        skills: s.optional(s.array(str)),
-        resources: s.optional(profileResourcesSchema),
-        managedByPlugin: s.optional(str),
-        restrictToCwd: s.optional(bool),
-      })),
+      // Platform-managed profiles may have empty tag strings, unlike HTTP writes.
+      profile: eventDto<Profile>(s.extend(REQUEST_SCHEMAS.profileCreate, { tags: s.optional(s.array(str)) })),
       removed: s.optional(bool),
     }),
     templatesChanged: openObject({
