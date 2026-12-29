@@ -24,7 +24,7 @@ export const COLD_SLOW_TEST_PRIORITY = new Map([
   ['packages/plugins/test/workflow-library-screen.test.ts', 25],
   ['packages/web/test/conversation-window-keepalive.test.tsx', 25],
   ['packages/platform/test/platform.test.ts', 24],
-  ['packages/plugins/test/collaboration-dispatch-target.integration.test.ts', 24],
+  ['packages/plugins/test/collaboration-message-target.integration.test.ts', 24],
   ['packages/plugins/test/collaboration.integration.test.ts', 24],
   ['packages/plugins/test/terminal-client.test.tsx', 24],
   ['packages/web/test/notes-client-interactions.test.tsx', 24],

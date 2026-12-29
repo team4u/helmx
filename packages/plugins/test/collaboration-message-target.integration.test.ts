@@ -187,12 +187,18 @@ test('解绑后手动回到发送时的同一工作树路径不再有绑定凭�
 })
 
 test('回收隔离树后追加可继续，明确指定的工作树失效则拒绝', async t => {
-  const { detach, amend, worktreeId } = await workFixture(t, 'isolated')
+  const { detach, amend, worktreeId, plugins, source, id, attach } = await workFixture(t, 'isolated')
   assert.ok(worktreeId)
+  const history = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'messages', { conversationId: source.id }) as MessagePage
+  const original = history.items.find(item => item.worktreeId === worktreeId)
+  assert.ok(original?.worktreeBoundAt && original.targetConversationId === id)
   await amend(1, worktreeId)
   await detach()
   await assertRejectsCode(() => amend(2, worktreeId), 'message_target_changed')
   assert.equal((await amend(3)).amendments.length, 2)
+  await attach(id)
+  assert.equal((await amend(4)).amendments.length, 3)
+  await detach()
 })
 
 test.for(['model', 'thinkingLevel'] as const)('进入受管树后仍核对委托显式指定的 %s', async (field, t) => {
