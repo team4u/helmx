@@ -850,8 +850,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const index = indexConversationTreeQuery(prepared, {
       conversations: { ...source, read }, profiles: [], activePlugins: new Set(), redact,
       directories: { directories: new Map(), unavailableDirectories: new Set() },
-      trackingDocs: [{ byConversation: {}, work: [{ workId: 'review', sourceConversationId: 3, targetConversationId: 1,
-        ownerConversationId: 1, requiresUser: true, title: 'Review', phase: 'review', updatedAt: 1 }] }],
+      trackingDocs: [{ byConversation: {}, attentionScopes: { 1: [null] } }],
     })
     const result = readConversationTreeQuery(input, prepared, index, { bootId: 'test', seq: 1, read, redact })
     assert.deepEqual(read.mock.calls, [[3]])
