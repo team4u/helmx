@@ -7,6 +7,7 @@ import { getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyD
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
+import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makePluginSummary } from './helpers/fixtures.js'
 
@@ -60,6 +61,9 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
       await state.delay
       return { ...input, ...state.response }
     },
+  })
+  h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
+    ...h.store.getLiveState(), activePlugins: new Set([scope.pluginId]), pluginDocs: { [`${scope.pluginId}/groups`]: directory },
   })
   const navigation = { active: false, canCompare, toggle() {}, openIfEmpty: () => false }
   Object.assign(h.port, { workbenchNavigation: () => ({ getSnapshot: () => navigation, subscribe: () => () => {} }) })
@@ -397,6 +401,37 @@ test('a project card defaults to a new topic, verifies the selected peer and kee
     } })
     assert.equal(JSON.stringify(h.logs.actions).includes('Private edits'), false)
     assert.deepEqual([h.logs.splitScreens, h.opens, h.logs.submissions], [['conversation:2'], [], []])
+  })
+})
+
+test('a static directory uses scoped server cards, observes live changes and never enumerates its membership map', async () => {
+  const h = fixture(false, 'standalone')
+  const members = { 2: scope.id, 3: scope.id }
+  await h.revise({ byConversation: new Proxy(members, { ownKeys: () => assert.fail('Use point membership checks') }) })
+  const reads: number[] = []
+  const subscribe = h.port.subscribeConversationSummaryState
+  h.port.subscribeConversationSummaryState = (id, listener) => { reads.push(id); return subscribe(id, listener) }
+  const queries: (string | undefined)[] = []
+  h.port.queryConversationTrees = async input => {
+    queries.push(input.scope)
+    return archiveQueryResponse(input, {
+      ...h.store.getLiveState(), activePlugins: new Set([scope.pluginId]),
+      pluginDocs: { [`${scope.pluginId}/groups`]: { revision: 2, groups: [projectGroup], byConversation: members } },
+    })
+  }
+  await h.withMount(<Row {...projectProps} />, async ({ container }) => {
+    await actClick(buttonByText(container, projectButton))
+    await h.updateConversation(makeConversation(2, { title: 'Revised title' }))
+    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
+    const options = [...document.querySelectorAll('[role="option"]')]
+    assert.deepEqual(options.map(o => o.textContent), ['新建会话', 'Revised title #2'])
+    assert.deepEqual(queries, ['groups:builtin:groups/groups/alpha', 'groups:builtin:groups/groups/alpha'])
+    assert.deepEqual([...new Set(reads)], [1])
+    await actClick(options[1])
+    assert.ok(reads.includes(2))
+    await h.revise({ byConversation: {} })
+    assert.match(dialog().textContent!, /目标会话已变更/)
+    assert.ok(buttonByText(dialog(), '打开会话').disabled)
   })
 })
 

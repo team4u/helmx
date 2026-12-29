@@ -184,7 +184,7 @@ test('the conversation menu opens a blank discussion without projects and reacts
     ...live.pluginDocs, [key]: value, 'test:groups/groups': { revision: 1, groups: [{ id: 'a', label: 'Alpha' }], byConversation: {} },
   } })))
   await setBinding(null)
-  await withStoreRoot(h.store, <ConversationPane conversationId={2}/>, async ({ host }) => {
+  await withOverviewStoreRoot(h.store, <ConversationPane conversationId={2}/>, async ({ host }) => {
     await openMenu(host)
     await clickMenuItem(menuItem('Discuss separately'))
     const dialog = mustQuery(document.body, '[role="dialog"]')

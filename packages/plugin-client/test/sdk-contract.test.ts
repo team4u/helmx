@@ -47,6 +47,23 @@ test('export manifest locks SDK symbols, forbids @helmx/ui re-exports, shares pu
   ] as const) assert.ok(name in SDK && (SDK as Record<string, unknown>)[name] !== undefined, `${name} must be exported`)
 })
 
+test('conversation discovery requires the host query capability and never substitutes the live working set', async () => {
+  assert.ok(PLUGIN_CLIENT_SHARED_EXPORTS.includes('useConversationQuery'))
+  const port = makeStubHostPort({ queryConversationTrees: undefined, getGroupMembershipEpoch: () => 'boot',
+    getConversationWorkingSet: () => assert.fail('Unexpected working set read'),
+  })
+  let result!: ReturnType<typeof SDK.useConversationQuery>
+  function Probe() {
+    result = SDK.useConversationQuery({ scope: 'independent' })
+    return null
+  }
+  await withMountedRoot(withHost(port, e(Probe)), async () => {
+    assert.match(result.error ?? '', /unavailable/)
+    assert.equal(result.pending, false)
+    assert.equal(result.rows, undefined)
+  })
+})
+
 test('point membership batches IDs and invalidates pending results across revisions and reconnects', async () => {
   const epoch = createReactivePort<string | null>('first-boot')
   const calls: { ids: number[]; signal: AbortSignal }[] = []

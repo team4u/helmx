@@ -127,7 +127,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   let members: Record<string, string> = { 1: 'alpha', 2: 'alpha', 7: 'other' }
   const membershipListeners = new Set<() => void>()
   const errors: Partial<Record<string, Error>> = {}
-  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[] }
+  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[], cold: [] as typeof conversation[] }
   const seed = [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })]
   const candidates = new Map(seed.map(c => [c.id, c]))
   let summaries: ProjectSummary[] = [{ projectId: 'alpha', count: 2, running: 0, recent: conversation, waiting: review }]
@@ -199,7 +199,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   stubStoreActions(h.store, { readGroupMemberships })
   h.port.readGroupMemberships = readGroupMemberships
   h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
-    ...h.store.getLiveState(), activePlugins: new Set([pluginId]),
+    ...h.store.getLiveState(), conversations: [...h.store.getConversationWorkingSet(), ...state.cold], activePlugins: new Set([pluginId]),
     uiContributions: [{ pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
       conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
     membershipReader: () => id => members[id] ?? null,
@@ -611,6 +611,40 @@ test('references without navigation targets use an explicit member and explain a
   await actKey(dialog(), 'Escape')
   await h.enableNotes(false)
   assert.match(container.textContent!, /Provider unavailable · builtin:notes/)
+})
+
+test('reference discovery pages into automated project members and verifies a cold selection before reading', async () => {
+  const h = setup('en', { ...project, resources: [{ id: 'ref', kind: 'reference', name: 'Spec', reference: {
+    provider: note.provider, id: note.id, label: note.label,
+  } }] })
+  const cold = makeConversation(42, { title: 'Automated review', ownedBy: 'helmx' })
+  const consult = makeConversation(43, { title: 'Private consultation', ownedBy: 'helmx', tags: ['consult'] })
+  await h.revise({ byConversation: { 1: 'alpha', 42: 'alpha', 43: 'alpha' } })
+  h.state.cold = [cold, consult]
+  const scopes: (string | undefined)[] = []
+  const query = h.port.queryConversationTrees!
+  h.port.queryConversationTrees = (input, signal) => { scopes.push(input.scope); return query(input, signal) }
+  const summary = deferred<Response>()
+  await withFetchJson({ '/api/conversations': () => summary.promise }, async ({ calls }) => {
+    await mountPage(detail, h)
+    await click(/Spec/)
+    await click('Next page', dialog())
+    await actClick(dialog().querySelector('[role="combobox"]'))
+    const options = [...document.querySelectorAll('[role="option"]')]
+    assert.deepEqual(options.map(o => o.textContent), ['Automated review #42'])
+    assert.deepEqual(scopes, ['groups:builtin:projects/directory/alpha', 'groups:builtin:projects/directory/alpha'])
+    assert.equal(calls.length, 0)
+    await actClick(options[0])
+    assert.equal(calls.length, 1)
+    assert.equal(h.last('read_resource'), undefined)
+    await act(async () => summary.resolve(jsonOk({ conversations: [cold], watermark: { bootId: 'fixture-boot', seq: 0 } })))
+    assert.equal(h.last('read_resource')?.conversationId, 42)
+    await click('Previous page', dialog())
+    assert.match(dialog().textContent!, /Automated review #42/)
+    await h.revise({ byConversation: { 1: 'alpha' } })
+    assert.doesNotMatch(dialog().textContent!, /Page from 1/)
+    assert.match(dialog().textContent!, /Conversation unavailable/)
+  })
 })
 
 test('project resources keep the Memory draft through collapse, view changes and failed refresh, and guard leaving', async () => {

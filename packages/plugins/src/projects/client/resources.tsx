@@ -3,7 +3,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryPickerModal, formatErrorMessage,
-  useConversationSummaries, useDirectoryMembership, useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
+  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
@@ -13,7 +13,7 @@ import type { ProjectFileConversation, ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
 import type { NoteScopeChoice, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
-import { projectResourcesTarget, useProjectLink, useProjectMemberSummaries, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { projectResourcesTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
 import { ProjectArtifacts } from './artifacts.tsx'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
@@ -60,11 +60,11 @@ function canReadReference(c: Pick<ConversationSummary, 'parentConversationId' | 
 }
 
 function ResourceConversationPicker({ members, source, select }: {
-  members: ReturnType<typeof useProjectMemberSummaries>; source?: { id: number; title: string }; select: (id: number) => void
+  members: ReturnType<typeof useConversationQuery>; source?: { id: number; title: string }; select: (id: number) => void
 }) {
   const t = useText()
   const { rows, pending: loading, error, retry, previous, next } = members
-  const choices = rows.filter(canReadReference)
+  const choices = (rows ?? []).map(row => row.root).filter(canReadReference)
   const options = source && !choices.some(c => c.id === source.id) ? [source, ...choices] : choices
   return <>
     {error ? <PluginQueryState query={{ error, retry }} /> : loading && <LoadingState />}
@@ -90,15 +90,17 @@ function ResourceReader({ projectId, resource, directory, close }: {
   const limit = 200
   const [selected, setSelected] = useState<number>()
   const reference = resource.kind === 'reference'
-  const members = useProjectMemberSummaries(projectId, reference ? directory : undefined)
   const { pluginId } = usePluginContext()
+  const groupBy = `groups:${pluginId}/directory` as const
+  const members = useConversationQuery(reference && directory ? { groupBy, scope: `${groupBy}/${projectId}` } : undefined, directory?.revision)
   const selection = selected === undefined ? [] : [selected]
   const membership = useDirectoryMembership(pluginId, 'directory', directory, selection)
   const summaries = useConversationSummaries(selection)
   const sourceState = selected === undefined ? undefined : summaries.byId.get(selected)
   const candidate = sourceState?.summary
   const owner = selected === undefined ? undefined : membership.get(selected)
-  const source = candidate && owner === projectId && canReadReference(candidate) ? candidate : undefined
+  const source = candidate && candidate.id === selected && owner === projectId && canReadReference(candidate) ? candidate : undefined
+  const memberStatus = selected === undefined ? undefined : membership.status(selected)
   const conversationId = source?.id
   const query = usePluginQuery<ReadResourceResult>('read_resource', {
     projectId, resourceId: resource.id, offset, limit, ...(conversationId && { conversationId }),
@@ -114,7 +116,9 @@ function ResourceReader({ projectId, resource, directory, close }: {
     </>}>
     {reference && <ResourceConversationPicker members={members} source={source} select={id => { setSelected(id); setPages([1]) }} />}
     {reference && selected !== undefined && membership.error && <PluginQueryState query={membership} />}
-    {reference && selected !== undefined && (sourceState?.missing || (owner !== undefined && owner !== projectId) || (candidate && !canReadReference(candidate))) &&
+    {reference && selected !== undefined && sourceState?.loadError && <PluginQueryState query={{ error: sourceState.loadError, retry: summaries.reload }} />}
+    {reference && selected !== undefined && (sourceState?.missing || memberStatus === 'missing' || memberStatus === 'child'
+      || (owner !== undefined && owner !== projectId) || (candidate && !canReadReference(candidate))) &&
       <Callout tone="warn">{t('Conversation unavailable', '会话不可用')}</Callout>}
     {(!reference || conversationId !== undefined) && <PluginQueryState query={query} />}
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>

@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentProps, type ComponentType } from 'react'
 import { afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { selectionReference } from '@helmx/protocol/browser'
+import { selectionReference, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
 import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
@@ -17,6 +17,8 @@ import { TimelineFixture } from './helpers/timeline-fixture.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
+import { archiveQueryFixture, archiveQueryResponse } from './helpers/overview-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { createViewport } from './helpers/shell-viewport.js'
 import { deferred, makeAssistantEntry, makeConversation, makePlugin, makeUserEntry } from './helpers/fixtures.js'
 import { assistantEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
@@ -72,6 +74,7 @@ function fixture(canCompare = true) {
       return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, ...(input.targetScope !== undefined && { label: '#1' }), target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
     },
   })
+  h.port.queryConversationTrees = async input => archiveQueryFixture(h.store, input)
   h.port.conversationPane = ({ conversationId }) => <div data-peer={conversationId} />
   const navigation = { active: false, canCompare, toggle() {}, openIfEmpty: () => false }
   h.port.workbenchNavigation = () => ({ getSnapshot: () => navigation, subscribe: () => () => {} })
@@ -500,6 +503,88 @@ test('discussion targets another independent conversation with no project provid
     assert.deepEqual(h.logs.screens, ['conversation:2'])
     assert.deepEqual(h.logs.actions.at(-1)!.input, { conversationId: 1, expectedScope: null, sourceEntryId: 7, targetConversationId: 2 })
     assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('a sparse discussion picker pages into independent history and only verifies the chosen peer by ID', async () => {
+  const h = fixture(false)
+  h.publishDoc('scope-directory', null)
+  const cold = makeConversation(42, { title: 'Earlier run', ownedBy: 'helmx', profileId: 'author' })
+  const rows = [conversation, cold, makeConversation(43, { title: 'Consultation', ownedBy: 'helmx', tags: ['consult'] })]
+  h.port.subscribeConversationWorkingSet = () => assert.fail('Discovery must use the scoped query')
+  h.port.queryConversationTrees = h.store.actions.queryConversationTrees
+  const ids: number[][] = []
+  const groups: (string | undefined)[] = []
+  await withFetchJson({
+    'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
+      const input = json as ConversationTreeQuery
+      assert.equal(input.scope, 'independent')
+      assert.equal(input.rootsOnly, true)
+      assert.equal(input.includeOptions, false)
+      assert.equal(input.limit, 50)
+      groups.push(input.groupKey)
+      return archiveQueryFixture(h.store, input, rows)
+    },
+    '/api/conversations': ({ search }: RecordedFetchCall) => {
+      ids.push(JSON.parse(new URLSearchParams(search).get('conversationIds')!))
+      return { conversations: [cold], watermark: { bootId: 'fixture-boot', seq: 0 } }
+    },
+  }, async () => h.withMount(<ConversationSelectionBar conversationId={1} entryId={7} text="Background" isSplit={false}
+    placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click('单独讨论')
+    await click('下一页')
+    assert.deepEqual(groups, [undefined, 'partition:automated'])
+    assert.deepEqual(ids, [])
+    await actClick(mustQuery(dialog(), '[aria-label="会话"]'))
+    const options = [...document.querySelectorAll('[role="option"]')]
+    assert.deepEqual(options.map(o => o.textContent), ['新建会话', 'Earlier run #42'])
+    await actClick(options[1])
+    assert.deepEqual(ids, [[42]])
+    assert.equal(h.store.getConversationSummary(42), undefined)
+    await click('上一页')
+    assert.match(dialog().textContent!, /Earlier run #42/)
+    await click('打开会话')
+    assert.equal(h.logs.actions.filter(a => a.input.targetConversationId === 42).length, 2)
+    assert.deepEqual(h.logs.screens, ['conversation:42'])
+    assert.deepEqual(h.logs.submissions, [])
+  }))
+})
+
+test('a discussion rechecks session membership on selection and recovers when a missing source returns', async () => {
+  const h = fixture(false)
+  await h.updateConversation(makeConversation(2, { title: 'Peer' }))
+  const groups = [{ id: 'a', label: 'Alpha', profileId: 'author' }]
+  const publish = (revision: number) => h.publishDoc('directory', { revision, groups, membership: 'session' }, team)
+  publish(2)
+  const checks: number[][] = []
+  let missing = false
+  h.port.readGroupMemberships = async ({ conversationIds }) => {
+    checks.push(conversationIds)
+    return { items: conversationIds.map(conversationId => missing && conversationId === 1
+      ? { conversationId, status: 'missing' } : { conversationId, status: 'known', groupId: null }) }
+  }
+  h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
+    ...h.store.getLiveState(), activePlugins: new Set([team]), membershipReader: () => id => id === 2 ? 'a' : null,
+    uiContributions: [{ pluginId: team, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:test:team/teams',
+      conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'id', label: 'Team', groupParam: 'team' } } }],
+  })
+  const Discussion = (await importBuiltinClientModule(collaboration, 'project-discussion.tsx')).DiscussionDialog as ComponentType<{
+    conversationId: number; close: () => void
+  }>
+  await h.withMount(<Discussion conversationId={1} close={() => {}} />, async () => {
+    await choose('位置', 'Alpha')
+    assert.deepEqual(checks, [[1]])
+    await choose('会话', 'Peer #2')
+    assert.deepEqual(checks.at(-1), [2])
+    assert.match(dialog().textContent!, /目标会话已变更/)
+    assert.ok(!h.logs.actions.some(action => action.input.targetConversationId === 2))
+    missing = true
+    await act(async () => publish(3))
+    assert.match(dialog().textContent!, /来源会话不可用/)
+    missing = false
+    await act(async () => publish(4))
+    await choose('会话', '新建会话')
+    assert.ok(!textarea().closest('[inert]'))
   })
 })
 
