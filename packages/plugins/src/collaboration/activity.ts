@@ -82,22 +82,20 @@ export function readActivity<T extends object>(
     const fields = fieldsFor(root.id)
     if (!fields) continue
     const tracking = service?.tracking(root.id)
-    const visible = []
-    for (const id of members) {
-      const c = id === root.id ? root : ctx.host.getConversation(id)
-      if (c.contextUsage?.compacting) running.add(id)
-      if (c.quiet && !c.pendingAskCount && c.status === 'working' && !running.has(id)) continue
-      visible.push({ id, status: c.status, pendingAskCount: c.pendingAskCount, updatedAt: c.updatedAt })
-    }
-    if (global && isConsultation(root) && !visible.some(c => c.pendingAskCount > 0)) continue
-    const tree = summarizeConversationActivity(root, visible, id => running.has(id))
+    const states = members.map(id => {
+      const { contextUsage, status, pendingAskCount, updatedAt, quiet } = id === root.id ? root : ctx.host.getConversation(id)
+      if (contextUsage?.compacting) running.add(id)
+      return { id, status, pendingAskCount, updatedAt, quiet }
+    })
+    if (global && isConsultation(root) && !states.some(c => c.pendingAskCount > 0)) continue
+    const tree = summarizeConversationActivity(states[0]!, states, id => running.has(id))
     const userAction = tracking !== 'resolved' && !tree.hasMachineActive && service?.requiresUser(root.id, scope)
     if (global && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !userAction) continue
     const unread = global && root.unread && (root.status === 'done' || (root.quiet && root.status === 'working'))
     const bucket = tree.hasWaiting || tree.hasError || userAction ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
       : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
     if (global && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
-    const targetConversationId = !tree.hasWaiting && tree.hasError ? visible.find(c => c.status === 'error')!.id : tree.targetConversationId
+    const targetConversationId = !tree.hasWaiting && tree.hasError ? states.find(c => c.status === 'error')!.id : tree.targetConversationId
     items.push({ id: root.id, updatedAt: root.updatedAt, members, fields, bucket, targetConversationId, tracking })
   }
   const latest = (a: Candidate, b: Candidate) => b.updatedAt - a.updatedAt || b.id - a.id
