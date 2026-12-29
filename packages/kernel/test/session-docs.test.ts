@@ -16,6 +16,7 @@ import {
   type SessionDocSubscription,
 } from '@helmx/protocol'
 import type { PluginSessionDocStore } from '../src/plugins/index.js'
+import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX, handoffDigest } from '../src/plugins/encrypted-session-doc.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
@@ -296,6 +297,29 @@ test('streamed session docs keep plugin and conversation cascades scoped across 
   assert.deepEqual(remaining.listPluginSessionDocConversations('p:ab', 'notes'), ids.slice(0, 511))
 })
 
+test('staged handoffs stay isolated through activation, conversation deletion and plugin purge', async t => {
+  const { store, close, reopen } = await openTestStore(t, 'helmx-session-staged-')
+  const handoff = handoffDigest('first')
+  const key = `${ENCRYPTED_RESET_DOC_PREFIX}${handoff}:state`
+  for (const id of [1, 2, 3]) for (const plugin of ['p:a', 'p:b']) {
+    store.putPluginSessionDoc(plugin, key, id, JSON.stringify({ handoff, through: 1, ciphertext: `${plugin}/${id}` }))
+  }
+  await close()
+  const { store: loaded, close: closeAgain } = await reopen()
+  loaded.applyEncryptedSessionReset(4, 2, [{ role: 'user', content: 'first' }])
+  assert.equal(loaded.encryptedSessionContexts().filter(d => d.staged).length, 6)
+  loaded.applyEncryptedSessionReset(1, 2, [{ role: 'user', content: 'first' }])
+  assert.equal(loaded.encryptedSessionContexts().filter(d => d.staged).length, 4)
+  loaded.deleteConv(2)
+  loaded.deletePluginSessionDocs('p:a')
+  assert.deepEqual(loaded.listPluginSessionDocConversations('p:b', key), [3])
+  assert.deepEqual(loaded.listPluginSessionDocConversations('p:a', key), [])
+  await closeAgain()
+  const { store: restored } = await reopen()
+  assert.deepEqual(restored.encryptedSessionContexts().map(d => [d.storageName, d.data.ciphertext, d.data.applied]), [
+    [`${ENCRYPTED_SESSION_DOC_PREFIX}state`, 'p:b/1', 2], [key, 'p:b/3', undefined],
+  ])
+})
 test('SessionDocEventHub.openMultiplexStream: validation, snapshots/updates/deletes, dedupe, error cleanup, and teardown', () => {
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }

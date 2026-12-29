@@ -119,9 +119,19 @@ type SessionRow = [pluginId: string, name: string, id: number, value: string]
 // needs a numeric key and its JSON, and a cascade visits definitions instead of historical rows.
 export class PluginSessionDocRepo {
   private readonly docs = new Map<string, Map<string, Map<number, string>>>()
+  // Staged resets have a distinct storage name for every handoff, unlike registered documents.
+  private readonly staged = new Map<number, Map<string, Map<string, string>>>()
   constructor(private readonly queue: SqliteMirrorQueue) {}
 
   private index(pluginId: string, name: string, id: number, value: string): void {
+    if (name.startsWith(ENCRYPTED_RESET_DOC_PREFIX)) {
+      let pending = this.staged.get(id)
+      if (!pending) this.staged.set(id, pending = new Map())
+      let records = pending.get(pluginId)
+      if (!records) pending.set(pluginId, records = new Map())
+      records.set(name, value)
+      return
+    }
     let plugin = this.docs.get(pluginId)
     if (!plugin) this.docs.set(pluginId, plugin = new Map())
     let doc = plugin.get(name)
@@ -137,6 +147,7 @@ export class PluginSessionDocRepo {
   }
 
   get(pluginId: string, name: string, conversationId: number): string | undefined {
+    if (name.startsWith(ENCRYPTED_RESET_DOC_PREFIX)) return this.staged.get(conversationId)?.get(pluginId)?.get(name)
     return this.docs.get(pluginId)?.get(name)?.get(conversationId)
   }
 
@@ -149,6 +160,14 @@ export class PluginSessionDocRepo {
   }
 
   private remove(pluginId: string, name: string, id: number) {
+    if (name.startsWith(ENCRYPTED_RESET_DOC_PREFIX)) {
+      const pending = this.staged.get(id)
+      if (!pending) return
+      const records = pending.get(pluginId)
+      if (records?.delete(name) && !records.size) pending.delete(pluginId)
+      if (!pending.size) this.staged.delete(id)
+      return
+    }
     const plugin = this.docs.get(pluginId)
     if (!plugin) return
     const doc = plugin.get(name)
@@ -165,10 +184,12 @@ export class PluginSessionDocRepo {
   deleteByPlugin(pluginId: string): void {
     this.queue.assertWritable()
     this.docs.delete(pluginId)
+    for (const [id, pending] of this.staged) if (pending.delete(pluginId) && !pending.size) this.staged.delete(id)
     this.queue.enqueue(() => this.queue.db.run('DELETE FROM helmx_plugin_session_docs WHERE plugin_id = ?', pluginId))
   }
 
   deleteByConversationInMemory(id: number) {
+    this.staged.delete(id)
     for (const [pluginId, docs] of this.docs) for (const name of docs.keys()) this.remove(pluginId, name, id)
   }
 
@@ -179,17 +200,23 @@ export class PluginSessionDocRepo {
   private encryptedRows(onlyId?: number) {
     const docs = []
     for (const [pluginId, plugin] of this.docs) for (const [storageName, values] of plugin) {
-      const staged = storageName.startsWith(ENCRYPTED_RESET_DOC_PREFIX)
-      if (!staged && !storageName.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) continue
-      const name = staged ? storageName.slice(ENCRYPTED_RESET_DOC_PREFIX.length + 65) : storageName.slice(ENCRYPTED_SESSION_DOC_PREFIX.length)
+      if (!storageName.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) continue
+      const name = storageName.slice(ENCRYPTED_SESSION_DOC_PREFIX.length)
       for (const conversationId of onlyId === undefined ? values.keys() : [onlyId]) {
         const value = values.get(conversationId)
-        if (value === undefined) continue
+        if (value !== undefined) docs.push({ pluginId, storageName, name, conversationId, staged: false, data: encryptedSessionDocRecord(value) })
+      }
+    }
+    for (const conversationId of onlyId === undefined ? this.staged.keys() : [onlyId]) {
+      const pending = this.staged.get(conversationId)
+      if (!pending) continue
+      for (const [pluginId, records] of pending) for (const [storageName, value] of records) {
+        const name = storageName.slice(ENCRYPTED_RESET_DOC_PREFIX.length + 65)
         const data = encryptedSessionDocRecord(value)
-        if (staged && storageName !== `${ENCRYPTED_RESET_DOC_PREFIX}${data.handoff}:${name}`) {
+        if (storageName !== `${ENCRYPTED_RESET_DOC_PREFIX}${data.handoff}:${name}`) {
           throw new HelmxError('encrypted_session_doc_invalid', 'Stored context handoff address is malformed.', 500)
         }
-        docs.push({ pluginId, storageName, name, conversationId, staged, data })
+        docs.push({ pluginId, storageName, name, conversationId, staged: true, data })
       }
     }
     return docs
@@ -220,7 +247,10 @@ export class PluginSessionDocRepo {
   }
 
   listConversations(pluginId: string, name: string): number[] {
-    return [...(this.docs.get(pluginId)?.get(name)?.keys() ?? [])].filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b)
+    const ids = name.startsWith(ENCRYPTED_RESET_DOC_PREFIX)
+      ? [...this.staged.keys()].filter(id => this.staged.get(id)!.get(pluginId)?.has(name))
+      : [...(this.docs.get(pluginId)?.get(name)?.keys() ?? [])]
+    return ids.filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b)
   }
 }
 
