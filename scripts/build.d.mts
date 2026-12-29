@@ -42,18 +42,8 @@ export declare function prepareBuildDist(
 ): void
 export declare function computeBackendTscFingerprint(
   repoRoot: string,
-  plan: Pick<BuildPlan, 'mode' | 'cleanPackages'>,
+  plan: Pick<BuildPlan, 'cleanPackages'> & Partial<Pick<BuildPlan, 'mode' | 'tscCommand'>>,
 ): string
-export declare function tryRestoreBackendTscFromCas(
-  repoRoot: string,
-  plan: Pick<BuildPlan, 'mode' | 'force' | 'cleanPackages'>,
-  opts?: { env?: NodeJS.ProcessEnv; casRoot?: string | null; quiet?: boolean },
-): { restored: boolean; fingerprint: string | null }
-export declare function saveBackendTscToCas(
-  repoRoot: string,
-  plan: Pick<BuildPlan, 'mode' | 'cleanPackages'>,
-  opts?: { env?: NodeJS.ProcessEnv; casRoot?: string | null; fingerprint?: string | null },
-): boolean
 export interface BuildChecks {
   timings: Record<string, number>
   lint: ManagedCommand

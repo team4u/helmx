@@ -16,18 +16,15 @@
  * Exit codes: 0 success; non-zero child exit code on failure; 2 on CLI usage errors.
  */
 import { createHash } from 'node:crypto';
-import { nativeTscBin, nativeTscVersion } from './typecheck.mjs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { nativeTscBin, nativeTscVersion } from './typecheck.mjs';
 import { generateUiHig } from './generate-ui-hig.mjs';
-import { hashDirectoryInto, hashFileInto, isRealDirectory, isRegularFile } from './lib/fs-hash.mjs';
-import { pruneDist } from './lib/prune-dist.mjs';
-import {
-  resolveSharedCasRoot,
-  restoreFileFromCas,
-  restoreMultiDirFromCas,
-  saveFileToCas,
-  saveMultiDirToCas,
-} from './lib/shared-cas.mjs';
+import { collectFilesSorted, hashDirectoryInto, hashFileInto, isRegularFile } from './lib/fs-hash.mjs';
+import { pruneDist, resolveTsBuildInfoFile } from './lib/prune-dist.mjs';
+import { readCasJson, resolveSharedCasRoot, restoreDirectoryFromCas, saveDirectoryToCas, writeCasJson } from './lib/shared-cas.mjs';
+import { tryAcquireFlight, withFlight } from './lib/singleflight.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import { pruneStalePluginDistDirs } from '../packages/plugins/scripts/clean-dist.mjs';
 
@@ -38,125 +35,170 @@ const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'no
 const TYPECHECK_BACKEND_PACKAGES = ALL_BACKEND_PACKAGES.filter(pkg => pkg !== 'cli');
 const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel', 'hub-http'];
 const BUILD_MODES = new Set(['full', 'skip-payload', 'for-typecheck', 'unit-deps']);
-const BACKEND_TSC_CAS_SCHEMA = 1;
-const BACKEND_SRC_IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'client', 'dist-client']);
-const BACKEND_DIST_IGNORED_DIRS = new Set(['client', 'dist-client']);
+const BACKEND_TSC_CAS_SCHEMA = 2;
+const PLUGIN_CLIENTS = new Set(['client', 'dist-client']);
+const require = createRequire(import.meta.url);
 
-function tsBuildInfoPathForPackage(repoRoot, pkg) {
-  return path.join(repoRoot, 'node_modules', '.cache', 'tsc', `${pkg}.tsbuildinfo`);
+// Project references are the compile graph. Workspace devDependencies also include tests and cycles.
+function backendPackages(repoRoot, plan, casRoot) {
+  const shared = createHash('sha256').update(`backend-tsc:${BACKEND_TSC_CAS_SCHEMA}\0ts:${nativeTscVersion}\0`);
+  for (const file of ['tsconfig.base.json', 'tsconfig.build.json', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'node_modules/.modules.yaml']) {
+    hashFileInto(shared, file, path.join(repoRoot, file));
+  }
+  const compiler = plan.tscCommand?.args[0];
+  if (compiler && compiler !== nativeTscBin) hashFileInto(shared, 'compiler', path.resolve(repoRoot, compiler));
+  const packages = new Map();
+  const visiting = new Set();
+  const visit = (pkg) => {
+    if (packages.has(pkg)) return packages.get(pkg);
+    if (visiting.has(pkg)) throw new Error(`Circular backend project reference: ${pkg}`);
+    visiting.add(pkg);
+    const root = path.join(repoRoot, 'packages', pkg);
+    const config = path.join(root, 'tsconfig.json');
+    const hash = shared.copy().update(`pkg:${pkg}\0`);
+    hashFileInto(hash, 'package.json', path.join(root, 'package.json'));
+    hashFileInto(hash, 'tsconfig.json', config);
+    const collectOptions = pkg === 'plugins' ? { ignoredDirNames: PLUGIN_CLIENTS } : {};
+    hashDirectoryInto(hash, 'src', path.join(root, 'src'), collectOptions);
+    const references = isRegularFile(config) ? JSON.parse(readFileSync(config, 'utf8')).references : [];
+    for (const ref of references ?? []) {
+      const target = path.resolve(root, ref.path);
+      const dir = path.basename(target) === 'tsconfig.json' ? path.dirname(target) : target;
+      if (path.dirname(dir) !== path.dirname(root)) throw new Error(`Unexpected backend reference in ${pkg}: ${ref.path}`);
+      const dep = path.basename(dir);
+      hash.update(visit(dep).key);
+    }
+    const key = hash.digest('hex');
+    const entry = {
+      pkg, key, config, collectOptions, dist: path.join(root, 'dist'), info: resolveTsBuildInfoFile(root),
+      shared: { casRoot, namespace: `tsc-backend-${pkg}`, key },
+      local: { casRoot: path.join(repoRoot, 'node_modules', '.cache', 'tsc'), namespace: 'backend', key: pkg },
+    };
+    visiting.delete(pkg);
+    packages.set(pkg, entry);
+    return entry;
+  };
+  for (const pkg of plan.cleanPackages) visit(pkg);
+  return [...packages.values()];
 }
 
-/**
- * Compute a deterministic SHA-256 fingerprint for backend `tsc -b` outputs across `cleanPackages`.
- * @param {string} repoRoot
- * @param {{ mode: string, cleanPackages: string[] }} plan
- * @returns {string}
- */
+/** @param {string} repoRoot @param {{ cleanPackages: string[] }} plan */
 export function computeBackendTscFingerprint(repoRoot, plan) {
   const hash = createHash('sha256');
-  hash.update(`backend-tsc-cas:${BACKEND_TSC_CAS_SCHEMA}\0`);
-  hash.update(`ts:${nativeTscVersion}\0mode:${plan.mode}\0pkgs:${plan.cleanPackages.join(',')}\0`);
-  hashFileInto(hash, 'tsconfig.base.json', path.join(repoRoot, 'tsconfig.base.json'));
-  hashFileInto(hash, 'tsconfig.build.json', path.join(repoRoot, 'tsconfig.build.json'));
-  hashFileInto(hash, 'pnpm-lock.yaml', path.join(repoRoot, 'pnpm-lock.yaml'));
-  for (const pkg of plan.cleanPackages) {
-    const pkgRoot = path.join(repoRoot, 'packages', pkg);
-    hashFileInto(hash, `packages/${pkg}/package.json`, path.join(pkgRoot, 'package.json'));
-    hashFileInto(hash, `packages/${pkg}/tsconfig.json`, path.join(pkgRoot, 'tsconfig.json'));
-    hashDirectoryInto(hash, `packages/${pkg}/src`, path.join(pkgRoot, 'src'), {
-      ignoredDirNames: BACKEND_SRC_IGNORED_DIRS,
-    });
-  }
+  for (const { key } of backendPackages(repoRoot, plan, null)) hash.update(key);
   return hash.digest('hex');
 }
 
-/**
- * Attempt to restore cold backend `tsc -b` outputs from the cross-worktree shared CAS.
- * Only consulted when `!plan.force` and at least one package lacks local `dist/` or `.tsbuildinfo`
- * (warm local worktrees let incremental `tsc -b` finish in ~0.4s with zero hashing overhead).
- * @param {string} repoRoot
- * @param {{ mode: string, force: boolean, cleanPackages: string[] }} plan
- * @param {{ env?: NodeJS.ProcessEnv, casRoot?: string | null, quiet?: boolean }} [opts]
- * @returns {{ restored: boolean, fingerprint: string | null }}
- */
-export function tryRestoreBackendTscFromCas(repoRoot, plan, opts = {}) {
-  const env = opts.env ?? process.env;
-  const casRoot = opts.casRoot !== undefined ? opts.casRoot : resolveSharedCasRoot(repoRoot, env);
-  if (!casRoot || plan.force) return { restored: false, fingerprint: null };
-  const needsColdBuild = plan.cleanPackages.some(
-    (pkg) => !isRealDirectory(path.join(repoRoot, 'packages', pkg, 'dist')) || !isRegularFile(tsBuildInfoPathForPackage(repoRoot, pkg)),
-  );
-  if (!needsColdBuild) return { restored: false, fingerprint: null };
-
-  const fingerprint = computeBackendTscFingerprint(repoRoot, plan);
-  const dirs = Object.fromEntries(
-    plan.cleanPackages.map((pkg) => [pkg, path.join(repoRoot, 'packages', pkg, 'dist')]),
-  );
-  const res = restoreMultiDirFromCas({
-    casRoot,
-    namespace: 'tsc-backend',
-    key: `${plan.mode}-${fingerprint}`,
-    dirs,
-    replace: false,
-  });
-  if (!res) return { restored: false, fingerprint };
-
-  for (const pkg of plan.cleanPackages) {
-    restoreFileFromCas({
-      casRoot,
-      namespace: 'tsc-backend-buildinfo',
-      key: `${pkg}-${fingerprint}`,
-      destFile: tsBuildInfoPathForPackage(repoRoot, pkg),
-    });
-  }
-
-  if (!opts.quiet) {
-    console.log(
-      `[build] restored ${plan.cleanPackages.length} backend package dist(s) from shared cache (${fingerprint.slice(0, 12)}), skipping tsc -b`,
-    );
-  }
-  return { restored: true, fingerprint };
+// One digest binds the entire emission (including the file list) to the exact incremental graph.
+// A surviving .tsbuildinfo alone makes tsc skip even missing or externally modified JS files.
+function outputDigest(entry, info) {
+  const hash = createHash('sha256').update(entry.key).update(info);
+  hashDirectoryInto(hash, 'dist', entry.dist, entry.collectOptions);
+  return hash.digest('hex');
 }
 
-/**
- * Save compiled backend `tsc -b` outputs and `.tsbuildinfo` files into the cross-worktree shared CAS.
- * Must be invoked right after `tsc -b` completes (before post-tsc asset scripts mutate `cli/dist`).
- * @param {string} repoRoot
- * @param {{ mode: string, cleanPackages: string[] }} plan
- * @param {{ env?: NodeJS.ProcessEnv, casRoot?: string | null, fingerprint?: string | null }} [opts]
- * @returns {boolean}
- */
-export function saveBackendTscToCas(repoRoot, plan, opts = {}) {
-  const env = opts.env ?? process.env;
-  const casRoot = opts.casRoot !== undefined ? opts.casRoot : resolveSharedCasRoot(repoRoot, env);
-  if (!casRoot) return false;
-  const fingerprint = opts.fingerprint ?? computeBackendTscFingerprint(repoRoot, plan);
-  const dirs = Object.fromEntries(
-    plan.cleanPackages.map((pkg) => [pkg, path.join(repoRoot, 'packages', pkg, 'dist')]),
-  );
-  const ok = saveMultiDirToCas({
-    casRoot,
-    namespace: 'tsc-backend',
-    key: `${plan.mode}-${fingerprint}`,
-    dirs,
-    maxEntries: BACKEND_CACHE_ENTRIES,
-    collectOptions: { ignoredDirNames: BACKEND_DIST_IGNORED_DIRS },
+function localHit(entry) {
+  if (!entry.info || !isRegularFile(entry.info)) return false;
+  const stamp = readCasJson(entry.local);
+  return stamp && typeof stamp === 'object' && 'key' in stamp && stamp.key === entry.key &&
+    'digest' in stamp && stamp.digest === outputDigest(entry, readFileSync(entry.info));
+}
+
+function clearEmission(entry) {
+  if (entry.info) rmSync(entry.info, { force: true });
+  if (entry.pkg !== 'plugins') return rmSync(entry.dist, { recursive: true, force: true });
+  // Plugin clients have their own build and cache lifecycle.
+  for (const rel of collectFilesSorted(entry.dist, entry.collectOptions)) rmSync(path.join(entry.dist, rel));
+}
+
+function restorePackage(entry) {
+  if (!entry.info) return false;
+  const hit = restoreDirectoryFromCas({ ...entry.shared, destDir: entry.dist, replace: entry.pkg !== 'plugins' });
+  if (!hit) return false;
+  const { info, digest } = hit.extra;
+  if (typeof info !== 'string' || !info || !hit.files.length || outputDigest(entry, info) !== digest) return false;
+  mkdirSync(path.dirname(entry.info), { recursive: true });
+  writeFileSync(entry.info, info);
+  writeCasJson({ ...entry.local, value: { key: entry.key, digest }, maxEntries: ALL_BACKEND_PACKAGES.length });
+  return true;
+}
+
+function savePackage(entry) {
+  if (!entry.info || !isRegularFile(entry.info)) return;
+  const info = readFileSync(entry.info, 'utf8');
+  let graph;
+  try { graph = JSON.parse(info); } catch { return; }
+  if (graph?.version !== nativeTscVersion || !graph.fileNames?.length || graph.errors) return;
+  // Ask TypeScript for the expected output set only on publication. A partial emit must never
+  // become an authoritative snapshot, even if the compiler returned success.
+  const ts = require('typescript');
+  const parsed = ts.getParsedCommandLineOfConfigFile(entry.config, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+  if (!parsed || parsed.errors.length) return;
+  const expected = parsed.fileNames.flatMap(file => ts.getOutputFileNames(parsed, file, !ts.sys.useCaseSensitiveFileNames));
+  const files = new Set(collectFilesSorted(entry.dist, entry.collectOptions).map(file => path.join(entry.dist, file)));
+  if (!expected.length || expected.length !== files.size || !expected.every(file => files.has(path.normalize(file)))) return;
+  const digest = outputDigest(entry, info);
+  writeCasJson({ ...entry.local, value: { key: entry.key, digest }, maxEntries: ALL_BACKEND_PACKAGES.length });
+  // Shared CAS keeps existing entries immutable. Replace a corrupt entry (or a forced rebuild)
+  // under its writer lease, keeping the graph and dist in the same atomic publication.
+  const { casRoot, namespace, key } = entry.shared;
+  rmSync(path.join(casRoot, namespace, key), { recursive: true, force: true });
+  saveDirectoryToCas({
+    ...entry.shared, srcDir: entry.dist, collectOptions: entry.collectOptions,
+    extra: { info, digest }, maxEntries: BACKEND_CACHE_ENTRIES,
   });
-  if (ok) {
-    for (const pkg of plan.cleanPackages) {
-      const bi = tsBuildInfoPathForPackage(repoRoot, pkg);
-      if (isRegularFile(bi)) {
-        saveFileToCas({
-          casRoot,
-          namespace: 'tsc-backend-buildinfo',
-          key: `${pkg}-${fingerprint}`,
-          srcFile: bi,
-          maxEntries: BACKEND_CACHE_ENTRIES * ALL_BACKEND_PACKAGES.length,
-        });
+}
+
+async function withPackageFlights(entries, force, signal, run) {
+  const misses = batch => force ? batch : batch.filter(entry => !restorePackage(entry));
+  // Uncontended readers can restore in parallel, including peers waking up after publication.
+  for (;;) {
+    entries = misses(entries);
+    if (!entries.length) return run(entries);
+    const acquired = [];
+    let blocked;
+    try {
+      for (const { shared } of entries.toSorted((a, b) => a.key.localeCompare(b.key))) {
+        const flight = { casRoot: shared.casRoot, key: `tsc-backend:${shared.key}`, signal };
+        const release = tryAcquireFlight(flight);
+        if (!release) { blocked = flight; break; }
+        acquired.push(release);
       }
+      // Another writer could have published between lookup and lease acquisition.
+      if (!blocked) {
+        for (const entry of entries) clearEmission(entry);
+        return await run(misses(entries));
+      }
+    } finally {
+      for (const release of acquired) release();
     }
+    // Never wait holding a subset of an overlapping batch.
+    await withFlight(blocked, () => {});
   }
-  return ok;
+}
+
+async function compileBackend(repoRoot, plan, { env, quiet, signal }, compile) {
+  const casRoot = env.CI === 'true' || env.CI === '1' ? null : resolveSharedCasRoot(repoRoot, env);
+  if (!casRoot || !plan.cleanPackages.length) return compile();
+  const force = plan.force || env.HELMX_CLEAN_DIST === '1';
+  const packages = backendPackages(repoRoot, plan, casRoot);
+  const pending = packages.filter(entry => force || !localHit(entry));
+  if (!pending.length) return 0;
+  return withPackageFlights(pending, force, signal, async missing => {
+    // A failed copy may have materialized only part of dist. Dispose of both halves before tsc.
+    for (const entry of missing) clearEmission(entry);
+    if (!quiet && missing.length < pending.length) {
+      console.log(`[build] restored ${pending.length - missing.length} backend package(s) from shared cache${missing.length ? '' : ', skipping tsc -b'}`);
+    }
+    const code = missing.length ? await compile() : 0;
+    if (code || signal.aborted) return code;
+    const current = backendPackages(repoRoot, plan, casRoot);
+    if (packages.some((entry, i) => entry.key !== current[i].key)) {
+      throw new Error('Backend build inputs changed while waiting or compiling. Run the build again.');
+    }
+    for (const entry of missing) savePackage(entry);
+    return 0;
+  });
 }
 
 export function buildUsageText() {
@@ -314,13 +356,7 @@ export async function runBuildPlan(plan, options, checks) {
     }
     return res.code;
   };
-  const compile = async () => {
-    const cas = tryRestoreBackendTscFromCas(repoRoot, plan, { env, quiet });
-    if (cas.restored) return;
-    const code = await command(plan.tscCommand);
-    if (code) return code;
-    if (!signal.aborted) saveBackendTscToCas(repoRoot, plan, { env, fingerprint: cas.fingerprint });
-  };
+  const compile = () => compileBackend(repoRoot, plan, { env, quiet, signal }, () => command(plan.tscCommand));
 
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
