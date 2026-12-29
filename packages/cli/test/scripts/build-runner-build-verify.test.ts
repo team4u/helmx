@@ -9,6 +9,7 @@ import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
 import { forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
 import { classifyChange, computeAffectedPackages, FULL_TIER_TRIGGERS, loadWorkspacePackages } from '../../../../scripts/lib/workspace-meta.mjs'
+import { localTestFilter } from '../../../../scripts/lib/verify-scope.mjs'
 import { repoRoot, runScriptSync, writeTree } from './helpers.js'
 
 const modulesFile = 'node_modules/.modules.yaml'
@@ -398,9 +399,14 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   const ids = (units: Array<{ id: string }>) => units.map((u) => u.id).sort()
 
   const cold = plan()
-  assert.deepEqual([cold.enabled, cold.allowWrite, cold.cachedUnits.length, cold.runAll], [true, true, 0, true])
+  assert.deepEqual([cold.enabled, cold.allowWrite, cold.cachedUnits.length], [true, true, 0])
   assert.deepEqual(ids(cold.missedUnits), [REPO_GUARDS_UNIT_ID, 'app', 'core', 'leaf'])
-  assert.equal(recordTestCasPass(cold), 4)
+  const one = 'packages/core/test/core.test.ts'
+  assert.equal(recordTestCasPass(cold, [one]), 1)
+  const partial = plan({ repoRoot: dirB })
+  assert.deepEqual(partial.filesToRun, cold.filesToRun.filter(file => file !== one))
+  // A second worktree planned before the first pass was published.
+  assert.equal(recordTestCasPass(cold, partial.filesToRun), 4)
 
   for (const warm of [plan(), plan({ repoRoot: dirB })]) assert.deepEqual([warm.filesToRun.length, warm.cachedUnits.length], [0, 4])
 
@@ -462,6 +468,39 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
     const disabled = plan({ env })
     assert.deepEqual([disabled.enabled, disabled.allowWrite, recordTestCasPass(disabled)], [false, false, 0])
   }
+})
+
+test('local verify follows shared fixtures, runtime consumers and test-only imports', (t) => {
+  const dir = useTempDir(t, 'helmx-verify-scope-')
+  const helper = 'packages/app/test/helpers/data.ts'
+  const first = 'packages/app/test/first.test.ts'
+  const second = 'packages/app/test/second.test.ts'
+  const core = 'packages/core/test/core.test.ts'
+  const dependent = 'packages/server/test/server.test.ts'
+  const manifest = (name: string, deps = {}) => JSON.stringify({ name: `@helmx/${name}`, ...deps })
+  writeTree(dir, {
+    'packages/core/package.json': manifest('core'),
+    'packages/server/package.json': manifest('server', { dependencies: { '@helmx/core': '*' } }),
+    'packages/app/package.json': manifest('app', { devDependencies: { '@helmx/server': '*' } }),
+    [helper]: `import '@helmx/server'`,
+    'packages/app/test/helpers/wrapper.ts': `export * from './data.js'`,
+    [first]: `import './helpers/wrapper.js'`, [second]: 'export {}',
+  })
+  const select = (...paths: string[]) => [core, dependent, first, second].filter(localTestFilter(dir, paths) ?? (() => true))
+  assert.deepEqual(select(helper), [first])
+  assert.deepEqual(select(helper, second), [first, second])
+  assert.deepEqual(select('packages/core/src/entry.ts'), [core, dependent, first])
+  assert.deepEqual(select('packages/app/test/helpers/unresolved.ts'), [first, second])
+  assert.equal(localTestFilter(dir, ['pnpm-lock.yaml']), undefined)
+  assert.equal(localTestFilter(dir, ['scripts/run-tests.mjs']), undefined)
+
+  const cli = localTestFilter(repoRoot, ['packages/cli/src/index.ts'])!
+  assert.ok(cli('packages/plugins/test/workflow-list-integrity.test.ts'))
+  assert.ok(cli('packages/hub/test/cli-bin-shim.test.ts'))
+  const shared = localTestFilter(repoRoot, ['packages/plugins/src/mentions/workspace-files.ts'])!
+  assert.ok(shared('packages/plugins/test/terminal-core.test.ts'))
+  assert.ok(shared('packages/hub/test/terminal-e2e.integration.test.ts'))
+  assert.ok(shared('packages/payload/test/payload.test.ts'))
 })
 
 test('an edited test invalidates itself and the architecture guard that reads its source', (t) => {

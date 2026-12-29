@@ -403,7 +403,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
 
   it('streams distinct progress lines from a real bash command before its result commits', async (t) => {
     const kernel = await openTestRuntime(t)
-    const command = `node -e "console.log('Checked 1 of 3 views'); setTimeout(() => console.log('x'.repeat(2048) + 'Checked 2 of 3 views'), 300); setTimeout(() => console.log('x'.repeat(2048) + 'Checked 3 of 3 views'), 600); setTimeout(() => {}, 900)"`
+    const command = `node -e "let i = 0; console.log('Checked 1 of 3 views'); const timer = setInterval(() => { if (++i === 3) clearInterval(timer); else console.log('x'.repeat(2048) + 'Checked ' + (i+1) + ' of 3 views') }, 300)"`
     kernel.__faux.setResponses([fauxToolMsg('bash', { command }), fauxAssistantMessage('Done')])
     const progress: string[] = []
     let committed = false

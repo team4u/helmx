@@ -9,8 +9,7 @@
  *   post-tsc generators (`copy-plugin-clients`, `generate-sdk-types`) alongside `typecheck:only`;
  *   once `build-web` and post-tsc generators finish, runs `build-payload` concurrently with any
  *   remaining `typecheck:only` work. Never starts tests if Phase 1 fails.
- * - Phase 2 (all tests): gives `test-suites.mjs all` exclusive access to all worker cores once
- *   Phase 1 passes (zero CPU contention with Vite/tsc/esbuild).
+ * - Phase 2 runs affected tests locally, or all tests on CI and explicit cache bypass.
  *
  * Usage:
  *   node scripts/verify.mjs [--force|-f] [--skip-tests] [--quiet|-q]
@@ -23,6 +22,7 @@ import { planBuildStages, runBuildPlan } from './build.mjs';
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, runParallelTypecheck } from './typecheck.mjs';
 import { runManagedCommand } from './lib/spawn-checked.mjs';
 import { planTestCasRun, recordTestCasPass } from './lib/test-cas.mjs';
+import { resolveLocalTestFilter } from './lib/verify-scope.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -31,7 +31,8 @@ const defaultOxlintBin = path.join(path.dirname(require.resolve('oxlint/package.
 
 export function verifyUsageText() {
   return `Usage: node scripts/verify.mjs [--force|-f] [--skip-tests] [--quiet|-q]
-  --force, -f   Force clean dist rebuild (equivalent to HELMX_CLEAN_DIST=1)
+  Default       Full build and static checks, then affected uncached tests locally
+  --force, -f   Rebuild from clean dist and run all tests (HELMX_CLEAN_DIST=1)
   --skip-tests  Run build + static gates DAG only (skip Phase 2 test suite)
   --quiet, -q   Suppress non-error Phase 1 output and timing summary`;
 }
@@ -93,25 +94,25 @@ async function runTests(plan, repoRoot, env, signal) {
     useDist: testEnv.VITEST_USE_DIST === '1', forceIsolate: testEnv.VITEST_FORCE_ISOLATE === '1',
   });
   let command = plan.testsCommand;
+  let executed;
   if (cas.enabled) {
-    const count = cas.filesToRun.length;
-    if (!count) {
+    const filter = cas.filesToRun.length && env.PAYLOAD_NPM_SMOKE !== '1' ? resolveLocalTestFilter(repoRoot) : undefined;
+    const files = filter ? cas.filesToRun.filter(filter) : cas.filesToRun;
+    const deferred = cas.filesToRun.length - files.length;
+    // Both this process and Vitest pass the list through CreateProcess on Windows (32 KiB).
+    const tooLong = process.platform === 'win32' && files.join(' ').length > 28_000;
+    if (files.length < cas.totalFiles && !tooLong) {
       if (!plan.quiet) console.error(
-        `[verify] test CAS: all ${cas.units.length} unit(s) verified unchanged (${cas.totalFiles} files in ${cas.computeMs}ms), ` +
-        'skipping Vitest (use --force or HELMX_TEST_CAS=0 to rerun)',
+        `[verify] tests: ${files.length} selected, ${cas.totalFiles - cas.filesToRun.length} cached, ` +
+        `${deferred} outside local scope (HELMX_TEST_CAS=0 pnpm verify runs all ${cas.totalFiles})`,
       );
-      return 0;
-    }
-    if (!cas.runAll) {
-      if (!plan.quiet) console.error(
-        `[verify] test CAS: ${cas.cachedUnits.length}/${cas.units.length} unit(s) cached ` +
-        `(${cas.totalFiles - count} files skipped in ${cas.computeMs}ms), running ${count} file(s): ${cas.missedUnits.map(u => u.id).join(', ')}`,
-      );
-      command = { cmd: command.cmd, args: [command.args[0], '--use-dist', '--files', ...cas.filesToRun], label: `test:cas(${count})` };
+      if (!files.length) return 0;
+      executed = files;
+      command = { cmd: command.cmd, args: [command.args[0], '--use-dist', '--files', ...files], label: `test:files(${files.length})` };
     }
   }
   const code = await runManagedCommand(command, { cwd: repoRoot, env: testEnv, signal, handleSignals: false });
-  if (!code && !signal.aborted) recordTestCasPass(cas);
+  if (!code && !signal.aborted) recordTestCasPass(cas, executed);
   return code;
 }
 
@@ -137,7 +138,7 @@ export async function runVerify(options = {}) {
   if (!code && !plan.quiet) {
     const labels = ['phase1', 'tsc', 'web', 'post-tsc', 'payload', 'typecheck-early', 'typecheck', 'lint', 'hygiene', 'tests'];
     const parts = labels.filter(k => k in timings).map(k => `${k}=${seconds(timings[k])}`);
-    console.error(`[verify] ✓ all checks passed in ${seconds(Date.now() - start)} (${parts.join(', ')})`);
+    console.error(`[verify] ✓ verification passed in ${seconds(Date.now() - start)} (${parts.join(', ')})`);
   }
   return code;
 }

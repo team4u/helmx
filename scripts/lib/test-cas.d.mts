@@ -17,7 +17,6 @@ export interface TestCasPlan {
   cachedUnits: TestCasUnit[]
   missedUnits: TestCasUnit[]
   filesToRun: string[]
-  runAll: boolean
   computeMs: number
 }
 
@@ -43,4 +42,4 @@ export declare function forwardTestDependencyClosure(
 ): string[]
 
 export declare function planTestCasRun(opts: PlanTestCasRunOptions): TestCasPlan
-export declare function recordTestCasPass(plan: TestCasPlan): number
+export declare function recordTestCasPass(plan: TestCasPlan, executed?: string[]): number

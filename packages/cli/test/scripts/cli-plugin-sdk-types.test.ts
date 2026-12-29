@@ -91,7 +91,8 @@ const badLayout: Parameters<typeof Screen>[0]['layout'] = 'invalid-layout'
 export const plugin: PluginDefinition = { id: 'test', name: 'test', version: '1', definePlugin(ctx) {
   ctx.action({
     // @ts-expect-error Action identifiers must be strings.
-    id: 42, description: 'test', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}),
+    id: 42,
+    description: 'test', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}),
   })
 } }
 export const list = CORE_HTTP_ROUTES['asks.list']

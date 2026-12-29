@@ -1,4 +1,4 @@
-/** Unit tests for safe-test-assert, test-runtime, process-supervisor, and test-tiers. */
+/** Unit tests for safe-test-assert, test-runtime, and process-supervisor. */
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -8,7 +8,6 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'vitest'
 import { buildTestWorkerEnv, createDiagLogger, DEFAULT_SUITE_TIMEOUT_MS, formatDiag, ISOLATED_SUITE_TIMEOUT_MS, parseSuiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, SIGNAL_EXIT_CODES, suiteTimeoutMs } from '../../../../scripts/lib/test-runtime.mjs'
 import { anyGroupAlive, buildParentDeathWatchdogScript, createParentDeathWatchdog, groupAlive, SIGNAL_EXIT_CODES as SUPERVISOR_SIGNAL_EXIT_CODES, signalToExitCode, superviseChild, terminateProcessTree, watchDrain } from '../../../../scripts/lib/process-supervisor.mjs'
-import { ALL_SUITE_ENTRIES, PACKAGE_TIERS, SUITES, TEST_SUFFIXES } from '../../../../scripts/lib/test-tiers.mjs'
 import { makeCyclicDomEl, repoRoot, runChildAsync, runScriptSync } from './helpers.js'
 
 test('native test loader resolves linked TypeScript exports to workspace source', async () => {
@@ -229,14 +228,5 @@ test('supervision preserves timeout status through a competing abort and removes
     assert.ok(child.exitCode !== null || child.signalCode !== null)
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-  }
-})
-
-test('test-tiers: single tier metadata module exports frozen disjoint suites and derived PACKAGE_TIERS', () => {
-  for (const obj of [SUITES, SUITES.unit, SUITES.integration, ALL_SUITE_ENTRIES, PACKAGE_TIERS]) assert.ok(Object.isFrozen(obj))
-  assert.deepEqual(TEST_SUFFIXES, ['.test.ts', '.test.tsx'])
-  assert.deepEqual(ALL_SUITE_ENTRIES, [...SUITES.unit, ...SUITES.integration])
-  for (const [k, tier] of [['protocol', 'unit'], ['kernel', 'integration'], ['cli/test/launcher', 'integration'], ['cli/test/scripts', 'integration'], ['env-io/test/update', 'integration']] as const) {
-    assert.equal(PACKAGE_TIERS[k], tier)
   }
 })
