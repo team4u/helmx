@@ -3,11 +3,15 @@ import { roleDispatchTools } from '../contracts.js'
 import { createCoordination } from './coordination.js'
 import { registerHandoffCandidates } from './handoff-candidates.js'
 import { memberId, topLevel } from './member.js'
-import { handoffInput, messageCommand, messageReceipt, routeFields, sendInput, type HandoffInput, type MessageCommand, type MessageReceipt, type SendInput } from './message-contracts.js'
+import {
+  handoffInput, markResultReadInput, markResultReadOutput, messageCommand, messageReceipt, relationPage, relationQuery, routeFields, sendInput,
+  type HandoffInput, type MessageCommand, type MessageReceipt, type RelationQuery, type SendInput,
+} from './message-contracts.js'
 import { createDelivery } from './message-delivery.js'
+import { readRelations } from './message-relations.js'
 import { registerReview } from './message-review.js'
 import { createMessageRuntime } from './message-runtime.js'
-import { createMessageDirectory } from './message-scope.js'
+import { canReadResult, createMessageDirectory } from './message-scope.js'
 import { createSender, forbidden } from './message-send.js'
 import { registerMessageService } from './message-service.js'
 import { conflict, createMessageStore, isReply, receipt, route } from './message-store.js'
@@ -31,6 +35,28 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
     presentationMetaSchema: s.object({ ...routeFields, renderer: s.literal('collaboration:message') }),
     projectPresentationMeta: (_, out) => ({ renderer: 'collaboration:message', ...route(out) }),
     handler: (input, context) => runtime.exclusive(() => sender.send(input, context)),
+  })
+  ctx.action({
+    id: 'relations', readOnly: true, idempotent: true, exposeToPrompt: false, inputSchema: relationQuery, outputSchema: relationPage,
+    description: 'List linked peers and shared activity. Set peerConversationId to page request roots newest first. Restricted peers have no shared activity.',
+    handler(input: RelationQuery, context) {
+      runtime.assertRunning()
+      const actor = topLevel(ctx, memberId(input.conversationId, context))
+      return readRelations(ctx, store, actor, input)
+    },
+  })
+  ctx.action({
+    id: 'mark_result_read', idempotent: true, exposeToPrompt: false, scope: { topLevelOnly: true },
+    description: 'Mark exactly one delivered result as read for its recipient.', inputSchema: markResultReadInput, outputSchema: markResultReadOutput,
+    handler: (input: { conversationId: number; messageId: string }, context) => runtime.exclusive(async () => {
+      const id = memberId(input.conversationId, context)
+      topLevel(ctx, id)
+      const row = store.resolve(input.messageId)
+      if (row.targetConversationId !== id || !directory.allowed(id, row.targetScope)) throw forbidden()
+      if (!canReadResult(store, directory, row, id)) throw conflict('Choose a delivered result for this recipient')
+      if (!row.resultRead) await store.save({ ...row, resultRead: true })
+      return { messageId: row.messageId, read: true as const }
+    }),
   })
   async function command(action: 'stop_waiting' | 'withdraw' | 'retry', input: MessageCommand, context: PluginActionContext) {
     const id = memberId(input.conversationId, context)
