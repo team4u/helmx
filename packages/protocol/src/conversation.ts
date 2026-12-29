@@ -265,16 +265,18 @@ export function deriveConversationTitle(text: string): string {
   )
 }
 
+type ActivityMember = Pick<ConversationSummary, 'id' | 'status' | 'pendingAskCount' | 'updatedAt'>
+
 // Prefer an actionable request over a newer blocked status without a question.
-function compareWaiting(a: ConversationSummary, b: ConversationSummary) {
+function compareWaiting(a: ActivityMember, b: ActivityMember) {
   return Number(a.pendingAskCount > 0) - Number(b.pendingAskCount > 0) || a.updatedAt - b.updatedAt || a.id - b.id
 }
 
 /** One human-facing row for a conversation and its execution descendants. */
 export function summarizeConversationActivity(
-  root: ConversationSummary, members: readonly ConversationSummary[], hasBackground: (id: number) => boolean,
+  root: Pick<ActivityMember, 'id'>, members: readonly ActivityMember[], hasBackground: (id: number) => boolean,
 ) {
-  let waiting: ConversationSummary | undefined
+  let waiting: ActivityMember | undefined
   let hasMachineActive = false, hasError = false, activeDescendantCount = 0
   for (const member of members) {
     if (member.status === 'error') hasError = true

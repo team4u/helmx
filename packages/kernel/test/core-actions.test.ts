@@ -381,7 +381,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const read = vi.fn((id: number) => ({ ...sample, id }))
     const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
       ordered: (function* () { for (let id = count; id > 0; id--) yield { ...sample, id } })(),
-      parents: [], has: id => id > 0 && id <= count, read, hasActivity: () => false, hasGroupMembership: () => false,
+      parents: [], meta: read, read, hasActivity: () => false, hasGroupMembership: () => false,
     }))
     const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
     t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })

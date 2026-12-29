@@ -265,7 +265,7 @@ export class ConversationService {
     return {
       get ordered() { return store.scanConvs('createdAt') },
       parents: store.scanConversationParents(),
-      has: id => store.getConv(id) !== undefined,
+      meta: id => store.getConv(id),
       read: summaryWithOwnership,
       hasGroupMembership,
       hasActivity: meta => tracker.hasSnapshotActivity(meta) || runtimeModelOverrides.has(meta.id),
