@@ -21,15 +21,14 @@ export function OverviewRunningActivity({ rootId, conversation, showProgress, ov
   const showActivity = running && !conversation.quiet
   const child = conversation.id !== rootId
   const source = child && !overview ? t('shell.overview.childActivity', { title: conversationItemTitle(conversation, t) }) : undefined
-  const label = running ? t('shell.activity.bucketRunning')
-    : overview ? t('shell.overview.runningInBackground') : publicLine(background?.summary) || t('shell.activity.bucketRunning')
+  const label = publicLine(background?.summary) || (!running && t('shell.overview.runningInBackground'))
   return <>
     {source && <div className="overview-running-source truncate" title={source}>{source}</div>}
     {running && showProgress && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_PROGRESS_SLOT}
       conversationId={conversation.id} slotProps={{ conversation }} mode="single" className="overview-card-progress-slot" />}
     {showActivity
       ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" compact />
-      : <span className="overview-running-activity truncate" title={label}>{label}</span>}
+      : label && <span className="overview-running-activity truncate" title={label}>{label}</span>}
   </>
 }
 
