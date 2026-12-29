@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS helmx_plugin_kv (
 );
 CREATE TABLE IF NOT EXISTS helmx_seq (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS helmx_tombstones (id INTEGER PRIMARY KEY, deleted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS helmx_tombstone_parents (
+  id INTEGER PRIMARY KEY REFERENCES helmx_tombstones(id), parent_conversation_id INTEGER NOT NULL
+);
 `
 
 const FTS_SCHEMA = `

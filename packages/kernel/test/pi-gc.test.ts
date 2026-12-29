@@ -10,7 +10,7 @@ import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { purgeUnreferencedTombstones } from '../src/runtime/store/pi-gc.js'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../src/runtime/conversation-reachability.js'
 import { createDiagnosticEmitter } from '../src/runtime/diagnostics.js'
-import { withResource, useTempDir } from './helpers.js'
+import { assertRejectsCode, withResource, useTempDir } from './helpers.js'
 import { withRawDb } from './helpers/store-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 
@@ -95,6 +95,50 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
       assert.ok(after.tombstoned && after.nextId >= nextIdBefore)
       assert.equal(existsSync(join(dir, 'artifacts', String(id))), false)
     }
+  })
+
+  it('keeps the parent of a cascaded child reachable only through surviving forks until the last fork is deleted', async (t) => {
+    const dir = useTempDir(t, 'helmx-gc-cascade-fork-')
+    const dbPath = join(dir, 'state.sqlite')
+    const { parent, child, fork, otherFork, artifact } = await withResource(openRuntime(dir), async (rt) => {
+      const { conversations } = rt
+      const parent = await conversations.createConversation({ title: 'A' })
+      const child = await conversations.createConversation({ title: 'B', parentConversationId: parent.id })
+      const artifact = await rt.artifacts.writeUploaded(parent.id, { name: 'a.txt', bytes: Buffer.from('A'), mimeType: 'text/plain' })
+      await rt.artifacts.writeUploaded(child.id, { name: 'b.txt', bytes: Buffer.from('B'), mimeType: 'text/plain' })
+      rt.__faux.setResponses([fauxAssistantMessage('anchor')])
+      await submitAndWait(conversations, child.id, 'seed B')
+      const fork = await conversations.forkConversation(child.id)
+      const otherFork = await conversations.forkConversation(child.id)
+      assert.equal(fork.parentConversationId, undefined)
+      assert.equal((await conversations.resolveAuthorizedAttachments(fork.id, [artifact.id])).length, 1)
+      await conversations.deleteConversation(parent.id)
+      assert.equal(Buffer.from((await conversations.readAuthorizedArtifact(fork.id, artifact.id)).bytes).toString(), 'A')
+      await assertRejectsCode(() => conversations.readAuthorizedArtifact(1, artifact.id), 'artifact_forbidden', 403)
+      return { parent, child, fork, otherFork, artifact }
+    })
+
+    await withResource(openRuntime(dir), async (rt) => {
+      const { conversations } = rt
+      for (const { id } of [parent, child]) {
+        const rows = inspectConversationRows(dbPath, id)
+        assert.ok(rows.tombstoned && rows.counts.conversations === 1 && rows.counts.artifacts === 1)
+      }
+      await conversations.deleteConversation(fork.id)
+      assert.equal(Buffer.from((await conversations.readAuthorizedArtifact(otherFork.id, artifact.id)).bytes).toString(), 'A')
+      assert.equal((await conversations.resolveAuthorizedAttachments(otherFork.id, [artifact.id])).length, 1)
+      await assertRejectsCode(() => conversations.resolveAuthorizedAttachments(1, [artifact.id]), 'artifact_forbidden', 403)
+      await assertRejectsCode(() => conversations.readAuthorizedArtifact(1, artifact.id), 'artifact_forbidden', 403)
+      await conversations.deleteConversation(otherFork.id)
+      for (const { id } of [parent, child]) {
+        assert.deepEqual(await rt.artifacts.listFiles(id), [])
+      }
+    })
+    for (const { id } of [parent, child]) assert.equal(inspectConversationRows(dbPath, id).counts.artifacts, 0)
+    await withResource(openRuntime(dir), async () => {
+      for (const { id } of [parent, child]) assert.deepEqual(inspectConversationRows(dbPath, id).counts, ZERO_COUNTS)
+      assert.deepEqual(withRawDb(dbPath, db => db.prepare('SELECT id FROM helmx_tombstone_parents').all(), true), [])
+    })
   })
 
   it('protects multi-hop forked ancestors & unmirrored forks, purges chain + disk artifacts, and fails safe on schema mismatch', async (t) => {
