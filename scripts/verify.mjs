@@ -17,12 +17,15 @@
  * Exit codes: 0 success; non-zero child/stage exit code on failure; 2 on CLI usage errors.
  */
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { planBuildStages, runBuildPlan } from './build.mjs';
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, runParallelTypecheck } from './typecheck.mjs';
 import { runManagedCommand } from './lib/spawn-checked.mjs';
 import { planTestCasRun, recordTestCasPass } from './lib/test-cas.mjs';
 import { resolveLocalTestFilter } from './lib/verify-scope.mjs';
+import { runTestFlights } from './lib/test-flight.mjs';
+import { withFlight } from './lib/singleflight.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -88,30 +91,49 @@ async function runTests(plan, repoRoot, env, signal) {
   // The build consumed the clean flag. Test workers can reuse the freshly compiled backend.
   const { HELMX_CLEAN_DIST: _clean, ...testEnv } = env;
   testEnv.VITEST_USE_DIST ??= '1';
-  const cas = planTestCasRun({
+  const inputs = {
     repoRoot, env, force: plan.force,
     useDist: testEnv.VITEST_USE_DIST === '1', forceIsolate: testEnv.VITEST_FORCE_ISOLATE === '1',
-  });
-  let command = plan.testsCommand;
-  let executed;
-  if (cas.enabled) {
-    const filter = cas.filesToRun.length && env.PAYLOAD_NPM_SMOKE !== '1' ? resolveLocalTestFilter(repoRoot) : undefined;
-    const files = filter ? cas.filesToRun.filter(filter) : cas.filesToRun;
-    const deferred = cas.filesToRun.length - files.length;
-    // Both this process and Vitest pass the list through CreateProcess on Windows (32 KiB).
-    const tooLong = process.platform === 'win32' && files.join(' ').length > 28_000;
-    if (files.length < cas.totalFiles && !tooLong) {
-      if (!plan.quiet) console.error(
-        `[verify] tests: ${files.length} selected, ${cas.totalFiles - cas.filesToRun.length} cached, ` +
-        `${deferred} outside local scope (HELMX_TEST_CAS=0 pnpm verify runs all ${cas.totalFiles})`,
-      );
-      if (!files.length) return 0;
-      executed = files;
-      command = { cmd: command.cmd, args: [command.args[0], '--use-dist', '--files', ...files], label: `test:files(${files.length})` };
+  };
+  const cas = planTestCasRun(inputs);
+  const command = plan.testsCommand;
+  const assertUnchanged = () => {
+    if (!isDeepStrictEqual(cas.units, planTestCasRun(inputs).units)) {
+      throw new Error('Test inputs changed during verification. Rerun pnpm verify.');
     }
+  };
+  const execute = async (files) => {
+    const code = await runManagedCommand(files.length === cas.totalFiles ? command : {
+      cmd: command.cmd, args: [command.args[0], '--use-dist', '--files', ...files], label: `test:files(${files.length})`,
+    }, { cwd: repoRoot, env: testEnv, signal, handleSignals: false });
+    if (!code && !signal.aborted && cas.allowWrite) assertUnchanged();
+    return code;
+  };
+  const smoke = env.PAYLOAD_NPM_SMOKE === '1';
+  const filter = cas.enabled && !smoke && cas.filesToRun.length ? resolveLocalTestFilter(repoRoot) : undefined;
+  const files = filter ? cas.filesToRun.filter(filter) : cas.filesToRun;
+  // Windows CreateProcess limits both this command and its subsequent Vitest invocation.
+  const tooLong = process.platform === 'win32' && files.join(' ').length > 28_000;
+  if (!cas.enabled || smoke || tooLong) {
+    const batch = tooLong ? cas.units.flatMap(unit => unit.files) : files;
+    if (!batch.length) return 0;
+    const code = await execute(batch);
+    if (!code && !signal.aborted && cas.allowWrite) {
+      await withFlight({ casRoot: cas.casRoot, key: 'test-index', signal }, () => recordTestCasPass(cas, batch));
+    }
+    return code;
   }
-  const code = await runManagedCommand(command, { cwd: repoRoot, env: testEnv, signal, handleSignals: false });
-  if (!code && !signal.aborted) recordTestCasPass(cas, executed);
+  let executed = 0;
+  const code = await runTestFlights(cas, files, (batch) => {
+    executed += batch.length;
+    return execute(batch);
+  }, signal);
+  if (!code && files.length > executed) assertUnchanged();
+  if (!code && !plan.quiet) console.error(
+    `[verify] tests: ${executed} executed, ${files.length - executed} shared in flight, ` +
+    `${cas.totalFiles - cas.filesToRun.length} cached, ${cas.filesToRun.length - files.length} outside local scope ` +
+    `(HELMX_TEST_CAS=0 pnpm verify runs all ${cas.totalFiles})`,
+  );
   return code;
 }
 
