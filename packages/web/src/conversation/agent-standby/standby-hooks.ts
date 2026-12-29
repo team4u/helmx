@@ -450,6 +450,11 @@ export function useStandbyProfileNavigation(input: {
       return
     }
     const updated = configureTopic(draftKey, next)
+    if (!updated) {
+      closePicker?.()
+      pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.targetOccupied') })
+      return
+    }
     openNewTopic({ target: updated, panel, openTarget, store }, {
       onNavigate: () => { store?.updateTopicTargets(updated); closePicker?.() },
       navigation: embedded ? { history: 'push', tabMode: 'pinned' } : { history: 'replace', replaceTarget: target },

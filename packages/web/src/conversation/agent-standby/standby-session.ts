@@ -6,7 +6,7 @@ import { formatResolvedTargetToken, parseResolvedTargetToken, type WorkspaceLoca
 import { COMPOSER_DRAFT_KEY, draftAddress, parsePersistedSessionDraft, standbyDraftScopeKey } from '../composer-persistence.js'
 import { containsSensitiveCredentialPattern } from '../credential-patterns.js'
 import {
-  getStandbyDraft, isStandbyDraftDirty, resolveTopicDraft, standbyDirtyDraftKeys, subscribeStandbyDrafts,
+  getStandbyDraft, isStandbyDraftDirty, registerTopic, resolveTopicDraft, standbyDirtyDraftKeys, subscribeStandbyDrafts,
   topicById, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 
@@ -51,7 +51,7 @@ export function restoreTopicSession(store: UiStateStore, location: WorkspaceLoca
     const { target: token, updatedAt: _, attachments, modelOverride: _preset, ...fields } = saved
     const target = parseResolvedTargetToken(token)
     if (target?.kind !== 'agent' || target.draftId !== id) continue
-    resolveTopicDraft(target)
+    registerTopic(target)
     updateStandbyDraft(id, { ...fields, uploaded: attachments ?? [], restored: true })
   }
   const { primaryTarget, rightFrame } = location

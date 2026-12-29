@@ -376,10 +376,15 @@ describe('agent-standby-commands', () => {
     act(() => { updateStandbyDraft(other, { text: 'existing' }) })
     assert.equal(action?.files, 1)
     act(() => action!.move(beta, env))
+    assert.ok(hasNotice(store, 'already has a draft'))
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id })
+    assert.equal(getStandbyDraft(other).text, 'existing')
+    act(() => { updateStandbyDraft(other, { text: '' }) })
+    act(() => action!.move(beta, env))
     assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id, draftScope: beta })
+    assert.equal(standbyDraftKey({ panel: 'split', profileId: 'assistant', ...env, draftScope: beta }), id)
     assert.ok(getStandbyDraft(id).localFiles[0]?.file === file)
     assert.equal(textarea().value, 'moving')
-    assert.equal(getStandbyDraft(other).text, 'existing')
     assert.deepEqual(state.createCalls, [])
   })
 
@@ -403,13 +408,13 @@ describe('agent-standby-commands', () => {
     assert.notEqual(other, draftId)
     act(() => { updateStandbyDraft(other, { text: 'occupied' }) })
     assert.equal((await switchProfile('assistant')).value, 'follow role')
-    assert.deepEqual(store.getPrimaryTarget(), { ...target, draftId })
+    assert.deepEqual(store.getPrimaryTarget(), { ...target, profileId: 'coder', draftId })
+    assert.ok(hasNotice(store, 'already has a draft'))
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle()
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope, draftId })
-    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'follow role')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftScope, draftId })
+    assert.equal((await waitForComposerEditor(document)).value, 'follow role')
     assert.equal(getStandbyDraft(other).text, 'occupied')
-    assert.equal(store.getNotices().length, 0)
   })
 
   test('missing scope plugin blocks creation and deactivation during create blocks submit until retry', async () => {
@@ -429,6 +434,25 @@ describe('agent-standby-commands', () => {
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.equal(state.createCalls.length, 1)
     assert.deepEqual(state.submitCalls[0]?.body.meta, { team: { scopeId: 'alpha' } })
+  })
+
+  test('a busy directory cannot take a second draft but can be typed as a path prefix', async () => {
+    const store = await mountStandbyPane()
+    const id = draftIdOf(store.getPrimaryTarget())
+    typeText(textarea(), 'source')
+    const other = standbyDraftKey({ panel: 'split', profileId: 'assistant', cwd: '/app' })
+    act(() => { updateStandbyDraft(other, { text: 'destination' }) })
+    await actClick(q('.agent-standby-env-bar')!)
+    const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
+    typeText(cwd, '/app')
+    assert.equal(cwd.value, '/app')
+    assert.match(q('.agent-standby-env-fields')!.textContent!, /already has a draft/)
+    assert.equal(getStandbyDraft(id).envCustomized, false)
+    typeText(cwd, '/app/src')
+    await actKey(cwd, 'Enter')
+    assert.equal(getStandbyDraft(id).envCwd, '/app/src')
+    assert.equal(getStandbyDraft(other).text, 'destination')
+    assert.equal(textarea().value, 'source')
   })
 
   test('coordinate draft isolation, mid-send env switch, and restore defaults (clean & conflict)', async () => {
@@ -473,12 +497,12 @@ describe('agent-standby-commands', () => {
     typeText(textarea(), 'r1 正文')
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
-    const restored = { kind: 'agent' as const, profileId: 'assistant', draftId }
-    assert.deepEqual(s4.getPrimaryTarget(), restored)
+    assert.deepEqual(s4.getPrimaryTarget(), { ...r1T, draftId })
     assert.equal(textarea().value, 'r1 正文')
-    assert.equal(s4.getNotices().length, 0)
-    assert.equal((await openTarget(s4, { ...restored, draftId: defaultId })).value, '默认坐标已有草稿')
-    assert.equal((await openTarget(s4, restored)).value, 'r1 正文')
+    assert.ok(hasNotice(s4, 'already has a draft'))
+    assert.equal((await openTarget(s4, { kind: 'agent', profileId: 'assistant' })).value, '默认坐标已有草稿')
+    assert.equal(draftIdOf(s4.getPrimaryTarget()), defaultId)
+    assert.equal((await openTarget(s4, r1T)).value, 'r1 正文')
   })
 
   test('anchored config: env locked, model patchable, empty retry disabled, and escape hatches detach anchor', async () => {

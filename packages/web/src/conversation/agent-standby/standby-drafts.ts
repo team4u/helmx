@@ -117,34 +117,33 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
 }
 
 type Topic = AgentTarget & { draftId: string }
-// Insertion order is edit recency. A tab or an embedded editor only holds a reference.
+// Tabs and embedded editors refer to the same draft even when its destination changes.
 const topics = new Map<string, Topic>()
 export const topicById = (id: string) => topics.get(id)
 export const forgetTopic = (id: string) => topics.delete(id)
 export function registerTopic(target: AgentTarget) {
-  if (target.draftId && !topics.has(target.draftId)) resolveTopicDraft(target)
+  if (target.draftId && !topics.has(target.draftId)) topics.set(target.draftId, { ...target, draftId: target.draftId })
 }
 export const subscribeStandbyDrafts = standbyStore.subscribe
 
-export function matchingTopic(target: AgentTarget, blank = false): Topic | undefined {
-  let recent: Topic | undefined
+export function matchingTopic(target: AgentTarget): Topic | undefined {
   let empty: Topic | undefined
   for (const [id, topic] of topics) {
     if (target.profileId !== topic.profileId || target.draftScope?.pluginId !== topic.draftScope?.pluginId ||
         target.draftScope?.id !== topic.draftScope?.id) continue
     const draft = getStandbyDraft(id)
+    const cwd = (draft.envCustomized ? draft.envCwd : topic.cwd)?.trim() || undefined
     const node = draft.envCustomized ? draft.envNodeId : topic.nodeId
-    const cwd = draft.envCustomized ? draft.envCwd : topic.cwd
-    if ((node || undefined) !== target.nodeId || (cwd || undefined) !== target.cwd) continue
-    if (isStandbyRecordDirty(draft) || draft.text) recent = topic
-    else empty = topic
+    if (cwd !== target.cwd || (node ?? (cwd && 'local')) !== (target.nodeId ?? (cwd && 'local'))) continue
+    if (!canRestoreStandbyDraft(draft)) return topic
+    empty = topic
   }
-  return empty ?? (blank ? undefined : recent)
+  return empty
 }
 
-export function resolveTopicDraft(target: AgentTarget, blank = false): Topic {
+export function resolveTopicDraft(target: AgentTarget): Topic {
   const explicit = isDraftId(target.draftId) ? target.draftId : undefined
-  const existing = explicit ? topics.get(explicit) : matchingTopic(target, blank)
+  const existing = (explicit && topics.get(explicit)) || matchingTopic(target)
   if (existing) return existing
   const draftId = explicit ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
   const topic = { ...agentStandbyTarget(target.profileId, target.draftScope, target), draftId }
@@ -152,7 +151,13 @@ export function resolveTopicDraft(target: AgentTarget, blank = false): Topic {
   return topic
 }
 
-export function configureTopic(draftId: string, target: AgentTarget): Topic {
+export function topicOccupied(draftId: string, target: AgentTarget): boolean {
+  const other = matchingTopic(target)
+  return !!other && other.draftId !== draftId && !canRestoreStandbyDraft(getStandbyDraft(other.draftId))
+}
+
+export function configureTopic(draftId: string, target: AgentTarget): Topic | undefined {
+  if (topicOccupied(draftId, target)) return
   const topic = { ...target, draftId }
   topics.set(draftId, topic)
   updateStandbyDraft(draftId, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })
@@ -179,8 +184,6 @@ export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState
     delete next.uneditedPrefill
   }
   const drafts = new Map(standbyStore.getState().drafts)
-  const topic = topics.get(key)
-  if (topic && !patch.selection && !patch.referenceEnvironment) { topics.delete(key); topics.set(key, topic) }
   drafts.set(key, next)
   setStandbyDrafts(drafts, key)
   return next

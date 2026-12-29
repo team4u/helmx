@@ -259,6 +259,9 @@ test('插件跨目录预填只写入目标项目目录，左右栏共享同一�
   assert.equal(getStandbyFocusRequest()?.panel, 'split')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
   assert.equal(store.getRightStage().tabs.length, 2)
+  assert.equal(port.openAgentStandby('coder', { ...next, onlyIfEmpty: true, appendText: 'suggestion' }), false)
+  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, 'only next')
+  assert.deepEqual(store.getRightTarget(), { ...old, draftId: oldKey })
 })
 
 test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTarget、在途保护与 nodeId/cwd 环境坐标绑定', () => {

@@ -24,16 +24,6 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
     }),
   ]
 
-  if (ctx.canOpenBlankTopic) {
-    const title = t('shell.topic.openBlank')
-    list.push(omniboxCommandItem({
-      id: 'builtin:open-blank-topic', group: 'context', title, icon: 'plus', emptyStateVisible: true,
-      affinity: { surfaces: ['conversation', 'agent', 'overview'] },
-      search: { primary: [title, 'Open a blank topic', '另开空白话题'], aliases: ['new', 'conversation', '新建', '会话'] },
-      intent: { type: 'new-topic', blank: true },
-    }))
-  }
-
   const { activeTarget, locateConversation } = ctx
   if (activeTarget.kind === 'conversation' && locateConversation) {
     const title = t('shell.sidebar.locateCurrent')

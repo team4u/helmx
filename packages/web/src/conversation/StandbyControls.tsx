@@ -17,7 +17,7 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
-import { getStandbyDraft, topicById, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
+import { getStandbyDraft, topicById, topicOccupied, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
 import {
   resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, standbyEnvError, type StandbyDefaultEnv,
 } from './agent-standby/standby-model.js'
@@ -146,9 +146,17 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const [open, setOpen] = useState(false)
   const [home, setHome] = useState<string>()
   const fieldsRef = useRef<HTMLDivElement>(null)
-  const nodeId = draft.envCustomized ? draft.envNodeId || 'local' : defaultEnv.nodeId
-  const cwd = draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? ''
+  // A directory in use can be a prefix of the path the user is still typing.
+  const [conflict, setConflict] = useState<EnvDraft>()
+  const nodeId = conflict?.nodeId ?? (draft.envCustomized ? draft.envNodeId || 'local' : defaultEnv.nodeId)
+  const cwd = conflict?.cwd ?? (draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? '')
   const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
+    const topic = topicById(draftKey)
+    if (topic && topicOccupied(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined })) {
+      setConflict({ nodeId, cwd })
+      return
+    }
+    setConflict(undefined)
     updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: nodeId, envCwd: cwd })
   }, [draftKey])
   const applyNodeHome = useCallback((next: EnvDraft) => {
@@ -158,7 +166,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
     editEnv(next)
   }, [draftKey, editEnv])
   const { resolving, error, onNodeChange, resolveHome, clearError, cancelPending } = useEnvNodeHome(applyNodeHome)
-  const invalid = standbyEnvError(draft, t)
+  const invalid = conflict ? t('composer.standby.targetOccupied') : standbyEnvError(draft, t)
   const offline = nodeId !== 'local' && nodes.find((n) => n.id === nodeId)?.online === false
   const node = nodeId === 'local' ? t('common.localMachine') : nodeId
   const path = defaultEnv.cwd ?? (invalid ? t('composer.env.notSet') : t('composer.standby.defaultDirectory'))
@@ -167,6 +175,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const summary = `${node} · ${path}`
 
   const changeOpen = (next: boolean) => {
+    setConflict(undefined)
     setOpen(next)
     // Looking up the default home is only a suggestion. Opening the panel must not pin an environment.
     if (next && !draft.envCustomized && !defaultEnv.cwd) {
@@ -219,7 +228,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
       <div className="agent-standby-env-actions">
         <Button
           size="sm" variant="ghost" disabled={disabled || !draft.envCustomized}
-          onClick={() => { cancelPending(); setOpen(false); onResetToDefault() }} title={t('composer.standby.clearEnvTitle')}
+          onClick={() => { cancelPending(); changeOpen(false); onResetToDefault() }} title={t('composer.standby.clearEnvTitle')}
         >
           {t('composer.standby.restoreDefaults')}
         </Button>

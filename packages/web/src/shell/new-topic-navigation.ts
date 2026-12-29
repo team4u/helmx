@@ -13,7 +13,6 @@ export function openNewTopic(input: {
   store: Pick<HelmxExternalStore, 'getWorkspaceTabs'> | null
 }, options?: OpenStandbyFocusOptions & {
   navigation?: Parameters<NewTopicOpenTarget>[1]
-  blank?: boolean
   caret?: 'start' | 'end'
   onNavigate?: () => void
   prefill?: (coordinate: StandbyCoordinate) => boolean
@@ -21,7 +20,7 @@ export function openNewTopic(input: {
   const { panel, openTarget, store } = input
   const opts = panel === 'split' ? { ...options?.navigation, split: true } : options?.navigation
   if (input.target.kind !== 'agent') { openTarget(input.target, opts); return true }
-  const target = resolveTopicDraft(input.target, options?.blank)
+  const target = resolveTopicDraft(input.target)
   const tabs = store?.getWorkspaceTabs()
   const primary = tabs?.targetByKey[tabs.strip.activeKey]
   const destination = primary?.kind === 'agent' && primary.draftId === target.draftId ? 'primary' : panel

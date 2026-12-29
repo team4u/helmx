@@ -7,7 +7,7 @@ import { buildAsyncMessageItems, buildLocalConversationItems } from '../conversa
 import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
-import { startNewTopic, useCanOpenBlankTopic } from '../shell/contextual-new-topic.js'
+import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { useStandbyTabLabels } from '../shell/use-standby-tab-labels.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -104,7 +104,6 @@ export function useOmniboxCatalog({
   const workspaceTabs = useWorkspaceTabs()
   const globalActivity = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
-  const canOpenBlankTopic = useCanOpenBlankTopic(externalStore, { source: activeTarget, panel: splitMode ? 'split' : activePanel })
   const displayTab = useStandbyTabLabels(workspaceTabs)
   const queryEvidence = useHelmxSelector(() => externalStore?.getConversationQueryEvidenceVersion())
   const actions = useStoreActions()
@@ -254,7 +253,7 @@ export function useOmniboxCatalog({
   const assistantId = useHelmxSelector(recentAssistantId)
   const workbenchPanels = useVisibleWorkbenchPanels(groupedUi.workbenchPanels, activeConversation?.id)
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
-    activeTarget, activePanel, activeSurface, activeConversation, canOpenBlankTopic, recentAssistantId: assistantId, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activeSurface, activeConversation, recentAssistantId: assistantId, workbenchOpen, rightOpen, rightLocked,
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
     models, displayModel, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },
@@ -266,7 +265,7 @@ export function useOmniboxCatalog({
     toggleSidebarCollapsed: actions.toggleSidebarCollapsed, toggleTheme: actions.toggleTheme,
     setLocalePreference: actions.setLocalePreference, setLocale: actions.setLocale, setQuietNotify: actions.setQuietNotify,
   }), [
-    activeTarget, activePanel, activeSurface, activeConversation, canOpenBlankTopic, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     assistantId, rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
     background, profiles, templates, providers, credentials, models, displayModel, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, displayTabs, openWorkspaceTabKeys,
@@ -359,7 +358,7 @@ export function useOmniboxCatalog({
 
     if (intent.type === 'new-topic') {
       const panel = forceSplit ? 'split' : activePanel
-      navigateAfterClose(() => void startNewTopic(externalStore, { source: activeTarget, panel, blank: intent.blank }))
+      navigateAfterClose(() => void startNewTopic(externalStore, { source: activeTarget, panel }))
       return
     }
     const nav = resolveIntentNavigation(intent, activePanel, forceSplit)
