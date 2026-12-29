@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { PROFILE_RESOURCE_PICKER_SLOT, RESOURCE_MAX_ITEMS, resourceNameKey, suggestResourceNames, isAbsoluteTargetPath, type ContextReference, type ResourcePointer } from '@helmx/protocol/browser'
-import { Button, Callout, ConfirmDialog, Field, Input, ModalDialog, SegmentedControl, Select, Stack } from '@helmx/ui'
+import { Button, Callout, ConfirmDialog, Field, Input, ModalDialog, SegmentedControl, Select, Stack, useKeepAliveCleanup } from '@helmx/ui'
 import { nodeIssue } from '../conversation-context.js'
 import { useHostNodes, usePlugins } from '../conversation-hooks.js'
 import { usePluginLocale } from '../i18n.js'
@@ -25,7 +25,8 @@ export interface ResourceEditorDialogProps<R extends Named = never, C extends ob
     resource: (choice: C, fields: Named) => R
     pickerProps: (others: C[]) => Record<string, unknown>
   }
-  allowWorkspace?: boolean
+  allowWorkspace?: boolean | 'only'
+  onDirtyChange?: (dirty: boolean) => void
   pending?: boolean
   error?: string | null
   removeDescription?: string
@@ -36,7 +37,7 @@ export interface ResourceEditorDialogProps<R extends Named = never, C extends ob
 }
 
 export function ResourceEditorDialog<R extends Named = never, C extends object = never>({
-  resources, item, extra, picker, allowWorkspace = true, pending, error, removeDescription, closeWatcher, submitLabel, onClose, onChange,
+  resources, item, extra, picker, allowWorkspace = true, onDirtyChange, pending, error, removeDescription, closeWatcher, submitLabel, onClose, onChange,
 }: ResourceEditorDialogProps<R, C>) {
   const locale = usePluginLocale()
   const t = (en: string, zh: string) => locale === 'zh-CN' ? zh : en
@@ -94,18 +95,23 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
         : { id: item?.id ?? newId(), name: display, kind, nodeId: node, path: path.trim() }]
     onChange(item ? resources.map(r => r.id === item.id ? items[0]! : r) : [...resources, ...items])
   }
+  const dirty = item ? !!changed : !!(name || node || path || choices.length)
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  useKeepAliveCleanup(() => onDirtyChange?.(false))
+  const [discard, setDiscard] = useState(false)
+  const close = () => onDirtyChange && dirty ? setDiscard(true) : onClose()
   const remove = t('Remove resource', '移除资料')
-  return <ModalDialog open closeWatcher={closeWatcher} initialFocus="first-field" onClose={onClose} closeDisabled={pending}
-    title={item?.name ?? t('Add resource', '添加资料')} onSubmit={valid ? submit : undefined}
+  return <ModalDialog open closeWatcher={closeWatcher} initialFocus="first-field" onClose={close} closeDisabled={pending}
+    title={item?.name ?? (allowWorkspace === 'only' ? t('Add working directory', '添加工作目录') : t('Add resource', '添加资料'))} onSubmit={valid ? submit : undefined}
     footer={<>
       {item && <Button variant="danger" size="sm" disabled={pending} onClick={() => setRemoving(true)}>{remove}</Button>}
       <div className="flex-1" />
-      <Button size="sm" variant="ghost" onClick={onClose} disabled={pending}>{t('Cancel', '取消')}</Button>
+      <Button size="sm" variant="ghost" onClick={close} disabled={pending}>{t('Cancel', '取消')}</Button>
       <Button size="sm" variant="primary" disabled={!valid} pending={pending} onClick={submit}>{submitLabel ?? t('Save', '保存')}</Button>
     </>}>
     <Stack gap="md">
       {error && <Callout tone="err">{error}</Callout>}
-      {!item && (allowWorkspace || provider) && <SegmentedControl<ResourcePointer['kind']> value={kind} aria-label={t('Resource type', '资料类型')}
+      {!item && allowWorkspace !== 'only' && (allowWorkspace || provider) && <SegmentedControl<ResourcePointer['kind']> value={kind} aria-label={t('Resource type', '资料类型')}
         onValueChange={next => { setKind(next); setName(''); setPath(''); setChoices([]) }} items={[
           ...(allowWorkspace ? [{ value: 'workspace' as const, label: t('Directory', '工作目录') }] : []),
           { value: 'file', label: t('File', '文件') },
@@ -139,6 +145,9 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
         <Input value={name} maxLength={120} placeholder={display} onChange={e => setName(e.target.value)} />
       </Field>}
     </Stack>
+    <ConfirmDialog danger open={discard} onOpenChange={setDiscard} title={t('Discard resource edits?', '放弃资料修改？')}
+      description={t('Unsaved changes to this resource will be lost.', '此资料的未保存修改将丢失。')}
+      confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')} onConfirm={onClose} />
     {item && <ConfirmDialog danger open={removing} onOpenChange={setRemoving} title={remove}
       description={removeDescription ?? t('The source will be kept.', '原始资料会保留。')} confirmText={t('Remove', '移除')} cancelText={t('Cancel', '取消')}
       onConfirm={() => { setRemoving(false); onChange(others) }} />}
