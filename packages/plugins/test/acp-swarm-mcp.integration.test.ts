@@ -128,7 +128,7 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
     assert.equal(res.status, 200)
     return await res.json() as Array<{ id: string; toolName?: string }>
   }
-  assert.deepEqual((await catalog()).map(a => a.id), ['create_group'])
+  assert.deepEqual((await catalog()).map(a => a.id).sort(), ['create_group', 'dispatch_worker', 'update_group'])
   const reports: string[] = []
   faux.setResponses([
     () => fauxToolMsg('swarm_create_group', { title: 'ACP MCP Integration Swarm', objective: 'Verify external ACP worker posts back through real /api/mcp' }),
@@ -228,7 +228,7 @@ test('T9/T10 E2E: top-level human ACP conversation mounts /api/mcp with hxr~ tok
   assert.ok(String(flow['discoverWfText'] ?? '').includes('builtin:workflow.subagent') && String(flow['discoverWfText'] ?? '').includes('builtin:workflow.run_graph'))
   const swarmActions = JSON.parse(String(flow['discoverSwarmText'])) as Array<{ actionId: string; toolName?: string }>
   assert.equal(swarmActions.find(a => a.actionId === 'builtin:swarm.create_group')?.toolName, 'swarm_create_group')
-  assert.ok(!swarmActions.some(a => a.actionId === 'builtin:swarm.dispatch_worker' || a.actionId === 'builtin:swarm.update_group'))
+  for (const id of ['dispatch_worker', 'update_group']) assert.ok(swarmActions.some(a => a.actionId === `builtin:swarm.${id}`))
   assert.equal(((flow['tools'] ?? []) as Array<{ name: string }>).some((x) => x.name.includes('asks_answer') || x.name.includes('credentials')), false)
   assert.ok(JSON.stringify(flow['selfAbortResult'] ?? {}).includes('self_mutation_forbidden'))
 
