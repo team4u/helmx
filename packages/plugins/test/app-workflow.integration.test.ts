@@ -8,7 +8,8 @@ import { startHub } from '@helmx/hub-http'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import { deferred, fauxToolMsg } from './helpers/plugin-test-env.js'
+import { deferred, fauxToolMsg, waitFor } from './helpers/plugin-test-env.js'
+import { readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
 const ROOT_CONV = 1 as const
 const META = (name: string) => `export const meta = { name: "${name}", description: "d" }\n`
@@ -135,6 +136,22 @@ test('DSL action 派工持久记录直接上游，沿用真实消息来源且不
   assert.deepEqual(child.source, { ...top.source, upstreamExecutionId: nested.id })
   assert.deepEqual(observed, [undefined, undefined])
   assert.ok(runs.every(r => r.workId === undefined && r.revision === undefined))
+})
+
+test('DSL 内部异步 run 继承上游消息用于追溯，不重复唤醒原会话', async t => {
+  const env = await makeWfEnv(t)
+  const { conversations, plugins } = env.kernel
+  const child = `${META('inner')}return 42`
+  const script = `${META('outer')}return (await action('builtin:workflow.run', { script: ${JSON.stringify(child)} })).run.id`
+  env.faux.setResponses([fauxToolMsg('SubagentWorkflow', { script, background: false }), fauxAssistantMessage('done')])
+  await conversations.submitInput(1, 'launch', { requestId: 'launch' })
+  await conversations.waitForIdle(1)
+  const { runs } = await plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 }) as { runs: WorkflowRunSummary[] }
+  const nested = runs.find(run => run.name === 'inner')!
+  assert.equal(nested.source?.requestId, 'launch')
+  await waitFor(() => readPersistedHeader(env.kernel, nested.id).phase === 'settled')
+  assert.ok(!readPersistedHeader(env.kernel, nested.id).notifyParentOnSettle)
+  assert.equal(env.faux.state.callCount, 2)
 })
 
 test('DSL action 跨 run、run_graph 和内联 workflow() 共享嵌套上限，拒绝改标签递归', async (t) => {

@@ -1515,7 +1515,7 @@ export class WorkflowService {
     const inheritedNotify = resolvedPreset?.notify ?? prior?.notify
     const notifyParentOnSettle =
       conversationId !== undefined &&
-      (context?.notifyParentOnSettle === true || (context?.notifyOnDispatch === true && (work !== undefined || context.source?.conversationId === conversationId)) ||
+      (context?.notifyParentOnSettle === true || (context?.notifyOnDispatch === true && (work !== undefined || !!context.inputIds?.length)) ||
         (context?.notifyParentOnSettle === undefined && replayHeader?.notifyParentOnSettle === true))
 
     const header: DslWorkflowRunHeader = compactObj({
