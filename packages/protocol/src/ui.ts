@@ -395,9 +395,8 @@ export interface ConversationRelation {
   source?: true
   /** Only the relationship and explicitly cited completion are visible across scopes. */
   restricted?: true
-  /** Same-scope message activity. These signals do not confer a conversation read receipt. */
-  activity?: 'needs_attention' | 'running' | 'unread_done' | 'idle'
-  unreadCount?: number
+  /** Same-scope requests can contribute attention and execution signals. The host owns completion. */
+  activity?: 'needs_attention' | 'running' | 'idle'
   requestCount?: number
   failed?: true
   /** The specific completion already presented by this relation. */
@@ -420,7 +419,7 @@ export interface ConversationThreadsSlotProps {
   /** Request ID to source conversation for reminders already shown by the host. */
   representedAsks?: ReadonlyMap<string, number>
   onNavigate?: () => void
-  /** Same-scope peers with pending decisions or unread results, including during a new run. */
+  /** changeIds identifies same-scope peers with requests needing attention. */
   registerRelated?: (ids: readonly number[], completions: readonly (readonly [number, number])[], changeIds?: readonly number[]) => () => void
   registerAnchors?: (anchors: ConversationThreadAnchors) => () => void
   entryIds?: readonly number[]

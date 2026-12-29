@@ -4,14 +4,14 @@ import { createCoordination } from './coordination.js'
 import { registerHandoffCandidates } from './handoff-candidates.js'
 import { memberId, topLevel } from './member.js'
 import {
-  handoffInput, markResultReadInput, markResultReadOutput, messageCommand, messageReceipt, relationPage, relationQuery, routeFields, sendInput,
+  handoffInput, messageCommand, messageReceipt, relationPage, relationQuery, routeFields, sendInput,
   type HandoffInput, type MessageCommand, type MessageReceipt, type RelationQuery, type SendInput,
 } from './message-contracts.js'
 import { createDelivery } from './message-delivery.js'
 import { readRelations } from './message-relations.js'
 import { registerReview } from './message-review.js'
 import { createMessageRuntime } from './message-runtime.js'
-import { canReadResult, createMessageDirectory } from './message-scope.js'
+import { createMessageDirectory } from './message-scope.js'
 import { createSender, forbidden } from './message-send.js'
 import { registerMessageService } from './message-service.js'
 import { conflict, createMessageStore, isReply, receipt, route } from './message-store.js'
@@ -44,19 +44,6 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
       const actor = topLevel(ctx, memberId(input.conversationId, context))
       return readRelations(ctx, store, actor, input)
     },
-  })
-  ctx.action({
-    id: 'mark_result_read', idempotent: true, exposeToPrompt: false, scope: { topLevelOnly: true },
-    description: 'Mark exactly one delivered result as read for its recipient.', inputSchema: markResultReadInput, outputSchema: markResultReadOutput,
-    handler: (input: { conversationId: number; messageId: string }, context) => runtime.exclusive(async () => {
-      const id = memberId(input.conversationId, context)
-      topLevel(ctx, id)
-      const row = store.resolve(input.messageId)
-      if (row.targetConversationId !== id || !directory.allowed(id, row.targetScope)) throw forbidden()
-      if (!canReadResult(store, directory, row, id)) throw conflict('Choose a delivered result for this recipient')
-      if (!row.resultRead) await store.save({ ...row, resultRead: true })
-      return { messageId: row.messageId, read: true as const }
-    }),
   })
   async function command(action: 'stop_waiting' | 'withdraw' | 'retry', input: MessageCommand, context: PluginActionContext) {
     const id = memberId(input.conversationId, context)

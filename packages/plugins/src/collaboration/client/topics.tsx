@@ -63,7 +63,7 @@ function HeaderAnchors({ items, register, topics, registerRelated, id, revision 
   const peers = query.error ? [] : query.data?.items.filter(row => !row.restricted) ?? []
   const ids = JSON.stringify([...new Set([...topics.filter(b => !b.restricted).map(b => b.peer.id),
     ...peers.map(row => row.conversationId)])].sort((a, b) => a - b))
-  const changes = JSON.stringify(peers.filter(row => row.activity === 'needs_attention' || row.unreadCount).map(row => row.conversationId))
+  const changes = JSON.stringify(peers.filter(row => row.activity === 'needs_attention').map(row => row.conversationId))
   useEffect(() => registerRelated?.(JSON.parse(ids), [], JSON.parse(changes)), [registerRelated, ids, changes])
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {

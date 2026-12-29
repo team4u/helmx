@@ -21,9 +21,9 @@ export function diagnostic(ctx: HelmxPluginContext, error: unknown) {
   return ctx.host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
 }
 
-export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions' | 'unread'> & {
-  // Meaningful only after confirmed delivery. A later append cannot revoke it.
-  resultRead?: boolean
+export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions'> & {
+  // A correction placed before admission makes this reply historical only.
+  supersededAtAdmission?: true
   fingerprint: string
   source?: ExecutionSource
   userRequested?: true

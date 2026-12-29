@@ -64,10 +64,3 @@ export function sharedRequest(store: MessageStore, row: Envelope) {
   const root = store.records.get(row.rootMessageId)
   return !!root && sameScope(root.sourceScope, row.targetScope) && sameScope(row.sourceScope, row.targetScope)
 }
-
-export function canReadResult(store: MessageStore, directory: MessageDirectory, row: Envelope, id: number) {
-  if (row.targetConversationId !== id || row.intent !== 'result' || row.delivery !== 'delivered' || row.resultRead === undefined || !row.replyTo) return false
-  const owner = store.records.get(row.replyTo)
-  return !!owner && store.answer(owner) === row && sharedRequest(store, owner) && sameScope(row.sourceScope, row.targetScope) &&
-    directory.visible(owner) && directory.visible(row) && directory.placement(id, row.targetScope) === 'current'
-}
