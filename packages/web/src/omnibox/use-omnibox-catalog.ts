@@ -71,14 +71,13 @@ export interface UseOmniboxCatalogOptions {
   scope: OmniboxScope
   contextOnly: boolean
   expanded?: boolean
-  splitMode?: boolean
 }
 
 export interface ExecuteOmniboxItemOptions { forceSplit?: boolean; secondary?: boolean }
 export type OmniboxCatalog = ReturnType<typeof useOmniboxCatalog>
 
 export function useOmniboxCatalog({
-  inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false, splitMode, locateConversation,
+  inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false, locateConversation,
 }: UseOmniboxCatalogOptions) {
   const { activeTarget, activePanel, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
   const workingSet = useConversationWorkingSet()
