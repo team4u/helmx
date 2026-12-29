@@ -20,12 +20,11 @@ import type {
   UiPreferences,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { isPluginSummaryActive, areUiPreferencesEqual, cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, resolveLocalizedText } from '@helmx/protocol/browser'
+import { areUiPreferencesEqual, cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, resolveLocalizedText } from '@helmx/protocol/browser'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts } from '../conversation/composer-inserts.js'
 import { resetRecoverableDrafts } from '../conversation/composer-recovery.js'
-import { draftAddress, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
 import { restoreTopicSession, watchTopicSession } from '../conversation/agent-standby/standby-session.js'
 import type { AgentTarget } from './target-path-model.js'
 import { getStandbyDraft, registerTopic, resetStandbyDrafts, standbyDirtyDraftKeys } from '../conversation/agent-standby/standby-drafts.js'
@@ -36,7 +35,7 @@ import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey, type WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
-import { allowsLocalComposerInput } from './content-protection.js'
+import { allowsLocalComposerInput, protectsComposerInput } from './content-protection.js'
 import { errorText } from './error-text.js'
 import { clearPendingEntries, emptyLiveState, retainConversationWorkingSet, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
@@ -151,7 +150,7 @@ export class HelmxExternalStore {
   private sseWakeupCallback: ((opts?: { force?: boolean }) => void) | null = null
   private disposed = false
   private composerPersistenceEpoch = 0
-  private readonly stopTopicSession: () => void
+  private readonly topicSession: ReturnType<typeof watchTopicSession>
 
   sseCursor: SseCursor | null = null
   private conversationSnapshot?: { cursor: SseCursor; completeIds?: ReadonlySet<number> }
@@ -296,7 +295,11 @@ export class HelmxExternalStore {
     this.cache = new StoreCacheRetentionController(this)
     this.requestActions = createStoreRequestActions(this)
     this.workspaceTabs = new StoreWorkspaceTabsController(this, bootScene, bootResolution)
-    this.stopTopicSession = watchTopicSession(this.uiState, () => this.getComposerPersistenceEpoch() !== undefined)
+    this.topicSession = watchTopicSession(this.uiState, () => {
+      const state = this.getStateInternal()
+      if (!state.auth.authenticated || protectsComposerInput(state)) return 'protected'
+      return state.auth.sseConnected ? 'save' : 'offline'
+    })
     const remembered = this.workspaceTabs.getRememberedRightFrames()
     if (remembered.rememberedRightConversationIds.length > 0) this.zustand.setState(remembered)
 
@@ -404,18 +407,17 @@ export class HelmxExternalStore {
       this.pendingBatchState = null
     }
     if (finalState !== start) {
-      if (finalState.live.plugins !== start.live.plugins && finalState.live.plugins.some(plugin => plugin.protectsContent && isPluginSummaryActive(plugin))) {
-        for (const id of standbyDirtyDraftKeys()) this.uiState.clear(draftAddress(standbyDraftScopeKey(id)), { tier: 'session' })
-      }
+      if (finalState.live.plugins !== start.live.plugins && protectsComposerInput(finalState)) this.topicSession.protect()
       if (start.live.pendingAsks !== finalState.live.pendingAsks) this.askDrafts.retain(finalState.live.pendingAsks)
       this.zustand.setState(finalState, true)
+      if (!start.auth.sseConnected && allowsLocalComposerInput(finalState)) this.topicSession.reconnect()
     }
   }
 
   dispose(): void {
     this.disposed = true
     this.askDrafts.clear()
-    this.stopTopicSession()
+    this.topicSession.dispose()
     this.workspaceTabs.dispose()
     this.cache.dispose()
     this.timelineReaders.clear()

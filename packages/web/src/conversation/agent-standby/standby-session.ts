@@ -63,12 +63,16 @@ export function restoreTopicSession(store: UiStateStore, location: WorkspaceLoca
 }
 
 /** A submit may keep advancing after the tab that started it has unmounted. */
-export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
+export function watchTopicSession(store: UiStateStore, policy: () => 'save' | 'offline' | 'protected') {
+  const deferred = new Set<string>()
   function persist(id: string, draft?: StandbyDraftState) {
     const target = topicById(id)
+    deferred.delete(id)
     if (!target) return
     const key = address(id)
-    if (!draft || !allowed() || !isStandbyDraftDirty(id) || draft.templateSession || draft.uneditedPrefill || draft.inputMeta) {
+    const mode = policy()
+    if (mode === 'offline' && draft?.pendingRequest) deferred.add(id)
+    if (!draft || mode !== 'save' || !isStandbyDraftDirty(id) || draft.templateSession || draft.uneditedPrefill || draft.inputMeta) {
       store.clear(key, session)
       return
     }
@@ -79,7 +83,7 @@ export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
     if (saved) store.set(key, saved, session)
     else store.clear(key, session)
   }
-  return subscribeStandbyDrafts(({ drafts }, previous) => {
+  const dispose = subscribeStandbyDrafts(({ drafts }, previous) => {
     for (const [id, draft] of drafts) {
       const before = previous.drafts.get(id)
       if (before === draft) continue
@@ -91,6 +95,16 @@ export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
     }
     if (drafts.size < previous.drafts.size) for (const id of previous.drafts.keys()) if (!drafts.has(id)) persist(id)
   })
+  return {
+    dispose,
+    protect() {
+      deferred.clear()
+      for (const id of standbyDirtyDraftKeys()) store.clear(address(id), session)
+    },
+    reconnect() {
+      for (const id of [...deferred]) persist(id, getStandbyDraft(id))
+    },
+  }
 }
 
 export function guardTopicUnload(store: UiStateStore) {
