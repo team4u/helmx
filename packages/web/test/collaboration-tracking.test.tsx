@@ -233,7 +233,7 @@ test('cold overview cards show both tracking badges and offer retry after a hist
   }, { tooltip: true }))
 })
 
-test('idle cards retain resolved badges, following headings suppress duplicates and node groups load tracking history', async () => {
+test('idle cards retain both personal badges and node groups load tracking history', async () => {
   let resolveOld!: (value: unknown) => void
   const old = new Promise(resolve => { resolveOld = resolve })
   let read = 0
@@ -251,10 +251,10 @@ test('idle cards retain resolved badges, following headings suppress duplicates 
   }))
   await withOverviewStoreRoot(store, <ConversationOverview />, async ({ host }) => {
     const card = (id: number) => mustQuery(host, `.overview-card[data-conversation-id="${id}"]`)
-    assert.ok(host.querySelector('[data-section="bucket:quiet"] [data-conversation-id="2"]'))
-    assert.ok(host.querySelector('[data-section="bucket:following"] [data-conversation-id="1"]'))
+    assert.ok(host.querySelector('[data-section="bucket:idle"] [data-conversation-id="2"]'))
+    assert.ok(host.querySelector('[data-section="bucket:idle"] [data-conversation-id="1"]'))
     assert.match(card(2).textContent!, /Resolved/)
-    assert.doesNotMatch(card(1).textContent!, /Following/)
+    assert.match(card(1).textContent!, /Following/)
     await act(async () => store.actions.openTarget({ kind: 'overview', params: { group: 'node' } }))
     const publish = (revision: number) => act(async () => store.updateLive(live => ({ ...live, pluginDocs: {
       ...live.pluginDocs, [`${pluginId}/tracking-index`]: { byConversation: { 1: 'open' },

@@ -1,5 +1,5 @@
 import type { ConversationTrackingDoc, HelmxPluginContext } from '@helmx/protocol'
-import type { Coordination, FollowUps } from './contracts.js'
+import type { Coordination } from './contracts.js'
 import { registerDispatchActions } from './dispatch-actions.js'
 import { createDispatchAdmission } from './dispatch-admission.js'
 import type { WorkLedger } from './work-ledger.js'
@@ -18,7 +18,7 @@ import { registerWorkOwnerCandidates } from './work-owner-candidates.js'
 export type { DispatchReceipt, ReportOutput } from './dispatch-actions.js'
 
 export function registerCoordination(
-  ctx: HelmxPluginContext, followUps: FollowUps, ledger: WorkLedger, changed: WorkChanged,
+  ctx: HelmxPluginContext, ledger: WorkLedger, changed: WorkChanged,
 ): Coordination & { projection(): ConversationTrackingDoc['work'] } {
   const runtime = createDispatchRuntime(ctx)
   const directory = createDispatchScope(ctx)
@@ -47,10 +47,10 @@ export function registerCoordination(
   const work = registerWorkActions(ctx, ledger, index, {
     exclusive, running, allowed, ownerBinding, changed, onSubmission, verifyReports: outbox.verifyReports,
     handoffEffects: effects.handoff, cancelEffect: effects.cancelPending, uncertain: effects.uncertain,
-    closeTask: task => lifecycle.closeTask(task), track: task => lifecycle.track(task), drain: task => lifecycle.drain(task),
+    closeTask: task => lifecycle.closeTask(task), drain: task => lifecycle.drain(task),
   })
   const clearProgress = (id: string) => progress.clear(id)
-  const lifecycle = createDispatchLifecycle(ctx, ledger, { followUps, directory, work, effects, outbox, background, onSubmission, clearProgress, changed })
+  const lifecycle = createDispatchLifecycle(ctx, ledger, { directory, work, effects, outbox, background, onSubmission, clearProgress, changed })
   const { report, block } = createDispatchReports(ctx, ledger, { directory, index, effects, lifecycle, confirmWake: work.confirmWake, clearProgress, changed })
   const progress = createDispatchProgress(ctx, ledger, {
     work, block, allowed, uncertain: effects.uncertain, running, background, closeTask: lifecycle.closeTask, changed,

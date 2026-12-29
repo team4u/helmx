@@ -185,7 +185,7 @@ export function createWorkflowPlugin(): PluginDefinition {
     definePlugin(ctx) {
       const runsDoc = ctx.sessionDoc<WorkflowRunSessionDocState>(WORKFLOW_RUNS_DOC, { runs: [] }, { public: true, durable: false })
       const badgesDoc = ctx.doc<WorkflowLocalizedBadgesDocState>(WORKFLOW_RUN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
-      const activityDoc = ctx.doc(WORKFLOW_ACTIVITY_DOC, { rev: 0 }, { public: true, durable: false })
+      const activityDoc = ctx.sessionDoc(WORKFLOW_ACTIVITY_DOC, { rev: 0 }, { public: true, durable: false })
       const runsSignalDoc = ctx.doc<WorkflowRunsSignalDocState>(
         WORKFLOW_RUNS_SIGNAL_DOC,
         { rev: 0, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', activityItems: [], updatedAt: 0 },
@@ -298,8 +298,8 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
         redact: (text) => ctx.host.redact(text),
         onTakeoverUpdated: (prior) => projection.upsertRun(prior),
-        onActivityChanged() {
-          if (!projection.isStopping()) activityDoc.update(({ rev }) => ({ rev: rev + 1 }))
+        onActivityChanged(id) {
+          if (!projection.isStopping()) activityDoc.update(id, ({ rev }) => ({ rev: rev + 1 }))
         },
         host: createWorkflowEngineHost({
           host: {
@@ -393,7 +393,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       registerWorkflowTools(ctx, sharedDispatchDeps)
       ctx.provide<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID, workflows.automation)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
-        activityDoc: WORKFLOW_ACTIVITY_DOC,
+        activityDocs: [WORKFLOW_ACTIVITY_DOC],
         active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
           conversationId, execution: {
             kind: header.kind, id: header.id, title: header.name, status: 'running',

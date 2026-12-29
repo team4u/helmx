@@ -16,7 +16,8 @@ import {
   type ToastNotice,
 } from '../lib/types.js'
 import { clearConvError, markConvRead, markPluginRead, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
-import { collectEnabledPluginIds, conversationSubtreeIds, unreadCompletion } from './conversation-status-model.js'
+import { canMarkResultRead, conversationSubtreeStatus } from './background-activity-model.js'
+import { collectEnabledPluginIds, conversationSubtreeIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   findScreenItem,
   resolveScreenActivitySource,
@@ -26,6 +27,8 @@ import {
 
 export interface ToastDismissModelInput {
   conversations: ReadonlyArray<ConversationSummary>
+  background?: ConversationBackgroundIndex
+  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   pluginDocs: Readonly<Record<string, unknown>>
@@ -81,14 +84,15 @@ export function collectNoticeDismissDocRefs(
 
 function resolveConversationDismissAction(
   conversationId: number,
-  conversations: ReadonlyArray<ConversationSummary>,
+  { conversations, background, trackedAttention }: ToastDismissModelInput,
 ): OmniboxDismissIndicatorAction | null {
   const targetConv = conversations.find((c) => c.id === conversationId)
   if (!targetConv) return null
   const subtree = conversationSubtreeIds(conversations, [conversationId])
   const erroredIds = conversations.filter((c) => c.status === 'error' && subtree.has(c.id)).map((c) => c.id)
   if (erroredIds.length) return clearConvError(erroredIds)
-  return unreadCompletion(targetConv) ? markConvRead(conversationId) : null
+  const tree = conversationSubtreeStatus(targetConv, conversations, background, trackedAttention)
+  return canMarkResultRead(tree) ? markConvRead(conversationId) : null
 }
 
 function dismissSource(target: Extract<ResolvedTarget, { kind: 'screen' }>, screens: ToastDismissModelInput['screens']) {
@@ -131,7 +135,7 @@ export function resolveToastDismissAction(
   if (target === null) return null
 
   if (target.kind === 'conversation') {
-    return resolveConversationDismissAction(target.conversationId, input.conversations)
+    return resolveConversationDismissAction(target.conversationId, input)
   }
   if (target.kind === 'screen') {
     return resolveScreenDismissAction(target, input)

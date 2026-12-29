@@ -28,16 +28,15 @@ export function createCoordination(
         }
       })
     },
-    workAttention(id, scope, executions) {
+    needsAttention(id, scope, executions) {
       assertRunning()
-      let owner = false
       for (const task of ledger.byTarget.get(id) ?? []) {
-        if (!unfinished(task) || !directory.allowed(task) || (scope && !sameScope(task.scope ?? task.targetScope, scope))) continue
+        if (!unfinished(task) || (scope && !sameScope(task.scope ?? task.targetScope, scope))) continue
+        if (!directory.allowed(task)) continue
         const work = index.view(task, executions?.filter(e => e.workId === task.workId))
-        if (work.executionFailed) return 'failed'
-        owner ||= !!work.requiresUser
+        if (work.requiresUser || work.executionFailed) return true
       }
-      return owner ? 'owner' : undefined
+      return false
     },
     pending(id) {
       assertRunning()

@@ -36,7 +36,7 @@ function matchesAncestorPath(byId: ReadonlyMap<number, ConversationSummary>, id:
 }
 
 // Each outgoing batch is checked against the latest store snapshot, even before React commits a directory update.
-export function useConversationScopeCheck(scopeKey?: string) {
+export function useConversationScopeCheck(scopeKey?: string, resolved?: readonly ConversationDirectory[]) {
   const store = useHelmxExternalStore()
   const { t } = useWebLocale()
   return useMemo(() => {
@@ -46,12 +46,17 @@ export function useConversationScopeCheck(scopeKey?: string) {
       if (!store || !store.getAuthSlice().sseConnected) return t('shell.connection.cannotConnect')
       const sources = directorySources(store.getGroupedUi().sidebarItems, store.getPlugins())
       const independent = scopeKey === 'independent'
-      const directories = sources.flatMap(({ item, key }) => readConversationDirectory(item, store.getPluginDoc(key), store.getLocale()) ?? [])
+      const directories = sources.flatMap(({ item, key }) => {
+        const current = readConversationDirectory(item, store.getPluginDoc(key), store.getLocale())
+        if (!current?.membership || !resolved) return current ?? []
+        // Embedded actions also depend on the viewer. Never reuse point reads across directory snapshots.
+        return resolved.find(d => d.key === current.key && d.membership?.snapshot === current.membership?.snapshot) ?? []
+      })
       const scope = resolveConversationScope(directories, scopeKey)
       if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
       // The server rechecks point-backed membership under its write reservation.
       const point = scope ? !!scope.directory.membership : directories.some(directory => directory.membership)
-      const matches = point ? () => true : conversationRootFilter(scope, directories)
+      const matches = point && !resolved ? () => true : conversationRootFilter(scope, directories)
       const { summaryById } = store.getState()
       if (!matches || ids.some(id => {
         if (store.isConversationKnownDeleted(id)) return true
@@ -61,7 +66,7 @@ export function useConversationScopeCheck(scopeKey?: string) {
         return !matches({ id: rootId })
       })) return error
     }
-  }, [store, scopeKey, t])
+  }, [store, scopeKey, t, resolved])
 }
 
 export function useConversationGrouping<T extends string>(requested: T, scopeKey?: string) {

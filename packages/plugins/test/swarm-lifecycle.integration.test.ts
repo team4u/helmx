@@ -109,16 +109,11 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     const create = () => execDerivedTool<{ groupId: string }>(env.kernel, 'swarm_create_group', { title: 'Review', workId }, { conversationId: id, callId: 'same' })
     const { groupId } = (await create()).structuredOutput
     assert.equal((await create()).structuredOutput.groupId, groupId)
-    const revision = () => plugins.getPublicDoc(SWARM_PLUGIN_ID, activity.activityDoc!).value
-    const initial = revision()
     const { workerConversationId } = await env.dispatchWorker({ name: 'reader', prompt: 'review', wake: false }, id)
-    const recruited = revision()
-    assert.notEqual(recruited, initial)
     const active = () => activity.active(new Set([id])).map(({ execution: r }) => [r.workId, r.revision, r.id, r.childConversationIds])
     await activity.abortWork!(workId, 3)
     assert.deepEqual(active(), [[workId, 4, groupId, [workerConversationId]]])
     await activity.abortWork!(workId, 4)
-    assert.notEqual(revision(), recruited)
     assert.deepEqual(active(), [])
     await assertRejectsCode(create, 'swarm_group_closed')
     const { group } = await env.boardStatus(groupId)

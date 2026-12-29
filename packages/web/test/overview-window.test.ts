@@ -26,7 +26,7 @@ test('项目归档总览跨角色翻页只保留有界卡片，回读和批选�
   const fixture = groupDirectoryFixture()
   let roots = Array.from({ length: TOTAL }, (_, index) => conv({ id: index + 1,
     profileId: index % 2 ? 'assistant' : 'coder', tags: [ARCHIVED_TAG],
-    title: `Cold #${index + 1}`, quiet: true, status: 'working', unread: true,
+    title: `Cold #${index + 1}`,
   }))
   const store = overviewStore({ ...fixture, conversations: [], pluginDocs: {
     'demo:teams/roster': { ...fixture.pluginDocs['demo:teams/roster'], byConversation: Object.fromEntries(roots.map(root => [root.id, 'a'])) },
@@ -86,9 +86,7 @@ test('项目归档总览跨角色翻页只保留有界卡片，回读和批选�
     const group = current.sections[0]!
     const evicted = group.slots[2 * CONVERSATION_TREE_DEFAULT_LIMIT + 1]!
     assert.ok(!evicted.card)
-    const loaded = current.selection.groups.get(group.key)!.roots
-    assert.ok(!loaded.some(row => row.root.id === evicted.id))
-    assert.partialDeepStrictEqual(loaded[0]?.root, { status: 'working', unread: true, quiet: true })
+    assert.ok(!current.selection.groups.get(group.key)?.roots.some(row => row.root.id === evicted.id))
     const signal = new AbortController().signal
     const start = requests.length
     const choices = await current.selection.readRemaining([group.key], signal)

@@ -30,7 +30,7 @@ export const conversationTreeQuerySchema = s.object({
   metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
   metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
   rootsOnly: s.optional(s.boolean({ description: 'Match only roots and keep their tree activity on each row.' })),
-  recentQuiet: s.optional(s.literal(true, { description: 'Return a single updatedAt-ordered page of unpinned quiet human roots in scope, including resolved roots and excluding open follows.' })),
+  recentIdle: s.optional(s.literal(true, { description: 'Return a single updatedAt-ordered page of unpinned idle human roots in scope, regardless of follow-up marks.' })),
   includeDirectoryMatches: s.optional(s.boolean({ description: 'Match text against linked directory labels, nodes and paths. Defaults to true.' })),
   rowsRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Require the rows and sort keys to match a previous response.' })),
   groupKey: s.optional(groupKey),
@@ -39,7 +39,7 @@ export const conversationTreeQuerySchema = s.object({
   anchorRowId: s.optional(POS),
   limit: s.optional(s.integer({ minimum: 1, maximum: CONVERSATION_TREE_MAX_LIMIT })),
 }, { not: { anyOf: [
-  { required: ['recentQuiet'], anyOf: [
+  { required: ['recentIdle'], anyOf: [
     { required: ['q'] }, { required: ['bucket'] }, { required: ['source'] }, { required: ['groupBy'] },
     { required: ['groupsOnly'] }, { required: ['groupKey'] }, { required: ['rowsRevision'] },
     { required: ['before'] }, { required: ['after'] }, { required: ['anchorRowId'] },
@@ -47,7 +47,7 @@ export const conversationTreeQuerySchema = s.object({
     { required: ['includeOptions'], properties: { includeOptions: { const: true } } },
   ] },
   { required: ['selectionOnly'], anyOf: [
-    { required: ['groupsOnly'] }, { required: ['anchorRowId'] }, { required: ['recentQuiet'] },
+    { required: ['groupsOnly'] }, { required: ['anchorRowId'] }, { required: ['recentIdle'] },
   ] },
   { required: ['metadataOffset'], not: { required: ['metadataRevision', 'groupsOnly'], properties: { groupsOnly: { const: true } } } },
   { required: ['metadataRevision'], not: { required: ['metadataOffset'] } },
@@ -63,11 +63,11 @@ export const conversationTreeQuerySchema = s.object({
 const summary = CONVERSATION_DTO_SCHEMAS.summary.properties
 const selectionRoot = {
   id: POS, ownedBy: field.choice(['human', 'helmx'] as const), status: summary.status, parentConversationId: summary.parentConversationId,
-  pinned: summary.pinned, unread: summary.unread, quiet: summary.quiet, tags: summary.tags, stateChangeSeq: summary.stateChangeSeq,
+  pinned: summary.pinned, unread: summary.unread, tags: summary.tags, stateChangeSeq: summary.stateChangeSeq,
 }
 const cardConversation = s.object({
   ...selectionRoot, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
-  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership,
+  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership, quiet: summary.quiet,
   pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince, completionSeq: summary.completionSeq,
   failureTaskId: summary.failureTaskId, lastEntryId: summary.lastEntryId,
   runStartedAt: summary.runStartedAt, runDurationMs: summary.runDurationMs,
@@ -108,7 +108,7 @@ export const conversationTreeQueryResultSchema = s.object({
     activity: s.literal('native'), tracking: s.enum(['public', 'unavailable'] as const),
     unavailableDirectories: s.array(field.nonEmpty),
   }),
-  counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, quiet: COUNT, archived: COUNT }),
+  counts: s.object({ all: COUNT, needs_attention: COUNT, running: COUNT, unread_done: COUNT, idle: COUNT, archived: COUNT }),
   metadataRevision: s.optional(field.nonEmpty),
   nextMetadataOffset: field.optNonNegInt,
   options: s.optional(s.object({

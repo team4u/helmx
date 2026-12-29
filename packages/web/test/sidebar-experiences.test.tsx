@@ -19,7 +19,6 @@ import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/
 import { jsonOk, stubFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makePlugin, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
 import { archiveQueryFixture, cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
-import { sidebarQueryFixture } from './helpers/sidebar-query-fixture.js'
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { withMobileApp } from './helpers/mobile-app.js'
@@ -67,7 +66,7 @@ beforeEach(() => {
   const fetchBefore = globalThis.fetch
   stub = stubFetchJson({
     'POST /api/conversations/query': (call: RecordedFetchCall) => queryReply
-      ? queryReply(call) : sidebarQueryFixture(queryStore, call.json as ConversationTreeQuery),
+      ? queryReply(call) : archiveQueryFixture(queryStore, call.json as ConversationTreeQuery),
   }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
 })
 
@@ -209,7 +208,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
       changeRows = false
       return jsonOk({ error: { message: 'Rows changed', code: 'conversation_query_rows_changed' } }, 409)
     }
-    const reply = { ...sidebarQueryFixture(store, { ...input, limit: 1 }, server), seq: store.getLiveState().seq }
+    const reply = { ...archiveQueryFixture(store, { ...input, limit: 1 }, server), seq: store.getLiveState().seq }
     if (input.q === 'warm') await oldReply.promise
     return reply
   }
@@ -255,7 +254,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
     assert.deepEqual(store.getSidebarWorkingSet(), [42, 1, 47])
     const releaseCalls = stub.calls.map(call => call.json as ConversationTreeQuery | undefined).filter(call => call?.q === 'release')
     assert.equal(releaseCalls.filter(call => !call?.groupKey).length, 2)
-    assert.ok(releaseCalls.some(call => call?.groupKey === 'bucket:quiet' && call.after))
+    assert.ok(releaseCalls.some(call => call?.groupKey === 'bucket:idle' && call.after))
     await filterByProject(container, 'Alpha')
     await filterByProfile(container, '编码专员')
     await waitForCondition(() => rootIds(container).join() === '42')
@@ -281,7 +280,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
     }))
     await waitForCondition(() => store.getSidebarWorkingSet().length === 0)
     await actType(input, '#46')
-    await waitForCondition(() => !!container.querySelector('[data-conversation-id="46"] .status-dot-background'))
+    await waitForCondition(() => !!container.querySelector('[data-conversation-id="46"] .status-dot-working'))
     await actKey(input, 'Enter')
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 46 })
     assert.equal(store.getConversationSummary(46), undefined)
@@ -489,7 +488,7 @@ test('定位冷会话在点查归属完成后才决定是否清除项目筛选',
   } finally { reads.restore() }
 })
 
-test('稀疏快照按项目读取最近八个安静根，并保留快照外的关注和定位目标', async () => {
+test('稀疏快照按项目读取最近八个空闲根，显示手动标记并保留定位目标', async () => {
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']
   const outside = Array.from({ length: 8 }, (_, index) => conv({ id: index + 1, updatedAt: 1_000 + index }))
@@ -513,7 +512,7 @@ test('稀疏快照按项目读取最近八个安静根，并保留快照外的�
   store.observeConversationSnapshot(snapshot, snapshot.conversations)
   store.updateLive(prev => applySnapshot(prev, snapshot))
   const server = [...snapshot.conversations, ...scoped, followed, child, archived]
-  queryReply = ({ json }) => sidebarQueryFixture(store, json as ConversationTreeQuery, server)
+  queryReply = ({ json }) => archiveQueryFixture(store, json as ConversationTreeQuery, server)
   const fetchBeforeRetained = globalThis.fetch
   const retained = stubFetchJson({
     'GET /api/conversations?*': ({ search }: RecordedFetchCall) => {
@@ -525,15 +524,16 @@ test('稀疏快照按项目读取最近八个安静根，并保留快照外的�
   }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBeforeRetained(input, init) })
   try {
     const container = await renderList(store)
-    assert.deepEqual(rootIds(container), [40, 41, 8, 7, 6, 5, 4, 3, 2, 1])
+    assert.deepEqual(rootIds(container), [40, 41, 8, 7, 6, 5, 4, 3, 2])
     assert.equal(stub.calls.length, 0)
     await filterByProject(container, 'Alpha')
-    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 27])
+    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26])
+    assert.ok(container.querySelector('[data-group-key="bucket:idle"] [data-conversation-id="41"] .sidebar-tracking'))
     assert.ok(container.querySelector('[data-conversation-id="22"] .sidebar-tracking'))
-    assert.deepEqual(stub.calls[0]?.json, { scope: 'groups:demo:teams/roster/a', locale: 'en', rootsOnly: true, recentQuiet: true, limit: 8 })
+    assert.deepEqual(stub.calls[0]?.json, { scope: 'groups:demo:teams/roster/a', locale: 'en', rootsOnly: true, recentIdle: true, limit: 8 })
     await requestLocate(child.id)
     await waitForCondition(() => !!container.querySelector('[data-conversation-id="29"][data-located="true"]'))
-    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 27, 29])
+    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 29])
     assert.ok(document.activeElement === container.querySelector('[data-conversation-id="29"] .nav-open'))
     assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 40])
     const retainedIds = retained.calls.flatMap(call => JSON.parse(new URLSearchParams(call.search).get('conversationIds') ?? '[]') as number[])
@@ -544,7 +544,7 @@ test('稀疏快照按项目读取最近八个安静根，并保留快照外的�
     assert.ok(!rootIds(container).includes(liveChild.id))
     await requestLocate(liveChild.id)
     await waitForCondition(() => document.activeElement === container.querySelector('[data-conversation-id="28"] .nav-open'))
-    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 27, 28])
+    assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 28])
   } finally { retained.restore() }
 })
 
@@ -584,11 +584,11 @@ test('项目筛选分别记住折叠与滚动位置', async () => {
     assert.equal(scroller().scrollTop, 0)
     await filterByProject(container, 'Alpha')
     assert.equal(scroller().scrollTop, 126)
-    await actClick(container.querySelector('[data-group-key="bucket:quiet"] .sidebar-overview-section-toggle'))
+    await actClick(container.querySelector('[data-group-key="bucket:idle"] .sidebar-overview-section-toggle'))
     await filterByProject(container, 'Beta')
     assert.deepEqual(rootIds(container), [2])
     await filterByProject(container, 'Alpha')
-    assert.ok(container.querySelector('[data-group-key="bucket:quiet"] [aria-expanded="false"]'))
+    assert.ok(container.querySelector('[data-group-key="bucket:idle"] [aria-expanded="false"]'))
   } finally { height.mockRestore() }
 })
 
@@ -663,7 +663,8 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [
       conv({ id: 1, title: '个人助理', cwd: '/work/app', updatedAt: now - 1000, createdAt: now - 1000 }),
-      conv({ id: 2, title: '后台构建', profileId: 'coder', cwd: '/personal/app', status: 'working', doing: '', pinned: true, updatedAt: now - 2000, createdAt: now - 2000 }),
+      conv({ id: 2, title: '后台构建', profileId: 'coder', cwd: '/personal/app', status: 'working', quiet: true, unread: true,
+        doing: 'Internal build', runStartedAt: now - 2000, pinned: true, updatedAt: now - 2000, createdAt: now - 2000 }),
       conv({ id: 3, title: '昨日调研', profileId: 'coder', cwd: '/solo/docs', updatedAt: now - 86_400_000, createdAt: now - 86_400_000 }),
       conv({ id: 4, title: '个人项目', profileId: 'coder', cwd: '/personal/app', updatedAt: now - 3000, createdAt: now - 3000 }),
     ],
@@ -672,14 +673,17 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     const container = await renderList(store)
     assert.equal(container.querySelector<HTMLElement>('.sidebar-overview-section')?.dataset.groupKey, 'pinned')
     const pinnedRow = findRowByTitle(container, '后台构建')
-    assert.ok(pinnedRow.classList.contains('sidebar-overview-item-pinned') && pinnedRow.querySelector('.sidebar-pin-indicator') !== null && pinnedRow.querySelector('.sidebar-overview-meta-time')?.textContent?.match(/^[0-9]+s$/) !== null && pinnedRow.querySelector('.conv-activity-line') === null)
+    assert.ok(pinnedRow.classList.contains('sidebar-overview-item-pinned') && pinnedRow.querySelector('.sidebar-pin-indicator'))
+    assert.ok(pinnedRow.querySelector('.status-dot-working') && !pinnedRow.querySelector('.status-dot-done, .conv-activity-line'))
+    assert.match(pinnedRow.querySelector('.sidebar-overview-meta-time')?.textContent ?? '', /^\d+s$/)
+    assert.doesNotMatch(pinnedRow.textContent!, /Internal build/)
 
     // 空闲且无补充信息的会话单行：标题行内直接带更新时间，不再有第二行元信息
     const dupRow = findRowByTitle(container, '个人助理')
     assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null && dupRow.querySelector('.helmx-working-set-row-head time') !== null && dupRow.querySelector('.helmx-working-set-row-meta') === null)
     // 空闲行的角色与时间都在标题行。
-    const quietRole = findRowByTitle(container, '昨日调研')
-    assert.ok(quietRole.querySelector('.helmx-working-set-row-head .sidebar-overview-meta-profile')?.textContent === '编码专员' && quietRole.querySelector('.helmx-working-set-row-meta') === null && quietRole.querySelector('.helmx-working-set-row-head time') !== null)
+    const idleRole = findRowByTitle(container, '昨日调研')
+    assert.ok(idleRole.querySelector('.helmx-working-set-row-head .sidebar-overview-meta-profile')?.textContent === '编码专员' && idleRole.querySelector('.helmx-working-set-row-meta') === null && idleRole.querySelector('.helmx-working-set-row-head time') !== null)
     // 活跃会话保留第二行：角色（多角色时不可推导）+ 进度摘要 + 运行计时
     const runningMeta = pinnedRow.querySelector('.helmx-working-set-row-meta')!
     assert.ok(runningMeta.querySelector('.sidebar-overview-meta-profile')?.textContent === '编码专员' && pinnedRow.querySelector('.helmx-working-set-row-head time') === null)
@@ -735,16 +739,16 @@ test('locating a child focuses its root in a collapsed group and warns on archiv
     ],
   })
   const container = await renderList(store)
-  const quietToggle = container.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
-  await actClick(quietToggle)
-  assert.equal(quietToggle.getAttribute('aria-expanded'), 'false')
+  const idleToggle = container.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
+  await actClick(idleToggle)
+  assert.equal(idleToggle.getAttribute('aria-expanded'), 'false')
 
   let scrolled = false
   HTMLElement.prototype.scrollIntoView = function () { scrolled = true }
   await requestLocate(11)
   await flushMicrotasks()
   const rootRow = container.querySelector<HTMLElement>('[data-conversation-id="10"]')!
-  assert.ok(quietToggle.getAttribute('aria-expanded') === 'true' && rootRow.dataset.located === 'true' && scrolled && document.activeElement === rootRow.querySelector('.nav-open'))
+  assert.ok(idleToggle.getAttribute('aria-expanded') === 'true' && rootRow.dataset.located === 'true' && scrolled && document.activeElement === rootRow.querySelector('.nav-open'))
   assert.deepEqual(rootIds(container), [10])
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 11 })
 

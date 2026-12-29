@@ -381,7 +381,7 @@ export class RunCoordinatorCore {
   private activityChanged(run: ActiveRun): void {
     if (run.conversationId === undefined) return
     try {
-      this.onActivityChanged?.()
+      this.onActivityChanged?.(run.conversationId)
     } catch (error) {
       writeRedactedStderr(this.redact, `workflow ${run.runId}: activity signal failed`, error)
     }
@@ -698,7 +698,7 @@ export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   resolveWork?: WorkBindingCapability['resolve']
   confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
-  onActivityChanged?: () => void
+  onActivityChanged?: (id: number) => void
   writeStderr?: (chunk: string) => void
 }
 

@@ -122,9 +122,9 @@ test('activityDoc 在运行开始、子会话集合改变和结算时各通知�
   await fixture.withHost(async host => {
     const activity = host.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)[0]!.impl
     const snapshots: Array<number[] | undefined> = []
-    const unsubscribe = backend.onEvent('plugin.doc.updated', payload => {
+    const unsubscribe = backend.onEvent('plugin.session_doc.updated', payload => {
       const { doc } = payload as { doc: { pluginId: string; name: string } }
-      if (doc.pluginId === 'builtin:workflow' && doc.name === activity.activityDoc) {
+      if (doc.pluginId === 'builtin:workflow' && doc.name === activity.activityDocs[0]) {
         snapshots.push(activity.active(new Set([1]))[0]?.execution.childConversationIds)
       }
     })
@@ -146,9 +146,9 @@ test('工作流独立启停时活动信号跟随子代理，独立运行不影�
   await host.disable('builtin:workflow')
   assert.deepEqual(providers(), [])
   await host.enable('builtin:workflow')
-  const { activityDoc } = providers()[0]!.impl
+  const [activityDoc] = providers()[0]!.impl.activityDocs
   assert.ok(activityDoc)
-  const readActivity = () => host.getPublicDoc('builtin:workflow', activityDoc).value
+  const readActivity = () => host.getPublicSessionDoc('builtin:workflow', activityDoc, 1).value
   assert.deepEqual(readActivity(), { rev: 0 })
   const { run } = await runWf(host, 'standalone', 'return 1', { wait: true })
   assert.equal(run.conversationId, undefined)

@@ -1,4 +1,5 @@
 import {
+  CONVERSATION_ACTIVITY_BUCKETS, conversationActivityBucket, hasUnreadConversationResult,
   formatShortcutDisplay,
   isApplePlatform as isProtocolApplePlatform,
   isOmniboxSurfaceKind,
@@ -19,7 +20,7 @@ import { hasVisibleOverlayElement, isElementVisibleInDocument } from '@helmx/ui'
 import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget, RightStageFrame } from '../lib/types.js'
-import { collectEnabledPluginIds, isHumanSelectableProfile, isVisibleRun, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { collectEnabledPluginIds, isHumanSelectableProfile, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { buildNewTopicCandidates, type AgentStandingsInput } from './sidebar-model.js'
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'helmx:sidebar-collapsed'
@@ -349,9 +350,11 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
 }
 
 export function resolveAttentionTier(c: ConversationSummary, background?: ConversationBackgroundIndex) {
-  if (c.status === 'error' || isWaitingForUser(c)) return 0
-  if (background?.get(c.id)?.active) return 2
-  return unreadCompletion(c) ? 1 : isVisibleRun(c) ? 2 : 3
+  const bucket = conversationActivityBucket({
+    hasError: c.status === 'error', hasWaiting: c.status === 'blocked' || c.pendingAskCount > 0,
+    hasMachineActive: c.status === 'working' || !!background?.get(c.id)?.active || !!c.contextUsage?.compacting,
+  }, hasUnreadConversationResult(c))
+  return CONVERSATION_ACTIVITY_BUCKETS.indexOf(bucket)
 }
 
 export function selectRecentConversationsForPalette(

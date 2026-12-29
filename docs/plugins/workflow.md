@@ -218,7 +218,7 @@ helmx workflows run --preset weekly-report --wait
 ### 存储、投影与能力提供
 
 - **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（含可选 `presetId`/`presetName`；接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），`ctx.kv('presets')` 存储跨端同步的快捷预设 `WorkflowPreset`，完整详情原子写至 `<ctx.dataDir>/runs/<runId>.detail.json`（`128` 项 LRU 缓存，含已脱敏 `args` 与 `argsRedacted` 标记），JSONL 账本平铺位于 `<ctx.dataDir>/runs/<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
-- `ConversationActivityCapability.activityDoc` 指向公开的瞬态文档 `run-activity`。绑定会话的运行进入或离开在途集合、首次关联某个子会话时，`rev` 递增。订阅方收到变化后用 `active()` 读取运行与子会话。重复关联、进度更新和独立运行不触发这个信号。工作流可独立于协作插件启停。
+- `ConversationActivityCapability.activityDocs` 声明公开的会话级瞬态文档 `run-activity`。绑定会话的运行进入或离开在途集合、首次关联某个子会话时，`rev` 递增。订阅方收到变化后用 `active()` 读取运行与子会话。重复关联、进度更新和独立运行不触发这个信号。工作流可独立于协作插件启停。
 - **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，含 `{ rev, runningCount, standaloneRunningCount, tone, updatedAt, activityItems }`：`tone` 驱动入口语义色；`activityItems` 通过 `library` 屏 `ScreenSpec.activity` 仅投影在途与未读终态独立运行至桌面命令面板与移动端切换器的「活动」列表，`quietNotify: false` 避免与 `standalone-notify` 重复弹系统通知）；启动时从 `ctx.kv('runs')` 重建（历史已终态运行不标未读），停用不落盘。
 - **进程内事件与能力提供**：发布 `workflow.updated` 与 `workflow.settled`（`broadcast: false`）；向宿主提供 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）、`helmx.planning-orchestration-tools`（含 `workflow_steer`）与 `helmx.search`。
 

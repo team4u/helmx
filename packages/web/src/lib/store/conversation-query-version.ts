@@ -1,4 +1,4 @@
-import { collectBackgroundBadgeDocs, isVisibleConversationRun, sameJsonValue, type ConversationSummary } from '@helmx/protocol/browser'
+import { collectBackgroundBadgeDocs, isConversationRunning, sameJsonValue, type ConversationSummary } from '@helmx/protocol/browser'
 import { directorySources } from '../../overview/use-conversation-grouping.js'
 import { trackingSources } from '../../overview/use-conversation-tracking.js'
 import { summaryChange } from '../conversation-index.js'
@@ -9,7 +9,7 @@ function summaryChanged(a: ConversationSummary | undefined, b: ConversationSumma
   if (a === b) return false
   if (!a || !b) return true
   // Projection revisions include each member's sequence. Pending approvals can preserve it
-  // across flag edits, and recency independently selects representatives and quiet roots.
+  // across flag edits, and recency independently selects representatives and idle roots.
   return a.stateChangeSeq !== b.stateChangeSeq || a.updatedAt !== b.updatedAt || a.createdAt !== b.createdAt ||
     a.parentConversationId !== b.parentConversationId || a.ownedBy !== b.ownedBy || a.hasGroupMembership !== b.hasGroupMembership ||
     a.title !== b.title || a.profileId !== b.profileId || a.nodeId !== b.nodeId || a.cwd !== b.cwd || a.model !== b.model ||
@@ -17,7 +17,7 @@ function summaryChanged(a: ConversationSummary | undefined, b: ConversationSumma
     a.pendingAskCount !== b.pendingAskCount || a.pendingAskSince !== b.pendingAskSince || a.runStartedAt !== b.runStartedAt ||
     a.completionSeq !== b.completionSeq || a.failureTaskId !== b.failureTaskId ||
     (a.contextUsage?.compacting === true) !== (b.contextUsage?.compacting === true) ||
-    (isVisibleConversationRun(b) && a.doing !== b.doing) || (b.status === 'error' && a.lastError !== b.lastError) ||
+    (isConversationRunning(b) && !b.quiet && a.doing !== b.doing) || (b.status === 'error' && a.lastError !== b.lastError) ||
     !sameJsonValue(a.tags, b.tags)
 }
 

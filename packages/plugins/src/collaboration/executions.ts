@@ -85,7 +85,7 @@ export function watchWorkExecutions(ctx: HelmxPluginContext, ledger: WorkLedger,
       for (const [id, runs] of previous.rows) invalidate(id, runs)
     }
     for (const provider of providers) {
-      if (doc && (provider.pluginId !== doc.pluginId || provider.impl.activityDoc !== doc.name)) continue
+      if (doc && (provider.pluginId !== doc.pluginId || !provider.impl.activityDocs.includes(doc.name))) continue
       const previous = snapshots.get(provider.impl)
       const errors: string[] = []
       const rows = boundRuns(ctx, ledger, ledger.targetIds, errors, [provider])

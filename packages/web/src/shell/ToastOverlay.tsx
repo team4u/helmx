@@ -5,7 +5,7 @@ import { isImeComposing } from '../lib/ime.js'
 import { isBriefNotice, isTransientNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
-  useConversationWorkingSet,
+  useConversationWorkingSet, useHelmxSelector,
   useGroupedUi,
   useHelmxExternalStore,
   useNotices,
@@ -73,6 +73,8 @@ const subscribeToVisibility = (listener: () => void) => {
 
 function ToastOverlayList({ notices, container = null, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
   const liveConversations = useConversationWorkingSet()
+  const background = useHelmxSelector(s => s.conversationBackground.snapshot.byConversation)
+  const trackedAttention = useHelmxSelector(s => s.workspaceTabs.trackedAttention)
   const store = useHelmxExternalStore()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -308,7 +310,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
           const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : n.level === 'success' ? 'check' : 'info'
           const isActionPending = pendingActionIds.has(n.id)
           const custom = n.action
-          const indicator = resolveToastDismissAction(n, { conversations, plugins, screens: groupedUi.screens, pluginDocs })
+          const indicator = resolveToastDismissAction(n, { conversations, background, trackedAttention, plugins, screens: groupedUi.screens, pluginDocs })
           const target = resolveNoticeTarget(n, conversations)
           const button = { variant: 'inline', size: 'xs', disabled: isActionPending } as const
           const actionCount = [custom, indicator, target].filter(Boolean).length

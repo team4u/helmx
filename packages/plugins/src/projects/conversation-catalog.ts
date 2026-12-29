@@ -1,4 +1,5 @@
 import { HelmxError, isConversationArchived, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { activitySnapshot } from '../collaboration/activity.js'
 import { collectTrees } from '../collaboration/query-scope.js'
 import { PROJECT_MEMBERSHIP_DOC, projectConversationIdSchema, projectIdSchema } from './contracts.js'
 import type { ProjectStore } from './store.js'
@@ -19,7 +20,9 @@ export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readon
   const summaries = new Map<string, ProjectSummary>(projectIds.map(projectId => [projectId, { projectId, count: 0, running: 0 }]))
   if (!summaries.size) return []
   const waiting = new Map<string, ConversationPosition>()
-  for (const members of collectTrees(ctx, store.memberIds()).trees) {
+  const { trees, ids } = collectTrees(ctx, store.memberIds())
+  const activity = activitySnapshot(ctx, ids)
+  for (const members of trees) {
     const id = members[0]
     const projectId = store.membership(id)?.projectId
     const group = projectId && summaries.get(projectId)
@@ -29,14 +32,14 @@ export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readon
     const consultation = isConsultation(root)
     if (!consultation) group.count++
     if (isConversationArchived(root)) continue
-    for (const member of members) {
-      const c = member === id ? root : ctx.host.getConversation(member)
+    const { states, bucket } = activity.summarize(root, members, { pluginId: ctx.pluginId, id: group.projectId })
+    if (!consultation && bucket === 'running') group.running++
+    for (const c of states) {
       const current = waiting.get(group.projectId)
       if (c.pendingAskCount > 0 && (!current || newest(c, current) < 0)) {
         waiting.set(group.projectId, { id: c.id, updatedAt: c.updatedAt })
         group.waiting = { id: c.id, title: ctx.host.redact(c.title) }
       }
-      if (!consultation && c.status === 'working') group.running++
     }
     const current = group.recent
     if (!consultation && (!current || newest(root, current) < 0)) {

@@ -669,8 +669,8 @@ export function workIdentity(binding?: { workId?: string; revision?: number }) {
 /** Cross-conversation projections and revision-scoped cancellation, without exposing journals or group internals. */
 export const CONVERSATION_ACTIVITY_CAPABILITY_ID = 'helmx.conversation-activity' as const
 export interface ConversationActivityCapability {
-  /** Public projection that changes when executions start or settle. */
-  activityDoc?: string
+  /** Public session projections that signal changes to the owning conversation's executions. */
+  readonly activityDocs: readonly string[]
   active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
   abortWork?(workId: string, revision: number): Promise<void>
   /** Includes settled records. When supplied, conversationId must be the direct parent or a recorded child. */

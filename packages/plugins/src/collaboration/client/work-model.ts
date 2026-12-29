@@ -10,9 +10,9 @@ type Text = ReturnType<typeof useText>
 
 export function workSignal(work: WorkSummary, worker?: ConversationSummary, unread = false) {
   if (work.executionFailed || worker?.status === 'error') return 'failed'
-  if (work.ask || work.requiresUser || worker?.status === 'blocked' || worker?.pendingAskCount) return 'blocked'
+  if (work.requiresUser || worker?.status === 'blocked' || worker?.pendingAskCount) return 'blocked'
+  if (worker?.status === 'working' || work.hasRunningExecution) return 'working'
   if (unread) return 'done'
-  if (worker?.status === 'working' && !worker.quiet || work.phase === 'active' && work.runIds?.length) return 'working'
 }
 
 export function phaseStatus(work: WorkSummary, t: Text) {
@@ -22,7 +22,7 @@ export function phaseStatus(work: WorkSummary, t: Text) {
   if (work.admission === 'sending') return { label: t('Sending', '投递中'), tone: 'accent' } as const
   if (work.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' } as const
   if (work.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' } as const
-  if (workSignal(work) === 'working') return { label: t('In progress', '进行中'), tone: 'accent' } as const
+  if (phase === 'active' && workSignal(work) === 'working') return { label: t('In progress', '进行中'), tone: 'accent' } as const
   return ({
     active: { label: t('Open', '未完成'), tone: 'neutral' },
     waiting: { label: t('Waiting', '等待中'), tone: 'neutral' },

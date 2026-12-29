@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useExecutionRevision } from './work-query.ts'
 import { ExecutionRows, isConversationArchived, PluginQueryState, PluginSlot, useConversationPreview, usePluginAction, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, Callout, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
@@ -136,7 +137,7 @@ export function WorkInfo({ task, receiptId, children, jump, close, ...props }: D
 }
 
 export function WorkLookup({ revision, workId, ...props }: DetailProps & { workId: string; revision: string | number }) {
-  const query = usePluginQuery<WorkDetail>('work_detail', { conversationId: props.conversationId, workId }, { revision })
+  const query = usePluginQuery<WorkDetail>('work_detail', { conversationId: props.conversationId, workId }, { revision: `${revision}/${useExecutionRevision(workId)}` })
   if (!query.data) return <PluginQueryState query={query} />
   return <WorkDetails {...props} task={query.data} ready={props.ready && query.ready} refresh={() => { query.retry(); props.refresh() }} />
 }

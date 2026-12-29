@@ -18,8 +18,6 @@ const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, ide
 
 export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   const doc = ctx.sessionDoc<Tracking | null>(SESSION_DOC, null, { public: true, durable: true })
-  // Ownership belongs to the current follow-up, not to any assignment that once opened it.
-  const automatic = ctx.sessionDoc<boolean>('automatic-follow-up', false, { durable: true, public: false })
   const get = (id: number) => ignoreConversationNotFound(() => doc.get(id)) ?? undefined
   const history = { sessionDoc: SESSION_DOC, action: HISTORY_ACTION, generation: randomUUID(), revision: 0 }
   const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {}, history }, { public: true, durable: false })
@@ -28,13 +26,9 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   let completions: ConversationTrackingDoc['completions']
   let unsubscribe: () => void
 
-  function publish(exclude?: number) {
+  function publish() {
     const byConversation: ConversationTrackingDoc['byConversation'] = {}
     for (const id of open) byConversation[id] = 'open'
-    // Preserve the follow-up label alongside live work, independently of its execution status.
-    for (const id of new Set(work?.map(row => row.targetConversationId))) {
-      if (id !== exclude && !open.has(id) && get(id) === 'resolved') byConversation[id] = 'resolved'
-    }
     projection.set({ byConversation, history, ...(work?.length && { work }), ...(completions && { completions }) })
   }
 
@@ -43,9 +37,9 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     start() {
       unsubscribe = ctx.host.onEvent('conversation.deleted', payload => {
         const id = asDeletedConversationId(payload)
-        if (id !== undefined && (open.delete(id) || work?.some(row => row.targetConversationId === id))) {
+        if (id !== undefined && open.delete(id)) {
           history.revision++
-          publish(id)
+          publish()
         }
       })
     },
@@ -57,30 +51,24 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     },
     stop() { unsubscribe() },
   })
-  async function set(id: number, tracking: Tracking | null, manual = false) {
+  async function set(id: number, tracking: Tracking | null) {
     topLevel(ctx, id)
-    const current = doc.get(id)
-    const owned = automatic.get(id)
-    if (!manual && current === 'open' && !owned) return
-    if (owned && manual) automatic.delete(id)
-    if (current === tracking) return automatic.flush()
-    if (!manual && tracking === 'open') automatic.set(id, true)
+    if (doc.get(id) === tracking) return
     if (tracking === null) doc.delete(id)
     else doc.set(id, tracking)
-    if (!manual && owned && tracking !== 'open') automatic.delete(id)
     if (tracking === 'open') open.add(id)
     else open.delete(id)
     history.revision++
     publish()
     changed()
-    await Promise.all([doc.flush(), automatic.flush()])
+    await doc.flush()
   }
 
   ctx.action({
     id: 'track', visibility: 'public', exposeToPrompt: false, inputSchema: record, outputSchema: record,
     description: 'Mark a top-level conversation open or resolved, or clear its follow-up with null. Does not change execution status.',
     handler: async (input: Infer<typeof record>, context) => {
-      await set(memberId(input.conversationId, context), input.tracking, true)
+      await set(memberId(input.conversationId, context), input.tracking)
       return input
     },
   })
@@ -121,7 +109,7 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     },
   })
   return {
-    get, set,
+    get,
     publishWork(nextWork: typeof work, nextCompletions: typeof completions) {
       const active = nextWork?.length ? nextWork : undefined
       if (sameJsonValue(work, active) && sameJsonValue(completions, nextCompletions)) return

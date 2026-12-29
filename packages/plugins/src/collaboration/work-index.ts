@@ -140,7 +140,6 @@ export function createWorkIndex(
       executions = sample.runs
       missing = sample.missing
     }
-    const runIds = executions.filter(e => e.revision === revision && e.status === 'running').map(e => e.id)
     const report = latestReport(task)
     const responsible = ownership(task)
     const { ownerConversationId } = responsible
@@ -191,7 +190,9 @@ export function createWorkIndex(
       ...(ask && { ask }),
       ...(task.completion?.revision === revision && { completionSeq: task.completion.seq }),
       ...(active(task) && !task.turnEnded && (!task.wake || task.wake.reason === 'amend') && !task.waiting && task.submissionId && { submissionId: task.submissionId }),
-      ...(runIds.length && { runIds }),
+      ...(executions.length && { runIds: executions.map(e => e.id) }),
+      // An idle swarm still holds resources and prevents acceptance.
+      ...(executions.some(e => e.revision === revision && e.status === 'running') && { hasRunningExecution: true as const }),
     }
   }
   const query = registerWorkQueries(ctx, ledger, { ownerOf, allowed: options.allowed, view })
@@ -233,8 +234,8 @@ export function createWorkIndex(
     start() {
       subscriptions.push(
         ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => monitor.refresh()),
-        host.onEvent('plugin.doc.updated', ({ doc }) => {
-          if (ledger.records.size && doc.pluginId !== ctx.pluginId) monitor.refresh(false, doc)
+        host.onEvent('plugin.session_doc.updated', ({ doc }) => {
+          if (ledger.byTarget.has(doc.conversationId) && doc.pluginId !== ctx.pluginId) monitor.refresh(false, doc)
         }),
         host.onEvent('ask.upsert', ({ ask }) => {
           if (ask.status === 'pending') asks.set(ask.id, ask)

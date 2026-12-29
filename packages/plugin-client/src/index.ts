@@ -106,7 +106,7 @@ export { PluginSlot } from './plugin-slot.js'
 export type { PluginSlotProps } from './plugin-slot.js'
 export { PluginScope } from './ui/PluginScope.js'
 export type { PluginScopeProps } from './ui/PluginScope.js'
-export { formatNavigationTargetHash, isConversationArchived, isUnreadConversationResult, parseNavigationTarget } from '@helmx/protocol/browser'
+export { formatNavigationTargetHash, isConversationArchived, hasUnreadConversationResult, parseNavigationTarget } from '@helmx/protocol/browser'
 
 export { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from './markdown-viewport.js'
 export type { MarkdownViewport, MarkdownViewportBlock } from './markdown-viewport.js'

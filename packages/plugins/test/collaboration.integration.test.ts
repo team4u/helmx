@@ -72,7 +72,8 @@ test('强停空闲 Swarm 后只保护关联工作，重启与重新启用后仍�
   const restored = await detail()
   assert.deepEqual(restored.unavailable, [])
   assert.deepEqual(restored.executions?.map(r => [r.id, r.revision, r.status]), [[groupId, 1, 'idle']])
-  assert.equal(restored.runIds, undefined)
+  assert.deepEqual(restored.runIds, [groupId])
+  assert.equal(restored.hasRunningExecution, undefined)
   await assertRejectsCode(() => accept(workId, reportId, 2), 'work_conflict')
   await plugins.disable(work)
   await invoke(swarm, 'close_group', { groupId })
@@ -91,10 +92,10 @@ test('执行通知只采样对应提供方一次，独立更新执行版本，�
   async function provider(id: string) {
     let count = 0, publish!: () => void
     await plugins.register({ id, definePlugin(ctx) {
-      const doc = ctx.doc('runs', 0, { public: true, durable: false })
-      publish = () => doc.update(n => n + 1)
+      const doc = ctx.sessionDoc('runs', 0, { public: true, durable: false })
+      publish = () => doc.update(conversationId, n => n + 1)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
-        activityDoc: 'runs', active(ids) {
+        activityDocs: ['runs'], active(ids) {
           count++
           if (failed) throw new Error('Unavailable')
           return run && ids.has(conversationId) ? [{ conversationId, execution: {
@@ -363,10 +364,10 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   await call('track', { conversationId: source, tracking: 'open' })
   assert.equal(follow(source), 'open')
   const { request } = await dispatch()
-  assert.equal(follow(target), 'open')
+  assert.equal(follow(target), null)
   await assertRejectsCode(() => call('report', { revision: 1, workId: request.workId, kind: 'result', summary: 'Invalid', entryId: 999999 }, target), 'not_found', 404)
   await report(request.workId)
-  assert.equal(follow(target), 'resolved')
+  assert.equal(follow(target), null)
   const { items } = await call<ConversationActivity>('activity', { conversationIds: [source, target] })
   assert.equal(items.find(i => i.conversation.id === target)?.report?.summary, 'Checked settings.')
   const upload = await kernel.artifacts.writeUploaded(target, { name: 'evidence.txt', bytes: Buffer.from('reviewed') })
@@ -417,14 +418,15 @@ test('项目预览和跟进索引保留阻塞原因，负责人可处理的工�
   assert.ok(targets.every(id => conversations.getConversation(id).status === 'done' && conversations.getConversation(id).unread))
   const page = await project<ConversationActivity>('activity', { projectId, previewLimit: 3 })
   assert.equal(page.items.length, 3)
-  assert.ok(page.items.every(item => item.bucket !== 'attention'))
+  assert.ok(page.items.every(item => item.bucket === 'unread_done'))
   const blockers = () => index().work?.filter(w => w.phase === 'blocked').map(w => w.targetConversationId)
   assert.deepEqual(new Set(blockers()), new Set(targets))
   assert.ok(index().work?.every(w => !w.requiresUser && w.summary === 'Need input'))
   const [missing, finished, closed, remaining] = targets
   assert.ok(missing && finished && closed && remaining)
   await call('track', { conversationId: missing, tracking: 'resolved' })
-  assert.equal(index().byConversation[missing], 'resolved')
+  assert.equal(index().byConversation[missing], undefined)
+  assert.ok(index().work?.some(w => w.targetConversationId === missing))
   await call('track', { conversationId: missing, tracking: 'open' })
   await plugins.disable(work)
   await project('detach', { projectId, conversationId: missing })
@@ -479,7 +481,7 @@ test('跨项目委托只传工作要求，仅向发起人回报，双方均可�
   const index = plugins.getPublicDoc(work, TRACKING_DOC).value as ConversationTrackingDoc
   assert.deepEqual(index.work?.[0]?.targetScope, { pluginId: projects, id: b.id })
   assert.equal(index.work?.[0]?.requiresUser, undefined)
-  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.bucket, 'tracking')
+  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.bucket, 'unread_done')
   await report(request.workId)
   assert.equal(conversations.getConversation(other.id).completionSeq, 0)
   const history = await call<WorkPage>('work', { range: 'global', includeClosed: true, targetConversationId: target })
@@ -503,15 +505,18 @@ test('跟进随会话在项目间移动，停用协作后项目活动、归属�
   const read = async (projectId: string) => (await project<ConversationActivity>('activity', { projectId })).items[0]!
   assert.equal((await read(a.id)).tracking, 'open')
   await project('attach', { projectId: b.id, fromProjectId: a.id, conversationId: source })
-  assert.equal((await read(b.id)).bucket, 'tracking')
+  assert.equal((await read(b.id)).bucket, 'idle')
+  assert.equal((await read(b.id)).tracking, 'open')
   await project('detach', { projectId: b.id, conversationId: source })
   assert.equal(follow(source), 'open')
   await project('attach', { projectId: b.id, conversationId: source })
   await plugins.disable(work)
-  assert.equal((await read(b.id)).bucket, 'recent')
+  assert.equal((await read(b.id)).bucket, 'idle')
+  assert.equal((await read(b.id)).tracking, undefined)
   assert.deepEqual(await project('artifacts', { projectId: b.id }), { total: 0, items: [] })
   await plugins.enable(work)
-  assert.equal((await read(b.id)).bucket, 'tracking')
+  assert.equal((await read(b.id)).bucket, 'idle')
+  assert.equal((await read(b.id)).tracking, 'open')
   await project('delete', { projectId: b.id })
   assert.equal(follow(source), 'open')
 })

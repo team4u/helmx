@@ -6,6 +6,7 @@ import type { WorkPage, WorkSummary, WorkDetail } from '../work-contracts.ts'
 import { Changes, Evidence, WorkExecutionDetails } from './work-detail.tsx'
 import { workMeta, currentReport, phaseStatus } from './work-model.ts'
 import type { Directory } from './topic-model.ts'
+import { useExecutionRevision } from './work-query.ts'
 import { WorkPager } from './history.tsx'
 import { deliveryLabel, sameScope, usePeerSummary, useText } from './model.ts'
 
@@ -108,7 +109,7 @@ function ResultsDialog({ scope, revision, directory, directoryDoc, view, setView
   const selected = view === 'all' ? undefined : view
   // Read by ID so a new report cannot replace the result being read on a moving page.
   const list = usePluginQuery<WorkPage>('work', { scope, orderBy: 'resultAt', afterResult: pages.at(-1), limit: pageSize }, { revision, enabled: !selected })
-  const detail = usePluginQuery<WorkDetail>('work_detail', { scope, ...selected, resultOnly: true }, { revision, enabled: !!selected })
+  const detail = usePluginQuery<WorkDetail>('work_detail', { scope, ...selected, resultOnly: true }, { revision: `${revision}/${useExecutionRevision(selected?.workId)}`, enabled: !!selected })
   const task = detail.data
   const { data } = list
   const rows = task ? [task] : data?.items ?? []

@@ -1,16 +1,27 @@
 import type { ConversationSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
-import { isProfileOwnerActive, isSkillOwnerActive, isUnreadConversationResult } from '@helmx/protocol/browser'
+import { type CONVERSATION_ACTIVITY_BUCKETS, hasUnreadConversationResult, isProfileOwnerActive, isSkillOwnerActive } from '@helmx/protocol/browser'
+import { STATUS_LIGHT_PRIORITY } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 
-export const unreadCompletion = (conv: Pick<ConversationSummary, 'id' | 'status' | 'quiet' | 'unread'>, viewed?: ReadonlySet<number>) =>
-  isUnreadConversationResult(conv) && !viewed?.has(conv.id)
+// Only mixed workspace indicators apply conversation priority. Screen-specific signals keep their own ordering.
+export const ACTIVITY_PRIORITY = { ...STATUS_LIGHT_PRIORITY, working: 4, background: 3, done: 2 }
+
+export function conversationTone(bucket: (typeof CONVERSATION_ACTIVITY_BUCKETS)[number], failed = false) {
+  switch (bucket) {
+    case 'needs_attention': return failed ? 'failed' : 'blocked'
+    case 'running': return 'working'
+    case 'unread_done': return 'done'
+    case 'idle': return null
+  }
+}
+
+export const unreadCompletion = (conv: ConversationSummary, viewed?: ReadonlySet<number>) =>
+  hasUnreadConversationResult(conv) && !viewed?.has(conv.id)
 
 export const isWaitingForUser = (conv: ConversationSummary) => conv.status === 'blocked' || conv.pendingAskCount > 0
 
 export const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
-
-export { isVisibleConversationRun as isVisibleRun } from '@helmx/protocol/browser'
 
 export interface ConversationBackgroundActivity {
   active: boolean

@@ -32,6 +32,37 @@ async function withBatchScenario(fn: (container: HTMLElement, store: ReturnType<
   } finally { stub.restore() }
 }
 
+test('静默执行和活跃子会话保留旧未读，批量已读仅提交当前已完成的根', async () => {
+  const running = { status: 'working' as const, quiet: true as const, runStartedAt: Date.now() - 20_000, doing: 'Private step' }
+  const conversations = [
+    conv({ id: 1, ...running, unread: true }),
+    conv({ id: 2, status: 'done', unread: true }), conv({ id: 20, parentConversationId: 2, ...running }),
+    conv({ id: 3, status: 'done', unread: true, stateChangeSeq: 23 }),
+    conv({ id: 4, status: 'done', unread: true }), conv({ id: 40, parentConversationId: 4, status: 'blocked' }),
+  ]
+  const store = overviewStore({ conversations, primaryTarget: { kind: 'overview' },
+    conversationLives: { 1: { conversationId: 1, text: 'Private response', thinking: '', tools: [], updatedAt: Date.now() } } })
+  await withFetchJson({ 'PATCH /api/conversations/3': () => ({ ...store.getConversationSummary(3), unread: false }) }, async stub => {
+    await withOverview(store, async ({ container }) => {
+      for (const id of [1, 2]) {
+        const card = cardById(container, id)!
+        assert.ok(card.querySelector('.status-dot-working') && card.querySelector('.overview-card-sub-time'))
+        assert.ok(!card.querySelector('.conv-activity-line, .overview-card-progress-slot, .overview-unread-mark-btn'))
+        assert.doesNotMatch(card.textContent!, /Private/)
+      }
+      assert.ok(cardById(container, 4)?.querySelector('.status-dot-blocked'))
+      assert.equal(container.querySelectorAll('.overview-unread-mark-btn').length, 1)
+      assert.equal(container.querySelector('.overview-mark-all-read-btn')?.textContent, 'Mark all read (1)')
+      await enterBatchSelectAll(container)
+      await actClick(batchBarBtn(container, 'Mark selected read (1)'))
+      assert.deepEqual(stub.calls.map(call => [call.pathname, call.json]), [['/api/conversations/3', { unread: false, expectedStateSeq: 23 }]])
+      await runAct(() => store.updateLive(state => ({ ...state, conversations: state.conversations.map(c =>
+        c.id === 1 ? { ...c, status: 'done', stateChangeSeq: c.stateChangeSeq + 1 } : c.id === 20 ? { ...c, status: 'idle' } : c) })))
+      for (const id of [1, 2]) assert.ok(cardById(container, id)?.querySelector('.overview-unread-mark-btn'))
+    })
+  })
+})
+
 test('ConversationOverview 批量模式：文本选区守卫、选卡/退出、批量归档、批量删除确认与筛选边界裁切', async () => {
   const store = batchScenarioStore()
   await withOverview(store, async ({ container }) => {
@@ -133,7 +164,7 @@ test('总览跨分组 Shift 选中卡片、标题与复选框，批量置顶与�
     return updated
   } }], stub => withOverview(store, async ({ container }) => {
     await setOverviewBatchMode(container, true)
-    const group = () => container.querySelector('[data-group-key="bucket:quiet"] .overview-group-batch-check')!
+    const group = () => container.querySelector('[data-group-key="bucket:idle"] .overview-group-batch-check')!
     await actClick(group())
     assert.equal(group().getAttribute('aria-label'), 'Deselect group Idle')
     assert.ok(batchBarBtn(container, 'Archive (2)'))
@@ -362,7 +393,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
 
     await runAct(() => archTabStore.updateLive((prev) => ({ ...prev, conversations: [...prev.conversations, conv({ id: 77, title: '已归档历史项目', tags: [ARCHIVED_TAG], createdAt: 5000 })] })))
     assert.equal(container.querySelectorAll('.overview-card').length, 1)
-    await actClick([...container.querySelectorAll<HTMLButtonElement>('.segmented-control-btn')].find((b) => b.textContent?.includes('Archived'))!)
+    await actClick([...container.querySelectorAll<HTMLButtonElement>('.overview-toolbar [role="tab"]')].find((b) => b.textContent?.includes('Archived'))!)
     assert.deepEqual(archTabStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
     assert.ok(container.querySelector('.overview-card')?.textContent?.includes('已归档历史项目'))
   })
@@ -372,8 +403,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
   try {
     const searchStore = overviewScenarioStore()
     await withOverview(searchStore, async ({ container }) => {
-      // 工具栏默认单行：常驻状态分段 + 筛选/视图/搜索入口；高级筛选收进浮层，分组与批量收进视图菜单
-      assert.ok(container.querySelector('.primary-center-topbar') === null && container.querySelector('.pane-topbar .pane-actions .overview-newtopic-btn[aria-label="New topic"]') !== null && container.querySelector('.screen-toolbar-bar .screen-toolbar.overview-toolbar .helmx-tabs-segmented.helmx-tabs-sm') !== null)
+      assert.ok(container.querySelector('.primary-center-topbar') === null && container.querySelector('.pane-topbar .pane-actions .overview-newtopic-btn[aria-label="New topic"]') !== null && container.querySelector('.screen-toolbar-bar .screen-toolbar.overview-toolbar [role="tablist"]') !== null)
       assert.ok(container.querySelector('.screen-toolbar-bar .overview-toolbar-entries .overview-filter-trigger') !== null && container.querySelector('.screen-toolbar-bar .overview-filter-select') === null && container.querySelector('.overview-batch-toggle') === null && container.querySelector('[aria-label="Group by"]') === null)
       const filterPopover = await openOverviewFilters(container)
       assert.deepEqual([...filterPopover.querySelectorAll<HTMLElement>('.overview-filter-select .helmx-select-trigger')].map((el) => el.getAttribute('aria-label')), ['Filter by agent'])
@@ -389,22 +419,22 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
       assert.deepEqual(searchStore.getNavSlice().primaryTarget, { kind: 'overview' })
       assert.equal(container.querySelectorAll('.overview-card').length, 3)
 
-      const quietToggle = () => container.querySelector<HTMLButtonElement>('[data-group-key="bucket:quiet"] .screen-section-toggle')!
-      assert.equal(quietToggle().getAttribute('aria-expanded'), 'true')
-      await actClick(quietToggle())
-      assert.ok(quietToggle().getAttribute('aria-expanded') === 'false' && container.querySelectorAll('.overview-card').length === 2)
+      const idleToggle = () => container.querySelector<HTMLButtonElement>('[data-group-key="bucket:idle"] .screen-section-toggle')!
+      assert.equal(idleToggle().getAttribute('aria-expanded'), 'true')
+      await actClick(idleToggle())
+      assert.ok(idleToggle().getAttribute('aria-expanded') === 'false' && container.querySelectorAll('.overview-card').length === 2)
       await enterBatchSelectAll(container)
       assert.ok(container.textContent?.includes('2 selected'))
-      await actClick(quietToggle()); await actClick(cardById(container, 3)!)
+      await actClick(idleToggle()); await actClick(cardById(container, 3)!)
       assert.ok(container.textContent?.includes('3 selected'))
-      await actClick(quietToggle())
+      await actClick(idleToggle())
       assert.ok(container.textContent?.includes('2 selected'))
 
       await actType(input, '安静')
       await waitForCondition(() => container.querySelectorAll('.overview-card').length === 1)
-      assert.equal(quietToggle().getAttribute('aria-expanded'), 'true')
+      assert.equal(idleToggle().getAttribute('aria-expanded'), 'true')
       await actClick(container.querySelector<HTMLButtonElement>('.overview-search-box .search-box-clear')!)
-      assert.ok(quietToggle().getAttribute('aria-expanded') === 'false' && container.querySelectorAll('.overview-card').length === 2)
+      assert.ok(idleToggle().getAttribute('aria-expanded') === 'false' && container.querySelectorAll('.overview-card').length === 2)
     })
   } finally { resetOverviewSearchDebounceMs() }
 })

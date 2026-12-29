@@ -48,11 +48,15 @@ export interface ConversationTreeItemModel {
   status: ConversationStatusIndication
 }
 
-export function conversationCardStatus(card: Pick<OverviewCard, 'root' | 'bucket' | 'trackedFailure' | 'trackedAttention' | 'backgroundActive' | 'backgroundSummary'>,
-  viewedConversationIds: ReadonlySet<number>) {
+export function conversationCardStatus(card: OverviewCard, viewedConversationIds: ReadonlySet<number>) {
   return resolveConversationStatusIndication({
     conv: card.root,
-    aggregate: card.trackedFailure ? { errorCount: 1 } : card.trackedAttention ? { needsAttention: true } : undefined,
+    aggregate: {
+      errorCount: Number(card.hasError || !!card.trackedFailure),
+      waitingCount: Number(card.hasWaiting),
+      needsAttention: card.trackedAttention,
+      activeCount: Number(card.bucket === 'running' && !card.backgroundActive),
+    },
     background: { active: card.backgroundActive, summary: card.backgroundSummary },
     showDone: !!unreadResultTarget(card, viewedConversationIds),
   })

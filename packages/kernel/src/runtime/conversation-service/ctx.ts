@@ -55,6 +55,7 @@ export interface ConversationServiceOptions {
   readonly asks: Pick<AskService, 'cancelByConversation' | 'listPendingIds' | 'pendingCount' | 'withInputAdmission'>
   readonly supersedePendingAsks: (id: number) => Promise<void>
   readonly ownershipOf: (id: number) => ConversationOwnership
+  readonly assertResultReady: (id: number, members: readonly number[]) => void
   readonly hasGroupMembership: (conversationId: number) => boolean
   readonly requiresHostTools: (conversationId: number) => boolean
   readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined

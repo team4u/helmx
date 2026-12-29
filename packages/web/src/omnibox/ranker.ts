@@ -30,7 +30,7 @@ export const OMNIBOX_TAB_GROUP_THRESHOLD = 4
 
 const DEFAULT_SYNC_ORDER: ReadonlyArray<'pages' | 'commands' | 'conversations'> = ['pages', 'commands', 'conversations']
 const DEFAULT_ASYNC_ORDER: ReadonlyArray<'resources' | 'files' | 'messages'> = ['resources', 'files', 'messages']
-const ACTIVITY_GROUPS: ReadonlyArray<'activity-needs' | 'activity-done' | 'activity-running'> = ['activity-needs', 'activity-done', 'activity-running']
+const ACTIVITY_GROUPS: ReadonlyArray<'activity-needs' | 'activity-done' | 'activity-running'> = ['activity-needs', 'activity-running', 'activity-done']
 
 export interface BuildOmniboxViewInput {
   query: string

@@ -217,7 +217,7 @@ export function makeFakeGroupCoordinator(
       kind: 'blocker', body, refs: refSeq === undefined ? [] : [refSeq] }))
   }
   return {
-    isActive: () => true, isShutdown: () => false, syncActivity: () => {},
+    isActive: () => true, isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
     readConversationOrUndefined: (id: number) => convs.get(id),
     settlingWorkers: new Map(Array.from(opts.settlingWorkers ?? [], (key) => [key, 1])),
@@ -304,7 +304,7 @@ export function makeMockCollabRuntime(
   const fakeCoordinator = {
     isActive: opts.isActive ?? (() => true), isShutdown: () => false, getConfig: () => resolveSwarmConfig({}),
     writeIndex: (value: ReturnType<typeof index.get>) => { index.set(value); return value }, readIndex: () => index.get(),
-    getDocs: () => ({ index, boardBadges, boardState: boardViewDoc }), syncActivity: () => {},
+    getDocs: () => ({ index, boardBadges, boardState: boardViewDoc }),
     settlingWorkers: opts.settlingWorkers ?? new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader,

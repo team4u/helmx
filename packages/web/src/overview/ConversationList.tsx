@@ -1,11 +1,10 @@
-import { treeStatusAggregate } from '../shell/background-activity-model.js'
-import { useOverviewResultTail } from './use-overview-result-tail.js'
+import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
 import type { TrackedWork } from './tracked-work.js'
 import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { ConversationCard, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
 import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary, type ConversationTracking } from '@helmx/protocol/browser'
+import { isConversationRunning, OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, IconButton, List, TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
@@ -23,7 +22,6 @@ import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { isConversationBulkSelectable } from '../shell/sidebar-model.js'
-import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
@@ -59,6 +57,7 @@ type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
 interface EmbeddedList {
   resolvedTracking?: ResolvedConversationTracking
   viewerId?: number
+  directories: readonly ConversationDirectory[]
   receipt: (id: number) => number | undefined
   preview: (id: number) => void
   previewLabel: string
@@ -257,7 +256,6 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
 
 interface CardProps {
   card: OverviewCard
-  trackingGroup?: ConversationTracking
   tabIndex: number
   workLabel?: string
   cardPendingAsks?: ReadonlyArray<AskSpec>
@@ -270,7 +268,7 @@ interface CardProps {
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, trackingGroup, resolvedTrackingDocs, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
+  card, resolvedTrackingDocs, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
 }: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
@@ -279,7 +277,8 @@ const OverviewCardView = memo(function OverviewCardView({
   const needsAttention = card.bucket === 'needs_attention'
   const running = card.bucket === 'running'
   const result = unreadResultTarget(card)
-  const tail = useOverviewResultTail(!ctx.embedded || extra?.previewResult ? result : undefined)
+  const preview = !ctx.embedded || extra?.previewResult ? result : undefined
+  const tail = useTaskPreviewTail(preview?.id, preview)
   const summary = useMemo(() => {
     if (!result || !tail) return
     const text = resultPreview({ source: result, work: extra?.work }, tail)?.text
@@ -287,16 +286,14 @@ const OverviewCardView = memo(function OverviewCardView({
   }, [result, extra?.work, tail])
   const resultTarget = (conv: ConversationSummary) => extra?.work?.resultEntryId
     ? { conversationId: conv.id, highlightEntryId: extra.work.resultEntryId, hasAssistantResult: true }
-    : resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : getDetail?.(conv.id))
+    : resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : conv.quiet ? undefined : getDetail?.(conv.id))
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const requests = extra?.requests ?? cardPendingAsks.map(ask => ({ ask }))
   const firstRequest = !ctx.embedded && cardPendingAsks.reduce<AskSpec | undefined>((first, ask) =>
     first === undefined || ask.createdAt < first.createdAt ? ask : first, undefined)
   const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !requests.length && (!ctx.embedded || !status.hasLight) && t('shell.overview.waitingForYou')))
-  const backgroundRun = running && !isVisibleRun(card.root)
-  const aggregate = ctx.embedded ? status.aggregate : treeStatusAggregate(card)
-  const hasStatusLight = status.hasLight || !ctx.embedded && (backgroundRun || !!aggregate)
+  const backgroundRun = running && !isConversationRunning(card.root)
   const staticTiming = !running && !extra?.restricted && waitingSince === undefined ? resolveOverviewCardTiming(card) : undefined
 
   const leadingParts: ReactNode[] = []
@@ -335,7 +332,7 @@ const OverviewCardView = memo(function OverviewCardView({
   const runningDescendants = running ? branches?.all : undefined
   const activeCount = runningDescendants?.filter(isRunningOverviewDescendant).length ?? 0
   const descendants = branches?.direct ?? []
-  const collapseByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
+  const collapseByDefault = card.bucket === 'idle' || card.bucket === 'archived'
   const shownDescendants = running ? [] : expanded ? descendants : collapseByDefault ? [] : descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT)
   const hiddenCount = Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT)
   const showDescToggle = collapseByDefault ? descendants.length > 0 : hiddenCount > 0
@@ -355,7 +352,7 @@ const OverviewCardView = memo(function OverviewCardView({
     </button>
   )
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || extra?.restricted })
-  const isHeadActionsOnly = !card.root.pinned && !hasStatusLight && !batchMode
+  const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
   const metadata = <>
     {leadingParts.flatMap((part, idx) => (idx === 0 ? [part] : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part]))}
     {liveTimerNode}
@@ -366,7 +363,7 @@ const OverviewCardView = memo(function OverviewCardView({
       : <span className="overview-running-activity truncate">{ctx.embedded && text ? text : t('status.running')}</span>}
     {(hasSubtitle || runningDescLabel) && <div className="overview-running-footer">
       {hasSubtitle && <div className="overview-running-metadata">{metadata}
-        {!ctx.embedded && backgroundRun && card.activeSource && isVisibleRun(card.activeSource) && <>
+        {!ctx.embedded && backgroundRun && card.activeSource && isConversationRunning(card.activeSource) && <>
           <span className="overview-card-sub-sep" aria-hidden="true">·</span>
           <span className="truncate">{t('shell.overview.runningInBackground')}</span>
         </>}
@@ -389,8 +386,8 @@ const OverviewCardView = memo(function OverviewCardView({
       titleTrailing={project && <OverviewProjectTag project={project} ctx={ctx} />}
       headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
-      status={hasStatusLight
-        ? <ConversationStatusLight conv={status.conv} background={!ctx.embedded && backgroundRun ? { active: true, summary: '' } : status.background} aggregate={aggregate} showDone={status.showDone} /> : undefined}
+      status={status.hasLight
+        ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
       actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ids => ctx.checkScope(ids, card.root.id)} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
@@ -406,7 +403,7 @@ const OverviewCardView = memo(function OverviewCardView({
       </> : undefined}
       context={<>
         {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} scopeTarget={card.root}
-          slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id), trackingGroup, resolvedTrackingDocs }} className="overview-card-meta-slot" />}
+          slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id), resolvedTrackingDocs }} className="overview-card-meta-slot" />}
         {collapseByDefault && descToggle}
       </>}
       {...contextMenu.triggerProps}
@@ -473,7 +470,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const sectionIdPrefix = useId()
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
-  const checkScope = useConversationScopeCheck(scopeKey)
+  const checkScope = useConversationScopeCheck(scopeKey, embedded?.directories)
   // Embedded work can expose a receipt outside the viewer's group. Only that receipt is exempt.
   const scopeForRead = useCallback((id: number) => embedded?.receipt(id) === undefined ? scopeKey : undefined, [embedded, scopeKey])
   const checkTargets = useCallback<NonNullable<ReturnType<typeof useConversationScopeCheck>>>((ids, knownRootId, path) => {
@@ -515,7 +512,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     section.items.filter(card => !card.childMatch && card.root.parentConversationId === undefined).map(card => card.root.id)) : [])
   const resolvedTracking = embedded?.resolvedTracking ?? resolved
   const pendingAsksByConv = page?.pendingAsksByConv
-  const renderCards = (list: readonly OverviewGridSlot[], trackingGroup?: ConversationTracking, tabStop?: OverviewGridSlot) => list.map((slot) => {
+  const renderCards = (list: readonly OverviewGridSlot[], tabStop?: OverviewGridSlot) => list.map((slot) => {
     const { card, pending } = slot
     if (pending) return <TriageCard key={pending.id} aria-busy="true" title={conversationItemTitle(pending, t)}
       leading={<span className="mono tabular-nums">#{pending.id}</span>} subtitle={t('shell.connection.syncing')}
@@ -536,7 +533,6 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
       <OverviewCardView extra={extra}
         key={card.root.id}
         card={card}
-        trackingGroup={trackingGroup}
         resolvedTrackingDocs={resolvedTracking.get(card.root.id)}
         tabIndex={slot === tabStop ? 0 : -1}
         workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
@@ -569,7 +565,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         role={!first && key !== 'flat' ? 'group' : undefined}
         aria-label={!first && key !== 'flat' ? group?.label ?? t('shell.overview.automationPartition') : undefined}
       >
-        {renderCards(items, group?.trackingGroup, tabStop)}
+        {renderCards(items, tabStop)}
       </TriageCardGrid>
     )
     if (!first || key === 'flat') return grid

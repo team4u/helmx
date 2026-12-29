@@ -139,7 +139,6 @@ describe('toast-dismiss-model', () => {
         makeConversation(44, { parentConversationId: 10, status: 'error' }),
         makeConversation(50, { ownedBy: 'helmx', status: 'done', unread: true }),
         makeConversation(60, { status: 'working', unread: true }),
-        makeConversation(61, { status: 'working', quiet: true, unread: true }),
       ],
       plugins: [],
       screens: [],
@@ -155,7 +154,6 @@ describe('toast-dismiss-model', () => {
       kind: 'mark-conv-read', conversationId: 50, labelKey: 'shell.overview.markRead', footerKey: 'modals.omnibox.footerMarkRead',
     })
     assert.equal(resolveToastDismissAction({ target: { kind: 'conversation', conversationId: 60 } }, ctx), null)
-    assert.equal(resolveToastDismissAction({ view: 'conversation:61' }, ctx)?.kind, 'mark-conv-read')
   })
 })
 

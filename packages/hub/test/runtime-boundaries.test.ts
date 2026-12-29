@@ -2,13 +2,14 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { createCoreRpcClient } from '@helmx/protocol'
+import { deferred } from '@helmx/test-kit'
 import { SecretStash } from '@helmx/kernel'
 import { CredentialService } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
-import { createFastTestUserToken, createHubTestApp, openHubTestEnv, runTurn, useTempDir, type HubTestEnv } from './helpers/hub-test-env.js'
+import { createFastTestUserToken, createHubTestApp, heldResponse, openHubTestEnv, runTurn, useTempDir, type HubTestEnv } from './helpers/hub-test-env.js'
 
 let fixture: HubTestEnv
 beforeAll(async () => { fixture = await openHubTestEnv({ prefix: 'helmx-runtime-boundary-' }) })
@@ -67,6 +68,46 @@ test('真实组合：插件对象工具输出、全局机密脱敏、超长输�
     }])
     assert.deepEqual([sawKernelTool, reply], [true, 'checked'])
   } finally { await kernel.plugins.disable('boundary:turn') }
+})
+
+test('tree pages and global activity agree through quiet review with a prior unread reply', async () => {
+  const { kernel, faux } = fixture
+  const { id } = await kernel.conversations.createConversation({ title: 'Review' })
+  await runTurn(fixture, id, 'Public question', [fauxAssistantMessage('Public reply')])
+  const plugin = 'builtin:collaboration'
+  const track = (tracking: string | null) => kernel.plugins.invokeAction(plugin, 'track', { conversationId: id, tracking })
+  const verify = async (bucket: string, tracking?: string) => {
+    const tree = await kernel.queryConversationTrees({ q: `#${id}`, rootsOnly: true })
+    const row = tree.page!.rows[0]!
+    assert.deepEqual([tree.groups[0]?.key, row.bucket, row.tracking], [`bucket:${bucket}`, bucket, tracking])
+    const page = await kernel.plugins.invokeAction(plugin, 'activity', { range: 'global' }) as {
+      items: { conversation: { id: number }; bucket: string; tracking?: string }[]
+    }
+    const item = page.items.find(i => i.conversation.id === id)
+    if (bucket === 'idle') return assert.equal(item, undefined)
+    assert.deepEqual([item?.bucket, item?.tracking, row.root.unread], [bucket, tracking, true])
+    assert.doesNotMatch(JSON.stringify([item, row]), /Private callback|Private answer/)
+  }
+  await track('open')
+  await verify('unread_done', 'open')
+  const started = deferred<void>()
+  const turn = heldResponse(started.resolve)
+  faux.setResponses([turn.step])
+  try {
+    await kernel.conversations.deliverAgentReport(id, 'Private callback', { quiet: true, requestId: 'review', meta: { renderer: 'test:review' } })
+    await started.promise
+    await verify('running', 'open')
+    await track('resolved')
+    await verify('running', 'resolved')
+    await track(null)
+    await verify('running')
+  } finally {
+    turn.release(fauxAssistantMessage('Private answer'))
+    await kernel.conversations.waitForIdle(id)
+  }
+  await verify('unread_done')
+  await kernel.conversations.updateConversation(id, { unread: false })
+  await verify('idle')
 })
 
 test('multipart drafts deliver files only to the admitted peer and keep retries bound to their content', async () => {

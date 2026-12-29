@@ -9,6 +9,7 @@ import {
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
+import { isWorkerBusy } from './actions-group.js'
 import { findMemberBrief, synthesizeBoardView } from './board-router.js'
 import { assertPostParticipants, createBoardBatch, replayDeliveryEffects, type DeliveryEffects } from './board-write.js'
 import { hasUnresolvedTask, reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
@@ -75,7 +76,6 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
 
   // Run outside the write lock. Delivery records its intent through the same queue.
   const publish = (group: CollabGroupRecord, effects?: DeliveryEffects) => {
-    getCoordinator().syncActivity(group.id)
     syncCoordinatorProjectionSafely(group.coordinatorConversationId, { syncIndex: true })
     if (!effects || isStopping()) return
     for (const name of effects.membersToWake) void dispatcher.deliverWorkerWakeup(group.id, name)
@@ -373,6 +373,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (!group) throw groupNotFoundError(validId)
       const archive = groupCatalog().page(group, archivedBefore)
       const view = synthesizeBoardView({
+        isBusy: (member, status) => isWorkerBusy(getCoordinator(), member, status, group.id),
         group, posts: group.status === 'active' ? projectPosts(group, 'status') : [],
         archivedMembers: archive.members, nextArchivedBefore: archive.next,
         maxWorkersPerGroup: getCoordinator().getConfig().maxWorkersPerGroup, resolveMemberLive,
@@ -391,13 +392,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     onConversationUpsert(id: number) {
       if (isStopping()) return
       const affected = new Set<number>()
-      for (const g of groupsById.values()) {
-        if (g.coordinatorConversationId === id) affected.add(id)
-        if (g.members.some(m => m.conversationId === id)) {
-          getCoordinator().syncActivity(g.id)
-          affected.add(g.coordinatorConversationId)
-        }
-      }
+      for (const g of groupsById.values()) if (g.coordinatorConversationId === id || g.members.some((m) => m.conversationId === id)) affected.add(g.coordinatorConversationId)
       for (const coordId of affected) syncCoordinatorProjectionSafely(coordId)
     },
 

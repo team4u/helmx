@@ -10,6 +10,10 @@ import { involvesScope, latestReport, reportHistory, type Work, type WorkLedger 
 
 const priority: Record<WorkPhase, number> = { uncertain: 0, blocked: 1, review: 2, active: 3, waiting: 4, paused: 5, completed: 6, cancelled: 7 }
 
+function attentionRank(work: WorkSummary) {
+  return work.ask ? 0 : work.requiresUser || work.executionFailed ? 1 : 2
+}
+
 export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger, index: {
   ownerOf(task: Work): number | undefined
   allowed(task: Work): boolean
@@ -111,7 +115,7 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
     }
     const paged = orderBy && !phase
     const items = summaries(paged ? rows.slice(offset, offset + limit) : rows, unavailable).filter(x => !phase || x.phase === phase)
-    if (!orderBy) items.sort((a, b) => Number(!a.ask) - Number(!b.ask) || priority[a.phase] - priority[b.phase]
+    if (!orderBy) items.sort((a, b) => attentionRank(a) - attentionRank(b) || priority[a.phase] - priority[b.phase]
       || b.updatedAt - a.updatedAt || compareCodeUnit(a.workId, b.workId))
     return { items: paged ? items : items.slice(offset, offset + limit), total: paged ? rows.length : items.length, unavailable }
   }

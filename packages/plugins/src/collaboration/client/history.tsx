@@ -6,7 +6,7 @@ import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 import { deliveryLabel, useConversationLink, usePeerSummary, useRootSummary, useText } from './model.ts'
 import { WorkDetails, WorkWarning } from './work-detail.tsx'
 import { phaseStatus, workSignal, stopRequestId, workMeta, type WorkPage } from './work-model.ts'
-import { useSharedQuery, type QueryRevision } from './work-query.ts'
+import { useExecutionRevision, useSharedQuery, type QueryRevision } from './work-query.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
 import type { Directory } from './topic-model.ts'
 
@@ -35,7 +35,7 @@ export function WorkHistoryDialog({ conversationId, related, peer, revision: led
   const [range, setRange] = useState<'related' | 'global'>('related')
   const [q, search] = useState('')
   const [workId, select] = useState<string>()
-  const revision = changes.data?.revision
+  const revision = `${changes.data?.revision}/${useExecutionRevision(workId)}`
   const limit = 10
   const term = q.trim()
   // Search the full requirements on the server, then intersect with the exact same verified IDs as the card.
@@ -111,9 +111,10 @@ function RequestLink({ worker, work, leave, open }: { worker: NonNullable<Return
 function WorkRow({ work, select, leave, unread }: { unread: boolean; work: WorkSummary; select: (id: string) => void; leave: () => void }) {
   const t = useText()
   const kind = work.local ? t('Local work', '本地工作') : `#${work.sourceConversationId} → #${work.targetConversationId}`
-  const signal = workSignal(work, undefined, unread)
-  const label = signal === 'done' ? t('Unread completion', '未读完成') : phaseStatus(work, t).label
-  return <ListRow title={work.title} meta={`${kind} · ${label} · ${workMeta(work, t)}`}
+  const signal = work.ask ? 'blocked' : workSignal(work, undefined, unread)
+  const label = phaseStatus(work, t).label
+  const meta = [kind, label, unread && t('Unread', '未读'), workMeta(work, t)].filter(Boolean).join(' · ')
+  return <ListRow title={work.title} meta={meta}
     status={signal && <StatusLight tone={signal} label={label} />}
     description={work.summary} trailing={work.ask ? <WorkRequest work={work} leave={leave} /> : <span className="tabular-nums">{formatTime(work.updatedAt)}</span>} onSelect={() => select(work.workId)} />
 }
@@ -139,13 +140,14 @@ function RequestRow({ task, close, pending, inScope, show }: {
     </Stack>} />
 }
 
-function Requests({ conversationId, scope, directory, directoryDoc, revision, jump, saved }: {
+function Requests({ conversationId, scope, directory, directoryDoc, revision: projectRevision, jump, saved }: {
   conversationId: number; scope: DraftScope; directory?: Directory; directoryDoc: string; revision?: number | string; jump: HistoryProps['jump']; saved: () => void
 }) {
   const t = useText()
   const [offset, setOffset] = useState(0)
   const [closing, setClosing] = useState<WorkSummary>()
   const [detail, select] = useState<string>()
+  const revision = `${projectRevision}/${useExecutionRevision(detail)}`
   const limit = 10
   const history = usePluginQuery<WorkPage>('work', { scope, targetConversationId: conversationId, includeClosed: true, orderBy: 'createdAt', limit, offset }, { revision, enabled: !detail })
   const opened = usePluginQuery<WorkDetail>('work_detail', { scope, targetConversationId: conversationId, workId: detail }, { revision, enabled: !!detail })

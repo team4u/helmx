@@ -1,5 +1,5 @@
 import type { ConversationSummary, ConversationTrackingDoc } from '@helmx/protocol/browser'
-import { isUnreadConversationResult, type ConversationAttention } from '@helmx/plugin-client'
+import { hasUnreadConversationResult, type ConversationAttention } from '@helmx/plugin-client'
 import { previewConversation, topicKey, type Branch, type DiscussionTopic, type WorkBranch } from './topic-model.ts'
 import { phaseStatus, workSignal, type WorkSummary } from './work-model.ts'
 import type { useText } from './model.ts'
@@ -45,7 +45,7 @@ export function relatedRows(topics: Branch<DiscussionTopic>[], workBranches: Wor
     const live = verified && !restricted && work.phase === 'active' && !work.requiresUser && !work.executionFailed
       && unique(worker.id, worker.runSubmissionId, work.workId) && worker.runSubmissionId === work.submissionId
     const ask = verified && work.phase === 'waiting' && work.ask && previewConversation(work.ask.conversationId, worker, get) ? work.ask : undefined
-    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && isUnreadConversationResult(peer)
+    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && hasUnreadConversationResult(peer)
       && work.completionSeq && peer.completionSeq === work.completionSeq ? work.completionSeq : undefined
     const executionFailed = ready ? work.executionFailed : undefined
     const change = {
@@ -64,7 +64,7 @@ export function workRowStatus(work: WorkSummary, worker: ConversationSummary | u
   attention: ReturnType<typeof useAttentionTarget>, completionSeq: number | undefined, t: ReturnType<typeof useText>) {
   if (attention && !work.executionFailed) return { label: attention.label, signal: attention.failed ? 'failed' : 'blocked' }
   const signal = workSignal(work, worker, !!completionSeq)
-  const label = signal === 'done' ? t('Unread completion', '未读完成')
+  const label = signal === 'done' ? t('Completed', '已完成')
     : worker && signal === 'failed' ? t('Error', '出错')
     : worker && signal === 'blocked' ? t('Waiting for input', '等待答复')
     : worker && signal === 'working' ? t('Working', '进行中') : phaseStatus(work, t).label
@@ -72,11 +72,11 @@ export function workRowStatus(work: WorkSummary, worker: ConversationSummary | u
 }
 
 // Active summaries may be the original requirement, and a blocked target's text may be live activity.
-export function workRowSummary(work: WorkSummary, attention: ReturnType<typeof useAttentionTarget>, showResult: boolean) {
+export function workRowSummary(work: WorkSummary, attention: ReturnType<typeof useAttentionTarget>, peer: ConversationSummary, restricted?: boolean) {
   if (attention) return attention.action?.askId || attention.failed ? attention.text : undefined
   if (work.phase === 'blocked' || work.phase === 'uncertain') return work.summary
   if (!work.reportId || (work.phase !== 'completed' && work.phase !== 'review')) return
-  if (showResult) return work.summary
+  if (restricted || peer.status !== 'working') return work.summary
 }
 
 type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]
@@ -84,8 +84,8 @@ function priority({ change, live, branch: { work } }: AssignmentRow) {
   if (change.work.ask) return 0
   const signal = workSignal(work, live, !!change.completionSeq)
   if (signal === 'failed' || signal === 'blocked') return 1
-  if (signal === 'done') return 2
-  if (signal === 'working') return 3
+  if (signal === 'working') return 2
+  if (signal === 'done') return 3
   if (['review', 'completed', 'blocked', 'uncertain'].includes(work.phase)) return 4
   return work.phase === 'cancelled' ? 6 : 5
 }

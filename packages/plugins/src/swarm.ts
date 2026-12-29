@@ -13,7 +13,7 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, workIdentity, type ConversationActivityCapability, type ConversationExecution,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, workIdentity, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools,
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
   type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
@@ -22,7 +22,7 @@ import {
 import {
   ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME, DEFAULT_SWARM_CONFIG, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
   asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, isStatusActiveRun, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
-  type BoardBadgesDoc, type BoardStateDoc, type CollabGroupRecord, type MemberRuntimeKey,
+  type BoardBadgesDoc, type BoardStateDoc, type MemberRuntimeKey,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
 import { assertSwarmStateAvailable } from './swarm/recovery.js'
@@ -123,36 +123,11 @@ export function createSwarmPlugin(): PluginDefinition {
         return isWorkerSettledFor(input, false)
       }
 
-      const activityDoc = 'execution-activity'
-      const activity = ctx.doc(activityDoc, 0, { public: true, durable: false })
-      const signatures = new Map<string, string>()
-      function execution(group: CollabGroupRecord): ConversationExecution {
-        const { id, title, coordinatorConversationId, members } = group
-        const workers = members.filter(m => m.lifecycle === 'active')
-        const busy = workers.some(m => isWorkerBusy(coordinator, m, undefined, id))
-        return {
-          ...workIdentity(group), childConversationIds: workers.map(m => m.conversationId),
-          kind: 'swarm', id, title, status: busy ? 'running' : 'idle', target: `conversation:${coordinatorConversationId}`,
-        }
-      }
-      // Membership, title and busy transitions can all leave the board badge unchanged.
-      function syncActivity(groupId: string) {
-        if (!isActive()) return
-        try {
-          const group = groupsRuntime.getGroup(groupId)
-          const signature = group?.status === 'active' ? JSON.stringify(execution(group)) : undefined
-          if (signatures.get(groupId) === signature) return
-          activity.update(n => n + 1)
-          if (signature === undefined) signatures.delete(groupId)
-          else signatures.set(groupId, signature)
-        } catch (err) { reportError(`同步协作组 ${groupId} 执行状态失败`, err) }
-      }
-
       const coordinator: SwarmCoordinator = {
         isActive, isShutdown, getConfig, getDocs: () => docs,
         readIndex, writeIndex, readConversationOrUndefined, reportError,
         enqueueDispatch: (key, task) => admitDispatch(key, 4096, () => dispatchQueue.run(key, task)), track, noteTurnSettled, waitForWorkerSettled,
-        groups: groupsRuntime, settlingWorkers, syncActivity,
+        groups: groupsRuntime, settlingWorkers,
       }
 
       const { closeGroup } = registerSwarmActions(ctx, coordinator, dispatchGuard)
@@ -171,6 +146,7 @@ export function createSwarmPlugin(): PluginDefinition {
         },
       })
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDocs: [BOARD_STATE_DOC_NAME],
         ownsRun(workId, revision, runId, conversationId) {
           const group = groupsRuntime.getGroup(runId)
           return group !== undefined && group.workId === workId && group.revision === revision &&
@@ -180,9 +156,16 @@ export function createSwarmPlugin(): PluginDefinition {
           const matches = [...groupsRuntime.activeGroups()].filter(group => group.workId === workId && group.revision === revision)
           await Promise.all(matches.map(group => closeGroup({ groupId: group.id, abortRunning: true, keepWorktree: true }, group.coordinatorConversationId)))
         },
-        activityDoc,
-        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(group => ids.has(group.coordinatorConversationId)
-          ? [{ conversationId: group.coordinatorConversationId, execution: execution(group) }] : []),
+        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(group => {
+          const { id, title, coordinatorConversationId, members } = group
+          if (!ids.has(coordinatorConversationId)) return []
+          const workers = members.filter(m => m.lifecycle === 'active')
+          const busy = workers.some(m => isWorkerBusy(coordinator, m, undefined, id))
+          return [{ conversationId: coordinatorConversationId, execution: {
+            ...workIdentity(group), childConversationIds: workers.map(m => m.conversationId),
+            kind: 'swarm', id, title, status: busy ? 'running' : 'idle', target: `conversation:${coordinatorConversationId}`,
+          } }]
+        }),
       })
       ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools({
         swarm_dispatch_worker: { parameter: 'profileId', purpose: 'ongoing collaboration on an active board' },
@@ -312,7 +295,6 @@ export function createSwarmPlugin(): PluginDefinition {
           })
           lifecycle = 'active'
           await groupsRuntime.loadAllFromDisk()
-          for (const group of groupsRuntime.activeGroups()) signatures.set(group.id, JSON.stringify(execution(group)))
           await groupsRuntime.reconcileOrphansOnBoot()
         },
         async reconcile() {
@@ -326,7 +308,7 @@ export function createSwarmPlugin(): PluginDefinition {
           upsertUnsub?.(); upsertUnsub = undefined; deletedUnsub?.(); deletedUnsub = undefined
           await groupsRuntime.stopAndClear()
           if (reconcilePromise) { await Promise.allSettled([reconcilePromise]); reconcilePromise = undefined }
-          signatures.clear(); settlingWorkers.clear(); settledCompletionSeq.clear(); notifySettleWaiters()
+          settlingWorkers.clear(); settledCompletionSeq.clear(); notifySettleWaiters()
         },
       })
     },

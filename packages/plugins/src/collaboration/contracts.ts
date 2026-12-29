@@ -1,5 +1,5 @@
 import { HelmxError, s, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
-import type { ConversationExecution } from '../contracts.js'
+import type { ConversationExecution } from '../contracts-types.js'
 import { PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
 
 export const COLLABORATION_PLUGIN_ID = 'builtin:collaboration'
@@ -32,12 +32,8 @@ export const cid = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export const trackingSchema = s.enum(['open', 'resolved'])
 export type Tracking = 'open' | 'resolved'
 export type ConversationReport = { kind: 'result' | 'blocked'; summary: string; createdAt: number; entryId?: number }
-export interface FollowUps {
-  get(id: number): Tracking | undefined
-  set(id: number, tracking: Tracking | null): Promise<void>
-}
 export interface Coordination {
-  workAttention(id: number, scope?: DraftScope, executions?: ConversationExecution[]): 'failed' | 'owner' | undefined
+  needsAttention(id: number, scope?: DraftScope, executions?: readonly ConversationExecution[]): boolean
   pending(id: number): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
   instruction(id: number): string | undefined
