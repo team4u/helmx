@@ -7,6 +7,7 @@
  */
 export { debugBackendTsLoaderState } from '@helmx/env-io';
 export { EventHub } from './runtime/events.js';
+export { conversationTreeFixture } from './testing/conversation-tree-source.js';
 export {
   conversationTreeBackground,
   conversationTreeDirectories,

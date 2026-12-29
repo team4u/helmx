@@ -776,7 +776,7 @@ export class ConversationTracker {
   hasSnapshotActivity(meta: Pick<ConvMeta, 'id' | 'failureAckTaskId'>): boolean {
     const mirror = this.mirrors.get(meta.id)
     return Boolean(mirror?.pendingAskCount || mirror?.inbox?.length || mirror?.live?.run ||
-      mirror?.live?.compactions?.length || isReportableRunFailure(meta, mirror?.live?.runFailure))
+      mirror?.live?.compactions?.length || this.usage.peek(meta.id)?.compacting || isReportableRunFailure(meta, mirror?.live?.runFailure))
   }
 
   private buildSummary(

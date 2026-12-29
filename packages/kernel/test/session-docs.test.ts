@@ -132,6 +132,9 @@ test('sessionDoc CRUD, cloning, validation, delete events, orphan prevention, ep
 
   await host.register(makeTestPlugin('p:pub', (ctx) => { ctx.sessionDoc('pub', { n: 1 }, { public: true }); ctx.sessionDoc('priv', { n: 1 }); ctx.doc('global', { g: 1 }, { public: true }) }))
   assert.deepEqual(host.getPublicSessionDoc('p:pub', 'pub', 1), { pluginId: 'p:pub', name: 'pub', conversationId: 1, value: { n: 1 } })
+  assert.deepEqual(host.publicSessionProjection('p:pub', 'pub')?.(1), { n: 1 })
+  assert.equal(host.publicSessionProjection('p:pub', 'priv'), undefined)
+  assert.equal(host.publicSessionProjection('p:pub', 'global'), undefined)
   for (const [fn, code, status] of [
     [() => host.getPublicSessionDoc('p:pub', 'priv', 1), 'plugin_doc_not_found', 404],
     [() => host.getPublicSessionDoc('p:pub', 'nope', 1), 'plugin_doc_not_found', 404],
@@ -141,6 +144,7 @@ test('sessionDoc CRUD, cloning, validation, delete events, orphan prevention, ep
     [() => host.getPublicDoc('p:pub', 'pub'), 'session_doc_requires_conversation', 400],
   ] as Array<[() => unknown, string, number]>) throwsCode(fn, code, status)
   await host.disable('p:pub')
+  assert.equal(host.publicSessionProjection('p:pub', 'pub'), undefined)
   throwsCode(() => host.getPublicSessionDoc('p:pub', 'pub', 1), 'plugin_doc_not_found', 404)
 })
 

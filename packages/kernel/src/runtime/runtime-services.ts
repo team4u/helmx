@@ -566,7 +566,7 @@ export function assembleRuntimeServices(
       const pluginBackground = conversationTreeBackground(plugins)
       const pendingAskConversationIds = new Set(asks.listAsks('pending').map(ask => ask.conversationId))
       const index = indexConversationTreeQuery(prepared, {
-        conversations: conversations.listConversations(), profiles, activePlugins, directories,
+        conversations: conversations.conversationTreeSource(), profiles, activePlugins, directories,
         trackingDocs: trackingHistory.docs, trackingHistory, pendingAskConversationIds, pluginBackground, redact,
       })
       cache.set(prepared.digest, index)

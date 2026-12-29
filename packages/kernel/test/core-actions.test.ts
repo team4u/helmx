@@ -37,6 +37,7 @@ import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '../src/runtime/conversation-tree-query.js'
+import { conversationTreeFixture } from '../src/testing/conversation-tree-source.js'
 import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-config-helpers.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
@@ -284,7 +285,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await k.plugins.register(makeTestPlugin(pluginId, ctx => {
       ctx.doc('directory', { revision: 1, groups: [{ id: 'project', label: 'Project' }],
         byConversation: Object.fromEntries(roots.map(root => [root.id, 'project'])) }, { public: true })
-      ctx.doc('tracking', { byConversation: { [following.id]: 'open', [resolved.id]: 'resolved' } }, { public: true })
+      const history = ctx.sessionDoc<string | null>('history', null, { public: true })
+      history.set(resolved.id, 'resolved')
+      ctx.doc('tracking', { byConversation: { [following.id]: 'open' },
+        history: { sessionDoc: 'history', action: 'lookup', generation: 'initial', revision: 1 } }, { public: true })
       ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${pluginId}/directory`,
         conversationGroups: { doc: 'directory', groupParam: 'group', label: 'Group' } })
       ctx.ui.slot({ id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking', client: { module: 'index.tsx', export: 'Tracking' } })
@@ -298,7 +302,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(read.mock.calls, [[olderCreation.id], [tiedCreation.id]])
     assert.equal(first.page?.nextCursor, undefined)
     assert.deepEqual(await postOk(k, 'conversations', 'query', request), first)
-    assert.deepEqual((await query({ ...request, limit: 8 })).page?.rows.map(row => row.root.id), [olderCreation.id, tiedCreation.id, resolved.id])
+    const allQuiet = await query({ ...request, limit: 8 })
+    assert.deepEqual(allQuiet.page?.rows.map(row => row.root.id), [olderCreation.id, tiedCreation.id, resolved.id])
+    assert.equal(allQuiet.page?.rows.at(-1)?.tracking, 'resolved')
+    const tracked = await query({ q: `#${resolved.id}`, scope: request.scope })
+    assert.equal(tracked.groups[0]?.key, 'bucket:resolved')
+    assert.equal(tracked.page?.rows[0]?.tracking, 'resolved')
     assert.equal((await query({ ...request, scope: 'independent' })).page?.rows[0]?.root.id, independent.id)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'following' })
   })
@@ -307,7 +316,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const k = await useCoreRuntime(t)
     const first = await k.conversations.createConversation({ title: 'alpha scope', tags: [ARCHIVED_TAG, 'retain'] })
     const second = await k.conversations.createConversation({ title: 'alpha scope', tags: [ARCHIVED_TAG, 'retain'] })
-    const list = vi.spyOn(k.conversations, 'listConversations')
+    const list = vi.spyOn(k.conversations, 'conversationTreeSource')
     const read = vi.spyOn(k.conversations, 'getConversation')
     t.onTestFinished(() => { list.mockRestore(); read.mockRestore() })
     const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
@@ -346,12 +355,36 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 0)
   })
 
+  it('indexes more than 100k cold roots once and projects only rows on the requested pages', async t => {
+    const k = await useCoreRuntime(t)
+    const count = 100_101
+    const sample = makeConversationSummary({ status: 'idle', unread: false, createdAt: 1_900_000_000_000 })
+    const read = vi.fn((id: number) => ({ ...sample, id }))
+    const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
+      ordered: (function* () { for (let id = count; id > 0; id--) yield { ...sample, id } })(),
+      parents: [], has: id => id > 0 && id <= count, read, hasActivity: () => false, hasGroupMembership: () => false,
+    }))
+    const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
+    t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })
+    const groups = await k.queryConversationTrees({ groupsOnly: true })
+    assert.equal(groups.counts.all, count)
+    assert.equal(read.mock.calls.length, 0)
+    const query = { groupKey: groups.groups[0]!.key, rowsRevision: groups.rowsRevision, limit: 5 }
+    const first = await k.queryConversationTrees(query)
+    const second = await k.queryConversationTrees({ ...query, after: first.page!.nextCursor })
+    const tail = await k.queryConversationTrees({ ...query, anchorRowId: 1 })
+    assert.deepEqual(second.page?.rows.map(row => row.rowId), [100096, 100095, 100094, 100093, 100092])
+    assert.deepEqual(tail.page?.rows.map(row => row.rowId), [5, 4, 3, 2, 1])
+    assert.equal(source.mock.calls.length, 1)
+    assert.equal(read.mock.calls.length, 15)
+  })
+
   it('keeps metadata pages bounded and binds continuation to their ordered content', async (t) => {
     const k = await useCoreRuntime(t)
     const conversations = Array.from({ length: 4200 }, (_, i) => makeConversationSummary({
       id: i + 1, cwd: `/fixture/${'x'.repeat(1000)}/project-${i}`, tags: [ARCHIVED_TAG],
     }))
-    const list = vi.spyOn(k.conversations, 'listConversations').mockReturnValue(conversations)
+    const list = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => conversationTreeFixture(conversations))
     const read = vi.spyOn(k.conversations, 'getConversation').mockImplementation(id => conversations[id - 1]!)
     t.onTestFinished(() => { list.mockRestore(); read.mockRestore() })
     const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
@@ -397,7 +430,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const conversations = ['/a', '/b', '/a', '/b'].map((cwd, i) => makeConversationSummary({
       id: i + 1, cwd, createdAt: i + 1, tags: [ARCHIVED_TAG],
     }))
-    const snapshot = { conversations, profiles: [], activePlugins: new Set<string>(),
+    const snapshot = { get conversations() { return conversationTreeFixture(conversations) }, profiles: [], activePlugins: new Set<string>(),
       directories: { directories: new Map(), unavailableDirectories: new Set<string>() }, redact }
     const context = { bootId, seq: 1, redact, read: (id: number) => conversations[id - 1] }
     const first = readConversationTreeQuery({ ...input, groupsOnly: true }, prepared, indexConversationTreeQuery(prepared, snapshot), context)
@@ -697,7 +730,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const redact = (text: string) => text
       const prepared = prepareConversationTreeQuery(input, bootId, now)
       const index = indexConversationTreeQuery(prepared, {
-        conversations, profiles: [{ id: 'hidden', name: 'Hidden', managedByPlugin: 'ext:disabled' }],
+        conversations: conversationTreeFixture(conversations), profiles: [{ id: 'hidden', name: 'Hidden', managedByPlugin: 'ext:disabled' }],
         activePlugins: new Set(), directories: { directories: new Map(), unavailableDirectories: new Set() }, redact,
       })
       return readConversationTreeQuery(input, prepared, index, { bootId, seq: 9, read: id => byId.get(id), redact })
@@ -731,7 +764,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const projects = [makeConversationSummary({ id: 60, cwd: 'none' }), makeConversationSummary({ id: 61, cwd: ' ' })]
     const projectView = prepareConversationTreeQuery({ groupBy: 'project' }, 'fixture', now)
     const projectIndex = indexConversationTreeQuery(projectView, {
-      conversations: projects, profiles: [], activePlugins: new Set(),
+      conversations: conversationTreeFixture(projects), profiles: [], activePlugins: new Set(),
       directories: { directories: new Map(), unavailableDirectories: new Set() }, redact: text => text,
     })
     assert.deepEqual(projectIndex.metadata.groups.map(group => [group.key, group.count]), [['project', 1], ['project:none', 1]])

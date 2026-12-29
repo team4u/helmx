@@ -45,6 +45,7 @@ import { assertConversationExpectedStateSeq, normalizeConversationSearchInput } 
 import type { ResolvedModelRef } from './models.js'
 import { requireSdkConversation } from './sdk-ids.js'
 import type { ReadonlyConvMeta } from './store/conversation-repo.js'
+import type { ConversationTreeSource } from './conversation-tree-query.js'
 import type { ConversationListPosition } from './store.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
 
@@ -251,8 +252,28 @@ export class ConversationService {
   }
 
   listConversations(filter?: ConversationListFilter): ConversationSummary[] {
-    const ids = Array.from(this.matchingConversationMetas(filter), ({ id }) => id)
-    return (filter?.limit !== undefined ? ids.slice(0, filter.limit) : ids).map((id) => this.ctx.summaryWithOwnership(id))
+    const rows: ConversationSummary[] = []
+    for (const { id } of this.matchingConversationMetas(filter)) {
+      if (filter?.limit !== undefined && rows.length >= filter.limit) break
+      rows.push(this.ctx.summaryWithOwnership(id))
+    }
+    return rows
+  }
+
+  conversationTreeSource(): ConversationTreeSource {
+    const { store, tracker, runtimeModelOverrides, summaryWithOwnership, hasGroupMembership } = this.ctx
+    return {
+      ordered: store.scanConvs('createdAt'),
+      parents: (function* () {
+        for (const { id, parentConversationId } of store.scanConvs('id')) {
+          if (parentConversationId !== undefined) yield { id, parentConversationId }
+        }
+      })(),
+      has: id => store.getConv(id) !== undefined,
+      read: summaryWithOwnership,
+      hasGroupMembership,
+      hasActivity: meta => tracker.hasSnapshotActivity(meta) || runtimeModelOverrides.has(meta.id),
+    }
   }
 
   snapshotConversations(required: Iterable<number>, background: (candidate: BackgroundBadgeCandidate) => boolean,

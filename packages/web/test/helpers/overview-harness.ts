@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { act } from 'react'
 import { HelmxError, isPluginSummaryActive, type ConversationSummary, type ConversationTreeQuery } from '@helmx/protocol'
-import { conversationTreeBackground, conversationTreeDirectories, conversationTreeTrackingDocs, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
+import { conversationTreeBackground, conversationTreeDirectories, conversationTreeFixture, conversationTreeTrackingDocs, indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '@helmx/kernel/testing'
 import { actPointerDown } from './dom-interactions.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, withFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './fetch-stub.js'
@@ -108,7 +108,7 @@ export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: M
 
 export function archiveQueryResponse(input: ConversationTreeQuery, { conversations, profiles = BASE_PROFILES,
   activePlugins = new Set<string>(), uiContributions = [], pluginDocs = {}, pendingAsks = [], membershipReader, bootId = 'fixture-boot', seq = 0,
-}: Pick<Parameters<typeof indexConversationTreeQuery>[1], 'conversations'> & Partial<Pick<Parameters<typeof indexConversationTreeQuery>[1], 'profiles' | 'activePlugins'> & {
+}: { conversations: readonly ConversationSummary[] } & Partial<Pick<Parameters<typeof indexConversationTreeQuery>[1], 'profiles' | 'activePlugins'> & {
   membershipReader: Parameters<typeof conversationTreeDirectories>[0]['conversationGroupMembershipReader']
   uiContributions: ReturnType<HelmxExternalStore['getLiveState']>['uiContributions']
   pendingAsks: ReturnType<HelmxExternalStore['getLiveState']>['pendingAsks']
@@ -129,7 +129,7 @@ export function archiveQueryResponse(input: ConversationTreeQuery, { conversatio
   const pendingAskConversationIds = new Set(pendingAsks.filter(ask => ask.status === 'pending').map(ask => ask.conversationId))
   const prepared = prepareConversationTreeQuery(input, bootId, Date.now())
   const index = indexConversationTreeQuery(prepared, {
-    conversations, profiles, directories, activePlugins, trackingDocs, pendingAskConversationIds, redact,
+    conversations: conversationTreeFixture(conversations), profiles, directories, activePlugins, trackingDocs, pendingAskConversationIds, redact,
     pluginBackground: conversationTreeBackground(host),
   })
   const byId = new Map(conversations.map(conv => [conv.id, conv]))
