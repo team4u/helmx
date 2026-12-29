@@ -508,12 +508,6 @@ export class PluginHost {
     return false;
   }
 
-  publicSessionProjection(pluginId: string, name: string): ((conversationId: number) => unknown) | undefined {
-    this.assertNotDisposed();
-    const state = this.plugins.get(pluginId);
-    if (state && isPluginStateActive(state)) return this.docRegistry.publicSessionProjection(pluginId, name);
-  }
-
   conversationGroupMembershipReader(pluginId: string, name: string): ((id: number) => string | null) | undefined {
     const state = this.plugins.get(pluginId);
     const group = state && isPluginStateActive(state) && state.conversationGroups?.find(g => g.doc === name);

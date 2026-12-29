@@ -27,6 +27,7 @@ export class HelmxStore {
   readonly conversationRequests: ConversationRequestRepo
   private readonly convRepo: ConversationRepo
   private readonly askRepo: AskRepo
+  private askVersion = 0
   private readonly artifactRepo: ArtifactRepo
   private readonly docRepo: PluginDocRepo
   private readonly sessionDocRepo: PluginSessionDocRepo
@@ -141,8 +142,17 @@ export class HelmxStore {
   countAsksByConversation(conversationId: number, status?: string): number { return this.askRepo.countByConversation(conversationId, status) }
   getAsk(id: string): AskRow | undefined { return this.askRepo.get(id) }
   earliestPendingAskCreatedAt(conversationId: number): number | undefined { return this.askRepo.earliestPendingCreatedAt(conversationId) }
-  putAsk(row: AskRow): void { this.askRepo.put(row) }
-  deletePendingAsk(id: string): boolean { return this.askRepo.deletePending(id) }
+  // Tree queries can see the pending set before the corresponding public events are flushed.
+  get askQueryRevision(): number { return this.askVersion }
+  putAsk(row: AskRow): void {
+    this.askRepo.put(row)
+    this.askVersion++
+  }
+  deletePendingAsk(id: string): boolean {
+    if (!this.askRepo.deletePending(id)) return false
+    this.askVersion++
+    return true
+  }
 
   listArtifacts(conversationId?: number): ArtifactRow[] { return this.artifactRepo.list(conversationId) }
   getArtifact(id: string): ArtifactRow | undefined { return this.artifactRepo.get(id) }

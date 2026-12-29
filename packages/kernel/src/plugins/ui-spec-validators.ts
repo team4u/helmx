@@ -7,7 +7,6 @@ import {
   FORBIDDEN_JSON_KEY_SET,
   HelmxError,
   OMNIBOX_SURFACE_KINDS,
-  OVERVIEW_CARD_META_SLOT,
   RESERVED_SLASH_COMMANDS,
   SIDEBAR_ITEM_BADGE_FIELDS,
   TOOL_VIEW_PLACEMENTS,
@@ -271,13 +270,7 @@ export class UiSpecValidation {
 
   private 'plugin.slot'(): void {
     const { spec } = this;
-    this.schema([
-      ['/trackingDoc', 'trackingDoc must be a valid doc name'],
-    ], ' target must be non-empty string (<ownerPluginId>/<slotName>)');
-    if (spec.trackingDoc !== undefined) {
-      this.safe(spec.trackingDoc as string, 'trackingDoc', 'doc');
-      if (spec.target !== OVERVIEW_CARD_META_SLOT) this.fail(`trackingDoc requires target ${OVERVIEW_CARD_META_SLOT}`);
-    }
+    this.schema([], ' target must be non-empty string (<ownerPluginId>/<slotName>)');
     const target = spec.target as string;
     const issue = slotTargetIssue(target);
     if (issue === 'separator') {
