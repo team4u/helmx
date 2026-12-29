@@ -555,7 +555,7 @@ export function createNotesPlugin(): PluginDefinition {
       registerVaultAction({
         id: 'watch', idempotent: true,
         description: 'Wait for the next reconciled note or directory change in a mounted Vault, or time out',
-        cli: cli('watch', 'Wait for the next note or directory change in a Notes Vault'),
+        cli: { ...cli('watch', 'Wait for the next note or directory change in a Notes Vault'), timeoutMs: 0 },
         handler: (input, target, context) => watches.wait(target, input.timeoutMs, context.signal),
       })
 

@@ -33,7 +33,7 @@ const listInput = s.object({
   preview: s.optional(s.boolean()),
   limit: s.optional(s.integer({ minimum: 0, maximum: 100 })), offset: s.optional(s.integer({ minimum: 0 })),
 })
-const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid }
+const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid, dispatchedByConversationId: s.optional(cid) }
 const reportKeys = { reportId: id, kind, entryId, reportedByConversationId: s.optional(cid) }
 const recipientConversationId = s.optional(cid)
 const reportFields = {
@@ -81,8 +81,9 @@ function assertTargetInput(input: DispatchInput, context: PluginActionContext) {
 
 type Route = Omit<DispatchIdentity, 'revision' | 'next' | 'worktreeId'>
 // All delivery, tool and receipt projections share only these routing fields.
-export function dispatchRoute({ scope, dispatchId, sourceConversationId, targetConversationId }: Route) {
-  return { ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId }
+export function dispatchRoute({ scope, dispatchId, sourceConversationId, targetConversationId, dispatchedByConversationId }: Route) {
+  return { ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId,
+    ...(dispatchedByConversationId !== undefined && { dispatchedByConversationId }) }
 }
 export function dispatchMeta(task: Route) {
   return { renderer: 'collaboration:dispatch', ...dispatchRoute(task) }

@@ -255,19 +255,22 @@ export function registerWorkActions(
       await host.abortAgentSubmission(id, key, worker.stateChangeSeq)
     }
   }
-  function assertPausable(task: Dispatch) {
-    if (task.state !== 'pending' || task.stopping?.cancel || !getConversationOrUndefined(host, task.targetConversationId))
+  // Check the entire dependency tree before persisting any stop intent or withdrawing inputs.
+  function assertStoppable(t: Dispatch, cancel: boolean, actor?: number) {
+    const worker = getConversationOrUndefined(host, t.targetConversationId)
+    if (!cancel && (t.state !== 'pending' || t.stopping?.cancel || !worker))
       throw invalidWork('Only work with an available execution conversation can be paused')
-    for (const child of children(task)) if (!child.paused) assertPausable(child)
+    if (actor === t.targetConversationId && worker?.runSubmissionId && inputsOf(t).some(input => input.id === worker.runSubmissionId)) {
+      throw new HelmxError('self_mutation_forbidden', 'Cannot abort your own executing conversation', 409)
+    }
+    for (const child of children(t)) {
+      if (!cancel && child.paused) continue
+      if (!allowed(child) || index.ownerOf(child) !== t.targetConversationId || ports.uncertain(child.dispatchId))
+        throw invalidWork('A dependent work item needs separate verification')
+      assertStoppable(child, cancel, actor)
+    }
   }
   async function stop(t: Dispatch, cancel: boolean, actor?: number) {
-    // Reject a known self-abort before saving a stop intent or cancelling dependent work.
-    if (actor === t.targetConversationId) {
-      const running = topLevel(ctx, actor).runSubmissionId
-      if (running && inputsOf(t).some(input => input.id === running)) {
-        throw new HelmxError('self_mutation_forbidden', 'Cannot abort your own executing conversation', 409)
-      }
-    }
     const revision = t.stopping?.revision ?? t.revision
     t.stopping = { revision, cancel }
     await save(t)
@@ -390,6 +393,9 @@ export function registerWorkActions(
       if (t.wake?.reason === 'amend' && !t.wake.text) t.wake = { ...t.wake, text: t.lastCommand?.change.text }
       t.takeover = { ...binding, version: version + 1 }
     } else if (operation === 'accept') {
+      if (!t.local && actor === t.targetConversationId && context.authKind !== 'user') {
+        throw new HelmxError('self_mutation_forbidden', 'The executing conversation cannot accept its own delegated work', 409)
+      }
       const report = latestReport(t)
       if (
         !owns ||
@@ -409,11 +415,10 @@ export function registerWorkActions(
       clearWake(t)
     } else if (operation === 'cancel' || operation === 'pause') {
       if (operation === 'cancel' && !owns) throw invalidWork('Only the owner can cancel work')
-      if (operation === 'pause') {
-        if (t.paused) throw invalidWork('Already paused')
-        assertPausable(t)
-      }
-      await stop(t, operation === 'cancel', context.authKind === 'user' ? undefined : context.conversationId)
+      if (operation === 'pause' && t.paused) throw invalidWork('Already paused')
+      const stopCaller = context.authKind === 'user' ? undefined : context.conversationId
+      assertStoppable(t, operation === 'cancel', stopCaller)
+      await stop(t, operation === 'cancel', stopCaller)
     } else if ('wait' in input) {
       if (!worker || !active(t) || t.waiting || t.wake) throw invalidWork('Only active work can start waiting')
       assertNoCycle(t, input)

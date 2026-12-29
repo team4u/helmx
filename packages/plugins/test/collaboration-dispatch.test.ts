@@ -1207,6 +1207,30 @@ dispatchTest('远程登记、查看、修订、等待和验收按指定参与方
   assert.equal(record.ownerConversationId, 2)
 })
 
+dispatchTest('委托执行方不能通过切换参与方验收自己的报告', async ({ h }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const { reportId } = await h.report(workId, 'ready')
+  await assertRejectsCode(() => h.work('update', {
+    workId, reportId, conversationId: 1, operation: 'accept', requestId: 'self', expectedRevision: 1,
+  }, 2), 'self_mutation_forbidden')
+  assert.equal((await h.accept(workId, reportId)).phase, 'completed')
+})
+
+dispatchTest('递归停止先核对整棵工作树，拒绝自毁不会改变父工作或其他子工作', async ({ h }) => {
+  const { workId } = await h.work('create', { title: 'root', text: 'root', requestId: 'root' })
+  await h.dispatch({ ...request, targetConversationId: 3, requestId: 'other', parentWorkId: workId })
+  const child = await h.dispatch({ ...request, parentWorkId: workId })
+  const before = await h.list()
+  const runSubmissionId = before.dispatches.find(row => row.dispatchId === child.dispatchId)!.submissionId
+  assert.ok(runSubmissionId)
+  await h.upsert(2, { status: 'working', runSubmissionId })
+  const initial = await h.list()
+  for (const operation of ['pause', 'cancel']) {
+    await assertRejectsCode(() => h.work('update', { workId, conversationId: 1, expectedRevision: 1, operation, requestId: operation }, 2), 'self_mutation_forbidden')
+    assert.deepEqual(await h.list(), initial)
+  }
+})
+
 dispatchTest('指定负责人不能让执行会话中止自己的回合', async ({ h }) => {
   const { dispatchId: workId } = await h.dispatch()
   await h.upsert(2, { status: 'working', runSubmissionId: 1 })
@@ -1296,7 +1320,7 @@ dispatchTest('同一会话多件事分别认领、退回补证与验收，禁止
   assert.equal(projected().resultEntryId, 10)
   assert.equal(projected().submissionId, undefined)
   assert.equal(f.sent.at(-1)?.opts.quiet,true)
-  await assertRejectsCode(() => h.accept(workId,initial.reportId,2),'work_conflict')
+  await assertRejectsCode(() => h.accept(workId, initial.reportId, 2), 'self_mutation_forbidden')
   const next = await h.work('update',{workId,expectedRevision:1,operation:'amend',text:'补 320px 测试',requestId:'fix'})
   assert.equal(next.revision,2)
   await assertRejectsCode(() => h.accept(workId,initial.reportId),'work_revision_conflict')
@@ -1616,6 +1640,8 @@ dispatchTest('跨项目新会话支持模型、进程和用户从明确指定的
   const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
   const model = await h.host.executeTool('collaboration_dispatch', { ...input, sourceConversationId: 1, requestId: 'model' }, { conversationId: 3, callId: 'model' }) as DispatchIdentity
   assert.equal(model.sourceConversationId, 1)
+  assert.equal(model.dispatchedByConversationId, 3)
+  assert.match(f.sent[0]!.text, /from #3 on behalf of #1/)
   assert.equal(f.sent[0]?.opts.attachments?.length, 1)
   const context = { conversationId: 1, files }
   const process = await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', input, context, { surface: 'http', authKind: 'process' })

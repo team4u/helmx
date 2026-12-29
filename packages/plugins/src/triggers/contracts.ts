@@ -2,7 +2,7 @@
  * builtin:triggers shared contracts: dependency ports, public doc shapes, session modes, and boundary validation.
  */
 import {
-  pickDefinedFields, HelmxError, isJsonObject, s, type HelmxPluginContext, type PluginActionSpec, type Schema,
+  contentReferences, pickDefinedFields, HelmxError, isJsonObject, s, type HelmxPluginContext, type PluginActionSpec, type Schema,
   type HelmxHostApi,
 } from '@helmx/protocol'
 import { WORKFLOW_NOTIFY_POLICIES } from '../contracts-types.js'
@@ -77,6 +77,7 @@ export function parseTriggerSourceTag(tags: readonly string[]): { kind: TriggerK
 
 export function assertWebhookSecret(secret: string): string {
   if (typeof secret !== 'string' || secret.length === 0) throw new HelmxError('validation_error', 'the webhook secret must not be empty', 400, {})
+  if (contentReferences(secret).length) throw new HelmxError('validation_error', 'Webhook secret contains an unresolved privacy reference', 400)
   if (secret.length > 512) throw new HelmxError('validation_error', `webhook secret too long (<=512 chars, got ${secret.length})`, 400, {})
   if (hasControlChar(secret)) throw new HelmxError('validation_error', 'the webhook secret must not contain control characters', 400, {})
   return secret

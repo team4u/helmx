@@ -92,6 +92,14 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       ...agent, secretEnv: { MY_SECRET_KEY: secret },
     }, context)
 
+    for (const action of ['probe', 'save']) {
+      const fields = action === 'save' ? agent : { id: agent.id }
+      const placeholder = `{{HX_PASSWORD_${agent.id}}}`
+      await assertRejectsCode(() => env.host.invokeAction(ACP_PLUGIN_ID, action, {
+        ...fields, secretEnv: { MY_SECRET_KEY: placeholder },
+      }, context), 'validation_error')
+      assert.equal(env.secretsMap.get('env:sec-agent:MY_SECRET_KEY'), secret)
+    }
     const override = 'fake-probe-override'
     const probe = await env.host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       id: agent.id, secretEnv: { MY_SECRET_KEY: override },

@@ -564,7 +564,9 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   assert.deepEqual(await work('dispatches', { sourceConversationId: id }), { total: 0, dispatches: [] })
   assert.deepEqual(((await commands(other.id)) as DiscussionDestination).suggestions, [topic])
   await assertRejectsCode(() => commands(child.id), 'conversation_scope_violation')
-  await assertRejectsCode(() => plugins.invokeAction(collaboration, 'suggest_discussion', { ...suggestion, conversationId: targetConversationId }, { conversationId: id }), 'validation_error')
+  const remote = await plugins.invokeAction(collaboration, 'suggest_discussion', { ...suggestion, conversationId: targetConversationId },
+    { conversationId: id }, { surface: 'run_action' }) as DiscussionDestination
+  assert.equal(remote.reference.target, `conversation:${targetConversationId}`)
   const offer = (payload: object) => work<DiscussionDestination>('suggest_discussion', { conversationId: id, ...payload })
   const propose = (patch: object) => offer({ suggestions: [topic, { ...topic, ...patch }] })
   for (const patch of [{ draft: ' /clear' }, { title: '  ' }, { targetConversationId: id }, { unknown: true }, { draft: 'a'.repeat(2001) }]) {

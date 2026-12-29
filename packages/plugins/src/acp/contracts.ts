@@ -2,6 +2,7 @@
  * Pure contracts, constants, JSON schemas, and validation helpers for `builtin:acp`.
  */
 import {
+  contentReferences,
   omitUndefined,
   DEFAULT_NODE_ID,
   HelmxError,
@@ -247,6 +248,9 @@ export function assertValidEnvRecord(record: Record<string, string> | undefined,
     }
     if (typeof v !== 'string') {
       throw new HelmxError('validation_error', `Environment variable '${k}' in ${fieldName} must be a string`, 400, { field: fieldName, key: k })
+    }
+    if (contentReferences(v).length) {
+      throw new HelmxError('validation_error', `Environment variable '${k}' contains an unresolved privacy reference`, 400)
     }
     out[k] = v
   }

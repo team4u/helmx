@@ -222,6 +222,7 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   assert.deepEqual(manifests.map((m) => m.id).sort(), expectedActions.map(([id]) => id).sort())
   assert.equal(h.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
   const byId = new Map(manifests.map((m) => [m.id, m] as const))
+  assert.equal(byId.get('watch')?.cli?.timeoutMs, 0)
   for (const [id, idem, cmd, pos] of expectedActions) {
     const m = byId.get(id)!
     assert.deepEqual({ vis: m.visibility, prompt: m.exposeToPrompt, idem: m.idempotent, cmd: m.cli?.command, pos: m.cli?.positional }, { vis: 'public', prompt: false, idem, cmd, pos })
@@ -291,6 +292,10 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   assert.deepEqual([...copy.bytes], [...PNG_1X1_BYTES])
   assert.equal((await h.invoke('download_asset', { path: svgMeta.path, ...context })).mimeType, 'application/octet-stream')
   await assert.rejects(h.invoke('download_asset', { path: uploaded.path }), { code: 'validation_error' })
+  const gbk = Uint8Array.of(0xd6, 0xd0, 0xce, 0xc4, 0x2c, 0x31)
+  await h.seedFiles({ 'assets/legacy.csv': gbk })
+  const csv = await h.invoke('download_asset', { path: 'assets/legacy.csv' }, context)
+  assert.deepEqual([...await h.kernel.artifacts.readBuffer(csv.artifactId)], [...gbk])
   const limit = 10 * 1024 * 1024
   const large = new Uint8Array(2 * limit).fill(42, limit)
   const asset = { path: 'assets/large.bin', limit }

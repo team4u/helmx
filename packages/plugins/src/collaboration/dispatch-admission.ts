@@ -104,6 +104,7 @@ function planDispatch(
     ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
     ...(independent && { independent: true }),
     ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId: source.id,
+    ...(context.conversationId !== undefined && context.conversationId !== source.id && { dispatchedByConversationId: context.conversationId }),
     createdAt: Date.now(), updatedAt: Date.now(), text, state: 'preparing', revision: 1,
     ...(title && { named: true }),
     title: title ? host.redact(title) : deriveWorkTitle(text), ...provenance(context),
@@ -192,7 +193,9 @@ async function sendToPeer(
     },
     whenPendingAsk: 'reject' as const, expectedStateSeq: current.stateChangeSeq,
   }
-  await host.deliverAgentReport(target.id, `[Dispatch from #${source.id}]\n${task.text}\n\nDispatch ID ${dispatchId}, revision ${task.revision}. ${guidance}`, opts)
+  const sender = task.dispatchedByConversationId === undefined ? `#${source.id}`
+    : `#${task.dispatchedByConversationId} on behalf of #${source.id}`
+  await host.deliverAgentReport(target.id, `[Dispatch from ${sender}]\n${task.text}\n\nDispatch ID ${dispatchId}, revision ${task.revision}. ${guidance}`, opts)
 }
 
 export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: DispatchLedger, deps: {

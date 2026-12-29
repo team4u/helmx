@@ -193,6 +193,7 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.ok(h.stash.redact(`prefix ${secret} suffix`).includes('[REDACTED]') && h.docs.flushCount >= 1)
 
   for (const bad of [
+    { id: 'unresolved', secret: `{{HX_PASSWORD_${created.webhook.id}}}` },
     { id: 'bad id', secret: 'x'.repeat(32) }, { id: 'ok', secret: 'a\u0000b' }, { id: 'ok', secret: 'x'.repeat(600) },
     { id: 'ok', secret: 'x'.repeat(32), targetConversationId: 1, profileId: 'worker' },
     { id: 'ok', secret: 'x'.repeat(32), mode: 'dedicated', keepLast: 5 },
