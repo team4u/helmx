@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type HelmxEventFrame, type WhenBusy } from '@helmx/protocol'
+import type { ConversationCtx } from '../src/runtime/conversation-service/ctx.js'
+import { deleteConversation } from '../src/runtime/conversation-service/profile-lifecycle.js'
 import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, sleep, useTempDir } from './helpers.js'
 import { writeProfile } from './helpers/store-fixture.js'
 import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
@@ -56,6 +58,27 @@ describe('triggers and cascading deletion', () => {
 
     assert.ok((await inputEntriesOf(k, 1)).some((e) => JSON.stringify(e.data).includes('queued reminder payload')))
     assert.equal(await k.conversations.getLastAssistantText(1), 'follow-up trigger handled')
+  })
+
+  it('plans a deep cascade in postorder, preserving sibling order and visiting cycles once', async () => {
+    const depth = 11_000
+    const stop = new Error('stop before acquiring deletion gates')
+    const ctx = {
+      store: {
+        getConv: () => ({ id: 1 }),
+        *scanConversationParents() {
+          for (let id = 2; id <= depth; id++) yield { id, parentConversationId: id - 1 }
+          yield { id: 1, parentConversationId: depth }
+          yield { id: depth + 1, parentConversationId: 1 }
+        },
+      },
+      assertNotDeleting() {},
+      withMutationGates(ids: readonly number[]) {
+        assert.deepEqual(ids, [...Array.from({ length: depth - 1 }, (_, i) => depth - i), depth + 1, 1])
+        throw stop
+      },
+    } as unknown as ConversationCtx
+    await assert.rejects(deleteConversation(ctx, 1, {}), error => error === stop)
   })
 
   it('deleteConversation cascades to asks/artifacts/FTS and tombstone stays deleted across restart', async (t) => {

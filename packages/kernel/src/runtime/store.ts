@@ -64,6 +64,7 @@ export class HelmxStore {
   get needsFtsRebuild(): boolean { return this.seqRepo.needsFtsRebuild }
   get eventSeqNow(): number { return this.seqRepo.eventSeqNow }
   isDeleted(id: number): boolean { return this.tombstoneRepo.isDeleted(id) }
+  tombstoneParentOf(id: number): number | undefined { return this.tombstoneRepo.parentOf(id) }
   setEventSeq(seq: number): void { this.seqRepo.setEventSeq(seq) }
 
   async load(): Promise<void> {
@@ -96,8 +97,9 @@ export class HelmxStore {
   deleteConv(id: number, opts?: { preserveArtifacts?: boolean }): void {
     this.queue.assertWritable()
     const preserveArtifacts = opts?.preserveArtifacts === true
+    const retainedParentId = preserveArtifacts ? this.convRepo.get(id)?.parentConversationId : undefined
     this.convRepo.deleteInMemory(id)
-    this.tombstoneRepo.markDeletedInMemory(id)
+    this.tombstoneRepo.markDeletedInMemory(id, retainedParentId)
     this.ftsRepo.recordDeleteConvOverlay(id)
     this.askRepo.deleteByConversationInMemory(id)
     if (!preserveArtifacts) this.artifactRepo.deleteByConversationInMemory(id)
@@ -105,7 +107,7 @@ export class HelmxStore {
     this.sessionResets.delete(id)
     this.queue.enqueue(() =>
       this.db.transaction(async (tx) => {
-        await this.tombstoneRepo.insertInTx(tx, id, Date.now())
+        await this.tombstoneRepo.insertInTx(tx, id, Date.now(), retainedParentId)
         await this.convRepo.deleteInTx(tx, id)
         await this.askRepo.deleteByConversationInTx(tx, id)
         if (!preserveArtifacts) await this.artifactRepo.deleteByConversationInTx(tx, id)

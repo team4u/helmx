@@ -423,14 +423,19 @@ function collectDeletionSubtree(ctx: ConversationCtx, id: number): number[] {
   }
   requireConv(ctx.store, id)
   const ordered: number[] = []
-  const visited = new Set<number>()
-  const walk = (current: number): void => {
-    if (visited.has(current)) return
-    visited.add(current)
-    for (const child of childrenOf.get(current) ?? []) walk(child)
-    ordered.push(current)
+  const visited = new Set([id])
+  const stack = [{ id, nextChild: 0 }]
+  while (stack.length) {
+    const current = stack[stack.length - 1]!
+    const child = childrenOf.get(current.id)?.[current.nextChild++]
+    if (child === undefined) {
+      ordered.push(current.id)
+      stack.pop()
+    } else if (!visited.has(child)) {
+      visited.add(child)
+      stack.push({ id: child, nextChild: 0 })
+    }
   }
-  walk(id)
   return ordered
 }
 
@@ -497,18 +502,23 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
   }
 }
 
+// Live conversations retain their ancestors independently. GC only needs to traverse
+// tombstones, even when a fork also has a long chain of live parents.
+function tombstoneParents(ctx: ConversationCtx, id: number) {
+  return ctx.store.isDeleted(id) ? ctx.parentsOf(id) : []
+}
+
 function collectRetainedArtifactIds(ctx: ConversationCtx, excludingId?: number): Set<number> {
-  // Only ancestors can be retained after their own conversation disappears. Isolated live
-  // roots have no bearing on the reachability of a deleted conversation's artifacts.
+  const atRisk = (id: number) => id === excludingId || ctx.store.isDeleted(id)
   function* parents() {
     for (const { id, parentConversationId } of ctx.store.scanConversationParents()) {
-      if (id !== excludingId) yield parentConversationId
+      if (id !== excludingId && atRisk(parentConversationId)) yield parentConversationId
     }
     for (const [id, source] of ctx.forkSources) {
-      if (id !== excludingId && ctx.store.getConv(id)) yield source.conversationId
+      if (id !== excludingId && atRisk(source.conversationId) && ctx.store.getConv(id)) yield source.conversationId
     }
   }
-  return collectReachableConversationIds(parents(), ctx.parentsOf)
+  return collectReachableConversationIds(parents(), id => tombstoneParents(ctx, id))
 }
 
 async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGuarded?: () => void): Promise<void> {
@@ -519,7 +529,7 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
   assertGuarded?.()
   await ctx.asks.cancelByConversation(id)
   assertGuarded?.()
-  const directParentId = ctx.store.getConv(id)?.parentConversationId
+  const parents = ctx.parentsOf(id)
   const preserveOwnArtifacts = collectRetainedArtifactIds(ctx, id).has(id)
   if (!preserveOwnArtifacts) {
     await ctx.artifactsSvc.deleteConversation(id)
@@ -534,9 +544,9 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
   ctx.evictConversationBase(id)
   ctx.onConversationDeleted?.(id)
   ctx.events.publish('conversation.deleted', { conversationId: id })
+  if (!parents.some(cid => cid !== undefined && ctx.store.isDeleted(cid))) return
   const reclaimable = collectReclaimableTombstonedIds(
-    id, [directParentId, ctx.forkSources.get(id)?.conversationId],
-    (cid) => [ctx.forkSources.get(cid)?.conversationId],
+    id, parents, cid => tombstoneParents(ctx, cid),
     (cid) => ctx.store.isDeleted(cid),
     collectRetainedArtifactIds(ctx),
   )

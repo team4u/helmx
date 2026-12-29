@@ -63,12 +63,15 @@ async function deleteConversationPiRowsInTx(
   await tx.run('DELETE FROM pi_record_ids WHERE id = ?', conversationId)
   await tx.run('DELETE FROM pi_conversations WHERE id = ?', conversationId)
   await tx.run('DELETE FROM helmx_artifacts WHERE conversation_id = ?', conversationId)
+  await tx.run('DELETE FROM helmx_tombstone_parents WHERE id = ?', conversationId)
 }
 
 export async function purgeUnreferencedTombstones(options: PurgeTombstonedPiDataOptions): Promise<PurgeTombstonedPiDataResult> {
   const { db, dataDir, emitDiagnostic } = options
   const candidateRows = await db.all<{ id: number }>(
-    'SELECT t.id FROM helmx_tombstones t WHERE EXISTS (SELECT 1 FROM pi_conversations c WHERE c.id = t.id) OR EXISTS (SELECT 1 FROM helmx_artifacts a WHERE a.conversation_id = t.id) ORDER BY t.id ASC',
+    `SELECT t.id FROM helmx_tombstones t WHERE EXISTS (SELECT 1 FROM pi_conversations c WHERE c.id = t.id)
+      OR EXISTS (SELECT 1 FROM helmx_artifacts a WHERE a.conversation_id = t.id)
+      OR EXISTS (SELECT 1 FROM helmx_tombstone_parents p WHERE p.id = t.id) ORDER BY t.id ASC`,
   )
   if (candidateRows.length === 0) return { purgedConversationIds: [], retainedTombstoneIds: [], skippedReason: 'no_candidates', vacuumedMode: 'none' }
 
@@ -82,7 +85,10 @@ export async function purgeUnreferencedTombstones(options: PurgeTombstonedPiData
   const piConvRows = await db.all<{ id: number; owner_conversation_id: number | null; fork_parent_id: unknown }>(
     "SELECT id, owner_conversation_id, json_extract(record, '$.parent.conversationId') AS fork_parent_id FROM pi_conversations",
   )
-  const helmxConvRows = await db.all<{ id: number; parent_conversation_id: number | null }>('SELECT id, parent_conversation_id FROM helmx_conversations')
+  const helmxConvRows = await db.all<{ id: number; parent_conversation_id: number | null }>(
+    `SELECT id, parent_conversation_id FROM helmx_conversations
+     UNION ALL SELECT id, parent_conversation_id FROM helmx_tombstone_parents`,
+  )
 
   const roots = new Set<number>()
   const parentsByConv = new Map<number, number[]>()

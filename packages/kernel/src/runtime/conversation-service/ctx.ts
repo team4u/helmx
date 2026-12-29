@@ -108,7 +108,10 @@ export function createConversationCtx(o: ConversationServiceOptions) {
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,
-    parentsOf: (id: number) => [o.store.getConv(id)?.parentConversationId, forkSources.get(id)?.conversationId],
+    parentsOf: (id: number) => [
+      o.store.isDeleted(id) ? o.store.tombstoneParentOf(id) : o.store.getConv(id)?.parentConversationId,
+      forkSources.get(id)?.conversationId,
+    ],
     resolveAuthorizedAttachments: (id: number, ids: readonly string[]): Promise<ResolvedAttachment[]> =>
       resolveAuthorizedAttachments(ctx, id, ids),
     historyEditsInFlight: new Set<number>(),
