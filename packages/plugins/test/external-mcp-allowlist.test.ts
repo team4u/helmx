@@ -180,7 +180,10 @@ test('T10 workflow MCP parity actions: native tools, human background default + 
   await assertRejectsCode(async () => subagentAction.handler({ prompt: 'Reject bg', background: true }, { conversationId: 2 }), 'background_not_allowed', 400)
 
   mode = 'immediate'
-  assert.deepEqual(await subagentAction.handler({ prompt: 'Sync' }, { conversationId: 2 }), { ok: true, result: 'sync-ok', execution: { conversationId: 99, nodeId: 'local', effectiveCwd: dataDir } })
+  const { runId, ...sync } = await subagentAction.handler({ prompt: 'Sync' }, { conversationId: 2 }) as { runId: string }
+  assert.deepEqual(sync, { ok: true, result: 'sync-ok', execution: { conversationId: 99, nodeId: 'local', effectiveCwd: dataDir } })
+  assert.equal(workflows.getRun(runId).conversationId, 2)
+  assert.equal(reports.length, 1)
   await assertRejectsCode(async () => runGraphAction.handler({ conversationId: 2, script: 'return { answer: 42 }' },
     { conversationId: 1, callerPrincipal: 'test:restricted' }), 'conversation_scope_violation', 403)
 
