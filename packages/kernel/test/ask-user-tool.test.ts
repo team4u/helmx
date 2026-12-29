@@ -321,9 +321,10 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
     const ask = runtime.asks.listAsks('pending')[0]!
     const seqWhileBlocked = runtime.conversations.getConversation(1).stateChangeSeq
-    await runtime.conversations.updateConversation(1, { unread: false, pinned: true })
+    await rejectsCode(runtime.conversations.updateConversation(1, { unread: false, pinned: true }), 'conversation_result_not_ready', 409)
+    await runtime.conversations.updateConversation(1, { pinned: true })
     assert.equal(runtime.conversations.getConversation(1).stateChangeSeq, seqWhileBlocked)
-    assert.equal(runtime.conversations.getConversation(1).unread, false)
+    assert.equal(runtime.conversations.getConversation(1).unread, true)
     assert.equal(runtime.conversations.getConversation(1).pinned, true)
     assert.equal((await runtime.asks.answerAsk(ask.id, { answers: { q1: true }, expectedStateSeq: ask.expectedStateSeq })).status, 'answered')
     await runtime.conversations.waitForIdle(1)

@@ -1,4 +1,4 @@
-import { isConversationArchived, summarizeConversationActivity, type ConversationSummary, type Profile } from '@helmx/protocol/browser'
+import { conversationActivityBucket, isConversationArchived, summarizeConversationActivity, type ConversationSummary, type Profile } from '@helmx/protocol/browser'
 import { affectedConversations, compareSummaries, conversationIndex, lowerBound, summaryChange, type SummaryChange } from '../lib/conversation-index.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import type { AttentionTreeAggregate } from './attention-model.js'
@@ -51,12 +51,11 @@ export function aggregateAttentionTree(root: ConversationSummary, members: reado
   const active = (id: number) => background.get(id)?.active === true
   const facts = summarizeConversationActivity(root, members, active)
   const tasks = background.size ? members.filter(m => active(m.id)).sort(byRecency) : []
+  const bucket = conversationActivityBucket(facts, root.ownedBy !== 'helmx' && unreadCompletion(root))
   const tree: AttentionTreeAggregate = {
     root, members, ...facts, backgroundActive: tasks.length > 0,
     backgroundSummary: [...new Set(tasks.map(m => background.get(m.id)!.summary).filter(Boolean))].join(' · '),
-    bucket: facts.hasError || facts.hasWaiting ? 'needs_attention'
-      : facts.hasMachineActive ? 'running'
-        : root.ownedBy !== 'helmx' && unreadCompletion(root) ? 'unread_done' : null,
+    bucket: bucket === 'idle' ? null : bucket,
   }
   const immutable = isPublishedBackgroundIndex(background)
   const activity = members.map(c => {

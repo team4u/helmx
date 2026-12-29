@@ -8,7 +8,7 @@ import {
   type ScreenActivityMarkReadSpec,
   type ScreenSpec,
 } from '@helmx/protocol/browser'
-import { STATUS_LIGHT_PRIORITY, type HelmxIconName, type StatusLightTone } from '@helmx/ui'
+import { type HelmxIconName, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationIndex } from '../lib/conversation-index.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
@@ -16,7 +16,7 @@ import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from 
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import { collectAttentionTrees, composeHonestTreeSummary, composeSignalCounts, resolveViewedAttentionBucket, unviewedTreeTone, type AttentionTreeAggregate } from './attention-model.js'
-import { collectEnabledPluginIds, isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { ACTIVITY_PRIORITY, collectEnabledPluginIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ResolvedScreenActivityItem, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 import { buildStatusSearchAliases } from './workspace-tabs-omnibox.js'
@@ -96,7 +96,7 @@ const DEFAULT_ASSISTANT_LABEL: LocalizedText = { en: 'Personal Assistant', 'zh-C
 const EMPTY_VIEWED_CONVS: ReadonlySet<number> = new Set()
 const EMPTY_VIEWED_SCREENS: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>> = []
 const EMPTY_OPEN_TABS: ReadonlySet<string> = new Set()
-const BUCKET_ORDER: ReadonlyArray<GlobalActivityBucket> = ['needs_attention', 'unread_done', 'running']
+const BUCKET_ORDER: ReadonlyArray<GlobalActivityBucket> = ['needs_attention', 'running', 'unread_done']
 const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'status.error' | 'status.awaitingConfirmation' | 'status.completed' | 'status.running'> = {
   failed: 'status.error',
   blocked: 'status.awaitingConfirmation',
@@ -111,7 +111,7 @@ const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttenti
 }
 
 export function higherActivityTone(current: StatusLightTone | null, next?: StatusLightTone): StatusLightTone | null {
-  return next && (!current || STATUS_LIGHT_PRIORITY[next] > STATUS_LIGHT_PRIORITY[current]) ? next : current
+  return next && (!current || ACTIVITY_PRIORITY[next] > ACTIVITY_PRIORITY[current]) ? next : current
 }
 
 export function resolveActivityBucket(tone: StatusLightTone | null | undefined): GlobalActivityBucket | null {
@@ -171,7 +171,7 @@ export function buildGlobalActivitySummary(
         ? agg.hasError ? 'failed' : 'blocked'
         : bucket === 'unread_done'
           ? 'done'
-          : members.some(isVisibleRun) ? 'working' : 'background'
+          : 'working'
     const isViewed = unviewedTreeTone(agg, background, viewedConvs) === null
     const maxUpdatedAt = members.reduce((latest, member) => member.updatedAt > latest ? member.updatedAt : latest, root.updatedAt)
     const detail = agg.workLabel ?? composeHonestTreeSummary({ ...agg, t })
@@ -242,7 +242,7 @@ export function buildGlobalActivitySummary(
     })
   }
 
-  pluginItems.sort((a, b) => STATUS_LIGHT_PRIORITY[b.statusTone] - STATUS_LIGHT_PRIORITY[a.statusTone] || a.id.localeCompare(b.id))
+  pluginItems.sort((a, b) => ACTIVITY_PRIORITY[b.statusTone] - ACTIVITY_PRIORITY[a.statusTone] || a.id.localeCompare(b.id))
   for (const item of pluginItems) byBucket[item.bucket].push(item)
   const groups: GlobalActivityGroup[] = BUCKET_ORDER.filter((b) => byBucket[b].length > 0).map((b) => ({ bucket: b, label: t(BUCKET_META[b].labelKey), items: byBucket[b] }))
   const items = groups.flatMap(group => group.items)
@@ -284,9 +284,9 @@ export function resolveTabsButtonStatusLight(
   bg: ConversationTabStatus | null,
   activity: Pick<GlobalActivitySummary, 'unviewedTone' | 'unviewedSummaryText'> | null | undefined,
 ): ConversationTabStatus | null {
-  const bgRank = bg?.statusTone ? (STATUS_LIGHT_PRIORITY[bg.statusTone] ?? 0) : 0
+  const bgRank = bg?.statusTone ? (ACTIVITY_PRIORITY[bg.statusTone] ?? 0) : 0
   const actTone = activity?.unviewedTone ?? null
-  const actRank = actTone ? (STATUS_LIGHT_PRIORITY[actTone] ?? 0) : 0
+  const actRank = actTone ? (ACTIVITY_PRIORITY[actTone] ?? 0) : 0
   if (bgRank <= 0 && actRank <= 0) return null
   if (actRank > bgRank && actTone) {
     const lbl = activity?.unviewedSummaryText?.trim()

@@ -6,20 +6,13 @@ import type { OmniboxActiveSurfaceSpec, OmniboxDomainBuildContext } from '../omn
 import { dedupeStrings, extractLocalizedStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem, SearchHighlightSpan } from '../omnibox/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { formatModShortcut, selectRecentConversationsForPalette, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+import { formatModShortcut, resolveAttentionTier, selectRecentConversationsForPalette, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { WORKBENCH_ARTIFACTS_TAB_ID } from './workbench-model.js'
 
 export type OmniboxMessageHit = SearchHit & { highlights?: ReadonlyArray<SearchHighlightSpan> }
 
 const RECENT_CONVERSATION_LIMIT = 5
 const WORKBENCH_EMPTY_STATE_LIMIT = 4
-
-function resolveAttentionTier(c: ConversationSummary, bg: ConversationBackgroundIndex): number {
-  if (c.status === 'error' || c.status === 'blocked') return 0
-  const bgActive = bg.get(c.id)?.active === true
-  if (c.status === 'done' && c.unread === true && !bgActive) return 1
-  return c.status === 'working' || bgActive ? 2 : 3
-}
 
 function makeConversationItem(conv: ConversationSummary, group: 'recent' | 'conversations', t: WebMessageTranslator): OmniboxItem {
   return {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from './api.js'
+import { conversationSubtreeStatus, resolveConversationStatusLight } from '../shell/background-activity-model.js'
 import { isPageActive } from './browser-notification.js'
 import { activeRightStageFrame } from './right-stage-model.js'
 import { errorText } from './error-text.js'
@@ -58,13 +59,17 @@ export function useUnreadSync({
         if (clearedSeq !== undefined && summary.stateChangeSeq > clearedSeq) unreadClearedSeq.current.delete(id)
         return
       }
+      const state = store.getState()
+      if (summary.status !== 'done' || state.conversationBackground.pendingBadgeDocs.size) return
+      const tree = conversationSubtreeStatus(summary, state.live.conversations, state.conversationBackground.snapshot.byConversation, state.workspaceTabs.trackedAttention)
+      if (resolveConversationStatusLight(tree).tone !== 'done') return
       if (!store.getAuthenticated() || !isPageActive() || unreadClearInFlight.current.has(id)) return
       if (clearedSeq !== undefined && summary.stateChangeSeq <= clearedSeq) return
       const epoch = store.requests.sessionEpoch
       const requestedSeq = summary.stateChangeSeq
       unreadClearInFlight.current.add(id)
       void conversationsApi
-        .patch(id, { unread: false })
+        .patch(id, { unread: false, expectedStateSeq: requestedSeq })
         .then((updated) => {
           if (epoch !== store.requests.sessionEpoch) return
           unreadClearInFlight.current.delete(id)

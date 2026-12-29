@@ -14,7 +14,6 @@ import {
   activateTab,
   pinTab,
   reorderTab,
-  STATUS_LIGHT_PRIORITY,
   type HelmxIconName,
   type ScreenTabMetaUpdate,
   type StatusLightTone,
@@ -54,9 +53,9 @@ import {
   type QualifiedUiSpec,
   type ResolvedTarget,
 } from '../lib/types.js'
-import { resolveConversationStatusLight, resolveConversationSubtreeBackground } from './background-activity-model.js'
+import { resolveConversationStatusLight, conversationSubtreeStatus } from './background-activity-model.js'
 import {
-  collectEnabledPluginIds,
+  ACTIVITY_PRIORITY, collectEnabledPluginIds,
   isHumanSelectableProfile,
   isProfileVisible,
   type ConversationBackgroundIndex,
@@ -94,7 +93,7 @@ export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
   /** Absence confirmed by the server, independent of the summary cache. */
   missingConversations?: Pick<ReadonlySet<number>, 'has'>
-  trackedAttention?: ReadonlySet<number>
+  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
   background?: ConversationBackgroundIndex
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   pluginsLoaded: boolean
@@ -140,7 +139,7 @@ export interface WorkspaceTabReplacement {
 
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
-  trackedAttention?: ReadonlySet<number>
+  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
   targetByKey: Readonly<Record<string, ResolvedTarget>>
   persistedLabels: Readonly<Record<string, string>>
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
@@ -374,18 +373,16 @@ export const resolveWorkspaceTabTarget = (state: WorkspaceTabsControllerState, k
   Object.hasOwn(state.targetByKey, key) ? state.targetByKey[key]! : parseWorkspaceTabKeyToTarget(key)
 
 export function resolveConversationTabStatus(
-  conv: Pick<ConversationSummary, 'id' | 'status' | 'pendingAskCount' | 'unread' | 'doing' | 'lastError' | 'contextUsage'> | undefined,
+  conv: ConversationSummary | undefined,
   isActive: boolean,
   background?: ConversationBackgroundIndex,
-  conversations?: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>,
+  conversations: readonly ConversationSummary[] = [],
   t?: WebMessageTranslator,
-  trackedAttention?: ReadonlySet<number>,
+  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>,
 ): ConversationTabStatus {
   if (!conv) return {}
   const resolved = resolveConversationStatusLight({
-    conv,
-    background: resolveConversationSubtreeBackground(conv.id, background, conversations),
-    aggregate: trackedAttention?.has(conv.id) ? { needsAttention: true } : undefined,
+    ...conversationSubtreeStatus(conv, conversations, background, trackedAttention),
     showDone: conv.unread === true && !isActive,
     t,
   })
@@ -1096,7 +1093,7 @@ export function resolveBackgroundTabsStatusLight(tabs: ReadonlyArray<TabStripIte
   let best: ConversationTabStatus | null = null
   for (const tab of tabs) {
     if (tab.key === activeKey || tab.statusTone === undefined) continue
-    const rank = STATUS_LIGHT_PRIORITY[tab.statusTone] ?? 0
+    const rank = ACTIVITY_PRIORITY[tab.statusTone] ?? 0
     if (rank > bestRank) {
       bestRank = rank
       best = { statusTone: tab.statusTone, ...(tab.statusLabel !== undefined ? { statusLabel: tab.statusLabel } : {}) }

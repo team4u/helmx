@@ -207,7 +207,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const first = await query(filters)
     const ids = (r: ConversationTreeQueryResult) => r.page?.rows.map(row => row.rowId)
     assert.deepEqual(first.groups.map(({ key, kind, count }) => ({ key, kind, count })), [{ key: 'node:local', kind: 'node', count: 4 }])
-    assert.deepEqual(first.counts, { all: 4, needs_attention: 0, running: 0, unread_done: 0, quiet: 4, archived: 0 })
+    assert.deepEqual(first.counts, { all: 4, needs_attention: 0, running: 0, unread_done: 0, idle: 4, archived: 0 })
     assert.deepEqual(ids(first), [root.id, leaf.id])
     assert.ok(first.page?.nextCursor)
     assert.equal(first.page.rows[0]?.root.stateChangeSeq, currentRoot.stateChangeSeq)
@@ -256,7 +256,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       { ...filters, groupKey, after: first.page.nextCursor, anchorRowId: leaf.id },
       { ...filters, selectionOnly: true }, { ...filters, groupKey, selectionOnly: false },
       { ...select, anchorRowId: root.id }, { ...select, groupsOnly: true }, { ...select, groupsOnly: false },
-      { groupKey, selectionOnly: true, recentQuiet: true },
+      { groupKey, selectionOnly: true, recentIdle: true },
       { ...filters, limit: 101 },
       { ...filters, timeZone: 'invalid' },
     ]) {
@@ -273,7 +273,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(ids(await query({ ...filters, groupKey })), [unrelated.id])
   })
 
-  it('reads a bounded recent quiet root page within a public directory before projecting summaries', async (t) => {
+  it('reads a bounded recent idle root page within a public directory before projecting summaries', async (t) => {
     const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-quiet-recent-' })
     const olderCreation = await k.conversations.createConversation({ title: 'Updated most recently' })
     const tiedCreation = await k.conversations.createConversation({ title: 'Newer creation' })
@@ -309,18 +309,18 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }, { clientRoot }))
     const read = vi.spyOn(k.conversations, 'getConversation')
     t.onTestFinished(() => { read.mockRestore() })
-    const request = { recentQuiet: true, scope: `groups:${pluginId}/directory/project`, limit: 2 } as const
+    const request = { recentIdle: true, scope: `groups:${pluginId}/directory/project`, limit: 2 } as const
     const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
     const first = await query(request)
-    assert.deepEqual(first.page?.rows.map(row => row.root.id), [olderCreation.id, tiedCreation.id])
-    assert.deepEqual(read.mock.calls, [[olderCreation.id], [tiedCreation.id]])
+    assert.deepEqual(first.page?.rows.map(row => row.root.id), [following.id, olderCreation.id])
+    assert.deepEqual(read.mock.calls, [[following.id], [olderCreation.id]])
     assert.equal(first.page?.nextCursor, undefined)
     assert.deepEqual(await postOk(k, 'conversations', 'query', request), first)
     const allQuiet = await query({ ...request, limit: 8 })
-    assert.deepEqual(allQuiet.page?.rows.map(row => row.root.id), [olderCreation.id, tiedCreation.id, resolved.id])
+    assert.deepEqual(allQuiet.page?.rows.map(row => row.root.id), [following.id, olderCreation.id, tiedCreation.id, resolved.id])
     assert.equal(allQuiet.page?.rows.at(-1)?.tracking, 'resolved')
     const tracked = await query({ q: `#${resolved.id}`, scope: request.scope })
-    assert.equal(tracked.groups[0]?.key, 'bucket:quiet')
+    assert.equal(tracked.groups[0]?.key, 'bucket:idle')
     assert.equal(tracked.page?.rows[0]?.tracking, 'resolved')
     assert.equal((await query({ ...request, scope: 'independent' })).page?.rows[0]?.root.id, independent.id)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'following' })
@@ -816,7 +816,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const request = { q: `#${root.id}`, rootsOnly: true }
     const following = await query(request)
     assert.equal(following.coverage.tracking, 'public')
-    assert.equal(following.groups[0]?.key, 'bucket:following')
+    assert.equal(following.groups[0]?.key, 'bucket:idle')
     setBadge('accent')
     const running = await query(request)
     assert.equal(running.counts.running, 1)
@@ -825,14 +825,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(running.page?.rows[0]?.activeDescendantCount, 1)
     assert.notEqual(running.rowsRevision, following.rowsRevision)
     setAttention()
-    assert.equal((await query(request)).counts.running, 1)
+    assert.equal((await query(request)).counts.needs_attention, 1)
     setBadge('neutral')
     const blocked = await query(request)
     assert.equal(blocked.counts.needs_attention, 1)
     assert.equal(blocked.page?.rows[0]?.trackedAttention, true)
     await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_rows_changed', { ...request, rowsRevision: running.rowsRevision })
     await k.plugins.disable('ext:overview-facts')
-    assert.equal((await query(request)).groups[0]?.key, 'bucket:quiet')
+    assert.equal((await query(request)).groups[0]?.key, 'bucket:idle')
   })
 
   it('projects native attention, viewed completions, date groups and surviving ancestry from the same tree facts', () => {
@@ -840,7 +840,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const yesterday = Date.parse('2026-12-31T20:00:00Z')
     const summaries = [
       { id: 10, status: 'done', unread: true, updatedAt: now },
-      { id: 11, parentConversationId: 10, status: 'working', quiet: true, doing: 'internal progress', updatedAt: now },
+      { id: 11, parentConversationId: 10, status: 'working', quiet: true, doing: 'internal progress', runStartedAt: now - 5000, updatedAt: now },
+      { id: 12, status: 'done', unread: true, updatedAt: now },
       { id: 20, updatedAt: yesterday },
       { id: 21, parentConversationId: 20, status: 'working', doing: 'public progress', runStartedAt: now - 1000, updatedAt: now },
       { id: 22, parentConversationId: 20, status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 2000, stateChangeSeq: 19, updatedAt: now },
@@ -864,7 +865,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
     const attention = query({})
     assert.deepEqual(attention.groups.map(g => [g.key, g.count]), [
-      ['bucket:needs_attention', 1], ['bucket:unread_done', 1], ['bucket:running', 1], ['bucket:quiet', 1],
+      ['bucket:needs_attention', 1], ['bucket:running', 2], ['bucket:unread_done', 1], ['bucket:idle', 1],
     ])
     const card = attention.page?.rows[0]
     assert.equal(card?.root.id, 20)
@@ -884,11 +885,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual([rootMatch?.hasError, rootMatch?.hasWaiting, rootMatch?.representative.id, rootMatch?.targetConversationId], [true, true, 23, 20])
     for (const q of ['#22', '#40', 'child failure']) assert.equal(query({ q, rootsOnly: true }).page, null)
     assert.equal(query({ profileId: 'assistant' }).page?.rows[0]?.targetConversationId, 20)
-    assert.equal(query({ viewedConversationIds: [10] }).counts.unread_done, 0)
+    assert.equal(query({ viewedConversationIds: [12] }).counts.unread_done, 0)
+    const first = query({ bucket: 'running', limit: 1 })
+    const next = query({ bucket: 'running', groupKey: first.page!.groupKey, after: first.page!.nextCursor, limit: 1 })
+    const live = [...first.page!.rows, ...next.page!.rows].find(row => row.root.id === 10)!
+    assert.equal(live.runningSince, now - 5000)
+    assert.equal(live.activeSourceId, 11)
+    assert.equal(live.root.unread, true)
+    assert.equal(live.representative.doing, undefined)
+    assert.equal(next.page?.nextCursor, undefined)
     assert.equal(query({ q: 'internal progress' }).page, null)
     assert.deepEqual(query({ q: 'child failure' }).page?.rows.map(row => row.rowId), [23])
     assert.equal(query({ q: '#50' }).counts.all, 0)
-    const orphan = query({ q: '#40', groupKey: 'bucket:quiet', selectionOnly: true }).page!.selection![0]!
+    const orphan = query({ q: '#40', groupKey: 'bucket:idle', selectionOnly: true }).page!.selection![0]!
     assert.equal(orphan.rowId, 40)
     assert.ok(!('root' in orphan))
     assert.equal(orphan.subtreeRevision, undefined)
@@ -903,7 +912,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(compacting?.root.id, 30)
     assert.equal(compacting?.compacting, true)
     const dates = query({ groupBy: 'date', timeZone: 'America/Los_Angeles', anchorRowId: 40 })
-    assert.deepEqual(dates.groups.map(group => [group.key, group.count]), [['date:today', 2], ['date:yesterday', 2]])
+    assert.deepEqual(dates.groups.map(group => [group.key, group.count]), [['date:today', 3], ['date:yesterday', 2]])
     assert.equal(dates.page?.groupKey, 'date:yesterday')
     assert.deepEqual(dates.page?.rows.find(row => row.rowId === 40)?.ancestorPath, [])
   })

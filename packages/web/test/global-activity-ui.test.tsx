@@ -202,7 +202,7 @@ describe('global-activity-ui', () => {
         12: { count: 1, tone: 'neutral' },
       } })
       await waitForCondition(() => activity.items.some(item => item.id === 'conv:10'))
-      assert.deepEqual(activity.items.map(item => [item.id, item.statusTone, item.detail]), [['conv:10', 'background', 'Planning']])
+      assert.deepEqual(activity.items.map(item => [item.id, item.statusTone, item.detail]), [['conv:10', 'working', 'Planning']])
       assert.equal(attention.indicator.tone, 'background')
       assert.equal(attention.background.has(11), false)
       assert.deepEqual(reads, [10, 11])

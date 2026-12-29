@@ -1,4 +1,5 @@
 import {
+  CONVERSATION_ACTIVITY_BUCKETS, conversationActivityBucket, hasUnreadConversationResult,
   formatShortcutDisplay,
   isApplePlatform as isProtocolApplePlatform,
   isOmniboxSurfaceKind,
@@ -348,22 +349,23 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
   ]
 }
 
+export function resolveAttentionTier(c: ConversationSummary, background?: ConversationBackgroundIndex) {
+  const bucket = conversationActivityBucket({
+    hasError: c.status === 'error', hasWaiting: c.status === 'blocked' || c.pendingAskCount > 0,
+    hasMachineActive: c.status === 'working' || !!background?.get(c.id)?.active || !!c.contextUsage?.compacting,
+  }, hasUnreadConversationResult(c))
+  return CONVERSATION_ACTIVITY_BUCKETS.indexOf(bucket)
+}
+
 export function selectRecentConversationsForPalette(
   conversations: ReadonlyArray<ConversationSummary>,
   activeConversationId: number | undefined,
   limit = 5,
   background?: ConversationBackgroundIndex,
 ): ConversationSummary[] {
-  const tier = (c: ConversationSummary): number => {
-    if (c.status === 'error' || c.status === 'blocked') return 0
-    const bg = background?.get(c.id)?.active === true
-    if (c.status === 'done' && c.unread && !bg) return 1
-    if (c.status === 'working' || bg) return 2
-    return 3
-  }
   return conversations
     .filter((c) => !isConversationArchived(c) && c.id !== activeConversationId && !(c.parentConversationId === undefined && c.ownedBy === 'helmx' && c.status !== 'error' && c.status !== 'blocked' && c.pendingAskCount <= 0))
     .slice()
-    .sort((a, b) => tier(a) - tier(b) || b.updatedAt - a.updatedAt || b.id - a.id)
+    .sort((a, b) => resolveAttentionTier(a, background) - resolveAttentionTier(b, background) || b.updatedAt - a.updatedAt || b.id - a.id)
     .slice(0, limit)
 }

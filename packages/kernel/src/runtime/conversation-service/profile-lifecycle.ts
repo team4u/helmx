@@ -254,6 +254,11 @@ export function updateConversationConfiguration(
   return ctx.withConversationChange(id, async () => {
     ctx.checkGuards(id, guard, assertBeforeCommit)
     const meta = requireConv(ctx.store, id)
+    // A descendant or background job can start without changing the root's sequence.
+    const checkRead = () => {
+      if (patch.unread === false && requireConv(ctx.store, id).unread) ctx.assertResultReady(id, collectConversationSubtree(ctx, id))
+    }
+    checkRead()
     const failureAckTaskId = patch.clearError === true
       ? (ctx.tracker.lastRunFailureTaskId(id) ?? meta.failureAckTaskId) : undefined
     const flags = {
@@ -301,6 +306,7 @@ export function updateConversationConfiguration(
       BACKGROUND_CONTEXT,
     )
     assertBeforeCommit?.()
+    checkRead()
     const latest = requireConv(ctx.store, id)
     ctx.store.upsertConv({
       ...latest,
@@ -414,7 +420,7 @@ export async function resetRuntimeModelOnRunEnd(ctx: ConversationCtx, id: number
 // Cascade deletion
 // ------------------------------------------------------------------
 
-function collectDeletionSubtree(ctx: ConversationCtx, id: number): number[] {
+function collectConversationSubtree(ctx: ConversationCtx, id: number): number[] {
   const childrenOf = new Map<number, number[]>()
   for (const meta of ctx.store.scanConversationParents()) {
     const list = childrenOf.get(meta.parentConversationId)
@@ -460,11 +466,11 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
   const { guard, allowActive, assertBeforeCommit, assertScope, callerId, expectedSubtree } = options
   for (;;) {
     ctx.assertNotDeleting(id)
-    const candidate = collectDeletionSubtree(ctx, id)
+    const candidate = collectConversationSubtree(ctx, id)
     const candidateSet = new Set(candidate)
     const outcome = await ctx.withMutationGates(candidate, async () => {
       ctx.assertNotDeleting(id)
-      const current = collectDeletionSubtree(ctx, id)
+      const current = collectConversationSubtree(ctx, id)
       if (expectedSubtree !== undefined && expectedSubtree !== conversationSubtreeRevision(id, current)) {
         throw new HelmxError('conversation_subtree_changed', `Conversation ${id} has a different set of derived conversations`, 409)
       }

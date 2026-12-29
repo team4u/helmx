@@ -4,7 +4,7 @@ export const statusMessages = defineMessages({
   'status.generating': ['Generating', '生成中'],
   'status.thinking': ['Thinking', '思考中'],
   'status.awaitingApproval': ['Waiting for approval', '等待审批'],
-  'status.running': ['Running', '运行中'],
+  'status.running': ['Running', '进行中'],
   'status.awaitingConfirmation': ['Awaiting confirmation', '等待确认'],
   'status.completed': ['Completed', '已完成'],
   'status.failed': ['Failed', '失败'],
