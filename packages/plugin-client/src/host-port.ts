@@ -6,7 +6,7 @@ import { createContext, useContext, type ComponentType, type MouseEvent, type Re
 import type { CardVariant } from '@helmx/ui'
 import type {
   ActionManifest, AskSpec, CloseScreenOptions, ComposerController, ContextReference, ConversationDetail, ConversationLive,
-  ConversationGroupMembershipRequest, ConversationTreeQuery, ConversationTreeQueryResult, ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
+  ConversationGroupMembershipRequest, ConversationTreeQuery, ConversationTreeRow, ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
   HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
   OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
 } from '@helmx/protocol/browser'
@@ -44,7 +44,6 @@ export interface PluginClientAuthPort {
   getGroupMembershipEpoch?(): string | null
   subscribeGroupMemberships?(listener: () => void): () => void
   readGroupMemberships?(input: ConversationGroupMembershipRequest, signal: AbortSignal): Promise<unknown>
-  queryConversationTrees?(input: ConversationTreeQuery, signal: AbortSignal): Promise<ConversationTreeQueryResult>
 }
 
 export interface PluginClientPrefsPort {
@@ -69,6 +68,9 @@ export interface ConversationSummaryState {
 }
 
 export interface PluginClientConversationPort extends PluginClientLoadErrorPort {
+  useConversationPage(input: ConversationTreeQuery | undefined): {
+    rows?: ConversationTreeRow[]; pending: boolean; error?: string; retry(): void; previous?: () => void; next?: () => void
+  }
   getConversationWorkingSet(): ConversationSummary[]
   subscribeConversationWorkingSet(listener: () => void): () => void
   getConversationSummaryState(conversationId: number): ConversationSummaryState | undefined

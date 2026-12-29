@@ -49,7 +49,10 @@ test('export manifest locks SDK symbols, forbids @helmx/ui re-exports, shares pu
 
 test('conversation discovery requires the host query capability and never substitutes the live working set', async () => {
   assert.ok(PLUGIN_CLIENT_SHARED_EXPORTS.includes('useConversationQuery'))
-  const port = makeStubHostPort({ queryConversationTrees: undefined, getGroupMembershipEpoch: () => 'boot',
+  const port = makeStubHostPort({ useConversationPage(input) {
+    assert.deepEqual(input, { scope: 'independent', rootsOnly: true, source: 'all', limit: 50, includeOptions: false })
+    return { pending: false, error: 'Conversation queries unavailable', retry() {} }
+  }, getGroupMembershipEpoch: () => 'boot',
     getConversationWorkingSet: () => assert.fail('Unexpected working set read'),
   })
   let result!: ReturnType<typeof SDK.useConversationQuery>

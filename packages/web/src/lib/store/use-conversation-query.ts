@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CONVERSATION_TREE_DEFAULT_LIMIT, CoreRpcError, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_DEFAULT_LIMIT, CoreRpcError, type ConversationSummary, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow } from '@helmx/protocol/browser'
+import { isAbortError } from '../request-manager.js'
 import { errorText } from '../error-text.js'
 import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../store-context.js'
 import { useStableCallback } from '../use-stable-callback.js'
@@ -24,7 +25,7 @@ type Segment = {
   used: number
 }
 export type GroupPage = { segments: Segment[]; end: number; nextCursor?: string }
-type Request = Cursor & { groupKey?: string; start?: number; restore?: Anchor; invalidation: object }
+type Request = Cursor & { groupKey?: string; start?: number; restore?: Anchor; invalidation: object; previous?: Request; metadataOffset?: number }
 type State = {
   query?: ConversationQuery
   day?: number
@@ -36,6 +37,7 @@ type State = {
   restore?: Anchor
   restored?: Anchor
   clock: number
+  current?: Request
   pending?: Request
   restarted?: boolean
   opening?: string
@@ -45,6 +47,7 @@ type State = {
 type Options = {
   day?: number
   invalidation: object
+  singlePage?: boolean
   collapsed?: ReadonlySet<string>
   delay?: number
   window?: { budget: number; slot(row: ConversationTreeRow): Segment['slots'][number] }
@@ -55,7 +58,7 @@ const segmentAt = (group: GroupPage | undefined, index: number) => group?.segmen
 
 function restart(state: State, invalidation: object, anchor?: Anchor, message = ROWS_CHANGED): State {
   const request = { invalidation }
-  const cleared = { ...state, result: undefined, pages: new Map(), restore: state.restore ?? anchor, restored: undefined, failed: undefined }
+  const cleared = { ...state, current: undefined, result: undefined, pages: new Map(), restore: state.restore ?? anchor, restored: undefined, failed: undefined }
   return state.restarted ? { ...cleared, pending: undefined, failed: { request, message } }
     : { ...cleared, restarted: true, pending: request }
 }
@@ -91,10 +94,16 @@ function trim(pages: Map<string, GroupPage>, keep: Segment, { visible, pinned }:
   }
 }
 
-function receive(state: State, request: Request, reply: ConversationTreeQueryResult, reading: ReadingWindow, window: Options['window']): State {
+function receive(state: State, request: Request, reply: ConversationTreeQueryResult, reading: ReadingWindow, window: Options['window'], singlePage?: boolean): State {
   const { page, seq, ...metadata } = reply
   const { anchor } = reading
   if (state.result && state.result.seq > seq) return { ...state, pending: undefined, failed: { request, message: 'conversation_query_stale_page' } }
+  if (request.metadataOffset && state.result) {
+    if (page || metadata.metadataRevision !== state.result.metadataRevision || !metadata.groups.length ||
+        metadata.nextMetadataOffset !== undefined && metadata.nextMetadataOffset <= request.metadataOffset) return restart(state, request.invalidation)
+    return { ...state, result: { ...metadata, seq, groups: [...state.result.groups, ...metadata.groups] },
+      pending: { ...request, metadataOffset: undefined, groupKey: metadata.groups[0]!.key, start: 0 } }
+  }
   if (!request.groupKey && !request.restore) {
     state = receiveCatalog(state, { ...metadata, seq }, request.invalidation, anchor)
     if (!page) return state
@@ -111,7 +120,7 @@ function receive(state: State, request: Request, reply: ConversationTreeQueryRes
   }
   const { rows, previousCursor, nextCursor } = page
   const end = start + rows.length
-  const group = state.pages.get(groupKey)
+  const group = singlePage ? undefined : state.pages.get(groupKey)
   const replaced = segmentAt(group, start)
   const anchoredIndex = request.restore && rows.findIndex(row => row.rowId === request.restore?.id)
   if (anchoredIndex === -1 || replaced && (replaced.start !== start || replaced.slots.length !== rows.length || rows.some((row, i) => row.rowId !== replaced.slots[i]?.id))) {
@@ -124,11 +133,12 @@ function receive(state: State, request: Request, reply: ConversationTreeQueryRes
     rows: rows.map(row => ({ row, seq })), slots: rows.map(row => window?.slot(row) ?? { id: row.rowId, estimate: 0 }),
   }
   const segments = [...(group?.segments ?? []).filter(s => s !== replaced), segment].sort((a, b) => a.start - b.start)
-  const pages = new Map(state.pages)
+  const pages = new Map(singlePage ? undefined : state.pages)
   pages.set(groupKey, { segments, end: Math.max(group?.end ?? 0, end), nextCursor: end < (group?.end ?? 0) ? group?.nextCursor : nextCursor })
   if (window) trim(pages, segment, reading, window.budget)
   const restored = request.restore && anchoredIndex !== undefined ? { ...request.restore, groupKey, index: start + anchoredIndex } : state.restored
-  return { ...state, pages, clock, restored, restore: undefined, result: { ...state.result, seq }, pending: undefined }
+  const current = singlePage ? { ...request, groupKey, start } : undefined
+  return { ...state, pages, current, clock, restored, restore: undefined, result: { ...state.result, seq }, pending: undefined }
 }
 
 function reread(group: GroupPage, index: number, limit: number) {
@@ -143,8 +153,14 @@ function reread(group: GroupPage, index: number, limit: number) {
   return { after: left?.nextCursor, start, limit: size }
 }
 
+function changedCandidate({ row: { root } }: QueryRow, live: ConversationSummary | undefined) {
+  return live && live.stateChangeSeq >= root.stateChangeSeq && (live.title !== root.title || live.hasGroupMembership !== root.hasGroupMembership ||
+    live.pinned !== root.pinned || live.parentConversationId !== root.parentConversationId || (live.ownedBy ?? 'human') !== root.ownedBy ||
+    live.tags.length !== root.tags.length || live.tags.some((tag, index) => tag !== root.tags[index]))
+}
+
 // Each mounted view owns its positions. Only the transport shares concurrent reads.
-export function useConversationQuery(query: ConversationQuery | undefined, { day, invalidation, collapsed = EXPANDED, delay, window }: Options) {
+export function useConversationQuery(query: ConversationQuery | undefined, { day, invalidation, collapsed = EXPANDED, delay, window, singlePage }: Options) {
   const store = useHelmxExternalStore()!
   const { queryConversationTrees: read } = useStoreActions()
   const bootId = useHelmxSelector(s => s.auth.kernelBootId)
@@ -177,22 +193,25 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
   })
   const hotRows = useMemo(() => [...pages.values()].flatMap(group => group.segments.flatMap(segment => segment.rows ?? [])), [pages])
   const evidence = useHelmxSelector(() => store.getConversationQueryEvidenceVersion())
-  const obsolete = useMemo(() => !!result && hotRows.some(row => obsoleteRow(store, row, result.bootId)), [store, evidence, result, hotRows])
+  // Observe only candidate fields. This also covers updates between the HTTP read and React commit.
+  const changed = useHelmxSelector(s => singlePage && hotRows.some(item => changedCandidate(item, s.summaryById.get(item.row.root.id))))
+  const obsolete = useMemo(() => changed || !!result && hotRows.some(row => obsoleteRow(store, row, result.bootId)), [store, evidence, result, hotRows, changed])
   const revision = result?.rowsRevision
   useEffect(() => {
     if (!query || !pending || state.query !== query) return
     const controller = new AbortController()
     const { signal } = controller
-    const { groupKey, after, before, anchorRowId, limit } = pending
+    const { groupKey, after, before, anchorRowId, limit, metadataOffset } = pending
     const run = async () => {
       try {
-        const reply = groupKey || anchorRowId ? await read({ ...query, groupKey, after, before, anchorRowId, rowsRevision: revision, limit: limit ?? query.limit }, signal)
+        const reply = metadataOffset ? await read({ ...query, groupsOnly: true, rowsRevision: revision, metadataOffset, metadataRevision: result?.metadataRevision }, signal)
+          : groupKey || anchorRowId ? await read({ ...query, groupKey, after, before, anchorRowId, rowsRevision: revision, limit: limit ?? query.limit }, signal)
           : window ? await readCatalog(read, query, signal) : await read(query, signal)
         if (signal.aborted) return
         if (query.recentQuiet && reply.page && (reply.page.groupKey !== 'bucket:quiet' || reply.page.startIndex || reply.page.previousCursor || reply.page.nextCursor ||
           reply.page.rows.some(({ root, bucket, tracking }) => bucket !== 'quiet' || root.pinned || tracking === 'open'))) throw rowsChanged()
         const current = reading.current
-        setState(prev => prev.pending === pending ? receive(prev, pending, reply, current, window) : prev)
+        setState(prev => prev.pending === pending ? receive(prev, pending, reply, current, window, singlePage) : prev)
       } catch (error) {
         if (signal.aborted) return
         const changed = error instanceof CoreRpcError && [ROWS_CHANGED, 'conversation_query_catalog_changed', 'conversation_query_metadata_changed'].includes(error.code)
@@ -206,7 +225,7 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
             const restore = neighbor && { ...neighbor, offset: 0, neighbors }
             return { ...prev, restore, pending: restore && { ...pending, restore, anchorRowId: restore.id } }
           }
-          if (changed) return restart(prev, pending.invalidation, anchor, error.code)
+          if (changed || isAbortError(error)) return restart(prev, pending.invalidation, anchor, errorText(error) || ROWS_CHANGED)
           return { ...prev, pending: undefined, failed: { request: pending, message: errorText(error).trim() || (error instanceof CoreRpcError ? error.code || `HTTP ${error.status}` : 'conversation_query_failed') } }
         })
       }
@@ -214,10 +233,12 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
     const timer = delay && !groupKey && !state.restarted ? setTimeout(run, delay) : undefined
     if (!timer) void run()
     return () => { clearTimeout(timer); controller.abort() }
-  }, [query, pending, state.query, state.restarted, read, revision, delay, window])
+  }, [query, pending, state.query, state.restarted, read, revision, delay, window, singlePage, result?.metadataRevision])
 
   const expanded = result?.groups.filter(group => group.key === 'flat' || !collapsed.has(group.key))
-  const next = expanded?.find(({ key }) => !pages.has(key) || pages.get(key)?.nextCursor)
+  const first = state.current ? expanded?.findIndex(g => g.key === state.current?.groupKey) ?? 0 : 0
+  const next = expanded?.find(({ key }, index) => index >= first && (!pages.has(key) || pages.get(key)?.nextCursor))
+  const moreGroups = singlePage && !next && result?.nextMetadataOffset && result.groups.reduce((sum, g) => sum + g.count, 0) < result.counts[query?.bucket ?? 'all']
   const initial = query?.bucket === 'archived' ? (!expanded?.some(({ key }) => pages.has(key)) ? expanded?.[0] : undefined)
     : expanded?.slice(0, 8).find(({ key }) => !pages.has(key))
   const error = failed && (!failed.request.groupKey || !collapsed.has(failed.request.groupKey)) ? failed : undefined
@@ -226,11 +247,12 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
       if (prev.pending) return prev
       if (error && (!groupKey || error.request.groupKey === groupKey)) return { ...prev, failed: undefined, pending: error.request, restarted: false }
       const key = groupKey ?? next?.key
+      if (!key && moreGroups) return { ...prev, pending: { metadataOffset: prev.result?.nextMetadataOffset, previous: prev.current, invalidation } }
       if (!key || !prev.result?.groups.some(group => group.key === key)) return prev
       const page = prev.pages.get(key)
       if (page && !page.nextCursor) return prev
       return { ...prev, failed: undefined, restarted: manual ? false : prev.restarted, opening: prev.opening === key ? undefined : prev.opening,
-        pending: { groupKey: key, start: page?.end ?? 0, after: page?.nextCursor, invalidation } }
+        pending: { groupKey: key, start: page?.end ?? 0, after: page?.nextCursor, invalidation, previous: prev.current } }
     })
   })
   useEffect(() => {
@@ -241,6 +263,10 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
       return
     }
     if (pending || !result) return
+    if (singlePage) {
+      if (state.restarted) setState(prev => prev.result === result ? { ...prev, restarted: false } : prev)
+      return
+    }
     const opening = state.opening
     if (opening && error?.request.groupKey !== opening && expanded?.some(group => group.key === opening) && !pages.has(opening)) { load(opening); return }
     if (error) return
@@ -261,15 +287,25 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
       setState(prev => prev.pending ? prev : { ...prev, pending: { ...request, groupKey, invalidation } })
       break
     }
-  }, [query, pending, error, state.invalidation, state.opening, invalidation, expanded, initial, pages, load, obsolete, result, requestedWindow, collapsed])
+  }, [query, pending, error, state.invalidation, state.opening, invalidation, expanded, initial, pages, load, obsolete, result, requestedWindow, collapsed, singlePage, state.restarted])
 
   const loadedCount = useMemo(() => [...pages.values()].reduce((sum, group) => sum + group.segments.reduce((count, s) => count + s.slots.length, 0), 0), [pages])
-  const live = useHelmxSelector(state => state.summaryById)
+  const live = store.getState().summaryById
   const seq = store.getLiveState().seq
   const latest = useMemo(() => querySummaries(live, seq), [live, seq])
   return { result: obsolete ? undefined : result, latest, pages, hotRows, load, onWindowChange, restored: state.restored, loadedCount,
     openGroup: (key: string) => setState(prev => prev.pages.has(key) ? prev : { ...prev, opening: key, restarted: false }),
     refresh: () => setState(initialState(reading.current.anchor)), loading: !!pending || obsolete,
     initialLoading: (!result || !!initial || !!state.restore || obsolete) && !error,
-    error: error?.message, hasMore: !!next || !!error, nextKey: next?.key }
+    previous: !pending && state.current?.previous ? () => setState(prev => prev === state ? { ...prev, pending: prev.current?.previous, failed: undefined } : prev) : undefined,
+    error: error?.message, hasMore: !!next || !!error || !!moreGroups, nextKey: next?.key }
+}
+
+// Pickers keep only their current page and the cursors needed to go back.
+export function useConversationPage(query: ConversationQuery | undefined) {
+  const page = useConversationQuery(query, { invalidation: query ?? EMPTY_WINDOW, singlePage: true })
+  const ready = !!query && !page.loading && !page.error
+  const rows = useMemo(() => ready ? page.hotRows.map(item => item.row) : undefined, [ready, page.hotRows])
+  return { rows, pending: !!query && page.loading, error: page.error, retry: () => page.load(undefined, true),
+    previous: page.previous, next: ready && page.hasMore ? () => page.load(undefined, true) : undefined }
 }

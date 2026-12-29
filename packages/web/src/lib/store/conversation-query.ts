@@ -8,7 +8,7 @@ import type { HelmxExternalStore } from '../helmx-store.js'
 export const ROWS_CHANGED = 'conversation_query_rows_changed'
 export const rowsChanged = () => new CoreRpcError(ROWS_CHANGED, ROWS_CHANGED, 409)
 export type QueryRow = { row: ConversationTreeRow; seq: number }
-export type Catalog = Omit<ConversationTreeQueryResult, 'page' | 'metadataRevision' | 'nextMetadataOffset'>
+export type Catalog = Omit<ConversationTreeQueryResult, 'page'>
 
 export function obsoleteRow(store: HelmxExternalStore, { row, seq }: QueryRow, bootId: string) {
   return [row.rowId, row.root.id, row.targetConversationId, row.representative.id, row.activeSourceId, row.waitingConversationId,

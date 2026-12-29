@@ -52,13 +52,13 @@ function setup() {
       return { total: 31, items: input.offset ? items.slice(1) : items }
     } })
   h.port.subscribeConversationWorkingSet = () => assert.fail('Artifacts and resources must not subscribe to all summaries')
-  const queryMembers: NonNullable<typeof h.port.queryConversationTrees> = async input => archiveQueryResponse(input, {
+  const queryMembers: NonNullable<typeof h.store.actions.queryConversationTrees> = async input => archiveQueryResponse(input, {
     ...h.store.getLiveState(), conversations: [...h.store.getConversationWorkingSet(), ...state.cold], activePlugins: new Set([pluginId]),
     uiContributions: [{ pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
       conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
     membershipReader: () => id => members[id] ?? null,
   })
-  h.port.queryConversationTrees = queryMembers
+  h.store.actions.queryConversationTrees = queryMembers
   const previews: unknown[] = []
   h.ctx.openArtifact = (id, options) => { previews.push({ id, options }) }
   return { ...h, previews, state, members, queryMembers }
@@ -128,7 +128,7 @@ test('opening an absolute file waits for the server to choose a cold source', as
   const gate = deferred<number>()
   h.state.fileSource = gate.promise
   const query = vi.fn(h.queryMembers)
-  h.port.queryConversationTrees = query
+  h.store.actions.queryConversationTrees = query
   const lookups = () => h.logs.actions.filter(call => call.actionId === 'file_conversation').map(call => call.input)
   await h.withMount(<Quick project={project} />, async () => {
     assert.deepEqual(lookups(), [])

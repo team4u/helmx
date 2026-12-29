@@ -76,7 +76,7 @@ function fixture(canCompare = true) {
       return { ...input, profileId: 'author', scope: input.expectedScope, reference: { ...reference, ...(input.targetScope !== undefined && { label: '#1' }), target: `conversation:1${entry ? `?entry=${entry}` : ''}` } }
     },
   })
-  h.port.queryConversationTrees = async input => archiveQueryFixture(h.store, input)
+  h.store.actions.queryConversationTrees = async input => archiveQueryFixture(h.store, input)
   h.port.conversationPane = ({ conversationId }) => <div data-peer={conversationId} />
   const navigation = { active: false, canCompare, toggle() {}, openIfEmpty: () => false }
   h.port.workbenchNavigation = () => ({ getSnapshot: () => navigation, subscribe: () => () => {} })
@@ -514,7 +514,7 @@ test('a sparse discussion picker pages into independent history and only verifie
   const cold = makeConversation(42, { title: 'Earlier run', ownedBy: 'helmx', profileId: 'author' })
   const rows = [conversation, cold, makeConversation(43, { title: 'Consultation', ownedBy: 'helmx', tags: ['consult'] })]
   h.port.subscribeConversationWorkingSet = () => assert.fail('Discovery must use the scoped query')
-  h.port.queryConversationTrees = h.store.actions.queryConversationTrees
+  h.store.actions.queryConversationTrees = h.store.requestActions.queryConversationTrees
   const host = createPluginClientHostPort(h.store)
   h.port.openTarget = host.openTarget
   const ids: number[][] = []
@@ -569,7 +569,7 @@ test('a discussion rechecks session membership on selection and recovers when a 
     return { items: conversationIds.map(conversationId => missing && conversationId === 1
       ? { conversationId, status: 'missing' } : { conversationId, status: 'known', groupId: null }) }
   }
-  h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
+  h.store.actions.queryConversationTrees = async input => archiveQueryResponse(input, {
     ...h.store.getLiveState(), activePlugins: new Set([team]), membershipReader: () => id => id === 2 ? 'a' : null,
     uiContributions: [{ pluginId: team, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:test:team/teams',
       conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'id', label: 'Team', groupParam: 'team' } } }],

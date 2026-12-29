@@ -1,7 +1,6 @@
 import {
-  CONVERSATION_GROUP_MEMBERSHIP_LIMIT, CONVERSATION_TREE_DEFAULT_LIMIT, CoreRpcError, isPlainObject,
-  type ConversationGroupMembership, type ConversationGroupMembershipRequest, type ConversationSummary,
-  type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow,
+  CONVERSATION_GROUP_MEMBERSHIP_LIMIT, CONVERSATION_TREE_DEFAULT_LIMIT, isPlainObject,
+  type ConversationGroupMembership, type ConversationGroupMembershipRequest, type ConversationTreeQuery,
 } from '@helmx/protocol/browser'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { formatErrorMessage, isPosInt } from './client-utils.js'
@@ -95,93 +94,13 @@ export type ConversationQuery = Pick<ConversationTreeQuery,
   groupBy?: 'status' | 'profile' | 'node' | 'project' | 'date' | DirectoryKey
 }
 
-type Catalog = Pick<ConversationTreeQueryResult, 'groups' | 'rowsRevision' | 'metadataRevision' | 'nextMetadataOffset'>
-type Position = { catalog: Catalog; index: number; after?: string; previous?: Position }
-
-// Keep only cursor history. Fetch another catalog slice only when crossing its last group.
-function catalog({ groups, rowsRevision, metadataRevision, nextMetadataOffset }: ConversationTreeQueryResult): Catalog {
-  return { groups, rowsRevision, metadataRevision, nextMetadataOffset }
-}
-
-const changed = () => new CoreRpcError('conversation_query_rows_changed', 'Conversation results changed', 409)
-
-function cardChanged(root: ConversationTreeRow['root'], live: ConversationSummary) {
-  return live.title !== root.title || live.hasGroupMembership !== root.hasGroupMembership || live.pinned !== root.pinned ||
-    live.parentConversationId !== root.parentConversationId || (live.ownedBy ?? 'human') !== root.ownedBy ||
-    live.tags.length !== root.tags.length || live.tags.some((tag, index) => tag !== root.tags[index])
-}
-
-async function readPage(read: (fields: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>, at?: Position) {
-  if (at && !at.catalog.groups[at.index]) {
-    const { rowsRevision, metadataRevision, nextMetadataOffset } = at.catalog
-    if (!metadataRevision || !nextMetadataOffset) throw changed()
-    const more = await read({ groupsOnly: true, rowsRevision, metadataRevision, metadataOffset: nextMetadataOffset })
-    if (more.metadataRevision !== metadataRevision || !more.groups.length ||
-        more.nextMetadataOffset !== undefined && more.nextMetadataOffset <= nextMetadataOffset) throw changed()
-    at = { ...at, catalog: catalog(more), index: 0 }
-  }
-  const reply = await read(at ? { groupKey: at.catalog.groups[at.index]!.key, after: at.after, rowsRevision: at.catalog.rowsRevision } : {})
-  const { page } = reply
-  at ??= { catalog: catalog(reply), index: 0 }
-  if (page?.groupKey !== at.catalog.groups[at.index]?.key) throw changed()
-  const next = page?.nextCursor ? { ...at, after: page.nextCursor, previous: at }
-    : at.catalog.groups[at.index + 1] || at.catalog.nextMetadataOffset ? { catalog: at.catalog, index: at.index + 1, previous: at } : undefined
-  return { rows: page?.rows ?? [], next }
-}
-
-/** One server page at a time. Passing undefined suspends discovery and clears the cursor. */
+/** The host owns paging, live invalidation and recovery for all conversation views. */
 export function useConversationQuery(query: ConversationQuery | undefined, revision?: string | number) {
   const { host, epoch, connected } = useReadEpoch()
   const key = query && JSON.stringify(query)
-  const request = useMemo(() => key && connected ? {
-    input: { source: 'all', rootsOnly: true, limit: CONVERSATION_TREE_DEFAULT_LIMIT, ...JSON.parse(key) as ConversationQuery, includeOptions: false } as const,
-    epoch,
-  } : undefined, [host, key, revision, epoch, connected])
-  const [cursor, move] = useState<{ request: typeof request; position?: Position; restarted?: boolean }>({ request })
-  if (cursor.request !== request) move({ request })
-  const { position } = cursor
-  const [state, setState] = useState<{ cursor: typeof cursor; rows?: ConversationTreeRow[]; next?: Position; error?: string }>()
-  useEffect(() => {
-    if (!request) return
-    const controller = new AbortController()
-    const { signal } = controller
-    const read = async (fields: ConversationTreeQuery) => {
-      if (!host.queryConversationTrees) throw new Error('Conversation queries are unavailable')
-      const reply = await host.queryConversationTrees({ ...request.input, ...fields }, signal)
-      signal.throwIfAborted()
-      if (typeof request.epoch === 'string' && request.epoch && reply.bootId !== request.epoch ||
-          fields.rowsRevision && reply.rowsRevision !== fields.rowsRevision) throw changed()
-      // A live update can precede the first subscription while the page is in flight.
-      for (const { root } of reply.page?.rows ?? []) {
-        const live = host.getConversationSummary(root.id)
-        if (live && live.stateChangeSeq > root.stateChangeSeq && cardChanged(root, live)) throw changed()
-      }
-      return reply
-    }
-    void readPage(read, position).then(page => {
-      if (!signal.aborted) setState({ cursor, ...page })
-    }, error => {
-      if (signal.aborted) return
-      // A snapshot may cancel the shared read without changing this reader's connection ID.
-      const stale = error?.name === 'AbortError' || ['conversation_query_rows_changed', 'conversation_query_catalog_changed', 'conversation_query_metadata_changed'].includes(error?.code)
-      if (stale && !cursor.restarted) move({ request, restarted: true })
-      else setState({ cursor, error: formatErrorMessage(error) || 'Conversation query failed' })
-    })
-    return () => controller.abort()
-  }, [host, request, cursor, position])
-  const current = cursor.request === request && state?.cursor === cursor ? state : undefined
-  useEffect(() => {
-    // This subscription observes SSE only. Retaining every card via summary state would fetch every cold ID again.
-    const stops = current?.rows?.map(({ root }) => host.subscribeConversationSummary(root.id, () => {
-      const live = host.getConversationSummary(root.id)
-      if (!live || live.stateChangeSeq >= root.stateChangeSeq && cardChanged(root, live)) {
-        move(active => active === cursor ? { request, position } : active)
-      }
-    }))
-    return () => stops?.forEach(stop => stop())
-  }, [host, request, cursor, position, current])
-  return { rows: current?.rows, error: current?.error, pending: !!query && !current,
-    retry: () => move({ request, position }),
-    previous: position?.previous ? () => move({ request, position: position.previous }) : undefined,
-    next: current?.next ? () => move({ request, position: current.next }) : undefined }
+  const input = useMemo(() => key && connected ? {
+    source: 'all', rootsOnly: true, limit: CONVERSATION_TREE_DEFAULT_LIMIT, ...JSON.parse(key) as ConversationQuery, includeOptions: false,
+  } as const : undefined, [key, revision, epoch, connected])
+  const page = host.useConversationPage(input)
+  return { ...page, pending: page.pending || !!query && !connected }
 }

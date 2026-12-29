@@ -87,6 +87,27 @@ test('SDK paging follows row cursors and group slices in both directions, then r
   }))
 })
 
+test('SDK ignores a stale initial card, then keeps observing updates after automatic recovery', async () => {
+  const store = makeTestStore()
+  let page!: ReturnType<typeof useConversationQuery>
+  function Probe() { page = useConversationQuery({ scope: 'independent' }); return null }
+  const old = makeConversation(9, { title: 'Before', stateChangeSeq: 1 })
+  const delayed = deferred<Response>()
+  let reads = 0
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => ++reads === 1
+    ? delayed.promise : archiveQueryFixture(store, json as ConversationTreeQuery) }, () => withStoreRoot(store, <Probe />, async () => {
+    const rename = (title: string, stateChangeSeq: number) => store.updateLive(live => ({ ...live, conversations: [{ ...old, title, stateChangeSeq }] }))
+    await act(async () => {
+      rename('Current', 2)
+      delayed.resolve(jsonOk(archiveQueryFixture(store, { scope: 'independent' }, [old])))
+    })
+    assert.equal(page.rows?.[0]?.root.title, 'Current')
+    await act(async () => rename('Changed again', 3))
+    assert.equal(page.rows?.[0]?.root.title, 'Changed again')
+    assert.equal(reads, 3)
+  }))
+})
+
 test('SDK discards an expired cursor, retries a host cancellation once and leaves a manual retry on repeated invalidation', async () => {
   const store = makeTestStore()
   let page!: ReturnType<typeof useConversationQuery>

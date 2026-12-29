@@ -198,7 +198,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   })
   stubStoreActions(h.store, { readGroupMemberships })
   h.port.readGroupMemberships = readGroupMemberships
-  h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
+  h.store.actions.queryConversationTrees = async input => archiveQueryResponse(input, {
     ...h.store.getLiveState(), conversations: [...h.store.getConversationWorkingSet(), ...state.cold], activePlugins: new Set([pluginId]),
     uiContributions: [{ pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
       conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
@@ -622,8 +622,8 @@ test('reference discovery pages into automated project members and verifies a co
   await h.revise({ byConversation: { 1: 'alpha', 42: 'alpha', 43: 'alpha' } })
   h.state.cold = [cold, consult]
   const scopes: (string | undefined)[] = []
-  const query = h.port.queryConversationTrees!
-  h.port.queryConversationTrees = (input, signal) => { scopes.push(input.scope); return query(input, signal) }
+  const query = h.store.actions.queryConversationTrees!
+  h.store.actions.queryConversationTrees = (input, signal) => { scopes.push(input.scope); return query(input, signal) }
   const summary = deferred<Response>()
   await withFetchJson({ '/api/conversations': () => summary.promise }, async ({ calls }) => {
     await mountPage(detail, h)

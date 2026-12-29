@@ -22,6 +22,7 @@ import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { assetsApi, getStoredToken, nodesApi, pluginsApi } from './api.js'
 import type { HelmxExternalStore } from './helmx-store.js'
+import { useConversationPage } from './store/use-conversation-query.js'
 import { selectHostNodes, selectHostProfiles } from './store/zustand-state.js'
 import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
@@ -68,7 +69,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getGroupMembershipEpoch: () => membershipEpoch(store.getState()),
     subscribeGroupMemberships: sub(membershipEpoch),
     readGroupMemberships: store.actions.readGroupMemberships,
-    queryConversationTrees: store.actions.queryConversationTrees,
+    useConversationPage,
     getAuthenticated: store.getAuthenticated,
     subscribeAuthenticated: sub((s) => s.auth.authenticated),
     getTheme: store.getTheme,

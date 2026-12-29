@@ -62,7 +62,7 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
       return { ...input, ...state.response }
     },
   })
-  h.port.queryConversationTrees = async input => archiveQueryResponse(input, {
+  h.store.actions.queryConversationTrees = async input => archiveQueryResponse(input, {
     ...h.store.getLiveState(), activePlugins: new Set([scope.pluginId]), pluginDocs: { [`${scope.pluginId}/groups`]: directory },
   })
   const navigation = { active: false, canCompare, toggle() {}, openIfEmpty: () => false }
@@ -412,7 +412,7 @@ test('a static directory uses scoped server cards, observes live changes and nev
   const subscribe = h.port.subscribeConversationSummaryState
   h.port.subscribeConversationSummaryState = (id, listener) => { reads.push(id); return subscribe(id, listener) }
   const queries: (string | undefined)[] = []
-  h.port.queryConversationTrees = async input => {
+  h.store.actions.queryConversationTrees = async input => {
     queries.push(input.scope)
     return archiveQueryResponse(input, {
       ...h.store.getLiveState(), activePlugins: new Set([scope.pluginId]),
