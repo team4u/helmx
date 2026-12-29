@@ -45,6 +45,26 @@ const svcDef = (
     })
   })
 
+test('required plugins share the service barriers and cannot be broken by force-disabling a transitive dependency', async t => {
+  const { host } = await openTestPluginHost(t, { deferServices: true })
+  const order: string[] = []
+  const stages = { withPrepare: true, withReconcile: true }
+  await host.register(svcDef('base', 'base', order, stages))
+  await host.register(svcDef('middle', 'middle', order, { ...stages, dependencies: ['base'] }))
+  await host.register(svcDef('builtin:essential', 'essential', order, { ...stages, dependencies: ['middle'] }), { required: true })
+  assert.deepEqual(order, [])
+  await host.prepare()
+  await host.start()
+  await host.reconcile()
+  await rejectsCode(host.disable('base', { force: true }), 'plugin_required', 409, 'builtin:essential')
+  assert.equal(host.get('builtin:essential')?.status, 'active')
+  await host.stop()
+  assert.deepEqual(order, [
+    'prepare:base', 'prepare:middle', 'prepare:essential', 'start:base', 'start:middle', 'start:essential',
+    'reconcile:base', 'reconcile:middle', 'reconcile:essential', 'stop:essential', 'stop:middle', 'stop:base',
+  ])
+})
+
 test('dependency declaration rejects invalid shapes, deduplicates, omits empty, and rejects cycles', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-deps-' })
   for (const [id, deps] of [

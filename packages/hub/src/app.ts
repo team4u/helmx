@@ -7,7 +7,7 @@ import { hubVersion, KernelRuntime, type KernelRuntimeOptions } from '@helmx/ker
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createPlatform, defaultExternalSkillRoots } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'
-import { HelmxError, type PluginDefinition } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { installCliBinDir } from './cli-bin-installer.js'
 import {
   NodeAutoUpgradeCoordinator,
@@ -23,12 +23,18 @@ export type HelmxOptions = Omit<KernelRuntimeOptions, 'autoResume' | InjectedPor
 }
 
 export async function createHelmx(options: HelmxOptions = {}) {
-  const { BUILTIN_PLUGIN_FACTORIES } = await import('./builtin-plugins.js')
-  return assembleHub(options, BUILTIN_PLUGIN_FACTORIES)
+  const { BUILTIN_PLUGIN_FACTORIES, REQUIRED_BUILTINS } = await import('./builtin-plugins.js')
+  return assembleHub(options, BUILTIN_PLUGIN_FACTORIES, REQUIRED_BUILTINS)
 }
 
+type PluginFactory = () => PluginDefinition
+
 /** Internal composition seam. Each Hub owns fresh plugin instances and all lifecycle hooks. */
-export async function assembleHub(options: HelmxOptions, factories: readonly (() => PluginDefinition)[]) {
+export async function assembleHub(
+  options: HelmxOptions,
+  factories: readonly PluginFactory[],
+  required: ReadonlyMap<PluginFactory, string> = new Map(),
+) {
   const {
     autoStart = true,
     autoUpgradeNodes,
@@ -46,6 +52,25 @@ export async function assembleHub(options: HelmxOptions, factories: readonly (()
     buildProvider: options.buildProvider ?? createPluginBuildProvider(),
     pluginManagementProvider: options.pluginManagementProvider ?? createPluginManagement,
     autoResume: false,
+  }, async plugins => {
+    for (const [factory, pluginId] of required) {
+      if (!factories.includes(factory)) {
+        throw new HelmxError('required_plugin_missing', `Required plugin ${pluginId} missing during registration`, 500, { pluginId, stage: 'register' })
+      }
+    }
+    for (const createPlugin of factories) {
+      const pluginId = required.get(createPlugin)
+      try {
+        const definition = createPlugin()
+        if (pluginId !== undefined && definition?.id !== pluginId) {
+          throw new Error(`Expected ${pluginId}, received ${definition?.id ?? 'no plugin'}`)
+        }
+        await plugins.register(definition, { required: pluginId !== undefined })
+      } catch (error) {
+        if (pluginId === undefined || (error instanceof HelmxError && error.code === 'required_plugin_failed')) throw error
+        throw new HelmxError('required_plugin_failed', `Required plugin ${pluginId} failed during registration: ${errorMessageOf(error)}`, 500, { pluginId, stage: 'register' })
+      }
+    }
   })
 
   const autoUpgrade = new NodeAutoUpgradeCoordinator({
@@ -85,7 +110,6 @@ export async function assembleHub(options: HelmxOptions, factories: readonly (()
     subscriptions.push(nodes.onNodeConnectionChanged((id, online) => online ? autoUpgrade.onNodeOnline(id) : autoUpgrade.onNodeOffline(id)))
     subscriptions.push(nodes.onNodeRemoved((id) => autoUpgrade.onNodeRemoved(id)))
     subscriptions.push(kernel.onStarted(() => autoUpgrade.onHubReady()))
-    for (const createPlugin of factories) await kernel.plugins.register(createPlugin())
     if (kernel.pluginManagement === undefined) {
       throw new HelmxError(
         'unsupported_plugin_management',
@@ -97,7 +121,8 @@ export async function assembleHub(options: HelmxOptions, factories: readonly (()
     if (autoStart) await kernel.start()
     return { kernel, autoUpgrade, close }
   } catch (error) {
-    await close()
+    // Kernel teardown reports its own failures. Preserve the startup failure for the caller.
+    await close().catch(() => {})
     throw error
   }
 }

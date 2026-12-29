@@ -78,6 +78,7 @@ import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
   assertPluginIdle,
+  assertPluginOptional,
   disposePlugins,
   preparePluginDefinition,
   registerFailedPlaceholder,
@@ -96,6 +97,8 @@ import type { PluginConfigStore, PluginHostOptions, PluginState } from './types.
 import { UiRegistry } from './ui-registry.js';
 
 export interface PluginRegisterOptions {
+  /** Composition-root policy. Never read from a plugin definition or persisted config. */
+  required?: boolean;
   enabled?: boolean;
   isolateFailure?: boolean;
   tsRoot?: string;
@@ -182,9 +185,14 @@ export class PluginHost {
     if (isCoreNamespace(definition.id)) {
       throw new HelmxError('invalid_plugin_definition', `Plugin id '${definition.id}' cannot use reserved 'core:' namespace`, 400, { pluginId: definition.id });
     }
+    const builtin = isBuiltinNamespace(definition.id);
+    const required = Object.hasOwn(options, 'required') && options.required;
+    if (required !== undefined && (typeof required !== 'boolean' || (required && !builtin))) {
+      throw new HelmxError('invalid_plugin_definition', `Only built-in plugins can be required: ${definition.id}`, 400, { pluginId: definition.id });
+    }
     const seq = ++this.registerSeq;
-    const isolate = options.isolateFailure === true && !isBuiltinNamespace(definition.id);
-    return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, options, seq, isolate, ctx));
+    const registration = { ...options, required: required === true, isolateFailure: !builtin && options.isolateFailure === true };
+    return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, registration, seq, ctx));
   }
 
   registerCoreAction<TIn, TOut>(ownerId: string, spec: PluginActionSpec<TIn, TOut>): void {
@@ -441,7 +449,13 @@ export class PluginHost {
   managementHost(): PluginManagementHost {
     this.assertNotDisposed();
     return (this.managementHostPort ??= {
-      register: (definition, options) => this.register(definition, options),
+      register: async (definition, options = {}) => {
+        if (Object.hasOwn(options, 'required') || (typeof definition?.id === 'string' && isBuiltinNamespace(definition.id))) {
+          throw new HelmxError('invalid_plugin_definition', 'External registration cannot declare a required or built-in plugin', 400, { pluginId: definition.id });
+        }
+        const { enabled, isolateFailure, tsRoot } = options;
+        await this.register(definition, { enabled, isolateFailure, tsRoot });
+      },
       registerFailed: (spec) => this.registerFailed(spec),
       unregister: (pluginId, options) => this.unregister(pluginId, options),
       enable: (pluginId) => this.enable(pluginId),
@@ -452,6 +466,7 @@ export class PluginHost {
         assertPluginIdle(state, this.tracker, this.options.providers);
       },
       purgePluginPersistentData: async (pluginId) => {
+        assertPluginOptional(pluginId, this.plugins.get(pluginId), 'unregister');
         await Promise.all([this.docRegistry.purgePlugin(pluginId), this.kvRegistry.purgePlugin(pluginId)]);
       },
       createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, this.options.buildProvider),
@@ -965,5 +980,10 @@ export class PluginHost {
 }
 
 export function createPluginDoctorHost(dataDir: string, buildProvider?: PluginBuildProvider): PluginDoctorHost {
-  return new PluginHost(doctorHostOptions(dataDir, buildProvider));
+  const host = new PluginHost(doctorHostOptions(dataDir, buildProvider));
+  return {
+    register: (definition, { onManifestProjected }) => host.register(definition, { enabled: false, onManifestProjected }),
+    list: () => host.list(),
+    dispose: () => host.dispose(),
+  };
 }
