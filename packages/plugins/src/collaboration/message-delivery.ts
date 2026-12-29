@@ -32,6 +32,14 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     await store.save(row)
     return true
   }
+  async function supersededAtAdmission(owner: Envelope) {
+    for (const append of store.corrections(owner)) {
+      // Placement notifications can still be queued behind this write, or the original receipt lookup failed.
+      if (append.inputId && (append.delivery === 'queued' || append.delivery === 'failed')) await confirm(append)
+      if (append.delivery === 'delivered') return true
+    }
+    return false
+  }
   async function submit(rows: Envelope[], check: () => void) {
     const row = rows[0]!
     const id = row.targetConversationId
@@ -43,6 +51,14 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     const requestId = batch ? `collaboration:batch:${keyOf(id, messageIds)}` : inputKey(row)
     const meta = batch ? { renderer: 'collaboration:batch', messageIds } : { renderer: 'collaboration:message', ...route(row) }
     const text = batch ? `${review}\n${JSON.stringify(rows.map(r => ({ ...route(r), text: compactOneLine(r.text, 300) })))}` : body(row)
+    // Keep the decision with this admission attempt, even if its receipt is recovered after another append.
+    // A retry without a receipt gets a fresh decision. Readers still require confirmed placement.
+    for (const item of rows) {
+      if (item.intent !== 'result') continue
+      const owner = store.resolve(item.replyTo!)
+      delete item.resultRead
+      if (owner.requireReply && owner.delivery === 'delivered' && !await supersededAtAdmission(owner)) item.resultRead = false
+    }
     for (const item of rows) {
       item.inputId = requestId
       item.delivery = 'pending'

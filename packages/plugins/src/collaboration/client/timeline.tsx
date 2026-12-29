@@ -5,7 +5,7 @@ import type { MessagePage } from '../message-contracts.ts'
 import { MessageDetails } from './history.tsx'
 import { decodeActionResult, useText } from './model.ts'
 
-function MessageLookup({ id, conversationId, close, inputId }: { id: unknown; conversationId: number; close: () => void; inputId?: string }) {
+function MessageLookup({ id, conversationId, close, inputId, selected }: { id: unknown; conversationId: number; close: () => void; inputId?: string; selected?: boolean }) {
   const t = useText()
   const revision = usePluginDoc<{ revision: number }>('revision')?.revision
   const valid = typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
@@ -14,7 +14,7 @@ function MessageLookup({ id, conversationId, close, inputId }: { id: unknown; co
   const item = query.data?.items.find(m => m.messageId === id && (inputId === undefined
     ? m.sourceConversationId === conversationId || m.sentByConversationId === conversationId
     : m.targetConversationId === conversationId && m.inputId === inputId))
-  return item ? <MessageDetails item={item} actor={conversationId} close={close} refresh={query.retry} />
+  return item ? <MessageDetails key={item.messageId} item={item} selected={selected} actor={conversationId} close={close} refresh={query.retry} />
     : <EmptyState compact title={t('Message unavailable', '消息不可用')} />
 }
 
@@ -24,7 +24,7 @@ export function CollaborationMessage({ entry, conversationId }: TimelineRenderer
   const ids = Array.isArray(meta?.messageIds) ? meta.messageIds : [meta?.messageId]
   const title = meta?.intent === 'result' || meta?.renderer === 'collaboration:batch' ? t('Reply', '回复') : t('Message', '消息')
   return <TimelineDetailRow title={title} icon="message-square" summary={typeof data?.text === 'string' ? data.text : undefined}>
-    {close => <Stack gap="sm">{ids.map((id, index) => <MessageLookup key={index} id={id} inputId={typeof data?.id === 'string' ? data.id : ''} conversationId={conversationId} close={close} />)}</Stack>}
+    {close => <Stack gap="sm">{ids.map((id, index) => <MessageLookup key={index} selected={ids.length === 1} id={id} inputId={typeof data?.id === 'string' ? data.id : ''} conversationId={conversationId} close={close} />)}</Stack>}
   </TimelineDetailRow>
 }
 

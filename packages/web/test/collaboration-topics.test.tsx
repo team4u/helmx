@@ -28,12 +28,12 @@ const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100
 const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet approved', entryId: 72, remembered: true, createdAt: 107 } }
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
 function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
-  const state = { topics, relations, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
+  const state = { topics, relations, requests: [] as object[], requestDelay: undefined as Promise<void> | undefined, messages: [] as { messageId: string }[], replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false,
-    delay: undefined as Promise<void> | undefined }
+    relationDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
-    conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15, runStartedAt: 100 }),
+    conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionIds: [15], runStartedAt: 100 }),
       makeConversation(3, { title: 'Upstream' }), makeConversation(4, { title: 'Phone' }), makeConversation(5, { title: 'Desktop' })],
     plugins: [makePlugin({ id: pluginId }), makePlugin({ id: scope.pluginId })],
     uiContributions: [
@@ -48,7 +48,14 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
         if (!state.fullReply) throw new Error('Reply unavailable')
         return { id: input.entryId, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: state.fullReply }] }] }
       }
-      if (action === 'relations') return { items: state.relations }
+      if (action === 'relations') {
+        const requests = input.peerConversationId ? state.requests.slice(Number(input.offset), Number(input.offset) + Number(input.limit)) : undefined
+        if (requests) await state.requestDelay
+        else await state.relationDelay
+        return { items: state.relations, requests }
+      }
+      if (action === 'messages') return { items: state.messages.filter(m => m.messageId === input.messageId), total: 1, unavailable: [] }
+      if (action === 'mark_result_read') return { messageId: input.messageId, read: true }
       if (action === 'topics') {
         if (input.peerConversationId) return { topics: state.fullTopics ?? [] }
         const snapshot = state.topics
@@ -338,6 +345,85 @@ test('messages and discussions share one source card, while message-only peers r
     assert.ok(rows(container, 'running').includes(rowFor(container, 'Phone')))
     assert.doesNotMatch(container.textContent!, /Private progress/)
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
+  })
+})
+
+test('同会话按需展开分页，打开一条结果仅确认对应消息，刷新分组保留正文', async () => {
+  const peer = { conversationId: 4, updatedAt: 10, requestCount: 9, unreadCount: 2, activity: 'unread_done' }
+  const h = fixture([], [peer, { conversationId: 5, restricted: true, requestCount: 1, updatedAt: 8 }])
+  h.state.requests = Array.from({ length: 9 }, (_, n) => ({ rootMessageId: `root${n}`, latestMessageId: `append${n}`,
+    sourceConversationId: 1, targetConversationId: 4, sourceEntryId: n + 10, updatedAt: 12, title: `Draft ${n}`,
+    activity: n < 2 ? 'unread_done' : n === 2 ? 'running' : 'idle', waiting: n >= 2, unread: n < 2, resultMessageId: n < 2 ? `answer${n}` : undefined }))
+  h.state.messages = [0, 1].map(n => ({ messageId: `answer${n}`, intent: 'result', unread: true, text: `Verified ${n}`,
+    sourceConversationId: 4, targetConversationId: 1, sourceEntryId: 50 + n, evidence: [{ conversationId: 4, entryId: 70 + n }] }))
+  await h.withMount(<Related />, async ({ container }) => {
+    assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
+    assert.equal(container.querySelectorAll('.collab-requests').length, 1)
+    await actClick(buttonByText(container, /请求 · 9/))
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 1, peerConversationId: 4, offset: 0, limit: 8 })
+    assert.match(container.textContent!, /尚未收到回复/)
+    assert.doesNotMatch(container.textContent!, /Draft 8/)
+    await actClick(container.querySelector<HTMLButtonElement>('[aria-label="下一页"]')!)
+    assert.match(container.textContent!, /Draft 8/)
+    await h.revise()
+    assert.match(container.textContent!, /Draft 8/)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'relations' && a.input.peerConversationId === 4).map(a => a.input.offset), [0, 8, 8])
+    await actClick(container.querySelector<HTMLButtonElement>('[aria-label="上一页"]')!)
+    const first = container.querySelector<HTMLElement>('.collab-requests .helmx-list-row')!
+    await actClick(buttonByText(first, '原问题'))
+    assert.deepEqual(h.logs.previews, [[1, 10]])
+    await actClick(buttonByText(first, '未读结果'))
+    const reads = () => h.logs.actions.filter(a => a.actionId === 'mark_result_read').map(a => a.input)
+    assert.deepEqual(reads(), [{ conversationId: 1, messageId: 'answer0' }])
+    h.state.relations = [{ ...peer, unreadCount: 1 }]
+    h.state.messages = h.state.messages.map(m => ({ ...m, unread: m.messageId !== 'answer0' }))
+    await h.revise()
+    assert.match(document.body.textContent!, /Verified 0/)
+    assert.equal(reads().length, 1)
+    await actClick(buttonByText(document.body, /证据 #4/))
+    assert.deepEqual(h.logs.previews.at(-1), [4, 70])
+  })
+})
+
+test('阻塞单独计入角标，刷新期间保留冷会话登记，原问题跳回当前会话时关闭遮挡', async () => {
+  const h = fixture([], [{ conversationId: 4, updatedAt: 1, requestCount: 1, activity: 'needs_attention' }])
+  h.state.requests = [{ rootMessageId: 'root', title: 'Blocked', sourceConversationId: 1, sourceEntryId: 42, activity: 'needs_attention' }]
+  const changes = deferred<void>()
+  let badge: readonly number[] = [], closed = 0
+  await h.withMount(<><View {...props} mode="header" registerRelated={(_ids, _receipts, extra) => { badge = extra ?? []; return () => { badge = [] } }} />
+    <Related onNavigate={() => closed++} /></>, async ({ container }) => {
+    assert.deepEqual(badge, [4])
+    await actClick(buttonByText(container, /请求 · 1/))
+    await actClick(buttonByText(container, '原问题'))
+    assert.deepEqual(h.logs.previews, [[1, 42]])
+    assert.equal(closed, 1)
+    h.state.relationDelay = changes.promise
+    await h.revise()
+    assert.equal(rows(container).length, 1)
+    await act(async () => changes.resolve())
+    assert.match(container.textContent!, /Blocked/)
+  })
+})
+
+test('跨范围后丢弃迟到的请求页，恢复后不显示上次展开的旧正文', async () => {
+  const peer = { conversationId: 4, updatedAt: 1, requestCount: 1, unreadCount: 0, activity: 'idle' }
+  const h = fixture([], [peer])
+  const old = deferred<void>()
+  h.state.requestDelay = old.promise
+  h.state.requests = [{ rootMessageId: 'root', latestMessageId: 'old', title: 'Private draft', activity: 'idle' }]
+  await h.withMount(<Related />, async ({ container }) => {
+    await actClick(buttonByText(container, /请求 · 1/))
+    assert.equal(h.logs.actions.at(-1)?.input.peerConversationId, 4)
+    h.state.relations = [{ conversationId: 4, restricted: true, updatedAt: 2 }]
+    await h.revise()
+    await act(async () => old.resolve())
+    assert.doesNotMatch(container.textContent!, /Private draft|请求 · 1/)
+    h.state.requestDelay = undefined
+    h.state.requests = [{ rootMessageId: 'root', latestMessageId: 'new', title: 'Current draft', activity: 'idle' }]
+    h.state.relations = [peer]
+    await h.revise()
+    assert.match(container.textContent!, /Current draft/)
+    assert.doesNotMatch(container.textContent!, /Private draft/)
   })
 })
 

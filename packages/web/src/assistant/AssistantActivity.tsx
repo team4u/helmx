@@ -4,11 +4,13 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ConversationPreview, PluginSlot, useConversationSummaries } from '@helmx/plugin-client'
-import { CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
-import { useHelmxExternalStore } from '../lib/store-context.js'
-import { conversationRootFilter, conversationScopeKey } from '../overview/conversation-groups.js'
+import { CONVERSATION_THREADS_SLOT, CONVERSATION_TREE_DEFAULT_LIMIT, type ConversationSummary, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
+import { conversationScopeKey } from '../overview/conversation-groups.js'
+import { useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { RelatedConversations } from './RelatedConversations.js'
-import { useRelationOutlets } from './related-conversations.js'
+import { hasUnreadMessage, peerInScope, useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
@@ -19,34 +21,66 @@ function isPending(item: ActivityItem) {
   return item.ask?.status === 'pending'
 }
 
-function ChangesDialog({ conversationId, close }: { conversationId?: number; close: () => void }) {
+// The live set retains active trees and unread roots. Page only the missing idle range,
+// independently of membership lookups for the rows in that page.
+function useWideIdle(viewer: ConversationActivity, wide: boolean) {
+  const store = useHelmxExternalStore()
+  const sparse = useHelmxSelector(() => store?.hasSparseConversationSnapshot())
+  const { locale } = useWebLocale()
+  const project = viewer.scope?.project
+  const scope = project && conversationScopeKey(project.directory, project.group?.id)
+  const enabled = sparse && wide && !!viewer.scope?.conversation && !viewer.directoryIssue && (viewer.global || !!scope)
+  const query = useMemo<ConversationQuery | undefined>(() => enabled ? {
+    scope, locale, bucket: 'idle', source: 'human', rootsOnly: true, includeOptions: false, limit: CONVERSATION_TREE_DEFAULT_LIMIT,
+  } : undefined, [enabled, scope, locale])
+  return useConversationQuery(query, {})
+}
+
+function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close: () => void }) {
+  const conversationId = viewer.scope?.id
+  const forkId = viewer.scope?.conversation?.forkedFrom?.conversationId
+  const [range, setRange] = useState<'related' | 'wide'>('related')
+  const page = useWideIdle(viewer, range === 'wide')
   const { relations: registered, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
-  // Idle peers can have fallen out of the live working set. Retain their summaries only while the dialog is open.
   const peerIds = registered.map(row => row.conversationId)
+  if (forkId) peerIds.push(forkId)
+  if (conversationId && !viewer.scope?.conversation) peerIds.push(conversationId)
   const { byId, reload } = useConversationSummaries(peerIds)
-  const peers = useMemo(() => Array.from(byId.values()).flatMap(row => row.summary ?? []), [byId])
+  const { peers, descendantCounts } = useMemo(() => {
+    const rows = new Map<number, ConversationSummary>()
+    const descendantCounts = new Map<number, number>()
+    if (page.result) for (const { row } of page.hotRows) {
+      rows.set(row.root.id, row.root)
+      descendantCounts.set(row.root.id, row.descendantCount)
+    }
+    for (const [id, state] of byId) if (state.summary) rows.set(id, state.summary)
+    return { peers: [...rows.values()], descendantCounts }
+  }, [byId, page.result, page.hotRows])
   const peerError = Array.from(byId.values()).find(row => row.loadError)?.loadError
   const loading = peerIds.some(id => !byId.has(id))
   const sources = useConversationActivity(conversationId, peers)
   const { scope } = sources
   const conversation = scope?.conversation
-  const broad = useActivity(sources)
   const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
-  const [range, setRange] = useState<'related' | 'wide'>('related')
   const selectable = !!conversation && (sources.global || !!scope.project)
-  const wide = !conversation || (selectable && range === 'wide')
+  const wide = conversationId === undefined || (selectable && range === 'wide')
   const relations = useMemo(() => {
     if (sources.directoryIssue || !conversation) return []
-    const include = conversationRootFilter(scope?.project, sources.directories)
-    return registered.filter(row => {
+    const include = peerInScope(sources)
+    const rows = registered.filter(row => {
       const peer = sources.byRoot.get(row.conversationId)?.root
-      return peer && (row.restricted || !include || include(peer))
+      return peer && peer.id !== conversation.id && (row.restricted || include(peer))
     })
-  }, [registered, scope?.project, sources.directories, sources.directoryIssue, sources.byRoot, conversation])
+    const fork = forkId && sources.byRoot.get(forkId)?.root
+    if (fork && include(fork)) rows.push({ conversationId: fork.id, updatedAt: fork.updatedAt, source: true })
+    return rows
+  }, [registered, sources, conversation, forkId])
+  const changeIds = useMemo(() => new Set(relations.filter(row => !row.restricted && (row.activity === 'needs_attention' || hasUnreadMessage(row))).map(row => row.conversationId)), [relations])
+  const broad = useActivity(sources, undefined, undefined, changeIds)
   const relatedIds = useMemo(() => new Set(relations.filter(row => !row.restricted).map(row => row.conversationId)), [relations])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq
     ? [[row.conversationId, row.completionSeq] as const] : [])), [relations, sources.byRoot])
-  const local = useActivity(sources, relatedIds, completed)
+  const local = useActivity(sources, relatedIds, completed, changeIds)
   const activity = wide ? broad : local
   const store = useHelmxExternalStore()
   const right = store?.getNavSlice().rightTarget
@@ -111,10 +145,14 @@ function ChangesDialog({ conversationId, close }: { conversationId?: number; clo
         registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {peerError && <EmptyState compact title={peerError} action={<Button size="sm" onClick={reload}>{t('common.retry')}</Button>} />}
-    {(loading || directoryIssue?.status === 'loading') && !items.length && <LoadingState />}
+    {(loading || directoryIssue?.status === 'loading' || page.loading) && !items.length && <LoadingState />}
     <RelatedConversations key={wide ? 'wide' : 'related'} items={items} scopeKey={scopeKey} currentId={wide ? undefined : conversation?.id}
-      showEmpty={!directoryIssue && !loading && !peerError} relations={visibleRelations} sources={sources} include={include}
-      actions={{ attachActions, onLeave: close, onPreview: show, expanded, pinned, onExpand: setExpanded, attach }} />
+      showEmpty={!directoryIssue && !loading && !peerError && !page.loading && !page.error} relations={visibleRelations} sources={sources} include={include}
+      descendantCounts={descendantCounts} actions={{ attachActions, onLeave: close, onPreview: show, expanded, pinned, onExpand: setExpanded, attach }} />
+    {page.error ? <EmptyState compact title={page.error} action={<Button size="sm" onClick={() => page.load(undefined, true)}>{t('common.retry')}</Button>} />
+      : page.hasMore && <Button variant="inline" size="sm" pending={page.loading} onClick={() => page.load()}>
+        {t('shell.overview.loadMore', { count: page.loadedCount, total: page.result?.counts.idle ?? 0 })}
+      </Button>}
   </div>
   return <>
     <ModalDialog open sheet={mobile} onClose={close} title={title}
@@ -124,7 +162,7 @@ function ChangesDialog({ conversationId, close }: { conversationId?: number; clo
   </>
 }
 
-type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number> }
+type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number>; changeIds?: ReadonlySet<number> }
 export function ChangesButton({ conversationId, related }: { conversationId?: number; related?: Related }) {
   const shared = useContext(ConversationActivityContext)
   return shared && shared.scope?.id === conversationId ? <Changes sources={shared} related={related} /> : <StandaloneChanges conversationId={conversationId} related={related} />
@@ -136,8 +174,35 @@ function StandaloneChanges({ conversationId, related }: { conversationId?: numbe
 
 function Changes({ sources, related }: { sources: ConversationActivity; related?: Related }) {
   const conversationId = sources.scope?.id
-  const local = sources.global || sources.scope?.project ? undefined : related
-  const activity = useActivity(sources, local?.ids, local?.completed)
+  const live = useHelmxSelector(s => s.summaryById)
+  const cold = useMemo(() => [...(related?.changeIds ?? [])].filter(id => !live.has(id) && id !== conversationId), [related, live, conversationId])
+  const membership = useDirectoryMembers(sources.directories, sources.directoryIssue ? [] : cold)
+  const { ids, changeIds } = useMemo(() => {
+    const ids = new Set<number>()
+    const changeIds = new Set<number>()
+    const include = peerInScope(sources)
+    const forkId = sources.scope?.conversation?.forkedFrom?.conversationId
+    if (sources.scope?.conversation && !sources.directoryIssue) {
+      for (const id of related?.ids ?? []) {
+        const peer = sources.byRoot.get(id)?.root
+        if (peer && include(peer)) ids.add(id)
+      }
+      // Look up only cold peers with changes, without downloading their histories or retaining all peers.
+      if (!membership.pending && !membership.error) {
+        const includeCold = peerInScope(sources, membership.directories)
+        for (const id of cold) if (includeCold({ id })) changeIds.add(id)
+      }
+      for (const id of related?.changeIds ?? []) {
+        const peer = sources.byRoot.get(id)?.root
+        if (peer && include(peer)) changeIds.add(id)
+      }
+      const fork = forkId && sources.byRoot.get(forkId)?.root
+      if (fork && include(fork)) ids.add(fork.id)
+    }
+    return { ids, changeIds }
+  }, [sources, related, cold, membership.pending, membership.error, membership.directories])
+  const local = !sources.global && !sources.scope?.project
+  const activity = useActivity(sources, local ? ids : undefined, local ? related?.completed : undefined, changeIds)
   const [open, setOpen] = useState(false)
   const copy = useActivityCopy()
   const { count, items } = activity
@@ -150,6 +215,6 @@ function Changes({ sources, related }: { sources: ConversationActivity; related?
       <span className="pane-action-label">{copy.changes}</span>
       {count > 0 && <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>}
     </Button>
-    {open && <ChangesDialog key={conversationId} conversationId={conversationId} close={() => setOpen(false)} />}
+    {open && <ChangesDialog key={conversationId} viewer={sources} close={() => setOpen(false)} />}
   </>
 }

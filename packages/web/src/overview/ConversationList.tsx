@@ -55,6 +55,7 @@ interface EmbeddedList {
   viewerId?: number
   directories: readonly ConversationDirectory[]
   receipt: (id: number) => number | undefined
+  hasNativeResult: (id: number) => boolean
   preview: (id: number) => void
   previewLabel: string
   leave: () => void
@@ -62,7 +63,7 @@ interface EmbeddedList {
   expandedCardIds: ReadonlySet<number>
   toggleCardExpanded: (id: number) => void
   supplement: (card: OverviewCard) => {
-    actions: ReactNode; content: ReactNode; requests: ListRequest[]; restricted: boolean; previewResult: boolean
+    actions: ReactNode; content: ReactNode; requests: ListRequest[]; restricted: boolean; previewResult: boolean; status?: ReactNode
   }
 }
 
@@ -270,7 +271,7 @@ const OverviewCardView = memo(function OverviewCardView({
 
   const needsAttention = card.bucket === 'needs_attention'
   const running = card.bucket === 'running'
-  const result = unreadResultTarget(card)
+  const result = !ctx.embedded || ctx.embedded.hasNativeResult(card.root.id) ? unreadResultTarget(card) : undefined
   const preview = !ctx.embedded || extra?.previewResult ? result : undefined
   const tail = useTaskPreviewTail(preview?.id, preview)
   const summary = useMemo(() => {
@@ -345,14 +346,14 @@ const OverviewCardView = memo(function OverviewCardView({
     </button>
   )
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || extra?.restricted })
-  const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
+  const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !extra?.status && !batchMode
   const metadata = <>
     {leadingParts.flatMap((part, idx) => (idx === 0 ? [part] : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part]))}
     {liveTimerNode}
   </>
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
   const runningSubtitle = running && <>
-    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} showProgress={!extra?.restricted} overview={!ctx.embedded} />
+    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} showProgress={!extra?.restricted && !(ctx.embedded && card.activeSource.quiet)} overview={!ctx.embedded} />
       : <span className="overview-running-activity truncate">{ctx.embedded && text ? text : t('status.running')}</span>}
     {(hasSubtitle || runningDescLabel) && <div className="overview-running-footer">
       {hasSubtitle && <div className="overview-running-metadata">{metadata}
@@ -379,8 +380,8 @@ const OverviewCardView = memo(function OverviewCardView({
       titleTrailing={project && <OverviewProjectTag project={project} ctx={ctx} />}
       headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
-      status={status.hasLight
-        ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
+      status={extra?.status ?? (status.hasLight
+        ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined)}
       actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ids => ctx.checkScope(ids, card.root.id)} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
@@ -471,7 +472,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     for (const id of ids) {
       const receipt = embedded?.receipt(id)
       if (receipt === undefined) scoped.push(id)
-      else if (store?.getConversationSummary(id)?.completionSeq !== receipt) return t('shell.overview.scopeChanged')
+      else if (store?.requestActions.conversationSummaries.getConversationSummaryState(id)?.summary?.completionSeq !== receipt) return t('shell.overview.scopeChanged')
     }
     return checkScope?.(scoped, knownRootId, path)
   }, [checkScope, embedded, store, t])
@@ -537,7 +538,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
       return <MarkAllReadButton count={section.unreadRootCount} pending={batch.readingGroup === section.key}
         disabled={batch.busy || pending !== undefined} onMark={() => void batch.markGroupRead(section.key)} />
     }
-    const targets = unreadResultTargets(section.cards)
+    const targets = unreadResultTargets(section.cards).filter(root => embedded?.hasNativeResult(root.id))
     if (!targets.length) return null
     return <MarkAllReadButton count={targets.length} pending={pending === section.key} disabled={pending !== undefined}
       onMark={() => mark(section.key, targets)} />

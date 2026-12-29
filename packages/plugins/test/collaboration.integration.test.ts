@@ -69,6 +69,36 @@ test('同一输入换请求号重复派给忙碌的会话，只排队一次且�
   assert.equal(entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).origin === 'agent').length, 1)
 })
 
+test('同轮消费原请求和插话后，关联仍能定位实际运行和待答问题', async t => {
+  const { source, target, faux, conversations, call, kernel } = await fixture(t)
+  const entered = deferred(), release = deferred(), consumed = deferred(), ask = deferred()
+  await kernel.plugins.register({ id: 'test:steer', definePlugin(ctx) {
+    ctx.action({ id: 'hold', description: 'hold', exposeAsTool: { name: 'test_hold' },
+      inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'object', properties: {} },
+      async handler() { entered.resolve(); await release.promise; return {} },
+    })
+  } })
+  faux.setResponses([fauxToolMsg('test_hold', {}), async () => {
+    consumed.resolve(); await ask.promise
+    return fauxToolMsg('ask_user', { questions: [{ question: 'Choose a branch' }] })
+  }, fauxAssistantMessage('Finished')])
+  const read = async () => (await call<RelationPage>('relations', { conversationId: source, peerConversationId: target }, source)).requests
+  try {
+    const original = await call<MessageReceipt>('send', { targetConversationId: target, requestId: 'first', text: 'review' }, source)
+    await entered.promise
+    await call('send', { replyTo: original.messageId, intent: 'append', requestId: 'more', text: 'check mobile', whenBusy: 'steer' }, source)
+    release.resolve()
+    await consumed.promise
+    assert.deepEqual((await read())?.map(row => [row.rootMessageId, row.activity]), [[original.messageId, 'running']])
+    ask.resolve()
+    await waitFor(() => conversations.getConversation(target).pendingAskCount === 1)
+    assert.deepEqual((await read())?.map(row => [row.activity, row.attentionConversationId]), [['needs_attention', target]])
+  } finally {
+    release.resolve(); ask.resolve()
+    await conversations.abortConversation(target)
+  }
+})
+
 test('run_action 复用动作工具的展示投影，保留原始动作结果并校验元数据', async t => {
   const { conversations, plugins, faux, source } = await fixture(t)
   await plugins.register({ id: 'test:line', definePlugin(ctx) {
@@ -263,13 +293,17 @@ test('复核结果直接输出一次用户结论，内部证据、工具和重�
 })
 
 test('静默复核期间用户插话独立排队，不把内部复核或下一问合并成结论', async t => {
-  const { source, conversations, visible, reply, faux } = await reviewFixture(t)
+  const { source, target, call, conversations, visible, reply, faux } = await reviewFixture(t)
+  const card = () => call<RelationPage>('relations', { conversationId: source, peerConversationId: target })
   const started = deferred(), resume = deferred()
   faux.setResponses([async () => { started.resolve(); await resume.promise; return fauxAssistantMessage('构建验证通过。') }, fauxAssistantMessage('这是下一问的回答。')])
   const delivered = reply()
   try {
     await started.promise
     assert.equal(conversations.getConversation(source).quiet, true)
+    const review = await card()
+    assert.equal(review.items[0]?.activity, 'running')
+    assert.equal(review.requests?.[0]?.unread, true)
     const human = await conversations.submitInput(source, '下一问', { whenBusy: 'steer' })
     assert.equal(human.status, 'accepted')
     assert.equal((await conversations.readQueuedInput(source, human.submissionId))?.mode, 'followUp')
@@ -277,6 +311,10 @@ test('静默复核期间用户插话独立排队，不把内部复核或下一�
   await delivered
   await conversations.waitForIdle(source)
   assert.deepEqual(await visible(), ['构建验证通过。', '这是下一问的回答。'])
+  const result = (await card()).requests?.[0]
+  assert.equal(result?.activity, 'unread_done')
+  await call('mark_result_read', { conversationId: source, messageId: result?.resultMessageId })
+  assert.equal((await card()).items[0]?.activity, 'idle')
 })
 
 test('忙时积压的独立结果合并复核，主会话普通对话和最终结论各出现一次', async t => {
