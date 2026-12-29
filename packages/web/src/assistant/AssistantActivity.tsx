@@ -1,20 +1,19 @@
 import { useContext, useMemo, useRef, useState } from 'react'
-import { Badge, Button, EmptyState, LoadingState, ModalDialog, SegmentedControl, useIsomorphicLayoutEffect } from '@helmx/ui'
+import { Badge, Button, EmptyState, LoadingState, ModalDialog, SegmentedControl, StatusLight, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ConversationPreview, PluginSlot, useConversationSummaries } from '@helmx/plugin-client'
-import { CONVERSATION_THREADS_SLOT, CONVERSATION_TREE_DEFAULT_LIMIT, type ConversationSummary, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { CONVERSATION_THREADS_SLOT, CONVERSATION_TREE_DEFAULT_LIMIT, type ConversationRelation, type ConversationSummary, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
 import { conversationScopeKey } from '../overview/conversation-groups.js'
-import { useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { RelatedConversations } from './RelatedConversations.js'
-import { peerInScope, useRelationOutlets } from './related-conversations.js'
+import { useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
-import { useActivity } from './use-activity.js'
+import { useActivity, useActivityTone, useRelatedActivity } from './use-activity.js'
 import './assistant-activity.css'
 
 function isPending(item: ActivityItem) {
@@ -64,23 +63,9 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
   const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
   const selectable = !!conversation && (sources.global || !!scope.project)
   const wide = conversationId === undefined || (selectable && range === 'wide')
-  const relations = useMemo(() => {
-    if (sources.directoryIssue || !conversation) return []
-    const include = peerInScope(sources)
-    const rows = registered.filter(row => {
-      const peer = sources.byRoot.get(row.conversationId)?.root
-      return peer && peer.id !== conversation.id && (row.restricted || include(peer))
-    })
-    const fork = forkId && sources.byRoot.get(forkId)?.root
-    if (fork && include(fork)) rows.push({ conversationId: fork.id, updatedAt: fork.updatedAt, source: true })
-    return rows
-  }, [registered, sources, conversation, forkId])
-  const changeIds = useMemo(() => new Set(relations.filter(row => !row.restricted && row.activity === 'needs_attention').map(row => row.conversationId)), [relations])
-  const broad = useActivity(sources, undefined, undefined, changeIds)
-  const relatedIds = useMemo(() => new Set(relations.filter(row => !row.restricted).map(row => row.conversationId)), [relations])
-  const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq
-    ? [[row.conversationId, row.completionSeq] as const] : [])), [relations, sources.byRoot])
-  const local = useActivity(sources, relatedIds, completed, changeIds)
+  const broad = useActivity(sources)
+  const local = useRelatedActivity(sources, registered)
+  const { relations } = local
   const activity = wide ? broad : local
   const store = useHelmxExternalStore()
   const right = store?.getNavSlice().rightTarget
@@ -162,7 +147,7 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
   </>
 }
 
-type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number>; changeIds?: ReadonlySet<number> }
+type Related = readonly ConversationRelation[]
 export function ChangesButton({ conversationId, related }: { conversationId?: number; related?: Related }) {
   const shared = useContext(ConversationActivityContext)
   return shared && shared.scope?.id === conversationId ? <Changes sources={shared} related={related} /> : <StandaloneChanges conversationId={conversationId} related={related} />
@@ -174,46 +159,20 @@ function StandaloneChanges({ conversationId, related }: { conversationId?: numbe
 
 function Changes({ sources, related }: { sources: ConversationActivity; related?: Related }) {
   const conversationId = sources.scope?.id
-  const live = useHelmxSelector(s => s.summaryById)
-  const cold = useMemo(() => [...(related?.changeIds ?? [])].filter(id => !live.has(id) && id !== conversationId), [related, live, conversationId])
-  const membership = useDirectoryMembers(sources.directories, sources.directoryIssue ? [] : cold)
-  const { ids, changeIds } = useMemo(() => {
-    const ids = new Set<number>()
-    const changeIds = new Set<number>()
-    const include = peerInScope(sources)
-    const forkId = sources.scope?.conversation?.forkedFrom?.conversationId
-    if (sources.scope?.conversation && !sources.directoryIssue) {
-      for (const id of related?.ids ?? []) {
-        const peer = sources.byRoot.get(id)?.root
-        if (peer && include(peer)) ids.add(id)
-      }
-      // Look up only cold peers with changes, without downloading their histories or retaining all peers.
-      if (!membership.pending && !membership.error) {
-        const includeCold = peerInScope(sources, membership.directories)
-        for (const id of cold) if (includeCold({ id })) changeIds.add(id)
-      }
-      for (const id of related?.changeIds ?? []) {
-        const peer = sources.byRoot.get(id)?.root
-        if (peer && include(peer)) changeIds.add(id)
-      }
-      const fork = forkId && sources.byRoot.get(forkId)?.root
-      if (fork && include(fork)) ids.add(fork.id)
-    }
-    return { ids, changeIds }
-  }, [sources, related, cold, membership.pending, membership.error, membership.directories])
-  const local = !sources.global && !sources.scope?.project
-  const activity = useActivity(sources, local ? ids : undefined, local ? related?.completed : undefined, changeIds)
+  const { items, count, relations } = useRelatedActivity(sources, related)
+  const tone = useActivityTone(sources, items, relations, related)
   const [open, setOpen] = useState(false)
   const copy = useActivityCopy()
-  const { count, items } = activity
-  const pending = useMemo(() => items.filter(isPending).length, [items])
-  const label = sources.global ? copy.global : sources.scope?.project ? copy.project : copy.related
-  const summary = `${label} · ${copy.changesSummary(pending, count)}`
+  const { t } = useWebLocale()
+  const label = conversationId === undefined ? copy.global : copy.related
+  const status = tone && t(tone === 'failed' ? 'status.failed' : tone === 'working' ? 'status.running' : 'status.needsAttention')
+  const summary = [label, status, copy.changesSummary(items.filter(isPending).length, count)].filter(Boolean).join(' · ')
   return <>
     <Button className="conversation-changes-trigger" size="sm" icon="link" title={summary} aria-description={summary}
       aria-label={count ? `${label} ${count}` : label} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
       <span className="pane-action-label">{copy.changes}</span>
-      {count > 0 && <Badge className="tabular-nums" tone={pending ? 'accent' : 'neutral'} icon={pending ? 'help-circle' : undefined}>{count}</Badge>}
+      {count > 0 && <Badge className="tabular-nums" tone="neutral">{count}</Badge>}
+      {tone && <StatusLight tone={tone} size="sm" decorative />}
     </Button>
     {open && <ChangesDialog key={conversationId} viewer={sources} close={() => setOpen(false)} />}
   </>

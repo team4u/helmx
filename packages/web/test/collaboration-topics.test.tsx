@@ -97,10 +97,9 @@ test('header anchors and inline cards share reads, partition by call or entry an
   const registered: Anchors[] = []
   let released = 0
   let related: readonly number[] = []
-  const registerRelated = (ids: readonly number[]) => { related = ids; return () => {} }
   const registerAnchors = (anchors: Anchors) => { registered.push(anchors); return () => { released++ } }
   await h.withMount(<>
-    <View {...props} mode="header" registerRelated={registerRelated} registerAnchors={registerAnchors} />
+    <View {...props} mode="header" registerChanges={rows => { related = rows.filter(row => !row.restricted).map(row => row.conversationId).sort(); return () => {} }} registerAnchors={registerAnchors} />
     <div id="entry"><View {...props} mode="inline" entryIds={[7, 8]} /></div>
     <div id="call"><View {...props} mode="inline" entryIds={[]} callIds={['c2']} /></div>
     <div id="manual"><View {...props} mode="inline" entryIds={[10, 11]} /></div>
@@ -404,7 +403,7 @@ test('阻塞单独计入角标，刷新期间保留冷会话登记，原问题�
   h.state.requests = [{ rootMessageId: 'root', title: 'Blocked', sourceConversationId: 1, sourceEntryId: 42, activity: 'needs_attention' }]
   const changes = deferred<void>()
   let badge: readonly number[] = [], closed = 0
-  await h.withMount(<><View {...props} mode="header" registerRelated={(_ids, _receipts, extra) => { badge = extra ?? []; return () => { badge = [] } }} />
+  await h.withMount(<><View {...props} mode="header" registerChanges={rows => { badge = rows.filter(row => !row.restricted && row.activity === 'needs_attention').map(row => row.conversationId); return () => { badge = [] } }} />
     <Related onNavigate={() => closed++} /></>, async ({ container }) => {
     assert.deepEqual(badge, [4])
     await actClick(buttonByText(container, /请求 · 1/))

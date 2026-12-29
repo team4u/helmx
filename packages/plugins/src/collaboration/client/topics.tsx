@@ -56,15 +56,10 @@ function Scoped({ binding, ...props }: Omit<Context, 'members'> & { binding: Sco
   return <Topics {...props} members={{ ...binding, directory: directory.data, get: membership.get }} revision={revision} />
 }
 
-function HeaderAnchors({ items, register, topics, registerRelated, id, revision }: {
-  id: number; revision: QueryRevision; items: Branch<DiscussionTopic>[]; topics: Branch[]; registerRelated: Props['registerRelated']; register: Props['registerAnchors']
+function HeaderAnchors({ items, register, topics, registerChanges, id, revision }: {
+  id: number; revision: QueryRevision; items: Branch<DiscussionTopic>[]; topics: Branch[]; registerChanges: Props['registerChanges']; register: Props['registerAnchors']
 }) {
-  const query = useSharedQuery<{ items: ConversationRelation[] }>('relations', { conversationId: id }, revision)
-  const peers = query.error ? [] : query.data?.items.filter(row => !row.restricted) ?? []
-  const ids = JSON.stringify([...new Set([...topics.filter(b => !b.restricted).map(b => b.peer.id),
-    ...peers.map(row => row.conversationId)])].sort((a, b) => a - b))
-  const changes = JSON.stringify(peers.filter(row => row.activity === 'needs_attention').map(row => row.conversationId))
-  useEffect(() => registerRelated?.(JSON.parse(ids), [], JSON.parse(changes)), [registerRelated, ids, changes])
+  useRelations(id, revision, topics, registerChanges)
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
     if (relation.sourceCallId) callIds.add(relation.sourceCallId)
@@ -94,7 +89,7 @@ function Topics(props: Context) {
   if (mode === 'header') {
     const group = members.directory.groups.find(g => g.id === members.get(id))
     return <>
-      <HeaderAnchors revision={revision} register={props.registerAnchors} items={cards} topics={topics} id={id} registerRelated={props.registerRelated} />
+      <HeaderAnchors revision={revision} register={props.registerAnchors} items={cards} topics={topics} id={id} registerChanges={props.registerChanges} />
       {!group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)}
         group={group?.label} ready={query.ready} refresh={query.retry} />}
     </>
@@ -109,6 +104,22 @@ function Topics(props: Context) {
 
 type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
 
+function useRelations(conversationId: number, revision: QueryRevision, topics: Branch[], registerChanges: Props['registerChanges']) {
+  const query = useSharedQuery<{ items: ConversationRelation[] }>('relations', { conversationId }, revision)
+  const rows = new Map<number, ConversationRelation>()
+  for (const { peer, relation, restricted, incoming } of topics) {
+    rows.set(peer.id, { conversationId: peer.id, source: incoming || undefined, restricted, updatedAt: relation.conclusion?.createdAt ?? relation.createdAt })
+  }
+  for (const item of query.error ? [] : query.data?.items ?? []) {
+    const existing = rows.get(item.conversationId)
+    rows.set(item.conversationId, existing ? { ...item, source: existing.source || item.source, restricted: existing.restricted || item.restricted,
+      updatedAt: Math.max(existing.updatedAt, item.updatedAt) } : item)
+  }
+  const signature = JSON.stringify([...rows.values()])
+  useLayoutEffect(() => registerChanges?.(JSON.parse(signature)), [registerChanges, signature])
+  return { query, rows }
+}
+
 function RelatedItems({ topics, conversation, revision, editor, mobile, registerChanges, actionsOutlet, outlets, onNavigate }: WithEditor & { topics: Branch[] }) {
   const t = useText()
   const [history, showHistory] = useState<true | string>()
@@ -121,18 +132,7 @@ function RelatedItems({ topics, conversation, revision, editor, mobile, register
     return next
   })
   const close = () => showHistory(undefined)
-  const query = useSharedQuery<{ items: ConversationRelation[] }>('relations', { conversationId: conversation.id }, revision)
-  const rows = new Map<number, ConversationRelation>()
-  for (const { peer, relation, restricted, incoming } of topics) {
-    rows.set(peer.id, { conversationId: peer.id, source: incoming || undefined, restricted, updatedAt: relation.conclusion?.createdAt ?? relation.createdAt })
-  }
-  for (const item of query.error ? [] : query.data?.items ?? []) {
-    const existing = rows.get(item.conversationId)
-    rows.set(item.conversationId, existing ? { ...item, source: existing.source || item.source, restricted: existing.restricted || item.restricted,
-      updatedAt: Math.max(existing.updatedAt, item.updatedAt) } : item)
-  }
-  const signature = JSON.stringify([...rows.values()])
-  useLayoutEffect(() => registerChanges?.(JSON.parse(signature)), [registerChanges, signature])
+  const { query, rows } = useRelations(conversation.id, revision, topics, registerChanges)
   return <>
     <PluginQueryState query={query} />
     {actionsOutlet && createPortal(<Button size="sm" variant="ghost" icon="history" onClick={() => showHistory(true)}>{t('History', '历史记录')}</Button>, actionsOutlet)}
