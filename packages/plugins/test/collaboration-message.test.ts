@@ -544,6 +544,151 @@ messageTest('仅收件人可读，受限调用不可换身份，跨域仅保留�
   await assert.rejects(h.read(reply.messageId))
 })
 
+messageTest('仅凭交接查看请求的 ACP 换项目后不能再读取正文和回复标识，原始双方仍保留请求', async ({ f, h }) => {
+  const root = await h.send({ ...request, text: '原项目保密内容' })
+  await h.invoke('handoff', { messageId: root.messageId, expectedReplyConversationId: 1, expectedHandoffVersion: 0, targetConversationId: 3, targetScope: scope }, 1)
+  const reply = await h.reply(root.messageId)
+  const scoped = (input: object) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'messages', input, { conversationId: 3 },
+    { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }) as Promise<MessagePage>
+  assert.equal((await scoped({ messageId: root.messageId })).items[0]?.replyMessageId, reply.messageId)
+  const next = { ...f.group, id: 'other' }
+  f.groups.set(next.id, next)
+  f.members.set(3, next)
+  for (const input of [{}, { messageId: root.messageId }, { rootMessageId: root.messageId }, { q: '保密' }]) {
+    assert.deepEqual(await scoped(input), { items: [], total: 0, unavailable: [] })
+  }
+  assert.deepEqual((await h.relations(3)).items, [])
+  for (const id of [1, 2]) {
+    const original = (await h.query({ messageId: root.messageId }, id)).items[0]
+    assert.equal(original?.text, '原项目保密内容')
+    assert.equal(original?.sourceConversationId, 1)
+    assert.equal(original?.replyMessageId, undefined)
+  }
+})
+
+messageTest('排队追加尚未放入会话时原结果送达，撤回追加并重启后保留未读和定位', async ({ f, h }) => {
+  const root = await h.send()
+  await h.upsert(2, { status: 'working', runSubmissionId: root.submissionId })
+  f.options.after = async d => {
+    if (d.id === 2) f.submissions.set(`2/${d.opts.requestId}`, { id: 2, requestId: d.opts.requestId, status: 'queued' })
+  }
+  const more = await h.send({ intent: 'append', replyTo: root.messageId, text: '补充', requestId: 'queued' })
+  assert.equal(more.delivery, 'queued')
+  const answer = await h.reply(root.messageId)
+  assert.equal(answer.delivery, 'delivered')
+  f.options.withdraw = async () => {
+    f.submissions.set(`2/${more.inputId}`, { id: 2, requestId: more.inputId!, status: 'unanswered', unplaced: true })
+    return 'withdrawn'
+  }
+  await h.invoke('withdraw', { messageId: more.messageId }, 1)
+  await h.upsert(2, { status: 'idle', runSubmissionId: undefined })
+  const resumed = await f.restart(h)
+  const { items, requests } = await resumed.relations()
+  assert.equal(items[0]?.unreadCount, 1)
+  assert.equal(requests?.[0]?.latestMessageId, answer.messageId)
+  assert.equal(requests?.[0]?.resultMessageId, answer.messageId)
+  assert.equal((await resumed.query({ messageId: answer.messageId })).items[0]?.unread, true)
+  await resumed.read(answer.messageId)
+  assert.equal((await resumed.relations()).items[0]?.activity, 'idle')
+})
+
+messageTest('结果已受理但查询回执失败，追加送达后重启按原受理顺序恢复未读', async ({ f, h }) => {
+  const root = await h.send()
+  f.options.after = async () => { f.options.failLookup = true }
+  const answer = await h.reply(root.messageId)
+  assert.equal(answer.delivery, 'pending')
+  assert.equal((await h.relations()).items[0]?.unreadCount, 0)
+  f.options.after = async () => {}
+  f.options.failLookup = false
+  const more = await h.send({ intent: 'append', replyTo: root.messageId, text: '新要求', requestId: 'more' })
+  const resumed = await f.restart(h)
+  const { items, requests } = await resumed.relations()
+  assert.equal(f.sent.length, 3)
+  assert.equal(items[0]?.unreadCount, 1)
+  assert.equal(requests?.[0]?.latestMessageId, more.messageId)
+  assert.equal(requests?.[0]?.resultMessageId, answer.messageId)
+  assert.equal(requests?.[0]?.waiting, true)
+  assert.equal((await resumed.query({ messageId: answer.messageId })).items[0]?.unread, true)
+})
+
+messageTest('原结果尝试投递但未受理，追加后重启才真正送达的旧结果不成为未读', async ({ f, h }) => {
+  const root = await h.send()
+  f.options.before = async () => { throw new Error('rejected before admission') }
+  const answer = await h.reply(root.messageId)
+  assert.equal(answer.delivery, 'pending')
+  assert.ok(answer.inputId && !f.submissions.has(`1/${answer.inputId}`))
+  f.options.before = async () => {}
+  const more = await h.send({ intent: 'append', replyTo: root.messageId, text: '新要求', requestId: 'more' })
+  const resumed = await f.restart(h)
+  const result = (await resumed.query({ messageId: answer.messageId })).items[0]
+  assert.equal(result?.delivery, 'delivered')
+  assert.equal(result?.unread, undefined)
+  const { requests } = await resumed.relations()
+  assert.equal(requests?.[0]?.latestMessageId, more.messageId)
+  assert.equal(requests?.[0]?.resultMessageId, undefined)
+  await assertRejectsCode(() => resumed.read(answer.messageId), 'message_conflict')
+})
+
+messageTest('排队追加已经放入会话但通知尚未处理，旧回复按真实回执判定为迟到', async ({ f, h }) => {
+  const root = await h.send()
+  f.options.after = async d => {
+    if (d.id === 2) f.submissions.set(`2/${d.opts.requestId}`, { id: 2, requestId: d.opts.requestId, status: 'queued' })
+  }
+  const more = await h.send({ intent: 'append', replyTo: root.messageId, text: '补充', requestId: 'queue' })
+  assert.equal(more.delivery, 'queued')
+  f.submissions.set(`2/${more.inputId}`, { id: 2, requestId: more.inputId!, status: 'placed' })
+  const old = await h.reply(root.messageId)
+  assert.equal(old.delivery, 'delivered')
+  assert.equal((await h.query({ messageId: old.messageId })).items[0]?.unread, undefined)
+  const resumed = await f.restart(h)
+  const { items, requests } = await resumed.relations()
+  assert.equal(items[0]?.unreadCount, 0)
+  assert.equal(requests?.[0]?.latestMessageId, more.messageId)
+  assert.equal(requests?.[0]?.resultMessageId, undefined)
+})
+
+messageTest('追加附件失败后，原要求结果即使较晚送达并读完也保留失败及定位', async ({ h, f }) => {
+  const root = await h.send()
+  await assertRejectsCode(() => h.send({ intent: 'append', replyTo: root.messageId, text: '追加附件', requestId: 'missing',
+    expectedScope: scope, attachments: ['missing'] }), 'not_found')
+  const failed = (await h.query({ intent: 'append' })).items[0]!
+  assert.equal(failed.delivery, 'failed')
+  const result = await h.reply(root.messageId)
+  await h.read(result.messageId)
+  const resumed = await f.restart(h)
+  const { items, requests } = await resumed.relations()
+  assert.equal(items[0]?.failed, true)
+  assert.equal(items[0]?.unreadCount, 0)
+  assert.equal(requests?.[0]?.activity, 'needs_attention')
+  assert.equal(requests?.[0]?.failed, true)
+  assert.equal(requests?.[0]?.latestMessageId, failed.messageId)
+  await resumed.send({ intent: 'append', replyTo: root.messageId, text: '重新追加', requestId: 'retry' })
+  assert.equal((await resumed.relations()).items[0]?.failed, undefined)
+})
+
+messageTest('跨域交接与同域请求共用一个对端时，卡片只聚合同域请求及其未读', async ({ h, f }) => {
+  f.members.delete(1)
+  f.members.delete(2)
+  const direct = await h.send()
+  const answer = await h.reply(direct.messageId)
+  const expected = await h.relations()
+  assert.equal(expected.items[0]?.unreadCount, 1)
+  assert.equal(expected.requests?.[0]?.resultMessageId, answer.messageId)
+  const cross = await h.send({ ...request, title: '项目内消息' }, 3)
+  await h.invoke('handoff', { messageId: cross.messageId, expectedReplyConversationId: 3, expectedHandoffVersion: 0, targetConversationId: 1, targetScope: null }, 3)
+  const crossResult = await h.reply(cross.messageId)
+  assert.deepEqual(await h.relations(), expected)
+  const append = await h.send({ intent: 'append', replyTo: crossResult.messageId, requestId: 'cross-append', text: '交接后的追加' })
+  const reply = await h.reply(append.messageId)
+  assert.deepEqual(await h.relations(), expected)
+  assert.equal((await h.query({ messageId: reply.messageId })).items[0]?.unread, undefined)
+  assert.deepEqual(await h.invoke('relations', { conversationId: 1 }), { items: expected.items })
+  const resumed = await f.restart(h)
+  assert.deepEqual(await resumed.relations(), expected)
+  await resumed.read(answer.messageId)
+  assert.equal((await resumed.relations()).items[0]?.activity, 'idle')
+})
+
 messageTest('真实执行按来源和下游关联，结束未答只通知一次，不回传私有正文', async ({ f, h }) => {
   const a = await h.send()
   const b = await h.send({ ...request, requestId: 'b' })

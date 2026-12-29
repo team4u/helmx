@@ -46,17 +46,28 @@ export function createMessageDirectory(ctx: HelmxPluginContext, snapshot?: Conve
     const binding = c && resolveOwnerBinding(c)
     return !!binding && sameScope(scope, binding.scope)
   }
+  function participates(row: Envelope, id: number) {
+    if (id === row.sourceConversationId) return placement(id, row.sourceScope) === 'current'
+    if (id === row.targetConversationId) return placement(id, row.targetScope) === 'current'
+    return id === row.replyConversationId && placement(id, row.replyScope) === 'current'
+  }
   function visible(row: Envelope) {
     const a = placement(row.sourceConversationId, row.sourceScope)
     const b = placement(row.targetConversationId, row.targetScope)
     return (a === 'current' || a === 'deleted') && (b === 'current' || b === 'deleted')
   }
-  return { get, placement, resolveOwnerBinding, allowed, visible }
+  return { get, placement, resolveOwnerBinding, allowed, participates, visible }
+}
+
+// An append can have a new author after handoff. Its card still exposes the original root ID.
+export function sharedRequest(store: MessageStore, row: Envelope) {
+  const root = store.records.get(row.rootMessageId)
+  return !!root && sameScope(root.sourceScope, row.targetScope) && sameScope(row.sourceScope, row.targetScope)
 }
 
 export function canReadResult(store: MessageStore, directory: MessageDirectory, row: Envelope, id: number) {
   if (row.targetConversationId !== id || row.intent !== 'result' || row.delivery !== 'delivered' || row.resultRead === undefined || !row.replyTo) return false
   const owner = store.records.get(row.replyTo)
-  return !!owner && store.answer(owner) === row && sameScope(owner.sourceScope, owner.targetScope) && sameScope(row.sourceScope, row.targetScope) &&
+  return !!owner && store.answer(owner) === row && sharedRequest(store, owner) && sameScope(row.sourceScope, row.targetScope) &&
     directory.visible(owner) && directory.visible(row) && directory.placement(id, row.targetScope) === 'current'
 }

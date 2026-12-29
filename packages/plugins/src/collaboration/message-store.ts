@@ -22,7 +22,7 @@ export function diagnostic(ctx: HelmxPluginContext, error: unknown) {
 }
 
 export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions' | 'unread'> & {
-  // Only a current result at placement acquires a read state. A later append cannot revoke it.
+  // Meaningful only after confirmed delivery. A later append cannot revoke it.
   resultRead?: boolean
   fingerprint: string
   source?: ExecutionSource
@@ -90,8 +90,9 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
   const answer = (row: Envelope) => replies(row).findLast(r => activeDelivery(r) &&
     r.targetConversationId === row.replyConversationId && r.replyVersion === row.handoffVersion)
   // A queued correction can still be withdrawn. Release the prior wait only after placement.
-  const superseded = (row: Envelope, placedOnly = false) => incoming(row.targetConversationId).some(r => r.intent === 'append' && r.requireReply &&
-    r.rootMessageId === row.rootMessageId && r.createdAt > row.createdAt && (placedOnly ? r.delivery === 'delivered' : activeDelivery(r)))
+  const corrections = (row: Envelope) => incoming(row.targetConversationId).filter(r => r.intent === 'append' && r.requireReply &&
+    r.rootMessageId === row.rootMessageId && r.createdAt > row.createdAt)
+  const superseded = (row: Envelope, placedOnly = false) => corrections(row).some(r => placedOnly ? r.delivery === 'delivered' : activeDelivery(r))
   const awaitingReply = (row: Envelope) => row.requireReply && !row.stoppedWaiting && activeDelivery(row) && answer(row)?.delivery !== 'delivered'
   const waiting = (row: Envelope) => awaitingReply(row) && !!row.replyConversationId && !!getConversationOrUndefined(ctx.host, row.replyConversationId) && !superseded(row, true)
   function resolve(id: string) {
@@ -147,5 +148,5 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
     await kv.flush()
     changed()
   }
-  return { records, related, hasParticipant: (id: number) => participants.has(id), incoming, replies, answer, awaitingReply, waiting, superseded, resolve, save, reserve, prepare, remove, nextTime }
+  return { records, related, hasParticipant: (id: number) => participants.has(id), incoming, replies, answer, awaitingReply, waiting, corrections, superseded, resolve, save, reserve, prepare, remove, nextTime }
 }
