@@ -75,6 +75,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
 
   // Run outside the write lock. Delivery records its intent through the same queue.
   const publish = (group: CollabGroupRecord, effects?: DeliveryEffects) => {
+    getCoordinator().syncActivity(group.id)
     syncCoordinatorProjectionSafely(group.coordinatorConversationId, { syncIndex: true })
     if (!effects || isStopping()) return
     for (const name of effects.membersToWake) void dispatcher.deliverWorkerWakeup(group.id, name)
@@ -390,7 +391,13 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     onConversationUpsert(id: number) {
       if (isStopping()) return
       const affected = new Set<number>()
-      for (const g of groupsById.values()) if (g.coordinatorConversationId === id || g.members.some((m) => m.conversationId === id)) affected.add(g.coordinatorConversationId)
+      for (const g of groupsById.values()) {
+        if (g.coordinatorConversationId === id) affected.add(id)
+        if (g.members.some(m => m.conversationId === id)) {
+          getCoordinator().syncActivity(g.id)
+          affected.add(g.coordinatorConversationId)
+        }
+      }
       for (const coordId of affected) syncCoordinatorProjectionSafely(coordId)
     },
 

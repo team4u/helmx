@@ -171,10 +171,11 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       }),
     ).catch((err) => {
       if (!isLifecycleTeardownError(err)) coord.reportError(`协作组 ${groupId} 唤醒任务异常`, err)
-    }).finally(() => { inflightWakeups.delete(lockKey) })
+    }).finally(() => { inflightWakeups.delete(lockKey); coord.syncActivity(groupId) })
     const entryRef = { promise, requestRetry: (fromSettled = false) => { requestedFromSettled ||= fromSettled } }
 
     inflightWakeups.set(lockKey, entryRef)
+    coord.syncActivity(groupId)
     return promise
   }
 

@@ -1,12 +1,11 @@
-import { pickDefinedFields, type ConversationTrackingDoc, type HelmxPluginContext } from '@helmx/protocol'
+import { pickDefinedFields, type ConversationTrackingDoc } from '@helmx/protocol'
 import { sameScope, type ConversationReport, type Coordination } from './contracts.js'
 import { active, latestReport, unfinished, type Work, type WorkLedger } from './work-ledger.js'
 import { assignedOwner, type DispatchScope } from './dispatch-scope.js'
 import type { createWorkIndex } from './work-index.js'
-import { workExecutions } from './executions.js'
 
 export function createCoordination(
-  ctx: HelmxPluginContext, ledger: WorkLedger, index: ReturnType<typeof createWorkIndex>,
+  ledger: WorkLedger, index: ReturnType<typeof createWorkIndex>,
   directory: DispatchScope, assertRunning: () => void,
 ) {
   function pending(task: Work) {
@@ -18,9 +17,8 @@ export function createCoordination(
   const coordination: Coordination & { projection(): ConversationTrackingDoc['work'] } = {
     projection() {
       const items = [...ledger.open].filter(directory.allowed)
-      const runs = workExecutions(ctx, new Set(items.map(t => t.targetConversationId)))
       return items.map(t => {
-        const { workId, title, sourceConversationId, targetConversationId, phase, updatedAt, ...rest } = index.view(t, runs.get(t.workId) ?? [])
+        const { workId, title, sourceConversationId, targetConversationId, phase, updatedAt, ...rest } = index.view(t, index.projected(t.workId))
         const result = phase === 'review' ? latestReport(t) : undefined
         return {
           workId, title, sourceConversationId, targetConversationId, phase, updatedAt,

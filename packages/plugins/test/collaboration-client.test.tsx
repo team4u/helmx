@@ -12,6 +12,7 @@ import type { WorkOwnerCandidatePage } from '../src/collaboration/work-owner-can
 
 ensureHappyDom()
 const { TopicView } = await import('../src/collaboration/client/topics.tsx')
+const { useExecutionRevision } = await import('../src/collaboration/client/work-query.ts')
 const { WorkHandoff } = await import('../src/collaboration/client/work-handoff.tsx')
 const dom = createReactDomHarness({ react: React, act: fn => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
 afterEach(() => resetHappyDom())
@@ -33,6 +34,7 @@ const ref = (workId: string) => ({ pluginId, trackingDoc: 'tracking-index', work
 type CandidateQuery = { currentOwnerId?: number; candidateId?: number; q?: string; after?: WorkOwnerCandidatePage['next'] }
 function fixture(items: WorkSummary[], options: {
   topics?: DiscussionTopic[]; details?: WorkDetail[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
+  workPage?: (offset: number) => Promise<{ items: WorkSummary[]; total: number; unavailable: string[] }>
   ownerCandidates?: (query: CandidateQuery) => WorkOwnerCandidatePage | Promise<WorkOwnerCandidatePage>
 } = {}) {
   const conversations = createReactivePort(options.coldSummaries ? [] : [root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
@@ -67,7 +69,7 @@ function fixture(items: WorkSummary[], options: {
     if (id === 'artifacts') return { items: [], total: 0 }
     if (id === 'topics') return { topics: options.topics ?? [] }
     if (id === 'work_detail') return options.details?.find(d => d.workId === (input as WorkDetail).workId)
-    if (id === 'work') return { items, total: items.length, unavailable: [] }
+    if (id === 'work') return options.workPage?.((input as { offset?: number }).offset ?? 0) ?? { items, total: items.length, unavailable: [] }
     if (id === 'work_owner_candidates' && options.ownerCandidates) return options.ownerCandidates(input as CandidateQuery)
     assert.fail(`Unexpected action ${id}`)
   } })
@@ -211,6 +213,51 @@ test('a matching work title adds only a details action and loads the selected wo
     assert.equal(h.actions.childElementCount, 0)
     assert.equal(h.row('核对手机与桌面的显示效果').textContent, '核对手机与桌面的显示效果')
     assert.ok(document.querySelector('[role=dialog]') === dialog)
+  })
+})
+
+test('execution changes invalidate matching related work without reloading topics or unrelated work', async () => {
+  const h = fixture([item('related')])
+  const publish = (revision: number, ...recent: string[]) => React.act(async () => {
+    h.docs.set(`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [], executions: { revision, recent } })
+  })
+  await dom.withMountedRoot(h.view(), async () => {
+    await publish(1, 'other')
+    assert.deepEqual(h.calls.toSorted(), ['topics', 'work'])
+    await publish(3, 'related', 'other')
+    assert.deepEqual(h.calls.toSorted(), ['topics', 'work', 'work'])
+    await publish(80, 'other')
+    assert.deepEqual(h.calls.toSorted(), ['topics', 'work', 'work', 'work'])
+  })
+})
+
+test('an unrelated execution does not restart pagination, and a change on the last page refreshes the matching detail token', async () => {
+  const gate = deferred()
+  const offsets: number[] = []
+  const h = fixture([], { async workPage(offset) {
+    offsets.push(offset)
+    if (offset) await gate.promise
+    return { total: 2, items: [item(offset ? 'second' : 'first')], unavailable: [] }
+  } })
+  const publish = (revision: number, ...recent: string[]) => React.act(async () => {
+    h.docs.set(`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [], executions: { revision, recent } })
+  })
+  let token: number | undefined
+  function Detail() {
+    token = useExecutionRevision('second')
+    return null
+  }
+  await dom.withMountedRoot(<>{h.view()}{h.wrap(<Detail />)}</>, async () => {
+    const initial = token
+    assert.deepEqual(offsets, [0, 1])
+    await publish(1, 'unrelated')
+    await React.act(async () => { gate.resolve() })
+    assert.deepEqual(offsets, [0, 1])
+    assert.equal(token, initial)
+    await publish(2, 'second')
+    assert.deepEqual(offsets, [0, 1, 0, 1])
+    assert.notEqual(token, initial)
+    assert.equal(h.calls.filter(a => a === 'topics').length, 1)
   })
 })
 

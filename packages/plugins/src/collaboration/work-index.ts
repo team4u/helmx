@@ -1,6 +1,6 @@
 import { HelmxError, pickDefinedFields, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
-import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
-import { workExecutions } from './executions.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationExecution } from '../contracts.js'
+import { sampleWork, watchWorkExecutions } from './executions.js'
 import { isPersonalAssistant } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
@@ -15,6 +15,8 @@ export const invalidWork = (message: string, code = 'work_conflict') => new Helm
 export function assertRevision(task: Work, revision: number) {
   if (revision !== task.revision) throw invalidWork(`Work changed. Read revision ${task.revision} before proceeding.`, 'work_revision_conflict')
 }
+export type WorkChanged = (id: string | string[], execution?: { refreshTracking: boolean }) => void
+
 export function createWorkIndex(
   ctx: HelmxPluginContext,
   ledger: WorkLedger,
@@ -24,7 +26,7 @@ export function createWorkIndex(
     approval(workId: string): string | undefined
     uncertain(workId: string): boolean
     executing(workId: string): boolean
-    changed(id: string | string[]): void
+    changed: WorkChanged
   },
 ) {
   const { host } = ctx
@@ -131,10 +133,13 @@ export function createWorkIndex(
     if (owner) choices.push('cancel')
     return choices
   }
-  function view(task: Work, runs?: ConversationExecution[], missing = false): WorkSummary {
+  function view(task: Work, executions?: ConversationExecution[], missing = false): WorkSummary {
     const { workId, title, revision, targetConversationId, sourceConversationId, waiting } = task
-    const errors: string[] = []
-    const executions = runs ?? workExecutions(ctx, new Set([targetConversationId]), errors).get(workId) ?? []
+    if (!executions) {
+      const sample = sampleWork(ctx, ledger, new Set([targetConversationId]), [])(workId)
+      executions = sample.runs
+      missing = sample.missing
+    }
     const runIds = executions.filter(e => e.revision === revision && e.status === 'running').map(e => e.id)
     const report = latestReport(task)
     const responsible = ownership(task)
@@ -148,7 +153,7 @@ export function createWorkIndex(
     else if (ask || phase === 'paused' || !ownerConversationId) next = 'user'
     else if (waiting && phase === 'waiting') next = 'event'
     else next = phase === 'active' && (!task.wake?.issue || task.wake.queued) ? 'worker' : 'owner'
-    const choices = operations(task, ownerConversationId, phase, missing || !!errors.length || executions.length > 0)
+    const choices = operations(task, ownerConversationId, phase, missing || executions.length > 0)
     const detail =
       task.stopping?.error ??
       (task.stopping?.stopWaiting ? '正在确认撤回排队输入' : undefined) ??
@@ -212,35 +217,24 @@ export function createWorkIndex(
   }
   function notifyAsk(cid: number, askId: string) {
     if (!ledger.open.size) return
-    const runs = workExecutions(ctx, new Set([...ledger.open].map(t => t.targetConversationId)))
-    for (const t of ledger.open)
-      if (options.approval(t.workId) === askId || t.targetConversationId === cid || runs.get(t.workId)?.some(r => r.childConversationIds?.includes(cid)))
-        options.changed(t.workId)
+    monitor.refresh()
+    const affected = [...ledger.open].filter(t => options.approval(t.workId) === askId || t.targetConversationId === cid
+      || monitor.projected(t.workId).some(r => r.childConversationIds?.includes(cid)))
+    if (affected.length) options.changed(affected.map(t => t.workId))
   }
-  // Work revisions invalidate mounted queries. Unrelated board and workflow updates must not reload them.
-  let signatures = new Map<string, string>()
-  function refreshExecutions(initial = false) {
-    if (!ledger.open.size) { signatures.clear(); return }
-    const runs = workExecutions(ctx, new Set([...ledger.open].map(t => t.targetConversationId)))
-    const next = new Map<string, string>()
-    const changed: string[] = []
-    for (const { workId } of ledger.open) {
-      const rows = runs.get(workId)
-      if (rows) next.set(workId, JSON.stringify(rows))
-      if (next.get(workId) !== signatures.get(workId)) changed.push(workId)
-    }
-    signatures = next
-    if (!initial && changed.length) options.changed(changed)
-  }
+  // The tracking projection only depends on executions for pending child approvals.
+  const monitor = watchWorkExecutions(ctx, ledger, (ids, children) => {
+    const refreshTracking = children.size > 0 && [...asks.values()].some(ask => children.has(ask.conversationId))
+    options.changed(ids, { refreshTracking })
+  })
   const subscriptions: Array<() => void> = []
   ctx.service({
     id: 'work-context',
     start() {
       subscriptions.push(
-        ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => refreshExecutions()),
+        ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => monitor.refresh()),
         host.onEvent('plugin.doc.updated', ({ doc }) => {
-          if (ledger.open.size && ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
-            .some(p => p.pluginId === doc.pluginId && p.impl.activityDoc === doc.name)) refreshExecutions()
+          if (ledger.records.size && doc.pluginId !== ctx.pluginId) monitor.refresh(false, doc)
         }),
         host.onEvent('ask.upsert', ({ ask }) => {
           if (ask.status === 'pending') asks.set(ask.id, ask)
@@ -255,7 +249,7 @@ export function createWorkIndex(
       )
     },
     async reconcile() {
-      refreshExecutions(true)
+      monitor.refresh(true)
       // In a partial plugin host these optional catalogs may not be installed.
       const catalog = host.listActions()
       if (catalog.some(a => a.pluginId === 'core:asks' && a.id === 'list')) {
@@ -265,9 +259,9 @@ export function createWorkIndex(
     },
     stop() {
       for (const off of subscriptions.splice(0)) off()
-      signatures.clear()
+      monitor.clear()
       asks.clear()
     },
   })
-  return { view, context, ownerOf, resolve, check, binding, boundTask }
+  return { view, context, ownerOf, resolve, check, binding, boundTask, projected: monitor.projected }
 }

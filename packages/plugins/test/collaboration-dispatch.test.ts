@@ -1375,12 +1375,17 @@ dispatchTest('执行详情按工作版本核对，空闲编组不显示为运行
   assert.ok(summary && !summary.runIds && !('executions' in summary))
   const detail = await h.detail(workId)
   assert.equal(calls, 2)
-  assert.deepEqual(detail.executions, [current])
+  assert.deepEqual(detail.executions, [current, { ...current, id: 'old', revision: 2, status: 'running' }])
   assert.ok(!h.coordination.instruction(2)?.includes('childConversationIds'))
   const before = h.revision()
+  calls = 0
+  const scan = vi.spyOn(h.ledger.open, Symbol.iterator)
   current.status = 'running'
   await notify()
   await notify()
+  assert.equal(calls, 2)
+  assert.equal(scan.mock.calls.length, 0)
+  scan.mockRestore()
   assert.deepEqual(h.revisions.slice(before), [workId])
   assert.deepEqual((await h.detail(workId)).runIds, ['board'])
   current.status = 'idle'
@@ -1389,6 +1394,29 @@ dispatchTest('执行详情按工作版本核对，空闲编组不显示为运行
   assert.equal(review.phase, 'review')
   assert.ok(!review.operations.includes('accept'))
   await h.host.disable('test:activity')
+  assert.equal((await h.detail(workId)).executions, undefined)
+})
+
+dispatchTest('停止等待后子会话变化和执行结束仍使历史详情失效，重复角标不发通知', async ({ h }) => {
+  const { workId } = await h.dispatch()
+  const run = { workId, revision: 1, id: 'run', title: 'Build', kind: 'workflow', status: 'running', childConversationIds: [4] }
+  let running = true
+  await h.host.register({ id: 'test:activity', definePlugin(ctx) {
+    ctx.provide(CONVERSATION_ACTIVITY_CAPABILITY_ID, { activityDoc: 'runs', active: () => running ? [{ conversationId: 2, execution: run }] : [] })
+  } })
+  const notify = () => h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: 'test:activity', name: 'runs' } })
+  await notify()
+  await h.work('update', { workId, operation: 'stop_waiting', expectedOwnerVersion: 0, expectedRevision: 1, requestId: 'stop' })
+  assert.equal(h.ledger.open.size, 0)
+  assert.deepEqual((await h.detail(workId)).executions, [run])
+  const before = h.revision()
+  run.childConversationIds = []
+  await notify()
+  await notify()
+  assert.deepEqual(h.revisions.slice(before), [workId])
+  running = false
+  await notify()
+  assert.deepEqual(h.revisions.slice(before), [workId, workId])
   assert.equal((await h.detail(workId)).executions, undefined)
 })
 

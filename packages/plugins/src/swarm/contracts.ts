@@ -150,6 +150,7 @@ export interface SwarmCoordinator {
   isShutdown(): boolean
   getConfig(): SwarmConfig
   getDocs(): SwarmDocs
+  syncActivity(groupId: string): void
   readIndex(): SwarmIndexDoc
   writeIndex(next: SwarmIndexDoc): SwarmIndexDoc
   readConversationOrUndefined(id: number | undefined): ConversationSummary | undefined

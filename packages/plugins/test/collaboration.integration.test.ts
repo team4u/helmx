@@ -1,4 +1,4 @@
-import type { WorkDetail, WorkPage } from '../src/collaboration/work-contracts.js'
+import type { WorkDetail, WorkPage, WorkSummary } from '../src/collaboration/work-contracts.js'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -10,11 +10,121 @@ import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js
 import type { DispatchReceipt, ReportOutput } from '../src/collaboration/dispatch-actions.js'
 import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import { TRACKING_DOC } from '../src/collaboration/tracking.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import type { WorkOwnerCandidatePage } from '../src/collaboration/work-owner-candidates.js'
 import { createMemoryPlugin } from '../src/memory.js'
+import { createSwarmPlugin, SWARM_PLUGIN_ID as swarm } from '../src/swarm.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
 import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+
+test('强停空闲 Swarm 后只保护关联工作，重启与重新启用后仍须关闭旧版编组才能验收', async t => {
+  const boot = (dataDir?: string) => openMinimalRuntime([createCollaborationPlugin(), createSwarmPlugin()], { t, dataDir })
+  const first = await boot()
+  let { plugins } = first.kernel
+  const { id: conversationId } = await first.kernel.conversations.createConversation({})
+  const invoke = <T = unknown>(plugin: string, action: string, input: object) => plugins.invokeAction(plugin, action, input, { conversationId }) as Promise<T>
+  const create = (title: string) => invoke<{ workId: string }>(work, 'work_create', { title, text: title, requestId: title })
+  const { workId } = await create('board')
+  const changes = () => plugins.getPublicDoc(work, 'revision').value as CollaborationRevision
+  const before = changes()
+  const { groupId } = await invoke<{ groupId: string }>(swarm, 'create_group', { title: 'Board', workId })
+  const created = changes()
+  assert.equal(created.revision, before.revision)
+  assert.deepEqual(created.executions?.recent, [workId])
+  await invoke(swarm, 'update_group', { groupId, objective: 'New objective' })
+  assert.deepEqual(changes(), created)
+  await invoke(swarm, 'update_group', { groupId, title: 'Renamed board' })
+  assert.equal(changes().revision, before.revision)
+  assert.deepEqual(changes().executions?.recent, [workId, workId])
+  const detail = () => invoke<WorkDetail>(work, 'work_detail', { workId })
+  const report = (workId: string, revision: number) => invoke<ReportOutput>(work, 'report', { workId, revision, kind: 'result', summary: 'Checked' })
+  const accept = (workId: string, reportId: string, expectedRevision: number) => invoke<WorkSummary>(work, 'work_update', {
+    workId, reportId, expectedOwnerVersion: 0, expectedRevision, requestId: 'accept', operation: 'accept',
+  })
+  first.faux.setResponses([fauxAssistantMessage('Updated')])
+  await invoke(work, 'work_update', { workId, operation: 'amend', text: 'Review again', requestId: 'revise', expectedRevision: 1, expectedOwnerVersion: 0 })
+  await first.kernel.conversations.waitForIdle(conversationId)
+  const { reportId } = await report(workId, 2)
+  assert.ok(!(await detail()).operations.includes('accept'))
+  const prior = changes()
+  await plugins.disable(swarm, { force: true })
+  assert.equal(changes().executions!.revision, prior.executions!.revision + 1)
+  async function protectedWork() {
+    const item = await detail()
+    assert.deepEqual(item.unavailable, [swarm])
+    assert.ok(!item.operations.includes('accept'))
+    await assertRejectsCode(() => accept(workId, reportId, 2), 'work_conflict')
+  }
+  await protectedWork()
+  await first.kernel.close()
+  const next = await boot(first.kernel.dataDir)
+  plugins = next.kernel.plugins
+  assert.equal(plugins.get(swarm)?.enabled, false)
+  await protectedWork()
+  const other = await create('independent')
+  const result = await report(other.workId, 1)
+  const page = await invoke<WorkPage>(work, 'work', {})
+  assert.ok(page.unavailable.includes(swarm))
+  assert.ok(page.items.find(i => i.workId === other.workId)?.operations.includes('accept'))
+  assert.equal((await accept(other.workId, result.reportId, 1)).phase, 'completed')
+  await plugins.enable(swarm)
+  const restored = await detail()
+  assert.deepEqual(restored.unavailable, [])
+  assert.deepEqual(restored.executions?.map(r => [r.id, r.revision, r.status]), [[groupId, 1, 'idle']])
+  assert.equal(restored.runIds, undefined)
+  await assertRejectsCode(() => accept(workId, reportId, 2), 'work_conflict')
+  await plugins.disable(work)
+  await invoke(swarm, 'close_group', { groupId })
+  await plugins.enable(work)
+  await plugins.disable(swarm)
+  assert.deepEqual((await detail()).unavailable, [])
+  assert.equal((await accept(workId, reportId, 2)).phase, 'completed')
+})
+
+test('执行通知只采样对应提供方一次，独立更新执行版本，提供方出错和恢复均通知', async t => {
+  const { kernel: { plugins, conversations } } = await openMinimalRuntime([createCollaborationPlugin()], { t })
+  const { id: conversationId } = await conversations.createConversation({})
+  const { workId } = await plugins.invokeAction(work, 'work_create', { title: 'Build', text: 'Run tests', requestId: 'build' }, { conversationId }) as WorkSummary
+  const changes = () => plugins.getPublicDoc(work, 'revision').value as CollaborationRevision
+  let run = false, failed = false
+  async function provider(id: string) {
+    let count = 0, publish!: () => void
+    await plugins.register({ id, definePlugin(ctx) {
+      const doc = ctx.doc('runs', 0, { public: true, durable: false })
+      publish = () => doc.update(n => n + 1)
+      ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDoc: 'runs', active(ids) {
+          count++
+          if (failed) throw new Error('Unavailable')
+          return run && ids.has(conversationId) ? [{ conversationId, execution: {
+            workId, id: 'build', revision: 1, kind: 'workflow', status: 'running', title: 'Build',
+          } }] : []
+        },
+      })
+    } })
+    return { publish, count: () => count }
+  }
+  const a = await provider('test:tasks'), b = await provider('test:others')
+  const baseline = changes(), first = a.count(), second = b.count()
+  run = true
+  a.publish()
+  assert.deepEqual([a.count() - first, b.count() - second], [1, 0])
+  assert.equal(changes().revision, baseline.revision)
+  assert.deepEqual(changes().executions?.recent, [workId])
+  a.publish()
+  assert.equal(changes().executions?.revision, 1)
+  run = false
+  a.publish()
+  assert.equal(changes().executions?.revision, 2)
+  failed = true
+  a.publish()
+  assert.equal(changes().executions?.recent.at(-1), '')
+  failed = false
+  a.publish()
+  assert.equal(changes().executions?.revision, 4)
+  assert.equal(changes().revision, baseline.revision)
+})
 
 async function fixture(t: TestContext) {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })

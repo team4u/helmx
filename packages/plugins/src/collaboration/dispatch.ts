@@ -12,13 +12,13 @@ import { createDispatchRuntime, registerDispatchService } from './dispatch-runti
 import { createDispatchScope } from './dispatch-scope.js'
 import { registerWorkActions } from './work-actions.js'
 import { registerWorkEffects } from './work-effect.js'
-import { createWorkIndex } from './work-index.js'
+import { createWorkIndex, type WorkChanged } from './work-index.js'
 import { registerWorkOwnerCandidates } from './work-owner-candidates.js'
 
 export type { DispatchReceipt, ReportOutput } from './dispatch-actions.js'
 
 export function registerCoordination(
-  ctx: HelmxPluginContext, followUps: FollowUps, ledger: WorkLedger, changed: (workId: string | string[]) => void,
+  ctx: HelmxPluginContext, followUps: FollowUps, ledger: WorkLedger, changed: WorkChanged,
 ): Coordination & { projection(): ConversationTrackingDoc['work'] } {
   const runtime = createDispatchRuntime(ctx)
   const directory = createDispatchScope(ctx)
@@ -56,7 +56,7 @@ export function registerCoordination(
     work, block, allowed, uncertain: effects.uncertain, running, background, closeTask: lifecycle.closeTask, changed,
   })
   const dispatch = createDispatchAdmission(ctx, ledger, { directory, index, work, confirm: lifecycle.confirm, changed })
-  const coordination = createCoordination(ctx, ledger, index, directory, runtime.assertRunning)
+  const coordination = createCoordination(ledger, index, directory, runtime.assertRunning)
   registerDispatchActions(ctx, {
     dispatch: (input, context) => exclusive(() => dispatch(input, context)),
     report: (input, context) => exclusive(() => report(input, context)),

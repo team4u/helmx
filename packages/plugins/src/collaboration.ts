@@ -21,7 +21,12 @@ import { registerTracking, TRACKING_DOC } from './collaboration/tracking.js'
 
 export { COLLABORATION_PLUGIN_ID }
 
-export type CollaborationRevision = { generation: string; revision: number; recent: string[] }
+type Changes = { revision: number; recent: string[] }
+export type CollaborationRevision = Changes & { generation: string; executions?: Changes }
+
+function advance(current: Changes | undefined, ids: string[]): Changes {
+  return { revision: (current?.revision ?? 0) + ids.length, recent: (current?.recent ?? []).concat(ids).slice(-64) }
+}
 
 function registerGuidance(ctx: HelmxPluginContext, work: Coordination, topics: ReturnType<typeof registerTopics>, consulting: (id: number) => boolean) {
   function guidance(resolve: (action: string) => string | undefined, readOnly = false) {
@@ -105,13 +110,16 @@ export function createCollaborationPlugin(): PluginDefinition {
       // Keep invalidations bounded. A new activation or a gap beyond the window requires revalidation.
       const revision = ctx.doc<CollaborationRevision>('revision', { generation: randomUUID(), revision: 0, recent: [] }, { public: true, durable: false })
       let updateWork: (() => void) | undefined
-      const changed = (id: string | string[] = '') => {
-        updateWork?.()
-        const ids = [...ledger.changedParents, ...Array.isArray(id) ? id : [id]]
+      const changed = (id: string | string[] = '', execution?: { refreshTracking: boolean }) => {
+        if (!execution || execution.refreshTracking) updateWork?.()
+        const ids = Array.isArray(id) ? id : [id]
+        if (execution) {
+          revision.update(doc => ({ ...doc, executions: advance(doc.executions, ids) }))
+          return
+        }
+        const affected = [...ledger.changedParents, ...ids]
         ledger.changedParents.clear()
-        if (ids.length) revision.update(doc => ({
-          generation: doc.generation, revision: doc.revision + ids.length, recent: doc.recent.concat(ids).slice(-64),
-        }))
+        if (affected.length) revision.update(doc => ({ ...doc, ...advance(doc, affected) }))
       }
       const ledger = createLedger(ctx)
       const followUps = registerTracking(ctx, changed)
