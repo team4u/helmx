@@ -1941,6 +1941,30 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
 })
 
+test('busy workers coalesce wake requests and receive the unread range once after settlement', async () => {
+  const member = makeMember()
+  const group = makeGroup({ members: [member] })
+  const worker = { status: 'working', completionSeq: 1 }
+  const posts: BoardPost[] = []
+  const received: string[] = []
+  const { dispatcher } = makeHealingHarness(group, new Map([[member.conversationId, worker]]), posts, {
+    host: { submitInputGuarded: async (_id: number, text: string) => { received.push(text) } },
+  })
+  for (const seq of [1, 2]) {
+    posts.push(makePost(seq))
+    group.headSeq = member.pendingWakeupSeq = seq
+    await dispatcher.deliverWorkerWakeup(group.id, member.name)
+  }
+  assert.equal(received.length, 0)
+  worker.status = 'idle'
+  worker.completionSeq++
+  await dispatcher.deliverWorkerWakeup(group.id, member.name, { fromTurnSettled: true })
+  await dispatcher.deliverWorkerWakeup(group.id, member.name)
+  assert.equal(received.length, 1)
+  assert.match(received[0]!, /Task #1.*Task #2/s)
+  assert.equal(member.readCursorSeq, 2)
+})
+
 test('recovery delivers a pending swarm report with the group source and advances the watermark once', async t => {
   const dir = useTempDir(t, 'helmx-swarm-report-')
   const source = { conversationId: 1, inputId: 'request', requestId: 'request' }
