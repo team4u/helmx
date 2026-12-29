@@ -15,6 +15,7 @@ export const uiCopy = {
   close: { en: 'Close', 'zh-CN': '关闭' },
   confirm: { en: 'Confirm', 'zh-CN': '确定' },
   cancel: { en: 'Cancel', 'zh-CN': '取消' },
+  save: { en: 'Save', 'zh-CN': '保存' },
   select: { en: 'Select…', 'zh-CN': '请选择…' },
   searchOptions: { en: 'Search options', 'zh-CN': '搜索选项' },
   searchPlaceholder: { en: 'Search options…', 'zh-CN': '搜索选项…' },

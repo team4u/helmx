@@ -4,8 +4,8 @@ import { useUiTranslator } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 
 export interface EditorActionsProps {
-  onSave: () => void
-  saveLabel: string
+  onSave: (() => void) | 'submit'
+  saveLabel?: string
   saveDisabled?: boolean
   saving?: boolean
   busy?: boolean
@@ -25,7 +25,8 @@ export function EditorActions({ onSave, saveLabel, saveDisabled, saving, busy, o
     {leading}
     <div className="helmx-editor-submit">
       {onCancel && <Button variant="ghost" size="sm" disabled={locked} onClick={onCancel}>{cancelLabel ?? t(uiCopy.cancel)}</Button>}
-      <Button variant="primary" size="sm" icon="check" disabled={locked || saveDisabled} pending={saving} onClick={onSave}>{saveLabel}</Button>
+      <Button variant="primary" size="sm" icon="check" disabled={locked || saveDisabled} pending={saving}
+        type={onSave === 'submit' ? 'submit' : 'button'} onClick={onSave === 'submit' ? undefined : onSave}>{saveLabel ?? t(uiCopy.save)}</Button>
     </div>
   </div>
 }
