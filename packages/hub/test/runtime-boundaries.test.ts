@@ -2,6 +2,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { createCoreRpcClient } from '@helmx/protocol'
+import { deferred } from '@helmx/test-kit'
 import { SecretStash } from '@helmx/kernel'
 import { CredentialService } from '@helmx/platform'
 import assert from 'node:assert/strict'
@@ -89,7 +90,7 @@ test('tree pages and global activity agree through quiet review with a prior unr
   }
   await track('open')
   await verify('unread_done', 'open')
-  const started = Promise.withResolvers<void>()
+  const started = deferred<void>()
   const turn = heldResponse(started.resolve)
   faux.setResponses([turn.step])
   try {

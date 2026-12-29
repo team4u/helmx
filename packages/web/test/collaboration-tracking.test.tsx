@@ -252,7 +252,7 @@ test('idle cards retain both personal badges and node groups load tracking histo
   await withOverviewStoreRoot(store, <ConversationOverview />, async ({ host }) => {
     const card = (id: number) => mustQuery(host, `.overview-card[data-conversation-id="${id}"]`)
     assert.ok(host.querySelector('[data-section="bucket:idle"] [data-conversation-id="2"]'))
-    assert.ok(host.querySelector('[data-section="bucket:following"] [data-conversation-id="1"]'))
+    assert.ok(host.querySelector('[data-section="bucket:idle"] [data-conversation-id="1"]'))
     assert.match(card(2).textContent!, /Resolved/)
     assert.match(card(1).textContent!, /Following/)
     await act(async () => store.actions.openTarget({ kind: 'overview', params: { group: 'node' } }))

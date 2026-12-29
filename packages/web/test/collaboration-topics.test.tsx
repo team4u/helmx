@@ -479,6 +479,8 @@ test('discussion groups observe child signals, silent turns and follow-up change
     act(() => h.track({ 2: 'resolved' }))
     expect('running', 'working')
     act(() => h.track({}))
+    await h.updateConversation({ ...wake, status: 'idle' })
+    expect('idle')
     const child = makeConversation(20, { parentConversationId: 2, status: 'working' })
     await h.updateConversation(child)
     await rerender(view({ ...quiet, hasRunning: true }))
@@ -563,7 +565,7 @@ test('all results remain reachable, cross-scope requests never read an unrelated
   await h.withMount(relatedView(facts, true), async ({ container }) => {
     const toggle = buttonByText(container, '空闲')
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-    assert.equal(rows(container, 'idle').length, 1)
+    assert.equal(rows(container, 'idle').length, 2)
     assert.equal(tone(rowFor(container, '[11]')), undefined)
     await actClick(buttonByText(container, '全部 7 项'))
     assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
