@@ -33,7 +33,7 @@ import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
 import {
-  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic,
+  admitStandbyFiles, applyStandbyModelPatch, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic,
   isStandbyDraftDirty, topicById, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import {
@@ -43,7 +43,7 @@ import {
 import { conversationDraftScopeKey, standbyDraftScopeKey, useComposerDraftPersistence } from '../composer-persistence.js'
 import { standbyWriteScope } from './conversation-draft-scope.js'
 import { executeStandbySend, standbyRequestOptions, type StandbySendModelPreflight, type StandbySendResult } from './standby-send.js'
-import { standbyManageAction, type StandbyModelDefaultEnv } from './standby-model.js'
+import { resolveStandbyModelDefaultEnv, standbyManageAction } from './standby-model.js'
 import { useFocusComposerShortcut, type FocusComposerShortcutTarget } from '../composer-focus.js'
 import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from '../plugin-command-exec.js'
 import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
@@ -182,6 +182,7 @@ export function useStandbyDraftActions(input: {
   onAutoSend?: () => void
 }) {
   const { draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend } = input
+  const store = useHelmxExternalStore()
 
   const addFiles = useCallback((files: ReadonlyArray<File>) => {
     if (files.length === 0 || getStandbyDraft(draftKey).sending) return
@@ -201,13 +202,13 @@ export function useStandbyDraftActions(input: {
     warn: reason => pushNotice({ type: 'notification', level: 'warning', title: t(reason) }),
     apply(change, preset) {
       const draft = getStandbyDraft(draftKey)
-      if (!preset || draft.conversationId !== undefined) return updateStandbyDraft(draftKey, change)
+      if (!preset || draft.conversationId !== undefined) { updateStandbyDraft(draftKey, change); return }
       const { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel } = draft
       const templateModelRollback = draft.templateModelRollback ?? { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel }
       const override = preset.modelScope === 'session'
         ? { model: preset.model, thinkingLevel: preset.thinkingLevel, nextTurnModel: undefined, nextTurnThinkingLevel: undefined }
         : { nextTurnModel: preset.model, nextTurnThinkingLevel: preset.thinkingLevel }
-      updateStandbyDraft(draftKey, { ...change, ...override, templateModelRollback })
+      return applyStandbyModelPatch(store, draftKey, { ...change, ...override, templateModelRollback })
     },
     autoSend() {
       if (!onAutoSend || canAutoSend?.() === false) return false
@@ -284,7 +285,6 @@ export function useStandbySend(input: {
   purpose?: AgentStandbyPaneProps['purpose']
   draftKey: string
   target: AgentTarget
-  modelDefaultEnv?: StandbyModelDefaultEnv
   modelPreflight?: StandbySendModelPreflight
   profile?: Pick<Profile, 'nodeId' | 'cwd'>
   isSplit?: boolean
@@ -296,7 +296,7 @@ export function useStandbySend(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }) {
-  const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
+  const { draftKey, target, modelPreflight, profile, isSplit, embedded, paneRef, purpose, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const store = useHelmxExternalStore()
@@ -332,6 +332,8 @@ export function useStandbySend(input: {
     }
     const recordInputHistory = draftPersistence.captureInputHistory()
     const source = purpose ? target : { ...target, draftId: draftKey }
+    // An auto-send preset updates the draft before React can render its new execution environment.
+    const modelDefaultEnv = resolveStandbyModelDefaultEnv(getStandbyDraft(draftKey).model ?? modelPreflight?.baselineModel, store?.getHostModelsSlice())
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...source, purpose: purpose?.key }, {
       action: purpose?.action,
       assertIndependent: id => assertIndependentTarget(store, id, t, target.profileId),
@@ -401,7 +403,7 @@ export function useStandbySend(input: {
     const action = standbyManageAction(rec.text)
     if (action) {
       if (action.kind === 'clear-draft') {
-        clearStandbyDraft(draftKey)
+        clearStandbyDraft(draftKey, store)
         if (purpose) draftPersistence.clearSavedDraft(scopeKey)
         pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.newDraftStartedTitle'), body: t('composer.standby.newDraftStartedBody') })
       } else {
@@ -449,7 +451,12 @@ export function useStandbyProfileNavigation(input: {
       purpose.select(next)
       return
     }
-    const updated = configureTopic(draftKey, next)
+    const updated = configureTopic(draftKey, next, store)
+    if (!updated) {
+      closePicker?.()
+      pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.targetOccupied') })
+      return
+    }
     openNewTopic({ target: updated, panel, openTarget, store }, {
       onNavigate: () => { store?.updateTopicTargets(updated); closePicker?.() },
       navigation: embedded ? { history: 'push', tabMode: 'pinned' } : { history: 'replace', replaceTarget: target },

@@ -1,5 +1,5 @@
 /** Agent standby pane: first send persists the conversation. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { CORE_WORKSPACE_REF_PROVIDER, DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
@@ -38,7 +38,7 @@ import {
 } from './agent-standby/standby-model.js'
 import {
   detachAnchoredStandbyDraft, isAnchoredConversationProgressed, standbyDraftKey, updateStandbyDraft,
-  getStandbyDraft, useStandbyDraft,
+  canRestoreStandbyDraft, conflictingTopic, getStandbyDraft, subscribeStandbyDrafts, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
 import { focusComposerInput } from './composer-focus.js'
 import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
@@ -135,8 +135,13 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
     return true
   }, [editorFocused, embedded])
   const topicSlot = embedded && draftScope && !purpose ? agentSlot(target) : undefined
-  const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, active && panelOpen && assetsLoaded && humanSelectable)
-  const standbyReady = !otherEditor && assetsLoaded && profile !== undefined && humanSelectable
+  // A previously empty tab can become the destination of a move from another pane.
+  const occupied = useSyncExternalStore(subscribeStandbyDrafts, () => {
+    if (purpose || !canRestoreStandbyDraft(getStandbyDraft(draftKey))) return
+    return conflictingTopic(draftKey, target, externalStore)
+  }, () => undefined)
+  const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, !occupied && active && panelOpen && assetsLoaded && humanSelectable)
+  const standbyReady = !occupied && !otherEditor && assetsLoaded && profile !== undefined && humanSelectable
   useEffect(() => {
     if (!purpose || !standbyReady || isMobile) return
     const frame = requestAnimationFrame(() => {
@@ -177,17 +182,19 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   const nodes = useNodes()
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
   const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
-  // An embedded draft can switch profiles, models and directories after its source was verified.
-  const checkNode = !action?.inheritedEnvironment && !draft.conversationId && defaultEnv.nodeId !== 'local' &&
-    (purpose || nodes.some(node => node.id === defaultEnv.nodeId))
-  const offline = checkNode ? nodeIssue(nodes, defaultEnv.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
   const workspace = JSON.stringify([defaultEnv.nodeId, defaultEnv.cwd])
   const hasWorkspaceReference = draft.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)
   useEffect(() => {
     if (standbyReady && hasWorkspaceReference && !draft.referenceEnvironment) updateStandbyDraft(draftKey, { referenceEnvironment: workspace })
   }, [standbyReady, hasWorkspaceReference, draft.referenceEnvironment, draftKey, workspace])
-  const staleWorkspace = hasWorkspaceReference && draft.referenceEnvironment && draft.referenceEnvironment !== workspace
-  const envError = standbyEnvError(draft, t) ?? offline ?? (staleWorkspace ? t('composer.standby.workspaceChanged') : null)
+  const environmentError = (current: typeof draft, env: typeof defaultEnv) => {
+    const checkNode = !action?.inheritedEnvironment && !current.conversationId && env.nodeId !== 'local' &&
+      (purpose || nodes.some(node => node.id === env.nodeId))
+    const offline = checkNode ? nodeIssue(nodes, env.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
+    const stale = current.referenceEnvironment && current.referenceEnvironment !== JSON.stringify([env.nodeId, env.cwd])
+    return standbyEnvError(current, t) ?? offline ?? (stale ? t('composer.standby.workspaceChanged') : null)
+  }
+  const envError = environmentError(draft, defaultEnv)
   const hasUsableModel = useMemo(
     () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
     [hostModels],
@@ -215,10 +222,15 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
     if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
-  const canAutoSend = () => !action && !getStandbyDraft(draftKey).pendingRequest && envError === null && hasUsableModel && !commands.commandPendingRef.current
+  const canAutoSend = () => {
+    const current = resolveStandbyDraft(getStandbyDraft(draftKey), target)
+    if (action || current.pendingRequest || !hasUsableModel || commands.commandPendingRef.current) return false
+    const env = resolveStandbyModelDefaultEnv(current.model ?? baselineModel, hostModels)
+    return environmentError(current, resolveStandbyDefaultEnv(current, profile, env)) === null
+  }
 
   const { submitDraft, historyId } = useStandbySend({
-    draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
+    draftKey, target, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
@@ -261,7 +273,11 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
         </header>
       )}
       <div className="agent-standby-body">
-        {otherEditor ? (
+        {occupied ? (
+          <div className="timeline-empty-state">
+            <Button size="sm" onClick={() => openTarget(occupied, { split: isSplit })}>{t('composer.standby.focusDraft')}</Button>
+          </div>
+        ) : otherEditor ? (
           <div className="timeline-empty-state">
             <Button size="sm" onClick={() => {
               const reveal = () => {

@@ -112,7 +112,7 @@ function expectStage(store: HelmxExternalStore, count: number, collapsed: boolea
 
 const topic = (digit: string) => ({ kind: 'agent' as const, profileId: 'coder', draftId: digit.repeat(32) })
 const firstTopic = topic('a')
-const secondTopic = topic('b')
+const secondTopic = { ...topic('b'), cwd: '/other' }
 const firstTopicKey = `agent:draft:${firstTopic.draftId}`
 const secondTopicKey = `agent:draft:${secondTopic.draftId}`
 
@@ -157,7 +157,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
   it('isolates main and workbench draft queries and pushes history only for a new draft identity', () => {
     const location = { primaryTarget: firstTopic, rightFrame: secondTopic, activeModal: null }
     const hash = formatLocationHash(location)
-    assert.equal(hash, `#/a/coder?draft=${firstTopic.draftId}&right=a%2Fcoder%3Fdraft%3D${secondTopic.draftId}`)
+    assert.equal(hash, `#/a/coder?draft=${firstTopic.draftId}&right=a%2Fcoder%3Fdraft%3D${secondTopic.draftId}%26cwd%3D%252Fother`)
     assert.deepEqual(parseLocationHash(hash), location)
     assert.equal(shouldPushLocationHistory(location, { ...location, primaryTarget: topic('c') }), true)
     assert.equal(shouldPushLocationHistory(location, { ...location, primaryTarget: { ...firstTopic, cwd: '/changed' } }), false)

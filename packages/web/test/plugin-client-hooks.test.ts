@@ -239,6 +239,24 @@ test('a reload restores multiple project drafts without mounting their editors',
   assert.equal(getStandbyDraft(key(next)).text, 'suggestion')
 })
 
+test('plugin prefill waits for model defaults before choosing a restored draft but accepts a fixed directory', () => {
+  const store = makeTestStore({ profiles: [{ id: 'coder', cwd: '/work' }], assetsLoaded: false })
+  const port = createPluginClientHostPort(store)
+  const first = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+  updateStandbyDraft(first, { text: 'AAA', model: 'faux/alternate' })
+  const fixed = standbyDraftKey({ panel: 'primary', profileId: 'coder', cwd: '/other' })
+  updateStandbyDraft(fixed, { text: 'BBB' })
+  assert.equal(port.openAgentStandby('coder', { appendText: 'extra' }), false)
+  assert.equal(port.openAgentStandby('coder', { cwd: '/other', appendText: 'fixed' }), true)
+  store.patchCatalog({ assetsLoaded: true, models: [{ id: 'faux/alternate', provider: 'faux', modelId: 'alternate', defaultCwd: '/other', available: true, thinkingLevels: ['off'] }] })
+  assert.equal(port.openAgentStandby('coder', { cwd: '/other', appendText: 'ambiguous' }), false)
+  assert.equal(port.openAgentStandby('coder', { appendText: 'extra' }), true)
+  assert.equal(getStandbyDraft(first).text, 'AAA')
+  assert.equal(getStandbyDraft(fixed).text, 'BBB\nfixed')
+  const target = store.getPrimaryTarget()
+  assert.ok(target.kind === 'agent' && target.draftId && getStandbyDraft(target.draftId).text === 'extra')
+})
+
 test('插件跨目录预填只写入目标项目目录，左右栏共享同一稿件，恢复同范围的纯附件草稿不重放预填', () => {
   const store = makeTestStore()
   const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'one/two' }, cwd: '/first' }
@@ -259,6 +277,9 @@ test('插件跨目录预填只写入目标项目目录，左右栏共享同一�
   assert.equal(getStandbyFocusRequest()?.panel, 'split')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
   assert.equal(store.getRightStage().tabs.length, 2)
+  assert.equal(port.openAgentStandby('coder', { ...next, onlyIfEmpty: true, appendText: 'suggestion' }), false)
+  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, 'only next')
+  assert.deepEqual(store.getRightTarget(), { ...old, draftId: oldKey })
 })
 
 test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTarget、在途保护与 nodeId/cwd 环境坐标绑定', () => {
@@ -324,6 +345,11 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
     port.openAgentStandby('notes', { split: true, appendText: '[C](c.md)\n', dedupeToken: '(c.md)' })
     port.openAgentStandby('coder', { appendText: '[D](d.md)\n', dedupeToken: '(d.md)' })
     assert.equal(getStandbyDraft(sendingKey).text, 'Sending...')
+    const pending = updateStandbyDraft(sendingKey, { sending: false, pendingRequest: {
+      kind: 'create', requestId: crypto.randomUUID(), submitRequestId: crypto.randomUUID(), init: { profileId: 'notes', nodeId: 'local' },
+    } })
+    assert.equal(port.openAgentStandby('notes', { appendText: 'late prefill' }), false)
+    assert.equal(getStandbyDraft(sendingKey), pending)
     assert.equal(getStandbyDraft(anchoredKey).text, 'Anchored...')
     assert.throws(() => port.openAgentStandby('   '), /No selectable profile is available/)
   })

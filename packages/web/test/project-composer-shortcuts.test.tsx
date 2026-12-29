@@ -235,10 +235,10 @@ test('new topic from another group or role does not claim the project editor', a
   assert.ok(document.activeElement !== editor)
 })
 
-test('new topic prefers a blank draft, then the most recently edited draft in the same project and role', async () => {
+test('new topic reuses an in-progress draft for the same project and role after leaving the project page', async () => {
   const { store } = await mountProject()
-  const open = async (blank = false) => {
-    await act(async () => startNewTopic(store, { source: project, profileId: 'coder', blank }))
+  const open = async () => {
+    await act(async () => startNewTopic(store, { source: project, profileId: 'coder' }))
     const target = store.getPrimaryTarget()
     assert.ok(target.kind === 'agent' && target.draftId)
     assert.match(target.draftId, /^[a-f0-9]{32}$/)
@@ -248,15 +248,9 @@ test('new topic prefers a blank draft, then the most recently edited draft in th
   }
   const first = await open()
   act(() => updateStandbyDraft(first, { text: 'first' }))
-  const second = await open(true)
-  assert.notEqual(second, first)
-  act(() => updateStandbyDraft(first, { text: 'more recent than the blank draft' }))
-  assert.equal(await open(), second)
-  act(() => updateStandbyDraft(second, { text: 'second' }))
-  assert.equal(await open(), second)
-  act(() => updateStandbyDraft(first, { text: 'edited again' }))
+  act(() => store.actions.openTarget(project))
   assert.equal(await open(), first)
-  assert.equal(getStandbyDraft(second).text, 'second')
+  assert.equal(getStandbyDraft(first).text, 'first')
   assert.equal(store.getNotices().length, 0)
 })
 

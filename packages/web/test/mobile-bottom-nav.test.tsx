@@ -734,8 +734,7 @@ describe('mobile-bottom-nav', () => {
       await navigateHash(envHash(id), () => standbyHash(id))
       act(() => { updateStandbyDraft(draftKey(id), { text }) })
       await openConversation(next)
-      await actClick(newBtn())
-      await clickAndWait(document.querySelector<HTMLElement>('[aria-label="New conversation"]'), onDefault)
+      await clickAndWait(newBtn(), onDefault)
       assert.equal(getStandbyDraft(draftKey(id)).text, text)
     }
     assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text, getStandbyDraft(defaultKey).text], ['draft A', 'draft B', '', 'draft D'])

@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
+import { subscribeStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
 import type { Profile } from '@helmx/protocol/browser'
 import { Button, SplitButton, useModelDisplay } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/agent-standby/standby-model.js'
@@ -9,7 +10,7 @@ import { useHelmxExternalStore } from '../lib/store-context.js'
 import { isSameResolvedTarget, type FocusedPanel, type ResolvedTarget } from '../lib/types.js'
 import type { ConversationScope } from '../overview/conversation-groups.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
-import { contextualTopicTarget, matchesWorkspaceNewTopic, startNewTopic, useCanOpenBlankTopic } from './contextual-new-topic.js'
+import { contextualTopicTarget, matchesWorkspaceNewTopic, startNewTopic } from './contextual-new-topic.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
 import type { NewTopicCandidate } from './sidebar-model.js'
 
@@ -34,12 +35,13 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const source: ResolvedTarget = { kind: 'overview' }
   const origin = { source, scope, profileId, panel, onNavigate }
   const unavailable = !!profileId && !candidates.some(c => c.profileId === profileId)
-  const canOpenBlank = useCanOpenBlankTopic(unavailable ? null : store, origin)
   const sidebar = variant === 'sidebar'
   const target = store && contextualTopicTarget(store, origin)
+  const matchesWorkspace = useSyncExternalStore(subscribeStandbyDrafts,
+    () => sidebar && !!store && !unavailable && matchesWorkspaceNewTopic(store, target), () => false)
   const group = target?.kind === 'agent' && target.draftScope && store
     ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
-  const showPicker = candidates.length > 0 && (candidates.length > 1 || !!group || unavailable || canOpenBlank)
+  const showPicker = candidates.length > 0 && (candidates.length > 1 || !!group || unavailable)
   if (!showPicker && open) setOpen(false)
   if (!candidates.length && !profileId) return null
   const text = t('conv.pane.newTopic')
@@ -51,7 +53,7 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
     source: primary, profileId: primary.params?.profile || undefined,
   })
   const mainClass = [className,
-    sidebar && store && !unavailable && matchesWorkspaceNewTopic(store, target) && 'is-workspace-topic',
+    matchesWorkspace && 'is-workspace-topic',
     overview && isSameResolvedTarget(overview, target ?? null) && 'is-overview-topic',
   ].filter(Boolean).join(' ')
   const main = () => {
@@ -67,18 +69,15 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const options = buildStandbyProfileOptions(candidates, group ? profiles.map(p => ({
     ...p, nodeId: group.nodeId ?? p.nodeId, cwd: group.cwd ?? p.cwd,
   })) : profiles, displayModel)
-  const pick = (selection: { profileId?: string; scope?: null; blank?: boolean }) => {
+  const pick = (selection: { profileId?: string; scope?: null }) => {
     setOpen(false)
     void startNewTopic(store, { ...origin, ...selection, flush: false })
   }
   return <SplitButton variant={style} size="sm" icon="plus" label={content} mainLabel={label} mainTitle={title}
     mainClassName={mainClass} mainCurrent={current} onAction={main} triggerClassName="new-topic-profile-trigger"
-    triggerLabel={t(canOpenBlank ? 'shell.topic.options' : 'conv.pane.chooseNewProfile')} renderPicker={trigger => (
+    triggerLabel={t('conv.pane.chooseNewProfile')} renderPicker={trigger => (
       <ProfilePickerRoot trigger={trigger} open={open} onOpenChange={setOpen} label={label} options={options} profileId={target?.kind === 'agent' ? target.profileId : undefined}
         align="end" sideOffset={4} onSelectProfile={profileId => pick({ profileId })} onReturnFocus={picked => picked}
-        footer={(canOpenBlank || group) && <>
-          {canOpenBlank && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick({ blank: true })}>{t('shell.topic.openBlank')}</Button>}
-          {group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick({ scope: null, profileId: undefined })}>{t('conv.pane.newStandalone')}</Button>}
-        </>} />
+        footer={group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick({ scope: null, profileId: undefined })}>{t('conv.pane.newStandalone')}</Button>} />
     )} />
 }

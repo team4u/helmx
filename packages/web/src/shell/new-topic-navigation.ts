@@ -1,5 +1,5 @@
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { resolveTopicDraft, type StandbyCoordinate } from '../conversation/agent-standby/standby-drafts.js'
+import { topicForNavigation, type StandbyCoordinate } from '../conversation/agent-standby/standby-drafts.js'
 import { openStandbyWithFocus, type OpenStandbyFocusOptions } from '../conversation/standby-focus.js'
 import type { AgentTarget } from '../lib/target-path-model.js'
 import type { ResolvedTarget } from '../lib/types.js'
@@ -10,10 +10,9 @@ export function openNewTopic(input: {
   target: ResolvedTarget
   panel: 'primary' | 'split'
   openTarget: NewTopicOpenTarget
-  store: Pick<HelmxExternalStore, 'getWorkspaceTabs'> | null
+  store: HelmxExternalStore | null
 }, options?: OpenStandbyFocusOptions & {
   navigation?: Parameters<NewTopicOpenTarget>[1]
-  blank?: boolean
   caret?: 'start' | 'end'
   onNavigate?: () => void
   prefill?: (coordinate: StandbyCoordinate) => boolean
@@ -21,7 +20,8 @@ export function openNewTopic(input: {
   const { panel, openTarget, store } = input
   const opts = panel === 'split' ? { ...options?.navigation, split: true } : options?.navigation
   if (input.target.kind !== 'agent') { openTarget(input.target, opts); return true }
-  const target = resolveTopicDraft(input.target, options?.blank)
+  const target = topicForNavigation(input.target, store)
+  if (!target) return false
   const tabs = store?.getWorkspaceTabs()
   const primary = tabs?.targetByKey[tabs.strip.activeKey]
   const destination = primary?.kind === 'agent' && primary.draftId === target.draftId ? 'primary' : panel

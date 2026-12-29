@@ -1,5 +1,4 @@
-import { useSyncExternalStore } from 'react'
-import { matchingTopic, subscribeStandbyDrafts, getStandbyDraft } from '../conversation/agent-standby/standby-drafts.js'
+import { matchingTopic, topicById } from '../conversation/agent-standby/standby-drafts.js'
 import { flushSync } from 'react-dom'
 import { isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget, draftGroupCatalog } from '../conversation/agent-standby/conversation-draft-scope.js'
@@ -28,7 +27,6 @@ interface TopicOptions {
   panel?: FocusedPanel
   onNavigate?: () => void
   flush?: boolean
-  blank?: boolean
 }
 
 export function defaultTopicProfile(store: HelmxExternalStore) {
@@ -70,11 +68,11 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
   }
   if (source.kind === 'agent') {
     if (source.draftId && (!profile || profile === source.profileId)) {
-      const draft = getStandbyDraft(source.draftId)
-      const env = draft.envCustomized ? { nodeId: draft.envNodeId, cwd: draft.envCwd } : source
-      if (!source.draftScope) return agentStandbyTarget(source.profileId, undefined, env)
-      const group = draftGroup(source.draftScope, items, store.getPluginDoc)
-      return group && !group.archived ? agentStandbyTarget(source.profileId, source.draftScope, env) : undefined
+      // A session model can supply an environment that is absent from the URL.
+      const current = topicById(source.draftId) ?? agentStandbyTarget(source.profileId, source.draftScope, source)
+      if (!current.draftScope) return current
+      const group = draftGroup(current.draftScope, items, store.getPluginDoc)
+      return group && !group.archived ? current : undefined
     }
     if (!source.draftScope) return standalone(source.profileId)
     const group = draftGroup(source.draftScope, items, store.getPluginDoc)
@@ -119,6 +117,7 @@ export function matchesWorkspaceNewTopic(store: HelmxExternalStore, target: Reso
   const focus = resolveCommandFocus(store)
   if (focus.panel !== 'primary') return false
   const workspace = contextualTopicTarget(store, { source: focus.target })
+  if (workspace?.kind === 'agent' && workspace.draftId) return matchingTopic(target, store)?.draftId === workspace.draftId
   return !!workspace && isSameResolvedTarget(workspace, target)
 }
 
@@ -166,11 +165,6 @@ async function pointTopicMembership(store: HelmxExternalStore, sourceId: number)
   } catch { return }
 }
 
-export function useCanOpenBlankTopic(store: HelmxExternalStore | null, options: TopicOptions = {}) {
-  const target = store && contextualTopicTarget(store, options)
-  return useSyncExternalStore(subscribeStandbyDrafts, () => target?.kind === 'agent' &&
-    !!matchingTopic(target) && !matchingTopic(target, true), () => false)
-}
 export async function startNewTopic(store: HelmxExternalStore | null, options: TopicOptions = {}) {
   if (!store) return
   const t = createWebTranslator(store.getLocale())
@@ -194,11 +188,11 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   }
   const panel = options.panel ?? focus.panel
   let onNavigate = options.onNavigate
-  if (!options.blank && target.kind === 'agent' && target.draftScope) {
+  if (target.kind === 'agent' && target.draftScope) {
     const screen = (side: FocusedPanel) => side === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
     const slot = agentSlot(target)
     const other = panel === 'primary' ? 'split' : 'primary'
-    const selected = matchingTopic(target)?.draftId
+    const selected = target.draftId ?? matchingTopic(target, store)?.draftId
     const find = (side: FocusedPanel) => {
       const editor = embeddedTopicEditor(store, side, slot)
       return !selected || editor?.key === selected ? editor : undefined
@@ -218,5 +212,5 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
       }
     }
   }
-  openNewTopic({ target, panel, openTarget, store }, { flush: options.flush, blank: options.blank, onNavigate })
+  openNewTopic({ target, panel, openTarget, store }, { flush: options.flush, onNavigate })
 }

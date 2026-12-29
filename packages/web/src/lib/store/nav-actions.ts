@@ -5,7 +5,7 @@
 import type { ConversationSummary, SnapshotConversationCoverage } from '@helmx/protocol/browser'
 import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
-import { resolveTopicDraft } from '../../conversation/agent-standby/standby-drafts.js'
+import { topicForNavigation } from '../../conversation/agent-standby/standby-drafts.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { conversationsApi } from '../api.js'
@@ -337,8 +337,9 @@ export function createStoreNavActions(
       const convs = store.getLiveState().conversations
       const raw = typeof target === 'string' ? resolveTargetString(target, convs) : target
       const destination = raw?.kind === 'assistant' ? assistantTarget(store.getState()) : raw
-      const resolved = destination?.kind === 'agent' ? resolveTopicDraft(destination) : destination
+      const resolved = destination?.kind === 'agent' ? topicForNavigation(destination, store) : destination
       if (!resolved) {
+        if (destination?.kind === 'agent') return
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
       }
@@ -424,8 +425,16 @@ export function createStoreNavActions(
         parsed = { ...parsed, primaryTarget: primaryTarget.kind === 'assistant' ? alias : primaryTarget,
           rightFrame: rightFrame?.kind === 'assistant' ? alias : rightFrame }
       }
-      if (parsed.primaryTarget.kind === 'agent') parsed = { ...parsed, primaryTarget: resolveTopicDraft(parsed.primaryTarget) }
-      if (parsed.rightFrame?.kind === 'agent') parsed = { ...parsed, rightFrame: resolveTopicDraft(parsed.rightFrame) }
+      if (parsed.primaryTarget.kind === 'agent') {
+        const topic = topicForNavigation(parsed.primaryTarget, store)
+        if (!topic) return
+        parsed = { ...parsed, primaryTarget: topic }
+      }
+      if (parsed.rightFrame?.kind === 'agent') {
+        const topic = topicForNavigation(parsed.rightFrame, store)
+        if (!topic) return
+        parsed = { ...parsed, rightFrame: topic }
+      }
       if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
       store.runInBatch(() => {
         const oldModal = store.getActiveModal()

@@ -129,31 +129,20 @@ test('omnibox Tabs shows a restored draft before its editor mounts and follows l
 })
 
 for (const surface of ['picker', 'mobile', 'commands'] as const) {
-  test(`${surface} offers a separate blank topic for one profile only while needed`, async () => {
+  test(`${surface} returns directly to the existing input for one profile`, async () => {
     viewport.set(surface === 'mobile' ? 390 : 1280)
     const store = makeTestStore({ primaryTarget, profiles, locale: 'zh-CN' })
+    await typeDraft(primaryKey, '保留原稿')
+    store.actions.openTarget({ kind: 'overview' })
     const entry = surface === 'picker'
       ? <NewTopicButton variant="sidebar" panel="primary" profiles={profiles} candidates={[{ profileId: 'coder', label: 'Coder', order: 0 }]} />
       : surface === 'mobile' ? <MobileBottomNav /> : <OmniboxModal initialScope="commands" onClose={() => {}} />
     await withStoreRoot(store, entry, async ({ host }) => {
-      const trigger = () => host.querySelector<HTMLButtonElement>(surface === 'picker' ? '.new-topic-profile-trigger' : '[data-testid="mobile-nav-new"][aria-haspopup="dialog"]')
-      const blank = () => [...document.querySelectorAll<HTMLElement>('button, [data-omnibox-id]')].find(el => el.textContent?.includes('另开空白话题'))
-      assert.ok(!trigger() && !blank())
-      await typeDraft(primaryKey, '保留原稿')
-      if (surface !== 'commands') await actClick(trigger())
-      assert.ok(blank())
-      await typeDraft(primaryKey, '')
-      assert.ok(!trigger() && !blank())
-      await typeDraft(primaryKey, '保留原稿')
-      if (surface !== 'commands') {
-        assert.ok(!blank())
-        await actClick(trigger())
-      }
-      await actClick(blank())
-      const next = store.getPrimaryTarget()
-      assert.ok(next.kind === 'agent' && next.profileId === primaryTarget.profileId && next.draftId && next.draftId !== primaryTarget.draftId)
+      const trigger = surface === 'commands' ? document.querySelector<HTMLElement>('[data-omnibox-id="builtin:new-conversation"]')
+        : host.querySelector<HTMLButtonElement>(surface === 'picker' ? 'button' : '[data-testid="mobile-nav-new"]')
+      await actClick(trigger)
+      assert.deepEqual(store.getPrimaryTarget(), primaryTarget)
       assert.equal(getStandbyDraft(primaryKey).text, '保留原稿')
-      assert.ok(!trigger() && !blank())
     }, { tooltip: true })
   })
 }
