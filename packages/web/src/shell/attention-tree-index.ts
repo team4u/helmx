@@ -3,47 +3,40 @@ import { affectedConversations, compareSummaries, conversationIndex, lowerBound,
 import type { PluginActivityLike } from '../lib/live-state.js'
 import type { AttentionTreeAggregate } from './attention-model.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
-import { unreadCompletion, collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import {
+  byRecency, collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, isVisibleRun, unreadCompletion,
+  type ConversationBackgroundActivity, type ConversationBackgroundIndex,
+} from './conversation-status-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 
-export interface AttentionTreeInput {
+interface AttentionTreeInput {
   conversations: readonly ConversationSummary[]
   background: ConversationBackgroundIndex
   profiles: readonly Profile[]
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-  includeRoot?: (root: ConversationSummary) => boolean
 }
 
 type TreeList = readonly AttentionTreeAggregate[]
-const byCreation = (a: ConversationSummary, b: ConversationSummary) => b.createdAt - a.createdAt || b.id - a.id
+const byCreation = ({ root: a }: Pick<AttentionTreeAggregate, 'root'>, { root: b }: Pick<AttentionTreeAggregate, 'root'>) =>
+  b.createdAt - a.createdAt || b.id - a.id
 const sameActivity = (a?: ConversationBackgroundActivity, b?: ConversationBackgroundActivity) =>
   a === b || (a?.active === b?.active && a?.summary === b?.summary)
 
-export function visibleRootFilter(input: Pick<AttentionTreeInput, 'profiles' | 'plugins' | 'includeRoot'>, archived: boolean) {
-  const enabled = collectEnabledPluginIds(input.plugins)
-  const hidden = new Set(input.profiles.filter(p => !isProfileVisible(p, enabled)).map(p => p.id))
-  return (root: ConversationSummary) => isConversationArchived(root) === archived && !hidden.has(root.profileId) &&
-    (!archived || (root.parentConversationId === undefined && (root.ownedBy ?? 'human') === 'human')) &&
-    (!input.includeRoot || input.includeRoot(root))
-}
-
 // Resolve membership against the complete catalog. Filtering individual children
 // would break approval jumps and orphan promotion after deleting a parent.
-export function groupVisibleTrees(input: AttentionTreeInput, archived: boolean, subset = input.conversations) {
+function buildTrees(input: AttentionTreeInput, subset = input.conversations, trees: AttentionTreeAggregate[] = []) {
   const byId = conversationIndex(input.conversations)
-  const accept = visibleRootFilter(input, archived)
-  const groups = new Map<ConversationSummary, ConversationSummary[] | null>()
+  const enabled = collectEnabledPluginIds(input.plugins)
+  const hidden = new Set(input.profiles.filter(p => !isProfileVisible(p, enabled)).map(p => p.id))
+  const groups = new Map<ConversationSummary, ConversationSummary[]>()
   for (const c of subset) {
     const root = c.parentConversationId === undefined ? c : byId.get(resolveNotificationRootId(byId, c.id))!
-    let members = groups.get(root)
-    if (members === undefined) {
-      members = accept(root) ? [] : null
-      if (!members && c === root) continue
-      groups.set(root, members)
-    }
-    members?.push(c)
+    const members = groups.get(root)
+    if (members) members.push(c)
+    else if (!isConversationArchived(root) && !hidden.has(root.profileId)) groups.set(root, [c])
   }
-  return groups
+  for (const [root, members] of groups) trees.push(aggregateAttentionTree(root, members, input.background))
+  return trees.sort(byCreation)
 }
 
 // Cache only this tree's activity values. Holding the entire background map on
@@ -73,7 +66,7 @@ export function aggregateAttentionTree(root: ConversationSummary, members: reado
       best = rank
     }
   }
-  const standing = resolveStandingStatusIndicator(members.length === 1 ? members : [...members].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id), background)!
+  const standing = resolveStandingStatusIndicator(members.length === 1 ? members : [...members].sort(byRecency), background)!
   const tree: AttentionTreeAggregate = {
     root, members, ...facts, ...standing, activeSource,
     bucket: facts.hasError || facts.hasWaiting ? 'needs_attention'
@@ -103,11 +96,7 @@ function regroup(input: AttentionTreeInput, trees: TreeList, change: SummaryChan
   const affected = affectedConversations(input.conversations, change)
   const ids = new Set(affected.map(c => c.id))
   if (change.before) ids.add(change.before.id)
-  const next = trees.filter(tree => !ids.has(tree.root.id))
-  for (const [root, members] of groupVisibleTrees(input, false, affected)) {
-    if (members) next.push(aggregateAttentionTree(root, members, input.background))
-  }
-  return next.sort((a, b) => byCreation(a.root, b.root))
+  return buildTrees(input, affected, trees.filter(tree => !ids.has(tree.root.id)))
 }
 
 function patchTrees(input: AttentionTreeInput, previous: Snapshot, update?: ConversationSummary): TreeList | undefined {
@@ -122,7 +111,7 @@ function patchTrees(input: AttentionTreeInput, previous: Snapshot, update?: Conv
     // Under the depth cap a non-root member can also be a root for a
     // deeper subtree. Regroup it instead of leaving its root reference stale.
     if (update.parentConversationId !== undefined && byId.has(update.parentConversationId)) {
-      const at = lowerBound<Pick<AttentionTreeAggregate, 'root'>>(previous.trees, { root: update }, (a, b) => byCreation(a.root, b.root))
+      const at = lowerBound(previous.trees, { root: update }, byCreation)
       if (previous.trees[at]?.root.id === update.id) return
     }
     touch(update.id)
@@ -137,7 +126,7 @@ function patchTrees(input: AttentionTreeInput, previous: Snapshot, update?: Conv
     // Cycles and depth-limited ancestry can give a member and its subtree
     // different notification roots. Let the canonical resolver group them.
     if (root.parentConversationId !== undefined && byId.has(root.parentConversationId)) return
-    const at = lowerBound<Pick<AttentionTreeAggregate, 'root'>>(trees, { root }, (a, b) => byCreation(a.root, b.root))
+    const at = lowerBound(trees, { root }, byCreation)
     const old = trees[at]
     if (old?.root.id !== root.id) continue
     let members = old.members
@@ -153,7 +142,7 @@ function patchTrees(input: AttentionTreeInput, previous: Snapshot, update?: Conv
 }
 
 export function collectAttentionTrees(input: AttentionTreeInput): TreeList {
-  const { conversations, background, profiles, plugins, includeRoot } = input
+  const { conversations, background, profiles, plugins } = input
   const current = snapshots.get(conversations)
   let trees: TreeList | undefined
   if (current && current.profiles === profiles && current.plugins === plugins) {
@@ -168,23 +157,15 @@ export function collectAttentionTrees(input: AttentionTreeInput): TreeList {
           before.profileId === after.profileId && isConversationArchived(before) === isConversationArchived(after)) {
         trees = patchTrees(input, previous, after)
       } else if (background === previous.background) {
-        // Patch the shared catalog first, regardless of which scoped reader runs first.
-        trees = regroup({ ...input, includeRoot: undefined }, previous.trees, change)
+        trees = regroup(input, previous.trees, change)
       }
     }
   }
-  if (!trees) {
-    const out: AttentionTreeAggregate[] = []
-    for (const [root, members] of groupVisibleTrees(input, false)) {
-      if (members) out.push(aggregateAttentionTree(root, members, background))
-    }
-    trees = out.sort((a, b) => byCreation(a.root, b.root))
-    if (includeRoot) return trees
-  }
+  trees ??= buildTrees(input)
   if (!current || trees !== current.trees || current.profiles !== profiles || current.plugins !== plugins ||
       (current.background !== background && isPublishedBackgroundIndex(background))) {
     const activity = isPublishedBackgroundIndex(background) ? background : new Map(Array.from(background, ([id, value]) => [id, { ...value }]))
     snapshots.set(conversations, { background: activity, profiles, plugins, trees })
   }
-  return includeRoot ? trees.filter(tree => includeRoot(tree.root)) : trees
+  return trees
 }

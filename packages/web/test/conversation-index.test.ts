@@ -7,7 +7,8 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationIndex } from '../src/lib/conversation-index.js'
 import { applyEventFrame, applySnapshot, applyTransientLiveFrame, emptyLiveState } from '../src/lib/live-state.js'
-import { buildArchivedOverviewCards, buildOverviewCards, filterOverviewCards, groupOverviewCards, overviewProjectOptions } from '../src/overview/overview-model.js'
+import { cardFromTree } from '../src/overview/overview-model.js'
+import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { collectAttentionTrees, summarizeAttentionTrees } from '../src/shell/attention-model.js'
 import { directoryAttentionIndex } from '../src/shell/directory-attention-index.js'
 import { selectAttentionTrees } from '../src/shell/use-attention-indicator.js'
@@ -16,7 +17,7 @@ import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 const t = createWebTranslator('en')
 const summary = (id: number, fields?: Partial<ConversationSummary>) => makeConversation(id, { createdAt: id, updatedAt: id, cwd: `/work/${id}`, ...fields })
 const catalog = (size: number) => Array.from({ length: size }, (_, i) => summary(size - i))
-const input = (conversations: ConversationSummary[]) => ({ conversations, profiles: [], plugins: [], background: new Map<number, { active: boolean; summary: string }>(), t })
+const input = (conversations: ConversationSummary[]) => ({ conversations, profiles: [], plugins: [], background: new Map<number, { active: boolean; summary: string }>() })
 
 test('10k summaries share the ID index, isolate streaming frames and only replace one tree/card per change', () => {
   const conversations = catalog(10_000)
@@ -30,37 +31,34 @@ test('10k summaries share the ID index, isolate streaming frames and only replac
     store.updateLive(s => ({ ...s, seq: 0 }))
     const before = store.getState()
     const trees = selectAttentionTrees(before)
-    const cards = () => buildOverviewCards({ conversations: store.getConversations(), background: store.getConversationBackgroundSlice().snapshot.byConversation,
-      profiles: store.getProfilesSlice().profiles, plugins: store.getPlugins(), t })
-    const initial = cards()
-    assert.equal(initial.length, 10_000)
+    const background = before.conversationBackground.snapshot.byConversation
+    const initial = trees.map(tree => cardFromTree(tree, background, 'Assistant', t))
+    assert.equal(trees.length, 10_000)
     assert.equal(before.summaryById, conversationIndex(conversations))
     reads = 0
     for (let i = 0; i < 100; i++) {
       store.updateLive(s => applyTransientLiveFrame(s, { live: { conversationId: 3, text: `token ${i}`, tools: [], updatedAt: i } }))
       assert.equal(selectAttentionTrees(store.getState()), trees)
     }
-    assert.equal(cards(), initial)
+    assert.equal(cardFromTree(trees[0]!, background, 'Assistant', t), initial[0])
     assert.equal(reads, 0)
     store.updateLive(s => applyEventFrame(s, { seq: 1, event: { type: 'conversation.upsert', conversation: summary(2, { updatedAt: 12_345, status: 'working' }) } }))
     const state = store.getState()
     const nextTrees = selectAttentionTrees(state)
-    const next = cards()
+    const next = nextTrees.map(tree => cardFromTree(tree, background, 'Assistant', t))
     assert.ok(reads < 100, `one update read ${reads} timestamps`)
     assert.equal(before.summaryById.get(2)?.updatedAt, 2)
     assert.equal(state.summaryById.get(2), state.live.conversations[0])
     assert.equal(state.treeWorkspacesByConv, before.treeWorkspacesByConv)
     assert.equal(state.conversationBackground, before.conversationBackground)
     assert.equal(nextTrees.filter((tree, i) => tree !== trees[i]).length, 1)
-    assert.equal(next[0]?.root.id, 2)
-    const reused = new Set(initial)
-    assert.equal(next.filter(card => reused.has(card)).length, 9_999)
-    const scoped = buildOverviewCards({ ...input(state.live.conversations), includeRoot: c => c.id === 3 })
-    assert.deepEqual(scoped.map(c => c.root.id), [3])
-    const lightweight = initial.map(({ root, profileLabel, bucket }) => ({ root, profileLabel, bucket, token: root.id }))
-    const options = overviewProjectOptions(lightweight)
-    assert.equal(options.length, 10_000)
-    assert.equal(groupOverviewCards(lightweight, 'project', t)[0]!.cards[0]!.token, 10_000)
+    assert.equal(next.find(card => card.root.id === 2)?.bucket, 'running')
+    assert.equal(next.filter((card, i) => card === initial[i]).length, 9_999)
+    const { counts, groups, page, nextMetadataOffset } = archiveQueryResponse({ groupBy: 'project' }, { conversations })
+    assert.equal(counts.all, 10_000)
+    assert.equal(groups[0]?.key, 'project:/work/10000')
+    assert.equal(page?.rows[0]?.rowId, 10_000)
+    assert.ok(nextMetadataOffset)
   } finally { store.dispose() }
 })
 
@@ -71,35 +69,34 @@ test('ordered immutable event updates, no-op snapshots, additions, removals and 
   assert.equal(applySnapshot(state, { ...snapshot, conversations: structuredClone(first) }).conversations, state.conversations)
   assert.equal(applyEventFrame(state, { seq: 1, event: { type: 'conversation.upsert', conversation: summary(1) } }).conversations, state.conversations)
   const ctx = input(state.conversations)
-  const cards = () => buildOverviewCards({ ...ctx, conversations: state.conversations })
-  const initial = cards(), stable = initial.find(c => c.root.id === 4)
+  const trees = () => collectAttentionTrees({ ...ctx, conversations: state.conversations })
+  const card = (id: number) => cardFromTree(trees().find(tree => tree.root.id === id)!, ctx.background, 'Assistant', t)
+  const second = card(2), stable = card(4)
   const upsert = (conversation: ConversationSummary) => {
     state = applyEventFrame(state, { seq: state.seq + 1, event: { type: 'conversation.upsert', conversation } })
   }
   upsert(summary(5, { parentConversationId: 3, status: 'blocked', updatedAt: 2 }))
   assert.deepEqual([...conversationIndex(state.conversations).keys()], [4, 3, 5, 2, 1])
-  assert.equal(cards().find(c => c.root.id === 2), initial.find(c => c.root.id === 2))
-  assert.equal(cards()[0]?.targetConversationId, 5)
+  assert.equal(card(2), second)
+  assert.equal(card(1).targetConversationId, 5)
   upsert(summary(3, { parentConversationId: 2, pinned: true, updatedAt: 10 }))
-  assert.deepEqual(cards()[0]?.tree.members.map(member => member.id), [3, 5, 2])
-  assert.equal(cards().find(c => c.root.id === 4), stable)
+  assert.deepEqual(card(2).tree.members.map(member => member.id), [3, 5, 2])
+  assert.equal(card(4), stable)
   state = applyEventFrame(state, { seq: state.seq + 1, event: { type: 'conversation.deleted', conversationId: 2 } })
   assert.equal(conversationIndex(state.conversations).has(2), false)
-  assert.deepEqual(cards()[0]?.tree.members.map(member => member.id), [3, 5])
-  assert.equal(cards().find(c => c.root.id === 4), stable)
-  assert.deepEqual(cards(), buildOverviewCards(input(structuredClone(state.conversations))))
+  assert.deepEqual(card(3).tree.members.map(member => member.id), [3, 5])
+  assert.equal(card(4), stable)
+  assert.deepEqual(trees(), collectAttentionTrees(input(structuredClone(state.conversations))))
 })
 
 test('activity mutations, viewed children, project recency, visibility and archived roots respect complete trees', () => {
   const ctx = input([summary(7, { parentConversationId: 6, status: 'working' }), summary(6, { tags: [ARCHIVED_TAG] }),
     summary(5, { ownedBy: 'helmx', status: 'error' }), summary(4, { parentConversationId: 2 }), summary(3), summary(2), summary(1)])
-  const initial = buildOverviewCards(ctx)
   const initialTrees = collectAttentionTrees(ctx)
   ctx.background.set(4, { active: true, summary: 'busy' })
   const trees = collectAttentionTrees(ctx)
-  const active = buildOverviewCards(ctx)
   assert.equal(trees.filter((tree, i) => tree !== initialTrees[i]).length, 1)
-  assert.equal(active.find(c => c.root.id === 3), initial.find(c => c.root.id === 3))
+  assert.equal(trees.find(c => c.root.id === 3), initialTrees.find(c => c.root.id === 3))
   const directory = { byConversation: new Map([[2, { id: 'p', label: 'P' }], [5, { id: 'p', label: 'P' }]]) }
   const stats = directoryAttentionIndex(directory, trees, ctx.background, new Set())
   assert.equal(directoryAttentionIndex(directory, trees, ctx.background, new Set()), stats)
@@ -111,21 +108,17 @@ test('activity mutations, viewed children, project recency, visibility and archi
   assert.deepEqual(filtered.attention.get('p'), summarizeAttentionTrees(trees.filter(tree => directory.byConversation.has(tree.root.id)), ctx.background, viewed))
   assert.equal(filtered.attention.get('p')?.runningCount, 0)
   ctx.background.get(4)!.summary = 'changed'
-  assert.equal(buildOverviewCards(ctx).find(c => c.root.id === 2)?.backgroundSummary, 'changed')
+  assert.equal(collectAttentionTrees(ctx).find(c => c.root.id === 2)?.backgroundSummary, 'changed')
   ctx.background.delete(4)
-  assert.deepEqual(buildOverviewCards(ctx), initial)
-  const scoped = buildOverviewCards({ ...ctx, includeRoot: c => c.id === 2 })
-  assert.deepEqual(scoped.map(c => c.tree.members.map(member => member.id)), [[4, 2]])
-  assert.deepEqual(collectAttentionTrees(ctx).map(tree => tree.root.id), [5, 3, 2, 1])
-  const archived = buildArchivedOverviewCards(ctx)
-  assert.deepEqual(archived.map(c => c.tree.members.map(member => member.id)), [[7, 6]])
-  assert.deepEqual(buildArchivedOverviewCards(ctx, new Set([6])), archived)
-  assert.deepEqual(buildArchivedOverviewCards(ctx, new Set([7])), [])
-  assert.equal(filterOverviewCards(archived, { bucket: 'archived', profileId: '', nodeId: '', query: '#7' })[0]?.targetConversationId, 7)
-  assert.equal(buildArchivedOverviewCards({ ...ctx, includeRoot: () => false }).length, 0)
+  assert.deepEqual(collectAttentionTrees(ctx), initialTrees)
+  assert.deepEqual(initialTrees.find(tree => tree.root.id === 2)?.members.map(member => member.id), [4, 2])
+  assert.deepEqual(initialTrees.map(tree => tree.root.id), [5, 3, 2, 1])
+  const archived = archiveQueryResponse({ bucket: 'archived', q: '#7' }, ctx)
+  assert.deepEqual(archived.page?.rows.map(row => [row.root.id, row.descendantCount, row.targetConversationId]), [[6, 1, 7]])
+  assert.equal(archiveQueryResponse({ bucket: 'archived', q: '#7', rootsOnly: true }, ctx).counts.archived, 0)
   const hidden = { ...ctx, profiles: [{ id: 'assistant', managedByPlugin: 'demo' }] }
-  assert.equal(buildArchivedOverviewCards(hidden).length, 0)
-  assert.equal(buildOverviewCards(hidden).length, 0)
+  assert.equal(archiveQueryResponse({ bucket: 'archived' }, hidden).counts.archived, 0)
+  assert.equal(collectAttentionTrees(hidden).length, 0)
 })
 
 test('store upserts re-evaluate scoped badge membership, compacting and doc removal', () => {
@@ -168,10 +161,6 @@ test('incremental tree and workspace projections match cold snapshots through to
       store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: typeof change === 'number'
         ? { type: 'conversation.deleted', conversationId: change } : { type: 'conversation.upsert', conversation: change } }))
       const state = store.getState()
-      // The scoped consumer can run before the global selector on a commit.
-      const scoped = buildOverviewCards({ conversations: state.live.conversations, profiles: state.profilesSlice.profiles,
-        plugins: state.live.plugins, background: state.conversationBackground.snapshot.byConversation, t, includeRoot: c => c.id === 40 })
-      assert.deepEqual(scoped.map(card => card.root.id), [40])
       const trees = selectAttentionTrees(state)
       const cold = structuredClone(state.live.conversations)
       assert.deepEqual(trees, collectAttentionTrees({ ...input(cold), background: state.conversationBackground.snapshot.byConversation }))

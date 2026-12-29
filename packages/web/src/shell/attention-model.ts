@@ -3,8 +3,7 @@ import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { modalConversationId, type ActiveModal, type QualifiedUiSpec, type ResolvedTarget, type RightStageState } from '../lib/types.js'
-import { collectAttentionTrees, type AttentionTreeInput } from './attention-tree-index.js'
-import { unreadCompletion, isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { isVisibleRun, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
   collectNavigationDocs,
@@ -13,7 +12,7 @@ import {
   resolveScreenBadgeDocStatus,
 } from './screen-status-model.js'
 
-export { collectAttentionTrees }
+export { collectAttentionTrees } from './attention-tree-index.js'
 export type AttentionBucket = 'needs_attention' | 'running' | 'unread_done'
 
 export interface GlobalAttentionIndicator {
@@ -69,21 +68,13 @@ export function unviewedTreeTone({ root, members, trackedAttention, trackedFailu
   for (const member of members) {
     if (viewed.has(member.id)) continue
     if (member.status === 'error') return 'failed'
-    if (member.status === 'blocked' || member.pendingAskCount > 0) tone = 'blocked'
+    if (isWaitingForUser(member)) tone = 'blocked'
     else if (isVisibleRun(member) && tone !== 'blocked') tone = 'working'
     else if (!tone && background.get(member.id)?.active) tone = 'background'
   }
   if (trackedFailure && !viewed.has(root.id)) return 'failed'
   if (trackedAttention && !viewed.has(root.id)) return 'blocked'
   return tone ?? (unreadCompletion(root, viewed) ? 'done' : null)
-}
-
-type AttentionViewInput = AttentionTreeInput & { viewedConversationIds?: ReadonlySet<number> }
-
-export function aggregateAttentionTrees(input: AttentionViewInput): ReadonlyArray<AttentionTreeAggregate> {
-  const trees = collectAttentionTrees(input)
-  const viewed = input.viewedConversationIds
-  return viewed?.size ? trees.map((tree) => resolveViewedAttentionBucket(tree, viewed) === tree.bucket ? tree : { ...tree, bucket: null }) : trees
 }
 
 // Only promote idle or unread trees. A live execution and native requests keep their own status.
@@ -106,10 +97,6 @@ export function projectAttentionTree(tree: AttentionTreeAggregate, { attention, 
 
 export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {
   return tree.bucket === 'unread_done' && viewed.has(tree.root.id) ? null : tree.bucket
-}
-
-export function buildAttentionModel(input: AttentionViewInput): GlobalAttentionIndicator {
-  return summarizeAttentionTrees(collectAttentionTrees(input), input.background, input.viewedConversationIds)
 }
 
 export function summarizeAttentionTrees(
@@ -136,12 +123,12 @@ export function composeHonestTreeSummary(input: {
   backgroundActive: boolean
   backgroundSummary: string
   activeDescendantCount: number
-  root?: ConversationSummary
+  root: ConversationSummary
   t: WebMessageTranslator
 }): string {
   const { representative: rep, root, t } = input
   if (rep.status === 'error' && rep.lastError?.trim()) return rep.lastError.trim()
-  if (root ? isVisibleRun(root) : input.activeDescendantCount === 0 && isVisibleRun(rep)) return ''
+  if (isVisibleRun(root)) return ''
   if (input.activeDescendantCount > 0) return t('shell.attention.descendantsActive', { count: input.activeDescendantCount })
   if (input.backgroundActive && input.backgroundSummary.trim()) return input.backgroundSummary.trim()
   return ''
