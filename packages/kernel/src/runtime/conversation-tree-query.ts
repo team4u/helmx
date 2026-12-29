@@ -206,7 +206,6 @@ function treeMember(source: ConversationTreeSource, meta: RootMeta): TreeMember 
 
 const compacting = (c: TreeMember) => c.contextUsage?.compacting === true
 const waiting = (c: TreeMember) => c.status === 'blocked' || c.pendingAskCount > 0
-const statusRank = { error: 4, blocked: 3, working: 2, done: 1, idle: 0 } as const
 const attentionRank = (c: TreeMember, background: boolean) => Number(isVisibleConversationRun(c) || background || waiting(c) || c.status === 'error')
 
 type Query = ReturnType<typeof prepareConversationTreeQuery>
@@ -244,28 +243,23 @@ function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, s
   const members = [root]
   if (descendants) for (const id of descendants) members.push(treeMember(conversations, conversations.meta(id)!))
   const background = new Set<number>()
-  let representative = root, active: TreeMember | undefined, pending: TreeMember | undefined
+  let pending: TreeMember | undefined
   let waitingSince: number | undefined, runningSince: number | undefined, hasCompacting = false
-  const score = (c: TreeMember) => (isVisibleConversationRun(c) ? 4 : background.has(c.id) ? 2 : 0) + Number(c === root)
-  const visible: TreeMember[] = []
   if (!archived) for (const c of members) {
     if (c.pendingAskCount && c.pendingAskSince !== undefined) waitingSince = Math.min(waitingSince ?? Infinity, c.pendingAskSince)
     if (isVisibleConversationRun(c) && c.runStartedAt !== undefined) runningSince = Math.min(runningSince ?? Infinity, c.runStartedAt)
     const busy = compacting(c)
     hasCompacting ||= busy
     if (busy || pluginBackground?.(c)) background.add(c.id)
-    if ((statusRank[c.status] - statusRank[representative.status] || c.updatedAt - representative.updatedAt || c.id - representative.id) > 0) representative = c
     if (asks?.has(c.id) && (!pending || (Number(c.pinned) - Number(pending.pinned) || c.updatedAt - pending.updatedAt || c.id - pending.id) > 0)) pending = c
-    if (score(c) >= 2 && !c.pendingAskCount && (!active || (score(c) - score(active) || c.id - active.id) > 0)) active = c
-    if (c.status !== 'working' || isVisibleConversationRun(c) || c.pendingAskCount || background.has(c.id)) visible.push(c)
   }
-  const facts = summarizeConversationActivity(root, visible, id => background.has(id))
+  const { representative, activeSource, ...facts } = summarizeConversationActivity(root, archived ? noMembers : members, id => background.has(id))
   const native: ConversationTreeBucket = archived ? 'archived' : facts.hasError || facts.hasWaiting ? 'needs_attention' : facts.hasMachineActive ? 'running'
     : resting
   const attention = archived ? undefined : projectConversationAttention({ root, bucket: native, ...facts }, tracking?.attention, tracking?.failures, facts.hasWaiting ? undefined : pending?.id)
   const bucket = attention?.bucket ?? native
   const activity: Activity | undefined = bucket === 'running' || bucket === 'needs_attention' ? {
-    ...facts, ...attention, activeSourceId: active?.id, waitingSince,
+    ...facts, ...attention, activeSourceId: activeSource?.id, waitingSince,
     runningSince: (isVisibleConversationRun(root) ? root.runStartedAt : undefined) ?? runningSince,
     compacting: hasCompacting, backgroundActive: background.size ? true : undefined,
   } : undefined

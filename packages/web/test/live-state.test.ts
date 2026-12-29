@@ -92,6 +92,31 @@ test('the shared worker DOM reset disposes Web stores and restores timing overri
   assert.equal(sseClientTimings.idleTimeoutMs, idleTimeoutMs)
 })
 
+test('concurrent query readers release only their own interest and never retain a settled page', async () => {
+  const manager = new StoreRequestManager()
+  const gate = deferred<number>()
+  const signals: AbortSignal[] = []
+  const read = (caller: AbortController) => manager.read('page', caller.signal, signal => {
+    signals.push(signal)
+    return gate.promise
+  })
+  const first = new AbortController(), second = new AbortController()
+  const discarded = read(first)
+  const retained = read(second)
+  first.abort()
+  assert.deepEqual(signals.map(s => s.aborted), [false])
+  gate.resolve(42)
+  await assert.rejects(discarded, { name: 'AbortError' })
+  assert.equal(await retained, 42)
+  const last = read(second)
+  second.abort()
+  await assert.rejects(last, { name: 'AbortError' })
+  assert.deepEqual(signals.map(s => s.aborted), [false, true])
+  const pending = read(new AbortController())
+  manager.resetOnSnapshot()
+  await assert.rejects(pending, { name: 'AbortError' })
+})
+
 test('request ownership survives synchronous failure, re-entry and a late release after replacement', async () => {
   const requests = new StoreRequestManager()
   const key = 'conversation:41'

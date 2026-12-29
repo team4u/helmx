@@ -4,6 +4,7 @@ import type { ConversationDto, ConversationRead } from './conversation-schemas.j
 import type { ConversationAttachmentRef } from './artifact.js'
 import type { ContextReference } from './context-reference.js'
 import { isPlainObject } from './utils.js'
+import { isVisibleConversationRun } from './conversation-tree.js'
 
 export type { ConversationAttachmentRef, ContextReference }
 
@@ -265,7 +266,8 @@ export function deriveConversationTitle(text: string): string {
   )
 }
 
-type ActivityMember = Pick<ConversationSummary, 'id' | 'status' | 'pendingAskCount' | 'updatedAt'>
+type ActivityMember = Pick<ConversationSummary, 'id' | 'status' | 'pendingAskCount' | 'updatedAt' | 'quiet'>
+const statusRank = { error: 4, blocked: 3, working: 2, done: 1, idle: 0 } as const
 
 // Prefer an actionable request over a newer blocked status without a question.
 function compareWaiting(a: ActivityMember, b: ActivityMember) {
@@ -273,19 +275,32 @@ function compareWaiting(a: ActivityMember, b: ActivityMember) {
 }
 
 /** One human-facing row for a conversation and its execution descendants. */
-export function summarizeConversationActivity(
-  root: Pick<ActivityMember, 'id'>, members: readonly ActivityMember[], hasBackground: (id: number) => boolean,
+export function summarizeConversationActivity<T extends ActivityMember>(
+  root: T, members: readonly T[], hasBackground: (id: number) => boolean,
 ) {
-  let waiting: ActivityMember | undefined
-  let hasMachineActive = false, hasError = false, activeDescendantCount = 0
+  let waiting: T | undefined, activeSource: T | undefined, representative = root
+  let hasMachineActive = false, hasError = false, activeDescendantCount = 0, best = 0
   for (const member of members) {
-    if (member.status === 'error') hasError = true
+    const { id, status, pendingAskCount } = member
+    if ((statusRank[status] - statusRank[representative.status] || member.updatedAt - representative.updatedAt || id - representative.id) > 0) representative = member
+    const background = hasBackground(id)
+    const foreground = isVisibleConversationRun(member)
+    if (status === 'working' && !foreground && !pendingAskCount && !background) continue
+    // Foreground wins, then the root. A stable ID breaks ties across sibling tool events.
+    if (!pendingAskCount && (foreground || background)) {
+      const rank = (foreground ? 4 : 2) + Number(id === root.id)
+      if (!activeSource || rank > best || rank === best && id > activeSource.id) {
+        activeSource = member
+        best = rank
+      }
+    }
+    if (status === 'error') hasError = true
     if (member.pendingAskCount > 0 || member.status === 'blocked') {
       if (!waiting || compareWaiting(member, waiting) > 0) waiting = member
     }
-    const running = member.status === 'working' || hasBackground(member.id)
+    const running = status === 'working' || background
     if (running) hasMachineActive = true
     if (member.id !== root.id && (running || member.status === 'blocked')) activeDescendantCount++
   }
-  return { hasWaiting: waiting !== undefined, hasError, hasMachineActive, activeDescendantCount, targetConversationId: waiting?.id ?? root.id }
+  return { representative, activeSource, hasWaiting: waiting !== undefined, hasError, hasMachineActive, activeDescendantCount, targetConversationId: waiting?.id ?? root.id }
 }

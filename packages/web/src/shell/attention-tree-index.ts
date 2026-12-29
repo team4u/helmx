@@ -2,9 +2,8 @@ import { isConversationArchived, summarizeConversationActivity, type Conversatio
 import { affectedConversations, compareSummaries, conversationIndex, lowerBound, summaryChange, type SummaryChange } from '../lib/conversation-index.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import type { AttentionTreeAggregate } from './attention-model.js'
-import { resolveStandingStatusIndicator } from './background-activity-model.js'
 import {
-  byRecency, collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, isVisibleRun, unreadCompletion,
+  byRecency, collectEnabledPluginIds, isProfileVisible, isPublishedBackgroundIndex, unreadCompletion,
   type ConversationBackgroundActivity, type ConversationBackgroundIndex,
 } from './conversation-status-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
@@ -49,26 +48,12 @@ export function aggregateAttentionTree(root: ConversationSummary, members: reado
   const prior = perRoot.get(root)
   if (prior && prior.tree.members.length === members.length && members.every((c, i) =>
     c === prior.tree.members[i] && sameActivity(prior.activity[i], background.get(c.id)))) return prior.tree
-  // Keep the original busy state for actions. Only the visible activity excludes internal turns.
-  const hidden = (c: ConversationSummary) => c.status === 'working' && !isVisibleRun(c) && !c.pendingAskCount && !background.get(c.id)?.active
-  const visible = members.some(hidden) ? members.filter(c => !hidden(c)) : members
-  const facts = summarizeConversationActivity(root, visible, id => background.get(id)?.active === true)
-  // Foreground wins over background. Stable IDs avoid changing the live source on sibling tool events.
-  let activeSource: ConversationSummary | undefined
-  let best = 0
-  for (const member of visible) {
-    if (member.pendingAskCount) continue
-    const activity = isVisibleRun(member) ? 2 : background.get(member.id)?.active ? 1 : 0
-    if (!activity) continue
-    const rank = activity * 2 + Number(member === root)
-    if (rank > best || rank === best && member.id > activeSource!.id) {
-      activeSource = member
-      best = rank
-    }
-  }
-  const standing = resolveStandingStatusIndicator(members.length === 1 ? members : [...members].sort(byRecency), background)!
+  const active = (id: number) => background.get(id)?.active === true
+  const facts = summarizeConversationActivity(root, members, active)
+  const tasks = background.size ? members.filter(m => active(m.id)).sort(byRecency) : []
   const tree: AttentionTreeAggregate = {
-    root, members, ...facts, ...standing, activeSource,
+    root, members, ...facts, backgroundActive: tasks.length > 0,
+    backgroundSummary: [...new Set(tasks.map(m => background.get(m.id)!.summary).filter(Boolean))].join(' · '),
     bucket: facts.hasError || facts.hasWaiting ? 'needs_attention'
       : facts.hasMachineActive ? 'running'
         : root.ownedBy !== 'helmx' && unreadCompletion(root) ? 'unread_done' : null,

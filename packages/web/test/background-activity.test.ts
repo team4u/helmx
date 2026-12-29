@@ -19,9 +19,9 @@ import {
   backgroundAwareStatusTooltip,
   resolveConversationStatusLight,
   resolveConversationSubtreeBackground,
-  resolveStandingStatusIndicator,
   summarizeConversationBackgroundActivity,
 } from '../src/shell/background-activity-model.js'
+import { aggregateAttentionTree } from '../src/shell/attention-tree-index.js'
 import { mustQuery } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makePlugin } from './helpers/fixtures.js'
@@ -197,12 +197,10 @@ test('standing priority, tooltips, resolveConversationStatusLight, and subtree b
     [['idle', 'done'], 2], [['idle', 'idle'], 1],
   ] as const) {
     const rows = statuses.map((status, i) => conv({ id: i + 1, status, ...(i === 0 && { updatedAt: 9000 }) }))
-    assert.deepEqual(resolveStandingStatusIndicator(rows, new Map())?.representative, rows[id - 1])
+    assert.deepEqual(aggregateAttentionTree(rows[0]!, rows, new Map()).representative, rows[id - 1])
   }
-  assert.equal(resolveStandingStatusIndicator([], new Map()), null)
-
-  const nonPrimaryBg = resolveStandingStatusIndicator(
-    [conv({ id: 1, updatedAt: 9000 }), conv({ id: 2 }), conv({ id: 3 })],
+  const root = conv({ id: 1, updatedAt: 9000 })
+  const nonPrimaryBg = aggregateAttentionTree(root, [root, conv({ id: 2 }), conv({ id: 3 })],
     new Map([[2, { active: true, summary: '1 Running' }], [3, { active: true, summary: '1 Running' }]]),
   )
   assert.ok(nonPrimaryBg?.representative.id === 1 && nonPrimaryBg.backgroundActive && nonPrimaryBg.backgroundSummary === '1 Running')

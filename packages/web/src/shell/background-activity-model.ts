@@ -4,19 +4,12 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationStatusTooltip, conversationSubtreeIds, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 
 const SUMMARY_SEPARATOR = ' · '
-const STANDING_STATUS_RANK: Record<string, number> = { error: 4, blocked: 3, working: 2, done: 1 }
 const CONVERSATION_STATUS_LIGHT_TONES: Record<ConversationSummary['status'], StatusLightTone | null> = {
   error: 'failed',
   blocked: 'blocked',
   working: 'working',
   done: 'done',
   idle: null,
-}
-
-export interface StandingStatusIndicator {
-  representative: ConversationSummary
-  backgroundActive: boolean
-  backgroundSummary: string
 }
 
 export interface StatusAggregateCounts {
@@ -70,30 +63,6 @@ export function summarizeConversationBackgroundActivity(input: {
     if (conv.contextUsage?.compacting === true) appendBackgroundSummary(result, conv.id, input.t('shell.background.compacting'))
   }
   return result
-}
-
-export function resolveStandingStatusIndicator(
-  conversations: ReadonlyArray<ConversationSummary>,
-  background: ConversationBackgroundIndex,
-): StandingStatusIndicator | null {
-  if (conversations.length === 0) return null
-  let representative = conversations[0]!
-  let top = STANDING_STATUS_RANK[representative.status] ?? 0
-  let backgroundActive = false
-  const parts: string[] = []
-  for (const conv of conversations) {
-    const rank = STANDING_STATUS_RANK[conv.status] ?? 0
-    if (rank > top) {
-      representative = conv
-      top = rank
-    }
-    const act = background.get(conv.id)
-    if (act?.active) {
-      backgroundActive = true
-      if (act.summary && !parts.includes(act.summary)) parts.push(act.summary)
-    }
-  }
-  return { representative, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR) }
 }
 
 export function resolveAggregateConversationStatus(
