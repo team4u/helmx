@@ -41,6 +41,7 @@ import { StoreRequestManager } from './request-manager.js'
 import { DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE, type RightStageState } from './right-stage-model.js'
 import { getSessionDocState, resetSessionDocSubscriptions, retainSessionDoc, retrySessionDoc, subscribeSessionDoc } from './session-docs.js'
 import { StoreCacheRetentionController, type WindowStageKind } from './store/cache-retention.js'
+import { conversationQueryLiveChanged } from './store/conversation-query-version.js'
 import { createStoreNavActions, type StoreNavActions } from './store/nav-actions.js'
 import { createStoreRequestActions, type StoreRequestActions } from './store/requests-actions.js'
 import type {
@@ -174,7 +175,7 @@ export class HelmxExternalStore {
       if (!check.deref() || this.conversationSnapshot.completeIds?.has(id) === false) this.draftChecks.delete(id)
     }
     this.archiveUndoHistory.observeSnapshot(this.conversationSnapshot.completeIds)
-    this.conversationQueryEvidenceVersion++
+    this.recordConversationQueryEvidence()
   }
 
   observeConversationDeletion(id: number, seq: number): void {
@@ -190,7 +191,7 @@ export class HelmxExternalStore {
       // A dropped tombstone invalidates older queries, without claiming that any individual ID was deleted.
       this.conversationQueryFloor = Math.max(this.conversationQueryFloor, oldest[1])
     }
-    this.conversationQueryEvidenceVersion++
+    this.recordConversationQueryEvidence()
   }
 
   observeConversationUpsert(id: number, seq: number): void {
@@ -199,8 +200,14 @@ export class HelmxExternalStore {
     const deletedAt = this.conversationDeletions.get(id)
     if (deletedAt !== undefined && seq > deletedAt) {
       this.conversationDeletions.delete(id)
-      this.conversationQueryEvidenceVersion++
+      this.recordConversationQueryEvidence()
     }
+  }
+
+  private recordConversationQueryEvidence(): void {
+    this.conversationQueryEvidenceVersion++
+    // A sparse snapshot or deletion may leave every retained summary untouched.
+    this.commitInternal({ conversationQueryVersion: this.zustand.getState().conversationQueryVersion + 1 })
   }
 
   private resetConversationDeletionEvidence(): void {
@@ -346,6 +353,13 @@ export class HelmxExternalStore {
     const previous = this.pendingBatchState
     if (!previous) return this.runInBatch(() => this.commitInternal(patch))
     const next = { ...previous, ...patch }
+    // Automatic changes share one increment per publication, including nested SSE batches.
+    const published = this.zustand.getState().conversationQueryVersion
+    if (next.catalog.profiles !== previous.catalog.profiles || next.auth.authenticated !== previous.auth.authenticated ||
+      next.auth.kernelBootId !== previous.auth.kernelBootId || (next.auth.sseConnected && !previous.auth.sseConnected)) {
+      next.conversationQueryVersion = published + 1
+    }
+    next.conversationQueryVersion = Math.max(previous.conversationQueryVersion, next.conversationQueryVersion)
     if ((previous.auth !== next.auth || previous.live.plugins !== next.live.plugins) &&
       allowsLocalComposerInput(previous) !== allowsLocalComposerInput(next)) this.composerPersistenceEpoch += 1
     if (previous.auth.kernelBootId !== next.auth.kernelBootId || !next.auth.sseConnected) next.trackedGroupMemberships = undefined
@@ -528,6 +542,11 @@ export class HelmxExternalStore {
       ? retainConversationWorkingSet(next, this.collectConversationSnapshotTargets(next)) : next
     const derived = deriveNextLivePatch(prev, nextLive)
     if (!derived) return
+    // Compare the incoming summaries before working-set eviction discards their delta.
+    const published = this.zustand.getState().conversationQueryVersion
+    if (prev.conversationQueryVersion === published && conversationQueryLiveChanged(prev, next)) {
+      derived.conversationQueryVersion = published + 1
+    }
     const prevDetails = prev.live.conversationDetails
     if (derived.summaryById) this.archiveUndoHistory.observeSummaries(derived.summaryById)
     this.runInBatch(() => { this.commitInternal(derived); this.cache.onLiveDetailsChanged(prevDetails, nextLive.conversationDetails) })

@@ -1,14 +1,13 @@
 import { useMemo, useState } from 'react'
 import {
-  CONVERSATION_TREE_DEFAULT_LIMIT, collectBackgroundBadgeDocs, resolveConversationTreeRootId,
+  CONVERSATION_TREE_DEFAULT_LIMIT, resolveConversationTreeRootId,
   type ConversationSummary, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
 } from '@helmx/protocol/browser'
-import { useHelmxExternalStore, useHelmxSelector, usePluginDocsSubset } from '../lib/store-context.js'
+import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { composeHonestTreeSummary } from '../shell/attention-model.js'
 import { conversationSubtreeIds, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import type { ConversationDirectory } from './conversation-groups.js'
 import {
   archivedOverviewCard, byRecency, overviewGroupFromQuery,
   type ConversationListSection, type OverviewCard, type OverviewFilterState,
@@ -21,6 +20,7 @@ export interface OverviewGridSlot extends OverviewPosition {
   key: string | number
   estimate: number
   card?: OverviewCard
+  pending?: ConversationSummary
   disabled?: boolean
 }
 
@@ -34,18 +34,26 @@ interface OverviewInput {
   filters: OverviewFilterState
   enabled: boolean
   scope?: string
-  directories: readonly ConversationDirectory[]
+  active: boolean
   day?: number
   collapsed: ReadonlySet<string>
   locale: NonNullable<ConversationTreeQuery['locale']>
   t: WebMessageTranslator
   profiles: readonly Profile[]
   background: ConversationBackgroundIndex
-  trackingDocs: Readonly<Record<string, unknown>>
   viewed: ReadonlySet<number>
 }
 
 type ReadLatest = (wire: ConversationSummary, seq: number) => ConversationSummary
+
+// A new summary cannot establish tree membership. Keep its grid slot until the server reclassifies it.
+function activityChanged(row: ConversationTreeRow, seq: number, read: ReadLatest) {
+  return [row.root, row.representative, row.activeSource, row.childMatch].some(wire => {
+    if (!wire) return false
+    const live = read(wire, seq)
+    return live.status !== wire.status || live.quiet !== wire.quiet || live.unread !== wire.unread || live.runStartedAt !== wire.runStartedAt || live.pendingAskCount !== wire.pendingAskCount
+  })
+}
 
 function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, localMembers: readonly ConversationSummary[],
   background: ConversationBackgroundIndex, profileNames: ReadonlyMap<string, string>, searching: boolean, profileFiltered: boolean, t: WebMessageTranslator): OverviewCard {
@@ -83,13 +91,10 @@ function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, lo
   }
 }
 
-export function usePagedOverview({ filters, enabled, scope, directories, day, collapsed, locale, t, profiles, background, trackingDocs, viewed }: OverviewInput) {
+export function usePagedOverview({ filters, enabled, scope, active, day, collapsed, locale, t, profiles, background, viewed }: OverviewInput) {
   const store = useHelmxExternalStore()
   const conversations = useHelmxSelector(state => state.live.conversations)
   const byId = useHelmxSelector(state => state.summaryById)
-  const plugins = useHelmxSelector(state => state.live.plugins)
-  const pendingAsks = useHelmxSelector(state => state.pendingAsksByConv)
-  const sseConnected = useHelmxSelector(state => state.auth.sseConnected)
   const { bucket, profileId, nodeId, project, groupBy, source } = filters
   const text = filters.query.trim()
   const timeZone = groupBy === 'date' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined
@@ -99,18 +104,13 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   const viewedKey = [...retained.summaries, ...[...viewed].flatMap(id => byId.get(id) ?? [])]
     .filter(root => root.parentConversationId === undefined && root.status === 'done' && root.unread && root.ownedBy !== 'helmx')
     .map(root => root.id).sort((a, b) => a - b).slice(0, 100).join(',')
-  const badgePanels = useHelmxSelector(state => state.groupedUi.workbenchPanels)
-  const badgeKeys = useMemo(() => collectBackgroundBadgeDocs(badgePanels).map(({ pluginId, doc }) => `${pluginId}/${doc}`), [badgePanels])
-  const badgeValues = usePluginDocsSubset(badgeKeys)
   const query = useMemo<ConversationQuery | undefined>(() => enabled ? {
     bucket, source, q: text || undefined, profileId: profileId || undefined, nodeId: nodeId || undefined,
     project: project || undefined, scope, groupBy, locale, timeZone, limit: CONVERSATION_TREE_DEFAULT_LIMIT,
     viewedConversationIds: viewedKey ? viewedKey.split(',').map(Number) : undefined,
   } : undefined, [enabled, bucket, source, text, profileId, nodeId, project, scope, groupBy, locale, timeZone, viewedKey])
 
-  // SSE invalidates the catalog. The query alone establishes group membership and order.
-  const invalidation = useMemo(() => ({}), [conversations, profiles, plugins, directories, badgeValues, background, trackingDocs, pendingAsks, sseConnected])
-  const { result, pages, hotRows, latest, refresh, ...paging } = useConversationQuery(query, { day, invalidation, collapsed, window: overviewWindow })
+  const { result, pages, hotRows, latest, refresh, ...paging } = useConversationQuery(query, { day, active, collapsed, window: overviewWindow })
   const selection = useConversationSelection(store!, query, day, result, pages)
   // Options are scoped to the directory, independent of search, bucket and the other filters.
   const [lastOptions, setLastOptions] = useState<{ scope?: string; locale: string; options: typeof EMPTY_OPTIONS }>()
@@ -162,7 +162,10 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
         for (const [offset, slot] of segment.slots.entries()) {
           const hot = segment.rows?.[offset]
           let card: OverviewCard | undefined
-          if (hot) {
+          const validating = segment.stale || paging.stale
+          const pending = hot && validating && (activityChanged(hot.row, hot.seq, latest) || paging.error && (segment.stale || hot.row.bucket === 'running'))
+            ? hot.row.childMatch ?? hot.row.root : undefined
+          if (hot && !pending) {
             const { row, seq } = hot
             const localMembers = membersByRoot.get(row.root.id) ?? []
             const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
@@ -170,7 +173,7 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
             items.push(card)
           }
           const index = segment.start + offset
-          slots.push({ ...slot, key: `slot:${group.key}:${index}`, groupKey: group.key, index, card })
+          slots.push({ ...slot, key: `slot:${group.key}:${index}`, groupKey: group.key, index, card, pending })
         }
       }
       return {
@@ -178,11 +181,12 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
         collapsed: group.key !== 'flat' && collapsed.has(group.key), group: overviewGroupFromQuery(group, t),
       }
     })
-  }, [result, pages, hotRows, conversations, byId, attentionById, latest, background, profileNames, text, profileId, collapsed, t])
+  }, [result, pages, hotRows, conversations, byId, attentionById, latest, background, profileNames, text, profileId, collapsed, t, paging.stale, paging.error])
   const cards = useMemo(() => sections.flatMap(section => section.items), [sections])
   return {
     ...paging, sections, cards, options, counts: result?.counts ?? EMPTY_COUNTS, ready: result !== undefined,
     coverage: result?.coverage,
+    refreshFailed: !!paging.error && !!result && (paging.stale || sections.some(group => !group.collapsed && group.slots.some(slot => slot.pending))),
     selection: { ...selection, sections, collapsed, refresh, settling: paging.initialLoading },
   }
 }

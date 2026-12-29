@@ -24,7 +24,8 @@ import {
 } from './helpers/dom-interactions.js'
 import { type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { groupDirectoryFixture } from './helpers/overview-harness.js'
+import { archiveQueryResponse, groupDirectoryFixture } from './helpers/overview-harness.js'
+import type { ConversationTreeQuery } from '@helmx/protocol/browser'
 import { sendEvent } from './helpers/shell-api.js'
 
 const { useMobileDrawerSwipe } = await import('../src/shell/use-mobile-drawer-swipe.js')
@@ -500,6 +501,37 @@ test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKey
     if (originalTheme === undefined) delete document.documentElement.dataset.theme
     else document.documentElement.dataset.theme = originalTheme
   }
+})
+
+test('手机保留总览标签，切走后收到完成事件，返回时与底栏绿灯一致', async () => {
+  const bootId = 'mobile-overview'
+  const working = makeConversation({ id: 7, title: 'Live task', status: 'working', stateChangeSeq: 1 })
+  const other = makeConversation({ id: 8, title: 'Another task', status: 'working' })
+  const done = { ...working, status: 'done' as const, unread: true, stateChangeSeq: 2, completionSeq: 1 }
+  let conversations = [working, other]
+  let send: ((chunk: Uint8Array) => void) | undefined
+  let reads = 0
+  await withMobileApp({ hash: '#/overview', bootId, conversations, onSseSend: push => { send = push }, extraRoutes: [
+    { match: '/api/conversations/query', method: 'POST', respond: ({ json }: RecordedFetchCall) => {
+      reads++
+      return archiveQueryResponse(json as ConversationTreeQuery, { bootId, conversations, seq: conversations[0]!.stateChangeSeq })
+    } },
+    { match: /^\/api\/conversations\/8(?:\?|$)/, respond: { ...other, entries: [], nextCursor: null } },
+  ] }, async ({ container }) => {
+    const overview = () => container.querySelector('.conversation-overview')
+    await waitForCondition(() => overview()?.querySelectorAll('.overview-card').length === 2)
+    const first = overview()
+    await navigateHash('#/c/8', () => !!container.querySelector('.conversation-window-stage:not(.is-idle) .composer-textarea'))
+    const hiddenReads = reads
+    conversations = [done, other]
+    await act(async () => { sendEvent(send, 2, { type: 'conversation.upsert', conversation: done }) })
+    await waitForCondition(() => !!container.querySelector('.mobile-bottom-nav-dot[data-tone="done"]'))
+    assert.equal(reads, hiddenReads)
+    await actClick(container.querySelector('[data-testid="mobile-nav-chats"]'))
+    await waitForCondition(() => !!overview()?.querySelector('[data-group-key="bucket:unread_done"] [data-conversation-id="7"] .status-dot-done'))
+    assert.ok(overview() === first)
+    assert.equal(overview()?.querySelectorAll('[data-group-key="bucket:running"] .overview-card').length, 1)
+  })
 })
 
 test('App mobile hamburger attention dot: prioritizes unread done over running and excludes currently viewed conversation', async () => {
