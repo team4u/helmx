@@ -227,10 +227,10 @@ function ProjectMemoryBlock({ titleExtra, count, children }: { titleExtra: React
   const anchor = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!target || !route) return
-    setOpen(true)
+    if (!open) { setOpen(true); return }
     anchor.current?.scrollIntoView({ block: 'start' })
     route.setParams({ section: undefined }, { push: false })
-  }, [target, route])
+  }, [target, route, open])
   return <div ref={anchor}>
     <ScreenSection className="memory-project" collapsible open={open} onOpenChange={setOpen}
       title={t(C.projectTitle)} count={count} titleExtra={titleExtra}>{children}</ScreenSection>

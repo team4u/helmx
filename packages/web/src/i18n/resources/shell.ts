@@ -281,7 +281,7 @@ export const shellMessages = defineMessages({
   'shell.overview.batchChild': ['Bulk actions apply only to root conversations', '批量操作仅适用于根会话'],
   'shell.overview.batchProtected': ['Managed or protected conversations are excluded from bulk management', '托管或受保护会话不参与批量管理'],
   'shell.overview.advancedFilters': ['Filters', '筛选'],
-  'shell.overview.viewMenu': ['View and bulk actions', '视图与批量操作'],
+  'shell.overview.viewMenu': ['View and conversation actions', '视图与会话操作'],
   'shell.overview.openSearch': ['Search overview', '搜索总览'],
   'shell.overview.activeFilters': ['Active filters', '已生效筛选'],
   'shell.overview.filterNameProject': ['Directory', '目录'],
