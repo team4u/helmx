@@ -350,10 +350,17 @@ it.for(['current', 'late', 'unbound'] as const)('真实内核：挂起工具期�
     if (mode === 'late') {
       faux.setResponses([fauxAssistantMessage('收到方案C'), fauxAssistantMessage('确认方案C')])
       await amend(3, '改用方案C')
+      const staleLaunch = await plugins.executeTool('subagent', { prompt: '过期派生', workId }, { conversationId: 1, callId: 'stale-launch' })
+      assert.match(JSON.stringify(staleLaunch), /当前输入对应旧要求/)
     }
     const steer = () => plugins.executeTool('workflow_steer', { runId, text: '改用方案B' }, { conversationId: 1, callId: 'steer-B' })
     if (mode !== 'current') await steer()
-    if (mode === 'unbound') await steer()
+    if (mode === 'unbound') {
+      await steer()
+      const header = readPersistedHeader(app.kernel, runId)
+      assert.ok(header.kind === 'subagent')
+      assert.equal(header.pendingGuidance?.length, 1)
+    }
     parentRelease.resolve()
     await conversations.waitForIdle(1)
     const parentSeq = conversations.getConversation(1).completionSeq

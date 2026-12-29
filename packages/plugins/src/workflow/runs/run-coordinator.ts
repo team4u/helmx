@@ -322,9 +322,9 @@ export class RunCoordinatorCore {
           header.guidanceSubmissionId = receipt.id
         }
       }
-      header.pendingGuidance = header.pendingGuidance.filter(p => p !== item)
+      header.pendingGuidance = header.pendingGuidance?.filter(p => p !== item)
     }
-    if (!header.pendingGuidance.length) delete header.pendingGuidance
+    if (!header.pendingGuidance?.length) delete header.pendingGuidance
     if (live) this.saveLiveHeader(live)
     else this.repo.saveHeader(header)
     await this.repo.flush()
@@ -1210,11 +1210,13 @@ export class WorkflowService {
     if (header.kind !== 'subagent' || header.execution?.conversationId !== childId) {
       throw new HelmxError('ownership_conflict', '纠偏目标已改变', 409)
     }
-    const revision = header.workId ? this.core.resolveWork(caller, header.workId, inputs)?.inputRevision : undefined
-    const item = compactObj({ childId, requestId, inputId, revision })
+    const binding = header.workId ? this.core.resolveWork(caller, header.workId, inputs, 'guidance') : undefined
+    const revision = binding?.inputRevision ?? binding?.reviewRevision
+    const pending = header.pendingGuidance?.find(p => p.childId === childId && p.requestId === requestId)
+    const item = pending ?? compactObj({ childId, requestId, inputId, revision })
     // Persist before crossing into the child. Never replay an uncertain submission on restart.
     return run.pendingExecs.track((async () => {
-      header.pendingGuidance = [...(header.pendingGuidance ?? []), item]
+      if (!pending) header.pendingGuidance = [...(header.pendingGuidance ?? []), item]
       this.core.saveLiveHeader(run)
       await this.core.repo.flush()
       // A transport error may follow a committed admission. Preserve the guard error on rejection.

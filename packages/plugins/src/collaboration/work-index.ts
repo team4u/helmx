@@ -52,14 +52,20 @@ export function createWorkIndex(
     if (submitted.key === inputId && task.submissionId) return submitted.revision
     return task.priorInputs?.find(i => i.key === inputId)?.revision
   }
-  function binding(id: number, requested?: string, inputs?: readonly string[]) {
+  function binding(id: number, requested?: string, inputs?: readonly string[], purpose?: 'guidance') {
     const implicit = boundTask(id, inputs, requested)
     if (implicit && requested && implicit.workId !== requested) throw invalidWork('Execution does not match its assigned work')
     const task = requested ? resolve(requested) : implicit
     if (!task) return
     check(task, task.revision, id)
-    const inputRevision = revisionOfInput(task, inputs?.at(-1))
-    return { workId: task.workId, revision: task.revision, ...(inputRevision && { inputRevision }), ...pickDefinedFields(task, 'references') }
+    const inputId = inputs?.at(-1)
+    const inputRevision = revisionOfInput(task, inputId)
+    const wake = task.wake
+    // A failed amendment can justify reviewing a corrected child, never assigning its result to the amendment.
+    const reviewRevision = purpose === 'guidance' && inputId && !inputRevision && requested && wake?.reason === 'amend' && wake.recipient === id &&
+      !wake.queued && wake.issue?.outcome === 'pending' && wake.revision === task.revision && wake.issue.revision === wake.revision &&
+      ![...(ledger.byTarget.get(id) ?? [])].some(other => revisionOfInput(other, inputId)) ? wake.revision : undefined
+    return { workId: task.workId, revision: task.revision, ...(inputRevision && { inputRevision }), ...(reviewRevision && { reviewRevision }), ...pickDefinedFields(task, 'references') }
   }
   function boundTask(id: number, inputs?: readonly string[], requested?:string) {
     if (inputs?.length) {

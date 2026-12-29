@@ -301,7 +301,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
-        resolveWork: (id, requested, inputs) => resolveWorkBinding(ctx, id, requested, inputs),
+        resolveWork: (id, requested, inputs, purpose) => resolveWorkBinding(ctx, id, requested, inputs, purpose),
         getConversationSubmission: (id, requestId) => ctx.host.getConversationSubmission(id, requestId),
         assertIndependentBrief: (id, source, prompt, binding) => assertIndependentBrief(ctx, id, source, prompt, binding),
         async confirmLaunch(launch) {

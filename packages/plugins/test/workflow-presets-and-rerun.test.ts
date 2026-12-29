@@ -55,6 +55,7 @@ test('同一消息下独立绑定的相同工作流并行，续跑关联旧请�
   assert.deepEqual(resumed.source, { ...source, inputId: 'next', upstreamExecutionId: first.id })
   const fresh = await svc.run({ rerunFromRunId: first.id }, { source: next })
   assert.deepEqual(fresh.source, next)
+  assert.deepEqual([fresh.workId, fresh.revision, fresh.replayedFrom], [undefined, undefined, undefined])
   await Promise.all([second, resumed, fresh].map(run => svc.abort(run.id)))
 })
 
