@@ -243,7 +243,7 @@ export interface ConversationSubmissionInfo {
 }
 
 export interface TurnSettledPayload {
-  /** Internal completion. Skip user-facing notifications and replies. */
+  /** Skip user-facing notifications and replies. This settlement flag does not control timeline visibility. */
   quiet?: true
   conversation: ConversationSummary
   inputs: ConversationInput[]

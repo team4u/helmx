@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { registerMessages } from '../src/collaboration/messages.js'
@@ -11,9 +11,45 @@ import type { MessageReceipt, MessagePage } from '../src/collaboration/message-c
 import { resolvePeer } from '../src/collaboration/message-target.js'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
-import { assertRejectsCode, createGitTemplate, openMinimalRuntime, sameRealPath, createTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, createGitTemplate, deferred, fauxToolMsg, openMinimalRuntime, sameRealPath, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 const messages = { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx: HelmxPluginContext) { registerMessages(ctx, () => {}) } }
+
+test('独立会话保留派工和追加的执行记录，只有发起方验收后的答复产生未读', async t => {
+  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([messages], { t })
+  const { id: source } = await conversations.createConversation({ title: '发起方' })
+  const send = (input: object) => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', { sourceConversationId: source, ...input },
+    {}, { surface: 'http', authKind: 'user' }) as Promise<MessageReceipt>
+  const replyTo = deferred<string>()
+  const finish: FauxResponseFactory = ctx => fauxAssistantMessage(ctx.messages.at(-1)?.role === 'toolResult' ? '移动端也通过' : '验收通过。')
+  faux.setResponses([
+    fauxAssistantMessage('构建通过'),
+    async () => fauxToolMsg('collaboration_send', { requestId: 'result', intent: 'result', replyTo: await replyTo.promise, text: '两项均通过' }),
+    finish, finish,
+  ])
+  const request = await send({ requestId: 'build', text: '核对构建' })
+  const worker = request.targetConversationId
+  await conversations.waitForIdle(worker)
+  assert.partialDeepStrictEqual(conversations.getConversation(worker), { ownedBy: 'human', status: 'idle', unread: false, completionSeq: 1 })
+  const append = await send({ requestId: 'mobile', intent: 'append', replyTo: request.messageId, text: '补查移动端' })
+  replyTo.resolve(append.messageId)
+  await conversations.waitForIdle(worker)
+  const detail = await conversations.getConversationDetail(worker, { view: 'dialogue' })
+  assert.partialDeepStrictEqual(detail, { status: 'idle', unread: false, completionSeq: 2, quietCompletion: true })
+  assert.ok(!detail.quiet && detail.entries.every(e => !e.quiet))
+  assert.deepEqual(detail.entries.filter(e => e.kind === 'helmx.input').map(e => (e.data as ConversationInput).id), [request.inputId, append.inputId])
+  assert.partialDeepStrictEqual(detail.entries.filter(e => e.kind === 'pi.assistant'), [
+    { model: [{ content: [{ text: '构建通过' }] }] }, { model: [{ content: [{ text: '移动端也通过' }] }] },
+  ])
+  const history = await conversations.getConversationDetail(worker)
+  const receipt = history.entries.find(e => e.kind === 'pi.tool-result')
+  assert.ok(receipt && !receipt.quiet)
+  assert.partialDeepStrictEqual(receipt.model?.[0], { details: { intent: 'result', replyTo: append.messageId, targetConversationId: source } })
+  await conversations.waitForIdle(source)
+  const reviewed = conversations.getConversation(source)
+  assert.partialDeepStrictEqual(reviewed, { status: 'done', unread: true })
+  assert.ok(!reviewed.quiet && !reviewed.quietCompletion)
+})
 
 test('Projects 停用时的独立委托在 Collaboration 停用期间迁入项目，恢复后不再允许写入', async t => {
   const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([messages, createProjectsPlugin()], { t })

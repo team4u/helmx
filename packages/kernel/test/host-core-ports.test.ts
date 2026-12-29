@@ -22,7 +22,7 @@ import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
 import { MAX_ARTIFACT_BYTES } from '../src/services/index.js'
 import { deferred, fauxToolMsg, waitFor, type CleanupRegistrar } from './helpers.js'
 import { captureHostApi, makeTestPlugin, createTestPluginHost, makeConversation } from './helpers/plugin-fixture.js'
-import { collectSettled, holdNextTurn, pauseInput, recordUpserts } from './helpers/conv-fixture.js'
+import { collectSettled, holdNextTurn, pauseInput, recordUpserts, registerHoldTool } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
@@ -381,6 +381,74 @@ describe('host public mechanism suite', () => {
       ctx.hook.onInput(p => ({ action: 'transform', value: { ...p, input: { ...p.input, quiet: true } } }))
     }))
     await rejectsCode(() => runtime.conversations.submitInput(id, 'forged', { origin: 'agent' }), 'invalid_hook_result', 500)
+  })
+
+  test('visible internal reports preserve unread, expose failures and suppress only their own successful completion', async t => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:reports')
+    const { id } = await host.createConversation({ ownedBy: 'human' })
+    const { frames } = recordUpserts(runtime, id, t)
+    const settled = await collectSettled(runtime)
+    const notifications: unknown[] = []
+    t.onTestFinished(runtime.events.subscribe(({ event }) => { if (event.type === 'turn.settled') notifications.push(event) }))
+    const report = { meta: { renderer: 'test:task' }, requestId: 'task', quietCompletion: true }
+    await rejectsCode(() => host.deliverAgentReport(id, 'invalid', { ...report, quietCompletion: 'true' as never }), 'validation_error', 400)
+    const first = holdNextTurn(runtime, t)
+    await host.deliverAgentReport(id, 'check', report)
+    await first.started
+    assert.partialDeepStrictEqual(host.getConversation(id), { status: 'working', doing: 'thinking...' })
+    assert.equal(host.getConversation(id).quiet, undefined)
+    first.resolve('checked')
+    await runtime.conversations.waitForIdle(id)
+    assert.partialDeepStrictEqual(frames.at(-1), { status: 'idle', quietCompletion: true, unread: false })
+    assert.partialDeepStrictEqual(settled[0], { quiet: true, assistantText: 'checked', inputs: [{ quietCompletion: true }] })
+    assert.equal(notifications.length, 0)
+
+    const human = holdNextTurn(runtime, t)
+    await runtime.conversations.submitInput(id, 'question')
+    await human.started
+    assert.equal(host.getConversation(id).quietCompletion, undefined)
+    await host.deliverAgentReport(id, 'recheck', { ...report, requestId: 'queued' })
+    const queued = await host.getConversationSubmission(id, 'queued')
+    assert.ok(queued && queued.status === 'queued')
+    assert.partialDeepStrictEqual(await runtime.conversations.readQueuedInput(id, queued.id), { mode: 'followUp', input: { quietCompletion: true } })
+    faux.appendResponses([fauxAssistantMessage('rechecked'), fauxAssistantMessage('failure', { stopReason: 'error', errorMessage: 'boom' }), fauxAssistantMessage('retried')])
+    human.resolve('answer')
+    await runtime.conversations.waitForIdle(id)
+    assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', quietCompletion: true, unread: true, completionSeq: 3 })
+    assert.equal(notifications.length, 1)
+    await host.deliverAgentReport(id, 'another', { ...report, requestId: 'failure' })
+    await runtime.conversations.waitForIdle(id)
+    assert.partialDeepStrictEqual(host.getConversation(id), { status: 'error', unread: true })
+    assert.equal(frames.at(-1)?.status, 'error')
+    assert.equal(notifications.length, 2)
+    await runtime.conversations.continueConversation(id)
+    await runtime.conversations.waitForIdle(id)
+    assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', unread: true, quietCompletion: true })
+    assert.equal(notifications.length, 2)
+    await runtime.plugins.register(makeTestPlugin('test:forge', ctx => {
+      ctx.hook.onInput(p => ({ action: 'transform', value: { ...p, input: { ...p.input, quietCompletion: true } } }))
+    }))
+    await rejectsCode(() => runtime.conversations.submitInput(id, 'forged', { origin: 'agent' }), 'invalid_hook_result', 500)
+  })
+
+  test('human steering into a visible internal turn shares the run and restores normal completion', async t => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:steering')
+    const { id } = await host.createConversation({ ownedBy: 'human' })
+    const settled = await collectSettled(runtime)
+    const hold = await registerHoldTool(runtime, t, 'test:hold', 'hold_step')
+    faux.setResponses([fauxToolMsg('hold_step', {}), fauxAssistantMessage('combined')])
+    await host.deliverAgentReport(id, 'check', { requestId: 'task', quietCompletion: true, meta: { renderer: 'test:task' } })
+    await hold.started
+    const steer = await runtime.conversations.submitInput(id, 'include the user question', { whenBusy: 'steer' })
+    assert.equal(steer.status, 'accepted')
+    assert.equal((await runtime.conversations.readQueuedInput(id, steer.submissionId))?.mode, 'steer')
+    hold.release()
+    await runtime.conversations.waitForIdle(id)
+    assert.deepEqual(settled.map(turn => [turn.quiet, turn.inputs.map(i => i.origin)]), [[undefined, ['agent', 'human']]])
+    const summary = host.getConversation(id)
+    assert.ok(summary.unread && !summary.quiet && !summary.quietCompletion)
   })
 
   test('a model action can publish only the current quiet turn’s final reply, even across tool handovers', async t => {

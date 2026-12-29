@@ -504,8 +504,10 @@ export interface HelmxAgentReportOptions extends PluginInputContent {
   preserveTitle?: boolean
   /** Synchronously recheck a live route after hooks, before admitting a new report. Never serialized. */
   assertBeforeCommit?: () => undefined
-  /** Internal wake-up. Only successful turns consisting entirely of quiet agent inputs settle quietly. */
+  /** Private wake-up with isolated queuing. Only a published reply is visible. */
   quiet?: boolean
+  /** Suppress unread and completion alerts for internal-only turns without hiding activity or changing admission. */
+  quietCompletion?: boolean
   requestId: string
   whenBusy?: WhenBusy
   whenPendingAsk?: 'reject'
